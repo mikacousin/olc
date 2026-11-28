@@ -1821,3 +1821,208 @@ def test_eos_esf3d_imports_unpatched_channels_and_allows_readdressing(
     assert r702.label == "Spot Tour"
     assert r702.channels == []
     assert any(c.channel_type is ChannelType.INTENSITY for c in d701_patched.channels)
+
+
+def test_esf3d_palette_by_type(tmp_path: pathlib.Path) -> None:
+    """Palette item[7] By-Type reference promotes channel values to by_type_*."""
+    from olc.show.palette import PaletteCategory, PaletteMode
+
+    with zipfile.ZipFile(DATA_DIR / "eos_sample_32.esf3d", "r") as zf:
+        header, tree = decode_showdat(zf.read("showdat.dat"))
+
+    # Find an existing palette (len == 10) and a moving-light channel inside it
+    palettes = [
+        it
+        for it in tree[6:]
+        if isinstance(it, list)
+        and len(it) == 10
+        and isinstance(it[5], list)
+        and len(it[5]) >= 4
+        and isinstance(it[5][2], int)
+        and isinstance(it[6], list)
+        and len(it[6]) >= 6
+    ]
+    assert palettes
+    pal = palettes[0]
+    ref_ch = pal[6][3]
+    assert isinstance(ref_ch, int) and ref_ch > 0
+
+    pal[7] = [
+        "OBJ",
+        0,
+        1,
+        ref_ch,
+        0,
+        ["OBJ", 0, 0, ["OBJ", 1, ref_ch, "00000000-0000-0000-0000-000000000000 ", 0]],
+        0,
+        ["OBJ", 0, 0],
+    ]
+
+    esf_path = tmp_path / "by_type_pal.esf3d"
+    with zipfile.ZipFile(esf_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("showdat.dat", encode_showdat(header, tree))
+
+    show = LightShow()
+    ImportFile(show, esf_path, FileType.ESF3D).parse_sync()
+
+    dev = show.patch.get_device(ref_ch)
+    assert dev is not None
+    pal_num = pal[5][2] / 10000.0
+    found = None
+    for cat in (
+        PaletteCategory.INTENSITY,
+        PaletteCategory.FOCUS,
+        PaletteCategory.COLOR,
+        PaletteCategory.BEAM,
+        PaletteCategory.PRESET,
+    ):
+        cand = show.palettes.get(cat, pal_num)
+        if cand is not None and cand.text == str(pal[5][3]):
+            found = cand
+            break
+    assert found is not None
+    assert found.mode is PaletteMode.BY_TYPE
+    assert (
+        dev.type_key in found.by_type_values or dev.type_key in found.by_type_channels
+    )
+
+
+def test_esf3d_fader_config_pages_and_fallback(tmp_path: pathlib.Path) -> None:
+    """FaderConfig maps Submasters (8) and CueLists (7) and ignores GM (30)."""
+    from olc.show.fader import FaderType
+
+    with zipfile.ZipFile(DATA_DIR / "eos_sample_32.esf3d", "r") as zf:
+        header, tree = decode_showdat(zf.read("showdat.dat"))
+
+    # Add synthetic Submaster 6 (len == 21) and CueList 2 (len == 27)
+    sub6 = (
+        ["OBJ", 0, ["OBJ", 1, 6, "Sub Six", 0]]
+        + [None] * 13
+        + [
+            [
+                "OBJ",
+                0,
+                1,
+                1,
+                0,
+                ["OBJ", 0, 1, 1, ["OBJ", 0, 80], 0, ["OBJ", 1, 1, 0, 0]],
+                0,
+            ],
+            None,
+            None,
+            None,
+            None,
+        ]
+    )
+    assert len(sub6) == 21
+    cl2 = ["OBJ", 0, 2, None, "Seq Two"] + [None] * 22
+    assert len(cl2) == 27
+    cue_cl2 = [
+        "OBJ",
+        0,
+        ["OBJ", 1, 10000, "Cue 1 Seq 2", 0],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        "",
+        None,
+        None,
+        ["OBJ", 0, 5, ["OBJ", 0, 2000, 0, 0, None], ["OBJ", 0, 2000, 0, 0, 0]],
+        ["OBJ", 0, None, 2, None],
+        ["OBJ", 0, 0],
+        ["OBJ", 0, 0],
+        ["OBJ", 0, 0, ["OBJ", 0, 0]],
+        ["OBJ", 0, 0, ["OBJ", 0, 0]],
+        ["OBJ", 0, 0],
+        ["OBJ", 0, 0],
+        None,
+        None,
+        None,
+        None,
+    ]
+    assert len(cue_cl2) == 31
+
+    def _empty_page() -> list[object]:
+        return ["OBJ", 1, 10] + [["OBJ", 1, 0, 8] for _ in range(10)]
+
+    pages = [_empty_page() for _ in range(30)]
+    pages[0][3] = ["OBJ", 1, 6, 8]  # Page 1 Fader 1 -> Sub 6
+    pages[0][7] = ["OBJ", 1, 2, 7]  # Page 1 Fader 5 -> CueList 2
+    pages[1][10] = ["OBJ", 1, 1, 30]  # Page 2 Fader 8 -> GrandMaster (ignored)
+
+    fader_cfg = ["OBJ", 0, 30, *pages, None, None, None, None, None, None]
+    assert len(fader_cfg) == 39
+
+    tree[6:] = [
+        it for it in tree[6:] if not (isinstance(it, list) and len(it) == 21)
+    ] + [sub6, cl2, cue_cl2, fader_cfg]
+
+    esf_path = tmp_path / "fader_cfg.esf3d"
+    with zipfile.ZipFile(esf_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("showdat.dat", encode_showdat(header, tree))
+
+    show = LightShow()
+    ImportFile(show, esf_path, FileType.ESF3D).parse_sync()
+
+    assert show.fader_bank.get_fader_type(1, 1) == FaderType.PRESET
+    assert show.fader_bank.get_fader_type(1, 5) == FaderType.SEQUENCE
+    assert show.fader_bank.faders[1][5].contents is not None
+    assert show.fader_bank.faders[1][5].contents.index == 2
+    assert show.fader_bank.get_fader_type(2, 8) == FaderType.NONE
+
+    # Without FaderConfig, Submaster 6 falls back sequentially to Page 1 Fader 6
+    tree[6:] = [it for it in tree[6:] if it is not fader_cfg]
+    esf_fallback = tmp_path / "fader_fallback.esf3d"
+    with zipfile.ZipFile(esf_fallback, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("showdat.dat", encode_showdat(header, tree))
+
+    show_fb = LightShow()
+    ImportFile(show_fb, esf_fallback, FileType.ESF3D).parse_sync()
+    assert show_fb.fader_bank.get_fader_type(1, 6) == FaderType.PRESET
+
+
+def test_esf3d_cue21_execute_does_not_set_hang(tmp_path: pathlib.Path) -> None:
+    """cue[21] with Execute Macro (act[5]==3) must not set _hang_after / wait."""
+    with zipfile.ZipFile(DATA_DIR / "eos_sample_32.esf3d", "r") as zf:
+        header, tree = decode_showdat(zf.read("showdat.dat"))
+
+    cues = [
+        it
+        for it in tree[6:]
+        if isinstance(it, list)
+        and len(it) == 31
+        and isinstance(it[2], list)
+        and len(it[2]) >= 4
+        and isinstance(it[2][2], int)
+    ]
+    cue1 = next(c for c in cues if c[2][2] == 10000)
+    cue2 = next(c for c in cues if c[2][2] > 10000)
+
+    # Execute Macro 303 on Cue 1 (act[5] == 3, act[3] == 0) -> no wait on Cue 2
+    cue1[21] = [
+        "OBJ",
+        0,
+        1,
+        ["OBJ", 0, 1, 0, None, 3, 13, None, 0, 0, 0, ["OBJ", 0, 303, None, None]],
+    ]
+    cue2[21] = ["OBJ", 0, 0]
+
+    esf_path = tmp_path / "exec_only.esf3d"
+    with zipfile.ZipFile(esf_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("showdat.dat", encode_showdat(header, tree))
+
+    show = LightShow()
+    ImportFile(show, esf_path, FileType.ESF3D).parse_sync()
+    steps = {s.cue.number: s for s in show.main_playback.steps if s.cue is not None}
+    st2 = steps[cue2[2][2] / 10000.0]
+    assert st2.wait == pytest.approx(0.0)

@@ -21,7 +21,7 @@ import pathlib
 import zipfile
 from typing import TYPE_CHECKING, Any
 
-from olc.define import MAX_FADER_PER_PAGE, NB_UNIVERSES, UNIVERSES
+from olc.define import MAX_FADER_PAGE, MAX_FADER_PER_PAGE, NB_UNIVERSES, UNIVERSES
 from olc.devices.channel import ChannelType
 from olc.devices.color_pick.gels import lookup_gel, resolve_gel_hex
 from olc.devices.device import compute_focus_point_from_orientation
@@ -63,7 +63,7 @@ from olc.files.eos.personality import (
 )
 from olc.files.eos.wire import decode_showdat
 from olc.show.fader import FaderType
-from olc.show.palette import PaletteCategory
+from olc.show.palette import PaletteCategory, PaletteMode
 
 if TYPE_CHECKING:
     from olc.files.import_file import ImportFile
@@ -718,16 +718,83 @@ def _parse_cue_part_timings(
 def _parse_cue_hang_sec(cue21: object) -> float | None:
     """Extract Hang/Follow time in seconds from ``cue[21]`` if enabled."""
     if (
-        isinstance(cue21, list)
-        and len(cue21) >= 4
-        and isinstance(cue21[2], int)
-        and cue21[2] >= 1
-        and isinstance(cue21[3], list)
-        and len(cue21[3]) >= 4
-        and isinstance(cue21[3][3], (int, float))
+        not isinstance(cue21, list)
+        or len(cue21) < 4
+        or not isinstance(cue21[2], int)
+        or cue21[2] < 1
     ):
-        return float(cue21[3][3]) / 1000.0
+        return None
+    for act in cue21[3:]:
+        if (
+            isinstance(act, list)
+            and len(act) >= 6
+            and act[5] == 1
+            and isinstance(act[3], (int, float))
+        ):
+            return float(act[3]) / 1000.0
     return None
+
+
+def _eos_device_type_key(dev: dict[str, Any] | None) -> str | None:
+    """Compute canonical ``LightingDevice.type_key`` for an Eos device dict."""
+    if not isinstance(dev, dict):
+        return None
+    mode = str(dev.get("mode_name", "")).strip().lower()
+    gdtf = str(dev.get("gdtf_id", "")).strip().lower()
+    if gdtf:
+        return f"gdtf:{gdtf}::{mode}" if mode else f"gdtf:{gdtf}"
+    model = str(dev.get("model", "")).strip().lower()
+    if model:
+        mfr = str(dev.get("manufacturer", "")).strip().lower()
+        base = f"{mfr}:{model}" if mfr else model
+        return f"{base}::{mode}" if mode else base
+    ftype = str(dev.get("fixture_type", "generic")).strip().lower()
+    return f"type:{ftype}"
+
+
+def _parse_palette_by_type_channels(pal7: object) -> set[int]:
+    """Extract By-Type reference channel numbers from ``palette[7]``."""
+    channels: set[int] = set()
+    if (
+        not isinstance(pal7, list)
+        or len(pal7) < 6
+        or not isinstance(pal7[2], int)
+        or pal7[2] <= 0
+    ):
+        return channels
+    for ch_list, _ch_obj in _iter_eos_channel_blocks(pal7):
+        for ch in ch_list:
+            if ch > 0:
+                channels.add(ch)
+    return channels
+
+
+def _parse_fader_config(item: list[Any]) -> list[tuple[int, int, int, int]] | None:
+    """Extract ``(page, fader_nb, target_id, target_type)`` from Eos FaderConfig."""
+    if (
+        len(item) < 35
+        or item[0] != "OBJ"
+        or item[2] != 30
+        or not isinstance(item[3], list)
+        or len(item[3]) < 13
+        or item[3][0] != "OBJ"
+        or item[3][2] != 10
+    ):
+        return None
+    slots: list[tuple[int, int, int, int]] = []
+    for p_idx, page in enumerate(item[3:33], 1):
+        if not isinstance(page, list) or len(page) < 13:
+            continue
+        for f_idx, slot in enumerate(page[3:13], 1):
+            if (
+                isinstance(slot, list)
+                and len(slot) >= 4
+                and isinstance(slot[2], int)
+                and isinstance(slot[3], int)
+                and slot[2] > 0
+            ):
+                slots.append((p_idx, f_idx, slot[2], slot[3]))
+    return slots
 
 
 class Esf3dParser:
@@ -1107,6 +1174,8 @@ class Esf3dParser:
         cuelist_labels: dict[int, str] = {}
         cuelist_order: list[int] = []
         cuelist_start_cues: dict[float, int] = {}
+        fader_config_slots: list[tuple[int, int, int, int]] | None = None
+        submasters_by_num: dict[int, dict[str, Any]] = {}
         raw_effects: list[
             tuple[
                 dict[str, Any],
@@ -1342,15 +1411,37 @@ class Esf3dParser:
                     cat = _classify_palette_category(
                         raw_by_ch, param_names, param_categories
                     )
-                    data.setdefault("palettes", {}).setdefault(cat.value, {})[
-                        pal_num
-                    ] = {
+                    pal_entry: dict[str, Any] = {
                         "category": cat.value,
                         "number": pal_num,
                         "label": label,
                         "channels": pal_channels,
                         "device_values": pal_dev_vals,
                     }
+                    by_type_chs = _parse_palette_by_type_channels(item[7])
+                    if by_type_chs:
+                        bt_ch: dict[str, float] = {}
+                        bt_vals: dict[str, dict[str, Any]] = {}
+                        promoted = False
+                        for ch in sorted(by_type_chs):
+                            tk = _eos_device_type_key(data["devices"].get(ch))
+                            if not tk:
+                                continue
+                            if ch in pal_channels:
+                                bt_ch.setdefault(tk, float(pal_channels[ch]))
+                                promoted = True
+                            if ch in pal_dev_vals:
+                                bt_vals.setdefault(tk, {}).update(
+                                    dict(pal_dev_vals[ch])
+                                )
+                                promoted = True
+                        if promoted:
+                            pal_entry["by_type_channels"] = bt_ch
+                            pal_entry["by_type_values"] = bt_vals
+                            pal_entry["mode"] = PaletteMode.BY_TYPE.value
+                    data.setdefault("palettes", {}).setdefault(cat.value, {})[
+                        pal_num
+                    ] = pal_entry
 
             # Curve: len == 5, item[3] header, item[4] points
             elif (
@@ -1442,7 +1533,7 @@ class Esf3dParser:
                         fader_dict["base_size_scale"] = sz
                     if rt is not None:
                         fader_dict["base_rate_scale"] = rt
-                    data["faders"][(page, fader_nb)] = fader_dict
+                    submasters_by_num[sub_int] = fader_dict
                     if sub_channels or sub_dev_vals:
                         presets_pool = data.setdefault("palettes", {}).setdefault(
                             PaletteCategory.PRESET.value, {}
@@ -1467,13 +1558,17 @@ class Esf3dParser:
                             "channels": sub_channels,
                             "device_values": sub_dev_vals,
                         }
-                    data["faders"][(page, fader_nb)] = {
+                    submasters_by_num[sub_int] = {
                         "page": page,
                         "number": fader_nb,
                         "type": FaderType.PRESET,
                         "contents": sub_num,
                         "label": label,
                     }
+
+            # FaderConfig: len >= 35, item[2] == 30, item[3] is page 1 with 10 slots
+            elif (cfg_slots := _parse_fader_config(item)) is not None:
+                fader_config_slots = cfg_slots
 
             # Effect: len == 27, item[2] is ['OBJ', 1, eff_num*10000, label, ...]
             # Exclude Macros of len == 27 which lack item[24][11].
@@ -1869,3 +1964,49 @@ class Esf3dParser:
 
                 seq["cues"][cue_num] = cue_dict
                 seq["steps"][step_idx] = step_dict
+
+        # Map faders from FaderConfig if present, else sequential fallback
+        if fader_config_slots is not None:
+            presets_pool = data.get("palettes", {}).get(
+                PaletteCategory.PRESET.value, {}
+            )
+            for page, fader_nb, tid, ttype in fader_config_slots:
+                if not (
+                    1 <= page <= MAX_FADER_PAGE and 1 <= fader_nb <= MAX_FADER_PER_PAGE
+                ):
+                    continue
+                if ttype == 8:  # Submaster
+                    if tid in submasters_by_num:
+                        fader_entry = dict(submasters_by_num[tid])
+                        fader_entry["page"] = page
+                        fader_entry["number"] = fader_nb
+                        data["faders"][(page, fader_nb)] = fader_entry
+                    elif float(tid) in presets_pool:
+                        preset_d = presets_pool[float(tid)]
+                        data["faders"][(page, fader_nb)] = {
+                            "page": page,
+                            "number": fader_nb,
+                            "type": FaderType.PRESET,
+                            "contents": float(tid),
+                            "label": str(preset_d.get("label", "")),
+                        }
+                elif ttype == 7:  # CueList
+                    if tid in data["sequences"]:
+                        seq_label = str(data["sequences"][tid].get("label", ""))
+                        data["faders"][(page, fader_nb)] = {
+                            "page": page,
+                            "number": fader_nb,
+                            "type": FaderType.SEQUENCE,
+                            "contents": tid,
+                            "label": seq_label,
+                            "text": seq_label,
+                        }
+                # ttype == 30 (GrandMaster) is ignored: OLC has a dedicated GM
+        else:
+            for sub_int, fader_entry in submasters_by_num.items():
+                page = ((sub_int - 1) // MAX_FADER_PER_PAGE) + 1
+                fader_nb = ((sub_int - 1) % MAX_FADER_PER_PAGE) + 1
+                if 1 <= page <= MAX_FADER_PAGE and 1 <= fader_nb <= MAX_FADER_PER_PAGE:
+                    fader_entry["page"] = page
+                    fader_entry["number"] = fader_nb
+                    data["faders"][(page, fader_nb)] = fader_entry
