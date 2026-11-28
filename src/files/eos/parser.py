@@ -21,7 +21,12 @@ import pathlib
 import zipfile
 from typing import TYPE_CHECKING, Any
 
-from olc.define import MAX_FADER_PAGE, MAX_FADER_PER_PAGE, NB_UNIVERSES, UNIVERSES
+from olc.define import (
+    MAX_ALLOWED_FADER_PAGES,
+    MAX_FADER_PER_PAGE,
+    NB_UNIVERSES,
+    UNIVERSES,
+)
 from olc.devices.channel import ChannelType
 from olc.devices.color_pick.gels import lookup_gel, resolve_gel_hex
 from olc.devices.device import compute_focus_point_from_orientation
@@ -781,7 +786,53 @@ def _parse_fader_config(item: list[Any]) -> list[tuple[int, int, int, int]] | No
         or item[3][2] != 10
     ):
         return None
-    slots: list[tuple[int, int, int, int]] = []
+    tbl = item[-1]
+    if (
+        isinstance(tbl, list)
+        and len(tbl) >= 13
+        and tbl[0] == "OBJ"
+        and isinstance(tbl[2], int)
+        and tbl[2] > 0
+    ):
+        slots: list[tuple[int, int, int, int]] = []
+        k = 10
+        while k + 2 < len(tbl):
+            meta_obj = tbl[k + 1]
+            target_obj = tbl[k + 2]
+            k += 3
+            if not (
+                isinstance(meta_obj, list)
+                and len(meta_obj) >= 3
+                and isinstance(meta_obj[2], list)
+                and len(meta_obj[2]) >= 3
+                and isinstance(meta_obj[2][2], int)
+                and isinstance(target_obj, list)
+                and len(target_obj) >= 8
+                and isinstance(target_obj[2], int)
+            ):
+                continue
+            fader_num = meta_obj[2][2] + 1
+            if fader_num < 1:
+                continue
+            page = ((fader_num - 1) // MAX_FADER_PER_PAGE) + 1
+            fader_nb = ((fader_num - 1) % MAX_FADER_PER_PAGE) + 1
+            raw_kind = target_obj[2]
+            tid = (
+                target_obj[7][2]
+                if isinstance(target_obj[7], list)
+                and len(target_obj[7]) >= 3
+                and isinstance(target_obj[7][2], int)
+                else 0
+            )
+            if raw_kind == 2 and tid > 0:  # Submaster
+                slots.append((page, fader_nb, tid, 8))
+            elif raw_kind == 7 and tid > 0:  # CueList
+                slots.append((page, fader_nb, tid, 7))
+            elif raw_kind == 30:  # GrandMaster
+                slots.append((page, fader_nb, tid or 1, 30))
+        return slots
+
+    slots = []
     for p_idx, page in enumerate(item[3:33], 1):
         if not isinstance(page, list) or len(page) < 13:
             continue
@@ -1972,7 +2023,8 @@ class Esf3dParser:
             )
             for page, fader_nb, tid, ttype in fader_config_slots:
                 if not (
-                    1 <= page <= MAX_FADER_PAGE and 1 <= fader_nb <= MAX_FADER_PER_PAGE
+                    1 <= page <= MAX_ALLOWED_FADER_PAGES
+                    and 1 <= fader_nb <= MAX_FADER_PER_PAGE
                 ):
                     continue
                 if ttype == 8:  # Submaster
@@ -2001,12 +2053,21 @@ class Esf3dParser:
                             "label": seq_label,
                             "text": seq_label,
                         }
-                # ttype == 30 (GrandMaster) is ignored: OLC has a dedicated GM
+                elif ttype == 30:  # GrandMaster
+                    data["faders"][(page, fader_nb)] = {
+                        "page": page,
+                        "number": fader_nb,
+                        "type": FaderType.MAIN,
+                        "contents": None,
+                    }
         else:
             for sub_int, fader_entry in submasters_by_num.items():
                 page = ((sub_int - 1) // MAX_FADER_PER_PAGE) + 1
                 fader_nb = ((sub_int - 1) % MAX_FADER_PER_PAGE) + 1
-                if 1 <= page <= MAX_FADER_PAGE and 1 <= fader_nb <= MAX_FADER_PER_PAGE:
+                if (
+                    1 <= page <= MAX_ALLOWED_FADER_PAGES
+                    and 1 <= fader_nb <= MAX_FADER_PER_PAGE
+                ):
                     fader_entry["page"] = page
                     fader_entry["number"] = fader_nb
                     data["faders"][(page, fader_nb)] = fader_entry

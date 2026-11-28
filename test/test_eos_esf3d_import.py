@@ -1978,7 +1978,41 @@ def test_esf3d_fader_config_pages_and_fallback(tmp_path: pathlib.Path) -> None:
     assert show.fader_bank.get_fader_type(1, 5) == FaderType.SEQUENCE
     assert show.fader_bank.faders[1][5].contents is not None
     assert show.fader_bank.faders[1][5].contents.index == 2
-    assert show.fader_bank.get_fader_type(2, 8) == FaderType.NONE
+    assert show.fader_bank.get_fader_type(2, 8) == FaderType.MAIN
+
+    # Full $FaderDef table in FaderConfig[-1] supports pages > 30 (e.g. page 30 & 42)
+    def _fader_def_entry(idx0: int, raw_kind: int, tid: int) -> list[object]:
+        meta = ["OBJ", 0, ["OBJ", 1, idx0, 0, 0]]
+        target = [
+            "OBJ",
+            0,
+            raw_kind,
+            1,
+            0,
+            None,
+            0,
+            ["OBJ", 0, tid, None, None],
+        ]
+        return [idx0, meta, target]
+
+    full_tbl: list[object] = ["OBJ", 0, 4] + [None] * 7
+    full_tbl.extend(_fader_def_entry(0, 2, 6))  # Page 1 Fader 1 -> Sub 6
+    full_tbl.extend(_fader_def_entry(4, 7, 2))  # Page 1 Fader 5 -> CueList 2
+    full_tbl.extend(_fader_def_entry(299, 30, 1))  # Page 30 Fader 10 -> GM
+    full_tbl.extend(_fader_def_entry(410, 2, 6))  # Page 42 Fader 1 -> Sub 6
+    fader_cfg[-1] = full_tbl
+
+    esf_full = tmp_path / "fader_full_tbl.esf3d"
+    with zipfile.ZipFile(esf_full, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("showdat.dat", encode_showdat(header, tree))
+
+    show_full = LightShow()
+    ImportFile(show_full, esf_full, FileType.ESF3D).parse_sync()
+    assert show_full.fader_bank.max_fader_page >= 42
+    assert show_full.fader_bank.get_fader_type(1, 1) == FaderType.PRESET
+    assert show_full.fader_bank.get_fader_type(1, 5) == FaderType.SEQUENCE
+    assert show_full.fader_bank.get_fader_type(30, 10) == FaderType.MAIN
+    assert show_full.fader_bank.get_fader_type(42, 1) == FaderType.PRESET
 
     # Without FaderConfig, Submaster 6 falls back sequentially to Page 1 Fader 6
     tree[6:] = [it for it in tree[6:] if it is not fader_cfg]
