@@ -774,8 +774,40 @@ def _parse_palette_by_type_channels(pal7: object) -> set[int]:
     return channels
 
 
-def _parse_fader_config(item: list[Any]) -> list[tuple[int, int, int, int]] | None:
-    """Extract ``(page, fader_nb, target_id, target_type)`` from Eos FaderConfig."""
+def _parse_submaster_controls(sub_item: list[Any]) -> list[dict[str, Any]]:
+    """Extract ``$$Control`` slot definitions from ``sub[19][19]``."""
+    if (
+        len(sub_item) <= 19
+        or not isinstance(sub_item[19], list)
+        or len(sub_item[19]) <= 19
+        or not isinstance(sub_item[19][19], list)
+        or len(sub_item[19][19]) < 5
+    ):
+        return []
+    controls: list[dict[str, Any]] = []
+    for ctrl_num, ctrl in enumerate(sub_item[19][19][4:], 1):
+        if (
+            isinstance(ctrl, list)
+            and len(ctrl) >= 8
+            and isinstance(ctrl[2], int)
+            and isinstance(ctrl[6], (int, float))
+            and isinstance(ctrl[7], (int, float))
+        ):
+            controls.append(
+                {
+                    "num": ctrl_num,
+                    "mode": ctrl[2],
+                    "min_pct": float(ctrl[6]),
+                    "max_pct": float(ctrl[7]),
+                }
+            )
+    return controls
+
+
+def _parse_fader_config(
+    item: list[Any],
+) -> list[tuple[int, int, int, int, int]] | None:
+    """Extract ``(page, fader_nb, target_id, target_type, width)`` from FaderConfig."""
     if (
         len(item) < 35
         or item[0] != "OBJ"
@@ -794,7 +826,7 @@ def _parse_fader_config(item: list[Any]) -> list[tuple[int, int, int, int]] | No
         and isinstance(tbl[2], int)
         and tbl[2] > 0
     ):
-        slots: list[tuple[int, int, int, int]] = []
+        slots: list[tuple[int, int, int, int, int]] = []
         k = 10
         while k + 2 < len(tbl):
             meta_obj = tbl[k + 1]
@@ -816,6 +848,17 @@ def _parse_fader_config(item: list[Any]) -> list[tuple[int, int, int, int]] | No
                 continue
             page = ((fader_num - 1) // MAX_FADER_PER_PAGE) + 1
             fader_nb = ((fader_num - 1) % MAX_FADER_PER_PAGE) + 1
+            width = 1
+            if (
+                len(meta_obj) > 19
+                and isinstance(meta_obj[19], list)
+                and len(meta_obj[19]) > 19
+                and isinstance(meta_obj[19][19], list)
+                and len(meta_obj[19][19]) >= 4
+                and isinstance(meta_obj[19][19][3], int)
+                and meta_obj[19][19][3] >= 1
+            ):
+                width = meta_obj[19][19][3]
             raw_kind = target_obj[2]
             tid = (
                 target_obj[7][2]
@@ -825,11 +868,11 @@ def _parse_fader_config(item: list[Any]) -> list[tuple[int, int, int, int]] | No
                 else 0
             )
             if raw_kind == 2 and tid > 0:  # Submaster
-                slots.append((page, fader_nb, tid, 8))
+                slots.append((page, fader_nb, tid, 8, width))
             elif raw_kind == 7 and tid > 0:  # CueList
-                slots.append((page, fader_nb, tid, 7))
+                slots.append((page, fader_nb, tid, 7, width))
             elif raw_kind == 30:  # GrandMaster
-                slots.append((page, fader_nb, tid or 1, 30))
+                slots.append((page, fader_nb, tid or 1, 30, width))
         return slots
 
     slots = []
@@ -844,7 +887,7 @@ def _parse_fader_config(item: list[Any]) -> list[tuple[int, int, int, int]] | No
                 and isinstance(slot[3], int)
                 and slot[2] > 0
             ):
-                slots.append((p_idx, f_idx, slot[2], slot[3]))
+                slots.append((p_idx, f_idx, slot[2], slot[3], 0))
     return slots
 
 
@@ -1225,8 +1268,9 @@ class Esf3dParser:
         cuelist_labels: dict[int, str] = {}
         cuelist_order: list[int] = []
         cuelist_start_cues: dict[float, int] = {}
-        fader_config_slots: list[tuple[int, int, int, int]] | None = None
+        fader_config_slots: list[tuple[int, int, int, int, int]] | None = None
         submasters_by_num: dict[int, dict[str, Any]] = {}
+        submaster_controls: dict[int, list[dict[str, Any]]] = {}
         raw_effects: list[
             tuple[
                 dict[str, Any],
@@ -1585,6 +1629,9 @@ class Esf3dParser:
                     if rt is not None:
                         fader_dict["base_rate_scale"] = rt
                     submasters_by_num[sub_int] = fader_dict
+                    ctrls = _parse_submaster_controls(item)
+                    if ctrls:
+                        submaster_controls[sub_int] = ctrls
                     if sub_channels or sub_dev_vals:
                         presets_pool = data.setdefault("palettes", {}).setdefault(
                             PaletteCategory.PRESET.value, {}
@@ -2021,7 +2068,8 @@ class Esf3dParser:
             presets_pool = data.get("palettes", {}).get(
                 PaletteCategory.PRESET.value, {}
             )
-            for page, fader_nb, tid, ttype in fader_config_slots:
+            max_total_faders = MAX_ALLOWED_FADER_PAGES * MAX_FADER_PER_PAGE
+            for page, fader_nb, tid, ttype, width in fader_config_slots:
                 if not (
                     1 <= page <= MAX_ALLOWED_FADER_PAGES
                     and 1 <= fader_nb <= MAX_FADER_PER_PAGE
@@ -2033,6 +2081,56 @@ class Esf3dParser:
                         fader_entry["page"] = page
                         fader_entry["number"] = fader_nb
                         data["faders"][(page, fader_nb)] = fader_entry
+                        if (
+                            fader_entry.get("type") == FaderType.EFFECT
+                            and tid in submaster_controls
+                        ):
+                            base_fader_num = (page - 1) * MAX_FADER_PER_PAGE + fader_nb
+                            eff_id = fader_entry["contents"]
+                            eff_chans = list(fader_entry.get("effect_channels", []))
+                            base_lbl = str(
+                                fader_entry.get("text")
+                                or fader_entry.get("label")
+                                or ""
+                            ).strip()
+                            for ctrl in submaster_controls[tid]:
+                                ctrl_num = int(ctrl["num"])
+                                mode_id = int(ctrl["mode"])
+                                if ctrl_num < 2 or mode_id not in (1, 2):
+                                    continue
+                                if width > 0 and ctrl_num > width:
+                                    continue
+                                slot_fader_num = base_fader_num + (ctrl_num - 1)
+                                if slot_fader_num > max_total_faders:
+                                    continue
+                                slot_page = (
+                                    (slot_fader_num - 1) // MAX_FADER_PER_PAGE
+                                ) + 1
+                                slot_number = (
+                                    (slot_fader_num - 1) % MAX_FADER_PER_PAGE
+                                ) + 1
+                                ctrl_mode = "rate" if mode_id == 1 else "size"
+                                suffix = "Rate" if mode_id == 1 else "Size"
+                                min_sc = max(0.0, float(ctrl["min_pct"]) / 100.0)
+                                max_sc = max(1.0, float(ctrl["max_pct"]) / 100.0)
+                                lbl = (
+                                    f"{base_lbl} {suffix}".strip()
+                                    if base_lbl
+                                    else f"FX {eff_id:g} {suffix}"
+                                )
+                                data["faders"][(slot_page, slot_number)] = {
+                                    "page": slot_page,
+                                    "number": slot_number,
+                                    "type": FaderType.EFFECT,
+                                    "contents": eff_id,
+                                    "effect_channels": list(eff_chans),
+                                    "control_mode": ctrl_mode,
+                                    "modifier_only": True,
+                                    "min_scale": min_sc,
+                                    "max_scale": max_sc,
+                                    "level": 0.5,
+                                    "text": lbl,
+                                }
                     elif float(tid) in presets_pool:
                         preset_d = presets_pool[float(tid)]
                         data["faders"][(page, fader_nb)] = {

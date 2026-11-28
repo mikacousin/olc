@@ -2060,3 +2060,115 @@ def test_esf3d_cue21_execute_does_not_set_hang(tmp_path: pathlib.Path) -> None:
     steps = {s.cue.number: s for s in show.main_playback.steps if s.cue is not None}
     st2 = steps[cue2[2][2] / 10000.0]
     assert st2.wait == pytest.approx(0.0)
+
+
+def test_esf3d_multi_width_effect_faders(tmp_path: pathlib.Path) -> None:
+    """Multi-width effect submasters expand $$Control 2/3 into Rate/Size faders."""
+    from olc.show.fader import FaderEffect, FaderType
+
+    with zipfile.ZipFile(DATA_DIR / "eos_sample_32.esf3d", "r") as zf:
+        header, tree = decode_showdat(zf.read("showdat.dat"))
+
+    # Minimal synthetic Linear Effect 7 (len == 27, item[24][11] is list)
+    eff7 = (
+        ["OBJ", 0, ["OBJ", 1, 70000, "Chase 7", 0]]
+        + [None] * 21
+        + [
+            ["OBJ", 0, 1] + [None] * 8 + [["OBJ", 0, 0, 100, 0, 1, 1, None]],
+            None,
+            None,
+        ]
+    )
+    assert len(eff7) == 27
+
+    # Submaster 21 starting Effect 7 on ch 1..2 with 3 controls (Master, Rate, Size)
+    eff_ch_block = [
+        "OBJ",
+        0,
+        1,
+        1,
+        0,
+        ["OBJ", 0, 1, 1, ["OBJ", 0, ["OBJ", 0, 70000]], 0, ["OBJ", 1, 1, 0, 0]],
+        1,
+        2,
+    ]
+    eff_scales = ["OBJ", 0, 1, 70000, ["OBJ", 0, 100, 100]]
+    sub19 = (
+        ["OBJ", 0]
+        + [None] * 17
+        + [
+            [
+                "OBJ",
+                0,
+                3,
+                1,
+                ["OBJ", 0, 0, 52, 818, 817, 0, 100, 0, 0, 0],
+                ["OBJ", 0, 1, 822, 822, 822, 0, 200, 0, 0, 0],
+                ["OBJ", 0, 2, 822, 822, 822, 0, 400, 0, 0, 0],
+            ]
+        ]
+    )
+    sub21 = (
+        ["OBJ", 0, ["OBJ", 1, 21, "FX Chase", 0]]
+        + [None] * 13
+        + [["OBJ", 0, 0], eff_ch_block, eff_scales, sub19, ["OBJ", 0, 0]]
+    )
+    assert len(sub21) == 21
+
+    # FaderConfig with full $FaderDef table: $FaderDef 21 (idx0=20, Page 3 Fader 1)
+    # with width=3 (meta[19][19][3] == 3)
+    def _empty_page() -> list[object]:
+        return ["OBJ", 1, 10] + [["OBJ", 1, 0, 8] for _ in range(10)]
+
+    pages = [_empty_page() for _ in range(30)]
+    meta_21: list[object] = (
+        ["OBJ", 0, ["OBJ", 1, 20, 0, 0]]
+        + [None] * 16
+        + [["OBJ", 0] + [None] * 17 + [["OBJ", 0, 3, 3]]]
+    )
+    target_21 = [
+        "OBJ",
+        0,
+        2,
+        1,
+        0,
+        None,
+        0,
+        ["OBJ", 0, 21, None, None],
+    ]
+    full_tbl: list[object] = ["OBJ", 0, 1] + [None] * 7 + [20, meta_21, target_21]
+    fader_cfg = ["OBJ", 0, 30, *pages, 2, 1, 1, 2, 1, full_tbl]
+    assert len(fader_cfg) == 39
+
+    tree[6:] = [
+        it for it in tree[6:] if not (isinstance(it, list) and len(it) == 21)
+    ] + [eff7, sub21, fader_cfg]
+
+    esf_path = tmp_path / "multi_width_fx.esf3d"
+    with zipfile.ZipFile(esf_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("showdat.dat", encode_showdat(header, tree))
+
+    show = LightShow()
+    ImportFile(show, esf_path, FileType.ESF3D).parse_sync()
+
+    assert show.fader_bank.get_fader_type(3, 1) == FaderType.EFFECT
+    assert show.fader_bank.get_fader_type(3, 2) == FaderType.EFFECT
+    assert show.fader_bank.get_fader_type(3, 3) == FaderType.EFFECT
+
+    f1 = show.fader_bank.faders[3][1]
+    f2 = show.fader_bank.faders[3][2]
+    f3 = show.fader_bank.faders[3][3]
+    assert isinstance(f1, FaderEffect) and f1.modifier_only is False
+    assert isinstance(f2, FaderEffect) and f2.modifier_only is True
+    assert f2.control_mode == "rate"
+    assert f2.min_scale == pytest.approx(0.0)
+    assert f2.max_scale == pytest.approx(2.0)
+    assert f2.level == pytest.approx(0.5)
+    assert f2.text.endswith("Rate")
+
+    assert isinstance(f3, FaderEffect) and f3.modifier_only is True
+    assert f3.control_mode == "size"
+    assert f3.min_scale == pytest.approx(0.0)
+    assert f3.max_scale == pytest.approx(4.0)
+    assert f3.level == pytest.approx(0.5)
+    assert f3.text.endswith("Size")
