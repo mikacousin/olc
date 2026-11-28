@@ -17,7 +17,7 @@ from __future__ import annotations
 import typing
 from gettext import gettext as _
 
-from gi.repository import Gtk
+from gi.repository import Gtk, Pango
 
 from olc.core.playback_arbitrator import PlaybackPriority
 from olc.show.fader import (
@@ -368,7 +368,9 @@ class FaderEdit(Gtk.Box):
             )
             vbox.add(button)
             if seq is fader.contents:
-                self.contents_button.set_label(f"{seq.index:g} : {seq.text}")
+                self._set_menubutton_label(
+                    self.contents_button, f"{seq.index:g} : {seq.text}"
+                )
         self._contents_popup(vbox)
 
     def _fader_effect(self) -> None:
@@ -392,7 +394,7 @@ class FaderEdit(Gtk.Box):
             )
             vbox.add(button)
             if eff is fader.contents:
-                self.contents_button.set_label(lbl)
+                self._set_menubutton_label(self.contents_button, lbl)
         self._contents_popup(vbox)
 
         # Control mode selector (Size / Rate / Size+Rate) & Target channels binding
@@ -428,7 +430,7 @@ class FaderEdit(Gtk.Box):
             else "Auto (Sel)"
         )
         self.effect_channels_button = Gtk.MenuButton()
-        self.effect_channels_button.set_label(ch_label)
+        self._set_menubutton_label(self.effect_channels_button, ch_label)
         ch_popover = Gtk.Popover()
         ch_vbox = Gtk.Box(spacing=1, orientation=Gtk.Orientation.VERTICAL)
         ch_vbox.set_border_width(5)
@@ -541,7 +543,7 @@ class FaderEdit(Gtk.Box):
             )
             vbox.add(button)
         cur_lbl = fader.text or f"{fader.master_kind.capitalize()} {fader.master_id}"
-        self.contents_button.set_label(cur_lbl)
+        self._set_menubutton_label(self.contents_button, cur_lbl)
         self._contents_popup(vbox)
 
         self.effect_controls_box = Gtk.Box(
@@ -633,7 +635,7 @@ class FaderEdit(Gtk.Box):
             )
             vbox.add(button)
             if preset is fader.contents:
-                self.contents_button.set_label(lbl)
+                self._set_menubutton_label(self.contents_button, lbl)
         self._contents_popup(vbox)
 
     def _on_type_changed(self, _widget: Gtk.ModelButton, fader_type: FaderType) -> None:
@@ -657,8 +659,7 @@ class FaderEdit(Gtk.Box):
             contents: New contents
         """
         if self.contents_button:
-            # Max label size: 30 characters
-            self.contents_button.set_label(f"{widget.get_label():<.30}")
+            self._set_menubutton_label(self.contents_button, widget.get_label() or "")
         app = self.lightshow.app
         if app is not None:
             app.action_registry.execute(
@@ -755,6 +756,23 @@ class FaderEdit(Gtk.Box):
         self._update_options_ui()
         self.show_all()
 
+    @staticmethod
+    def _set_menubutton_label(
+        button: Gtk.MenuButton, text: str, max_chars: int = 18
+    ) -> None:
+        """Set MenuButton label with end ellipsization, max width, and tooltip."""
+        button.set_label(text)
+        button.set_tooltip_text(text or None)
+        stack: list[Gtk.Widget] = [button]
+        while stack:
+            w = stack.pop()
+            if isinstance(w, Gtk.Label):
+                w.set_ellipsize(Pango.EllipsizeMode.END)
+                w.set_max_width_chars(max_chars)
+                break
+            if isinstance(w, Gtk.Container):
+                stack.extend(w.get_children())
+
     def _contents_popup(self, vbox: Gtk.Box) -> None:
         """Create contents popover
 
@@ -762,7 +780,7 @@ class FaderEdit(Gtk.Box):
             vbox: Popover box
         """
         scrollable = Gtk.ScrolledWindow()
-        scrollable.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrollable.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         scrollable.add(vbox)
         scrollable.show_all()
         popover = Gtk.Popover()
@@ -841,7 +859,7 @@ class FaderTab(Gtk.Box):
         scrollable = Gtk.ScrolledWindow()
         scrollable.set_vexpand(True)
         scrollable.set_hexpand(True)
-        scrollable.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrollable.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         scrollable.add(vbox)
         self.add(scrollable)
 
