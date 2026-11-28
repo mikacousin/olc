@@ -351,7 +351,9 @@ class PatchDeviceAction(Action):
                     address=1,
                     mode_name=self.mode_name,
                 )
-                dev.channels = []
+                for ch_obj in dev.channels:
+                    ch_obj.universe = 0
+                    ch_obj.address = 0
                 patch.restore_device(dev)
             else:
                 patch.patch_device(
@@ -670,7 +672,9 @@ class PatchMoveDeviceAddressAction(Action):
             self._old_device_dict = dev.to_dict()
             self._overwritten_devices = {}
             moved = LightingDevice.from_dict(self._old_device_dict)
-            moved.channels = []
+            for ch_obj in moved.channels:
+                ch_obj.universe = 0
+                ch_obj.address = 0
             patch.unpatch_device(self.device_id)
             patch.restore_device(moved)
             self.app.lightshow.set_modified()

@@ -1157,7 +1157,9 @@ class Esf3dParser:
                     address=dmx_addr if has_dmx else 1,
                 )
                 if not has_dmx:
-                    dev.channels = []
+                    for c_obj in dev.channels:
+                        c_obj.universe = 0
+                        c_obj.address = 0
                 dev.position = position
                 dev.orientation = orientation
                 dev.focus_point = focus_point
@@ -1195,8 +1197,9 @@ class Esf3dParser:
                     data["devices"][ch] = dev_dict
             elif has_dmx:
                 existing_shell = data["devices"].get(ch)
-                if isinstance(existing_shell, dict) and not existing_shell.get(
-                    "channels"
+                if isinstance(existing_shell, dict) and not any(
+                    int(c.get("universe", 0)) > 0 and int(c.get("address", 0)) > 0
+                    for c in existing_shell.get("channels", [])
                 ):
                     data["devices"].pop(ch, None)
                 data["patch"].setdefault(ch, []).append(
@@ -1234,6 +1237,7 @@ class Esf3dParser:
                 and ch not in data["devices"]
                 and ch not in data["patch"]
             ):
+                from olc.devices.channel import Channel, ChannelType
                 from olc.devices.device import FixtureType, LightingDevice
 
                 dim_dev = LightingDevice(
@@ -1242,7 +1246,14 @@ class Esf3dParser:
                     manufacturer="Generic",
                     model="Dimmer",
                     fixture_type=FixtureType.DIMMER,
-                    channels=[],
+                    channels=[
+                        Channel(
+                            channel_type=ChannelType.INTENSITY,
+                            universe=0,
+                            address=0,
+                            label=label or f"Dimmer {ch}",
+                        )
+                    ],
                     position=position,
                     orientation=orientation,
                     focus_point=focus_point,

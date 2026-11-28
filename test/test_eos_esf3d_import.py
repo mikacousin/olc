@@ -1784,13 +1784,17 @@ def test_eos_esf3d_imports_unpatched_channels_and_allows_readdressing(
     assert d701.gel == "L201"
     assert d701.notes == "Spare front"
     assert d701.position == pytest.approx((1.0, -2.0, 5.0))
-    assert d701.channels == []
+    assert d701.is_patched is False
+    assert len(d701.channels) == 1
+    assert all(not c.is_patched for c in d701.channels)
     assert show.patch.is_patched(701) is False
 
     assert d702.label == "Spot Tour"
     assert d702.notes == "FOH truss"
     assert d702.position == pytest.approx((0.0, 0.0, 7.0))
-    assert d702.channels == []
+    assert d702.is_patched is False
+    assert len(d702.channels) > 1
+    assert all(not c.is_patched for c in d702.channels)
     assert d702.model == "Spot_16bit_Anon"
 
     # Re-addressing on arrival preserves metadata and supports Undo/Redo
@@ -1806,7 +1810,7 @@ def test_eos_esf3d_imports_unpatched_channels_and_allows_readdressing(
 
     app.history.undo()
     d701_undo = show.patch.get_device(701)
-    assert d701_undo is not None and d701_undo.channels == []
+    assert d701_undo is not None and d701_undo.is_patched is False
 
     # .olc round-trip preserves unpatched devices
     olc_path = tmp_path / "unpatched_roundtrip.olc"
@@ -1819,7 +1823,8 @@ def test_eos_esf3d_imports_unpatched_channels_and_allows_readdressing(
     r702 = reloaded.patch.get_device(702)
     assert r702 is not None
     assert r702.label == "Spot Tour"
-    assert r702.channels == []
+    assert r702.is_patched is False
+    assert len(r702.channels) > 1
     assert any(c.channel_type is ChannelType.INTENSITY for c in d701_patched.channels)
 
 

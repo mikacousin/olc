@@ -155,6 +155,8 @@ pub struct Fixture {
     pub gel_color: String,
     #[serde(default)]
     pub channels: Vec<DmxChannel>,
+    #[serde(default)]
+    pub virtual_patch: bool,
 }
 
 fn default_beam_angle() -> f32 {

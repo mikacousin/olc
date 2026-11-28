@@ -504,7 +504,9 @@ def build_device_from_definition(
             address=1,
             mode_name=mode_name,
         )
-        device.channels = []
+        for ch_obj in device.channels:
+            ch_obj.universe = 0
+            ch_obj.address = 0
     else:
         univ_index = (dmx_addr - 1) // 512
         if univ_index < 0 or univ_index >= NB_UNIVERSES:

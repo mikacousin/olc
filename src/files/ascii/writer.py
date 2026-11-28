@@ -510,7 +510,7 @@ class AsciiWriter(WriteFile):
         i = 1
         patch = ""
         for channel, dev in self.lightshow.patch.devices.items():
-            if not dev.channels:
+            if not dev.is_patched:
                 continue
             for ch in dev.channels:
                 if ch.channel_type.value != "intensity" or ch.fine or ch.ultra_fine:

@@ -424,6 +424,8 @@ class PatchManager:
         )
 
         for ch in device.channels:
+            if not ch.is_patched:
+                continue
             if ch.universe not in self._grid:
                 self.add_universe(ch.universe)
             self._grid[ch.universe][ch.address - 1] = dev_id
@@ -534,7 +536,7 @@ class PatchManager:
                 self._grid[universe][address - 1] = 0
             if universe in self.universes and self.on_unpatch_cb:
                 self.on_unpatch_cb(self.universes.index(universe), address - 1)
-            if not dev.channels:
+            if not dev.is_patched:
                 self.devices.pop(occupant, None)
             self._numpy_cache_dirty = True
             return occupant
@@ -865,6 +867,8 @@ class PatchManager:
             self.unpatch_device(dev_id)
 
         for ch in device.channels:
+            if not ch.is_patched:
+                continue
             occ = self.get_address_occupant(ch.universe, ch.address)
             if occ is not None and occ != dev_id:
                 self.unpatch_address(ch.universe, ch.address)
@@ -874,7 +878,7 @@ class PatchManager:
 
     def is_patched(self, channel: int) -> bool:
         """Test if channel is patched."""
-        return channel in self.devices and bool(self.devices[channel].channels)
+        return channel in self.devices and self.devices[channel].is_patched
 
     def patch_empty(self) -> None:
         """Set Dimmers patch to Zero."""
@@ -1008,7 +1012,7 @@ class PatchManager:
         # 1. Boolean mask of patched channels (True if patched, False if not)
         mask = np.zeros(MAX_CHANNELS, dtype=bool)
         for dev_id, dev in self.devices.items():
-            if 1 <= dev_id <= MAX_CHANNELS and dev.channels:
+            if 1 <= dev_id <= MAX_CHANNELS and dev.is_patched:
                 mask[dev_id - 1] = True
         self.is_patched_mask = mask
 

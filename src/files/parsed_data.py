@@ -328,15 +328,24 @@ class ParsedData:
             ch_id = int(ch_key)
             if not isinstance(meta, dict) or ch_id in self.lightshow.patch.devices:
                 continue
+            from olc.devices.channel import Channel, ChannelType
             from olc.devices.device import FixtureType
 
+            dim_lbl = str(meta.get("label") or f"Dimmer {ch_id}")
             dim_dev = LightingDevice(
                 fixture_id=ch_id,
-                label=str(meta.get("label") or f"Dimmer {ch_id}"),
+                label=dim_lbl,
                 manufacturer="Generic",
                 model="Dimmer",
                 fixture_type=FixtureType.DIMMER,
-                channels=[],
+                channels=[
+                    Channel(
+                        channel_type=ChannelType.INTENSITY,
+                        universe=0,
+                        address=0,
+                        label=dim_lbl,
+                    )
+                ],
             )
             self._apply_patch_meta_to_device(dim_dev, meta)
             self.lightshow.patch.restore_device(dim_dev)

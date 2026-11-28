@@ -1225,7 +1225,10 @@ class AsciiParser(ReadFile):
                         self.data.setdefault("devices", {})[channel] = device_dict
         elif pers is None or is_dimmer_personality(pers, self.param_types):
             existing_shell = self.data.get("devices", {}).get(channel)
-            if isinstance(existing_shell, dict) and not existing_shell.get("channels"):
+            if isinstance(existing_shell, dict) and not any(
+                int(c.get("universe", 0)) > 0 and int(c.get("address", 0)) > 0
+                for c in existing_shell.get("channels", [])
+            ):
                 self.data["devices"].pop(channel, None)
             univ_index = (dmx_addr - 1) // 512
             if univ_index < NB_UNIVERSES:

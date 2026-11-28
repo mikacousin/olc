@@ -36,6 +36,7 @@ import threading
 from typing import Any, Callable, Iterable
 
 SNAPSHOT_REQUEST = b"patch"
+VIRTUAL_VIZ_UNIVERSE_BASE = 60001
 _POLL_MS = 200
 _DEFAULT_STAGE: dict[str, Any] = {
     "width": 12.0,
@@ -60,11 +61,18 @@ def _vec3_list(val: object, default: tuple[float, float, float]) -> list[float]:
     return [default[0], default[1], default[2]]
 
 
-def _channel_row(ch: Any) -> dict[str, Any]:  # noqa: ANN401
+def _channel_row(
+    ch: Any,  # noqa: ANN401
+    *,
+    universe_override: int | None = None,
+    address_override: int | None = None,
+) -> dict[str, Any]:
+    u_val = universe_override if universe_override is not None else ch.universe
+    a_val = address_override if address_override is not None else ch.address
     row: dict[str, Any] = {
         "type": _enum_value(getattr(ch, "channel_type", None), "generic"),
-        "universe": int(ch.universe),
-        "address": int(ch.address),
+        "universe": int(u_val),
+        "address": int(a_val),
     }
     lbl = getattr(ch, "label", "")
     if lbl:
@@ -106,19 +114,87 @@ def _channel_row(ch: Any) -> dict[str, Any]:  # noqa: ANN401
     return row
 
 
-def _device_row(device: Any) -> dict[str, Any]:  # noqa: ANN401
+def _device_is_patched(device: Any) -> bool:  # noqa: ANN401
+    is_patched = getattr(device, "is_patched", None)
+    if is_patched is not None:
+        return bool(is_patched)
+    return bool(getattr(device, "channels", ()))
+
+
+def allocate_virtual_viz_patch(
+    devices: Iterable[Any],
+) -> tuple[
+    dict[int, tuple[int, int, list[tuple[Any, int, int]]]],
+    list[int],
+]:
+    """Deterministically pack unpatched devices with channels into 60001+ universes."""
+    unpatched = sorted(
+        (
+            d
+            for d in devices
+            if not _device_is_patched(d) and getattr(d, "channels", None)
+        ),
+        key=lambda d: int(getattr(d, "fixture_id", 0)),
+    )
+    alloc_by_dev_id: dict[int, tuple[int, int, list[tuple[Any, int, int]]]] = {}
+    virtual_universes: list[int] = []
+    if not unpatched:
+        return alloc_by_dev_id, virtual_universes
+
+    cur_univ = VIRTUAL_VIZ_UNIVERSE_BASE
+    cur_addr = 1
+    for dev in unpatched:
+        ch_list = list(getattr(dev, "channels", ()))
+        footprint = len(ch_list)
+        if footprint == 0 or footprint > 512:
+            continue
+        if cur_addr + footprint - 1 > 512:
+            cur_univ += 1
+            cur_addr = 1
+        if cur_univ > 65535:
+            break
+        if cur_univ not in virtual_universes:
+            virtual_universes.append(cur_univ)
+        start_addr = cur_addr
+        ch_alloc: list[tuple[Any, int, int]] = []
+        for offset, ch in enumerate(ch_list):
+            ch_alloc.append((ch, cur_univ, start_addr + offset))
+        alloc_by_dev_id[int(dev.fixture_id)] = (cur_univ, start_addr, ch_alloc)
+        cur_addr += footprint
+    return alloc_by_dev_id, virtual_universes
+
+
+def _device_row(
+    device: Any,  # noqa: ANN401
+    virtual_alloc: tuple[int, int, list[tuple[Any, int, int]]] | None = None,
+) -> dict[str, Any]:
     """Describe one LightingDevice for the snapshot."""
     channels = list(getattr(device, "channels", []))
-    if channels:
+    is_virtual = False
+    if virtual_alloc is not None:
+        universe, address, ch_alloc = virtual_alloc
+        footprint = len(ch_alloc)
+        is_virtual = True
+        channel_rows = [
+            _channel_row(ch, universe_override=cu, address_override=ca)
+            for ch, cu, ca in ch_alloc
+        ]
+    elif _device_is_patched(device):
         universe = device.universe
         address = device.address
-        addresses = [ch.address for ch in channels if ch.universe == universe]
+        addresses = [
+            ch.address
+            for ch in channels
+            if getattr(ch, "is_patched", True) and ch.universe == universe
+        ]
         footprint = (max(addresses) - min(addresses) + 1) if addresses else 0
+        channel_rows = [_channel_row(ch) for ch in channels]
     else:
         universe = 0
         address = 0
         footprint = 0
-    return {
+        channel_rows = [_channel_row(ch) for ch in channels]
+    row: dict[str, Any] = {
         "id": device.fixture_id,
         "label": device.label,
         "manufacturer": device.manufacturer,
@@ -143,8 +219,11 @@ def _device_row(device: Any) -> dict[str, Any]:  # noqa: ANN401
             getattr(device, "effective_gel_color", "")
             or getattr(device, "gel_color", "")
         ),
-        "channels": [_channel_row(ch) for ch in channels],
+        "channels": channel_rows,
     }
+    if is_virtual:
+        row["virtual_patch"] = True
+    return row
 
 
 def _stage_dict(stage: object) -> dict[str, Any]:
@@ -162,8 +241,13 @@ def build_snapshot(
     stage: object = None,
     scenery_count: int = 0,
 ) -> bytes:
-    """Serialize patched devices and stage config into snapshot JSON (UTF-8 bytes)."""
-    rows = sorted((_device_row(d) for d in devices), key=lambda r: r["id"])
+    """Serialize patched and virtual-preview devices into snapshot JSON (UTF-8)."""
+    dev_list = list(devices)
+    alloc_by_dev_id, _virt_univs = allocate_virtual_viz_patch(dev_list)
+    rows = sorted(
+        (_device_row(d, alloc_by_dev_id.get(int(d.fixture_id))) for d in dev_list),
+        key=lambda r: r["id"],
+    )
     payload: dict[str, Any] = {
         "version": version,
         "stage": _stage_dict(stage),
@@ -190,12 +274,21 @@ class PatchSnapshotServer:
     ) -> None:
         self._endpoint = f"tcp://{host}:{port}"
         self._snapshot: tuple[int, bytes] = (0, build_snapshot([], 0))
+        self._virtual_routing: tuple[list[tuple[Any, Any, int, int]], list[int]] = (
+            [],
+            [],
+        )
         self._next_version = 1
         self._on_command = on_command
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
         self._error: Exception | None = None
+
+    @property
+    def virtual_routes(self) -> tuple[list[tuple[Any, Any, int, int]], list[int]]:
+        """Return ``(routes, virtual_universes)`` for unpatched preview frames."""
+        return self._virtual_routing
 
     def set_command_handler(
         self, handler: Callable[[dict[str, Any]], dict[str, Any] | bytes] | None
@@ -215,11 +308,21 @@ class PatchSnapshotServer:
         scenery_count: int = 0,
     ) -> int:
         """Rebuild the snapshot from current devices and stage; return version."""
+        dev_list = list(devices)
+        alloc_by_dev_id, virt_univs = allocate_virtual_viz_patch(dev_list)
+        routes: list[tuple[Any, Any, int, int]] = []
+        dev_by_id = {int(d.fixture_id): d for d in dev_list}
+        for dev_id in sorted(alloc_by_dev_id):
+            dev = dev_by_id[dev_id]
+            _, _, ch_alloc = alloc_by_dev_id[dev_id]
+            for ch, vu, va in ch_alloc:
+                routes.append((dev, ch, vu, va - 1))
         version = self._next_version
         self._next_version += 1
+        self._virtual_routing = (routes, virt_univs)
         self._snapshot = (
             version,
-            build_snapshot(devices, version, stage=stage, scenery_count=scenery_count),
+            build_snapshot(dev_list, version, stage=stage, scenery_count=scenery_count),
         )
         return version
 

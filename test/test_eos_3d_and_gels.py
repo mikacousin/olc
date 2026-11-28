@@ -177,4 +177,6 @@ def test_ascii_import_unpatched_channels_preserve_metadata(
     assert d12.manufacturer == "TourBrand"
     assert d12.model == "MovingTour"
     assert d12.position == pytest.approx((1.5, -1.0, 6.5))
-    assert d12.channels == []
+    assert d12.is_patched is False
+    assert len(d12.channels) == 2
+    assert all(not c.is_patched for c in d12.channels)

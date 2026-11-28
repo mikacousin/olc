@@ -233,6 +233,7 @@ class CoreEngine:  # pylint: disable=too-many-instance-attributes,too-many-branc
         self._last_monitor_time = 0.0
         # Patch snapshots for external viewers (REP on monitor_port + 1)
         self._patch_server: PatchSnapshotServer | None = None
+        self._virtual_frames: dict[int, np.ndarray] = {}
 
         if monitor_port is not None:
             try:
@@ -264,6 +265,23 @@ class CoreEngine:  # pylint: disable=too-many-instance-attributes,too-many-branc
         """
         if self._patch_server is not None:
             self._patch_server.update(devices, stage=stage, scenery_count=scenery_count)
+
+    def get_virtual_viz_routes(
+        self,
+    ) -> tuple[list[tuple[Any, Any, int, int]], list[int]]:
+        """Return ``(routes, virtual_universes)`` for unpatched preview devices."""
+        if self._patch_server is None:
+            return [], []
+        return self._patch_server.virtual_routes
+
+    def set_virtual_frames(self, frames: dict[int, np.ndarray]) -> None:
+        """Store ZMQ-only preview frames for unpatched devices (no DMX output)."""
+        copied = {
+            int(uid): np.asarray(arr, dtype=np.uint8).copy()
+            for uid, arr in frames.items()
+        }
+        with self._lock:
+            self._virtual_frames = copied
 
     def set_command_handler(
         self,
@@ -734,6 +752,7 @@ class CoreEngine:  # pylint: disable=too-many-instance-attributes,too-many-branc
             patch_version = (
                 self._patch_server.version if self._patch_server is not None else None
             )
+            virtual_uids = list(self._virtual_frames.keys())
             for uid, slot in self._slots.items():
                 protocols = []
                 if uid in self._map:
@@ -756,6 +775,7 @@ class CoreEngine:  # pylint: disable=too-many-instance-attributes,too-many-branc
                     "frames": self.frame_count,
                     "protocols": protocols,
                     "active_universes": list(self._slots.keys()),
+                    "virtual_universes": virtual_uids,
                 }
                 if patch_version is not None:
                     metadata["patch_version"] = patch_version
@@ -765,6 +785,23 @@ class CoreEngine:  # pylint: disable=too-many-instance-attributes,too-many-branc
                 self._zmq_pub.send_multipart(
                     [topic, meta_bytes, slot.universe.array.tobytes()]
                 )
+
+            if self._virtual_frames:
+                v_meta: dict[str, Any] = {
+                    "hz": self.effective_hz,
+                    "frames": self.frame_count,
+                    "protocols": [],
+                    "active_universes": list(self._slots.keys()),
+                    "virtual_universes": virtual_uids,
+                }
+                if patch_version is not None:
+                    v_meta["patch_version"] = patch_version
+                v_meta_bytes = json.dumps(v_meta).encode("utf-8")
+                for v_uid, v_arr in self._virtual_frames.items():
+                    v_topic = f"viz_universe:{v_uid}".encode("ascii")
+                    self._zmq_pub.send_multipart(
+                        [v_topic, v_meta_bytes, v_arr.tobytes()]
+                    )
 
     def _get_slot(self, uid: int) -> _RuntimeSlot:
         if uid not in self._slots:

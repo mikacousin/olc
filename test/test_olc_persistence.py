@@ -1241,7 +1241,9 @@ def test_olc_persistence_unpatched_devices_and_clear_address(
     app.action_registry.execute("patch.device", 20, fdef, 0, 0, label="Tour Spot 20")
     d20 = app.lightshow.patch.get_device(20)
     assert d20 is not None
-    assert d20.channels == []
+    assert d20.is_patched is False
+    assert len(d20.channels) > 0
+    assert all(not c.is_patched for c in d20.channels)
     assert app.lightshow.patch.is_patched(20) is False
     d20.notes = "US Truss"
     d20.gel = "L201"
@@ -1263,7 +1265,8 @@ def test_olc_persistence_unpatched_devices_and_clear_address(
     app.action_registry.execute("patch.move_device_address", 21, 0, 0)
     d21_cleared = app.lightshow.patch.get_device(21)
     assert d21_cleared is not None
-    assert d21_cleared.channels == []
+    assert d21_cleared.is_patched is False
+    assert len(d21_cleared.channels) == 1
     assert d21_cleared.label == "Front Wash 21"
     assert d21_cleared.notes == "Keep me"
 
@@ -1273,7 +1276,7 @@ def test_olc_persistence_unpatched_devices_and_clear_address(
     assert d21_restored.channels[0].address == 10
     app.history.redo()
     d21_recleared = app.lightshow.patch.get_device(21)
-    assert d21_recleared is not None and d21_recleared.channels == []
+    assert d21_recleared is not None and d21_recleared.is_patched is False
 
     # 3. .olc save & open preserves both unpatched devices
     save_path = tmp_path / "unpatched_show.olc"
@@ -1283,13 +1286,13 @@ def test_olc_persistence_unpatched_devices_and_clear_address(
     app2.action_registry.execute("show.open", str(save_path))
     r20 = app2.lightshow.patch.get_device(20)
     r21 = app2.lightshow.patch.get_device(21)
-    assert r20 is not None and r20.channels == []
+    assert r20 is not None and r20.is_patched is False and len(r20.channels) > 0
     assert r20.label == "Tour Spot 20"
     assert r20.notes == "US Truss"
     assert r20.gel == "L201"
     assert r20.curve_id == 3
     assert r20.position == pytest.approx((1.5, -2.0, 6.0))
-    assert r21 is not None and r21.channels == []
+    assert r21 is not None and r21.is_patched is False and len(r21.channels) == 1
     assert r21.label == "Front Wash 21"
     assert r21.notes == "Keep me"
 
@@ -1318,6 +1321,6 @@ def test_olc_persistence_unpatched_devices_and_clear_address(
     assert r31.curve_id == 2
     assert r31.notes == "Note 31"
     assert r31.gel == "L202"
-    assert r32 is not None and r32.channels == []
+    assert r32 is not None and r32.is_patched is False and len(r32.channels) == 1
     assert r32.label == "Orphan 32"
     assert r32.position == pytest.approx((2.0, 1.0, 5.0))

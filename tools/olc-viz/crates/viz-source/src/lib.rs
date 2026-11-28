@@ -222,6 +222,7 @@ impl SharedState {
                     static_gobo: String::new(),
                     gel: String::new(),
                     gel_color: String::new(),
+                    virtual_patch: false,
                 },
                 Fixture {
                     id: "demo:2".into(),
@@ -248,6 +249,7 @@ impl SharedState {
                         DmxChannel { channel_type: "pan".into(), universe: 1, address: 11, physical_min: Some(-90.0), physical_max: Some(90.0), ..Default::default() },
                         DmxChannel { channel_type: "tilt".into(), universe: 1, address: 12, physical_min: Some(0.0), physical_max: Some(75.0), ..Default::default() },
                     ],
+                    virtual_patch: false,
                 },
                 Fixture {
                     id: "demo:3".into(),
@@ -272,6 +274,7 @@ impl SharedState {
                         DmxChannel { channel_type: "green".into(), universe: 1, address: 15, ..Default::default() },
                         DmxChannel { channel_type: "blue".into(), universe: 1, address: 16, ..Default::default() },
                     ],
+                    virtual_patch: false,
                 },
                 Fixture {
                     id: "demo:4".into(),
@@ -291,6 +294,7 @@ impl SharedState {
                     gel: String::new(),
                     gel_color: String::new(),
                     channels: vec![DmxChannel { channel_type: "intensity".into(), universe: 1, address: 17, ..Default::default() }],
+                    virtual_patch: false,
                 },
             ],
         };
@@ -437,6 +441,8 @@ pub mod zmq {
         #[serde(default)]
         pub active_universes: Vec<u16>,
         #[serde(default)]
+        pub virtual_universes: Vec<u16>,
+        #[serde(default)]
         pub patch_version: Option<u64>,
     }
 
@@ -461,7 +467,11 @@ pub mod zmq {
         if topic == "system" {
             return (meta.status.as_deref() == Some("shutdown")).then_some(Message::Shutdown);
         }
-        let universe: u16 = topic.strip_prefix("universe:")?.parse().ok()?;
+        let universe: u16 = topic
+            .strip_prefix("universe:")
+            .or_else(|| topic.strip_prefix("viz_universe:"))?
+            .parse()
+            .ok()?;
         if meta.deleted {
             return Some(Message::UniverseDeleted { universe });
         }
@@ -519,6 +529,8 @@ pub mod zmq {
         gel_color: String,
         #[serde(default)]
         channels: Vec<DmxChannel>,
+        #[serde(default)]
+        virtual_patch: bool,
     }
 
     fn default_position() -> [f32; 3] {
@@ -574,6 +586,7 @@ pub mod zmq {
                     gel: d.gel,
                     gel_color: d.gel_color,
                     channels: d.channels,
+                    virtual_patch: d.virtual_patch,
                 }
             })
             .collect();
@@ -719,6 +732,7 @@ pub mod zmq {
         let mut sock = ::zeromq::SubSocket::new();
         sock.connect(&cfg.endpoint).await?;
         sock.subscribe("universe:").await?;
+        sock.subscribe("viz_universe:").await?;
         sock.subscribe("system").await?;
 
         let mut patch_seen: Option<u64> = None;
@@ -755,8 +769,12 @@ pub mod zmq {
                             state.set_connected(true);
                             state.set_hz(meta.hz);
                             state.set_universe(universe, frame);
-                            if !meta.active_universes.is_empty() {
-                                state.retain_universes(&meta.active_universes);
+                            if !meta.active_universes.is_empty()
+                                || !meta.virtual_universes.is_empty()
+                            {
+                                let mut keep = meta.active_universes.clone();
+                                keep.extend_from_slice(&meta.virtual_universes);
+                                state.retain_universes(&keep);
                             }
 
                             let wanted = meta.patch_version;
@@ -857,6 +875,37 @@ pub mod zmq {
             assert!(parse(b"universe:x", &meta_json(""), &data).is_none());
             assert!(parse(b"universe:1", b"pas du json", &data).is_none());
             assert!(parse(b"universe:1", &meta_json(""), &data[..100]).is_none());
+        }
+
+        #[test]
+        fn parse_viz_virtual_universe_and_patch() {
+            let data = [42u8; DMX_CHANNELS];
+            let meta = meta_json(r#", "active_universes": [1], "virtual_universes": [60001]"#);
+            let Some(Message::Frame { universe, frame, meta }) =
+                parse(b"viz_universe:60001", &meta, &data)
+            else {
+                panic!("trame virtuelle attendue");
+            };
+            assert_eq!(universe, 60001);
+            assert_eq!(frame[0], 42);
+            assert_eq!(meta.virtual_universes, vec![60001]);
+
+            let snap = br#"{
+                "version": 1,
+                "devices": [{
+                    "id": 701,
+                    "label": "Spot Unpatched",
+                    "universe": 60001,
+                    "address": 1,
+                    "footprint": 1,
+                    "virtual_patch": true,
+                    "channels": [{"type": "intensity", "universe": 60001, "address": 1}]
+                }]
+            }"#;
+            let patch = parse_patch(snap).expect("patch valide");
+            assert_eq!(patch.fixtures.len(), 1);
+            assert!(patch.fixtures[0].virtual_patch);
+            assert_eq!(patch.fixtures[0].address.unwrap().universe, 60001);
         }
 
         #[test]

@@ -244,19 +244,26 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
         return ""
 
     @property
+    def is_patched(self) -> bool:
+        """True if at least one channel has a valid DMX universe and address."""
+        return any(ch.is_patched for ch in self.channels)
+
+    @property
     def universe(self) -> int:
-        """Primary starting DMX universe of this device."""
-        if not self.channels:
-            return 1
-        return min(ch.universe for ch in self.channels)
+        """Primary starting DMX universe of this device (0 if unpatched)."""
+        patched = [ch.universe for ch in self.channels if ch.is_patched]
+        if not patched:
+            return 0
+        return min(patched)
 
     @property
     def address(self) -> int:
-        """Primary starting DMX address of this device."""
-        if not self.channels:
-            return 1
-        u = self.universe
-        return min(ch.address for ch in self.channels if ch.universe == u)
+        """Primary starting DMX address of this device (0 if unpatched)."""
+        patched = [ch for ch in self.channels if ch.is_patched]
+        if not patched:
+            return 0
+        u = min(ch.universe for ch in patched)
+        return min(ch.address for ch in patched if ch.universe == u)
 
     @property
     def fixture_name(self) -> str:
@@ -284,7 +291,8 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
     def _addresses_by_universe(self) -> dict[int, list[int]]:
         by_univ: dict[int, set[int]] = {}
         for ch in self.channels:
-            by_univ.setdefault(ch.universe, set()).add(ch.address)
+            if ch.is_patched:
+                by_univ.setdefault(ch.universe, set()).add(ch.address)
         return {u: sorted(addrs) for u, addrs in sorted(by_univ.items())}
 
     @staticmethod
@@ -307,7 +315,7 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
     @property
     def universe_display_str(self) -> str:
         """Return human-readable universe list (e.g. '1' or '1, 2')."""
-        if not self.channels:
+        if not self.is_patched:
             return "-"
         by_univ = self._addresses_by_universe()
         return ", ".join(str(u) for u in by_univ)
@@ -315,7 +323,7 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
     @property
     def address_range_str(self) -> str:
         """Return human-readable address range string (e.g. '10-17', '10, 25')."""
-        if not self.channels:
+        if not self.is_patched:
             return "-"
         by_univ = self._addresses_by_universe()
         if len(by_univ) == 1:
@@ -401,13 +409,14 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
 
     def universes(self) -> list[int]:
         """List of universes spanned by this device."""
-        return sorted({ch.universe for ch in self.channels})
+        return sorted({ch.universe for ch in self.channels if ch.is_patched})
 
     def channels_by_universe(self) -> dict[int, list[Channel]]:
         """Group channels by universe index."""
         result: dict[int, list[Channel]] = {}
         for ch in self.channels:
-            result.setdefault(ch.universe, []).append(ch)
+            if ch.is_patched:
+                result.setdefault(ch.universe, []).append(ch)
         return {
             u: sorted(chs, key=lambda c: c.address) for u, chs in sorted(result.items())
         }
@@ -1666,11 +1675,17 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
 
     def dmx_values(self) -> dict[tuple[int, int], int]:
         """Return snapshot dictionary {(universe, address): value}."""
-        return {(ch.universe, ch.address): ch.value for ch in self.channels}
+        return {
+            (ch.universe, ch.address): ch.value for ch in self.channels if ch.is_patched
+        }
 
     def dmx_values_for_universe(self, universe: int) -> dict[int, int]:
         """Return snapshot dictionary {address: value} for a given universe."""
-        return {ch.address: ch.value for ch in self.channels if ch.universe == universe}
+        return {
+            ch.address: ch.value
+            for ch in self.channels
+            if ch.is_patched and ch.universe == universe
+        }
 
     def osc_address(self, sub_path: str = "") -> str:
         """Build OSC address path for this fixture."""

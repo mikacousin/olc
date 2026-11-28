@@ -322,12 +322,18 @@ class Channel:  # pylint: disable=too-many-instance-attributes, too-many-public-
     merge_mode: Optional[MergeMode] = None
 
     def __post_init__(self) -> None:
-        DmxAddress(self.universe, self.address)  # Validate address bounds
+        if not (self.universe == 0 and self.address == 0):
+            DmxAddress(self.universe, self.address)  # Validate address bounds
         self.label = self.label or self.channel_type.value
         if self.merge_mode is None:
             self.merge_mode = get_default_merge_mode(self.channel_type)
         self._validate_ranges()
         self._clamp()
+
+    @property
+    def is_patched(self) -> bool:
+        """True if this channel has a valid DMX universe (>=1) and address (1..512)."""
+        return self.universe >= 1 and 1 <= self.address <= 512
 
     @property
     def is_htp(self) -> bool:
@@ -381,8 +387,10 @@ class Channel:  # pylint: disable=too-many-instance-attributes, too-many-public-
         return self
 
     @property
-    def dmx_address(self) -> DmxAddress:
-        """Return the DmxAddress coordinate."""
+    def dmx_address(self) -> DmxAddress | str:
+        """Return the DmxAddress coordinate or '[unpatched]'."""
+        if not self.is_patched:
+            return "[unpatched]"
         return DmxAddress(self.universe, self.address)
 
     @property

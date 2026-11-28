@@ -416,7 +416,113 @@ class Dmx:
                         if u_idx < len(self.frame) and 1 <= out <= 512:
                             self.frame[u_idx][out - 1] = level
 
+            self._push_virtual_viz_frames(
+                composite, intensity_mult, gm_exempt_arr, park_mgr
+            )
+
         self.send()
+
+    @staticmethod
+    def _eval_curve_scalar(curve: object, lvl: float) -> float:
+        arr_lvl = np.array([lvl], dtype=np.float64)
+        eval_fn = getattr(curve, "evaluate_normalized", None)
+        if callable(eval_fn):
+            try:
+                res = eval_fn(arr_lvl)
+                if isinstance(res, np.ndarray):
+                    return float(res[0])
+                if isinstance(res, (int, float)):
+                    return float(res)
+            except NotImplementedError:
+                pass
+        idx8 = int(round(max(0.0, min(1.0, lvl)) * 255.0))
+        values_arr = getattr(curve, "values_array", None)
+        if values_arr is not None:
+            return float(values_arr[idx8]) / 255.0
+        return lvl
+
+    def _push_virtual_viz_frames(
+        self,
+        composite: np.ndarray,
+        intensity_mult: float,
+        gm_exempt_arr: np.ndarray | None,
+        park_mgr: object,
+    ) -> None:
+        """Build ZMQ-only preview frames for unpatched devices with channels."""
+        app = self.lightshow.app
+        engine = getattr(app, "engine", None) if app is not None else None
+        get_routes = (
+            getattr(engine, "get_virtual_viz_routes", None)
+            if engine is not None
+            else None
+        )
+        set_vframes = (
+            getattr(engine, "set_virtual_frames", None) if engine is not None else None
+        )
+        if not callable(get_routes) or not callable(set_vframes):
+            return
+        res = get_routes()
+        if not isinstance(res, tuple) or len(res) != 2:
+            return
+        routes, virt_univs = res
+        if not virt_univs:
+            set_vframes({})
+            return
+
+        from olc.devices.channel import ChannelType  # pylint: disable=import-outside-toplevel
+        from olc.devices.device import FixtureType  # pylint: disable=import-outside-toplevel
+
+        frames: dict[int, np.ndarray] = {
+            vu: np.zeros(512, dtype=np.uint8) for vu in virt_univs
+        }
+        for dev, ch, v_uid, v_idx in routes:
+            if v_uid not in frames or not (0 <= v_idx < 512):
+                continue
+            is_conv_dimmer = (
+                dev.fixture_type == FixtureType.DIMMER
+                and not dev.has_16bit_dimmer
+                and not dev.has_24bit_dimmer
+                and ch.channel_type == ChannelType.INTENSITY
+                and not ch.fine
+                and not ch.ultra_fine
+            )
+            if is_conv_dimmer:
+                dev_id = int(dev.fixture_id)
+                raw_lvl = (
+                    float(composite[dev_id - 1])
+                    if 1 <= dev_id <= len(composite)
+                    else 0.0
+                )
+                curve = (
+                    self.lightshow.curves.get_curve(dev.curve_id)
+                    if dev.curve_id
+                    else None
+                )
+                if curve is not None:
+                    raw_lvl = self._eval_curve_scalar(curve, raw_lvl)
+                if isinstance(park_mgr, ParkManager) and park_mgr.is_channel_parked(
+                    dev_id
+                ):
+                    scaled_lvl = raw_lvl
+                else:
+                    scaled_lvl = raw_lvl * intensity_mult
+                    if (
+                        gm_exempt_arr is not None
+                        and 1 <= dev_id <= len(gm_exempt_arr)
+                        and gm_exempt_arr[dev_id - 1] > 0.0
+                    ):
+                        gm_lvl = float(gm_exempt_arr[dev_id - 1])
+                        if curve is not None:
+                            gm_lvl = self._eval_curve_scalar(curve, gm_lvl)
+                        scaled_lvl = max(scaled_lvl, gm_lvl)
+                val = int(round(max(0.0, min(1.0, scaled_lvl)) * 255.0))
+            else:
+                raw_v = float(ch.value)
+                if getattr(ch, "is_htp", False):
+                    raw_v = round(raw_v * intensity_mult)
+                val = max(0, min(255, int(raw_v)))
+            frames[v_uid][v_idx] = val
+        set_vframes(frames)
 
     def send(self) -> None:
         """Send DMX values to CoreEngine and emit output/channel update events."""

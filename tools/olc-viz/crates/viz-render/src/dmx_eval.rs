@@ -600,6 +600,7 @@ mod tests {
                         ..Default::default()
                     },
                 ],
+                virtual_patch: false,
             }],
         };
 
@@ -673,6 +674,7 @@ mod tests {
                     ch_simple("gobo_wheel", "Gobo2", 4, w2_ranges),
                     ch_simple("gobo_wheel", "Gobo2WheelIndex", 5, vec![]),
                 ],
+                virtual_patch: false,
             }],
         };
 
@@ -739,6 +741,7 @@ mod tests {
                     ch_simple("generic", "gobo_index/speed_2", 5, vec![]),
                     ch_simple("generic", "beam_fx_index/speed", 6, vec![]),
                 ],
+                virtual_patch: false,
             }],
         };
 
@@ -775,6 +778,7 @@ mod tests {
             gel: String::new(),
             gel_color: gel_color.into(),
             channels: vec![ch_simple("intensity", "intens", ch as u16, vec![])],
+            virtual_patch: false,
         };
         let patch = Patch {
             version: 1,
@@ -846,6 +850,7 @@ mod tests {
                     ch_simple("generic", "Gobo1Pos", 3, pos_ranges),
                     pos_fine,
                 ],
+                virtual_patch: false,
             }],
         };
 
@@ -933,6 +938,7 @@ mod tests {
                 ch_simple("intensity", "Intens", 1, vec![]),
                 ch_simple("strobe", "Shutter", 2, strobe_ranges.clone()),
             ],
+            virtual_patch: false,
         };
 
         let patch = Patch {
@@ -1025,6 +1031,7 @@ mod tests {
                         ..Default::default()
                     },
                 ],
+                virtual_patch: false,
             }],
         };
 
@@ -1081,6 +1088,7 @@ mod tests {
                             ..Default::default()
                         },
                     ],
+                    virtual_patch: false,
                 },
                 Fixture {
                     id: "olc:21".into(),
@@ -1117,6 +1125,7 @@ mod tests {
                             ..Default::default()
                         },
                     ],
+                    virtual_patch: false,
                 },
             ],
         };

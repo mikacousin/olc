@@ -479,3 +479,97 @@ def test_snapshot_gobo_ranges_static_gobo_and_get_gobo_command() -> None:
         sock.close()
         ctx.term()
         engine.stop()
+
+
+def test_unpatched_devices_get_virtual_viz_universes_and_frames() -> None:
+    """Unpatched devices with channels get 60001+ virtual universes and ZMQ frames."""
+    from unittest.mock import MagicMock
+
+    from olc.core.app import CoreApplication
+    from olc.devices.channel import Channel, ChannelType, FixtureType
+    from olc.devices.device import LightingDevice
+    from olc.dmx_engine.patch_snapshot import VIRTUAL_VIZ_UNIVERSE_BASE
+
+    port = _free_port() - 1
+    app = CoreApplication(MagicMock())
+
+    # 1. Unpatched moving head (3 channels) + unpatched dimmer (1 channel)
+    mover = LightingDevice(
+        fixture_id=10,
+        label="Unpatched Spot",
+        fixture_type=FixtureType.MOVING_HEAD,
+        channels=[
+            Channel(ChannelType.INTENSITY, 0, 0),
+            Channel(ChannelType.PAN, 0, 0, physical_min=-270.0, physical_max=270.0),
+            Channel(ChannelType.RED, 0, 0),
+        ],
+    )
+    dim = LightingDevice(
+        fixture_id=20,
+        label="Unpatched Dim",
+        fixture_type=FixtureType.DIMMER,
+        channels=[Channel(ChannelType.INTENSITY, 0, 0)],
+    )
+    # 2. Large unpatched filler (510 channels) to test overflow into 60002
+    filler = LightingDevice(
+        fixture_id=30,
+        label="Matrix Filler",
+        fixture_type=FixtureType.GENERIC,
+        channels=[Channel(ChannelType.GENERIC, 0, 0) for _ in range(510)],
+    )
+    app.lightshow.patch.restore_device(mover)
+    app.lightshow.patch.restore_device(dim)
+    app.lightshow.patch.restore_device(filler)
+
+    engine = app.init_engine(monitor_port=port, no_listen=True, no_transmit=True)
+    snap = json.loads(build_snapshot(app.lightshow.patch.devices.values(), version=1))
+    by_id = {d["id"]: d for d in snap["devices"]}
+
+    assert by_id[10]["virtual_patch"] is True
+    assert by_id[10]["universe"] == VIRTUAL_VIZ_UNIVERSE_BASE
+    assert by_id[10]["address"] == 1
+    assert by_id[10]["footprint"] == 3
+    assert [(c["universe"], c["address"]) for c in by_id[10]["channels"]] == [
+        (VIRTUAL_VIZ_UNIVERSE_BASE, 1),
+        (VIRTUAL_VIZ_UNIVERSE_BASE, 2),
+        (VIRTUAL_VIZ_UNIVERSE_BASE, 3),
+    ]
+
+    assert by_id[20]["virtual_patch"] is True
+    assert by_id[20]["universe"] == VIRTUAL_VIZ_UNIVERSE_BASE
+    assert by_id[20]["address"] == 4
+
+    # 4 + 510 > 512, so filler spills cleanly to 60002:1
+    assert by_id[30]["virtual_patch"] is True
+    assert by_id[30]["universe"] == VIRTUAL_VIZ_UNIVERSE_BASE + 1
+    assert by_id[30]["address"] == 1
+
+    # Drive channels via OLC and run Dmx.set_levels()
+    mover.set_intensity(1.0)
+    mover.channels[1].set_value(200)
+    mover.channels[2].set_value(180)
+    from olc.core.dmx_backend import DMXBackend
+
+    app.backend = DMXBackend(app.lightshow)
+    dmx = app.backend.dmx
+    dmx.levels["user"][19] = 0.5  # ch 20 at 50%
+    dmx.set_levels()
+
+    vframes = engine._virtual_frames  # pylint: disable=protected-access
+    assert VIRTUAL_VIZ_UNIVERSE_BASE in vframes
+    assert VIRTUAL_VIZ_UNIVERSE_BASE + 1 in vframes
+    assert int(vframes[VIRTUAL_VIZ_UNIVERSE_BASE][0]) == 255
+    assert int(vframes[VIRTUAL_VIZ_UNIVERSE_BASE][1]) == 200
+    assert int(vframes[VIRTUAL_VIZ_UNIVERSE_BASE][2]) == 180
+    assert int(vframes[VIRTUAL_VIZ_UNIVERSE_BASE][3]) == 128
+    # Physical universe 1 must remain untouched (all zeros)
+    assert not any(dmx.frame[0])
+
+    # Re-addressing ch 20 to real DMX 1/10 removes it from virtual patch
+    app.action_registry.execute("patch.move_device_address", 20, 1, 10)
+    snap2 = json.loads(build_snapshot(app.lightshow.patch.devices.values(), version=2))
+    by_id2 = {d["id"]: d for d in snap2["devices"]}
+    assert "virtual_patch" not in by_id2[20]
+    assert by_id2[20]["universe"] == 1
+    assert by_id2[20]["address"] == 10
+    engine.stop()

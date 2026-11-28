@@ -992,7 +992,7 @@ def build_live_channel_snapshot(  # pylint: disable=too-many-locals, too-many-br
     lightshow = app.lightshow
     patch = getattr(lightshow, "patch", None)
     dev = patch.devices.get(ch) if patch is not None else None
-    is_patched = dev is not None and bool(getattr(dev, "channels", ()))
+    is_patched = dev is not None and bool(getattr(dev, "is_patched", False))
     is_selected = ch in getattr(app, "selected_channels", ())
 
     park_mgr = getattr(lightshow, "park", None)
@@ -1223,7 +1223,7 @@ def _build_static_snapshot_from_state(  # pylint: disable=too-many-locals, too-m
     """Assemble a static Cue or Sequence step ChannelDisplaySnapshot."""
     patch = getattr(lightshow, "patch", None)
     dev = patch.devices.get(ch) if patch is not None else None
-    is_patched = dev is not None and bool(getattr(dev, "channels", ()))
+    is_patched = dev is not None and bool(getattr(dev, "is_patched", False))
     palettes = getattr(lightshow, "palettes", None)
 
     if override_level is not None and float(override_level) >= 0.0:
