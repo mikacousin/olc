@@ -670,6 +670,21 @@ class PatchManager:
             force=force,
         )
         new_dev.curve_id = curve_id
+        if old_dev is not None:
+            new_dev.position = old_dev.position
+            new_dev.focus_point = old_dev.focus_point
+            new_dev.orientation = old_dev.orientation
+            new_dev.beam_angle = old_dev.beam_angle
+            new_dev.gel = old_dev.gel
+            new_dev.gel_color = old_dev.gel_color
+            new_dev.static_gobo = old_dev.static_gobo
+            new_dev.notes = old_dev.notes
+            new_dev.group = old_dev.group
+            new_dev.set_pan_tilt_options(
+                invert_pan=old_dev.is_pan_inverted,
+                invert_tilt=old_dev.is_tilt_inverted,
+                swap_pan_tilt=old_dev.swap_pan_tilt,
+            )
 
         self.last_exchange_warnings = self.check_clamped_cue_parameters(
             device_id, new_fixture_def, mode.name

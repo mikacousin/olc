@@ -410,6 +410,69 @@ def test_fixture_exchange_clamping_warning() -> None:
     assert new_dev.pan_degrees == pytest.approx(180.0)
 
 
+def test_exchange_fixture_preserves_3d_and_rigging_metadata() -> None:
+    """Exchanging a fixture preserves 3D coordinates, gel, notes, and P/T options."""
+    from olc.devices.channel import ChannelType, FixtureType
+    from olc.devices.fixture import (
+        ChannelDefinition,
+        DmxModeDefinition,
+        FixtureDefinition,
+    )
+
+    pm = PatchManager(universes=[1])
+
+    def _make_spot(model: str) -> FixtureDefinition:
+        mode = DmxModeDefinition(
+            name="3ch",
+            channel_defs=[
+                ChannelDefinition(ChannelType.INTENSITY, offset=0),
+                ChannelDefinition(
+                    ChannelType.PAN, offset=1, physical_min=-270.0, physical_max=270.0
+                ),
+                ChannelDefinition(
+                    ChannelType.TILT, offset=2, physical_min=-135.0, physical_max=135.0
+                ),
+            ],
+        )
+        return FixtureDefinition(
+            manufacturer="Generic",
+            model=model,
+            fixture_type=FixtureType.MOVING_HEAD,
+            dmx_modes=[mode],
+        )
+
+    old_fdef = _make_spot("OldSpot")
+    new_fdef = _make_spot("NewSpot")
+
+    dev = pm.patch_device(1, old_fdef, universe=1, address=1, label="Face 1")
+    dev.position = (2.5, -3.0, 6.2)
+    dev.focus_point = (0.5, 1.0, 1.6)
+    dev.orientation = (15.0, -5.0, 0.0)
+    dev.beam_angle = 32.0
+    dev.gel = "L201"
+    dev.gel_color = "#88bbff"
+    dev.static_gobo = "breakup"
+    dev.notes = "Pont 1 jardin"
+    dev.group = "Faces"
+    dev.set_pan_tilt_options(invert_pan=True, invert_tilt=False, swap_pan_tilt=True)
+
+    exchanged = pm.exchange_fixture(1, new_fdef, force=True)
+    assert exchanged.model == "NewSpot"
+    assert exchanged.label == "Face 1"
+    assert exchanged.position == pytest.approx((2.5, -3.0, 6.2))
+    assert exchanged.focus_point == pytest.approx((0.5, 1.0, 1.6))
+    assert exchanged.orientation == pytest.approx((15.0, -5.0, 0.0))
+    assert exchanged.beam_angle == pytest.approx(32.0)
+    assert exchanged.gel == "L201"
+    assert exchanged.gel_color == "#88bbff"
+    assert exchanged.static_gobo == "breakup"
+    assert exchanged.notes == "Pont 1 jardin"
+    assert exchanged.group == "Faces"
+    assert exchanged.is_pan_inverted is True
+    assert exchanged.is_tilt_inverted is False
+    assert exchanged.swap_pan_tilt is True
+
+
 def test_address_parameter_info_dimmer_8bit() -> None:
     """Test get_address_parameter_info for standard 8-bit dimmer."""
     pm = PatchManager(universes=[1])
