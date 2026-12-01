@@ -11,6 +11,8 @@ if cargo.found() and not viz_opt.disabled()
     'Cargo.lock',
     'crates/viz-core/Cargo.toml',
     'crates/viz-core/src/lib.rs',
+    'crates/viz-export/Cargo.toml',
+    'crates/viz-export/src/lib.rs',
     'crates/viz-mvr/Cargo.toml',
     'crates/viz-mvr/src/lib.rs',
     'crates/viz-mvr/src/gdtf_mesh.rs',

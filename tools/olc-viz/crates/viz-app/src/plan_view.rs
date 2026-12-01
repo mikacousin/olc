@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use eframe::egui;
 use viz_core::{Fixture, FixtureType, Patch, SceneryMesh, Stage};
+pub use viz_export::PlanProjection;
 use viz_render::dmx_eval::ResolvedFixture;
 use viz_render::math::parse_hex_color;
 
@@ -59,24 +60,37 @@ impl PlanCamera {
     }
 
     /// Frame the stage and all fixtures comfortably inside `rect`.
-    pub fn fit_scene(&mut self, stage: &Stage, fixtures: &[Fixture], rect: egui::Rect) {
-        let mut min_x = -stage.width * 0.5;
-        let mut max_x = stage.width * 0.5;
-        let mut min_y = -stage.depth * 0.5;
-        let mut max_y = stage.depth * 0.5;
+    pub fn fit_scene(
+        &mut self,
+        stage: &Stage,
+        fixtures: &[Fixture],
+        proj: PlanProjection,
+        rect: egui::Rect,
+    ) {
+        let (mut min_u, mut max_u, mut min_v, mut max_v) = match proj {
+            PlanProjection::Top => (
+                -stage.width * 0.5,
+                stage.width * 0.5,
+                -stage.depth * 0.5,
+                stage.depth * 0.5,
+            ),
+            PlanProjection::Front => (-stage.width * 0.5, stage.width * 0.5, 0.0, 8.0),
+            PlanProjection::Side => (-stage.depth * 0.5, stage.depth * 0.5, 0.0, 8.0),
+        };
         for f in fixtures {
-            min_x = min_x.min(f.position.x - 0.5);
-            max_x = max_x.max(f.position.x + 0.5);
-            min_y = min_y.min(f.position.y - 0.5);
-            max_y = max_y.max(f.position.y + 0.5);
+            let uv = proj.project([f.position.x, f.position.y, f.position.z]);
+            min_u = min_u.min(uv[0] - 0.5);
+            max_u = max_u.max(uv[0] + 0.5);
+            min_v = min_v.min(uv[1] - 0.5);
+            max_v = max_v.max(uv[1] + 0.5);
         }
-        let span_x = (max_x - min_x).max(2.0);
-        let span_y = (max_y - min_y).max(2.0);
-        self.center = [(min_x + max_x) * 0.5, (min_y + max_y) * 0.5];
+        let span_u = (max_u - min_u).max(2.0);
+        let span_v = (max_v - min_v).max(2.0);
+        self.center = [(min_u + max_u) * 0.5, (min_v + max_v) * 0.5];
         let avail_w = (rect.width() * 0.85).max(50.0);
         let avail_h = (rect.height() * 0.85).max(50.0);
-        self.pixels_per_meter = (avail_w / span_x)
-            .min(avail_h / span_y)
+        self.pixels_per_meter = (avail_w / span_u)
+            .min(avail_h / span_v)
             .clamp(MIN_PPM, MAX_PPM);
     }
 }
@@ -148,6 +162,7 @@ pub enum PlanAction {
 /// Display options for the 2D lighting plan (Vectorworks Label Legend style).
 #[derive(Debug, Clone)]
 pub struct PlanSettings {
+    pub projection: PlanProjection,
     pub tool: PlanTool,
     pub snap: SnapStep,
     pub paper_theme: bool,
@@ -165,6 +180,7 @@ pub struct PlanSettings {
 impl Default for PlanSettings {
     fn default() -> Self {
         Self {
+            projection: PlanProjection::Top,
             tool: PlanTool::SelectMove,
             snap: SnapStep::Q25,
             paper_theme: true,
@@ -198,42 +214,44 @@ pub fn snap_world_point(pt: [f32; 2], step: SnapStep, alt_held: bool) -> [f32; 2
     }
 }
 
-/// Softly align a dragged fixture's (x, y) to stage axes (CL/PL) or other fixtures.
+/// Softly align a dragged fixture's projected `(u, v)` to stage axes or other fixtures.
 pub fn find_alignment_guides(
     moving_id: u32,
     pt: [f32; 2],
     fixtures: &[Fixture],
+    proj: PlanProjection,
     tolerance_m: f32,
 ) -> ([f32; 2], Option<f32>, Option<f32>) {
-    let mut best_x: Option<(f32, f32)> = None;
-    let mut best_y: Option<(f32, f32)> = None;
+    let mut best_u: Option<(f32, f32)> = None;
+    let mut best_v: Option<(f32, f32)> = None;
 
-    let mut check_x = |cand: f32| {
+    let mut check_u = |cand: f32| {
         let d = (pt[0] - cand).abs();
-        if d <= tolerance_m && best_x.is_none_or(|(_, bd)| d < bd) {
-            best_x = Some((cand, d));
+        if d <= tolerance_m && best_u.is_none_or(|(_, bd)| d < bd) {
+            best_u = Some((cand, d));
         }
     };
-    let mut check_y = |cand: f32| {
+    let mut check_v = |cand: f32| {
         let d = (pt[1] - cand).abs();
-        if d <= tolerance_m && best_y.is_none_or(|(_, bd)| d < bd) {
-            best_y = Some((cand, d));
+        if d <= tolerance_m && best_v.is_none_or(|(_, bd)| d < bd) {
+            best_v = Some((cand, d));
         }
     };
 
-    check_x(0.0);
-    check_y(0.0);
+    check_u(0.0);
+    check_v(0.0);
     for f in fixtures {
         if f.channel == Some(moving_id) {
             continue;
         }
-        check_x(f.position.x);
-        check_y(f.position.y);
+        let uv = proj.project([f.position.x, f.position.y, f.position.z]);
+        check_u(uv[0]);
+        check_v(uv[1]);
     }
 
-    let gx = best_x.map(|(v, _)| v);
-    let gy = best_y.map(|(v, _)| v);
-    ([gx.unwrap_or(pt[0]), gy.unwrap_or(pt[1])], gx, gy)
+    let gu = best_u.map(|(v, _)| v);
+    let gv = best_v.map(|(v, _)| v);
+    ([gu.unwrap_or(pt[0]), gv.unwrap_or(pt[1])], gu, gv)
 }
 
 /// Auto-detected horizontal hanging pipe / truss inferred from fixture positions.
@@ -403,17 +421,20 @@ impl PlanPalette {
     }
 }
 
-/// Compute horizontal aiming angle in screen space (0 = pointing downstage / +screen Y).
-fn fixture_plan_angle(f: &Fixture) -> f32 {
-    let dx = f.focus_point.x - f.position.x;
-    let dy = f.focus_point.y - f.position.y;
-    if dx * dx + dy * dy > 0.01 {
-        // Screen +X = world +X, screen +Y = world -Y
-        let sx = dx;
-        let sy = -dy;
+/// Compute aiming angle in screen space (0 = pointing +screen Y / down).
+fn fixture_plan_angle(f: &Fixture, proj: PlanProjection) -> f32 {
+    let p = proj.project([f.position.x, f.position.y, f.position.z]);
+    let t = proj.project([f.focus_point.x, f.focus_point.y, f.focus_point.z]);
+    let du = t[0] - p[0];
+    let dv = t[1] - p[1];
+    if du * du + dv * dv > 0.01 {
+        let sx = du;
+        let sy = -dv;
         sy.atan2(sx) - std::f32::consts::FRAC_PI_2
-    } else {
+    } else if proj == PlanProjection::Top {
         -f.orientation.yaw.to_radians()
+    } else {
+        0.0
     }
 }
 
@@ -517,15 +538,17 @@ fn pick_fixture_at(
     camera: &PlanCamera,
     rect: egui::Rect,
     fixtures: &[Fixture],
+    proj: PlanProjection,
     max_dist_px: f32,
 ) -> Option<(u32, [f32; 3])> {
     let mut best: Option<(u32, [f32; 3], f32)> = None;
     for f in fixtures {
         if let Some(ch) = f.channel {
-            let sp = camera.world_to_screen([f.position.x, f.position.y], rect);
+            let p3 = [f.position.x, f.position.y, f.position.z];
+            let sp = camera.world_to_screen(proj.project(p3), rect);
             let d = sp.distance(pos);
             if d < max_dist_px && best.is_none_or(|(_, _, bd)| d < bd) {
-                best = Some((ch, [f.position.x, f.position.y, f.position.z], d));
+                best = Some((ch, p3, d));
             }
         }
     }
@@ -569,10 +592,11 @@ pub fn show_plan_2d(
     selected_fixture: &mut Option<u32>,
     fit_requested: &mut bool,
 ) -> Option<PlanAction> {
+    let proj = settings.projection;
     let avail = ui.available_size();
     let (rect, response) = ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
     if *fit_requested {
-        camera.fit_scene(&patch.stage, &patch.fixtures, rect);
+        camera.fit_scene(&patch.stage, &patch.fixtures, proj, rect);
         *fit_requested = false;
     }
 
@@ -592,7 +616,7 @@ pub fn show_plan_2d(
                 if response.drag_started_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
                         if let Some((ch, orig_pos)) =
-                            pick_fixture_at(pos, camera, rect, &patch.fixtures, 22.0)
+                            pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0)
                         {
                             *selected_fixture = Some(ch);
                             state.dragging_fixture = Some((ch, orig_pos));
@@ -607,9 +631,9 @@ pub fn show_plan_2d(
                             let (aligned, gx, gy) = if alt_held {
                                 (snapped, None, None)
                             } else {
-                                find_alignment_guides(dev_id, snapped, &patch.fixtures, 0.12)
+                                find_alignment_guides(dev_id, snapped, &patch.fixtures, proj, 0.12)
                             };
-                            let next_pos = [aligned[0], aligned[1], orig_pos[2]];
+                            let next_pos = proj.unproject(aligned, orig_pos);
                             state.dragging_fixture = Some((dev_id, next_pos));
                             state.align_guides = (gx, gy);
                             action = Some(PlanAction::SetPosition {
@@ -635,18 +659,27 @@ pub fn show_plan_2d(
                 if response.clicked_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
                         *selected_fixture =
-                            pick_fixture_at(pos, camera, rect, &patch.fixtures, 22.0)
+                            pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0)
                                 .map(|(ch, _)| ch);
                     }
                 }
             }
             PlanTool::Focus => {
+                let focus_target_for = |dev_id: u32, pt: [f32; 2]| -> [f32; 3] {
+                    let base = patch
+                        .fixtures
+                        .iter()
+                        .find(|f| f.channel == Some(dev_id))
+                        .map(|f| [f.focus_point.x, f.focus_point.y, state.focus_height_z])
+                        .unwrap_or([0.0, 0.0, state.focus_height_z]);
+                    proj.unproject(pt, base)
+                };
                 if let Some(dev_id) = *selected_fixture {
                     if response.dragged_by(egui::PointerButton::Primary) {
                         if let Some(pos) = response.interact_pointer_pos() {
                             let raw = camera.screen_to_world(pos, rect);
                             let pt = snap_world_point(raw, settings.snap, alt_held);
-                            let target = [pt[0], pt[1], state.focus_height_z];
+                            let target = focus_target_for(dev_id, pt);
                             state.focus_preview = Some((dev_id, target));
                             action = Some(PlanAction::SetFocus {
                                 device_id: dev_id,
@@ -665,14 +698,14 @@ pub fn show_plan_2d(
                     } else if response.clicked_by(egui::PointerButton::Primary) {
                         if let Some(pos) = response.interact_pointer_pos() {
                             if let Some((ch, _)) =
-                                pick_fixture_at(pos, camera, rect, &patch.fixtures, 18.0)
+                                pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 18.0)
                             {
                                 *selected_fixture = Some(ch);
                                 state.focus_preview = None;
                             } else {
                                 let raw = camera.screen_to_world(pos, rect);
                                 let pt = snap_world_point(raw, settings.snap, alt_held);
-                                let target = [pt[0], pt[1], state.focus_height_z];
+                                let target = focus_target_for(dev_id, pt);
                                 state.focus_preview = None;
                                 action = Some(PlanAction::SetFocus {
                                     device_id: dev_id,
@@ -685,7 +718,7 @@ pub fn show_plan_2d(
                 } else if response.clicked_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
                         *selected_fixture =
-                            pick_fixture_at(pos, camera, rect, &patch.fixtures, 22.0)
+                            pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0)
                                 .map(|(ch, _)| ch);
                     }
                 }
@@ -694,9 +727,9 @@ pub fn show_plan_2d(
                 let sample_pt = |pos: egui::Pos2| -> [f32; 2] {
                     if !alt_held {
                         if let Some((_, fp)) =
-                            pick_fixture_at(pos, camera, rect, &patch.fixtures, 16.0)
+                            pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 16.0)
                         {
-                            return [fp[0], fp[1]];
+                            return proj.project(fp);
                         }
                     }
                     snap_world_point(camera.screen_to_world(pos, rect), settings.snap, alt_held)
@@ -746,24 +779,35 @@ pub fn show_plan_2d(
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, pal.bg);
 
-    // 1. Stage rectangle & metric grid
+    // 1. Stage outline & metric grid (adapts to Top / Front / Side projection)
     let half_w = patch.stage.width * 0.5;
     let half_d = patch.stage.depth * 0.5;
-    let tl = camera.world_to_screen([-half_w, half_d], rect);
-    let br = camera.world_to_screen([half_w, -half_d], rect);
+    let max_h = patch
+        .fixtures
+        .iter()
+        .map(|f| f.position.z + 1.0)
+        .fold(8.0f32, f32::max);
+    let (u_min, u_max, v_min, v_max) = match proj {
+        PlanProjection::Top => (-half_w, half_w, -half_d, half_d),
+        PlanProjection::Front => (-half_w, half_w, 0.0, max_h),
+        PlanProjection::Side => (-half_d, half_d, 0.0, max_h),
+    };
+    let tl = camera.world_to_screen([u_min, v_max], rect);
+    let br = camera.world_to_screen([u_max, v_min], rect);
     let stage_rect = egui::Rect::from_two_pos(tl, br);
-    if patch.stage.enabled {
+    if patch.stage.enabled && proj == PlanProjection::Top {
         painter.rect_filled(stage_rect, 0.0, pal.stage_fill);
     }
 
     let spacing = patch.stage.grid_spacing.max(0.25);
     let grid_stroke = egui::Stroke::new(1.0, pal.grid_minor);
-    let x_steps = (half_w / spacing).floor() as i32;
-    for ix in -x_steps..=x_steps {
-        let x = ix as f32 * spacing;
-        let p0 = camera.world_to_screen([x, -half_d], rect);
-        let p1 = camera.world_to_screen([x, half_d], rect);
-        let stroke = if ix == 0 {
+    let u0 = (u_min / spacing).floor() as i32;
+    let u1 = (u_max / spacing).ceil() as i32;
+    for iu in u0..=u1 {
+        let u = iu as f32 * spacing;
+        let p0 = camera.world_to_screen([u, v_min], rect);
+        let p1 = camera.world_to_screen([u, v_max], rect);
+        let stroke = if iu == 0 {
             egui::Stroke::new(1.3, pal.axis_y)
         } else {
             grid_stroke
@@ -773,18 +817,19 @@ pub fn show_plan_2d(
             painter.text(
                 egui::pos2(p0.x, stage_rect.bottom() + 4.0),
                 egui::Align2::CENTER_TOP,
-                format!("{x:.0}m"),
+                format!("{u:.0}m"),
                 egui::FontId::monospace(9.5),
                 pal.text_muted,
             );
         }
     }
-    let y_steps = (half_d / spacing).floor() as i32;
-    for iy in -y_steps..=y_steps {
-        let y = iy as f32 * spacing;
-        let p0 = camera.world_to_screen([-half_w, y], rect);
-        let p1 = camera.world_to_screen([half_w, y], rect);
-        let stroke = if iy == 0 {
+    let v0 = (v_min / spacing).floor() as i32;
+    let v1 = (v_max / spacing).ceil() as i32;
+    for iv in v0..=v1 {
+        let v = iv as f32 * spacing;
+        let p0 = camera.world_to_screen([u_min, v], rect);
+        let p1 = camera.world_to_screen([u_max, v], rect);
+        let stroke = if iv == 0 {
             egui::Stroke::new(1.3, pal.axis_x)
         } else {
             grid_stroke
@@ -794,19 +839,25 @@ pub fn show_plan_2d(
             painter.text(
                 egui::pos2(stage_rect.left() - 4.0, p0.y),
                 egui::Align2::RIGHT_CENTER,
-                format!("{y:.0}m"),
+                format!("{v:.0}m"),
                 egui::FontId::monospace(9.5),
                 pal.text_muted,
             );
         }
     }
     if patch.stage.enabled {
-        painter.rect_stroke(
-            stage_rect,
-            0.0,
-            egui::Stroke::new(1.5, pal.stage_border),
-            egui::StrokeKind::Middle,
-        );
+        if proj == PlanProjection::Top {
+            painter.rect_stroke(
+                stage_rect,
+                0.0,
+                egui::Stroke::new(1.5, pal.stage_border),
+                egui::StrokeKind::Middle,
+            );
+        } else {
+            let fl0 = camera.world_to_screen([u_min, 0.0], rect);
+            let fl1 = camera.world_to_screen([u_max, 0.0], rect);
+            painter.line_segment([fl0, fl1], egui::Stroke::new(2.0, pal.stage_border));
+        }
     }
 
     // 2. Scenery 2D wireframe projection
@@ -821,9 +872,9 @@ pub fn show_plan_2d(
                 ) else {
                     continue;
                 };
-                let pa = camera.world_to_screen([a[0], a[1]], rect);
-                let pb = camera.world_to_screen([b[0], b[1]], rect);
-                let pc = camera.world_to_screen([c[0], c[1]], rect);
+                let pa = camera.world_to_screen(proj.project(a), rect);
+                let pb = camera.world_to_screen(proj.project(b), rect);
+                let pc = camera.world_to_screen(proj.project(c), rect);
                 painter.line_segment([pa, pb], sc_stroke);
                 painter.line_segment([pb, pc], sc_stroke);
                 painter.line_segment([pc, pa], sc_stroke);
@@ -832,13 +883,21 @@ pub fn show_plan_2d(
     }
 
     // 2b. Auto-detected horizontal lighting pipes / trusses
-    if settings.show_pipes && !patch.fixtures.is_empty() {
+    if settings.show_pipes
+        && !patch.fixtures.is_empty()
+        && matches!(proj, PlanProjection::Top | PlanProjection::Front)
+    {
         let pipes = detect_lighting_pipes(&patch.fixtures);
         let bar_stroke = egui::Stroke::new(2.0, pal.pipe);
         let cap_stroke = egui::Stroke::new(1.5, pal.pipe);
         for pipe in &pipes {
-            let p0 = camera.world_to_screen([pipe.x_min, pipe.y], rect);
-            let p1 = camera.world_to_screen([pipe.x_max, pipe.y], rect);
+            let v = if proj == PlanProjection::Top {
+                pipe.y
+            } else {
+                pipe.z
+            };
+            let p0 = camera.world_to_screen([pipe.x_min, v], rect);
+            let p1 = camera.world_to_screen([pipe.x_max, v], rect);
             painter.line_segment(
                 [p0 + egui::vec2(0.0, -1.5), p1 + egui::vec2(0.0, -1.5)],
                 bar_stroke,
@@ -908,7 +967,7 @@ pub fn show_plan_2d(
             Some((id, t)) if f.channel == Some(id) => t,
             _ => [f.focus_point.x, f.focus_point.y, f.focus_point.z],
         };
-        let pos = camera.world_to_screen([eff_pos[0], eff_pos[1]], rect);
+        let pos = camera.world_to_screen(proj.project(eff_pos), rect);
         if !rect.expand(40.0).contains(pos) {
             continue;
         }
@@ -921,7 +980,7 @@ pub fn show_plan_2d(
 
         // Focus vector line
         if settings.show_focus_lines || is_sel {
-            let f_pos = camera.world_to_screen([eff_focus[0], eff_focus[1]], rect);
+            let f_pos = camera.world_to_screen(proj.project(eff_focus), rect);
             if pos.distance(f_pos) > 4.0 {
                 let f_stroke = egui::Stroke::new(if is_sel { 1.6 } else { 0.9 }, pal.focus_line);
                 painter.line_segment([pos, f_pos], f_stroke);
@@ -962,7 +1021,7 @@ pub fn show_plan_2d(
         } else {
             egui::Stroke::new(1.2, pal.symbol_stroke)
         };
-        let angle = fixture_plan_angle(f);
+        let angle = fixture_plan_angle(f, proj);
         draw_fixture_symbol(&painter, f.fixture_type, pos, angle, sym_size, fill, stroke);
 
         if is_sel {
@@ -1110,7 +1169,7 @@ pub fn show_plan_2d(
 
     // 6. Live drag / focus coordinate badge
     if let Some((_, p)) = state.dragging_fixture {
-        let sp = camera.world_to_screen([p[0], p[1]], rect);
+        let sp = camera.world_to_screen(proj.project(p), rect);
         painter.text(
             sp + egui::vec2(14.0, -14.0),
             egui::Align2::LEFT_BOTTOM,
@@ -1119,7 +1178,7 @@ pub fn show_plan_2d(
             pal.guide,
         );
     } else if let Some((_, t)) = state.focus_preview {
-        let sp = camera.world_to_screen([t[0], t[1]], rect);
+        let sp = camera.world_to_screen(proj.project(t), rect);
         painter.text(
             sp + egui::vec2(10.0, -10.0),
             egui::Align2::LEFT_BOTTOM,
@@ -1235,7 +1294,8 @@ mod tests {
             make_test_fixture(1, "A", FixtureType::LedPar, None, [2.0, 3.0, 5.0]),
             make_test_fixture(2, "B", FixtureType::LedPar, None, [-1.5, 3.0, 5.0]),
         ];
-        let (aligned, gx, gy) = find_alignment_guides(2, [0.05, 2.95], &fixtures, 0.12);
+        let (aligned, gx, gy) =
+            find_alignment_guides(2, [0.05, 2.95], &fixtures, PlanProjection::Top, 0.12);
         assert_eq!(gx, Some(0.0));
         assert_eq!(gy, Some(3.0));
         assert_eq!(aligned, [0.0, 3.0]);

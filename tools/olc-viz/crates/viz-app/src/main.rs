@@ -5,9 +5,11 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use plan_view::{
-    show_plan_2d, PlanAction, PlanCamera, PlanInteractionState, PlanSettings, PlanTool, SnapStep,
+    show_plan_2d, PlanAction, PlanCamera, PlanInteractionState, PlanProjection, PlanSettings,
+    PlanTool, SnapStep,
 };
-use viz_core::{FixtureModelQuality, DMX_CHANNELS};
+use viz_core::{FixtureModelQuality, Paper, DMX_CHANNELS};
+use viz_export::{render_plan_svg, ExportOptions, ExportScale, TitleBlock};
 use viz_render::camera::{ray_plane_z, OrbitCamera};
 use viz_render::dmx_eval::evaluate_fixtures;
 use viz_render::math::project_world_to_screen;
@@ -40,6 +42,12 @@ struct VizApp {
     plan_settings: PlanSettings,
     plan_state: PlanInteractionState,
     plan_fit_requested: bool,
+    export_dialog_open: bool,
+    export_paper: Paper,
+    export_scale: ExportScale,
+    export_title_block: TitleBlock,
+    export_path: String,
+    export_status: Option<(bool, String)>,
     selected_fixture: Option<u32>,
     show_labels: bool,
     show_scenery: bool,
@@ -68,6 +76,12 @@ impl VizApp {
             plan_settings: PlanSettings::default(),
             plan_state: PlanInteractionState::default(),
             plan_fit_requested: true,
+            export_dialog_open: false,
+            export_paper: Paper::A3,
+            export_scale: ExportScale::Auto,
+            export_title_block: TitleBlock::default(),
+            export_path: "lighting_plot.svg".to_string(),
+            export_status: None,
             selected_fixture: None,
             show_labels: true,
             show_scenery: true,
@@ -252,6 +266,22 @@ impl VizApp {
             });
         } else if self.view_mode == ViewMode::Plan2D {
             ui.horizontal_wrapped(|ui| {
+                let prev_proj = self.plan_settings.projection;
+                for proj in [
+                    PlanProjection::Top,
+                    PlanProjection::Front,
+                    PlanProjection::Side,
+                ] {
+                    ui.selectable_value(
+                        &mut self.plan_settings.projection,
+                        proj,
+                        proj.label(),
+                    );
+                }
+                if self.plan_settings.projection != prev_proj {
+                    self.plan_fit_requested = true;
+                    self.plan_state.ruler = None;
+                }
                 if ui
                     .button("Fit")
                     .on_hover_text("Frame stage and all fixtures in view")
@@ -310,6 +340,15 @@ impl VizApp {
                     .on_hover_text("Show 2D scenery wireframe");
                 ui.checkbox(&mut self.plan_settings.show_summary, "Summary")
                     .on_hover_text("Show Instrument Summary legend");
+                ui.separator();
+                if ui
+                    .button("Export SVG…")
+                    .on_hover_text("Export millimeter-exact vector light plot with title block")
+                    .clicked()
+                {
+                    self.export_dialog_open = true;
+                    self.export_status = None;
+                }
             });
         } else {
             ui.horizontal(|ui| {
@@ -687,6 +726,119 @@ impl VizApp {
         }
     }
 
+    fn export_svg_dialog(&mut self, ctx: &egui::Context) {
+        if !self.export_dialog_open {
+            return;
+        }
+        let mut open = self.export_dialog_open;
+        egui::Window::new("Export Lighting Plot (SVG)")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                egui::Grid::new("export_svg_grid")
+                    .num_columns(2)
+                    .spacing([10.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Paper:");
+                        ui.horizontal(|ui| {
+                            for (p, lbl) in [
+                                (Paper::A4, "A4"),
+                                (Paper::A3, "A3"),
+                                (Paper::A2, "A2"),
+                                (Paper::A1, "A1"),
+                                (Paper::A0, "A0"),
+                            ] {
+                                ui.selectable_value(&mut self.export_paper, p, lbl);
+                            }
+                        });
+                        ui.end_row();
+
+                        ui.label("Scale:");
+                        ui.horizontal(|ui| {
+                            for sc in [
+                                ExportScale::Auto,
+                                ExportScale::Fixed(25),
+                                ExportScale::Fixed(50),
+                                ExportScale::Fixed(100),
+                                ExportScale::Fixed(200),
+                            ] {
+                                ui.selectable_value(&mut self.export_scale, sc, sc.label());
+                            }
+                        });
+                        ui.end_row();
+
+                        ui.label("Title:");
+                        ui.text_edit_singleline(&mut self.export_title_block.title);
+                        ui.end_row();
+
+                        ui.label("Venue:");
+                        ui.text_edit_singleline(&mut self.export_title_block.venue);
+                        ui.end_row();
+
+                        ui.label("Designer:");
+                        ui.text_edit_singleline(&mut self.export_title_block.designer);
+                        ui.end_row();
+
+                        ui.label("Date:");
+                        ui.text_edit_singleline(&mut self.export_title_block.date);
+                        ui.end_row();
+
+                        ui.label("Output file:");
+                        ui.text_edit_singleline(&mut self.export_path);
+                        ui.end_row();
+                    });
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Save SVG").clicked() {
+                        let patch = self.source.patch();
+                        let scenery = self.source.scenery();
+                        let opts = ExportOptions {
+                            paper: self.export_paper,
+                            scale: self.export_scale,
+                            projection: self.plan_settings.projection,
+                            title_block: self.export_title_block.clone(),
+                            show_channel: self.plan_settings.show_channel,
+                            show_address: self.plan_settings.show_address,
+                            show_gel: self.plan_settings.show_gel,
+                            show_z_height: self.plan_settings.show_z_height,
+                            show_focus_lines: self.plan_settings.show_focus_lines,
+                            show_pipes: self.plan_settings.show_pipes,
+                            show_scenery: self.plan_settings.show_scenery,
+                            show_summary: self.plan_settings.show_summary,
+                        };
+                        let svg = render_plan_svg(&patch, &scenery, &opts);
+                        match std::fs::write(&self.export_path, svg) {
+                            Ok(()) => {
+                                let abs = std::fs::canonicalize(&self.export_path)
+                                    .map(|p| p.display().to_string())
+                                    .unwrap_or_else(|_| self.export_path.clone());
+                                self.export_status = Some((true, format!("Saved: {abs}")));
+                            }
+                            Err(e) => {
+                                self.export_status = Some((false, format!("Error: {e}")));
+                            }
+                        }
+                    }
+                    if ui.button("Close").clicked() {
+                        self.export_dialog_open = false;
+                    }
+                });
+
+                if let Some((ok, msg)) = &self.export_status {
+                    let color = if *ok {
+                        egui::Color32::from_rgb(80, 200, 120)
+                    } else {
+                        egui::Color32::from_rgb(220, 90, 90)
+                    };
+                    ui.colored_label(color, msg);
+                }
+            });
+        self.export_dialog_open = open && self.export_dialog_open;
+    }
+
     fn levels(&self, ui: &mut egui::Ui) {
         let Some(frame) = self.source.universe(self.selected_universe) else {
             ui.label("Waiting for data…");
@@ -743,6 +895,7 @@ impl eframe::App for VizApp {
         } else {
             egui::CentralPanel::default().show(ui, |ui| self.levels(ui));
         }
+        self.export_svg_dialog(ui.ctx());
         // Levels arrive continuously: repaint at ~30 Hz.
         ui.ctx().request_repaint_after(Duration::from_millis(33));
     }

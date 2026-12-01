@@ -3598,6 +3598,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "viz-core",
+ "viz-export",
  "viz-render",
  "viz-source",
 ]
