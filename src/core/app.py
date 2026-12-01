@@ -97,6 +97,7 @@ class CoreApplication(EventDispatcher):
         self.engine = None
         self.midi = None
         self.osc = None
+        self._gdtf_share: typing.Optional[typing.Any] = None
         self.blackout_active = False
         self.main_fader_level = 1.0
         self._viz_lock = threading.RLock()
@@ -145,6 +146,21 @@ class CoreApplication(EventDispatcher):
 
     def _on_patch_changed(self, *_args: object, **_kwargs: object) -> None:
         self.publish_patch()
+
+    @property
+    def gdtf_share(self) -> typing.Any:  # noqa: ANN401
+        """Lazy headless GDTF Share API client."""
+        if self._gdtf_share is None:
+            from olc.devices.gdtf_share import (  # pylint: disable=import-outside-toplevel
+                GdtfShareClient,
+            )
+
+            self._gdtf_share = GdtfShareClient()
+        return self._gdtf_share
+
+    @gdtf_share.setter
+    def gdtf_share(self, client: typing.Any) -> None:  # noqa: ANN401
+        self._gdtf_share = client
 
     def step_address_check(self, delta: int) -> bool:
         """Step active Address Check to next (+1) or previous (-1) DMX address."""

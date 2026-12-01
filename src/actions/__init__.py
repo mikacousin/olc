@@ -116,6 +116,13 @@ from olc.actions.fixture import (
     FixtureImportGdtfAction,
     FixtureUpsertAction,
 )
+from olc.actions.gdtf_share import (
+    GdtfShareDownloadAndImportAction,
+    GdtfShareLoginAction,
+    GdtfShareLogoutAction,
+    GdtfShareRefreshCatalogAction,
+    GdtfShareSearchAction,
+)
 from olc.actions.group import (
     DeleteGroupAction,
     GroupRenameAction,
@@ -380,6 +387,11 @@ def register_all_actions(registry: ActionRegistry) -> None:
         FixtureUpsertAction,
         FixtureDeleteAction,
         FixtureImportGdtfAction,
+        GdtfShareLoginAction,
+        GdtfShareLogoutAction,
+        GdtfShareRefreshCatalogAction,
+        GdtfShareSearchAction,
+        GdtfShareDownloadAndImportAction,
         OscToggleAction,
         OscSetConfigAction,
         OscToggleStaticClientAction,

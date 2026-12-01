@@ -216,6 +216,13 @@ class FixtureLibraryTab(Gtk.Box):
         self.btn_delete.connect("clicked", self._on_delete_clicked)
         tbar.attach(self.btn_delete, 1, 1, 1, 1)
 
+        self.btn_gdtf_share = Gtk.Button(label=_("GDTF Share…"))
+        self.btn_gdtf_share.set_tooltip_text(
+            _("Search and download fixtures from GDTF Share")
+        )
+        self.btn_gdtf_share.connect("clicked", self._on_gdtf_share_clicked)
+        tbar.attach(self.btn_gdtf_share, 0, 2, 2, 1)
+
         box.pack_start(tbar, False, False, 2)
         return box
 
@@ -1581,6 +1588,20 @@ class FixtureLibraryTab(Gtk.Box):
         except Exception as err:  # pylint: disable=broad-exception-caught
             logger.warning("Failed to import GDTF '%s': %s", filename, err)
             self._show_error_dialog(_("Failed to import GDTF file"), str(err))
+
+    def _on_gdtf_share_clicked(self, _button: Gtk.Button) -> None:
+        from olc.gtk3.gdtf_share_dialog import (  # pylint: disable=import-outside-toplevel
+            GdtfShareDialog,
+        )
+
+        parent = self.app.window if self.app is not None else None
+
+        def _on_imported(defn: FixtureDefinition) -> None:
+            self.refresh_catalog(select_key=(defn.manufacturer, defn.model))
+
+        dialog = GdtfShareDialog(parent, self.app, on_imported=_on_imported)
+        dialog.run()
+        dialog.destroy()
 
     def _on_new_clicked(self, _button: Gtk.Button) -> None:
         """Create a new custom fixture definition."""
