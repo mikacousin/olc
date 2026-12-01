@@ -169,8 +169,16 @@ class FixtureLibraryTab(Gtk.Box):
         self.cat_filter = self.cat_store.filter_new()
         self.cat_filter.set_visible_func(self._filter_catalog)
 
-        self.cat_tree = Gtk.TreeView(model=self.cat_filter)
+        self.cat_sort = Gtk.TreeModelSort(model=self.cat_filter)
+        self.cat_sort.set_sort_func(
+            COL_CAT_MANUFACTURER, self._compare_catalog_mfg_model
+        )
+        self.cat_sort.set_sort_func(COL_CAT_MODEL, self._compare_catalog_model_mfg)
+        self.cat_sort.set_sort_column_id(COL_CAT_MANUFACTURER, Gtk.SortType.ASCENDING)
+
+        self.cat_tree = Gtk.TreeView(model=self.cat_sort)
         self.cat_tree.set_headers_visible(True)
+        self.cat_tree.set_headers_clickable(True)
         sel = self.cat_tree.get_selection()
         sel.set_mode(Gtk.SelectionMode.SINGLE)
         sel.connect("changed", self._on_catalog_selection_changed)
@@ -187,6 +195,7 @@ class FixtureLibraryTab(Gtk.Box):
             column.add_attribute(renderer, "text", col_idx)
             column.set_resizable(True)
             column.set_min_width(width)
+            column.set_sort_column_id(col_idx)
             self.cat_tree.append_column(column)
 
         scroll = Gtk.ScrolledWindow()
@@ -816,7 +825,10 @@ class FixtureLibraryTab(Gtk.Box):
         self.cat_store.clear()
         target_iter = None
 
-        for fdef in self.fixture_library.all():
+        for fdef in sorted(
+            self.fixture_library.all(),
+            key=lambda d: (d.manufacturer.casefold(), d.model.casefold()),
+        ):
             used = self.patch.count_devices_using_definition(
                 fdef.manufacturer, fdef.model
             )
@@ -842,9 +854,14 @@ class FixtureLibraryTab(Gtk.Box):
         if target_iter is not None and select_key is not None:
             path = self.cat_store.get_path(target_iter)
             filtered_path = self.cat_filter.convert_child_path_to_path(path)
-            if filtered_path:
-                self.cat_tree.set_cursor(filtered_path)
-                self.cat_tree.get_selection().select_path(filtered_path)
+            sorted_path = (
+                self.cat_sort.convert_child_path_to_path(filtered_path)
+                if filtered_path is not None
+                else None
+            )
+            if sorted_path is not None:
+                self.cat_tree.set_cursor(sorted_path)
+                self.cat_tree.get_selection().select_path(sorted_path)
             try:
                 fdef = self.fixture_library.get(select_key[0], select_key[1])
                 self.load_definition(fdef)
@@ -873,14 +890,49 @@ class FixtureLibraryTab(Gtk.Box):
     def _on_search_changed(self, _entry: Gtk.SearchEntry) -> None:
         self.cat_filter.refilter()
 
+    @staticmethod
+    def _compare_catalog_mfg_model(
+        model: Gtk.TreeModel,
+        iter_a: Gtk.TreeIter,
+        iter_b: Gtk.TreeIter,
+        _user_data: object,
+    ) -> int:
+        key_a = (
+            str(model.get_value(iter_a, COL_CAT_MANUFACTURER)).casefold(),
+            str(model.get_value(iter_a, COL_CAT_MODEL)).casefold(),
+        )
+        key_b = (
+            str(model.get_value(iter_b, COL_CAT_MANUFACTURER)).casefold(),
+            str(model.get_value(iter_b, COL_CAT_MODEL)).casefold(),
+        )
+        return (key_a > key_b) - (key_a < key_b)
+
+    @staticmethod
+    def _compare_catalog_model_mfg(
+        model: Gtk.TreeModel,
+        iter_a: Gtk.TreeIter,
+        iter_b: Gtk.TreeIter,
+        _user_data: object,
+    ) -> int:
+        key_a = (
+            str(model.get_value(iter_a, COL_CAT_MODEL)).casefold(),
+            str(model.get_value(iter_a, COL_CAT_MANUFACTURER)).casefold(),
+        )
+        key_b = (
+            str(model.get_value(iter_b, COL_CAT_MODEL)).casefold(),
+            str(model.get_value(iter_b, COL_CAT_MANUFACTURER)).casefold(),
+        )
+        return (key_a > key_b) - (key_a < key_b)
+
     def _on_catalog_selection_changed(self, selection: Gtk.TreeSelection) -> None:
         if self._updating_ui:
             return
         model, tree_iter = selection.get_selected()
         if tree_iter is None:
             return
-        assert isinstance(model, Gtk.TreeModelFilter)
-        child_iter = model.convert_iter_to_child_iter(tree_iter)
+        assert isinstance(model, Gtk.TreeModelSort)
+        filter_iter = model.convert_iter_to_child_iter(tree_iter)
+        child_iter = self.cat_filter.convert_iter_to_child_iter(filter_iter)
         mfg = str(self.cat_store.get_value(child_iter, COL_CAT_MANUFACTURER))
         mod = str(self.cat_store.get_value(child_iter, COL_CAT_MODEL))
         try:
