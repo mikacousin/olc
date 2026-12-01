@@ -338,6 +338,11 @@ impl VizApp {
                 ui.selectable_value(&mut self.plan_settings.paper_theme, false, "Dark")
                     .on_hover_text("Dark technical theme");
                 ui.separator();
+                ui.selectable_value(&mut self.plan_settings.use_gdtf_symbols, false, "Schem")
+                    .on_hover_text("Normalized schematic symbols");
+                ui.selectable_value(&mut self.plan_settings.use_gdtf_symbols, true, "GDTF")
+                    .on_hover_text("Real-scale 2D footprints projected from GDTF 3D models");
+                ui.separator();
                 ui.checkbox(&mut self.plan_settings.show_channel, "Ch")
                     .on_hover_text("Show channel number badge (#id)");
                 ui.checkbox(&mut self.plan_settings.show_address, "DMX")
@@ -690,6 +695,7 @@ impl VizApp {
     fn plan_2d(&mut self, ui: &mut egui::Ui) {
         let patch = self.source.patch();
         let scenery = self.source.scenery();
+        let fixture_models = self.source.fixture_models();
         let resolved = evaluate_fixtures(
             &patch,
             self.start_time.elapsed().as_secs_f32(),
@@ -703,6 +709,8 @@ impl VizApp {
             &patch,
             &resolved,
             &scenery,
+            &fixture_models,
+            self.model_quality,
             &mut self.selected_fixture,
             &mut self.plan_fit_requested,
         ) {
@@ -852,6 +860,30 @@ impl VizApp {
                     {
                         let patch = self.source.patch();
                         let scenery = self.source.scenery();
+                        let gdtf_models = if self.plan_settings.use_gdtf_symbols {
+                            let all = self.source.fixture_models();
+                            let mut map = std::collections::HashMap::new();
+                            for f in &patch.fixtures {
+                                if let Some(g) = &f.gdtf {
+                                    if !map.contains_key(g) {
+                                        if let Some(m) = all
+                                            .get(&(g.clone(), self.model_quality))
+                                            .or_else(|| {
+                                                all.get(&(
+                                                    g.clone(),
+                                                    FixtureModelQuality::Standard,
+                                                ))
+                                            })
+                                        {
+                                            map.insert(g.clone(), m.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            map
+                        } else {
+                            std::collections::HashMap::new()
+                        };
                         let opts = ExportOptions {
                             paper: self.export_paper,
                             scale: self.export_scale,
@@ -865,6 +897,7 @@ impl VizApp {
                             show_pipes: self.plan_settings.show_pipes,
                             show_scenery: self.plan_settings.show_scenery,
                             show_summary: self.plan_settings.show_summary,
+                            gdtf_models,
                         };
                         let fmt = self.export_format;
                         let payload: Vec<u8> = match fmt {

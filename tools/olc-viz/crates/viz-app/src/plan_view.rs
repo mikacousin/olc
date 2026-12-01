@@ -1,10 +1,14 @@
 //! Vectorworks-style 2D orthographic lighting plan view.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use eframe::egui;
-use viz_core::{Fixture, FixtureType, Patch, SceneryMesh, Stage};
+use viz_core::{
+    Fixture, FixtureModel3D, FixtureModelQuality, FixtureType, Patch, SceneryMesh, Stage,
+};
 pub use viz_export::PlanProjection;
+use viz_export::{compute_model_footprint, ModelFootprint2D};
 use viz_render::dmx_eval::ResolvedFixture;
 use viz_render::math::parse_hex_color;
 
@@ -142,6 +146,8 @@ pub struct PlanInteractionState {
     pub ruler: Option<([f32; 2], [f32; 2])>,
     pub align_guides: (Option<f32>, Option<f32>),
     pub focus_height_z: f32,
+    /// Cached 2D GDTF footprints keyed by `(gdtf_id, projection_idx)`.
+    pub footprint_cache: HashMap<(String, u8), Option<ModelFootprint2D>>,
 }
 
 /// Command emitted by user interaction on the 2D plan.
@@ -175,6 +181,7 @@ pub struct PlanSettings {
     pub show_scenery: bool,
     pub show_pipes: bool,
     pub show_summary: bool,
+    pub use_gdtf_symbols: bool,
 }
 
 impl Default for PlanSettings {
@@ -193,6 +200,7 @@ impl Default for PlanSettings {
             show_scenery: true,
             show_pipes: true,
             show_summary: true,
+            use_gdtf_symbols: true,
         }
     }
 }
@@ -326,12 +334,19 @@ pub struct InstrumentSummaryRow {
     pub fixture_type: FixtureType,
     pub name: String,
     pub footprint: Option<u16>,
+    pub gdtf: Option<String>,
     pub count: usize,
 }
 
 /// Group patch fixtures into an Instrument Summary table sorted by name.
 pub fn build_instrument_summary(fixtures: &[Fixture]) -> Vec<InstrumentSummaryRow> {
-    let mut grouped: BTreeMap<(String, u16), (FixtureType, Option<u16>, usize)> = BTreeMap::new();
+    struct Acc {
+        fixture_type: FixtureType,
+        footprint: Option<u16>,
+        gdtf: Option<String>,
+        count: usize,
+    }
+    let mut grouped: BTreeMap<(String, u16), Acc> = BTreeMap::new();
     for f in fixtures {
         let label = if !f.name.trim().is_empty() {
             f.name.trim().to_string()
@@ -339,18 +354,25 @@ pub fn build_instrument_summary(fixtures: &[Fixture]) -> Vec<InstrumentSummaryRo
             format!("{:?}", f.fixture_type)
         };
         let fp_key = f.footprint.unwrap_or(0);
-        let entry = grouped
-            .entry((label, fp_key))
-            .or_insert((f.fixture_type, f.footprint, 0));
-        entry.2 += 1;
+        let entry = grouped.entry((label, fp_key)).or_insert(Acc {
+            fixture_type: f.fixture_type,
+            footprint: f.footprint,
+            gdtf: f.gdtf.clone(),
+            count: 0,
+        });
+        if entry.gdtf.is_none() && f.gdtf.is_some() {
+            entry.gdtf = f.gdtf.clone();
+        }
+        entry.count += 1;
     }
     grouped
         .into_iter()
-        .map(|((name, _), (fixture_type, footprint, count))| InstrumentSummaryRow {
-            fixture_type,
+        .map(|((name, _), acc)| InstrumentSummaryRow {
+            fixture_type: acc.fixture_type,
             name,
-            footprint,
-            count,
+            footprint: acc.footprint,
+            gdtf: acc.gdtf,
+            count: acc.count,
         })
         .collect()
 }
@@ -578,6 +600,47 @@ fn draw_dashed_line(
     }
 }
 
+fn proj_cache_idx(proj: PlanProjection) -> u8 {
+    match proj {
+        PlanProjection::Top => 0,
+        PlanProjection::Front => 1,
+        PlanProjection::Side => 2,
+    }
+}
+
+fn draw_gdtf_footprint_2d(
+    painter: &egui::Painter,
+    fp: &ModelFootprint2D,
+    center: egui::Pos2,
+    angle: f32,
+    ppm: f32,
+    fill: egui::Color32,
+    stroke: egui::Stroke,
+) {
+    let (s, c) = angle.sin_cos();
+    let to_screen = |[u, v]: [f32; 2]| -> egui::Pos2 {
+        let lx = u * ppm;
+        let ly = -v * ppm;
+        egui::pos2(center.x + lx * c - ly * s, center.y + lx * s + ly * c)
+    };
+    let outer: Vec<egui::Pos2> = fp.outline.iter().copied().map(to_screen).collect();
+    if outer.len() >= 3 {
+        painter.add(egui::Shape::convex_polygon(outer, fill, stroke));
+    }
+    if fp.head_outline.len() >= 3 {
+        let inner: Vec<egui::Pos2> = fp.head_outline.iter().copied().map(to_screen).collect();
+        let inner_stroke = egui::Stroke::new((stroke.width * 0.75).max(0.8), stroke.color);
+        painter.add(egui::Shape::convex_polygon(
+            inner,
+            egui::Color32::TRANSPARENT,
+            inner_stroke,
+        ));
+    }
+    let tick = fp.max_extent_m() * ppm * 1.12;
+    let tip = egui::pos2(center.x - tick * s, center.y + tick * c);
+    painter.line_segment([center, tip], stroke);
+}
+
 /// Render the interactive 2D lighting plan view into `ui`.
 /// Returns an optional `PlanAction` when the user moves or focuses a fixture.
 #[allow(clippy::too_many_arguments)]
@@ -589,6 +652,8 @@ pub fn show_plan_2d(
     patch: &Patch,
     resolved: &[ResolvedFixture],
     scenery: &[SceneryMesh],
+    fixture_models: &HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>,
+    model_quality: FixtureModelQuality,
     selected_fixture: &mut Option<u32>,
     fit_requested: &mut bool,
 ) -> Option<PlanAction> {
@@ -1022,17 +1087,52 @@ pub fn show_plan_2d(
             egui::Stroke::new(1.2, pal.symbol_stroke)
         };
         let angle = fixture_plan_angle(f, proj);
-        draw_fixture_symbol(&painter, f.fixture_type, pos, angle, sym_size, fill, stroke);
+        let mut clearance = sym_size;
+        let gdtf_fp = if settings.use_gdtf_symbols {
+            f.gdtf.as_deref().and_then(|g| {
+                let cache_key = (g.to_string(), proj_cache_idx(proj));
+                if !state.footprint_cache.contains_key(&cache_key) {
+                    let model = fixture_models
+                        .get(&(g.to_string(), model_quality))
+                        .or_else(|| {
+                            fixture_models.get(&(g.to_string(), FixtureModelQuality::Standard))
+                        });
+                    if let Some(m) = model {
+                        state
+                            .footprint_cache
+                            .insert(cache_key.clone(), compute_model_footprint(m, proj));
+                    }
+                }
+                state.footprint_cache.get(&cache_key).and_then(|opt| opt.as_ref())
+            })
+        } else {
+            None
+        };
+
+        if let Some(fp) = gdtf_fp {
+            draw_gdtf_footprint_2d(
+                &painter,
+                fp,
+                pos,
+                angle,
+                camera.pixels_per_meter,
+                fill,
+                stroke,
+            );
+            clearance = (fp.max_extent_m() * camera.pixels_per_meter).max(sym_size);
+        } else {
+            draw_fixture_symbol(&painter, f.fixture_type, pos, angle, sym_size, fill, stroke);
+        }
 
         if is_sel {
-            painter.circle_stroke(pos, sym_size + 4.5, stroke);
+            painter.circle_stroke(pos, clearance + 4.5, stroke);
         }
 
         // Label Legend (only legible when zoomed enough)
         if camera.pixels_per_meter >= 18.0 {
             if settings.show_channel {
                 if let Some(ch) = f.channel {
-                    let ch_pos = pos + egui::vec2(0.0, -(sym_size + 8.0));
+                    let ch_pos = pos + egui::vec2(0.0, -(clearance + 8.0));
                     let ch_txt = format!("{ch}");
                     let badge_r = if ch >= 100 { 10.0 } else { 8.5 };
                     painter.circle_filled(ch_pos, badge_r, pal.badge_bg);
@@ -1051,7 +1151,7 @@ pub fn show_plan_2d(
                 }
             }
 
-            let mut bottom_y = pos.y + sym_size + 3.0;
+            let mut bottom_y = pos.y + clearance + 3.0;
             if settings.show_address {
                 if let Some(addr_str) = format_dmx_address(f) {
                     painter.text(
@@ -1075,7 +1175,7 @@ pub fn show_plan_2d(
             }
             if settings.show_z_height {
                 painter.text(
-                    pos + egui::vec2(sym_size + 4.0, 0.0),
+                    pos + egui::vec2(clearance + 4.0, 0.0),
                     egui::Align2::LEFT_CENTER,
                     format!("Z{:.1}m", f.position.z),
                     egui::FontId::monospace(8.5),
@@ -1134,17 +1234,39 @@ pub fn show_plan_2d(
             pal.text_primary,
         );
         let mut y = summary_rect.top() + 26.0;
+        let icon_stroke = egui::Stroke::new(1.0, pal.symbol_stroke);
         for row in rows.iter().take(12) {
             let icon_c = egui::pos2(summary_rect.left() + 14.0, y + 6.0);
-            draw_fixture_symbol(
-                &painter,
-                row.fixture_type,
-                icon_c,
-                0.0,
-                5.5,
-                pal.symbol_fill,
-                egui::Stroke::new(1.0, pal.symbol_stroke),
-            );
+            let legend_fp = if settings.use_gdtf_symbols {
+                row.gdtf.as_deref().and_then(|g| {
+                    let key = (g.to_string(), proj_cache_idx(proj));
+                    state.footprint_cache.get(&key).and_then(|opt| opt.as_ref())
+                })
+            } else {
+                None
+            };
+            if let Some(fp) = legend_fp {
+                let mini_ppm = 5.5 / fp.max_extent_m();
+                draw_gdtf_footprint_2d(
+                    &painter,
+                    fp,
+                    icon_c,
+                    0.0,
+                    mini_ppm,
+                    pal.symbol_fill,
+                    icon_stroke,
+                );
+            } else {
+                draw_fixture_symbol(
+                    &painter,
+                    row.fixture_type,
+                    icon_c,
+                    0.0,
+                    5.5,
+                    pal.symbol_fill,
+                    icon_stroke,
+                );
+            }
             let fp = row
                 .footprint
                 .map(|n| format!(" ({n}ch)"))

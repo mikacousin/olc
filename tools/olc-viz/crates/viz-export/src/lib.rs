@@ -4,14 +4,17 @@
 //! layers, fixture symbols, Label Legend, graphical scale bar, Instrument
 //! Summary, and Title Block — zero external dependencies.
 
+mod footprint;
 mod pdf;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use pdf::{build_pdf_document, FontKind, PdfPageCanvas, TextAlign};
-use viz_core::{Fixture, FixtureType, Paper, Patch, SceneryMesh, View};
+use viz_core::{Fixture, FixtureModel3D, FixtureType, Paper, Patch, SceneryMesh, View};
 
+pub use footprint::{compute_model_footprint, convex_hull_2d, ModelFootprint2D};
 pub use pdf::MM_TO_PT;
 
 /// Drawing area size in paper millimeters for a view.
@@ -142,6 +145,8 @@ pub struct ExportOptions {
     pub show_pipes: bool,
     pub show_scenery: bool,
     pub show_summary: bool,
+    /// Optional GDTF 3D models keyed by `fixture.gdtf` for real-scale 2D footprints.
+    pub gdtf_models: HashMap<String, Arc<FixtureModel3D>>,
 }
 
 impl Default for ExportOptions {
@@ -159,6 +164,7 @@ impl Default for ExportOptions {
             show_pipes: true,
             show_scenery: true,
             show_summary: true,
+            gdtf_models: HashMap::new(),
         }
     }
 }
@@ -661,6 +667,35 @@ fn draw_symbol<C: VectorCanvas>(
     canvas.pop_local();
 }
 
+fn draw_footprint_symbol<C: VectorCanvas>(
+    canvas: &mut C,
+    fp: &ModelFootprint2D,
+    cx: f32,
+    cy: f32,
+    angle_deg: f32,
+    mm_per_m: f32,
+    fill: &str,
+) {
+    canvas.push_local(cx, cy, angle_deg);
+    let outer: Vec<(f32, f32)> = fp
+        .outline
+        .iter()
+        .map(|&[u, v]| (u * mm_per_m, -v * mm_per_m))
+        .collect();
+    canvas.polygon(&outer, Some(fill), Some(("#1c1e24", 0.35)), true);
+    if fp.head_outline.len() >= 3 {
+        let inner: Vec<(f32, f32)> = fp
+            .head_outline
+            .iter()
+            .map(|&[u, v]| (u * mm_per_m, -v * mm_per_m))
+            .collect();
+        canvas.polygon(&inner, None, Some(("#1c1e24", 0.25)), true);
+    }
+    let tick = fp.max_extent_m() * mm_per_m * 1.15;
+    canvas.local_line(0.0, 0.0, 0.0, tick, "#1c1e24", 0.30);
+    canvas.pop_local();
+}
+
 fn draw_plan_sheet<C: VectorCanvas>(
     canvas: &mut C,
     patch: &Patch,
@@ -841,7 +876,15 @@ fn draw_plan_sheet<C: VectorCanvas>(
     }
     canvas.end_layer();
 
-    // 7. Fixtures & Label Legend
+    // 7. Fixtures & Label Legend (real-scale GDTF footprints when available, schematic fallback)
+    let footprints: HashMap<&str, ModelFootprint2D> = opts
+        .gdtf_models
+        .iter()
+        .filter_map(|(k, m)| {
+            compute_model_footprint(m, opts.projection).map(|fp| (k.as_str(), fp))
+        })
+        .collect();
+
     let sym_r = (0.24 * mm_per_m).clamp(2.2, 6.0);
     canvas.begin_layer("layer-fixtures");
     for f in &patch.fixtures {
@@ -852,16 +895,26 @@ fn draw_plan_sheet<C: VectorCanvas>(
             "#e8ebf0"
         };
         let angle = fixture_angle_deg(f, opts.projection);
-        draw_symbol(canvas, f.fixture_type, cx, cy, angle, sym_r, fill);
+        if let Some(fp) = f.gdtf.as_deref().and_then(|g| footprints.get(g)) {
+            draw_footprint_symbol(canvas, fp, cx, cy, angle, mm_per_m, fill);
+        } else {
+            draw_symbol(canvas, f.fixture_type, cx, cy, angle, sym_r, fill);
+        }
     }
     canvas.end_layer();
 
     canvas.begin_layer("layer-labels");
     for f in &patch.fixtures {
         let (cx, cy) = to_mm(opts.projection.project([f.position.x, f.position.y, f.position.z]));
+        let clearance = f
+            .gdtf
+            .as_deref()
+            .and_then(|g| footprints.get(g))
+            .map(|fp| (fp.max_extent_m() * mm_per_m).max(sym_r))
+            .unwrap_or(sym_r);
         if opts.show_channel {
             if let Some(ch) = f.channel {
-                let by = cy - sym_r - 2.3;
+                let by = cy - clearance - 2.3;
                 canvas.circle(cx, by, 2.1, Some("#ffffff"), Some(("#1c1e24", 0.25)), false);
                 canvas.text(
                     cx,
@@ -874,7 +927,7 @@ fn draw_plan_sheet<C: VectorCanvas>(
                 );
             }
         }
-        let mut ly = cy + sym_r + 2.4;
+        let mut ly = cy + clearance + 2.4;
         if opts.show_address {
             if let Some(addr) = f.address {
                 if !f.virtual_patch {
@@ -904,7 +957,7 @@ fn draw_plan_sheet<C: VectorCanvas>(
         }
         if opts.show_z_height {
             canvas.text(
-                cx + sym_r + 1.2,
+                cx + clearance + 1.2,
                 cy + 0.6,
                 &format!("Z{:.1}m", f.position.z),
                 FontKind::Mono,
@@ -952,18 +1005,29 @@ fn draw_plan_sheet<C: VectorCanvas>(
     let tb_x = pw - margin - tb_w;
     let tb_y = ph - margin - tb_h;
     if opts.show_summary && !patch.fixtures.is_empty() {
-        let mut grouped: BTreeMap<(String, u16), (FixtureType, Option<u16>, usize)> =
-            BTreeMap::new();
+        struct SummaryAcc {
+            ftype: FixtureType,
+            fp: Option<u16>,
+            gdtf: Option<String>,
+            count: usize,
+        }
+        let mut grouped: BTreeMap<(String, u16), SummaryAcc> = BTreeMap::new();
         for f in &patch.fixtures {
             let label = if !f.name.trim().is_empty() {
                 f.name.trim().to_string()
             } else {
                 format!("{:?}", f.fixture_type)
             };
-            let entry = grouped
-                .entry((label, f.footprint.unwrap_or(0)))
-                .or_insert((f.fixture_type, f.footprint, 0));
-            entry.2 += 1;
+            let entry = grouped.entry((label, f.footprint.unwrap_or(0))).or_insert(SummaryAcc {
+                ftype: f.fixture_type,
+                fp: f.footprint,
+                gdtf: f.gdtf.clone(),
+                count: 0,
+            });
+            if entry.gdtf.is_none() && f.gdtf.is_some() {
+                entry.gdtf = f.gdtf.clone();
+            }
+            entry.count += 1;
         }
         let rows: Vec<_> = grouped.into_iter().take(14).collect();
         let row_h = 4.2f32;
@@ -987,10 +1051,23 @@ fn draw_plan_sheet<C: VectorCanvas>(
             TextAlign::Start,
             "#16181e",
         );
-        for (i, ((name, _), (ftype, fp, count))) in rows.iter().enumerate() {
+        for (i, ((name, _), acc)) in rows.iter().enumerate() {
             let ry = sum_y + 8.5 + i as f32 * row_h;
-            draw_symbol(canvas, *ftype, tb_x + 4.5, ry - 0.8, 0.0, 1.4, "#e8ebf0");
-            let fp_str = fp.map(|n| format!(" ({n}ch)")).unwrap_or_default();
+            if let Some(model_fp) = acc.gdtf.as_deref().and_then(|g| footprints.get(g)) {
+                let mini_scale = 1.4 / model_fp.max_extent_m();
+                draw_footprint_symbol(
+                    canvas,
+                    model_fp,
+                    tb_x + 4.5,
+                    ry - 0.8,
+                    0.0,
+                    mini_scale,
+                    "#e8ebf0",
+                );
+            } else {
+                draw_symbol(canvas, acc.ftype, tb_x + 4.5, ry - 0.8, 0.0, 1.4, "#e8ebf0");
+            }
+            let fp_str = acc.fp.map(|n| format!(" ({n}ch)")).unwrap_or_default();
             canvas.text(
                 tb_x + 8.0,
                 ry,
@@ -1003,7 +1080,7 @@ fn draw_plan_sheet<C: VectorCanvas>(
             canvas.text(
                 tb_x + tb_w - 2.5,
                 ry,
-                &format!("×{count}"),
+                &format!("×{}", acc.count),
                 FontKind::Mono,
                 2.4,
                 TextAlign::End,
@@ -1294,5 +1371,49 @@ mod tests {
         assert!(text.contains("Top"));
         assert!(text.contains("Front"));
         assert!(text.contains("Side"));
+    }
+
+    #[test]
+    fn render_plan_uses_real_scale_gdtf_footprint() {
+        use viz_core::{FixturePartMesh, PartRole};
+        let mut patch = sample_patch();
+        patch.fixtures[0].gdtf = Some("Test@Bar1m".into());
+        let id = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        // 1.0 m × 0.20 m bar -> at 1:50 (20 mm/m), half-width = 10.00 mm, half-depth = 2.00 mm
+        let model = Arc::new(FixtureModel3D {
+            parts: vec![FixturePartMesh {
+                role: PartRole::Base,
+                local_matrix: id,
+                vertices: vec![
+                    [-0.5, -0.1, 0.0],
+                    [0.5, -0.1, 0.0],
+                    [0.5, 0.1, 0.0],
+                    [-0.5, 0.1, 0.0],
+                ],
+                normals: Vec::new(),
+                indices: Vec::new(),
+            }],
+            ..Default::default()
+        });
+        let mut gdtf_models = HashMap::new();
+        gdtf_models.insert("Test@Bar1m".to_string(), model);
+        let opts = ExportOptions {
+            paper: Paper::A3,
+            scale: ExportScale::Fixed(50),
+            gdtf_models,
+            ..Default::default()
+        };
+        let svg = render_plan_svg(&patch, &[], &opts);
+        // At 1:50, 0.5m = 10.00mm and 0.1m = 2.00mm in the footprint polygon
+        assert!(svg.contains("-10.00,2.00"));
+        assert!(svg.contains("10.00,-2.00"));
+
+        let pdf = render_plan_pdf(&patch, &[], &opts);
+        assert!(pdf.starts_with(b"%PDF-1.4\n"));
     }
 }
