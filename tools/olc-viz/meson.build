@@ -18,6 +18,7 @@ if cargo.found() and not viz_opt.disabled()
     'crates/viz-mvr/Cargo.toml',
     'crates/viz-mvr/src/lib.rs',
     'crates/viz-mvr/src/gdtf_mesh.rs',
+    'crates/viz-mvr/src/gdtf_svg.rs',
     'crates/viz-source/Cargo.toml',
     'crates/viz-source/src/lib.rs',
     'crates/viz-render/Cargo.toml',

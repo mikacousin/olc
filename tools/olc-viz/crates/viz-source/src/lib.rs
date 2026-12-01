@@ -797,6 +797,10 @@ pub mod zmq {
         description_xml: String,
         #[serde(default)]
         models_glb: HashMap<String, String>,
+        #[serde(default)]
+        models_svg: HashMap<String, String>,
+        #[serde(default)]
+        thumbnail_svg: Option<String>,
     }
 
     /// Request a GDTF 3D geometry bundle from OLC and parse it into a [`FixtureModel3D`].
@@ -828,7 +832,14 @@ pub mod zmq {
                     blobs.insert(stem, bytes);
                 }
             }
-            viz_mvr::parse_gdtf_model(&parsed.description_xml, &blobs).ok()
+            viz_mvr::parse_gdtf_model_with_svg(
+                &parsed.description_xml,
+                &blobs,
+                &parsed.models_svg,
+                parsed.thumbnail_svg.as_deref(),
+                viz_mvr::MAX_TRIANGLES_PER_FIXTURE,
+            )
+            .ok()
         };
         tokio::time::timeout(Duration::from_secs(5), attempt)
             .await

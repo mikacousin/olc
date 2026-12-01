@@ -682,17 +682,37 @@ fn draw_footprint_symbol<C: VectorCanvas>(
         .iter()
         .map(|&[u, v]| (u * mm_per_m, -v * mm_per_m))
         .collect();
-    canvas.polygon(&outer, Some(fill), Some(("#1c1e24", 0.35)), true);
-    if fp.head_outline.len() >= 3 {
-        let inner: Vec<(f32, f32)> = fp
-            .head_outline
-            .iter()
-            .map(|&[u, v]| (u * mm_per_m, -v * mm_per_m))
-            .collect();
-        canvas.polygon(&inner, None, Some(("#1c1e24", 0.25)), true);
+    if !fp.svg_strokes.is_empty() {
+        // Niveau 1: soft fill on outer hull + individual SVG segments (no miter spikes)
+        canvas.polygon(&outer, Some(fill), None, true);
+        for poly in &fp.svg_strokes {
+            let pts: Vec<(f32, f32)> = poly
+                .points
+                .iter()
+                .map(|&[u, v]| (u * mm_per_m, -v * mm_per_m))
+                .collect();
+            for seg in pts.windows(2) {
+                canvas.local_line(seg[0].0, seg[0].1, seg[1].0, seg[1].1, "#1c1e24", 0.25);
+            }
+            if poly.closed && pts.len() >= 3 {
+                let last = pts[pts.len() - 1];
+                canvas.local_line(last.0, last.1, pts[0].0, pts[0].1, "#1c1e24", 0.25);
+            }
+        }
+    } else {
+        // Niveau 2: 3D-projected outer & head convex hulls + front-edge tick
+        canvas.polygon(&outer, Some(fill), Some(("#1c1e24", 0.35)), true);
+        if fp.head_outline.len() >= 3 {
+            let inner: Vec<(f32, f32)> = fp
+                .head_outline
+                .iter()
+                .map(|&[u, v]| (u * mm_per_m, -v * mm_per_m))
+                .collect();
+            canvas.polygon(&inner, None, Some(("#1c1e24", 0.25)), true);
+        }
+        let front_r = fp.min_v.abs().max(0.10) * mm_per_m;
+        canvas.local_line(0.0, front_r * 0.75, 0.0, front_r * 1.15, "#1c1e24", 0.30);
     }
-    let tick = fp.max_extent_m() * mm_per_m * 1.15;
-    canvas.local_line(0.0, 0.0, 0.0, tick, "#1c1e24", 0.30);
     canvas.pop_local();
 }
 

@@ -3,17 +3,19 @@
 //! Computes convex-hull outer silhouettes (`Base + Yoke + Head`) and inner head/lens
 //! contours in world meters for `Top`, `Front`, and `Side` orthographic projections.
 
-use viz_core::{FixtureModel3D, PartRole};
+use viz_core::{FixtureModel3D, PartRole, SvgPolyline2D};
 
 use crate::PlanProjection;
 
 /// Real-scale 2D footprint of a GDTF fixture in meters (local `+u` right, `+v` up).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelFootprint2D {
-    /// Outer convex hull of the full fixture body (`Base + Yoke + Head`), in meters.
+    /// Outer convex hull of the full fixture body (`Base + Yoke + Head` or SVG bounds), in meters.
     pub outline: Vec<[f32; 2]>,
-    /// Inner convex hull of the optical head / lens (`Head + Lens`), if distinct.
+    /// Inner convex hull of the optical head / lens (`Head + Lens`), if distinct (Niveau 2).
     pub head_outline: Vec<[f32; 2]>,
+    /// Official GDTF 1.2 `models/svg/` or vector `thumbnail.svg` polylines in meters (Niveau 1).
+    pub svg_strokes: Vec<SvgPolyline2D>,
     pub min_u: f32,
     pub max_u: f32,
     pub min_v: f32,
@@ -96,11 +98,53 @@ pub fn convex_hull_2d(points: &[[f32; 2]]) -> Vec<[f32; 2]> {
 }
 
 /// Extract a real-scale 2D footprint (in meters) from a `FixtureModel3D` for `proj`.
-/// Returns `None` if the model has no usable geometry.
+///
+/// Priority:
+/// 1. Niveau 1: Official GDTF 1.2 `models/svg/` or vector `thumbnail.svg` (`model.svg_symbols`)
+/// 2. Niveau 2: 2D convex-hull footprint projected from the 3D GDTF mesh (`model.parts`)
+///
+/// Returns `None` if neither is available.
 pub fn compute_model_footprint(
     model: &FixtureModel3D,
     proj: PlanProjection,
 ) -> Option<ModelFootprint2D> {
+    // Niveau 1: Prefer official 2D vector SVG symbol when present for this projection
+    let svg_list = match proj {
+        PlanProjection::Top => &model.svg_symbols.top,
+        PlanProjection::Front => &model.svg_symbols.front,
+        PlanProjection::Side => &model.svg_symbols.side,
+    };
+    if !svg_list.is_empty() {
+        let mut all_pts: Vec<[f32; 2]> = Vec::new();
+        for poly in svg_list {
+            all_pts.extend_from_slice(&poly.points);
+        }
+        let outline = convex_hull_2d(&all_pts);
+        if outline.len() >= 3 {
+            let mut min_u = f32::INFINITY;
+            let mut max_u = f32::NEG_INFINITY;
+            let mut min_v = f32::INFINITY;
+            let mut max_v = f32::NEG_INFINITY;
+            for &[u, v] in &outline {
+                min_u = min_u.min(u);
+                max_u = max_u.max(u);
+                min_v = min_v.min(v);
+                max_v = max_v.max(v);
+            }
+            if (max_u - min_u) >= 0.02 && (max_v - min_v) >= 0.02 {
+                return Some(ModelFootprint2D {
+                    outline,
+                    head_outline: Vec::new(),
+                    svg_strokes: svg_list.clone(),
+                    min_u,
+                    max_u,
+                    min_v,
+                    max_v,
+                });
+            }
+        }
+    }
+
     if model.parts.is_empty() {
         return None;
     }
@@ -162,6 +206,7 @@ pub fn compute_model_footprint(
     Some(ModelFootprint2D {
         outline,
         head_outline,
+        svg_strokes: Vec::new(),
         min_u,
         max_u,
         min_v,
@@ -233,5 +278,48 @@ mod tests {
         let side = compute_model_footprint(&model, PlanProjection::Side).expect("side");
         assert!(((side.max_u - side.min_u) - 0.12).abs() < 1e-4);
         assert!(((side.max_v - side.min_v) - 0.20).abs() < 1e-4);
+    }
+
+    #[test]
+    fn svg_symbol_takes_precedence_over_3d_mesh_with_projection_fallback() {
+        use viz_core::GdtfSvgSymbols;
+        let model = FixtureModel3D {
+            parts: vec![FixturePartMesh {
+                role: PartRole::Base,
+                local_matrix: identity(),
+                vertices: vec![
+                    [-0.2, -0.2, 0.0],
+                    [0.2, -0.2, 0.0],
+                    [0.2, 0.2, 0.0],
+                    [-0.2, 0.2, 0.0],
+                    [-0.2, -0.2, -0.3],
+                    [0.2, -0.2, -0.3],
+                    [0.2, 0.2, -0.3],
+                    [-0.2, 0.2, -0.3],
+                ],
+                normals: Vec::new(),
+                indices: Vec::new(),
+            }],
+            svg_symbols: GdtfSvgSymbols {
+                top: vec![SvgPolyline2D {
+                    points: vec![[-0.18, -0.11], [0.18, -0.11], [0.18, 0.11], [-0.18, 0.11]],
+                    closed: true,
+                }],
+                front: Vec::new(),
+                side: Vec::new(),
+            },
+            ..Default::default()
+        };
+
+        // Top uses Niveau 1 SVG symbol
+        let top = compute_model_footprint(&model, PlanProjection::Top).expect("top");
+        assert_eq!(top.svg_strokes.len(), 1);
+        assert!(((top.max_u - top.min_u) - 0.36).abs() < 1e-4);
+
+        // Front has no SVG -> falls back cleanly to Niveau 2 (3D mesh: 0.40 m × 0.30 m)
+        let front = compute_model_footprint(&model, PlanProjection::Front).expect("front");
+        assert!(front.svg_strokes.is_empty());
+        assert!(((front.max_u - front.min_u) - 0.40).abs() < 1e-4);
+        assert!(((front.max_v - front.min_v) - 0.30).abs() < 1e-4);
     }
 }

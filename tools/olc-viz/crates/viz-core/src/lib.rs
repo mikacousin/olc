@@ -354,6 +354,22 @@ pub struct FixturePartMesh {
     pub indices: Vec<u32>,
 }
 
+/// One 2D stroke polyline extracted from a GDTF 1.2 `models/svg/*.svg` or vector `thumbnail.svg`
+/// (coordinates in world meters, local `+u` right, `+v` up).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SvgPolyline2D {
+    pub points: Vec<[f32; 2]>,
+    pub closed: bool,
+}
+
+/// Optional 2D vector symbols extracted from a GDTF archive for Top / Front / Side plan views.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GdtfSvgSymbols {
+    pub top: Vec<SvgPolyline2D>,
+    pub front: Vec<SvgPolyline2D>,
+    pub side: Vec<SvgPolyline2D>,
+}
+
 /// Complete articulated 3D model parsed from a GDTF archive.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FixtureModel3D {
@@ -367,6 +383,9 @@ pub struct FixtureModel3D {
     /// Optical lens radius in meters (derived from `<Beam>` model dimensions).
     pub beam_radius: f32,
     pub triangle_count: usize,
+    /// Optional 2D vector CAD symbols (`models/svg/` or vector `thumbnail.svg`).
+    #[serde(default)]
+    pub svg_symbols: GdtfSvgSymbols,
 }
 
 impl Default for FixtureModel3D {
@@ -384,6 +403,7 @@ impl Default for FixtureModel3D {
             beam_offset: [0.0, 0.0, 0.0],
             beam_radius: 0.09,
             triangle_count: 0,
+            svg_symbols: GdtfSvgSymbols::default(),
         }
     }
 }

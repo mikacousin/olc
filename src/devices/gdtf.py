@@ -724,9 +724,10 @@ def extract_gdtf_geometry_payload(
                 else ("models/gltf", "models/gltf_high")
             )
             models_glb: dict[str, str] = {}
+            models_svg: dict[str, str] = {}
             for stem in file_stems:
                 low = stem.lower()
-                if low.endswith(".glb") or low.endswith(".3ds"):
+                if low.endswith(".glb") or low.endswith(".3ds") or low.endswith(".svg"):
                     clean = stem[:-4]
                 else:
                     clean = stem
@@ -744,10 +745,30 @@ def extract_gdtf_geometry_payload(
                         "ascii"
                     )
 
+                for suffix, key_suffix in (
+                    ("", ""),
+                    ("_front", "_front"),
+                    ("_side", "_side"),
+                ):
+                    svg_entry = names_lower.get(
+                        f"models/svg/{clean}{suffix}.svg".lower()
+                    )
+                    if svg_entry is not None:
+                        models_svg[f"{stem}{key_suffix}"] = zf.read(svg_entry).decode(
+                            "utf-8", errors="replace"
+                        )
+
+            thumbnail_svg: Optional[str] = None
+            thumb_entry = names_lower.get("thumbnail.svg")
+            if thumb_entry is not None:
+                thumbnail_svg = zf.read(thumb_entry).decode("utf-8", errors="replace")
+
             return {
                 "ok": True,
                 "description_xml": description_xml,
                 "models_glb": models_glb,
+                "models_svg": models_svg,
+                "thumbnail_svg": thumbnail_svg,
                 "quality": eff_quality,
             }
     except (OSError, zipfile.BadZipFile):

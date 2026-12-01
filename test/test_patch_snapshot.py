@@ -620,3 +620,44 @@ def test_unpatched_devices_get_virtual_viz_universes_and_frames() -> None:
     assert by_id2[20]["universe"] == 1
     assert by_id2[20]["address"] == 10
     engine.stop()
+
+
+def test_extract_gdtf_geometry_payload_includes_svg_symbols(tmp_path: object) -> None:
+    """extract_gdtf_geometry_payload returns models/svg and thumbnail.svg."""
+    import zipfile
+    from pathlib import Path
+
+    from olc.devices.gdtf import extract_gdtf_geometry_payload
+
+    gdtf_path = Path(str(tmp_path)) / "sample_svg.gdtf"
+    desc_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<GDTF DataVersion="1.2"><FixtureType Name="Demo">'
+        '<Models><Model Name="Base" File="base" Length="0.4" Width="0.4" Height="0.2"/>'
+        "</Models></FixtureType></GDTF>"
+    )
+    svg_top = (
+        '<svg viewBox="0 0 400 400" width="400mm" height="400mm">'
+        '<rect width="400" height="400"/></svg>'
+    )
+    svg_front = (
+        '<svg viewBox="0 0 400 200" width="400mm" height="200mm">'
+        '<rect width="400" height="200"/></svg>'
+    )
+    thumb_svg = (
+        '<svg viewBox="0 0 365 227" width="365mm" height="227mm">'
+        '<circle cx="182" cy="113" r="80"/></svg>'
+    )
+    with zipfile.ZipFile(gdtf_path, "w") as zf:
+        zf.writestr("description.xml", desc_xml)
+        zf.writestr("models/svg/base.svg", svg_top)
+        zf.writestr("models/svg/base_front.svg", svg_front)
+        zf.writestr("thumbnail.svg", thumb_svg)
+
+    payload = extract_gdtf_geometry_payload(gdtf_path)
+    assert payload is not None
+    assert payload["ok"] is True
+    assert payload["models_svg"]["base"] == svg_top
+    assert payload["models_svg"]["base_front"] == svg_front
+    assert "base_side" not in payload["models_svg"]
+    assert payload["thumbnail_svg"] == thumb_svg

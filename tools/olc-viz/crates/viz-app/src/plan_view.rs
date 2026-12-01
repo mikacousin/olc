@@ -624,21 +624,45 @@ fn draw_gdtf_footprint_2d(
         egui::pos2(center.x + lx * c - ly * s, center.y + lx * s + ly * c)
     };
     let outer: Vec<egui::Pos2> = fp.outline.iter().copied().map(to_screen).collect();
-    if outer.len() >= 3 {
-        painter.add(egui::Shape::convex_polygon(outer, fill, stroke));
+    if !fp.svg_strokes.is_empty() {
+        // Niveau 1: DMX/gel fill on outer hull + official GDTF 2D SVG polylines.
+        // Draw individual segments (instead of Shape::line/closed_line) to avoid
+        // unclamped miter-join spikes on 180° hairpin paths from CAD/Illustrator SVGs.
+        if outer.len() >= 3 {
+            painter.add(egui::Shape::convex_polygon(
+                outer,
+                fill,
+                egui::Stroke::NONE,
+            ));
+        }
+        let svg_stroke = egui::Stroke::new((stroke.width * 0.85).max(0.8), stroke.color);
+        for poly in &fp.svg_strokes {
+            let pts: Vec<egui::Pos2> = poly.points.iter().copied().map(to_screen).collect();
+            for seg in pts.windows(2) {
+                painter.line_segment([seg[0], seg[1]], svg_stroke);
+            }
+            if poly.closed && pts.len() >= 3 {
+                painter.line_segment([pts[pts.len() - 1], pts[0]], svg_stroke);
+            }
+        }
+    } else {
+        if outer.len() >= 3 {
+            painter.add(egui::Shape::convex_polygon(outer, fill, stroke));
+        }
+        if fp.head_outline.len() >= 3 {
+            let inner: Vec<egui::Pos2> = fp.head_outline.iter().copied().map(to_screen).collect();
+            let inner_stroke = egui::Stroke::new((stroke.width * 0.75).max(0.8), stroke.color);
+            painter.add(egui::Shape::convex_polygon(
+                inner,
+                egui::Color32::TRANSPARENT,
+                inner_stroke,
+            ));
+        }
+        let front_r = fp.min_v.abs().max(0.10) * ppm;
+        let p0 = egui::pos2(center.x - front_r * 0.75 * s, center.y + front_r * 0.75 * c);
+        let p1 = egui::pos2(center.x - front_r * 1.15 * s, center.y + front_r * 1.15 * c);
+        painter.line_segment([p0, p1], stroke);
     }
-    if fp.head_outline.len() >= 3 {
-        let inner: Vec<egui::Pos2> = fp.head_outline.iter().copied().map(to_screen).collect();
-        let inner_stroke = egui::Stroke::new((stroke.width * 0.75).max(0.8), stroke.color);
-        painter.add(egui::Shape::convex_polygon(
-            inner,
-            egui::Color32::TRANSPARENT,
-            inner_stroke,
-        ));
-    }
-    let tick = fp.max_extent_m() * ppm * 1.12;
-    let tip = egui::pos2(center.x - tick * s, center.y + tick * c);
-    painter.line_segment([center, tip], stroke);
 }
 
 /// Render the interactive 2D lighting plan view into `ui`.

@@ -538,6 +538,7 @@ mod tests {
             beam_offset: [0.0, 0.0, -0.1],
             beam_radius: 0.065,
             triangle_count: 4,
+            ..Default::default()
         }
     }
 

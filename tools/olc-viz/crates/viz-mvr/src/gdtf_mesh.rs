@@ -595,6 +595,9 @@ struct GdtfModelDef {
     length: f32,
     width: f32,
     height: f32,
+    svg_offset: [f32; 2],
+    svg_front_offset: [f32; 2],
+    svg_side_offset: [f32; 2],
 }
 
 /// Parse GDTF `Position="{r00,r01,r02,tx}{r10,r11,r12,ty}{r20,r21,r22,tz}{0,0,0,1}"`
@@ -779,13 +782,37 @@ pub fn parse_gdtf_model(
     description_xml: &str,
     models_glb: &HashMap<String, Vec<u8>>,
 ) -> Result<FixtureModel3D, GdtfMeshError> {
-    parse_gdtf_model_with_limit(description_xml, models_glb, MAX_TRIANGLES_PER_FIXTURE)
+    parse_gdtf_model_with_svg(
+        description_xml,
+        models_glb,
+        &HashMap::new(),
+        None,
+        MAX_TRIANGLES_PER_FIXTURE,
+    )
 }
 
 /// Same as [`parse_gdtf_model`] with an explicit triangle budget guard.
 pub fn parse_gdtf_model_with_limit(
     description_xml: &str,
     models_glb: &HashMap<String, Vec<u8>>,
+    max_triangles: usize,
+) -> Result<FixtureModel3D, GdtfMeshError> {
+    parse_gdtf_model_with_svg(
+        description_xml,
+        models_glb,
+        &HashMap::new(),
+        None,
+        max_triangles,
+    )
+}
+
+/// Parse a GDTF `description.xml`, its `.glb`/`.3ds` meshes, and optional 2D SVG symbols
+/// (`models/svg/` and vector `thumbnail.svg`) into an articulated [`FixtureModel3D`].
+pub fn parse_gdtf_model_with_svg(
+    description_xml: &str,
+    models_glb: &HashMap<String, Vec<u8>>,
+    models_svg: &HashMap<String, String>,
+    thumbnail_svg: Option<&str>,
     max_triangles: usize,
 ) -> Result<FixtureModel3D, GdtfMeshError> {
     let mut reader = Reader::from_str(description_xml);
@@ -885,6 +912,36 @@ pub fn parse_gdtf_model_with_limit(
                             .get("Height")
                             .and_then(|s| s.parse().ok())
                             .unwrap_or(0.2),
+                        svg_offset: [
+                            attrs_raw
+                                .get("SVGOffsetX")
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0.0),
+                            attrs_raw
+                                .get("SVGOffsetY")
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0.0),
+                        ],
+                        svg_front_offset: [
+                            attrs_raw
+                                .get("SVGFrontOffsetX")
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0.0),
+                            attrs_raw
+                                .get("SVGFrontOffsetY")
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0.0),
+                        ],
+                        svg_side_offset: [
+                            attrs_raw
+                                .get("SVGSideOffsetX")
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0.0),
+                            attrs_raw
+                                .get("SVGSideOffsetY")
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0.0),
+                        ],
                     },
                 );
             }
@@ -1021,6 +1078,37 @@ pub fn parse_gdtf_model_with_limit(
     if out.parts.is_empty() || !has_body {
         return Err(GdtfMeshError::EmptyModel);
     }
+
+    // Populate optional 2D SVG symbols (GDTF 1.2 models/svg/ first, then vector thumbnail.svg)
+    let mut seen_files: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for mdef in model_defs.values() {
+        if mdef.file.is_empty() || !seen_files.insert(mdef.file.as_str()) {
+            continue;
+        }
+        if let Some(svg) = models_svg.get(&mdef.file) {
+            out.svg_symbols
+                .top
+                .extend(crate::gdtf_svg::parse_svg_symbol(svg, Some(mdef.svg_offset)));
+        }
+        if let Some(svg) = models_svg.get(&format!("{}_front", mdef.file)) {
+            out.svg_symbols.front.extend(crate::gdtf_svg::parse_svg_symbol(
+                svg,
+                Some(mdef.svg_front_offset),
+            ));
+        }
+        if let Some(svg) = models_svg.get(&format!("{}_side", mdef.file)) {
+            out.svg_symbols.side.extend(crate::gdtf_svg::parse_svg_symbol(
+                svg,
+                Some(mdef.svg_side_offset),
+            ));
+        }
+    }
+    if out.svg_symbols.top.is_empty() {
+        if let Some(thumb) = thumbnail_svg {
+            out.svg_symbols.top = crate::gdtf_svg::parse_svg_symbol(thumb, None);
+        }
+    }
+
     Ok(out)
 }
 
