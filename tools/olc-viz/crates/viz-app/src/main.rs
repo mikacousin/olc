@@ -1,6 +1,7 @@
 mod plan_view;
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -57,7 +58,8 @@ struct VizApp {
     export_paper: Paper,
     export_scale: ExportScale,
     export_title_block: TitleBlock,
-    export_path: String,
+    export_last_dir: Option<PathBuf>,
+    export_save_rx: Option<mpsc::Receiver<Result<Option<PathBuf>, String>>>,
     export_status: Option<(bool, String)>,
     selected_fixture: Option<u32>,
     show_labels: bool,
@@ -93,7 +95,8 @@ impl VizApp {
             export_paper: Paper::A3,
             export_scale: ExportScale::Auto,
             export_title_block: TitleBlock::default(),
-            export_path: "lighting_plot.pdf".to_string(),
+            export_last_dir: None,
+            export_save_rx: None,
             export_status: None,
             selected_fixture: None,
             show_labels: true,
@@ -740,6 +743,27 @@ impl VizApp {
     }
 
     fn export_svg_dialog(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.export_save_rx {
+            match rx.try_recv() {
+                Ok(Ok(Some(path))) => {
+                    if let Some(parent) = path.parent() {
+                        if parent.is_dir() {
+                            self.export_last_dir = Some(parent.to_path_buf());
+                        }
+                    }
+                    self.export_status = Some((true, format!("Saved: {}", path.display())));
+                    self.export_save_rx = None;
+                }
+                Ok(Ok(None)) | Err(mpsc::TryRecvError::Disconnected) => {
+                    self.export_save_rx = None;
+                }
+                Ok(Err(e)) => {
+                    self.export_status = Some((false, format!("Error: {e}")));
+                    self.export_save_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         if !self.export_dialog_open {
             return;
         }
@@ -748,7 +772,7 @@ impl VizApp {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(370.0)
+            .default_width(360.0)
             .show(ctx, |ui| {
                 egui::Grid::new("export_plot_grid")
                     .num_columns(2)
@@ -756,18 +780,8 @@ impl VizApp {
                     .show(ui, |ui| {
                         ui.label("Format:");
                         ui.horizontal(|ui| {
-                            let prev_fmt = self.export_format;
                             ui.selectable_value(&mut self.export_format, ExportFormat::Pdf, "PDF");
                             ui.selectable_value(&mut self.export_format, ExportFormat::Svg, "SVG");
-                            if self.export_format != prev_fmt {
-                                let (old_ext, new_ext) = match self.export_format {
-                                    ExportFormat::Pdf => (".svg", ".pdf"),
-                                    ExportFormat::Svg => (".pdf", ".svg"),
-                                };
-                                if let Some(stem) = self.export_path.strip_suffix(old_ext) {
-                                    self.export_path = format!("{stem}{new_ext}");
-                                }
-                            }
                         });
                         ui.end_row();
 
@@ -823,19 +837,19 @@ impl VizApp {
                         ui.label("Date:");
                         ui.text_edit_singleline(&mut self.export_title_block.date);
                         ui.end_row();
-
-                        ui.label("Output file:");
-                        ui.text_edit_singleline(&mut self.export_path);
-                        ui.end_row();
                     });
 
                 ui.separator();
                 ui.horizontal(|ui| {
+                    let saving = self.export_save_rx.is_some();
                     let save_label = match self.export_format {
-                        ExportFormat::Pdf => "Save PDF",
-                        ExportFormat::Svg => "Save SVG",
+                        ExportFormat::Pdf => "Save PDF…",
+                        ExportFormat::Svg => "Save SVG…",
                     };
-                    if ui.button(save_label).clicked() {
+                    if ui
+                        .add_enabled(!saving, egui::Button::new(save_label))
+                        .clicked()
+                    {
                         let patch = self.source.patch();
                         let scenery = self.source.scenery();
                         let opts = ExportOptions {
@@ -852,9 +866,10 @@ impl VizApp {
                             show_scenery: self.plan_settings.show_scenery,
                             show_summary: self.plan_settings.show_summary,
                         };
-                        let res = match self.export_format {
+                        let fmt = self.export_format;
+                        let payload: Vec<u8> = match fmt {
                             ExportFormat::Pdf => {
-                                let bytes = if self.export_all_views {
+                                if self.export_all_views {
                                     render_plan_pdf_pages(
                                         &patch,
                                         &scenery,
@@ -867,25 +882,44 @@ impl VizApp {
                                     )
                                 } else {
                                     render_plan_pdf(&patch, &scenery, &opts)
-                                };
-                                std::fs::write(&self.export_path, bytes)
+                                }
                             }
-                            ExportFormat::Svg => {
-                                let svg = render_plan_svg(&patch, &scenery, &opts);
-                                std::fs::write(&self.export_path, svg)
-                            }
+                            ExportFormat::Svg => render_plan_svg(&patch, &scenery, &opts).into_bytes(),
                         };
-                        match res {
-                            Ok(()) => {
-                                let abs = std::fs::canonicalize(&self.export_path)
-                                    .map(|p| p.display().to_string())
-                                    .unwrap_or_else(|_| self.export_path.clone());
-                                self.export_status = Some((true, format!("Saved: {abs}")));
+                        let ext = match fmt {
+                            ExportFormat::Pdf => "pdf",
+                            ExportFormat::Svg => "svg",
+                        };
+                        let suggested = default_export_filename(&self.export_title_block.title, ext);
+                        let last_dir = self.export_last_dir.clone();
+                        let (tx, rx) = mpsc::channel();
+                        self.export_save_rx = Some(rx);
+                        self.export_status = None;
+                        std::thread::spawn(move || {
+                            let mut dialog = rfd::FileDialog::new().set_file_name(&suggested);
+                            if let Some(dir) = last_dir {
+                                if dir.is_dir() {
+                                    dialog = dialog.set_directory(dir);
+                                }
                             }
-                            Err(e) => {
-                                self.export_status = Some((false, format!("Error: {e}")));
-                            }
-                        }
+                            dialog = match fmt {
+                                ExportFormat::Pdf => dialog.add_filter("PDF document", &["pdf"]),
+                                ExportFormat::Svg => dialog.add_filter("SVG vector", &["svg"]),
+                            };
+                            let result = match dialog.save_file() {
+                                Some(mut path) => {
+                                    if path.extension().is_none() {
+                                        path.set_extension(ext);
+                                    }
+                                    match std::fs::write(&path, payload) {
+                                        Ok(()) => Ok(Some(path)),
+                                        Err(e) => Err(e.to_string()),
+                                    }
+                                }
+                                None => Ok(None),
+                            };
+                            let _ = tx.send(result);
+                        });
                     }
                     if ui.button("Close").clicked() {
                         self.export_dialog_open = false;
@@ -966,6 +1000,26 @@ impl eframe::App for VizApp {
     }
 }
 
+fn default_export_filename(title: &str, ext: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_sep = false;
+    for ch in title.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        } else if !prev_sep && !slug.is_empty() {
+            slug.push('_');
+            prev_sep = true;
+        }
+    }
+    let slug = slug.trim_matches('_');
+    if slug.is_empty() {
+        format!("lighting_plot.{ext}")
+    } else {
+        format!("{slug}.{ext}")
+    }
+}
+
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     let demo = args.iter().any(|a| a == "--demo");
@@ -1001,4 +1055,16 @@ fn main() -> eframe::Result {
             Ok(Box::new(VizApp::new(state, label)))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_export_filename_slugifies_title() {
+        assert_eq!(default_export_filename("Hamlet Acte I", "pdf"), "hamlet_acte_i.pdf");
+        assert_eq!(default_export_filename("   ", "svg"), "lighting_plot.svg");
+        assert_eq!(default_export_filename("Plan / Scène 1", "pdf"), "plan_sc_ne_1.pdf");
+    }
 }

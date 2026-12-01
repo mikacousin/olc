@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 eframe = { version = "0.37.0", features = ["wgpu"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 viz-core.workspace = true
 viz-export.workspace = true
 viz-render.workspace = true
