@@ -29,6 +29,7 @@ from olc.devices.fixture import (
     FixtureDefinition,
     FixtureLibrary,
 )
+from olc.devices.gdtf_share import GdtfShareClient, GdtfShareEntry, _version_sort_key
 from olc.files.ascii.eos_devices import build_fixture_definition, is_dimmer_personality
 
 _FILLER_TOKENS: frozenset[str] = frozenset(
@@ -622,3 +623,98 @@ def match_eos_personalities(
         if res is not None:
             results[pers_id] = res
     return results
+
+
+def find_gdtf_share_candidates(
+    eos_mfr: str,
+    eos_model: str,
+    eos_footprint: int,
+    entries: list[GdtfShareEntry],
+    *,
+    limit: int = 3,
+) -> list[GdtfShareEntry]:
+    """Find best GDTF Share catalog entries matching an Eos personality.
+
+    Uses name normalization plus pre-download DMX footprint matching from
+    ``entry.footprints``, prioritizing official manufacturer uploads and GDTF 1.2.
+    """
+    if not entries or not eos_model.strip():
+        return []
+
+    e_mfr_low = eos_mfr.strip().lower()
+    e_mod_low = eos_model.strip().lower()
+    e_mod_norm = _normalize_str(eos_model)
+
+    scored: list[tuple[tuple[typing.Any, ...], GdtfShareEntry]] = []
+    for entry in entries:
+        if not _manufacturers_compatible(eos_mfr, entry.manufacturer):
+            continue
+        g_mfr_low = entry.manufacturer.strip().lower()
+        g_mod_low = entry.fixture.strip().lower()
+        g_mod_norm = _normalize_str(entry.fixture)
+
+        if e_mfr_low == g_mfr_low and e_mod_low == g_mod_low:
+            name_score = 3.0
+        elif e_mod_norm and e_mod_norm == g_mod_norm:
+            name_score = 2.0
+        else:
+            overlap = _model_token_overlap(eos_model, entry.fixture)
+            if overlap < 0.75:
+                continue
+            name_score = overlap
+
+        fp_match = 1 if (eos_footprint > 0 and eos_footprint in entry.footprints) else 0
+        rank = (
+            fp_match,
+            round(name_score, 4),
+            1 if entry.is_official else 0,
+            _version_sort_key(entry.version),
+            entry.rating,
+            entry.last_modified,
+            entry.rid,
+        )
+        scored.append((rank, entry))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [entry for _, entry in scored[: max(1, int(limit))]]
+
+
+def suggest_gdtf_share_for_matches(
+    gdtf_matches: typing.Mapping[int, typing.Mapping[str, typing.Any]],
+    client: GdtfShareClient | None,
+    *,
+    limit_per_pers: int = 3,
+    force_refresh: bool = False,
+) -> dict[int, list[GdtfShareEntry]]:
+    """Suggest GDTF Share entries for missing/incompatible personalities.
+
+    Returns an empty dict without making any network call if *client* is not
+    authenticated or if all personalities already have a compatible local GDTF.
+    """
+    if client is None or not client.is_authenticated():
+        return {}
+
+    missing: list[tuple[int, str, str, int]] = []
+    for pers_id, info in gdtf_matches.items():
+        status = str(info.get("status", "no_candidate"))
+        if status in (MatchStatus.NO_CANDIDATE.value, MatchStatus.INCOMPATIBLE.value):
+            missing.append(
+                (
+                    int(pers_id),
+                    str(info.get("eos_manufacturer", "")),
+                    str(info.get("eos_model", "")),
+                    int(info.get("eos_footprint", 0) or 0),
+                )
+            )
+    if not missing:
+        return {}
+
+    catalog = client.get_catalog(force_refresh=force_refresh)
+    suggestions: dict[int, list[GdtfShareEntry]] = {}
+    for pers_id, eos_mfr, eos_model, eos_fp in missing:
+        cands = find_gdtf_share_candidates(
+            eos_mfr, eos_model, eos_fp, catalog, limit=limit_per_pers
+        )
+        if cands:
+            suggestions[pers_id] = cands
+    return suggestions

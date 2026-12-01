@@ -1119,6 +1119,69 @@ class AsciiParser(ReadFile):
             self.data.setdefault("gdtf_matches", {})[pers_id] = res.to_summary_dict()
         return res
 
+    def rematch_gdtf_personalities(
+        self,
+        fixture_library: typing.Any | None = None,  # noqa: ANN401
+    ) -> dict[int, dict[str, typing.Any]]:
+        """Re-run local GDTF matching after new GDTFs were imported into library."""
+        lib = (
+            fixture_library
+            if fixture_library is not None
+            else getattr(self.lightshow, "fixture_library", None)
+        )
+        gdtf_matches = self.data.setdefault("gdtf_matches", {})
+        devices = self.data.get("devices") or {}
+
+        for pers_id, pers in self.personalities.items():
+            if is_dimmer_personality(pers, self.param_types):
+                continue
+            res = match_eos_personality(pers_id, pers, self.param_types, lib)
+            if res is None:
+                continue
+            self._gdtf_matches[pers_id] = res
+            gdtf_matches[pers_id] = res.to_summary_dict()
+
+            if (
+                res.status in (MatchStatus.COMPATIBLE, MatchStatus.WARNING)
+                and res.gdtf_definition is not None
+                and res.gdtf_mode is not None
+            ):
+                g_def = res.gdtf_definition
+                g_mode = res.gdtf_mode
+                fdef_dict = g_def.to_dict()
+                key = (fdef_dict["manufacturer"].lower(), fdef_dict["model"].lower())
+                if key not in self._registered_fdefs:
+                    self._registered_fdefs[key] = fdef_dict
+                    self.data.setdefault("fixture_definitions", []).append(fdef_dict)
+                self._active_gdtf_offset_maps[pers_id] = res.offset_channel_map
+                self._pers_fdef_info[pers_id] = (
+                    self._registered_fdefs[key],
+                    str(g_mode.name),
+                )
+
+                # Update parsed device dicts referencing this personality
+                for ch, ch_pers_id in self.channel_personality.items():
+                    if ch_pers_id != pers_id:
+                        continue
+                    dev_dict = devices.get(ch)
+                    if not isinstance(dev_dict, dict):
+                        continue
+                    dev_dict["manufacturer"] = g_def.manufacturer
+                    dev_dict["model"] = g_def.model
+                    dev_dict["mode_name"] = g_mode.name
+                    if g_def.gdtf_id:
+                        dev_dict["gdtf_id"] = g_def.gdtf_id
+                    if g_def.color_profile is not None:
+                        dev_dict["color_profile"] = g_def.color_profile.to_dict()
+                    for ch_dict in dev_dict.get("channels") or []:
+                        if not isinstance(ch_dict, dict):
+                            continue
+                        off = int(ch_dict.get("offset", 0) or 0)
+                        g_ch = res.offset_channel_map.get(off)
+                        if g_ch is not None and g_ch.ranges:
+                            ch_dict["ranges"] = [r.to_dict() for r in g_ch.ranges]
+        return gdtf_matches
+
     def _register_personality_definition(
         self, pers_id: int
     ) -> tuple[dict[str, typing.Any], str] | None:

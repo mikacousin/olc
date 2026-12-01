@@ -161,3 +161,63 @@ class GdtfShareDownloadAndImportAction(Action):
         )
         self.app.emit("gdtf_share.fixture_imported", self.rid, str(gdtf_path))
         return defn
+
+
+class GdtfShareResolveImportAction(Action):
+    """Suggest (and optionally download/import) GDTF Share profiles for an import."""
+
+    name = "gdtf_share.resolve_import_matches"
+    can_undo = False
+
+    def __init__(self, app: CoreApplication) -> None:
+        super().__init__(app)
+        self.imported: Any = None
+        self.auto_download: bool = False
+        self.force_refresh: bool = False
+        self.dest_dir: Optional[Path] = None
+
+    def configure(
+        self,
+        imported: Any,  # noqa: ANN401
+        auto_download: bool = False,
+        force_refresh: bool = False,
+        dest_dir: Optional[str | Path] = None,
+    ) -> None:
+        self.imported = imported
+        self.auto_download = bool(auto_download)
+        self.force_refresh = bool(force_refresh)
+        self.dest_dir = Path(dest_dir) if dest_dir is not None else None
+
+    def execute(self) -> dict[int, list[GdtfShareEntry]]:
+        from olc.files.ascii.gdtf_matcher import (  # pylint: disable=import-outside-toplevel
+            suggest_gdtf_share_for_matches,
+        )
+
+        if self.imported is None:
+            return {}
+        gdtf_matches = self.imported.data.data.get("gdtf_matches") or {}
+        suggestions = suggest_gdtf_share_for_matches(
+            gdtf_matches,
+            self.app.gdtf_share,
+            force_refresh=self.force_refresh,
+        )
+        if self.auto_download and suggestions:
+            downloaded_rids: set[int] = set()
+            for entries in suggestions.values():
+                if not entries:
+                    continue
+                top = entries[0]
+                if top.rid in downloaded_rids:
+                    continue
+                downloaded_rids.add(top.rid)
+                self.app.action_registry.execute(
+                    "gdtf_share.download_and_import",
+                    top.rid,
+                    top,
+                    self.dest_dir,
+                )
+            if downloaded_rids and hasattr(self.imported, "rematch_gdtf_personalities"):
+                self.imported.rematch_gdtf_personalities(
+                    self.app.lightshow.fixture_library
+                )
+        return suggestions

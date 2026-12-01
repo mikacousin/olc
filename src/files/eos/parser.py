@@ -977,12 +977,16 @@ class Esf3dParser:
         fixture_library = getattr(self.imported.lightshow, "fixture_library", None)
         actions = getattr(self.imported, "actions", {})
         fdef_by_guid: dict[str, dict[str, Any]] = {}
+        self._eos_personalities: dict[int, tuple[str, Any]] = {}
+        self._fdef_by_guid: dict[str, dict[str, Any]] = fdef_by_guid
         pers_id = 0
         for guid, pers in sorted(personalities.items()):
             if pers.is_dimmer:
                 continue
             pers_id += 1
-            eos_fdef = build_olc_fixture_definition(pers)
+            raw_eos_fdef = build_olc_fixture_definition(pers)
+            self._eos_personalities[pers_id] = (guid, raw_eos_fdef)
+            eos_fdef = raw_eos_fdef
             match = match_eos_fixture_definition(pers_id, eos_fdef, fixture_library)
             data.setdefault("gdtf_matches", {})[pers_id] = match.to_summary_dict()
             if (
@@ -1010,6 +1014,9 @@ class Esf3dParser:
             data,
             pending_props=pending_props,
         )
+        self._ch_pers_guid: dict[int, str] = {
+            ch: pers.guid for ch, pers in ch_personalities.items()
+        }
 
         # Parse Cues, Groups, Palettes from tree[layout.objects:]
         self._parse_show_objects(
@@ -1050,6 +1057,58 @@ class Esf3dParser:
                 self.imported.load_all()
             else:
                 self.imported.select_data()
+
+    def rematch_gdtf_personalities(
+        self,
+        fixture_library: Any | None = None,  # noqa: ANN401
+    ) -> dict[int, dict[str, Any]]:
+        """Re-run local GDTF matching on parsed Eos personalities after new imports."""
+        lib = (
+            fixture_library
+            if fixture_library is not None
+            else getattr(self.imported.lightshow, "fixture_library", None)
+        )
+        data = self.imported.data.data
+        actions = getattr(self.imported, "actions", {})
+        gdtf_matches = data.setdefault("gdtf_matches", {})
+        devices = data.get("devices") or {}
+
+        for pers_id, (guid, raw_eos_fdef) in getattr(
+            self, "_eos_personalities", {}
+        ).items():
+            match = match_eos_fixture_definition(pers_id, raw_eos_fdef, lib)
+            gdtf_matches[pers_id] = match.to_summary_dict()
+            if (
+                should_use_gdtf_for_personality(pers_id, match, actions)
+                and match.gdtf_definition is not None
+                and match.gdtf_mode is not None
+            ):
+                enriched = enrich_fixture_from_gdtf(
+                    raw_eos_fdef, match.gdtf_definition, match.gdtf_mode
+                )
+                enriched_dict = enriched.to_dict()
+                fdef_dict = getattr(self, "_fdef_by_guid", {}).get(guid)
+                if isinstance(fdef_dict, dict):
+                    fdef_dict.clear()
+                    fdef_dict.update(enriched_dict)
+                for ch, ch_guid in getattr(self, "_ch_pers_guid", {}).items():
+                    if ch_guid != guid:
+                        continue
+                    dev_dict = devices.get(ch)
+                    if not isinstance(dev_dict, dict):
+                        continue
+                    if enriched.gdtf_id:
+                        dev_dict["gdtf_id"] = enriched.gdtf_id
+                    if enriched.color_profile is not None:
+                        dev_dict["color_profile"] = enriched.color_profile.to_dict()
+                    for ch_dict in dev_dict.get("channels") or []:
+                        if not isinstance(ch_dict, dict):
+                            continue
+                        off = int(ch_dict.get("offset", 0) or 0)
+                        g_ch = match.offset_channel_map.get(off)
+                        if g_ch is not None and g_ch.ranges:
+                            ch_dict["ranges"] = [r.to_dict() for r in g_ch.ranges]
+        return gdtf_matches
 
     @staticmethod
     def _parse_metadata(

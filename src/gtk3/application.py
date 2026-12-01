@@ -498,7 +498,13 @@ class Application(Gtk.Application):
             open_dialog.destroy()
 
             if self.window is not None:
-                dialog = DialogData(self.window, imported.data.data, imported.actions)
+                dialog = DialogData(
+                    self.window,
+                    imported.data.data,
+                    imported.actions,
+                    app=self,
+                    imported=imported,
+                )
                 dlg_response = dialog.run()
                 dialog.destroy()
                 if dlg_response == Gtk.ResponseType.OK:

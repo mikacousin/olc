@@ -182,6 +182,20 @@ class ImportFile:
         """Execute the import process."""
         self._do_import()
 
+    def rematch_gdtf_personalities(
+        self,
+        fixture_library: typing.Any | None = None,  # noqa: ANN401
+    ) -> dict[int, dict[str, typing.Any]]:
+        """Re-run local GDTF matching on parsed personalities after new imports."""
+        rematch_fn = getattr(self.parser, "rematch_gdtf_personalities", None)
+        if callable(rematch_fn):
+            res = rematch_fn(
+                fixture_library or getattr(self.lightshow, "fixture_library", None)
+            )
+            if isinstance(res, dict):
+                return res
+        return dict(self.data.data.get("gdtf_matches") or {})
+
     def _do_import(self) -> None:
         self.data.import_show_metadata()
         self.data.import_stage()
