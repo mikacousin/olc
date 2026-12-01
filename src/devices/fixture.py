@@ -305,6 +305,7 @@ class FixtureDefinition:  # pylint: disable=too-many-instance-attributes
         dmx_modes: Optional[list[DmxModeDefinition]] = None,
         color_profile: Optional[FixtureColorProfile] = None,
         gdtf_id: str = "",
+        gdtf_path: str = "",
         thumbnail: Optional[bytes] = None,
         notes: str = "",
         is_builtin: bool = False,
@@ -315,6 +316,7 @@ class FixtureDefinition:  # pylint: disable=too-many-instance-attributes
         self.dmx_modes: list[DmxModeDefinition] = dmx_modes or []
         self.color_profile = color_profile
         self.gdtf_id = gdtf_id
+        self.gdtf_path = gdtf_path
         self.thumbnail = thumbnail
         self.notes = notes
         self.is_builtin = bool(is_builtin)
@@ -383,6 +385,8 @@ class FixtureDefinition:  # pylint: disable=too-many-instance-attributes
             "is_builtin": self.is_builtin,
             "dmx_modes": [m.to_dict() for m in self.dmx_modes],
         }
+        if self.gdtf_path:
+            result["gdtf_path"] = self.gdtf_path
         if self.color_profile is not None:
             result["color_profile"] = self.color_profile.to_dict()
         if self.thumbnail is not None:
@@ -413,6 +417,7 @@ class FixtureDefinition:  # pylint: disable=too-many-instance-attributes
             ],
             color_profile=color_profile,
             gdtf_id=str(data.get("gdtf_id", "")),
+            gdtf_path=str(data.get("gdtf_path", "")),
             thumbnail=thumbnail,
             notes=str(data.get("notes", "")),
             is_builtin=bool(data.get("is_builtin", False)),

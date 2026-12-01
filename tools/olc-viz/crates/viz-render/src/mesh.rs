@@ -1,13 +1,47 @@
 //! Lightweight procedural meshes representing fixtures without MVR.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use bytemuck::{Pod, Zeroable};
-use viz_core::FixtureType;
+use viz_core::{FixtureModel3D, FixtureModelQuality, FixtureType, PartRole};
 
 use crate::dmx_eval::{GoboWheelState, ResolvedFixture};
 use crate::math::{
     add3, cross3, mat4_mul, mat4_mul_vec4, mat4_rot_x, mat4_rot_z, mat4_translation, normalize3,
     orientation_matrix, sub3, Mat4,
 };
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+pub struct StaticMeshVertex {
+    pub pos: [f32; 3],
+    pub normal: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+pub struct FixtureInstance {
+    pub model_c0: [f32; 4],
+    pub model_c1: [f32; 4],
+    pub model_c2: [f32; 4],
+    pub model_c3: [f32; 4],
+    pub color: [f32; 3],
+    pub emissive: f32,
+}
+
+impl FixtureInstance {
+    pub fn from_mat4(m: Mat4, color: [f32; 3], emissive: f32) -> Self {
+        Self {
+            model_c0: m[0],
+            model_c1: m[1],
+            model_c2: m[2],
+            model_c3: m[3],
+            color,
+            emissive,
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
@@ -136,33 +170,138 @@ fn aim_matrix(pos: [f32; 3], dir: [f32; 3]) -> Mat4 {
     ]
 }
 
+/// Compute body color, lens color, and lens emissive strength for a fixture.
+pub fn fixture_colors(
+    f: &ResolvedFixture,
+    selected_channel: Option<u32>,
+) -> ([f32; 3], [f32; 3], f32) {
+    let is_selected = selected_channel.is_some() && f.channel_id == selected_channel;
+    let body_color = if is_selected {
+        [0.35, 0.45, 0.65]
+    } else {
+        [0.18, 0.19, 0.22]
+    };
+    let lens_color = if f.intensity > 0.01 {
+        [
+            (f.color[0] * f.intensity).max(0.05),
+            (f.color[1] * f.intensity).max(0.05),
+            (f.color[2] * f.intensity).max(0.05),
+        ]
+    } else {
+        [0.08, 0.08, 0.10]
+    };
+    let lens_emissive = if f.intensity > 0.01 {
+        0.3 + f.intensity * 1.4
+    } else {
+        0.0
+    };
+    (body_color, lens_color, lens_emissive)
+}
+
+/// Compute the world-space transform for one articulated sub-part of a GDTF model.
+pub fn compute_part_world_matrix(
+    f: &ResolvedFixture,
+    model: &FixtureModel3D,
+    role: PartRole,
+    local_matrix: Mat4,
+) -> Mat4 {
+    let pivot = match f.fixture_type {
+        FixtureType::MovingHead => {
+            let base_m = mat4_mul(mat4_translation(f.position), orientation_matrix(f.orientation));
+            match role {
+                PartRole::Base => base_m,
+                PartRole::Yoke => mat4_mul(
+                    mat4_mul(base_m, model.yoke_pivot),
+                    mat4_rot_z(-f.pan_deg.to_radians()),
+                ),
+                PartRole::Head | PartRole::Lens => {
+                    let yoke_m = mat4_mul(
+                        mat4_mul(base_m, model.yoke_pivot),
+                        mat4_rot_z(-f.pan_deg.to_radians()),
+                    );
+                    mat4_mul(
+                        mat4_mul(yoke_m, model.head_pivot),
+                        mat4_rot_x(f.tilt_deg.to_radians()),
+                    )
+                }
+            }
+        }
+        _ => aim_matrix(f.position, f.direction),
+    };
+    mat4_mul(pivot, local_matrix)
+}
+
+/// Partition fixtures into GPU-instanced GDTF batches and procedural fallback fixtures.
+#[allow(clippy::type_complexity)]
+pub fn build_fixture_instances(
+    fixtures: &[ResolvedFixture],
+    models: &HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>,
+    quality: FixtureModelQuality,
+    selected_channel: Option<u32>,
+) -> (
+    Vec<usize>,
+    HashMap<((String, FixtureModelQuality), usize), Vec<FixtureInstance>>,
+) {
+    let mut procedural_indices = Vec::new();
+    let mut batches: HashMap<((String, FixtureModelQuality), usize), Vec<FixtureInstance>> =
+        HashMap::new();
+
+    for (idx, f) in fixtures.iter().enumerate() {
+        if quality == FixtureModelQuality::Procedural {
+            procedural_indices.push(idx);
+            continue;
+        }
+        let Some(gdtf_id) = f.gdtf.as_ref().filter(|s| !s.is_empty()) else {
+            procedural_indices.push(idx);
+            continue;
+        };
+        let key = (gdtf_id.clone(), quality);
+        let Some(model) = models.get(&key) else {
+            procedural_indices.push(idx);
+            continue;
+        };
+        if model.parts.is_empty() {
+            procedural_indices.push(idx);
+            continue;
+        }
+        let (body_color, lens_color, lens_emissive) = fixture_colors(f, selected_channel);
+        for (part_idx, part) in model.parts.iter().enumerate() {
+            let world_m = compute_part_world_matrix(f, model, part.role, part.local_matrix);
+            let (color, emissive) = if part.role == PartRole::Lens {
+                (lens_color, lens_emissive)
+            } else {
+                (body_color, 0.0)
+            };
+            batches
+                .entry((key.clone(), part_idx))
+                .or_default()
+                .push(FixtureInstance::from_mat4(world_m, color, emissive));
+        }
+    }
+    (procedural_indices, batches)
+}
+
 /// Construit les triangles de tous les projecteurs pour la frame courante.
 pub fn build_fixtures_mesh(
     fixtures: &[ResolvedFixture],
     selected_channel: Option<u32>,
 ) -> Vec<FixtureVertex> {
-    let mut verts = Vec::with_capacity(fixtures.len() * 140);
-    for f in fixtures {
-        let is_selected = selected_channel.is_some() && f.channel_id == selected_channel;
-        let body_color = if is_selected {
-            [0.35, 0.45, 0.65]
-        } else {
-            [0.18, 0.19, 0.22]
+    let all: Vec<usize> = (0..fixtures.len()).collect();
+    build_fixtures_mesh_subset(fixtures, &all, selected_channel)
+}
+
+/// Build procedural triangles only for the specified fixture indices (fallback path).
+pub fn build_fixtures_mesh_subset(
+    fixtures: &[ResolvedFixture],
+    indices: &[usize],
+    selected_channel: Option<u32>,
+) -> Vec<FixtureVertex> {
+    let mut verts = Vec::with_capacity(indices.len() * 140);
+    for &idx in indices {
+        let Some(f) = fixtures.get(idx) else {
+            continue;
         };
-        let lens_color = if f.intensity > 0.01 {
-            [
-                (f.color[0] * f.intensity).max(0.05),
-                (f.color[1] * f.intensity).max(0.05),
-                (f.color[2] * f.intensity).max(0.05),
-            ]
-        } else {
-            [0.08, 0.08, 0.10]
-        };
-        let lens_emissive = if f.intensity > 0.01 {
-            0.3 + f.intensity * 1.4
-        } else {
-            0.0
-        };
+        let (body_color, lens_color, lens_emissive) = fixture_colors(f, selected_channel);
 
         match f.fixture_type {
             FixtureType::MovingHead => {
@@ -309,4 +448,113 @@ pub fn build_beams_mesh(
 fn xform_dir(m: Mat4, d: [f32; 3]) -> [f32; 3] {
     let v = mat4_mul_vec4(m, [d[0], d[1], d[2], 0.0]);
     normalize3([v[0], v[1], v[2]])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use viz_core::{FixturePartMesh, Orientation};
+
+    fn dummy_fixture(ch: u32, gdtf: Option<&str>, pan_deg: f32, tilt_deg: f32) -> ResolvedFixture {
+        ResolvedFixture {
+            channel_id: Some(ch),
+            name: format!("Fix {ch}"),
+            fixture_type: FixtureType::MovingHead,
+            gdtf: gdtf.map(str::to_string),
+            position: [1.0, 2.0, 5.0],
+            focus_point: [1.0, 2.0, 0.0],
+            orientation: Orientation::default(),
+            direction: [0.0, 0.0, -1.0],
+            pan_deg,
+            tilt_deg,
+            intensity: 0.8,
+            color: [1.0, 0.5, 0.25],
+            beam_angle_deg: 25.0,
+            gobos: Default::default(),
+            gobo_blur_lod: 0.0,
+        }
+    }
+
+    fn dummy_model() -> FixtureModel3D {
+        let id = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let part = |role| FixturePartMesh {
+            role,
+            local_matrix: id,
+            vertices: vec![[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            indices: vec![0, 1, 2],
+        };
+        FixtureModel3D {
+            parts: vec![
+                part(PartRole::Base),
+                part(PartRole::Yoke),
+                part(PartRole::Head),
+                part(PartRole::Lens),
+            ],
+            yoke_pivot: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, -0.15, 1.0],
+            ],
+            head_pivot: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, -0.25, 1.0],
+            ],
+            beam_offset: [0.0, 0.0, -0.1],
+            triangle_count: 4,
+        }
+    }
+
+    #[test]
+    fn instancing_batches_gdtf_fixtures_and_falls_back_to_procedural() {
+        let fixtures = vec![
+            dummy_fixture(1, Some("gdtf-1"), 90.0, 30.0),
+            dummy_fixture(2, Some("gdtf-1"), 0.0, 0.0),
+            dummy_fixture(3, None, 0.0, 0.0),
+        ];
+        let mut models = HashMap::new();
+        models.insert(
+            ("gdtf-1".into(), FixtureModelQuality::Standard),
+            Arc::new(dummy_model()),
+        );
+
+        let (proc_idx, batches) = build_fixture_instances(
+            &fixtures,
+            &models,
+            FixtureModelQuality::Standard,
+            Some(1),
+        );
+        assert_eq!(proc_idx, vec![2]);
+        assert_eq!(batches.len(), 4);
+        let key = ("gdtf-1".to_string(), FixtureModelQuality::Standard);
+        assert_eq!(batches[&(key.clone(), 0)].len(), 2);
+        // Lens (part 3) has non-zero emissive while Base (part 0) has 0
+        assert!(batches[&(key.clone(), 3)][0].emissive > 0.5);
+        assert_eq!(batches[&(key.clone(), 0)][0].emissive, 0.0);
+
+        // Yoke pan 90 deg rotates X axis onto -Y axis
+        let yoke_inst = batches[&(key.clone(), 1)][0];
+        assert!(yoke_inst.model_c0[0].abs() < 1e-5);
+        assert!((yoke_inst.model_c0[1] - (-1.0)).abs() < 1e-5);
+        // Yoke translation sits at fixture.z - 0.15 = 4.85
+        assert!((yoke_inst.model_c3[2] - 4.85).abs() < 1e-5);
+
+        // Procedural quality forces all fixtures onto procedural fallback
+        let (proc_all, batches_empty) = build_fixture_instances(
+            &fixtures,
+            &models,
+            FixtureModelQuality::Procedural,
+            None,
+        );
+        assert_eq!(proc_all, vec![0, 1, 2]);
+        assert!(batches_empty.is_empty());
+    }
 }

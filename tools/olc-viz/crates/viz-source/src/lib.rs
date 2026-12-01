@@ -5,12 +5,14 @@
 //! visualizer inside OLC) or sACN (third-party consoles) can feed it without
 //! changing the UI.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 use serde::Serialize;
 use tokio::sync::mpsc::UnboundedSender;
-use viz_core::{DmxFrame, Patch, SceneryMesh, DMX_CHANNELS};
+use viz_core::{
+    DmxFrame, FixtureModel3D, FixtureModelQuality, Patch, SceneryMesh, DMX_CHANNELS,
+};
 
 /// Command sent from the visualizer to OLC (on `monitor_port + 1`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -36,6 +38,9 @@ pub enum VizCommand {
         fog_density: Option<f32>,
         commit: bool,
     },
+    /// Internal visualizer request to fetch GDTF 3D models for the chosen quality.
+    #[serde(skip)]
+    FetchGdtfModels { quality: FixtureModelQuality },
 }
 
 /// What the UI knows about a data source.
@@ -67,6 +72,9 @@ struct Inner {
     cmd_tx: Option<UnboundedSender<VizCommand>>,
     gobo_images: Arc<HashMap<String, Vec<u8>>>,
     scenery: Arc<Vec<SceneryMesh>>,
+    fixture_models: Arc<HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>>,
+    unavailable_models: HashSet<(String, FixtureModelQuality)>,
+    model_quality: FixtureModelQuality,
 }
 
 /// Shared state between the receiver thread and the UI.
@@ -169,6 +177,70 @@ impl SharedState {
             let mut next = (*s.gobo_images).clone();
             next.insert(gobo_id, bytes);
             s.gobo_images = Arc::new(next);
+        }
+    }
+
+    pub fn fixture_models(
+        &self,
+    ) -> Arc<HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>> {
+        self.0
+            .read()
+            .map(|s| s.fixture_models.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn has_or_failed_fixture_model(
+        &self,
+        gdtf_id: &str,
+        quality: FixtureModelQuality,
+    ) -> bool {
+        self.0
+            .read()
+            .map(|s| {
+                let key = (gdtf_id.to_string(), quality);
+                s.fixture_models.contains_key(&key) || s.unavailable_models.contains(&key)
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn insert_fixture_model(
+        &self,
+        gdtf_id: String,
+        quality: FixtureModelQuality,
+        model: FixtureModel3D,
+    ) {
+        if let Ok(mut s) = self.0.write() {
+            let key = (gdtf_id, quality);
+            s.unavailable_models.remove(&key);
+            let mut next = (*s.fixture_models).clone();
+            next.insert(key, Arc::new(model));
+            s.fixture_models = Arc::new(next);
+        }
+    }
+
+    pub fn mark_fixture_model_unavailable(
+        &self,
+        gdtf_id: String,
+        quality: FixtureModelQuality,
+    ) {
+        if let Ok(mut s) = self.0.write() {
+            s.unavailable_models.insert((gdtf_id, quality));
+        }
+    }
+
+    pub fn model_quality(&self) -> FixtureModelQuality {
+        self.0
+            .read()
+            .map(|s| s.model_quality)
+            .unwrap_or_default()
+    }
+
+    pub fn set_model_quality(&self, quality: FixtureModelQuality) {
+        if let Ok(mut s) = self.0.write() {
+            s.model_quality = quality;
+        }
+        if quality != FixtureModelQuality::Procedural {
+            self.send_command(VizCommand::FetchGdtfModels { quality });
         }
     }
 
@@ -704,6 +776,80 @@ pub mod zmq {
         }
     }
 
+    #[derive(Debug, Deserialize)]
+    struct GdtfGeometryReply {
+        #[serde(default)]
+        ok: bool,
+        #[serde(default)]
+        description_xml: String,
+        #[serde(default)]
+        models_glb: HashMap<String, String>,
+    }
+
+    /// Request a GDTF 3D geometry bundle from OLC and parse it into a [`FixtureModel3D`].
+    async fn fetch_gdtf_model(
+        endpoint: &str,
+        gdtf_id: &str,
+        quality: FixtureModelQuality,
+    ) -> Option<FixtureModel3D> {
+        use ::zeromq::{ReqSocket, Socket, SocketRecv, SocketSend, ZmqMessage};
+
+        let req_json = serde_json::json!({
+            "cmd": "get_gdtf_geometry",
+            "gdtf_id": gdtf_id,
+            "quality": quality.as_str(),
+        })
+        .to_string();
+        let attempt = async {
+            let mut req = ReqSocket::new();
+            req.connect(endpoint).await.ok()?;
+            req.send(ZmqMessage::from(req_json)).await.ok()?;
+            let reply = req.recv().await.ok()?;
+            let parsed: GdtfGeometryReply = serde_json::from_slice(reply.get(0)?).ok()?;
+            if !parsed.ok || parsed.description_xml.is_empty() {
+                return None;
+            }
+            let mut blobs = HashMap::with_capacity(parsed.models_glb.len());
+            for (stem, b64) in parsed.models_glb {
+                if let Some(bytes) = viz_mvr::decode_base64(&b64) {
+                    blobs.insert(stem, bytes);
+                }
+            }
+            viz_mvr::parse_gdtf_model(&parsed.description_xml, &blobs).ok()
+        };
+        tokio::time::timeout(Duration::from_secs(5), attempt)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    async fn fetch_missing_gdtf_models(
+        state: &SharedState,
+        endpoint: &str,
+        patch: &Patch,
+        quality: FixtureModelQuality,
+    ) {
+        if quality == FixtureModelQuality::Procedural {
+            return;
+        }
+        let mut ids: Vec<String> = patch
+            .fixtures
+            .iter()
+            .filter_map(|f| f.gdtf.as_ref().filter(|s| !s.is_empty()).cloned())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        for gdtf_id in ids {
+            if state.has_or_failed_fixture_model(&gdtf_id, quality) {
+                continue;
+            }
+            match fetch_gdtf_model(endpoint, &gdtf_id, quality).await {
+                Some(model) => state.insert_fixture_model(gdtf_id, quality, model),
+                None => state.mark_fixture_model_unavailable(gdtf_id, quality),
+            }
+        }
+    }
+
     /// Envoie une commande JSON sur le socket REQ/REP (port `monitor_port + 1`).
     async fn send_viz_command(endpoint: &str, cmd: &VizCommand) -> Option<()> {
         use ::zeromq::{ReqSocket, Socket, SocketRecv, SocketSend, ZmqMessage};
@@ -743,7 +889,15 @@ pub mod zmq {
                 biased;
                 Some(cmd) = cmd_rx.recv() => {
                     if let Some(endpoint) = cfg.patch_endpoint.as_deref() {
-                        let _ = send_viz_command(endpoint, &cmd).await;
+                        match cmd {
+                            VizCommand::FetchGdtfModels { quality } => {
+                                let patch = state.patch();
+                                fetch_missing_gdtf_models(state, endpoint, &patch, quality).await;
+                            }
+                            other => {
+                                let _ = send_viz_command(endpoint, &other).await;
+                            }
+                        }
                     }
                 }
                 recv_res = tokio::time::timeout(Duration::from_secs(3), sock.recv()) => {
@@ -789,6 +943,8 @@ pub mod zmq {
                                     if let Some(patch) = fetch_patch(endpoint).await {
                                         patch_seen = Some(patch.version);
                                         fetch_missing_gobos(state, endpoint, &patch).await;
+                                        let quality = state.model_quality();
+                                        fetch_missing_gdtf_models(state, endpoint, &patch, quality).await;
                                         if patch.scenery_count > 0 {
                                             if let Some(meshes) = fetch_scenery(endpoint).await {
                                                 state.set_scenery(meshes);

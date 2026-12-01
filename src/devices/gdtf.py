@@ -16,9 +16,11 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import re
 import tempfile
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 from typing import Any, Optional
@@ -280,7 +282,7 @@ class GdtfImporter:
         gdtf_obj = pygdtf.FixtureType(str(path))
         thumbnail = self._read_thumbnail(path)
         self.last_gobo_assets = self._read_wheel_gobos(path, gdtf_obj)
-        return self._adapt(gdtf_obj, thumbnail)
+        return self._adapt(gdtf_obj, thumbnail, gdtf_path=str(path.resolve()))
 
     def load_from_bytes(self, data: bytes) -> FixtureDefinition:
         """Load a .gdtf file from raw bytes."""
@@ -293,7 +295,9 @@ class GdtfImporter:
             f.write(data)
             tmp_path = f.name
         try:
-            return self.load(tmp_path)
+            defn = self.load(tmp_path)
+            defn.gdtf_path = ""
+            return defn
         finally:
             if os.path.exists(tmp_path):
                 os.unlink(tmp_path)
@@ -302,6 +306,8 @@ class GdtfImporter:
         self,
         gdtf_obj: Any,  # noqa: ANN401
         thumbnail: Optional[bytes],
+        *,
+        gdtf_path: str = "",
     ) -> FixtureDefinition:
         dmx_modes = [self._adapt_mode(m) for m in getattr(gdtf_obj, "dmx_modes", [])]
 
@@ -324,6 +330,7 @@ class GdtfImporter:
             dmx_modes=dmx_modes,
             color_profile=color_profile,
             gdtf_id=str(getattr(gdtf_obj, "fixture_type_id", None) or ""),
+            gdtf_path=gdtf_path,
             thumbnail=thumbnail,
             notes=getattr(gdtf_obj, "description", None) or "",
         )
@@ -614,4 +621,72 @@ class GdtfImporter:
                         return zf.read(name)
         except Exception:  # pylint: disable=broad-exception-caught
             pass
+        return None
+
+
+def extract_gdtf_geometry_payload(
+    gdtf_path: str | Path,
+    *,
+    quality: str = "standard",
+) -> Optional[dict[str, Any]]:
+    """Extract description.xml and referenced GLB meshes from a .gdtf archive.
+
+    Args:
+        gdtf_path: Path to the .gdtf ZIP archive on disk.
+        quality: ``"standard"`` (prefers ``models/gltf/``) or ``"high"``
+            (prefers ``models/gltf_high/`` with fallback to ``models/gltf/``).
+
+    Returns:
+        Dictionary ``{"ok": True, "description_xml": str, "models_glb": {...},
+        "quality": str}`` or ``None`` if the file cannot be read.
+    """
+    path = Path(gdtf_path)
+    if not path.is_file():
+        return None
+
+    eff_quality = "high" if str(quality).strip().lower() == "high" else "standard"
+    try:
+        with zipfile.ZipFile(path) as zf:
+            names_lower = {n.lower(): n for n in zf.namelist()}
+            desc_name = names_lower.get("description.xml")
+            if desc_name is None:
+                return None
+            xml_bytes = zf.read(desc_name)
+            description_xml = xml_bytes.decode("utf-8", errors="replace")
+
+            # Collect referenced model File attributes from <Models><Model>
+            file_stems: list[str] = []
+            try:
+                root = ET.fromstring(xml_bytes)
+                for model_el in root.findall(".//Models/Model"):
+                    fstem = (model_el.get("File") or "").strip()
+                    if fstem and fstem not in file_stems:
+                        file_stems.append(fstem)
+            except ET.ParseError:
+                pass
+
+            folders = (
+                ("models/gltf_high", "models/gltf")
+                if eff_quality == "high"
+                else ("models/gltf", "models/gltf_high")
+            )
+            models_glb: dict[str, str] = {}
+            for stem in file_stems:
+                clean = stem[:-4] if stem.lower().endswith(".glb") else stem
+                for folder in folders:
+                    cand = f"{folder}/{clean}.glb".lower()
+                    actual = names_lower.get(cand)
+                    if actual is not None:
+                        models_glb[stem] = base64.b64encode(zf.read(actual)).decode(
+                            "ascii"
+                        )
+                        break
+
+            return {
+                "ok": True,
+                "description_xml": description_xml,
+                "models_glb": models_glb,
+                "quality": eff_quality,
+            }
+    except (OSError, zipfile.BadZipFile):
         return None

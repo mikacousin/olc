@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use viz_core::DMX_CHANNELS;
+use viz_core::{FixtureModelQuality, DMX_CHANNELS};
 use viz_render::camera::{ray_plane_z, OrbitCamera};
 use viz_render::dmx_eval::evaluate_fixtures;
 use viz_render::math::project_world_to_screen;
@@ -26,6 +26,7 @@ struct VizApp {
     selected_fixture: Option<u32>,
     show_labels: bool,
     show_scenery: bool,
+    model_quality: FixtureModelQuality,
     local_stage_enabled: bool,
     focus_mode: bool,
     focus_height_z: f32,
@@ -48,6 +49,7 @@ impl VizApp {
             selected_fixture: None,
             show_labels: true,
             show_scenery: true,
+            model_quality: FixtureModelQuality::Standard,
             local_stage_enabled: true,
             focus_mode: false,
             focus_height_z: 0.0,
@@ -129,6 +131,27 @@ impl VizApp {
                 ui.separator();
                 ui.checkbox(&mut self.show_labels, "Labels #id");
                 ui.checkbox(&mut self.show_scenery, "Scenery");
+                ui.separator();
+                ui.label("Models:");
+                let prev_q = self.model_quality;
+                ui.selectable_value(
+                    &mut self.model_quality,
+                    FixtureModelQuality::Procedural,
+                    "Proc",
+                );
+                ui.selectable_value(
+                    &mut self.model_quality,
+                    FixtureModelQuality::Standard,
+                    "GDTF",
+                );
+                ui.selectable_value(
+                    &mut self.model_quality,
+                    FixtureModelQuality::High,
+                    "High",
+                );
+                if self.model_quality != prev_q {
+                    self.source.set_model_quality(self.model_quality);
+                }
                 if ui.checkbox(&mut self.local_stage_enabled, "Stage").changed() {
                     self.send_throttled(
                         VizCommand::SetStage {
@@ -362,6 +385,8 @@ impl VizApp {
             gobo_images: self.source.gobo_images(),
             scenery: self.source.scenery(),
             show_scenery: self.show_scenery,
+            fixture_models: self.source.fixture_models(),
+            model_quality: self.model_quality,
         };
         ui.painter().add(paint_callback(rect, scene));
 

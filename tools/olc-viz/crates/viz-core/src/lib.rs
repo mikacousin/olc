@@ -313,6 +313,78 @@ pub struct Scene {
     pub views: Vec<View>,
 }
 
+/// Quality setting for 3D GDTF fixture models in the visualizer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FixtureModelQuality {
+    Procedural,
+    #[default]
+    Standard,
+    High,
+}
+
+impl FixtureModelQuality {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Procedural => "procedural",
+            Self::Standard => "standard",
+            Self::High => "high",
+        }
+    }
+}
+
+/// Kinematic role of a GDTF fixture sub-mesh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartRole {
+    Base,
+    Yoke,
+    Head,
+    Lens,
+}
+
+/// One articulated sub-mesh of a GDTF 3D fixture model (Z-up, meters).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FixturePartMesh {
+    pub role: PartRole,
+    /// Column-major 4x4 transform relative to the role's pivot.
+    pub local_matrix: [[f32; 4]; 4],
+    pub vertices: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub indices: Vec<u32>,
+}
+
+/// Complete articulated 3D model parsed from a GDTF archive.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FixtureModel3D {
+    pub parts: Vec<FixturePartMesh>,
+    /// Pivot transform of the Yoke relative to Base (column-major 4x4).
+    pub yoke_pivot: [[f32; 4]; 4],
+    /// Pivot transform of the Head relative to Yoke (column-major 4x4).
+    pub head_pivot: [[f32; 4]; 4],
+    /// Beam origin relative to Head pivot (meters, Z-up).
+    pub beam_offset: [f32; 3],
+    pub triangle_count: usize,
+}
+
+impl Default for FixtureModel3D {
+    fn default() -> Self {
+        let id = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        Self {
+            parts: Vec::new(),
+            yoke_pivot: id,
+            head_pivot: id,
+            beam_offset: [0.0, 0.0, 0.0],
+            triangle_count: 0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

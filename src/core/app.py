@@ -413,6 +413,25 @@ class CoreApplication(EventDispatcher):
             if asset is not None and asset.data:
                 return asset.data
             return {"ok": False, "error": f"Unknown gobo {gobo_id}"}
+        if cmd == "get_gdtf_geometry":
+            gdtf_id = str(payload.get("gdtf_id", "")).strip()
+            quality = str(payload.get("quality", "standard")).strip().lower()
+            if not gdtf_id:
+                return {"ok": False, "error": "Missing gdtf_id"}
+            from olc.devices.gdtf import (  # pylint: disable=import-outside-toplevel
+                extract_gdtf_geometry_payload,
+            )
+
+            lib = getattr(self.lightshow, "fixture_library", None)
+            if lib is not None:
+                for defn in lib.all():
+                    if getattr(defn, "gdtf_id", "") == gdtf_id:
+                        gpath = getattr(defn, "gdtf_path", "")
+                        if gpath:
+                            geom = extract_gdtf_geometry_payload(gpath, quality=quality)
+                            if geom is not None:
+                                return geom
+            return {"ok": False, "error": f"No GDTF geometry for {gdtf_id}"}
         if cmd == "set_focus":
             device_id = int(payload["device_id"])
             raw_target = payload["target"]

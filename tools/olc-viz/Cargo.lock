@@ -3620,6 +3620,8 @@ dependencies = [
 name = "viz-mvr"
 version = "0.1.0"
 dependencies = [
+ "quick-xml",
+ "serde_json",
  "viz-core",
 ]
 
@@ -3644,6 +3646,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "viz-core",
+ "viz-mvr",
  "zeromq",
 ]
 

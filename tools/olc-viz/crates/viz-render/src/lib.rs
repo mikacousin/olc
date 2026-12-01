@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use viz_core::Stage;
+use viz_core::{FixtureModel3D, FixtureModelQuality, Stage};
 
 use crate::camera::OrbitCamera;
 use crate::dmx_eval::{GoboWheelState, ResolvedFixture};
@@ -19,7 +19,10 @@ use crate::gobo::{
     BUILTIN_COUNT, GOBO_MIP_LEVELS, GOBO_SIZE, MAX_GOBO_LAYERS,
 };
 use crate::math::{cross3, normalize3, parse_hex_color};
-use crate::mesh::{build_beams_mesh, build_fixtures_mesh, BeamVertex, FixtureVertex};
+use crate::mesh::{
+    build_beams_mesh, build_fixture_instances, build_fixtures_mesh_subset, BeamVertex,
+    FixtureInstance, FixtureVertex, StaticMeshVertex,
+};
 
 pub const MAX_LIGHTS: usize = 64;
 
@@ -34,6 +37,8 @@ pub struct RenderScene {
     pub gobo_images: Arc<HashMap<String, Vec<u8>>>,
     pub scenery: Arc<Vec<viz_core::SceneryMesh>>,
     pub show_scenery: bool,
+    pub fixture_models: Arc<HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>>,
+    pub model_quality: FixtureModelQuality,
 }
 
 #[repr(C)]
@@ -355,6 +360,57 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+const INSTANCED_FIXTURE_SHADER: &str = r#"
+struct SceneUniform {
+    view_proj: mat4x4<f32>,
+    stage_size_grid: vec4<f32>,
+    stage_color_count: vec4<f32>,
+    cam_eye: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u_scene: SceneUniform;
+
+struct VsIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) m0: vec4<f32>,
+    @location(3) m1: vec4<f32>,
+    @location(4) m2: vec4<f32>,
+    @location(5) m3: vec4<f32>,
+    @location(6) color: vec3<f32>,
+    @location(7) emissive: f32,
+};
+
+struct VsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) color: vec3<f32>,
+    @location(2) emissive: f32,
+};
+
+@vertex
+fn vs_main(in: VsIn) -> VsOut {
+    let model = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3);
+    let world_pos = model * vec4<f32>(in.pos, 1.0);
+    let norm_mat = mat3x3<f32>(in.m0.xyz, in.m1.xyz, in.m2.xyz);
+    var out: VsOut;
+    out.clip = u_scene.view_proj * world_pos;
+    out.normal = normalize(norm_mat * in.normal);
+    out.color = in.color;
+    out.emissive = in.emissive;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let key = normalize(vec3<f32>(0.4, -0.5, 0.8));
+    let ndotl = max(dot(normalize(in.normal), key), 0.0);
+    let lit = in.color * (0.35 + 0.65 * ndotl) + in.color * in.emissive;
+    let mapped = lit / (lit + vec3<f32>(1.0));
+    return vec4<f32>(mapped, 1.0);
+}
+"#;
+
 const BEAM_SHADER: &str = r#"
 struct SceneUniform {
     view_proj: mat4x4<f32>,
@@ -463,10 +519,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+struct GpuPartBuffer {
+    vbuf: wgpu::Buffer,
+    ibuf: wgpu::Buffer,
+    index_count: u32,
+}
+
 struct GpuResources {
     floor_pipeline: wgpu::RenderPipeline,
     scenery_pipeline: wgpu::RenderPipeline,
     fixture_pipeline: wgpu::RenderPipeline,
+    instanced_fixture_pipeline: wgpu::RenderPipeline,
     beam_pipeline: wgpu::RenderPipeline,
     blit_pipeline: wgpu::RenderPipeline,
     blit_bgl: wgpu::BindGroupLayout,
@@ -485,6 +548,9 @@ struct GpuResources {
     last_scenery_key: (usize, usize),
     fixture_vbuf: Option<wgpu::Buffer>,
     fixture_vcount: u32,
+    gpu_models: HashMap<(String, FixtureModelQuality), (usize, Vec<GpuPartBuffer>)>,
+    instance_buf: Option<wgpu::Buffer>,
+    instanced_draws: Vec<((String, FixtureModelQuality), usize, std::ops::Range<u32>)>,
     beam_vbuf: Option<wgpu::Buffer>,
     beam_vcount: u32,
     color_view: Option<wgpu::TextureView>,
@@ -784,11 +850,97 @@ impl GpuResources {
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: depth_state,
+            depth_stencil: depth_state.clone(),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         });
+
+        let instanced_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("viz_instanced_fixture_shader"),
+            source: wgpu::ShaderSource::Wgsl(INSTANCED_FIXTURE_SHADER.into()),
+        });
+        let static_vbuf_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<StaticMeshVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[
+                wgpu::VertexAttribute {
+                    offset: 0,
+                    shader_location: 0,
+                    format: wgpu::VertexFormat::Float32x3,
+                },
+                wgpu::VertexAttribute {
+                    offset: 12,
+                    shader_location: 1,
+                    format: wgpu::VertexFormat::Float32x3,
+                },
+            ],
+        };
+        let instance_vbuf_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<FixtureInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &[
+                wgpu::VertexAttribute {
+                    offset: 0,
+                    shader_location: 2,
+                    format: wgpu::VertexFormat::Float32x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: 16,
+                    shader_location: 3,
+                    format: wgpu::VertexFormat::Float32x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: 32,
+                    shader_location: 4,
+                    format: wgpu::VertexFormat::Float32x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: 48,
+                    shader_location: 5,
+                    format: wgpu::VertexFormat::Float32x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: 64,
+                    shader_location: 6,
+                    format: wgpu::VertexFormat::Float32x3,
+                },
+                wgpu::VertexAttribute {
+                    offset: 76,
+                    shader_location: 7,
+                    format: wgpu::VertexFormat::Float32,
+                },
+            ],
+        };
+        let instanced_fixture_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("viz_instanced_fixture_pipeline"),
+                layout: Some(&fixture_layout),
+                vertex: wgpu::VertexState {
+                    module: &instanced_shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[Some(static_vbuf_layout), Some(instance_vbuf_layout)],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &instanced_shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_format,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: depth_state,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
 
         let beam_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("viz_beam_bgl"),
@@ -998,6 +1150,7 @@ impl GpuResources {
             floor_pipeline,
             scenery_pipeline,
             fixture_pipeline,
+            instanced_fixture_pipeline,
             beam_pipeline,
             blit_pipeline,
             blit_bgl,
@@ -1016,6 +1169,9 @@ impl GpuResources {
             last_scenery_key: (0, 0),
             fixture_vbuf: None,
             fixture_vcount: 0,
+            gpu_models: HashMap::new(),
+            instance_buf: None,
+            instanced_draws: Vec::new(),
             beam_vbuf: None,
             beam_vcount: 0,
             color_view: None,
@@ -1287,7 +1443,99 @@ impl egui_wgpu::CallbackTrait for StageCallback {
             }
         }
 
-        let verts = build_fixtures_mesh(&self.scene.fixtures, self.scene.selected_channel);
+        let (proc_indices, inst_batches) = build_fixture_instances(
+            &self.scene.fixtures,
+            &self.scene.fixture_models,
+            self.scene.model_quality,
+            self.scene.selected_channel,
+        );
+
+        // Upload static GPU buffers for any newly loaded GDTF models (once per model)
+        for (model_key, model_arc) in self.scene.fixture_models.iter() {
+            let ptr = Arc::as_ptr(model_arc) as usize;
+            let up_to_date = res
+                .gpu_models
+                .get(model_key)
+                .is_some_and(|(cached_ptr, _)| *cached_ptr == ptr);
+            if up_to_date {
+                continue;
+            }
+            let mut gpu_parts = Vec::with_capacity(model_arc.parts.len());
+            for part in &model_arc.parts {
+                let s_verts: Vec<StaticMeshVertex> = part
+                    .vertices
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &pos)| StaticMeshVertex {
+                        pos,
+                        normal: part.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]),
+                    })
+                    .collect();
+                let v_bytes = bytemuck::cast_slice(&s_verts);
+                let i_bytes = bytemuck::cast_slice(&part.indices);
+                let vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("viz_gdtf_part_vbuf"),
+                    size: (v_bytes.len().max(24)) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let ibuf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("viz_gdtf_part_ibuf"),
+                    size: (i_bytes.len().max(12)) as u64,
+                    usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                if !v_bytes.is_empty() {
+                    queue.write_buffer(&vbuf, 0, v_bytes);
+                }
+                if !i_bytes.is_empty() {
+                    queue.write_buffer(&ibuf, 0, i_bytes);
+                }
+                gpu_parts.push(GpuPartBuffer {
+                    vbuf,
+                    ibuf,
+                    index_count: part.indices.len() as u32,
+                });
+            }
+            res.gpu_models.insert(model_key.clone(), (ptr, gpu_parts));
+        }
+
+        // Pack all per-frame GDTF instances into one contiguous GPU instance buffer
+        res.instanced_draws.clear();
+        let mut all_instances: Vec<FixtureInstance> = Vec::new();
+        for ((model_key, part_idx), list) in inst_batches {
+            if list.is_empty() {
+                continue;
+            }
+            let start = all_instances.len() as u32;
+            all_instances.extend_from_slice(&list);
+            let end = all_instances.len() as u32;
+            res.instanced_draws.push((model_key, part_idx, start..end));
+        }
+        if !all_instances.is_empty() {
+            let bytes = bytemuck::cast_slice(&all_instances);
+            let need_realloc = res
+                .instance_buf
+                .as_ref()
+                .is_none_or(|b| b.size() < bytes.len() as u64);
+            if need_realloc {
+                res.instance_buf = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("viz_fixture_instance_buf"),
+                    size: (bytes.len().max(1024) * 2) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
+            if let Some(buf) = &res.instance_buf {
+                queue.write_buffer(buf, 0, bytes);
+            }
+        }
+
+        let verts = build_fixtures_mesh_subset(
+            &self.scene.fixtures,
+            &proc_indices,
+            self.scene.selected_channel,
+        );
         res.fixture_vcount = verts.len() as u32;
         if !verts.is_empty() {
             let bytes = bytemuck::cast_slice(&verts);
@@ -1384,6 +1632,32 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                     pass.set_bind_group(0, &res.fixture_bind_group, &[]);
                     pass.set_vertex_buffer(0, vbuf.slice(..));
                     pass.draw(0..res.fixture_vcount, 0..1);
+                }
+            }
+
+            if !res.instanced_draws.is_empty() {
+                if let Some(ibuf_inst) = &res.instance_buf {
+                    pass.set_pipeline(&res.instanced_fixture_pipeline);
+                    pass.set_bind_group(0, &res.fixture_bind_group, &[]);
+                    pass.set_vertex_buffer(1, ibuf_inst.slice(..));
+                    for (model_key, part_idx, inst_range) in &res.instanced_draws {
+                        if let Some((_, parts)) = res.gpu_models.get(model_key) {
+                            if let Some(gpu_part) = parts.get(*part_idx) {
+                                if gpu_part.index_count > 0 {
+                                    pass.set_vertex_buffer(0, gpu_part.vbuf.slice(..));
+                                    pass.set_index_buffer(
+                                        gpu_part.ibuf.slice(..),
+                                        wgpu::IndexFormat::Uint32,
+                                    );
+                                    pass.draw_indexed(
+                                        0..gpu_part.index_count,
+                                        0,
+                                        inst_range.clone(),
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

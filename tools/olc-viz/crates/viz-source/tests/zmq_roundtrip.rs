@@ -101,8 +101,12 @@ fn receives_levels_and_patch_from_olc_format() {
                     ZmqMessage::from(patch_json(3))
                 } else {
                     let txt = String::from_utf8_lossy(bytes).to_string();
-                    cmds_clone.lock().unwrap().push(txt);
-                    ZmqMessage::from(r#"{"ok":true}"#)
+                    if txt.contains(r#""get_gdtf_geometry""#) {
+                        ZmqMessage::from(r#"{"ok":false}"#)
+                    } else {
+                        cmds_clone.lock().unwrap().push(txt);
+                        ZmqMessage::from(r#"{"ok":true}"#)
+                    }
                 };
                 if rep.send(reply).await.is_err() {
                     break;

@@ -1,0 +1,943 @@
+//! GDTF 3D geometry parser (`description.xml` + embedded glTF 2.0 `.glb` meshes).
+
+use std::collections::HashMap;
+
+use quick_xml::events::Event;
+use quick_xml::Reader;
+use serde_json::Value;
+use viz_core::{FixtureModel3D, FixturePartMesh, PartRole};
+
+/// Default upper bound on triangle count per GDTF fixture to protect frame rate.
+pub const MAX_TRIANGLES_PER_FIXTURE: usize = 20_000;
+
+type Mat4 = [[f32; 4]; 4];
+
+const MAT4_IDENTITY: Mat4 = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
+
+#[derive(Debug)]
+pub enum GdtfMeshError {
+    Xml(String),
+    Glb(String),
+    TooManyTriangles { count: usize, limit: usize },
+    EmptyModel,
+}
+
+impl std::fmt::Display for GdtfMeshError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Xml(e) => write!(f, "GDTF XML error: {e}"),
+            Self::Glb(e) => write!(f, "GLB decode error: {e}"),
+            Self::TooManyTriangles { count, limit } => {
+                write!(f, "GDTF model has {count} triangles (limit {limit})")
+            }
+            Self::EmptyModel => write!(f, "GDTF model produced no renderable geometry"),
+        }
+    }
+}
+
+impl std::error::Error for GdtfMeshError {}
+
+/// Standard RFC 4648 base64 decoder (ignores ASCII whitespace).
+pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if !clean.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(clean.len() / 4 * 3);
+    for chunk in clean.chunks_exact(4) {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Some(out)
+}
+
+#[derive(Clone, Default)]
+pub struct RawMesh {
+    pub vertices: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub indices: Vec<u32>,
+}
+
+fn mat4_mul(a: Mat4, b: Mat4) -> Mat4 {
+    let mut out = [[0.0f32; 4]; 4];
+    for c in 0..4 {
+        for r in 0..4 {
+            out[c][r] = a[0][r] * b[c][0]
+                + a[1][r] * b[c][1]
+                + a[2][r] * b[c][2]
+                + a[3][r] * b[c][3];
+        }
+    }
+    out
+}
+
+fn mat4_mul_point(m: Mat4, p: [f32; 3]) -> [f32; 3] {
+    [
+        m[0][0] * p[0] + m[1][0] * p[1] + m[2][0] * p[2] + m[3][0],
+        m[0][1] * p[0] + m[1][1] * p[1] + m[2][1] * p[2] + m[3][1],
+        m[0][2] * p[0] + m[1][2] * p[1] + m[2][2] * p[2] + m[3][2],
+    ]
+}
+
+fn mat4_mul_dir(m: Mat4, v: [f32; 3]) -> [f32; 3] {
+    let x = m[0][0] * v[0] + m[1][0] * v[1] + m[2][0] * v[2];
+    let y = m[0][1] * v[0] + m[1][1] * v[1] + m[2][1] * v[2];
+    let z = m[0][2] * v[0] + m[1][2] * v[1] + m[2][2] * v[2];
+    let len = (x * x + y * y + z * z).sqrt();
+    if len > 1e-6 {
+        [x / len, y / len, z / len]
+    } else {
+        [0.0, 0.0, 1.0]
+    }
+}
+
+fn gltf_yup_to_zup(v: [f32; 3]) -> [f32; 3] {
+    // Rotate +90° around X: (x, y, z) -> (x, -z, y)
+    [v[0], -v[2], v[1]]
+}
+
+fn quat_to_mat4(q: [f32; 4]) -> Mat4 {
+    let [x, y, z, w] = q;
+    let xx = x * x;
+    let yy = y * y;
+    let zz = z * z;
+    let xy = x * y;
+    let xz = x * z;
+    let yz = y * z;
+    let wx = w * x;
+    let wy = w * y;
+    let wz = w * z;
+    [
+        [1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz), 2.0 * (xz - wy), 0.0],
+        [2.0 * (xy - wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx), 0.0],
+        [2.0 * (xz + wy), 2.0 * (yz - wx), 1.0 - 2.0 * (xx + yy), 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+}
+
+fn node_local_matrix(node: &Value) -> Mat4 {
+    if let Some(arr) = node.get("matrix").and_then(Value::as_array) {
+        if arr.len() == 16 {
+            let mut m = MAT4_IDENTITY;
+            for c in 0..4 {
+                for r in 0..4 {
+                    m[c][r] = arr[c * 4 + r].as_f64().unwrap_or(0.0) as f32;
+                }
+            }
+            return m;
+        }
+    }
+    let t = node
+        .get("translation")
+        .and_then(Value::as_array)
+        .filter(|a| a.len() == 3)
+        .map(|a| {
+            [
+                a[0].as_f64().unwrap_or(0.0) as f32,
+                a[1].as_f64().unwrap_or(0.0) as f32,
+                a[2].as_f64().unwrap_or(0.0) as f32,
+            ]
+        })
+        .unwrap_or([0.0, 0.0, 0.0]);
+    let r = node
+        .get("rotation")
+        .and_then(Value::as_array)
+        .filter(|a| a.len() == 4)
+        .map(|a| {
+            [
+                a[0].as_f64().unwrap_or(0.0) as f32,
+                a[1].as_f64().unwrap_or(0.0) as f32,
+                a[2].as_f64().unwrap_or(0.0) as f32,
+                a[3].as_f64().unwrap_or(1.0) as f32,
+            ]
+        })
+        .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+    let s = node
+        .get("scale")
+        .and_then(Value::as_array)
+        .filter(|a| a.len() == 3)
+        .map(|a| {
+            [
+                a[0].as_f64().unwrap_or(1.0) as f32,
+                a[1].as_f64().unwrap_or(1.0) as f32,
+                a[2].as_f64().unwrap_or(1.0) as f32,
+            ]
+        })
+        .unwrap_or([1.0, 1.0, 1.0]);
+
+    let tm = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [t[0], t[1], t[2], 1.0],
+    ];
+    let rm = quat_to_mat4(r);
+    let sm = [
+        [s[0], 0.0, 0.0, 0.0],
+        [0.0, s[1], 0.0, 0.0],
+        [0.0, 0.0, s[2], 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    mat4_mul(mat4_mul(tm, rm), sm)
+}
+
+fn read_accessor_vec3(
+    gltf: &Value,
+    bin: &[u8],
+    accessor_idx: usize,
+) -> Result<Vec<[f32; 3]>, GdtfMeshError> {
+    let acc = gltf
+        .get("accessors")
+        .and_then(|a| a.get(accessor_idx))
+        .ok_or_else(|| GdtfMeshError::Glb(format!("Missing accessor {accessor_idx}")))?;
+    let count = acc
+        .get("count")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| GdtfMeshError::Glb("Accessor missing count".into()))? as usize;
+    let bv_idx = acc
+        .get("bufferView")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| GdtfMeshError::Glb("Accessor missing bufferView".into()))?
+        as usize;
+    let bv = gltf
+        .get("bufferViews")
+        .and_then(|b| b.get(bv_idx))
+        .ok_or_else(|| GdtfMeshError::Glb(format!("Missing bufferView {bv_idx}")))?;
+
+    let bv_offset = bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let acc_offset = acc.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let stride = bv.get("byteStride").and_then(Value::as_u64).unwrap_or(12) as usize;
+    let base = bv_offset + acc_offset;
+
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let off = base + i * stride;
+        if off + 12 > bin.len() {
+            return Err(GdtfMeshError::Glb("Buffer overrun reading VEC3".into()));
+        }
+        let x = f32::from_le_bytes(bin[off..off + 4].try_into().unwrap());
+        let y = f32::from_le_bytes(bin[off + 4..off + 8].try_into().unwrap());
+        let z = f32::from_le_bytes(bin[off + 8..off + 12].try_into().unwrap());
+        out.push([x, y, z]);
+    }
+    Ok(out)
+}
+
+fn read_accessor_indices(
+    gltf: &Value,
+    bin: &[u8],
+    accessor_idx: usize,
+) -> Result<Vec<u32>, GdtfMeshError> {
+    let acc = gltf
+        .get("accessors")
+        .and_then(|a| a.get(accessor_idx))
+        .ok_or_else(|| GdtfMeshError::Glb(format!("Missing index accessor {accessor_idx}")))?;
+    let count = acc
+        .get("count")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| GdtfMeshError::Glb("Index accessor missing count".into()))?
+        as usize;
+    let comp_type = acc.get("componentType").and_then(Value::as_u64).unwrap_or(5123);
+    let bv_idx = acc
+        .get("bufferView")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| GdtfMeshError::Glb("Index accessor missing bufferView".into()))?
+        as usize;
+    let bv = gltf
+        .get("bufferViews")
+        .and_then(|b| b.get(bv_idx))
+        .ok_or_else(|| GdtfMeshError::Glb(format!("Missing index bufferView {bv_idx}")))?;
+
+    let elem_size: usize = match comp_type {
+        5121 => 1,
+        5123 => 2,
+        5125 => 4,
+        other => {
+            return Err(GdtfMeshError::Glb(format!(
+                "Unsupported index componentType {other}"
+            )))
+        }
+    };
+    let bv_offset = bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let acc_offset = acc.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let stride = bv
+        .get("byteStride")
+        .and_then(Value::as_u64)
+        .unwrap_or(elem_size as u64) as usize;
+    let base = bv_offset + acc_offset;
+
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let off = base + i * stride;
+        if off + elem_size > bin.len() {
+            return Err(GdtfMeshError::Glb("Buffer overrun reading indices".into()));
+        }
+        let idx = match comp_type {
+            5121 => bin[off] as u32,
+            5123 => u16::from_le_bytes(bin[off..off + 2].try_into().unwrap()) as u32,
+            5125 => u32::from_le_bytes(bin[off..off + 4].try_into().unwrap()),
+            _ => unreachable!(),
+        };
+        out.push(idx);
+    }
+    Ok(out)
+}
+
+fn compute_smooth_normals(verts: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
+    let mut acc = vec![[0.0f32; 3]; verts.len()];
+    for tri in indices.chunks_exact(3) {
+        let (ia, ib, ic) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if ia >= verts.len() || ib >= verts.len() || ic >= verts.len() {
+            continue;
+        }
+        let a = verts[ia];
+        let b = verts[ib];
+        let c = verts[ic];
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let n = [
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        ];
+        for idx in [ia, ib, ic] {
+            acc[idx][0] += n[0];
+            acc[idx][1] += n[1];
+            acc[idx][2] += n[2];
+        }
+    }
+    for n in &mut acc {
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        if len > 1e-6 {
+            n[0] /= len;
+            n[1] /= len;
+            n[2] /= len;
+        } else {
+            *n = [0.0, 0.0, 1.0];
+        }
+    }
+    acc
+}
+
+/// Decode a glTF 2.0 binary (`.glb`) buffer into a single Z-up mesh in meters.
+pub fn decode_glb(bytes: &[u8]) -> Result<RawMesh, GdtfMeshError> {
+    if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
+        return Err(GdtfMeshError::Glb("Invalid GLB magic header".into()));
+    }
+    let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+    if version != 2 {
+        return Err(GdtfMeshError::Glb(format!("Unsupported GLB version {version}")));
+    }
+
+    let mut offset = 12usize;
+    let mut json_bytes: Option<&[u8]> = None;
+    let mut bin_bytes: &[u8] = &[];
+    while offset + 8 <= bytes.len() {
+        let chunk_len = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+        let chunk_type = &bytes[offset + 4..offset + 8];
+        offset += 8;
+        if offset + chunk_len > bytes.len() {
+            return Err(GdtfMeshError::Glb("Truncated GLB chunk".into()));
+        }
+        if chunk_type == b"JSON" {
+            json_bytes = Some(&bytes[offset..offset + chunk_len]);
+        } else if chunk_type == b"BIN\0" {
+            bin_bytes = &bytes[offset..offset + chunk_len];
+        }
+        offset += chunk_len;
+    }
+
+    let json_slice = json_bytes.ok_or_else(|| GdtfMeshError::Glb("Missing JSON chunk".into()))?;
+    let gltf: Value =
+        serde_json::from_slice(json_slice).map_err(|e| GdtfMeshError::Glb(e.to_string()))?;
+
+    let nodes = gltf.get("nodes").and_then(Value::as_array);
+    let meshes = gltf
+        .get("meshes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| GdtfMeshError::Glb("GLB contains no meshes".into()))?;
+
+    // Determine root nodes to traverse
+    let mut roots: Vec<usize> = Vec::new();
+    if let Some(scenes) = gltf.get("scenes").and_then(Value::as_array) {
+        let scene_idx = gltf.get("scene").and_then(Value::as_u64).unwrap_or(0) as usize;
+        if let Some(scene_nodes) = scenes
+            .get(scene_idx)
+            .and_then(|s| s.get("nodes"))
+            .and_then(Value::as_array)
+        {
+            for n in scene_nodes {
+                if let Some(idx) = n.as_u64() {
+                    roots.push(idx as usize);
+                }
+            }
+        }
+    }
+
+    let mut out = RawMesh::default();
+    let mut append_mesh = |mesh_idx: usize, world: Mat4| -> Result<(), GdtfMeshError> {
+        let Some(mesh) = meshes.get(mesh_idx) else {
+            return Ok(());
+        };
+        let Some(prims) = mesh.get("primitives").and_then(Value::as_array) else {
+            return Ok(());
+        };
+        for prim in prims {
+            let mode = prim.get("mode").and_then(Value::as_u64).unwrap_or(4);
+            if mode != 4 {
+                continue; // Only TRIANGLES
+            }
+            let Some(pos_acc) = prim
+                .get("attributes")
+                .and_then(|a| a.get("POSITION"))
+                .and_then(Value::as_u64)
+            else {
+                continue;
+            };
+            let raw_pos = read_accessor_vec3(&gltf, bin_bytes, pos_acc as usize)?;
+            let raw_norm = prim
+                .get("attributes")
+                .and_then(|a| a.get("NORMAL"))
+                .and_then(Value::as_u64)
+                .and_then(|idx| read_accessor_vec3(&gltf, bin_bytes, idx as usize).ok());
+            let raw_idx = match prim.get("indices").and_then(Value::as_u64) {
+                Some(idx) => read_accessor_indices(&gltf, bin_bytes, idx as usize)?,
+                None => (0..raw_pos.len() as u32).collect(),
+            };
+
+            let transformed_pos: Vec<[f32; 3]> = raw_pos
+                .iter()
+                .map(|&p| gltf_yup_to_zup(mat4_mul_point(world, p)))
+                .collect();
+            let transformed_norm: Vec<[f32; 3]> = match raw_norm {
+                Some(ns) if ns.len() == raw_pos.len() => ns
+                    .iter()
+                    .map(|&n| gltf_yup_to_zup(mat4_mul_dir(world, n)))
+                    .collect(),
+                _ => compute_smooth_normals(&transformed_pos, &raw_idx),
+            };
+
+            let base_v = out.vertices.len() as u32;
+            out.vertices.extend_from_slice(&transformed_pos);
+            out.normals.extend_from_slice(&transformed_norm);
+            out.indices.extend(raw_idx.into_iter().map(|i| i + base_v));
+        }
+        Ok(())
+    };
+
+    if let Some(nodes_arr) = nodes {
+        if roots.is_empty() {
+            roots.extend(0..nodes_arr.len());
+        }
+        let mut stack: Vec<(usize, Mat4)> = roots.into_iter().map(|r| (r, MAT4_IDENTITY)).collect();
+        while let Some((node_idx, parent_m)) = stack.pop() {
+            let Some(node) = nodes_arr.get(node_idx) else {
+                continue;
+            };
+            let world = mat4_mul(parent_m, node_local_matrix(node));
+            if let Some(m_idx) = node.get("mesh").and_then(Value::as_u64) {
+                append_mesh(m_idx as usize, world)?;
+            }
+            if let Some(children) = node.get("children").and_then(Value::as_array) {
+                for ch in children {
+                    if let Some(c_idx) = ch.as_u64() {
+                        stack.push((c_idx as usize, world));
+                    }
+                }
+            }
+        }
+    } else {
+        for i in 0..meshes.len() {
+            append_mesh(i, MAT4_IDENTITY)?;
+        }
+    }
+
+    Ok(out)
+}
+
+#[derive(Clone, Debug)]
+struct GdtfModelDef {
+    file: String,
+    primitive_type: String,
+    length: f32,
+    width: f32,
+    height: f32,
+}
+
+/// Parse GDTF `Position="{r00,r01,r02,tx}{r10,r11,r12,ty}{r20,r21,r22,tz}{0,0,0,1}"`
+/// (row-major in XML) into column-major `Mat4`.
+fn parse_gdtf_matrix(s: &str) -> Mat4 {
+    let nums: Vec<f32> = s
+        .split(|c: char| c == '{' || c == '}' || c == ',' || c.is_ascii_whitespace())
+        .filter(|tok| !tok.is_empty())
+        .filter_map(|tok| tok.parse::<f32>().ok())
+        .collect();
+    if nums.len() != 16 {
+        return MAT4_IDENTITY;
+    }
+    // XML is row-major: row r, col c => nums[r * 4 + c]
+    let mut m = MAT4_IDENTITY;
+    for r in 0..4 {
+        for c in 0..4 {
+            m[c][r] = nums[r * 4 + c];
+        }
+    }
+    m
+}
+
+fn build_primitive_cylinder(length: f32, width: f32, height: f32, sides: usize) -> RawMesh {
+    let rx = (length * 0.5).max(0.01);
+    let ry = (width * 0.5).max(0.01);
+    let hz = (height * 0.5).max(0.002);
+    let mut verts = Vec::new();
+    let mut norms = Vec::new();
+    let mut indices = Vec::new();
+    let step = std::f32::consts::TAU / sides as f32;
+
+    // Top (+hz) and bottom (-hz) disks + side wall
+    for i in 0..sides {
+        let a0 = i as f32 * step;
+        let a1 = (i + 1) as f32 * step;
+        let (s0, c0) = a0.sin_cos();
+        let (s1, c1) = a1.sin_cos();
+        let b0 = [c0 * rx, s0 * ry, -hz];
+        let b1 = [c1 * rx, s1 * ry, -hz];
+        let t0 = [c0 * rx, s0 * ry, hz];
+        let t1 = [c1 * rx, s1 * ry, hz];
+
+        // Bottom cap (-Z)
+        let base = verts.len() as u32;
+        verts.extend_from_slice(&[[0.0, 0.0, -hz], b1, b0]);
+        norms.extend_from_slice(&[[0.0, 0.0, -1.0]; 3]);
+        indices.extend_from_slice(&[base, base + 1, base + 2]);
+
+        // Top cap (+Z)
+        let base = verts.len() as u32;
+        verts.extend_from_slice(&[[0.0, 0.0, hz], t0, t1]);
+        norms.extend_from_slice(&[[0.0, 0.0, 1.0]; 3]);
+        indices.extend_from_slice(&[base, base + 1, base + 2]);
+
+        // Side quad
+        let n0 = [c0, s0, 0.0];
+        let n1 = [c1, s1, 0.0];
+        let base = verts.len() as u32;
+        verts.extend_from_slice(&[b0, b1, t1, t0]);
+        norms.extend_from_slice(&[n0, n1, n1, n0]);
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    RawMesh {
+        vertices: verts,
+        normals: norms,
+        indices,
+    }
+}
+
+fn build_primitive_box(length: f32, width: f32, height: f32) -> RawMesh {
+    let hx = (length * 0.5).max(0.01);
+    let hy = (width * 0.5).max(0.01);
+    let hz = (height * 0.5).max(0.002);
+    let mut verts = Vec::with_capacity(24);
+    let mut norms = Vec::with_capacity(24);
+    let mut indices = Vec::with_capacity(36);
+    let faces: [([[f32; 3]; 4], [f32; 3]); 6] = [
+        (
+            [[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]],
+            [0.0, 0.0, 1.0],
+        ),
+        (
+            [[-hx, hy, -hz], [hx, hy, -hz], [hx, -hy, -hz], [-hx, -hy, -hz]],
+            [0.0, 0.0, -1.0],
+        ),
+        (
+            [[hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz], [hx, -hy, hz]],
+            [1.0, 0.0, 0.0],
+        ),
+        (
+            [[-hx, hy, -hz], [-hx, -hy, -hz], [-hx, -hy, hz], [-hx, hy, hz]],
+            [-1.0, 0.0, 0.0],
+        ),
+        (
+            [[hx, hy, -hz], [-hx, hy, -hz], [-hx, hy, hz], [hx, hy, hz]],
+            [0.0, 1.0, 0.0],
+        ),
+        (
+            [[-hx, -hy, -hz], [hx, -hy, -hz], [hx, -hy, hz], [-hx, -hy, hz]],
+            [0.0, -1.0, 0.0],
+        ),
+    ];
+    for (quad, n) in faces {
+        let base = verts.len() as u32;
+        verts.extend_from_slice(&quad);
+        norms.extend_from_slice(&[n; 4]);
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    RawMesh {
+        vertices: verts,
+        normals: norms,
+        indices,
+    }
+}
+
+/// Parse a GDTF `description.xml` and its referenced `.glb` blobs into an
+/// articulated [`FixtureModel3D`].
+pub fn parse_gdtf_model(
+    description_xml: &str,
+    models_glb: &HashMap<String, Vec<u8>>,
+) -> Result<FixtureModel3D, GdtfMeshError> {
+    parse_gdtf_model_with_limit(description_xml, models_glb, MAX_TRIANGLES_PER_FIXTURE)
+}
+
+/// Same as [`parse_gdtf_model`] with an explicit triangle budget guard.
+pub fn parse_gdtf_model_with_limit(
+    description_xml: &str,
+    models_glb: &HashMap<String, Vec<u8>>,
+    max_triangles: usize,
+) -> Result<FixtureModel3D, GdtfMeshError> {
+    let mut reader = Reader::from_str(description_xml);
+    reader.config_mut().trim_text(true);
+
+    let mut model_defs: HashMap<String, GdtfModelDef> = HashMap::new();
+    let mut glb_cache: HashMap<String, RawMesh> = HashMap::new();
+    let mut out = FixtureModel3D::default();
+
+    let mut in_models = false;
+    let mut in_geometries = false;
+    let mut geom_depth = 0usize;
+
+    // Stack of (role, accumulated_matrix_from_role_pivot)
+    let mut stack: Vec<(PartRole, Mat4)> = Vec::new();
+    let mut has_yoke = false;
+    let mut has_head = false;
+    let mut has_beam_offset = false;
+
+    let mut buf = Vec::new();
+    loop {
+        let ev = reader
+            .read_event_into(&mut buf)
+            .map_err(|e| GdtfMeshError::Xml(e.to_string()))?;
+        let (is_start, is_empty, tag_name, attrs_raw) = match ev {
+            Event::Start(e) => {
+                let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                let mut map = HashMap::new();
+                for a in e.attributes().flatten() {
+                    let k = String::from_utf8_lossy(a.key.as_ref()).into_owned();
+                    let v = String::from_utf8_lossy(a.value.as_ref()).into_owned();
+                    map.insert(k, v);
+                }
+                (true, false, name, map)
+            }
+            Event::Empty(e) => {
+                let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                let mut map = HashMap::new();
+                for a in e.attributes().flatten() {
+                    let k = String::from_utf8_lossy(a.key.as_ref()).into_owned();
+                    let v = String::from_utf8_lossy(a.value.as_ref()).into_owned();
+                    map.insert(k, v);
+                }
+                (false, true, name, map)
+            }
+            Event::End(e) => {
+                let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                if name == "Models" {
+                    in_models = false;
+                } else if name == "Geometries" {
+                    in_geometries = false;
+                } else if in_geometries && geom_depth > 0 {
+                    geom_depth -= 1;
+                    stack.pop();
+                }
+                buf.clear();
+                continue;
+            }
+            Event::Eof => break,
+            _ => {
+                buf.clear();
+                continue;
+            }
+        };
+
+        if tag_name == "Models" && is_start {
+            in_models = true;
+            buf.clear();
+            continue;
+        }
+        if tag_name == "Geometries" && is_start {
+            in_geometries = true;
+            buf.clear();
+            continue;
+        }
+
+        if in_models && tag_name == "Model" {
+            if let Some(name) = attrs_raw.get("Name") {
+                model_defs.insert(
+                    name.clone(),
+                    GdtfModelDef {
+                        file: attrs_raw.get("File").cloned().unwrap_or_default(),
+                        primitive_type: attrs_raw
+                            .get("PrimitiveType")
+                            .cloned()
+                            .unwrap_or_default(),
+                        length: attrs_raw
+                            .get("Length")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0.2),
+                        width: attrs_raw
+                            .get("Width")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0.2),
+                        height: attrs_raw
+                            .get("Height")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0.2),
+                    },
+                );
+            }
+        } else if in_geometries {
+            let local_m = attrs_raw
+                .get("Position")
+                .map(|s| parse_gdtf_matrix(s))
+                .unwrap_or(MAT4_IDENTITY);
+            let (parent_role, parent_m) = stack
+                .last()
+                .copied()
+                .unwrap_or((PartRole::Base, MAT4_IDENTITY));
+            let accum_m = mat4_mul(parent_m, local_m);
+
+            let node_name_low = attrs_raw
+                .get("Name")
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+
+            let (node_role, node_matrix_in_pivot) = if tag_name == "Beam" {
+                if !has_beam_offset {
+                    out.beam_offset = [accum_m[3][0], accum_m[3][1], accum_m[3][2]];
+                    has_beam_offset = true;
+                }
+                (PartRole::Lens, accum_m)
+            } else if tag_name == "Axis" {
+                if !has_yoke && (parent_role == PartRole::Base || node_name_low.contains("yoke")) {
+                    out.yoke_pivot = accum_m;
+                    has_yoke = true;
+                    (PartRole::Yoke, MAT4_IDENTITY)
+                } else if !has_head
+                    && (parent_role == PartRole::Yoke || node_name_low.contains("head"))
+                {
+                    out.head_pivot = accum_m;
+                    has_head = true;
+                    (PartRole::Head, MAT4_IDENTITY)
+                } else {
+                    (parent_role, accum_m)
+                }
+            } else {
+                (parent_role, accum_m)
+            };
+
+            // Emit mesh if this node references a <Model>
+            if let Some(model_name) = attrs_raw.get("Model") {
+                if let Some(mdef) = model_defs.get(model_name) {
+                    let prim_low = mdef.primitive_type.to_ascii_lowercase();
+                    let raw_opt = if !mdef.file.is_empty() {
+                        if let Some(cached) = glb_cache.get(&mdef.file) {
+                            Some(cached.clone())
+                        } else if let Some(glb_bytes) = models_glb.get(&mdef.file) {
+                            let decoded = decode_glb(glb_bytes)?;
+                            glb_cache.insert(mdef.file.clone(), decoded.clone());
+                            Some(decoded)
+                        } else {
+                            None
+                        }
+                    } else if prim_low == "cylinder" || prim_low == "conventional" {
+                        Some(build_primitive_cylinder(
+                            mdef.length,
+                            mdef.width,
+                            mdef.height,
+                            16,
+                        ))
+                    } else if prim_low == "cube"
+                        || prim_low == "base"
+                        || prim_low == "yoke"
+                        || prim_low == "head"
+                    {
+                        Some(build_primitive_box(mdef.length, mdef.width, mdef.height))
+                    } else {
+                        None // Skip Pigtail / Undefined without file
+                    };
+
+                    if let Some(raw) = raw_opt {
+                        if !raw.vertices.is_empty() && !raw.indices.is_empty() {
+                            let tris = raw.indices.len() / 3;
+                            out.triangle_count += tris;
+                            if out.triangle_count > max_triangles {
+                                return Err(GdtfMeshError::TooManyTriangles {
+                                    count: out.triangle_count,
+                                    limit: max_triangles,
+                                });
+                            }
+                            out.parts.push(FixturePartMesh {
+                                role: node_role,
+                                local_matrix: node_matrix_in_pivot,
+                                vertices: raw.vertices,
+                                normals: raw.normals,
+                                indices: raw.indices,
+                            });
+                        }
+                    }
+                }
+            }
+
+            if is_start && !is_empty {
+                geom_depth += 1;
+                stack.push((node_role, node_matrix_in_pivot));
+            }
+        }
+        buf.clear();
+    }
+
+    if out.parts.is_empty() {
+        return Err(GdtfMeshError::EmptyModel);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build a minimal valid GLB containing one triangle in Y-up coordinates.
+    fn make_triangle_glb() -> Vec<u8> {
+        let positions: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let indices: [u16; 3] = [0, 1, 2];
+        let mut bin = Vec::new();
+        for p in positions {
+            for f in p {
+                bin.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        for i in indices {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let json = format!(
+            r#"{{
+              "asset": {{"version": "2.0"}},
+              "scene": 0,
+              "scenes": [{{"nodes": [0]}}],
+              "nodes": [{{"mesh": 0, "scale": [0.5, 0.5, 0.5]}}],
+              "meshes": [{{"primitives": [{{"attributes": {{"POSITION": 0}}, "indices": 1}}]}}],
+              "buffers": [{{"byteLength": {}}}],
+              "bufferViews": [
+                {{"buffer": 0, "byteOffset": 0, "byteLength": 36}},
+                {{"buffer": 0, "byteOffset": 36, "byteLength": 6}}
+              ],
+              "accessors": [
+                {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}},
+                {{"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"}}
+              ]
+            }}"#,
+            bin.len()
+        );
+        let mut json_bytes = json.into_bytes();
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(b' ');
+        }
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&bin);
+        glb
+    }
+
+    #[test]
+    fn decode_glb_applies_node_scale_and_yup_to_zup() {
+        let glb = make_triangle_glb();
+        let mesh = decode_glb(&glb).expect("valid GLB");
+        assert_eq!(mesh.vertices.len(), 3);
+        assert_eq!(mesh.indices, vec![0, 1, 2]);
+        // (0, 1, 0) * scale 0.5 = (0, 0.5, 0) in Y-up => (0, 0, 0.5) in Z-up
+        assert!((mesh.vertices[2][2] - 0.5).abs() < 1e-5);
+        assert_eq!(mesh.normals.len(), 3);
+    }
+
+    #[test]
+    fn parse_gdtf_hierarchy_and_triangle_budget() {
+        let xml = r#"<GDTF DataVersion="1.2"><FixtureType Name="TestSpot">
+          <Models>
+            <Model Name="Base" Length="0.3" Width="0.2" Height="0.1" PrimitiveType="Undefined" File="base"/>
+            <Model Name="Yoke" Length="0.3" Width="0.1" Height="0.3" PrimitiveType="Undefined" File="yoke"/>
+            <Model Name="Head" Length="0.2" Width="0.2" Height="0.3" PrimitiveType="Undefined" File="head"/>
+            <Model Name="Beam" Length="0.1" Width="0.1" Height="0.01" PrimitiveType="Cylinder" File=""/>
+          </Models>
+          <Geometries>
+            <Geometry Name="Base" Model="Base">
+              <Axis Name="Yoke" Model="Yoke" Position="{1,0,0,0}{0,1,0,0}{0,0,1,-0.15}{0,0,0,1}">
+                <Axis Name="Head" Model="Head" Position="{1,0,0,0}{0,1,0,0}{0,0,1,-0.25}{0,0,0,1}">
+                  <Beam Name="Beam" Model="Beam" Position="{1,0,0,0}{0,1,0,0}{0,0,1,-0.12}{0,0,0,1}"/>
+                </Axis>
+              </Axis>
+            </Geometry>
+          </Geometries>
+        </FixtureType></GDTF>"#;
+
+        let tri_glb = make_triangle_glb();
+        let mut blobs = HashMap::new();
+        blobs.insert("base".into(), tri_glb.clone());
+        blobs.insert("yoke".into(), tri_glb.clone());
+        blobs.insert("head".into(), tri_glb);
+
+        let model = parse_gdtf_model(xml, &blobs).expect("parsed model");
+        assert_eq!(model.parts.len(), 4);
+        assert_eq!(model.parts[0].role, PartRole::Base);
+        assert_eq!(model.parts[1].role, PartRole::Yoke);
+        assert_eq!(model.parts[2].role, PartRole::Head);
+        assert_eq!(model.parts[3].role, PartRole::Lens);
+        assert!((model.yoke_pivot[3][2] - (-0.15)).abs() < 1e-5);
+        assert!((model.head_pivot[3][2] - (-0.25)).abs() < 1e-5);
+        assert!((model.beam_offset[2] - (-0.12)).abs() < 1e-5);
+
+        // Guard rejects models exceeding triangle budget
+        let err = parse_gdtf_model_with_limit(xml, &blobs, 5).unwrap_err();
+        assert!(matches!(err, GdtfMeshError::TooManyTriangles { .. }));
+    }
+
+    #[test]
+    fn base64_roundtrip() {
+        assert_eq!(decode_base64("SGVsbG8=").as_deref(), Some(b"Hello".as_slice()));
+        assert_eq!(decode_base64("YWJj").as_deref(), Some(b"abc".as_slice()));
+    }
+}

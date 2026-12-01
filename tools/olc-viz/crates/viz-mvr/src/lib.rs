@@ -1,8 +1,14 @@
-//! MVR import/export and GDTF reading.
+//! MVR import/export and GDTF 3D mesh reading.
 //!
 //! An MVR is a zip archive containing `GeneralSceneDescription.xml`,
 //! fixture GDTF files, and 3D models.
-//! TODO: `zip` and `quick-xml` dependencies.
+
+pub mod gdtf_mesh;
+
+pub use gdtf_mesh::{
+    decode_base64, decode_glb, parse_gdtf_model, parse_gdtf_model_with_limit, GdtfMeshError,
+    MAX_TRIANGLES_PER_FIXTURE,
+};
 
 use viz_core::Scene;
 
