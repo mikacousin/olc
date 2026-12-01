@@ -77,11 +77,10 @@ class GdtfShareDialog(Gtk.Dialog):  # pylint: disable=too-many-instance-attribut
 
         self.set_default_size(940, 620)
         self.add_button(_("Close"), Gtk.ResponseType.CLOSE)
-        self.btn_download = self.add_button(
-            _("Download & Import"), Gtk.ResponseType.NONE
-        )
+        self.btn_download = Gtk.Button(label=_("Download & Import"))
         self.btn_download.set_sensitive(False)
         self.btn_download.connect("clicked", self._on_download_clicked)
+        self.get_action_area().pack_end(self.btn_download, False, False, 0)
 
         content = self.get_content_area()
         content.set_spacing(6)
