@@ -17,11 +17,18 @@ enum ViewMode {
     DmxGrid,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavMode {
+    Mouse,
+    Touchpad,
+}
+
 struct VizApp {
     source: SharedState,
     selected_universe: u16,
     endpoint: String,
     view_mode: ViewMode,
+    nav_mode: NavMode,
     camera: OrbitCamera,
     selected_fixture: Option<u32>,
     show_labels: bool,
@@ -45,6 +52,7 @@ impl VizApp {
             selected_universe: 1,
             endpoint,
             view_mode: ViewMode::Stage3D,
+            nav_mode: NavMode::Mouse,
             camera: OrbitCamera::iso(),
             selected_fixture: None,
             show_labels: true,
@@ -152,6 +160,11 @@ impl VizApp {
                 if self.model_quality != prev_q {
                     self.source.set_model_quality(self.model_quality);
                 }
+                ui.separator();
+                ui.selectable_value(&mut self.nav_mode, NavMode::Mouse, "Mouse")
+                    .on_hover_text("Wheel: zoom · Drag: orbit · Right/Shift+Drag: pan");
+                ui.selectable_value(&mut self.nav_mode, NavMode::Touchpad, "Pad")
+                    .on_hover_text("2-finger: orbit · Shift+2-finger: pan · Pinch/Ctrl+2-finger: zoom");
                 if ui.checkbox(&mut self.local_stage_enabled, "Stage").changed() {
                     self.send_throttled(
                         VizCommand::SetStage {
@@ -370,9 +383,20 @@ impl VizApp {
         }
 
         if response.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll.abs() > 0.01 {
-                self.camera.zoom(scroll);
+            let (scroll, zoom_delta, modifiers) =
+                ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers));
+            if (zoom_delta - 1.0).abs() > 1e-4 {
+                self.camera.zoom_scale(zoom_delta);
+            } else if scroll.length_sq() > 1e-4 {
+                if modifiers.shift {
+                    self.camera.pan([scroll.x, scroll.y]);
+                } else if modifiers.ctrl || modifiers.command {
+                    self.camera.zoom(scroll.y);
+                } else if self.nav_mode == NavMode::Touchpad {
+                    self.camera.orbit([scroll.x, scroll.y]);
+                } else if scroll.y.abs() > 0.01 {
+                    self.camera.zoom(scroll.y);
+                }
             }
         }
 

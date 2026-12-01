@@ -98,6 +98,13 @@ impl OrbitCamera {
         self.distance = (self.distance * factor).clamp(1.5, 80.0);
     }
 
+    /// Multiplicative zoom from a pinch gesture (`scale > 1.0` zooms in).
+    pub fn zoom_scale(&mut self, scale: f32) {
+        if scale > 0.01 {
+            self.distance = (self.distance / scale).clamp(1.5, 80.0);
+        }
+    }
+
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
         let view = look_at_rh(self.eye(), self.target, [0.0, 0.0, 1.0]);
         let proj = perspective_rh(self.fov_y_rad, aspect, 0.1, 150.0);
