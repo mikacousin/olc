@@ -1329,19 +1329,15 @@ def test_gdtf_gobo_wheel_attributes_classified_as_gobo_wheel() -> None:
 def test_gdtf_channel_sets_expanded_and_real_png_extracted() -> None:
     if not HAS_PYGDTF:
         pytest.skip("pygdtf not installed")
-    ghibli = (
-        DATA_DIR.parent.parent / "doc" / "Ayrton@Ghibli@V2.41_Add_Emitter_Dimmer.gdtf"
-    )
-    if not ghibli.exists():
-        pytest.skip("Ghibli GDTF fixture not present in doc/")
+    gdtf_path = DATA_DIR / "sample_moving_head_gobos.gdtf"
 
     importer = GdtfImporter()
-    defn = importer.load(ghibli)
+    defn = importer.load(gdtf_path)
     assert len(importer.last_gobo_assets) > 0
 
     dev = defn.instantiate(
         fixture_id=1,
-        label="Ghibli",
+        label="Spot Dual Gobo",
         universe=1,
         address=1,
         mode_name=defn.dmx_modes[0].name,
@@ -1625,27 +1621,16 @@ def test_gdtf_infer_fixture_type_from_dmx_and_word_boundaries() -> None:
     assert _infer_fixture_type("Color Brick", "", [rgb_mode]) is FixtureType.LED_PAR
 
 
-def test_gdtf_doc_moving_heads_inferred_as_moving_head() -> None:
-    """Real moving-head GDTFs (T1, Ghibli, Diablo, Arianne) infer MOVING_HEAD."""
+def test_gdtf_moving_heads_inferred_as_moving_head() -> None:
+    """Moving-head GDTFs in test/data/ infer FixtureType.MOVING_HEAD."""
     if not HAS_PYGDTF:
         pytest.skip("pygdtf not installed")
-    doc_dir = DATA_DIR.parent.parent / "doc"
     gdtf_files = [
-        doc_dir
-        / (
-            "Robe_Lighting@Robin_T1_Profile@"
-            "2026-07-20_Color_Control_channel_update_2.gdtf"
-        ),
-        doc_dir / "Ayrton@Diablo@V2.61_Add_Emitter_Dimmer.gdtf",
-        doc_dir / "Ayrton@Ghibli@V2.41_Add_Emitter_Dimmer.gdtf",
-        doc_dir
-        / "Robe_Lighting@Robin_Arianne_6@2026-09-25_Control_channel_update.gdtf",
+        DATA_DIR / "sample_rgbl_moving_head.gdtf",
+        DATA_DIR / "sample_moving_head_gobos.gdtf",
     ]
-    existing = [p for p in gdtf_files if p.exists()]
-    if not existing:
-        pytest.skip("No doc/*.gdtf files present")
 
     importer = GdtfImporter()
-    for path in existing:
+    for path in gdtf_files:
         defn = importer.load(path)
         assert defn.fixture_type is FixtureType.MOVING_HEAD, path.name

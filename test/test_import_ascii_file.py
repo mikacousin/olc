@@ -2684,12 +2684,7 @@ def test_import_eos_nocturne_page3_and_page4_three_fader_effect_controllers() ->
     from olc.core.app import CoreApplication
     from olc.show.fader import FaderEffect
 
-    asc_path = str(
-        Path(__file__).resolve().parent.parent
-        / "doc"
-        / "Conduites Eos"
-        / "00  Base  Nocturne.asc"
-    )
+    asc_path = str(DATA_DIR / "eos_fader_wings.asc")
     app = CoreApplication(MagicMock())
     ImportFile(
         app.lightshow, Gio.File.new_for_path(asc_path), FileType.ASCII
@@ -2768,12 +2763,7 @@ def test_import_eos_fader_exclusion_solo_inhibitive_and_roundtrip(
 
     assert isinstance(tmp_path, Path)
 
-    asc_path = str(
-        Path(__file__).resolve().parent.parent
-        / "doc"
-        / "Conduites Eos"
-        / "00  Base  Nocturne.asc"
-    )
+    asc_path = str(DATA_DIR / "eos_fader_wings.asc")
     ls = LightShow()
     ImportFile(ls, Gio.File.new_for_path(asc_path), FileType.ASCII).parse_sync(
         auto_import=True

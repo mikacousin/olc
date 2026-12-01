@@ -198,11 +198,9 @@ def test_eos_ascii_cuelist_on_fader_import(tmp_path: Path) -> None:
     assert fader5.exclude_record is True
 
 
-def test_real_eos_file_cuelist_on_fader() -> None:
-    """Verify $CueList 2 on $FaderDef 5 in real Eos show file if present."""
-    asc_path = Path("doc/Conduites Eos/EDF- AGEN DUCOURNEAU - 17 NOVEMBRE 2026.asc")
-    if not asc_path.exists():
-        pytest.skip("Real Eos ASCII file not available in workspace")
+def test_eos_file_cuelist_on_fader() -> None:
+    """Verify $CueList 2 on $FaderDef 5 in test/data/eos_fader_wings.asc."""
+    asc_path = Path(__file__).resolve().parent / "data" / "eos_fader_wings.asc"
 
     ls = LightShow()
     imported = ImportFile(ls, Gio.File.new_for_path(str(asc_path)), FileType.ASCII)

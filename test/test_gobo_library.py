@@ -382,18 +382,16 @@ def test_import_gdtf_action_registers_gobos_in_library(
 
     if not HAS_PYGDTF:
         pytest.skip("pygdtf not installed")
-    ghibli = (
-        pathlib.Path(__file__).resolve().parent.parent
-        / "doc"
-        / "Ayrton@Ghibli@V2.41_Add_Emitter_Dimmer.gdtf"
+    gdtf_path = (
+        pathlib.Path(__file__).resolve().parent
+        / "data"
+        / "sample_moving_head_gobos.gdtf"
     )
-    if not ghibli.exists():
-        pytest.skip("Ghibli GDTF fixture not present in doc/")
 
     monkeypatch.setenv("OLC_USER_FIXTURES_DIR", str(tmp_path / "fixtures"))
     monkeypatch.setenv("OLC_USER_GOBOS_DIR", str(tmp_path / "gobos"))
     core = CoreApplication(MagicMock())
-    defn = core.action_registry.execute("fixture.import_gdtf", str(ghibli))
+    defn = core.action_registry.execute("fixture.import_gdtf", str(gdtf_path))
     assert defn is not None
     assert len(core.lightshow.gobo_library) > 0
 
