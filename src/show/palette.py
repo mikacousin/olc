@@ -463,6 +463,7 @@ class PaletteManager:
         updated_cues_count, updated_cue_objs = self._propagate_to_cues(
             lightshow, sources_by_key
         )
+        self._refresh_sequences(lightshow, updated_cue_objs)
         updated_objects: set[int] = {id(p) for p in updated_presets} | {
             id(c) for c in updated_cue_objs
         }
@@ -493,22 +494,118 @@ class PaletteManager:
                 continue
             cue_changed = False
             for ch, refs in cue.palette_refs.items():
-                for param_name, (r_cat, r_num) in refs.items():
-                    src_pal = sources_by_key.get((str(r_cat), float(r_num)))
+                type_key = get_channel_type_key(lightshow, ch)
+                referenced_presets: list[tuple[tuple[str, float], Palette]] = []
+                seen_presets: set[tuple[str, float]] = set()
+                has_wildcard = "*" in refs
+
+                for param_name, (r_cat, r_num) in list(refs.items()):
+                    ref_key = (str(r_cat), float(r_num))
+                    src_pal = sources_by_key.get(ref_key)
                     if src_pal is None:
                         continue
+                    if (
+                        src_pal.category is PaletteCategory.PRESET
+                        and ref_key not in seen_presets
+                    ):
+                        seen_presets.add(ref_key)
+                        referenced_presets.append((ref_key, src_pal))
                     if _apply_palette_param_to_target(
                         src_pal,
                         ch,
                         param_name,
                         cue.channels,
                         cue.device_values,
-                        type_key=get_channel_type_key(lightshow, ch),
+                        type_key=type_key,
                     ):
                         cue_changed = True
+
+                # Propagate newly added parameters from a referenced Preset
+                # without overwriting existing manual overrides or other palette refs.
+                if not has_wildcard and referenced_presets:
+                    for ref_key, src_pal in referenced_presets:
+                        resolved_int = src_pal.resolve_intensity(ch, type_key)
+                        if (
+                            resolved_int is not None
+                            and "intensity" not in refs
+                            and ch not in cue.channels
+                        ):
+                            cue.channels[ch] = float(resolved_int)
+                            refs["intensity"] = ref_key
+                            cue_changed = True
+                        resolved_devs = src_pal.resolve_device_values(ch, type_key)
+                        if resolved_devs:
+                            ch_devs = cue.device_values.get(ch, {})
+                            for pk, pv in resolved_devs.items():
+                                if pk in refs or pk in ch_devs:
+                                    continue
+                                cue.device_values.setdefault(ch, {})[pk] = (
+                                    copy.deepcopy(pv)
+                                )
+                                refs[pk] = ref_key
+                                cue_changed = True
             if cue_changed:
                 updated_cues.append(cue)
         return len(updated_cues), updated_cues
+
+    @staticmethod
+    def _refresh_sequences(lightshow: LightShow, updated_cues: list[Cue]) -> None:
+        """Invalidate caches, reload active steps, and emit cue.updated events."""
+        if not updated_cues:
+            return
+        updated_ids = {id(c) for c in updated_cues}
+        app = getattr(lightshow, "app", None)
+        arb = getattr(app, "playback_arbitrator", None) if app is not None else None
+
+        sequences: list[typing.Any] = []
+        seen_seq_ids: set[int] = set()
+        main_pb = getattr(lightshow, "main_playback", None)
+        if main_pb is not None:
+            seen_seq_ids.add(id(main_pb))
+            sequences.append(main_pb)
+        for seq in getattr(lightshow, "sequences", []) or []:
+            if seq is not None and id(seq) not in seen_seq_ids:
+                seen_seq_ids.add(id(seq))
+                sequences.append(seq)
+
+        for seq in sequences:
+            steps = getattr(seq, "steps", None)
+            if not isinstance(steps, list):
+                continue
+            matched_indices = [
+                idx
+                for idx, step in enumerate(steps)
+                if getattr(step, "cue", None) is not None
+                and id(step.cue) in updated_ids
+            ]
+            if not matched_indices:
+                continue
+
+            if hasattr(seq, "invalidate_next_channel_levels_cache"):
+                seq.invalidate_next_channel_levels_cache()
+
+            pos = int(getattr(seq, "position", -1))
+            tracking = bool(getattr(seq, "tracking_mode", False))
+            seq_idx = getattr(seq, "index", None)
+            is_active = 0 <= pos < len(steps) and (
+                pos > 0
+                or (
+                    arb is not None
+                    and seq_idx is not None
+                    and arb.get_state(seq_idx) is not None
+                )
+            )
+            affects_active = is_active and any(
+                idx == pos or (tracking and idx <= pos) for idx in matched_indices
+            )
+            if affects_active and hasattr(seq, "load_step"):
+                seq.load_step(pos)
+            elif hasattr(seq, "update_channels"):
+                seq.update_channels()
+
+        if app is not None and hasattr(app, "emit"):
+            for cue in updated_cues:
+                app.emit("cue.updated", cue.sequence, cue.number)
 
     @staticmethod
     def _refresh_faders(lightshow: LightShow, updated_object_ids: set[int]) -> int:

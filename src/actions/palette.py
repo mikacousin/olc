@@ -20,17 +20,21 @@ import copy
 import typing
 
 from olc.core.action import Action
+from olc.core.tracking import TrackingEngine
 from olc.define import MAX_CHANNELS
 from olc.devices.channel import COLOR_CHANNEL_TYPES, ChannelType
 from olc.show.palette import (
     Palette,
     PaletteCategory,
     PaletteMode,
+    PaletteRef,
     get_channel_type_key,
 )
 
 if typing.TYPE_CHECKING:
     from olc.core.app import CoreApplication
+    from olc.show.lightshow import LightShow
+    from olc.show.sequence import Sequence
 
 _UNIVERSAL_ATTR_KEYS: frozenset[str] = frozenset(
     {"intensity", "color", "cie", "rgb", "red", "green", "blue", "zoom", "frost"}
@@ -323,6 +327,97 @@ def _sync_preset_live_refs(
                 ch_refs.pop(p_key, None)
         if not ch_refs:
             target_refs.pop(ch_int, None)
+
+
+_PALETTE_REF_PARAM_ALIASES: dict[str, tuple[str, ...]] = {
+    "color": ("color", "colour"),
+    "colour": ("color", "colour"),
+    "cct": ("cct", "color_temp", "colortemp"),
+    "color_temp": ("cct", "color_temp", "colortemp"),
+    "colortemp": ("cct", "color_temp", "colortemp"),
+    "strobe": ("strobe", "shutter"),
+    "shutter": ("strobe", "shutter"),
+    "gobo": ("gobo", "gobo_wheel"),
+    "gobo_wheel": ("gobo", "gobo_wheel"),
+}
+
+
+def capture_live_palette_refs(  # pylint: disable=too-many-locals,too-many-branches
+    app: CoreApplication,
+    channels_dict: typing.Mapping[int, int | float],
+    device_values: typing.Mapping[int, typing.Mapping[str, typing.Any]],
+    *,
+    lightshow: LightShow | None = None,
+    sequence: Sequence | None = None,
+    base_refs: dict[int, dict[str, PaletteRef]] | None = None,
+) -> dict[int, dict[str, PaletteRef]]:
+    """Build cue palette_refs by merging active base refs with live overrides."""
+    if base_refs is not None:
+        source_base = base_refs
+    else:
+        source_base = {}
+        ls = lightshow if lightshow is not None else getattr(app, "lightshow", None)
+        target_seq = sequence
+        if target_seq is None:
+            engine = getattr(app, "playback_engine", None)
+            if (
+                engine is not None
+                and getattr(engine, "main_sequence", None) is not None
+            ):
+                target_seq = engine.main_sequence
+            elif ls is not None:
+                target_seq = getattr(ls, "main_playback", None)
+        steps = getattr(target_seq, "steps", None) if target_seq is not None else None
+        pos = getattr(target_seq, "position", -1) if target_seq is not None else -1
+        if isinstance(steps, list) and 0 <= pos < len(steps):
+            resolved = TrackingEngine.resolve_step_state(
+                target_seq,
+                pos,
+                tracking_mode=bool(getattr(target_seq, "tracking_mode", False)),
+                patch=getattr(ls, "patch", None) if ls is not None else None,
+            )
+            source_base = getattr(resolved, "palette_refs", {}) or {}
+
+    live_state = getattr(app, "live_state", None)
+
+    result: dict[int, dict[str, PaletteRef]] = {}
+    all_channels = set(channels_dict.keys()) | set(device_values.keys())
+    for ch in sorted(all_channels):
+        ch_base = source_base.get(ch, {})
+        wildcard_ref = ch_base.get("*")
+        ch_manual = (
+            live_state.get_manual_params(ch) if live_state is not None else set()
+        )
+        if wildcard_ref is not None and not ch_manual and len(ch_base) == 1:
+            result[ch] = {"*": (str(wildcard_ref[0]), float(wildcard_ref[1]))}
+            continue
+
+        recorded_params: list[str] = list(device_values.get(ch, {}).keys())
+        if ch in channels_dict and "intensity" not in recorded_params:
+            recorded_params.append("intensity")
+
+        ch_refs: dict[str, PaletteRef] = {}
+        for param_name in recorded_params:
+            if live_state is not None and live_state.is_param_manual(ch, param_name):
+                live_ref = live_state.get_palette_ref(ch, param_name)
+                if live_ref is not None:
+                    ch_refs[param_name] = (str(live_ref[0]), float(live_ref[1]))
+                continue
+
+            p_low = str(param_name).lower()
+            found: PaletteRef | None = None
+            for cand in (param_name, p_low, *_PALETTE_REF_PARAM_ALIASES.get(p_low, ())):
+                if cand in ch_base:
+                    found = ch_base[cand]
+                    break
+            if found is None and wildcard_ref is not None:
+                found = wildcard_ref
+            if found is not None:
+                ch_refs[param_name] = (str(found[0]), float(found[1]))
+
+        if ch_refs:
+            result[ch] = ch_refs
+    return result
 
 
 def _snapshot_device_state(dev: typing.Any) -> dict[str, typing.Any]:  # noqa: ANN401

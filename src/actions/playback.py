@@ -17,10 +17,12 @@ from __future__ import annotations
 import copy
 import typing
 
+from olc.actions.palette import capture_live_palette_refs
 from olc.core.action import Action
 from olc.define import MAX_CHANNELS
 from olc.dmx import Dmx
 from olc.show.cue import Cue
+from olc.show.palette import PaletteRef
 from olc.show.sequence import get_cue
 from olc.show.step import Step
 
@@ -559,12 +561,20 @@ class PlaybackRecordCueAction(Action):
         live_channels = capture_live_channels(self.app)
         channels = {ch: lvl for ch, lvl in live_channels.items() if lvl > 0}
         device_values = capture_live_devices(self.app, live_channels)
+        palette_refs = capture_live_palette_refs(
+            self.app,
+            channels,
+            device_values,
+            lightshow=lightshow,
+            sequence=main_playback,
+        )
 
         cue = Cue(
             self.sequence,
             self.number,
             channels,
             device_values=device_values,
+            palette_refs=palette_refs,
         )
         self.created_cue = cue
 
@@ -660,6 +670,8 @@ class PlaybackUpdateActiveStepAction(Action):
         self.new_channels: dict[int, int | float] = {}
         self.old_device_values: dict[int, dict[str, typing.Any]] = {}
         self.new_device_values: dict[int, dict[str, typing.Any]] = {}
+        self.old_palette_refs: dict[int, dict[str, PaletteRef]] = {}
+        self.new_palette_refs: dict[int, dict[str, PaletteRef]] = {}
 
     def configure(
         self,
@@ -698,6 +710,7 @@ class PlaybackUpdateActiveStepAction(Action):
         self.target_cue = target_cue
         self.old_channels = dict(target_cue.channels)
         self.old_device_values = copy.deepcopy(target_cue.device_values)
+        self.old_palette_refs = copy.deepcopy(target_cue.palette_refs)
 
         live_channels = capture_live_channels(self.app)
         updated_channels = dict(target_cue.channels)
@@ -716,9 +729,18 @@ class PlaybackUpdateActiveStepAction(Action):
             ):
                 updated_devices[dev_id]["intensity"] = 0.0
         self.new_device_values = updated_devices
+        self.new_palette_refs = capture_live_palette_refs(
+            self.app,
+            self.new_channels,
+            self.new_device_values,
+            lightshow=lightshow,
+            sequence=main_playback,
+            base_refs=self.old_palette_refs,
+        )
 
         target_cue.channels = dict(self.new_channels)
         target_cue.device_values = copy.deepcopy(self.new_device_values)
+        target_cue.palette_refs = copy.deepcopy(self.new_palette_refs)
         main_playback.update_channels()
         lightshow.set_modified()
 
@@ -731,6 +753,7 @@ class PlaybackUpdateActiveStepAction(Action):
 
         self.target_cue.channels = dict(self.old_channels)
         self.target_cue.device_values = copy.deepcopy(self.old_device_values)
+        self.target_cue.palette_refs = copy.deepcopy(self.old_palette_refs)
         lightshow = self.app.lightshow
         main_playback = (
             lightshow.main_playback
@@ -750,6 +773,7 @@ class PlaybackUpdateActiveStepAction(Action):
 
         self.target_cue.channels = dict(self.new_channels)
         self.target_cue.device_values = copy.deepcopy(self.new_device_values)
+        self.target_cue.palette_refs = copy.deepcopy(self.new_palette_refs)
         lightshow = self.app.lightshow
         main_playback = (
             lightshow.main_playback

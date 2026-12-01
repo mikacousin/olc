@@ -886,7 +886,7 @@ class CommandExecutor:
         )
         return getattr(ls, "main_playback", None) if ls is not None else None
 
-    def _capture_live_palette_refs(  # pylint: disable=too-many-locals,too-many-branches
+    def _capture_live_palette_refs(
         self,
         lightshow: LightShow,
         channels_dict: dict[int, float],
@@ -895,75 +895,16 @@ class CommandExecutor:
         base_refs: dict[int, dict[str, PaletteRef]] | None = None,
     ) -> dict[int, dict[str, PaletteRef]]:
         """Build cue palette_refs by merging active base refs with live overrides."""
-        if base_refs is not None:
-            source_base = base_refs
-        else:
-            source_base = {}
-            main_pb = self._get_main_sequence(lightshow)
-            steps = getattr(main_pb, "steps", None) if main_pb is not None else None
-            pos = getattr(main_pb, "position", -1) if main_pb is not None else -1
-            if isinstance(steps, list) and 0 <= pos < len(steps):
-                resolved = TrackingEngine.resolve_step_state(
-                    main_pb,
-                    pos,
-                    tracking_mode=bool(getattr(main_pb, "tracking_mode", False)),
-                    patch=getattr(lightshow, "patch", None),
-                )
-                source_base = getattr(resolved, "palette_refs", {}) or {}
+        from olc.actions.palette import capture_live_palette_refs
 
-        live_state = getattr(self.app, "live_state", None)
-        alias_lookup: dict[str, tuple[str, ...]] = {
-            "color": ("color", "colour"),
-            "colour": ("color", "colour"),
-            "cct": ("cct", "color_temp", "colortemp"),
-            "color_temp": ("cct", "color_temp", "colortemp"),
-            "colortemp": ("cct", "color_temp", "colortemp"),
-            "strobe": ("strobe", "shutter"),
-            "shutter": ("strobe", "shutter"),
-            "gobo": ("gobo", "gobo_wheel"),
-            "gobo_wheel": ("gobo", "gobo_wheel"),
-        }
-
-        result: dict[int, dict[str, PaletteRef]] = {}
-        all_channels = set(channels_dict.keys()) | set(device_values.keys())
-        for ch in sorted(all_channels):
-            ch_base = source_base.get(ch, {})
-            wildcard_ref = ch_base.get("*")
-            ch_manual = (
-                live_state.get_manual_params(ch) if live_state is not None else set()
-            )
-            if wildcard_ref is not None and not ch_manual and len(ch_base) == 1:
-                result[ch] = {"*": (str(wildcard_ref[0]), float(wildcard_ref[1]))}
-                continue
-
-            recorded_params: list[str] = list(device_values.get(ch, {}).keys())
-            if ch in channels_dict and "intensity" not in recorded_params:
-                recorded_params.append("intensity")
-
-            ch_refs: dict[str, PaletteRef] = {}
-            for param_name in recorded_params:
-                if live_state is not None and live_state.is_param_manual(
-                    ch, param_name
-                ):
-                    live_ref = live_state.get_palette_ref(ch, param_name)
-                    if live_ref is not None:
-                        ch_refs[param_name] = (str(live_ref[0]), float(live_ref[1]))
-                    continue
-
-                p_low = str(param_name).lower()
-                found: PaletteRef | None = None
-                for cand in (param_name, p_low, *alias_lookup.get(p_low, ())):
-                    if cand in ch_base:
-                        found = ch_base[cand]
-                        break
-                if found is None and wildcard_ref is not None:
-                    found = wildcard_ref
-                if found is not None:
-                    ch_refs[param_name] = (str(found[0]), float(found[1]))
-
-            if ch_refs:
-                result[ch] = ch_refs
-        return result
+        return capture_live_palette_refs(
+            self.app,
+            channels_dict,
+            device_values,
+            lightshow=lightshow,
+            sequence=self._get_main_sequence(lightshow),
+            base_refs=base_refs,
+        )
 
     def _capture_live_effect_refs(  # pylint: disable=too-many-locals,too-many-branches
         self,
