@@ -23,6 +23,8 @@ from typing import Any, Optional
 from olc.core.action import Action
 from olc.devices.gdtf_share import GdtfShareEntry
 
+GDTF_SHARE_IMPORT_TASK_ID = "gdtf_share.import"
+
 if typing.TYPE_CHECKING:
     from olc.core.app import CoreApplication
     from olc.devices.fixture import FixtureDefinition
@@ -163,6 +165,111 @@ class GdtfShareDownloadAndImportAction(Action):
         return defn
 
 
+class GdtfShareDownloadBatchAction(Action):
+    """Download, import, and rematch a batch of GDTF Share entries with progress."""
+
+    name = "gdtf_share.download_and_import_batch"
+    can_undo = False
+
+    def __init__(self, app: CoreApplication) -> None:
+        super().__init__(app)
+        self.entries: list[GdtfShareEntry] = []
+        self.imported: Any = None
+        self.dest_dir: Optional[Path] = None
+        self.task_id: str = GDTF_SHARE_IMPORT_TASK_ID
+
+    def configure(
+        self,
+        entries: list[GdtfShareEntry],
+        imported: Any = None,  # noqa: ANN401
+        dest_dir: Optional[str | Path] = None,
+        task_id: str = GDTF_SHARE_IMPORT_TASK_ID,
+    ) -> None:
+        self.entries = list(entries)
+        self.imported = imported
+        self.dest_dir = Path(dest_dir) if dest_dir is not None else None
+        self.task_id = str(task_id or GDTF_SHARE_IMPORT_TASK_ID)
+
+    def execute(self) -> int:
+        if not self.entries:
+            return 0
+        total = len(self.entries)
+        downloaded: list[tuple[int, str, str]] = []
+        imported_count = 0
+
+        with self.app.progress.start(self.task_id) as prog:
+            for idx, entry in enumerate(self.entries):
+                if prog.is_cancelled:
+                    prog.cancel("GDTF download cancelled.")
+                    return imported_count
+                label = f"{entry.manufacturer} {entry.fixture}".strip() or (
+                    f"rid {entry.rid}"
+                )
+                prog.update(
+                    idx,
+                    total,
+                    f"Downloading {idx + 1}/{total}: {label}…",
+                    phase="downloading",
+                    range_start=0.0,
+                    range_end=0.70,
+                )
+                gpath = self.app.gdtf_share.download(
+                    entry.rid, dest_dir=self.dest_dir, entry=entry
+                )
+                downloaded.append((entry.rid, str(gpath), label))
+                prog.update(
+                    idx + 1,
+                    total,
+                    f"Downloaded {idx + 1}/{total}: {label}",
+                    phase="downloading",
+                    range_start=0.0,
+                    range_end=0.70,
+                )
+
+            for idx, (rid, gpath, label) in enumerate(downloaded):
+                if prog.is_cancelled:
+                    prog.cancel("GDTF import cancelled.")
+                    return imported_count
+                prog.update(
+                    idx,
+                    total,
+                    f"Importing {idx + 1}/{total}: {label}…",
+                    phase="importing",
+                    range_start=0.70,
+                    range_end=0.95,
+                )
+                self.app.action_registry.execute("fixture.import_gdtf", gpath)
+                self.app.emit("gdtf_share.fixture_imported", rid, gpath)
+                imported_count += 1
+                prog.update(
+                    idx + 1,
+                    total,
+                    f"Imported {idx + 1}/{total}: {label}",
+                    phase="importing",
+                    range_start=0.70,
+                    range_end=0.95,
+                )
+
+            if imported_count > 0 and self.imported is not None:
+                prog.update(
+                    0,
+                    1,
+                    "Updating Eos/GDTF matches…",
+                    phase="rematching",
+                    range_start=0.95,
+                    range_end=1.0,
+                )
+                if hasattr(self.imported, "rematch_gdtf_personalities"):
+                    self.imported.rematch_gdtf_personalities(
+                        self.app.lightshow.fixture_library
+                    )
+
+            prog.finish(
+                f"Imported {imported_count} GDTF profile(s) and updated matches."
+            )
+        return imported_count
+
+
 class GdtfShareResolveImportAction(Action):
     """Suggest (and optionally download/import) GDTF Share profiles for an import."""
 
@@ -196,28 +303,39 @@ class GdtfShareResolveImportAction(Action):
         if self.imported is None:
             return {}
         gdtf_matches = self.imported.data.data.get("gdtf_matches") or {}
-        suggestions = suggest_gdtf_share_for_matches(
-            gdtf_matches,
-            self.app.gdtf_share,
-            force_refresh=self.force_refresh,
-        )
+        with self.app.progress.start(
+            GDTF_SHARE_IMPORT_TASK_ID,
+            message="Searching GDTF Share for missing fixtures…",
+            phase="searching",
+        ) as prog:
+            suggestions = suggest_gdtf_share_for_matches(
+                gdtf_matches,
+                self.app.gdtf_share,
+                force_refresh=self.force_refresh,
+            )
+            msg = (
+                f"Found GDTF Share candidates for {len(suggestions)} personality(ies)."
+                if suggestions
+                else "No matching GDTF Share profiles found."
+            )
+            prog.finish(msg)
+
         if self.auto_download and suggestions:
-            downloaded_rids: set[int] = set()
+            unique_entries: list[GdtfShareEntry] = []
+            seen_rids: set[int] = set()
             for entries in suggestions.values():
                 if not entries:
                     continue
                 top = entries[0]
-                if top.rid in downloaded_rids:
-                    continue
-                downloaded_rids.add(top.rid)
+                if top.rid not in seen_rids:
+                    seen_rids.add(top.rid)
+                    unique_entries.append(top)
+            if unique_entries:
                 self.app.action_registry.execute(
-                    "gdtf_share.download_and_import",
-                    top.rid,
-                    top,
+                    "gdtf_share.download_and_import_batch",
+                    unique_entries,
+                    self.imported,
                     self.dest_dir,
-                )
-            if downloaded_rids and hasattr(self.imported, "rematch_gdtf_personalities"):
-                self.imported.rematch_gdtf_personalities(
-                    self.app.lightshow.fixture_library
+                    GDTF_SHARE_IMPORT_TASK_ID,
                 )
         return suggestions

@@ -23,9 +23,11 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
+from olc.actions.gdtf_share import GDTF_SHARE_IMPORT_TASK_ID  # noqa: E402
+from olc.core.progress import ProgressEvent  # noqa: E402
 from olc.devices.gdtf_share import GdtfShareEntry  # noqa: E402
-from olc.files.ascii.gdtf_matcher import suggest_gdtf_share_for_matches  # noqa: E402
 from olc.files.import_types import Action  # noqa: E402
+from olc.gtk3.progress_bar import TaskProgressBar  # noqa: E402
 
 
 class DialogData(Gtk.Dialog):
@@ -54,7 +56,7 @@ class DialogData(Gtk.Dialog):
         self._gdtf_rows_box: Gtk.Box | None = None
         self._gdtf_header_check: Gtk.CheckButton | None = None
         self._gdtf_combos: list[Gtk.ComboBoxText] = []
-        self._gdtf_share_status: Gtk.Label | None = None
+        self._gdtf_progress_bar: TaskProgressBar | None = None
         self._gdtf_btn_search: Gtk.Button | None = None
         self._gdtf_btn_dl_all: Gtk.Button | None = None
         self.connect("destroy", self._on_destroy)
@@ -306,10 +308,13 @@ class DialogData(Gtk.Dialog):
         box.add(header_row)
 
         if has_missing and self._app is not None:
-            lbl_share = Gtk.Label(label="", xalign=0.0)
-            lbl_share.get_style_context().add_class("dim-label")
-            self._gdtf_share_status = lbl_share
-            box.add(lbl_share)
+            pbar = TaskProgressBar(
+                self._app.core,
+                task_id=GDTF_SHARE_IMPORT_TASK_ID,
+                on_event=self._on_gdtf_progress_event,
+            )
+            self._gdtf_progress_bar = pbar
+            box.add(pbar)
 
         rows_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self._gdtf_rows_box = rows_box
@@ -422,19 +427,23 @@ class DialogData(Gtk.Dialog):
                 self._gdtf_btn_dl_all.set_label(_("Download all"))
                 self._gdtf_btn_dl_all.set_sensitive(False)
 
-    def _set_gdtf_share_busy(self, busy: bool, msg: str = "") -> None:
-        self._gdtf_share_busy = busy
-        if self._gdtf_share_status is not None and msg:
-            self._gdtf_share_status.set_text(msg)
+    def _on_gdtf_progress_event(self, event: ProgressEvent) -> None:
+        """React passively to Core ``task.progress`` updates on the GTK thread."""
+        if self._destroyed:
+            return
+        self._gdtf_share_busy = event.active
+        self.set_response_sensitive(Gtk.ResponseType.OK, not event.active)
         if self._gdtf_btn_search is not None:
-            self._gdtf_btn_search.set_sensitive(not busy)
+            self._gdtf_btn_search.set_sensitive(not event.active)
         if self._gdtf_btn_dl_all is not None:
             self._gdtf_btn_dl_all.set_sensitive(
-                not busy and bool(self._gdtf_share_suggestions)
+                not event.active and bool(self._gdtf_share_suggestions)
             )
+        if not event.active:
+            self._rebuild_gdtf_rows()
 
     def _on_gdtf_share_search_clicked(self, *_args: object) -> None:
-        if self._app is None or self._gdtf_share_busy:
+        if self._app is None or self._imported is None or self._gdtf_share_busy:
             return
         client = self._app.core.gdtf_share
         if not client.is_authenticated():
@@ -448,37 +457,25 @@ class DialogData(Gtk.Dialog):
             if not client.is_authenticated():
                 return
 
-        self._set_gdtf_share_busy(True, _("Searching GDTF Share for missing fixtures…"))
-        matches_snapshot = dict(self._data.get("gdtf_matches") or {})
+        core = self._app.core
+        imported = self._imported
 
         def _worker() -> None:
             try:
-                found = suggest_gdtf_share_for_matches(matches_snapshot, client)
-                GLib.idle_add(self._on_gdtf_share_search_done, found, None)
-            except Exception as err:  # pylint: disable=broad-exception-caught
-                GLib.idle_add(self._on_gdtf_share_search_done, {}, err)
+                found = core.action_registry.execute(
+                    "gdtf_share.resolve_import_matches", imported, False
+                )
+                if isinstance(found, dict):
+                    GLib.idle_add(self._set_gdtf_suggestions, found)
+            except Exception:  # pylint: disable=broad-exception-caught
+                pass  # ProgressReporter already emitted error event
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _on_gdtf_share_search_done(
-        self,
-        found: dict[int, list[GdtfShareEntry]],
-        err: Exception | None,
-    ) -> bool:
+    def _set_gdtf_suggestions(self, found: dict[int, list[GdtfShareEntry]]) -> bool:
         if self._destroyed:
             return False
-        if err is not None:
-            self._set_gdtf_share_busy(False, str(err))
-            return False
         self._gdtf_share_suggestions = found
-        msg = (
-            _("Found GDTF Share candidates for {count} personality(ies).").format(
-                count=len(found)
-            )
-            if found
-            else _("No matching GDTF Share profiles found.")
-        )
-        self._set_gdtf_share_busy(False, msg)
         self._rebuild_gdtf_rows()
         return False
 
@@ -507,52 +504,22 @@ class DialogData(Gtk.Dialog):
     def _start_gdtf_downloads(self, entries: list[GdtfShareEntry]) -> None:
         if self._app is None or self._gdtf_share_busy:
             return
-        client = self._app.core.gdtf_share
-        self._set_gdtf_share_busy(
-            True,
-            _("Downloading {count} GDTF profile(s)…").format(count=len(entries)),
-        )
+        core = self._app.core
+        imported = self._imported
 
         def _worker() -> None:
-            paths: list[tuple[int, str]] = []
             try:
-                for entry in entries:
-                    gpath = client.download(entry.rid, entry=entry)
-                    paths.append((entry.rid, str(gpath)))
-                GLib.idle_add(self._on_gdtf_downloads_done, paths, None)
-            except Exception as err:  # pylint: disable=broad-exception-caught
-                GLib.idle_add(self._on_gdtf_downloads_done, paths, err)
+                core.action_registry.execute(
+                    "gdtf_share.download_and_import_batch",
+                    entries,
+                    imported,
+                    None,
+                    GDTF_SHARE_IMPORT_TASK_ID,
+                )
+            except Exception:  # pylint: disable=broad-exception-caught
+                pass  # ProgressReporter already emitted error event
 
         threading.Thread(target=_worker, daemon=True).start()
-
-    def _on_gdtf_downloads_done(
-        self, paths: list[tuple[int, str]], err: Exception | None
-    ) -> bool:
-        if self._destroyed:
-            return False
-        imported_count = 0
-        if self._app is not None:
-            for rid, gpath in paths:
-                try:
-                    self._app.core.action_registry.execute("fixture.import_gdtf", gpath)
-                    self._app.core.emit("gdtf_share.fixture_imported", rid, gpath)
-                    imported_count += 1
-                except Exception as imp_err:  # pylint: disable=broad-exception-caught
-                    err = err or imp_err
-            if imported_count > 0 and self._imported is not None:
-                self._imported.rematch_gdtf_personalities(
-                    self._app.core.lightshow.fixture_library
-                )
-        msg = (
-            str(err)
-            if err is not None
-            else _("Imported {count} GDTF profile(s) and updated matches.").format(
-                count=imported_count
-            )
-        )
-        self._set_gdtf_share_busy(False, msg)
-        self._rebuild_gdtf_rows()
-        return False
 
     def _on_use_gdtf_toggled(self, widget: Gtk.CheckButton) -> None:
         active = widget.get_active()

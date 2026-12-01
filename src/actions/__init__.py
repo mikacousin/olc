@@ -118,6 +118,7 @@ from olc.actions.fixture import (
 )
 from olc.actions.gdtf_share import (
     GdtfShareDownloadAndImportAction,
+    GdtfShareDownloadBatchAction,
     GdtfShareLoginAction,
     GdtfShareLogoutAction,
     GdtfShareRefreshCatalogAction,
@@ -393,6 +394,7 @@ def register_all_actions(registry: ActionRegistry) -> None:
         GdtfShareRefreshCatalogAction,
         GdtfShareSearchAction,
         GdtfShareDownloadAndImportAction,
+        GdtfShareDownloadBatchAction,
         GdtfShareResolveImportAction,
         OscToggleAction,
         OscSetConfigAction,

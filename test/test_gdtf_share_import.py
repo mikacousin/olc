@@ -33,7 +33,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from olc.actions import register_all_actions
+from olc.actions.gdtf_share import GDTF_SHARE_IMPORT_TASK_ID
 from olc.core.app import CoreApplication
+from olc.core.progress import TASK_PROGRESS_EVENT, ProgressEvent
 from olc.devices.gdtf_share import (
     ENV_PASSWORD,
     ENV_USER,
@@ -237,6 +239,9 @@ def test_ascii_import_resolve_missing_and_rematch_end_to_end(tmp_path: Path) -> 
     assert matches[1]["status"] == "no_candidate"
 
     # 2. Resolve missing via headless Core action (auto_download=True)
+    progress_events: list[ProgressEvent] = []
+    app.subscribe(TASK_PROGRESS_EVENT, progress_events.append)
+
     raw_sugg = app.action_registry.execute(
         "gdtf_share.resolve_import_matches",
         imported,
@@ -246,6 +251,17 @@ def test_ascii_import_resolve_missing_and_rematch_end_to_end(tmp_path: Path) -> 
     )
     assert isinstance(raw_sugg, dict)
     assert 1 in raw_sugg
+
+    # Verify agnostic progress events were emitted across all phases
+    phases = [
+        e.phase for e in progress_events if e.task_id == GDTF_SHARE_IMPORT_TASK_ID
+    ]
+    assert "searching" in phases
+    assert "downloading" in phases
+    assert "importing" in phases
+    assert "rematching" in phases
+    assert progress_events[-1].active is False
+    assert progress_events[-1].phase == "done"
 
     # 3. Match summary is updated in-place to compatible/warning with gobos
     updated_match = imported.data.data["gdtf_matches"][1]

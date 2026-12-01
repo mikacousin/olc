@@ -28,6 +28,7 @@ from olc.core.history import HistoryManager
 from olc.core.live_state import LiveParameterState
 from olc.core.playback_arbitrator import PlaybackArbitrator
 from olc.core.playback_engine import PlaybackEngine
+from olc.core.progress import TASK_PROGRESS_EVENT, ProgressManager
 from olc.core.registry import ActionRegistry
 from olc.core.selection import SelectionManager
 from olc.core.sneak import SneakController
@@ -114,6 +115,9 @@ class CoreApplication(EventDispatcher):
         # Action and Undo/Redo plumbing layers
         self.action_registry = ActionRegistry(typing.cast(typing.Any, self))
         self.history = HistoryManager(typing.cast(typing.Any, self))
+        self.progress = ProgressManager(
+            emitter=lambda ev: self.emit(TASK_PROGRESS_EVENT, ev)
+        )
         self.live_state = LiveParameterState()
         self.playback_arbitrator = PlaybackArbitrator()
         self.playback_engine = PlaybackEngine(typing.cast(typing.Any, self))
