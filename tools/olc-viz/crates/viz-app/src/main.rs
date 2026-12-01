@@ -9,7 +9,10 @@ use plan_view::{
     PlanTool, SnapStep,
 };
 use viz_core::{FixtureModelQuality, Paper, DMX_CHANNELS};
-use viz_export::{render_plan_svg, ExportOptions, ExportScale, TitleBlock};
+use viz_export::{
+    render_plan_pdf, render_plan_pdf_pages, render_plan_svg, ExportOptions, ExportScale,
+    TitleBlock,
+};
 use viz_render::camera::{ray_plane_z, OrbitCamera};
 use viz_render::dmx_eval::evaluate_fixtures;
 use viz_render::math::project_world_to_screen;
@@ -31,6 +34,12 @@ enum NavMode {
     Touchpad,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExportFormat {
+    Pdf,
+    Svg,
+}
+
 struct VizApp {
     source: SharedState,
     selected_universe: u16,
@@ -43,6 +52,8 @@ struct VizApp {
     plan_state: PlanInteractionState,
     plan_fit_requested: bool,
     export_dialog_open: bool,
+    export_format: ExportFormat,
+    export_all_views: bool,
     export_paper: Paper,
     export_scale: ExportScale,
     export_title_block: TitleBlock,
@@ -77,10 +88,12 @@ impl VizApp {
             plan_state: PlanInteractionState::default(),
             plan_fit_requested: true,
             export_dialog_open: false,
+            export_format: ExportFormat::Pdf,
+            export_all_views: false,
             export_paper: Paper::A3,
             export_scale: ExportScale::Auto,
             export_title_block: TitleBlock::default(),
-            export_path: "lighting_plot.svg".to_string(),
+            export_path: "lighting_plot.pdf".to_string(),
             export_status: None,
             selected_fixture: None,
             show_labels: true,
@@ -342,8 +355,8 @@ impl VizApp {
                     .on_hover_text("Show Instrument Summary legend");
                 ui.separator();
                 if ui
-                    .button("Export SVG…")
-                    .on_hover_text("Export millimeter-exact vector light plot with title block")
+                    .button("Export…")
+                    .on_hover_text("Export scaled PDF or SVG lighting plot with title block")
                     .clicked()
                 {
                     self.export_dialog_open = true;
@@ -731,16 +744,42 @@ impl VizApp {
             return;
         }
         let mut open = self.export_dialog_open;
-        egui::Window::new("Export Lighting Plot (SVG)")
+        egui::Window::new("Export Lighting Plot")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(360.0)
+            .default_width(370.0)
             .show(ctx, |ui| {
-                egui::Grid::new("export_svg_grid")
+                egui::Grid::new("export_plot_grid")
                     .num_columns(2)
                     .spacing([10.0, 6.0])
                     .show(ui, |ui| {
+                        ui.label("Format:");
+                        ui.horizontal(|ui| {
+                            let prev_fmt = self.export_format;
+                            ui.selectable_value(&mut self.export_format, ExportFormat::Pdf, "PDF");
+                            ui.selectable_value(&mut self.export_format, ExportFormat::Svg, "SVG");
+                            if self.export_format != prev_fmt {
+                                let (old_ext, new_ext) = match self.export_format {
+                                    ExportFormat::Pdf => (".svg", ".pdf"),
+                                    ExportFormat::Svg => (".pdf", ".svg"),
+                                };
+                                if let Some(stem) = self.export_path.strip_suffix(old_ext) {
+                                    self.export_path = format!("{stem}{new_ext}");
+                                }
+                            }
+                        });
+                        ui.end_row();
+
+                        if self.export_format == ExportFormat::Pdf {
+                            ui.label("Pages:");
+                            ui.checkbox(
+                                &mut self.export_all_views,
+                                "All views (Top + Front + Side)",
+                            );
+                            ui.end_row();
+                        }
+
                         ui.label("Paper:");
                         ui.horizontal(|ui| {
                             for (p, lbl) in [
@@ -792,7 +831,11 @@ impl VizApp {
 
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("Save SVG").clicked() {
+                    let save_label = match self.export_format {
+                        ExportFormat::Pdf => "Save PDF",
+                        ExportFormat::Svg => "Save SVG",
+                    };
+                    if ui.button(save_label).clicked() {
                         let patch = self.source.patch();
                         let scenery = self.source.scenery();
                         let opts = ExportOptions {
@@ -809,8 +852,30 @@ impl VizApp {
                             show_scenery: self.plan_settings.show_scenery,
                             show_summary: self.plan_settings.show_summary,
                         };
-                        let svg = render_plan_svg(&patch, &scenery, &opts);
-                        match std::fs::write(&self.export_path, svg) {
+                        let res = match self.export_format {
+                            ExportFormat::Pdf => {
+                                let bytes = if self.export_all_views {
+                                    render_plan_pdf_pages(
+                                        &patch,
+                                        &scenery,
+                                        &opts,
+                                        &[
+                                            PlanProjection::Top,
+                                            PlanProjection::Front,
+                                            PlanProjection::Side,
+                                        ],
+                                    )
+                                } else {
+                                    render_plan_pdf(&patch, &scenery, &opts)
+                                };
+                                std::fs::write(&self.export_path, bytes)
+                            }
+                            ExportFormat::Svg => {
+                                let svg = render_plan_svg(&patch, &scenery, &opts);
+                                std::fs::write(&self.export_path, svg)
+                            }
+                        };
+                        match res {
                             Ok(()) => {
                                 let abs = std::fs::canonicalize(&self.export_path)
                                     .map(|p| p.display().to_string())

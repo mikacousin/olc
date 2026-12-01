@@ -1,13 +1,18 @@
-//! Export views to 2D vector drawings: SVG (pivot format), PDF, DXF.
+//! Export views to 2D vector drawings: SVG (pivot format) and PDF 1.4.
 //!
-//! Generates millimeter-exact SVG light plots with Vectorworks-style layers,
-//! fixture symbols, Label Legend, graphical scale bar, Instrument Summary,
-//! and Title Block.
+//! Generates millimeter-exact SVG and PDF light plots with Vectorworks-style
+//! layers, fixture symbols, Label Legend, graphical scale bar, Instrument
+//! Summary, and Title Block — zero external dependencies.
+
+mod pdf;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use pdf::{build_pdf_document, FontKind, PdfPageCanvas, TextAlign};
 use viz_core::{Fixture, FixtureType, Paper, Patch, SceneryMesh, View};
+
+pub use pdf::MM_TO_PT;
 
 /// Drawing area size in paper millimeters for a view.
 pub fn drawing_size_mm(view: &View) -> (f32, f32) {
@@ -67,7 +72,7 @@ impl PlanProjection {
     }
 }
 
-/// Architectural scale for SVG light plot export.
+/// Architectural scale for light plot export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ExportScale {
     #[default]
@@ -122,7 +127,7 @@ impl Default for TitleBlock {
     }
 }
 
-/// Configuration for `render_plan_svg`.
+/// Configuration for `render_plan_svg` and `render_plan_pdf`.
 #[derive(Debug, Clone)]
 pub struct ExportOptions {
     pub paper: Paper,
@@ -181,6 +186,343 @@ fn paper_name(paper: Paper) -> &'static str {
         Paper::A2 => "A2",
         Paper::A1 => "A1",
         Paper::A0 => "A0",
+    }
+}
+
+/// Shared 2D vector drawing abstraction (sheet millimeters, top-left origin)
+/// implemented by both `SvgCanvas` and `PdfPageCanvas`.
+trait VectorCanvas {
+    fn begin_layer(&mut self, id: &str);
+    fn end_layer(&mut self);
+    fn push_clip(&mut self, x: f32, y: f32, w: f32, h: f32);
+    fn pop_clip(&mut self);
+    fn push_local(&mut self, cx: f32, cy: f32, angle_deg: f32);
+    fn pop_local(&mut self);
+    #[allow(clippy::too_many_arguments)]
+    fn line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, stroke: &str, width: f32, dashed: bool);
+    fn local_line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, stroke: &str, width: f32);
+    fn rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        fill: Option<&str>,
+        stroke: Option<(&str, f32)>,
+    );
+    fn local_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        fill: Option<&str>,
+        stroke: Option<(&str, f32)>,
+    );
+    fn polygon(
+        &mut self,
+        pts: &[(f32, f32)],
+        fill: Option<&str>,
+        stroke: Option<(&str, f32)>,
+        local: bool,
+    );
+    fn circle(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        r: f32,
+        fill: Option<&str>,
+        stroke: Option<(&str, f32)>,
+        local: bool,
+    );
+    #[allow(clippy::too_many_arguments)]
+    fn text(
+        &mut self,
+        x: f32,
+        y: f32,
+        text: &str,
+        font: FontKind,
+        size_mm: f32,
+        align: TextAlign,
+        color: &str,
+    );
+}
+
+struct SvgCanvas {
+    out: String,
+}
+
+impl SvgCanvas {
+    fn new(pw: f32, ph: f32, draw_x: f32, draw_y: f32, draw_w: f32, draw_h: f32) -> Self {
+        let mut out = String::with_capacity(16 * 1024);
+        let _ = writeln!(out, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
+        let _ = writeln!(
+            out,
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{pw:.1}mm\" height=\"{ph:.1}mm\" viewBox=\"0 0 {pw:.1} {ph:.1}\">"
+        );
+        let _ = writeln!(out, "  <defs>");
+        let _ = writeln!(
+            out,
+            "    <clipPath id=\"plan-clip\"><rect x=\"{draw_x:.2}\" y=\"{draw_y:.2}\" width=\"{draw_w:.2}\" height=\"{draw_h:.2}\"/></clipPath>"
+        );
+        let _ = writeln!(out, "  </defs>");
+        let _ = writeln!(
+            out,
+            "  <style>text {{ font-family: 'Liberation Sans', Arial, sans-serif; }} .mono {{ font-family: 'Liberation Mono', monospace; }}</style>"
+        );
+        Self { out }
+    }
+
+    fn finish(mut self) -> String {
+        let _ = writeln!(self.out, "</svg>");
+        self.out
+    }
+}
+
+impl VectorCanvas for SvgCanvas {
+    fn begin_layer(&mut self, id: &str) {
+        let _ = writeln!(self.out, "  <g id=\"{id}\">");
+    }
+
+    fn end_layer(&mut self) {
+        let _ = writeln!(self.out, "  </g>");
+    }
+
+    fn push_clip(&mut self, _x: f32, _y: f32, _w: f32, _h: f32) {
+        let _ = writeln!(self.out, "  <g clip-path=\"url(#plan-clip)\">");
+    }
+
+    fn pop_clip(&mut self) {
+        let _ = writeln!(self.out, "  </g>");
+    }
+
+    fn push_local(&mut self, cx: f32, cy: f32, angle_deg: f32) {
+        let _ = writeln!(
+            self.out,
+            "    <g transform=\"translate({cx:.2},{cy:.2}) rotate({angle_deg:.1})\">"
+        );
+    }
+
+    fn pop_local(&mut self) {
+        let _ = writeln!(self.out, "    </g>");
+    }
+
+    fn line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, stroke: &str, width: f32, dashed: bool) {
+        let dash = if dashed {
+            " stroke-dasharray=\"1.5,1.0\""
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            self.out,
+            "    <line x1=\"{x1:.2}\" y1=\"{y1:.2}\" x2=\"{x2:.2}\" y2=\"{y2:.2}\" stroke=\"{stroke}\" stroke-width=\"{width:.2}\"{dash}/>"
+        );
+    }
+
+    fn local_line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, stroke: &str, width: f32) {
+        self.line(x1, y1, x2, y2, stroke, width, false);
+    }
+
+    fn rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        fill: Option<&str>,
+        stroke: Option<(&str, f32)>,
+    ) {
+        let f = fill.unwrap_or("none");
+        let s_attr = match stroke {
+            Some((s, sw)) => format!(" stroke=\"{s}\" stroke-width=\"{sw:.2}\""),
+            None => String::new(),
+        };
+        let _ = writeln!(
+            self.out,
+            "    <rect x=\"{x:.2}\" y=\"{y:.2}\" width=\"{w:.2}\" height=\"{h:.2}\" fill=\"{f}\"{s_attr}/>"
+        );
+    }
+
+    fn local_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        fill: Option<&str>,
+        stroke: Option<(&str, f32)>,
+    ) {
+        self.rect(x, y, w, h, fill, stroke);
+    }
+
+    fn polygon(
+        &mut self,
+        pts: &[(f32, f32)],
+        fill: Option<&str>,
+        stroke: Option<(&str, f32)>,
+        _local: bool,
+    ) {
+        if pts.len() < 3 {
+            return;
+        }
+        let mut pstr = String::new();
+        for (i, &(x, y)) in pts.iter().enumerate() {
+            if i > 0 {
+                pstr.push(' ');
+            }
+            let _ = write!(pstr, "{x:.2},{y:.2}");
+        }
+        let f = fill.unwrap_or("none");
+        let s_attr = match stroke {
+            Some((s, sw)) => format!(" stroke=\"{s}\" stroke-width=\"{sw:.2}\""),
+            None => String::new(),
+        };
+        let _ = writeln!(
+            self.out,
+            "    <polygon points=\"{pstr}\" fill=\"{f}\"{s_attr}/>"
+        );
+    }
+
+    fn circle(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        r: f32,
+        fill: Option<&str>,
+        stroke: Option<(&str, f32)>,
+        _local: bool,
+    ) {
+        let f = fill.unwrap_or("none");
+        let s_attr = match stroke {
+            Some((s, sw)) => format!(" stroke=\"{s}\" stroke-width=\"{sw:.2}\""),
+            None => String::new(),
+        };
+        let _ = writeln!(
+            self.out,
+            "    <circle cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"{r:.2}\" fill=\"{f}\"{s_attr}/>"
+        );
+    }
+
+    fn text(
+        &mut self,
+        x: f32,
+        y: f32,
+        text: &str,
+        font: FontKind,
+        size_mm: f32,
+        align: TextAlign,
+        color: &str,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        let class = match font {
+            FontKind::Mono => " class=\"mono\"",
+            FontKind::Sans | FontKind::SansBold => "",
+        };
+        let weight = if font == FontKind::SansBold {
+            " font-weight=\"bold\""
+        } else {
+            ""
+        };
+        let anchor = match align {
+            TextAlign::Start => "",
+            TextAlign::Center => " text-anchor=\"middle\"",
+            TextAlign::End => " text-anchor=\"end\"",
+        };
+        let escaped = xml_escape(text);
+        let _ = writeln!(
+            self.out,
+            "    <text x=\"{x:.2}\" y=\"{y:.2}\"{class} font-size=\"{size_mm:.2}\"{weight}{anchor} fill=\"{color}\">{escaped}</text>"
+        );
+    }
+}
+
+impl VectorCanvas for PdfPageCanvas {
+    fn begin_layer(&mut self, _id: &str) {}
+    fn end_layer(&mut self) {}
+
+    fn push_clip(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        self.push_clip_rect(x, y, w, h);
+    }
+
+    fn pop_clip(&mut self) {
+        self.pop_state();
+    }
+
+    fn push_local(&mut self, cx: f32, cy: f32, angle_deg: f32) {
+        self.push_local_transform(cx, cy, angle_deg);
+    }
+
+    fn pop_local(&mut self) {
+        self.pop_state();
+    }
+
+    fn line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, stroke: &str, width: f32, dashed: bool) {
+        PdfPageCanvas::line(self, x1, y1, x2, y2, stroke, width, dashed);
+    }
+
+    fn local_line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, stroke: &str, width: f32) {
+        PdfPageCanvas::local_line(self, x1, y1, x2, y2, stroke, width);
+    }
+
+    fn rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        fill: Option<&str>,
+        stroke: Option<(&str, f32)>,
+    ) {
+        PdfPageCanvas::rect(self, x, y, w, h, fill, stroke);
+    }
+
+    fn local_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        fill: Option<&str>,
+        stroke: Option<(&str, f32)>,
+    ) {
+        PdfPageCanvas::local_rect(self, x, y, w, h, fill, stroke);
+    }
+
+    fn polygon(
+        &mut self,
+        pts: &[(f32, f32)],
+        fill: Option<&str>,
+        stroke: Option<(&str, f32)>,
+        local: bool,
+    ) {
+        PdfPageCanvas::polygon(self, pts, fill, stroke, local);
+    }
+
+    fn circle(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        r: f32,
+        fill: Option<&str>,
+        stroke: Option<(&str, f32)>,
+        local: bool,
+    ) {
+        PdfPageCanvas::circle(self, cx, cy, r, fill, stroke, local);
+    }
+
+    fn text(
+        &mut self,
+        x: f32,
+        y: f32,
+        text: &str,
+        font: FontKind,
+        size_mm: f32,
+        align: TextAlign,
+        color: &str,
+    ) {
+        PdfPageCanvas::text(self, x, y, text, font, size_mm, align, color);
     }
 }
 
@@ -246,8 +588,6 @@ fn fixture_angle_deg(f: &Fixture, proj: PlanProjection) -> f32 {
     let du = t[0] - p[0];
     let dv = t[1] - p[1];
     if du * du + dv * dv > 0.01 {
-        // SVG +Y is down, world +v is up -> screen vector is (du, -dv).
-        // Symbol default points down (+SVG Y), i.e. angle 0.
         (-dv).atan2(du).to_degrees() - 90.0
     } else if proj == PlanProjection::Top {
         -f.orientation.yaw
@@ -256,8 +596,8 @@ fn fixture_angle_deg(f: &Fixture, proj: PlanProjection) -> f32 {
     }
 }
 
-fn write_svg_symbol(
-    out: &mut String,
+fn draw_symbol<C: VectorCanvas>(
+    canvas: &mut C,
     ftype: FixtureType,
     cx: f32,
     cy: f32,
@@ -265,81 +605,68 @@ fn write_svg_symbol(
     r: f32,
     fill: &str,
 ) {
-    let _ = writeln!(
-        out,
-        "    <g transform=\"translate({cx:.2},{cy:.2}) rotate({angle_deg:.1})\">"
-    );
+    canvas.push_local(cx, cy, angle_deg);
     match ftype {
         FixtureType::MovingHead => {
             let s = r * 0.85;
-            let _ = writeln!(
-                out,
-                "      <rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" rx=\"0.5\" fill=\"{fill}\" stroke=\"#1c1e24\" stroke-width=\"0.35\"/>",
-                -s, -s, s * 2.0, s * 2.0
-            );
-            let _ = writeln!(
-                out,
-                "      <circle cx=\"0\" cy=\"0\" r=\"{:.2}\" fill=\"none\" stroke=\"#1c1e24\" stroke-width=\"0.3\"/>",
-                r * 0.55
-            );
-            let _ = writeln!(
-                out,
-                "      <line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"{:.2}\" stroke=\"#1c1e24\" stroke-width=\"0.35\"/>",
-                r * 1.15
-            );
+            canvas.local_rect(-s, -s, s * 2.0, s * 2.0, Some(fill), Some(("#1c1e24", 0.35)));
+            canvas.circle(0.0, 0.0, r * 0.55, None, Some(("#1c1e24", 0.30)), true);
+            canvas.local_line(0.0, 0.0, 0.0, r * 1.15, "#1c1e24", 0.35);
         }
         FixtureType::LedPar => {
-            let _ = writeln!(
-                out,
-                "      <circle cx=\"0\" cy=\"0\" r=\"{:.2}\" fill=\"{fill}\" stroke=\"#1c1e24\" stroke-width=\"0.35\"/>",
-                r * 0.85
-            );
-            let _ = writeln!(
-                out,
-                "      <line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"#1c1e24\" stroke-width=\"0.3\"/>",
-                -r * 0.55, r * 0.45, r * 0.55, r * 0.45
-            );
+            canvas.circle(0.0, 0.0, r * 0.85, Some(fill), Some(("#1c1e24", 0.35)), true);
+            canvas.local_line(-r * 0.55, r * 0.45, r * 0.55, r * 0.45, "#1c1e24", 0.30);
         }
         FixtureType::Strobe => {
-            let _ = writeln!(
-                out,
-                "      <rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{fill}\" stroke=\"#1c1e24\" stroke-width=\"0.35\"/>",
-                -r * 1.1, -r * 0.45, r * 2.2, r * 0.9
+            canvas.local_rect(
+                -r * 1.1,
+                -r * 0.45,
+                r * 2.2,
+                r * 0.9,
+                Some(fill),
+                Some(("#1c1e24", 0.35)),
             );
-            let _ = writeln!(
-                out,
-                "      <line x1=\"{:.2}\" y1=\"0\" x2=\"{:.2}\" y2=\"0\" stroke=\"#1c1e24\" stroke-width=\"0.3\"/>",
-                -r * 0.8, r * 0.8
-            );
+            canvas.local_line(-r * 0.8, 0.0, r * 0.8, 0.0, "#1c1e24", 0.30);
         }
         FixtureType::Laser => {
-            let _ = writeln!(
-                out,
-                "      <rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{fill}\" stroke=\"#1c1e24\" stroke-width=\"0.35\"/>",
-                -r * 0.7, -r * 0.7, r * 1.4, r * 1.4
+            canvas.local_rect(
+                -r * 0.7,
+                -r * 0.7,
+                r * 1.4,
+                r * 1.4,
+                Some(fill),
+                Some(("#1c1e24", 0.35)),
             );
-            let _ = writeln!(
-                out,
-                "      <polygon points=\"{:.2},{:.2} 0,{:.2} {:.2},{:.2}\" fill=\"{fill}\" stroke=\"#1c1e24\" stroke-width=\"0.3\"/>",
-                -r * 0.3, r * 0.45, r * 1.25, r * 0.3, r * 0.45
+            canvas.polygon(
+                &[(-r * 0.3, r * 0.45), (0.0, r * 1.25), (r * 0.3, r * 0.45)],
+                Some(fill),
+                Some(("#1c1e24", 0.30)),
+                true,
             );
         }
         FixtureType::Dimmer | FixtureType::Generic => {
-            let _ = writeln!(
-                out,
-                "      <polygon points=\"{:.2},{:.2} {:.2},{:.2} {:.2},{:.2} {:.2},{:.2}\" fill=\"{fill}\" stroke=\"#1c1e24\" stroke-width=\"0.35\"/>",
-                -r * 0.45, -r * 0.95,
-                r * 0.45, -r * 0.95,
-                r * 0.78, r * 0.85,
-                -r * 0.78, r * 0.85
+            canvas.polygon(
+                &[
+                    (-r * 0.45, -r * 0.95),
+                    (r * 0.45, -r * 0.95),
+                    (r * 0.78, r * 0.85),
+                    (-r * 0.78, r * 0.85),
+                ],
+                Some(fill),
+                Some(("#1c1e24", 0.35)),
+                true,
             );
         }
     }
-    let _ = writeln!(out, "    </g>");
+    canvas.pop_local();
 }
 
-/// Render a Vectorworks-style 2D lighting plan as a millimeter-exact SVG document.
-pub fn render_plan_svg(patch: &Patch, scenery: &[SceneryMesh], opts: &ExportOptions) -> String {
+fn draw_plan_sheet<C: VectorCanvas>(
+    canvas: &mut C,
+    patch: &Patch,
+    scenery: &[SceneryMesh],
+    opts: &ExportOptions,
+) {
     let (pw, ph) = opts.paper.size_mm();
     let margin = 10.0f32;
     let tb_w = 88.0f32.min((pw - 2.0 * margin) * 0.32);
@@ -349,7 +676,6 @@ pub fn render_plan_svg(patch: &Patch, scenery: &[SceneryMesh], opts: &ExportOpti
     let draw_w = (pw - 2.0 * margin - 8.0).max(40.0);
     let draw_h = (ph - 2.0 * margin - 8.0).max(40.0);
 
-    // Compute scene bounds in projected 2D world coordinates
     let half_w = patch.stage.width * 0.5;
     let half_d = patch.stage.depth * 0.5;
     let (mut min_u, mut max_u, mut min_v, mut max_v) = match opts.projection {
@@ -374,111 +700,84 @@ pub fn render_plan_svg(patch: &Patch, scenery: &[SceneryMesh], opts: &ExportOpti
     let vp_cx = draw_x + draw_w * 0.5;
     let vp_cy = draw_y + draw_h * 0.5;
 
-    let to_svg = |uv: [f32; 2]| -> (f32, f32) {
+    let to_mm = |uv: [f32; 2]| -> (f32, f32) {
         (
             vp_cx + (uv[0] - center_u) * mm_per_m,
             vp_cy - (uv[1] - center_v) * mm_per_m,
         )
     };
 
-    let mut out = String::with_capacity(16 * 1024);
-    let _ = writeln!(out, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
-    let _ = writeln!(
-        out,
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{pw:.1}mm\" height=\"{ph:.1}mm\" viewBox=\"0 0 {pw:.1} {ph:.1}\">"
-    );
-    let _ = writeln!(out, "  <defs>");
-    let _ = writeln!(
-        out,
-        "    <clipPath id=\"plan-clip\"><rect x=\"{draw_x:.2}\" y=\"{draw_y:.2}\" width=\"{draw_w:.2}\" height=\"{draw_h:.2}\"/></clipPath>"
-    );
-    let _ = writeln!(out, "  </defs>");
-    let _ = writeln!(
-        out,
-        "  <style>text {{ font-family: 'Liberation Sans', Arial, sans-serif; }} .mono {{ font-family: 'Liberation Mono', monospace; }}</style>"
-    );
-
     // 1. Sheet background and technical border
-    let _ = writeln!(out, "  <g id=\"layer-sheet\">");
-    let _ = writeln!(
-        out,
-        "    <rect x=\"0\" y=\"0\" width=\"{pw:.1}\" height=\"{ph:.1}\" fill=\"#ffffff\"/>"
-    );
-    let _ = writeln!(
-        out,
-        "    <rect x=\"{margin:.1}\" y=\"{margin:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"none\" stroke=\"#1c1e24\" stroke-width=\"0.6\"/>",
+    canvas.begin_layer("layer-sheet");
+    canvas.rect(0.0, 0.0, pw, ph, Some("#ffffff"), None);
+    canvas.rect(
+        margin,
+        margin,
         pw - 2.0 * margin,
-        ph - 2.0 * margin
+        ph - 2.0 * margin,
+        None,
+        Some(("#1c1e24", 0.6)),
     );
-    let _ = writeln!(out, "  </g>");
+    canvas.end_layer();
 
     // Clipped drawing layers
-    let _ = writeln!(out, "  <g clip-path=\"url(#plan-clip)\">");
+    canvas.push_clip(draw_x, draw_y, draw_w, draw_h);
 
-    // 2. Metric grid & stage outline
-    let _ = writeln!(out, "  <g id=\"layer-grid\">");
+    // 2. Metric grid
+    canvas.begin_layer("layer-grid");
     let spacing = patch.stage.grid_spacing.max(0.5);
     let u0 = (min_u / spacing).floor() as i32;
     let u1 = (max_u / spacing).ceil() as i32;
     for iu in u0..=u1 {
         let u = iu as f32 * spacing;
-        let (x, y_top) = to_svg([u, max_v]);
-        let (_, y_bot) = to_svg([u, min_v]);
+        let (x, y_top) = to_mm([u, max_v]);
+        let (_, y_bot) = to_mm([u, min_v]);
         let (stroke, sw) = if iu == 0 { ("#37914b", 0.35) } else { ("#dcdee2", 0.2) };
-        let _ = writeln!(
-            out,
-            "    <line x1=\"{x:.2}\" y1=\"{y_top:.2}\" x2=\"{x:.2}\" y2=\"{y_bot:.2}\" stroke=\"{stroke}\" stroke-width=\"{sw}\"/>"
-        );
+        canvas.line(x, y_top, x, y_bot, stroke, sw, false);
     }
     let v0 = (min_v / spacing).floor() as i32;
     let v1 = (max_v / spacing).ceil() as i32;
     for iv in v0..=v1 {
         let v = iv as f32 * spacing;
-        let (x_l, y) = to_svg([min_u, v]);
-        let (x_r, _) = to_svg([max_u, v]);
+        let (x_l, y) = to_mm([min_u, v]);
+        let (x_r, _) = to_mm([max_u, v]);
         let (stroke, sw) = if iv == 0 { ("#be4141", 0.35) } else { ("#dcdee2", 0.2) };
-        let _ = writeln!(
-            out,
-            "    <line x1=\"{x_l:.2}\" y1=\"{y:.2}\" x2=\"{x_r:.2}\" y2=\"{y:.2}\" stroke=\"{stroke}\" stroke-width=\"{sw}\"/>"
-        );
+        canvas.line(x_l, y, x_r, y, stroke, sw, false);
     }
-    let _ = writeln!(out, "  </g>");
+    canvas.end_layer();
 
-    let _ = writeln!(out, "  <g id=\"layer-stage\">");
+    // 3. Stage outline
+    canvas.begin_layer("layer-stage");
     if patch.stage.enabled {
         match opts.projection {
             PlanProjection::Top => {
-                let (x0, y0) = to_svg([-half_w, half_d]);
-                let (x1, y1) = to_svg([half_w, -half_d]);
-                let _ = writeln!(
-                    out,
-                    "    <rect x=\"{x0:.2}\" y=\"{y0:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"none\" stroke=\"#3c3e44\" stroke-width=\"0.55\"/>",
+                let (x0, y0) = to_mm([-half_w, half_d]);
+                let (x1, y1) = to_mm([half_w, -half_d]);
+                canvas.rect(
+                    x0,
+                    y0,
                     (x1 - x0).abs(),
-                    (y1 - y0).abs()
+                    (y1 - y0).abs(),
+                    None,
+                    Some(("#3c3e44", 0.55)),
                 );
             }
             PlanProjection::Front => {
-                let (x0, y0) = to_svg([-half_w, 0.0]);
-                let (x1, _) = to_svg([half_w, 0.0]);
-                let _ = writeln!(
-                    out,
-                    "    <line x1=\"{x0:.2}\" y1=\"{y0:.2}\" x2=\"{x1:.2}\" y2=\"{y0:.2}\" stroke=\"#3c3e44\" stroke-width=\"0.6\"/>"
-                );
+                let (x0, y0) = to_mm([-half_w, 0.0]);
+                let (x1, _) = to_mm([half_w, 0.0]);
+                canvas.line(x0, y0, x1, y0, "#3c3e44", 0.6, false);
             }
             PlanProjection::Side => {
-                let (x0, y0) = to_svg([-half_d, 0.0]);
-                let (x1, _) = to_svg([half_d, 0.0]);
-                let _ = writeln!(
-                    out,
-                    "    <line x1=\"{x0:.2}\" y1=\"{y0:.2}\" x2=\"{x1:.2}\" y2=\"{y0:.2}\" stroke=\"#3c3e44\" stroke-width=\"0.6\"/>"
-                );
+                let (x0, y0) = to_mm([-half_d, 0.0]);
+                let (x1, _) = to_mm([half_d, 0.0]);
+                canvas.line(x0, y0, x1, y0, "#3c3e44", 0.6, false);
             }
         }
     }
-    let _ = writeln!(out, "  </g>");
+    canvas.end_layer();
 
-    // 3. Scenery wireframe
-    let _ = writeln!(out, "  <g id=\"layer-scenery\">");
+    // 4. Scenery wireframe
+    canvas.begin_layer("layer-scenery");
     if opts.show_scenery {
         for mesh in scenery {
             for tri in mesh.indices.chunks_exact(3) {
@@ -489,20 +788,17 @@ pub fn render_plan_svg(patch: &Patch, scenery: &[SceneryMesh], opts: &ExportOpti
                 ) else {
                     continue;
                 };
-                let (ax, ay) = to_svg(opts.projection.project(a));
-                let (bx, by) = to_svg(opts.projection.project(b));
-                let (cx, cy) = to_svg(opts.projection.project(c));
-                let _ = writeln!(
-                    out,
-                    "    <polygon points=\"{ax:.2},{ay:.2} {bx:.2},{by:.2} {cx:.2},{cy:.2}\" fill=\"none\" stroke=\"#91949c\" stroke-width=\"0.2\"/>"
-                );
+                let pa = to_mm(opts.projection.project(a));
+                let pb = to_mm(opts.projection.project(b));
+                let pc = to_mm(opts.projection.project(c));
+                canvas.polygon(&[pa, pb, pc], None, Some(("#91949c", 0.2)), false);
             }
         }
     }
-    let _ = writeln!(out, "  </g>");
+    canvas.end_layer();
 
-    // 4. Auto-detected horizontal pipes
-    let _ = writeln!(out, "  <g id=\"layer-pipes\">");
+    // 5. Auto-detected horizontal pipes
+    canvas.begin_layer("layer-pipes");
     if opts.show_pipes && matches!(opts.projection, PlanProjection::Top | PlanProjection::Front) {
         for pipe in detect_pipes(&patch.fixtures) {
             let v = if opts.projection == PlanProjection::Top {
@@ -510,80 +806,71 @@ pub fn render_plan_svg(patch: &Patch, scenery: &[SceneryMesh], opts: &ExportOpti
             } else {
                 pipe.z
             };
-            let (x0, y) = to_svg([pipe.x_min, v]);
-            let (x1, _) = to_svg([pipe.x_max, v]);
-            let _ = writeln!(
-                out,
-                "    <line x1=\"{x0:.2}\" y1=\"{:.2}\" x2=\"{x1:.2}\" y2=\"{:.2}\" stroke=\"#505662\" stroke-width=\"0.4\"/>",
-                y - 0.5,
-                y - 0.5
-            );
-            let _ = writeln!(
-                out,
-                "    <line x1=\"{x0:.2}\" y1=\"{:.2}\" x2=\"{x1:.2}\" y2=\"{:.2}\" stroke=\"#505662\" stroke-width=\"0.4\"/>",
-                y + 0.5,
-                y + 0.5
-            );
-            let _ = writeln!(
-                out,
-                "    <text x=\"{:.2}\" y=\"{:.2}\" class=\"mono\" font-size=\"2.4\" fill=\"#5a5f69\">Z={:.1}m</text>",
+            let (x0, y) = to_mm([pipe.x_min, v]);
+            let (x1, _) = to_mm([pipe.x_max, v]);
+            canvas.line(x0, y - 0.5, x1, y - 0.5, "#505662", 0.4, false);
+            canvas.line(x0, y + 0.5, x1, y + 0.5, "#505662", 0.4, false);
+            canvas.text(
                 x1 + 1.5,
                 y + 0.8,
-                pipe.z
+                &format!("Z={:.1}m", pipe.z),
+                FontKind::Mono,
+                2.4,
+                TextAlign::Start,
+                "#5a5f69",
             );
         }
     }
-    let _ = writeln!(out, "  </g>");
+    canvas.end_layer();
 
-    // 5. Focus vectors
-    let _ = writeln!(out, "  <g id=\"layer-focus\">");
+    // 6. Focus vectors
+    canvas.begin_layer("layer-focus");
     if opts.show_focus_lines {
         for f in &patch.fixtures {
-            let (x0, y0) = to_svg(opts.projection.project([f.position.x, f.position.y, f.position.z]));
-            let (x1, y1) = to_svg(opts.projection.project([
+            let (x0, y0) =
+                to_mm(opts.projection.project([f.position.x, f.position.y, f.position.z]));
+            let (x1, y1) = to_mm(opts.projection.project([
                 f.focus_point.x,
                 f.focus_point.y,
                 f.focus_point.z,
             ]));
             if (x1 - x0).hypot(y1 - y0) > 1.5 {
-                let _ = writeln!(
-                    out,
-                    "    <line x1=\"{x0:.2}\" y1=\"{y0:.2}\" x2=\"{x1:.2}\" y2=\"{y1:.2}\" stroke=\"#c87814\" stroke-width=\"0.25\" stroke-dasharray=\"1.5,1.0\"/>"
-                );
+                canvas.line(x0, y0, x1, y1, "#c87814", 0.25, true);
             }
         }
     }
-    let _ = writeln!(out, "  </g>");
+    canvas.end_layer();
 
-    // 6. Fixtures & Label Legend
+    // 7. Fixtures & Label Legend
     let sym_r = (0.24 * mm_per_m).clamp(2.2, 6.0);
-    let _ = writeln!(out, "  <g id=\"layer-fixtures\">");
+    canvas.begin_layer("layer-fixtures");
     for f in &patch.fixtures {
-        let (cx, cy) = to_svg(opts.projection.project([f.position.x, f.position.y, f.position.z]));
+        let (cx, cy) = to_mm(opts.projection.project([f.position.x, f.position.y, f.position.z]));
         let fill = if !f.gel_color.is_empty() && f.gel_color.starts_with('#') {
             f.gel_color.as_str()
         } else {
             "#e8ebf0"
         };
         let angle = fixture_angle_deg(f, opts.projection);
-        write_svg_symbol(&mut out, f.fixture_type, cx, cy, angle, sym_r, fill);
+        draw_symbol(canvas, f.fixture_type, cx, cy, angle, sym_r, fill);
     }
-    let _ = writeln!(out, "  </g>");
+    canvas.end_layer();
 
-    let _ = writeln!(out, "  <g id=\"layer-labels\">");
+    canvas.begin_layer("layer-labels");
     for f in &patch.fixtures {
-        let (cx, cy) = to_svg(opts.projection.project([f.position.x, f.position.y, f.position.z]));
+        let (cx, cy) = to_mm(opts.projection.project([f.position.x, f.position.y, f.position.z]));
         if opts.show_channel {
             if let Some(ch) = f.channel {
                 let by = cy - sym_r - 2.3;
-                let _ = writeln!(
-                    out,
-                    "    <circle cx=\"{cx:.2}\" cy=\"{by:.2}\" r=\"2.1\" fill=\"#ffffff\" stroke=\"#1c1e24\" stroke-width=\"0.25\"/>"
-                );
-                let _ = writeln!(
-                    out,
-                    "    <text x=\"{cx:.2}\" y=\"{:.2}\" class=\"mono\" font-size=\"2.2\" text-anchor=\"middle\" fill=\"#16181e\">{ch}</text>",
-                    by + 0.75
+                canvas.circle(cx, by, 2.1, Some("#ffffff"), Some(("#1c1e24", 0.25)), false);
+                canvas.text(
+                    cx,
+                    by + 0.75,
+                    &ch.to_string(),
+                    FontKind::Mono,
+                    2.2,
+                    TextAlign::Center,
+                    "#16181e",
                 );
             }
         }
@@ -591,37 +878,48 @@ pub fn render_plan_svg(patch: &Patch, scenery: &[SceneryMesh], opts: &ExportOpti
         if opts.show_address {
             if let Some(addr) = f.address {
                 if !f.virtual_patch {
-                    let _ = writeln!(
-                        out,
-                        "    <text x=\"{cx:.2}\" y=\"{ly:.2}\" class=\"mono\" font-size=\"2.0\" text-anchor=\"middle\" fill=\"#5a5f69\">{}.{:03}</text>",
-                        addr.universe, addr.channel
+                    canvas.text(
+                        cx,
+                        ly,
+                        &format!("{}.{:03}", addr.universe, addr.channel),
+                        FontKind::Mono,
+                        2.0,
+                        TextAlign::Center,
+                        "#5a5f69",
                     );
                     ly += 2.4;
                 }
             }
         }
         if opts.show_gel && !f.gel.is_empty() {
-            let gel = xml_escape(&f.gel);
-            let _ = writeln!(
-                out,
-                "    <text x=\"{cx:.2}\" y=\"{ly:.2}\" class=\"mono\" font-size=\"2.0\" text-anchor=\"middle\" fill=\"#16181e\">{gel}</text>"
+            canvas.text(
+                cx,
+                ly,
+                &f.gel,
+                FontKind::Mono,
+                2.0,
+                TextAlign::Center,
+                "#16181e",
             );
         }
         if opts.show_z_height {
-            let _ = writeln!(
-                out,
-                "    <text x=\"{:.2}\" y=\"{:.2}\" class=\"mono\" font-size=\"1.9\" fill=\"#5a5f69\">Z{:.1}m</text>",
+            canvas.text(
                 cx + sym_r + 1.2,
                 cy + 0.6,
-                f.position.z
+                &format!("Z{:.1}m", f.position.z),
+                FontKind::Mono,
+                1.9,
+                TextAlign::Start,
+                "#5a5f69",
             );
         }
     }
-    let _ = writeln!(out, "  </g>");
-    let _ = writeln!(out, "  </g>"); // end clip-path
+    canvas.end_layer();
 
-    // 7. Graphical scale bar (bottom-left)
-    let _ = writeln!(out, "  <g id=\"layer-scalebar\">");
+    canvas.pop_clip();
+
+    // 8. Graphical scale bar (bottom-left)
+    canvas.begin_layer("layer-scalebar");
     let bar_meters = if scale <= 50 { 2 } else { 5 };
     let bar_w = world_to_paper_mm(bar_meters as f32, scale);
     let bx = margin + 6.0;
@@ -629,26 +927,28 @@ pub fn render_plan_svg(patch: &Patch, scenery: &[SceneryMesh], opts: &ExportOpti
     let seg_w = bar_w / bar_meters as f32;
     for i in 0..bar_meters {
         let fill = if i % 2 == 0 { "#1c1e24" } else { "#ffffff" };
-        let _ = writeln!(
-            out,
-            "    <rect x=\"{:.2}\" y=\"{by:.2}\" width=\"{seg_w:.2}\" height=\"2.0\" fill=\"{fill}\" stroke=\"#1c1e24\" stroke-width=\"0.25\"/>",
-            bx + i as f32 * seg_w
+        canvas.rect(
+            bx + i as f32 * seg_w,
+            by,
+            seg_w,
+            2.0,
+            Some(fill),
+            Some(("#1c1e24", 0.25)),
         );
     }
-    let _ = writeln!(
-        out,
-        "    <text x=\"{bx:.2}\" y=\"{:.2}\" class=\"mono\" font-size=\"2.4\" fill=\"#1c1e24\">0</text>",
-        by - 1.2
-    );
-    let _ = writeln!(
-        out,
-        "    <text x=\"{:.2}\" y=\"{:.2}\" class=\"mono\" font-size=\"2.4\" text-anchor=\"end\" fill=\"#1c1e24\">{bar_meters} m (1:{scale})</text>",
+    canvas.text(bx, by - 1.2, "0", FontKind::Mono, 2.4, TextAlign::Start, "#1c1e24");
+    canvas.text(
         bx + bar_w,
-        by - 1.2
+        by - 1.2,
+        &format!("{bar_meters} m (1:{scale})"),
+        FontKind::Mono,
+        2.4,
+        TextAlign::End,
+        "#1c1e24",
     );
-    let _ = writeln!(out, "  </g>");
+    canvas.end_layer();
 
-    // 8. Instrument Summary (above Title Block)
+    // 9. Instrument Summary (above Title Block)
     let tb_x = pw - margin - tb_w;
     let tb_y = ph - margin - tb_h;
     if opts.show_summary && !patch.fixtures.is_empty() {
@@ -669,102 +969,167 @@ pub fn render_plan_svg(patch: &Patch, scenery: &[SceneryMesh], opts: &ExportOpti
         let row_h = 4.2f32;
         let sum_h = 7.0 + rows.len() as f32 * row_h + 2.0;
         let sum_y = (tb_y - sum_h - 2.0).max(margin + 2.0);
-        let _ = writeln!(out, "  <g id=\"layer-summary\">");
-        let _ = writeln!(
-            out,
-            "    <rect x=\"{tb_x:.2}\" y=\"{sum_y:.2}\" width=\"{tb_w:.2}\" height=\"{sum_h:.2}\" fill=\"#ffffff\" fill-opacity=\"0.95\" stroke=\"#1c1e24\" stroke-width=\"0.4\"/>"
+        canvas.begin_layer("layer-summary");
+        canvas.rect(
+            tb_x,
+            sum_y,
+            tb_w,
+            sum_h,
+            Some("#ffffff"),
+            Some(("#1c1e24", 0.4)),
         );
-        let _ = writeln!(
-            out,
-            "    <text x=\"{:.2}\" y=\"{:.2}\" font-size=\"2.8\" font-weight=\"bold\" fill=\"#16181e\">Instrument Summary ({})</text>",
+        canvas.text(
             tb_x + 2.5,
             sum_y + 4.5,
-            patch.fixtures.len()
+            &format!("Instrument Summary ({})", patch.fixtures.len()),
+            FontKind::SansBold,
+            2.8,
+            TextAlign::Start,
+            "#16181e",
         );
         for (i, ((name, _), (ftype, fp, count))) in rows.iter().enumerate() {
             let ry = sum_y + 8.5 + i as f32 * row_h;
-            write_svg_symbol(&mut out, *ftype, tb_x + 4.5, ry - 0.8, 0.0, 1.4, "#e8ebf0");
+            draw_symbol(canvas, *ftype, tb_x + 4.5, ry - 0.8, 0.0, 1.4, "#e8ebf0");
             let fp_str = fp.map(|n| format!(" ({n}ch)")).unwrap_or_default();
-            let label = xml_escape(&format!("{name}{fp_str}"));
-            let _ = writeln!(
-                out,
-                "    <text x=\"{:.2}\" y=\"{ry:.2}\" font-size=\"2.4\" fill=\"#16181e\">{label}</text>",
-                tb_x + 8.0
+            canvas.text(
+                tb_x + 8.0,
+                ry,
+                &format!("{name}{fp_str}"),
+                FontKind::Sans,
+                2.4,
+                TextAlign::Start,
+                "#16181e",
             );
-            let _ = writeln!(
-                out,
-                "    <text x=\"{:.2}\" y=\"{ry:.2}\" class=\"mono\" font-size=\"2.4\" text-anchor=\"end\" fill=\"#5a5f69\">×{count}</text>",
-                tb_x + tb_w - 2.5
+            canvas.text(
+                tb_x + tb_w - 2.5,
+                ry,
+                &format!("×{count}"),
+                FontKind::Mono,
+                2.4,
+                TextAlign::End,
+                "#5a5f69",
             );
         }
-        let _ = writeln!(out, "  </g>");
+        canvas.end_layer();
     }
 
-    // 9. Title Block (bottom-right)
-    let _ = writeln!(out, "  <g id=\"layer-titleblock\">");
-    let _ = writeln!(
-        out,
-        "    <rect x=\"{tb_x:.2}\" y=\"{tb_y:.2}\" width=\"{tb_w:.2}\" height=\"{tb_h:.2}\" fill=\"#ffffff\" stroke=\"#1c1e24\" stroke-width=\"0.55\"/>"
+    // 10. Title Block (bottom-right)
+    canvas.begin_layer("layer-titleblock");
+    canvas.rect(
+        tb_x,
+        tb_y,
+        tb_w,
+        tb_h,
+        Some("#ffffff"),
+        Some(("#1c1e24", 0.55)),
     );
-    let _ = writeln!(
-        out,
-        "    <line x1=\"{tb_x:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"#1c1e24\" stroke-width=\"0.35\"/>",
-        tb_y + 10.0,
-        tb_x + tb_w,
-        tb_y + 10.0
-    );
-    let _ = writeln!(
-        out,
-        "    <line x1=\"{tb_x:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"#1c1e24\" stroke-width=\"0.3\"/>",
-        tb_y + 23.0,
-        tb_x + tb_w,
-        tb_y + 23.0
-    );
-    let title = xml_escape(if opts.title_block.title.trim().is_empty() {
+    canvas.line(tb_x, tb_y + 10.0, tb_x + tb_w, tb_y + 10.0, "#1c1e24", 0.35, false);
+    canvas.line(tb_x, tb_y + 23.0, tb_x + tb_w, tb_y + 23.0, "#1c1e24", 0.30, false);
+
+    let title = if opts.title_block.title.trim().is_empty() {
         "Lighting Plot"
     } else {
         opts.title_block.title.trim()
-    });
-    let venue = xml_escape(&opts.title_block.venue);
-    let designer = xml_escape(&opts.title_block.designer);
-    let date = xml_escape(&opts.title_block.date);
-    let _ = writeln!(
-        out,
-        "    <text x=\"{:.2}\" y=\"{:.2}\" font-size=\"4.2\" font-weight=\"bold\" fill=\"#16181e\">{title}</text>",
+    };
+    canvas.text(
         tb_x + 3.0,
-        tb_y + 6.8
+        tb_y + 6.8,
+        title,
+        FontKind::SansBold,
+        4.2,
+        TextAlign::Start,
+        "#16181e",
     );
-    let _ = writeln!(
-        out,
-        "    <text x=\"{:.2}\" y=\"{:.2}\" font-size=\"2.6\" fill=\"#16181e\">Venue: {venue}</text>",
+    canvas.text(
         tb_x + 3.0,
-        tb_y + 15.0
+        tb_y + 15.0,
+        &format!("Venue: {}", opts.title_block.venue),
+        FontKind::Sans,
+        2.6,
+        TextAlign::Start,
+        "#16181e",
     );
-    let _ = writeln!(
-        out,
-        "    <text x=\"{:.2}\" y=\"{:.2}\" font-size=\"2.6\" fill=\"#16181e\">LD: {designer}</text>",
+    canvas.text(
         tb_x + 3.0,
-        tb_y + 20.0
+        tb_y + 20.0,
+        &format!("LD: {}", opts.title_block.designer),
+        FontKind::Sans,
+        2.6,
+        TextAlign::Start,
+        "#16181e",
     );
-    let _ = writeln!(
-        out,
-        "    <text x=\"{:.2}\" y=\"{:.2}\" class=\"mono\" font-size=\"2.4\" fill=\"#5a5f69\">Scale 1:{scale} · {} · {} · {} fixt.</text>",
+    canvas.text(
         tb_x + 3.0,
         tb_y + 27.8,
-        paper_name(opts.paper),
-        opts.projection.label(),
-        patch.fixtures.len()
+        &format!(
+            "Scale 1:{scale} · {} · {} · {} fixt.",
+            paper_name(opts.paper),
+            opts.projection.label(),
+            patch.fixtures.len()
+        ),
+        FontKind::Mono,
+        2.4,
+        TextAlign::Start,
+        "#5a5f69",
     );
-    let _ = writeln!(
-        out,
-        "    <text x=\"{:.2}\" y=\"{:.2}\" class=\"mono\" font-size=\"2.3\" fill=\"#5a5f69\">Date: {date} · OpenLightingConsole</text>",
+    canvas.text(
         tb_x + 3.0,
-        tb_y + 31.8
+        tb_y + 31.8,
+        &format!("Date: {} · OpenLightingConsole", opts.title_block.date),
+        FontKind::Mono,
+        2.3,
+        TextAlign::Start,
+        "#5a5f69",
     );
-    let _ = writeln!(out, "  </g>");
+    canvas.end_layer();
+}
 
-    let _ = writeln!(out, "</svg>");
-    out
+/// Render a Vectorworks-style 2D lighting plan as a millimeter-exact SVG document.
+pub fn render_plan_svg(patch: &Patch, scenery: &[SceneryMesh], opts: &ExportOptions) -> String {
+    let (pw, ph) = opts.paper.size_mm();
+    let margin = 10.0f32;
+    let mut canvas = SvgCanvas::new(
+        pw,
+        ph,
+        margin + 4.0,
+        margin + 4.0,
+        (pw - 2.0 * margin - 8.0).max(40.0),
+        (ph - 2.0 * margin - 8.0).max(40.0),
+    );
+    draw_plan_sheet(&mut canvas, patch, scenery, opts);
+    canvas.finish()
+}
+
+/// Render a single-page scaled PDF 1.4 lighting plot.
+pub fn render_plan_pdf(patch: &Patch, scenery: &[SceneryMesh], opts: &ExportOptions) -> Vec<u8> {
+    render_plan_pdf_pages(patch, scenery, opts, &[opts.projection])
+}
+
+/// Render a multi-page scaled PDF 1.4 document with one page per projection
+/// (e.g. `&[PlanProjection::Top, PlanProjection::Front, PlanProjection::Side]`).
+pub fn render_plan_pdf_pages(
+    patch: &Patch,
+    scenery: &[SceneryMesh],
+    opts: &ExportOptions,
+    projections: &[PlanProjection],
+) -> Vec<u8> {
+    let (pw, ph) = opts.paper.size_mm();
+    let list = if projections.is_empty() {
+        &[opts.projection][..]
+    } else {
+        projections
+    };
+    let pages: Vec<PdfPageCanvas> = list
+        .iter()
+        .map(|&proj| {
+            let mut page_opts = opts.clone();
+            page_opts.projection = proj;
+            let mut canvas = PdfPageCanvas::new(pw, ph);
+            draw_plan_sheet(&mut canvas, patch, scenery, &page_opts);
+            canvas
+        })
+        .collect();
+    build_pdf_document(pages)
 }
 
 #[cfg(test)]
@@ -772,37 +1137,8 @@ mod tests {
     use super::*;
     use viz_core::{DmxAddress, Orientation, Stage, Vec3};
 
-    #[test]
-    fn one_meter_at_1_50_is_20mm() {
-        assert!((world_to_paper_mm(1.0, 50) - 20.0).abs() < 1e-4);
-    }
-
-    #[test]
-    fn a3_size() {
-        let v = View::plan("test");
-        assert_eq!(drawing_size_mm(&v), Paper::A3.size_mm());
-    }
-
-    #[test]
-    fn auto_scale_picks_standard_denominator() {
-        assert_eq!(ExportScale::Auto.resolve(12.0, 10.0, 392.0, 269.0), 50);
-        assert_eq!(ExportScale::Auto.resolve(24.0, 18.0, 392.0, 269.0), 75);
-        assert_eq!(ExportScale::Fixed(100).resolve(12.0, 10.0, 392.0, 269.0), 100);
-    }
-
-    #[test]
-    fn projection_roundtrips_all_planes() {
-        let p = [1.5, -2.5, 5.5];
-        for proj in [PlanProjection::Top, PlanProjection::Front, PlanProjection::Side] {
-            let uv = proj.project(p);
-            let back = proj.unproject(uv, p);
-            assert_eq!(back, p);
-        }
-    }
-
-    #[test]
-    fn render_plan_svg_contains_layers_titleblock_and_escaped_text() {
-        let patch = Patch {
+    fn sample_patch() -> Patch {
+        Patch {
             version: 1,
             stage: Stage::default(),
             scenery_count: 0,
@@ -848,7 +1184,40 @@ mod tests {
                     virtual_patch: false,
                 },
             ],
-        };
+        }
+    }
+
+    #[test]
+    fn one_meter_at_1_50_is_20mm() {
+        assert!((world_to_paper_mm(1.0, 50) - 20.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a3_size() {
+        let v = View::plan("test");
+        assert_eq!(drawing_size_mm(&v), Paper::A3.size_mm());
+    }
+
+    #[test]
+    fn auto_scale_picks_standard_denominator() {
+        assert_eq!(ExportScale::Auto.resolve(12.0, 10.0, 392.0, 269.0), 50);
+        assert_eq!(ExportScale::Auto.resolve(24.0, 18.0, 392.0, 269.0), 75);
+        assert_eq!(ExportScale::Fixed(100).resolve(12.0, 10.0, 392.0, 269.0), 100);
+    }
+
+    #[test]
+    fn projection_roundtrips_all_planes() {
+        let p = [1.5, -2.5, 5.5];
+        for proj in [PlanProjection::Top, PlanProjection::Front, PlanProjection::Side] {
+            let uv = proj.project(p);
+            let back = proj.unproject(uv, p);
+            assert_eq!(back, p);
+        }
+    }
+
+    #[test]
+    fn render_plan_svg_contains_layers_titleblock_and_escaped_text() {
+        let patch = sample_patch();
         let opts = ExportOptions {
             paper: Paper::A3,
             scale: ExportScale::Fixed(50),
@@ -873,5 +1242,57 @@ mod tests {
         assert!(svg.contains("1.001"));
         assert!(svg.contains("L201"));
         assert!(svg.contains("Z=6.0m"));
+    }
+
+    #[test]
+    fn render_plan_pdf_single_page_structure_and_mediabox() {
+        let patch = sample_patch();
+        let opts = ExportOptions {
+            paper: Paper::A3,
+            scale: ExportScale::Fixed(50),
+            title_block: TitleBlock {
+                title: "Hamlet (Acte I)".into(),
+                venue: "Théâtre".into(),
+                designer: "Mika".into(),
+                date: "2026-12-01".into(),
+            },
+            ..Default::default()
+        };
+        let bytes = render_plan_pdf(&patch, &[], &opts);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.starts_with("%PDF-1.4\n"));
+        // A3 landscape: 420 mm = 1190.55 pt, 297 mm = 841.89 pt
+        assert!(text.contains("/MediaBox [0 0 1190.55 841.89]"));
+        assert!(text.contains("/Count 1"));
+        assert!(text.contains("/Encoding /WinAnsiEncoding"));
+        // Escaped parens and WinAnsi octal for 'é' (0xE9 = \351) and 'â' (0xE2 = \342)
+        assert!(text.contains("Hamlet \\(Acte I\\)"));
+        assert!(text.contains("Th\\351\\342tre"));
+        assert!(text.contains("xref\n"));
+        assert!(text.ends_with("%%EOF\n"));
+    }
+
+    #[test]
+    fn render_plan_pdf_multipage_all_views() {
+        let patch = sample_patch();
+        let opts = ExportOptions {
+            paper: Paper::A4,
+            scale: ExportScale::Auto,
+            ..Default::default()
+        };
+        let bytes = render_plan_pdf_pages(
+            &patch,
+            &[],
+            &opts,
+            &[PlanProjection::Top, PlanProjection::Front, PlanProjection::Side],
+        );
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("/Count 3"));
+        assert!(text.contains("/Kids [ 6 0 R 8 0 R 10 0 R ]"));
+        // A4 landscape: 297 mm = 841.89 pt, 210 mm = 595.28 pt
+        assert!(text.contains("/MediaBox [0 0 841.89 595.28]"));
+        assert!(text.contains("Top"));
+        assert!(text.contains("Front"));
+        assert!(text.contains("Side"));
     }
 }
