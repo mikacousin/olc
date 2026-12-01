@@ -364,6 +364,8 @@ pub struct FixtureModel3D {
     pub head_pivot: [[f32; 4]; 4],
     /// Beam origin relative to Head pivot (meters, Z-up).
     pub beam_offset: [f32; 3],
+    /// Optical lens radius in meters (derived from `<Beam>` model dimensions).
+    pub beam_radius: f32,
     pub triangle_count: usize,
 }
 
@@ -380,6 +382,7 @@ impl Default for FixtureModel3D {
             yoke_pivot: id,
             head_pivot: id,
             beam_offset: [0.0, 0.0, 0.0],
+            beam_radius: 0.09,
             triangle_count: 0,
         }
     }

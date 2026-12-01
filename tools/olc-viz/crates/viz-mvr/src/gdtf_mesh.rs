@@ -636,6 +636,7 @@ pub fn parse_gdtf_model_with_limit(
     let mut has_yoke = false;
     let mut has_head = false;
     let mut has_beam_offset = false;
+    let mut max_beam_radius: f32 = 0.0;
 
     let mut buf = Vec::new();
     loop {
@@ -735,10 +736,21 @@ pub fn parse_gdtf_model_with_limit(
                 .map(|s| s.to_ascii_lowercase())
                 .unwrap_or_default();
 
-            let (node_role, node_matrix_in_pivot) = if tag_name == "Beam" {
+            let is_optical_beam = tag_name == "Beam"
+                && !node_name_low.contains("display")
+                && !(has_head && parent_role == PartRole::Base);
+
+            let (node_role, node_matrix_in_pivot) = if is_optical_beam {
                 if !has_beam_offset {
                     out.beam_offset = [accum_m[3][0], accum_m[3][1], accum_m[3][2]];
                     has_beam_offset = true;
+                }
+                if let Some(mdef) = attrs_raw.get("Model").and_then(|m| model_defs.get(m)) {
+                    let r = (mdef.length.min(mdef.width) * 0.5).clamp(0.02, 0.35);
+                    if r > max_beam_radius {
+                        max_beam_radius = r;
+                        out.beam_radius = r;
+                    }
                 }
                 (PartRole::Lens, accum_m)
             } else if tag_name == "Axis" {
@@ -902,6 +914,7 @@ mod tests {
             <Model Name="Yoke" Length="0.3" Width="0.1" Height="0.3" PrimitiveType="Undefined" File="yoke"/>
             <Model Name="Head" Length="0.2" Width="0.2" Height="0.3" PrimitiveType="Undefined" File="head"/>
             <Model Name="Beam" Length="0.1" Width="0.1" Height="0.01" PrimitiveType="Cylinder" File=""/>
+            <Model Name="Display" Length="0.07" Width="0.05" Height="0.002" PrimitiveType="Cube" File=""/>
           </Models>
           <Geometries>
             <Geometry Name="Base" Model="Base">
@@ -910,6 +923,7 @@ mod tests {
                   <Beam Name="Beam" Model="Beam" Position="{1,0,0,0}{0,1,0,0}{0,0,1,-0.12}{0,0,0,1}"/>
                 </Axis>
               </Axis>
+              <Beam Name="Display" Model="Display" Position="{1,0,0,0}{0,1,0,0}{0,0,1,-0.04}{0,0,0,1}"/>
             </Geometry>
           </Geometries>
         </FixtureType></GDTF>"#;
@@ -921,14 +935,16 @@ mod tests {
         blobs.insert("head".into(), tri_glb);
 
         let model = parse_gdtf_model(xml, &blobs).expect("parsed model");
-        assert_eq!(model.parts.len(), 4);
+        assert_eq!(model.parts.len(), 5);
         assert_eq!(model.parts[0].role, PartRole::Base);
         assert_eq!(model.parts[1].role, PartRole::Yoke);
         assert_eq!(model.parts[2].role, PartRole::Head);
         assert_eq!(model.parts[3].role, PartRole::Lens);
+        assert_eq!(model.parts[4].role, PartRole::Base); // Display stays on Base
         assert!((model.yoke_pivot[3][2] - (-0.15)).abs() < 1e-5);
         assert!((model.head_pivot[3][2] - (-0.25)).abs() < 1e-5);
         assert!((model.beam_offset[2] - (-0.12)).abs() < 1e-5);
+        assert!((model.beam_radius - 0.05).abs() < 1e-5);
 
         // Guard rejects models exceeding triangle budget
         let err = parse_gdtf_model_with_limit(xml, &blobs, 5).unwrap_err();

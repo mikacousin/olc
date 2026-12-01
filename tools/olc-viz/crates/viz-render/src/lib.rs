@@ -20,8 +20,8 @@ use crate::gobo::{
 };
 use crate::math::{cross3, normalize3, parse_hex_color};
 use crate::mesh::{
-    build_beams_mesh, build_fixture_instances, build_fixtures_mesh_subset, BeamVertex,
-    FixtureInstance, FixtureVertex, StaticMeshVertex,
+    build_beams_mesh, build_fixture_instances, build_fixtures_mesh_subset,
+    resolve_beam_origin_and_radius, BeamVertex, FixtureInstance, FixtureVertex, StaticMeshVertex,
 };
 
 pub const MAX_LIGHTS: usize = 64;
@@ -1354,8 +1354,13 @@ impl egui_wgpu::CallbackTrait for StageCallback {
             let (rs1, rc1) = f.gobos[0].rot_rad.sin_cos();
             let gobo_layer2 = res.resolve_gobo_layer(&f.gobos[1]) as f32;
             let (rs2, rc2) = f.gobos[1].rot_rad.sin_cos();
+            let (beam_origin, _, _) = resolve_beam_origin_and_radius(
+                f,
+                &self.scene.fixture_models,
+                self.scene.model_quality,
+            );
             lights.push(SpotLightGpu {
-                pos_intensity: [f.position[0], f.position[1], f.position[2], f.intensity],
+                pos_intensity: [beam_origin[0], beam_origin[1], beam_origin[2], f.intensity],
                 dir_cos_outer: [dir[0], dir[1], dir[2], outer],
                 color_cos_inner: [f.color[0], f.color[1], f.color[2], inner],
                 right_gobo: [right[0], right[1], right[2], gobo_layer1],
@@ -1559,6 +1564,8 @@ impl egui_wgpu::CallbackTrait for StageCallback {
         let beam_verts = build_beams_mesh(
             &self.scene.fixtures,
             self.scene.stage.fog_density,
+            &self.scene.fixture_models,
+            self.scene.model_quality,
             |g| res.resolve_gobo_layer(g),
         );
         res.beam_vcount = beam_verts.len() as u32;

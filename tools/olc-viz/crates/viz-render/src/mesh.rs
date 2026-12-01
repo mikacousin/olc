@@ -362,10 +362,37 @@ fn scale_neg_dir(dir: [f32; 3], s: f32) -> [f32; 3] {
     [-dir[0] * s, -dir[1] * s, -dir[2] * s]
 }
 
+/// Resolve the world-space beam origin, forward start offset, and initial cone
+/// radius for a fixture (using the articulated GDTF lens when available).
+pub fn resolve_beam_origin_and_radius(
+    f: &ResolvedFixture,
+    models: &HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>,
+    quality: FixtureModelQuality,
+) -> ([f32; 3], f32, f32) {
+    if quality != FixtureModelQuality::Procedural {
+        if let Some(gdtf_id) = f.gdtf.as_ref().filter(|s| !s.is_empty()) {
+            if let Some(model) = models.get(&(gdtf_id.clone(), quality)) {
+                let id = [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ];
+                let head_m = compute_part_world_matrix(f, model, PartRole::Lens, id);
+                let origin = xform_point(head_m, model.beam_offset);
+                return (origin, 0.0, model.beam_radius.max(0.02));
+            }
+        }
+    }
+    (f.position, 0.16, 0.09)
+}
+
 /// Build additive volumetric cones for atmospheric fog.
 pub fn build_beams_mesh(
     fixtures: &[ResolvedFixture],
     fog_density: f32,
+    models: &HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>,
+    quality: FixtureModelQuality,
     gobo_layer_fn: impl Fn(&GoboWheelState) -> u32,
 ) -> Vec<BeamVertex> {
     if fog_density <= 0.005 {
@@ -382,22 +409,22 @@ pub fn build_beams_mesh(
         if dir == [0.0, 0.0, 0.0] {
             continue;
         }
+        let (beam_origin, start_offset, r0) =
+            resolve_beam_origin_and_radius(f, models, quality);
         // Beam length to floor (z = 0) or 14 m if aimed upward
-        let raw_len = if dir[2] < -0.05 && f.position[2] > 0.05 {
-            (f.position[2] / -dir[2]).clamp(0.5, 22.0)
+        let raw_len = if dir[2] < -0.05 && beam_origin[2] > 0.05 {
+            (beam_origin[2] / -dir[2]).clamp(0.5, 22.0)
         } else {
             14.0
         };
-        let start_offset = 0.16f32;
         if raw_len <= start_offset + 0.1 {
             continue;
         }
         let cone_len = raw_len - start_offset;
         let half_rad = (f.beam_angle_deg * 0.5).clamp(1.0, 65.0).to_radians();
-        let r0 = 0.09f32;
         let r1 = r0 + cone_len * half_rad.tan();
 
-        let m = aim_matrix(f.position, dir);
+        let m = aim_matrix(beam_origin, dir);
         let z0 = -start_offset;
         let z1 = -(start_offset + cone_len);
         let alpha0 = (f.intensity * fog_density).clamp(0.0, 1.0);
@@ -509,6 +536,7 @@ mod tests {
                 [0.0, 0.0, -0.25, 1.0],
             ],
             beam_offset: [0.0, 0.0, -0.1],
+            beam_radius: 0.065,
             triangle_count: 4,
         }
     }
@@ -556,5 +584,27 @@ mod tests {
         );
         assert_eq!(proc_all, vec![0, 1, 2]);
         assert!(batches_empty.is_empty());
+
+        // Beam origin for straight-down GDTF fixture sits at z = 5.0 - 0.15 - 0.25 - 0.10 = 4.50
+        let (orig_down, start_off, r0) = resolve_beam_origin_and_radius(
+            &fixtures[1],
+            &models,
+            FixtureModelQuality::Standard,
+        );
+        assert!((orig_down[0] - 1.0).abs() < 1e-5);
+        assert!((orig_down[1] - 2.0).abs() < 1e-5);
+        assert!((orig_down[2] - 4.5).abs() < 1e-5);
+        assert_eq!(start_off, 0.0);
+        assert!((r0 - 0.065).abs() < 1e-5);
+
+        // Beam origin for procedural fallback stays at fixture position with 0.16 offset
+        let (orig_proc, off_proc, r_proc) = resolve_beam_origin_and_radius(
+            &fixtures[1],
+            &models,
+            FixtureModelQuality::Procedural,
+        );
+        assert_eq!(orig_proc, [1.0, 2.0, 5.0]);
+        assert_eq!(off_proc, 0.16);
+        assert_eq!(r_proc, 0.09);
     }
 }
