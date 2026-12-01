@@ -469,6 +469,32 @@ class CoreApplication(EventDispatcher):
 
             return self._run_viz_action(_do_focus)
 
+        if cmd == "set_3d":
+            device_id = int(payload["device_id"])
+            commit = bool(payload.get("commit", True))
+            kwargs_3d: dict[str, typing.Any] = {"commit": commit}
+            for key in ("position", "focus_point", "orientation"):
+                if key in payload and payload[key] is not None:
+                    raw = payload[key]
+                    kwargs_3d[key] = (float(raw[0]), float(raw[1]), float(raw[2]))
+            if "beam_angle" in payload and payload["beam_angle"] is not None:
+                kwargs_3d["beam_angle"] = float(payload["beam_angle"])
+
+            def _do_3d() -> dict[str, typing.Any]:
+                self.action_registry.execute("device.set_3d", device_id, **kwargs_3d)
+                dev = self.lightshow.patch.devices.get(device_id)
+                if dev is None:
+                    return {"ok": False, "error": f"Unknown device {device_id}"}
+                return {
+                    "ok": True,
+                    "position": list(dev.position),
+                    "focus_point": list(dev.focus_point),
+                    "orientation": list(dev.orientation),
+                    "beam_angle": float(dev.beam_angle),
+                }
+
+            return self._run_viz_action(_do_3d)
+
         if cmd == "set_stage":
             kwargs: dict[str, typing.Any] = {
                 k: payload[k]

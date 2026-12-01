@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use plan_view::{show_plan_2d, PlanCamera, PlanSettings};
+use plan_view::{
+    show_plan_2d, PlanAction, PlanCamera, PlanInteractionState, PlanSettings, PlanTool, SnapStep,
+};
 use viz_core::{FixtureModelQuality, DMX_CHANNELS};
 use viz_render::camera::{ray_plane_z, OrbitCamera};
 use viz_render::dmx_eval::evaluate_fixtures;
@@ -36,6 +38,7 @@ struct VizApp {
     camera: OrbitCamera,
     plan_camera: PlanCamera,
     plan_settings: PlanSettings,
+    plan_state: PlanInteractionState,
     plan_fit_requested: bool,
     selected_fixture: Option<u32>,
     show_labels: bool,
@@ -63,6 +66,7 @@ impl VizApp {
             camera: OrbitCamera::iso(),
             plan_camera: PlanCamera::default(),
             plan_settings: PlanSettings::default(),
+            plan_state: PlanInteractionState::default(),
             plan_fit_requested: true,
             selected_fixture: None,
             show_labels: true,
@@ -247,13 +251,40 @@ impl VizApp {
                 }
             });
         } else if self.view_mode == ViewMode::Plan2D {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui
                     .button("Fit")
                     .on_hover_text("Frame stage and all fixtures in view")
                     .clicked()
                 {
                     self.plan_fit_requested = true;
+                }
+                ui.separator();
+                ui.selectable_value(&mut self.plan_settings.tool, PlanTool::SelectMove, "Move")
+                    .on_hover_text("Click to select · Drag fixture to move (Alt disables snap) · Drag empty space to pan");
+                ui.selectable_value(&mut self.plan_settings.tool, PlanTool::Focus, "Focus")
+                    .on_hover_text("Click or drag on plan to aim selected fixture");
+                ui.selectable_value(&mut self.plan_settings.tool, PlanTool::Ruler, "Ruler")
+                    .on_hover_text("Drag between two points to measure distance & angle");
+                if self.plan_settings.tool == PlanTool::Focus {
+                    ui.label("Z:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.plan_state.focus_height_z)
+                            .speed(0.05)
+                            .range(0.0..=6.0)
+                            .suffix(" m"),
+                    );
+                    if ui.button("Floor").clicked() {
+                        self.plan_state.focus_height_z = 0.0;
+                    }
+                    if ui.button("Face").clicked() {
+                        self.plan_state.focus_height_z = 1.6;
+                    }
+                }
+                ui.separator();
+                ui.label("Snap:");
+                for step in [SnapStep::Off, SnapStep::Q25, SnapStep::Half, SnapStep::One] {
+                    ui.selectable_value(&mut self.plan_settings.snap, step, step.label());
                 }
                 ui.separator();
                 ui.selectable_value(&mut self.plan_settings.paper_theme, true, "Paper")
@@ -269,9 +300,10 @@ impl VizApp {
                     .on_hover_text("Show gel / color swatch");
                 ui.checkbox(&mut self.plan_settings.show_z_height, "Z")
                     .on_hover_text("Show trim height (Z)");
-                ui.checkbox(&mut self.plan_settings.show_focus_lines, "Focus")
+                ui.checkbox(&mut self.plan_settings.show_focus_lines, "Vec")
                     .on_hover_text("Show focus vector & target");
-                ui.separator();
+                ui.checkbox(&mut self.plan_settings.show_pipes, "Pipes")
+                    .on_hover_text("Auto-detect horizontal hanging pipes / trusses");
                 ui.checkbox(&mut self.plan_settings.show_live_fill, "Live")
                     .on_hover_text("Tint symbols with live DMX intensity & color");
                 ui.checkbox(&mut self.plan_settings.show_scenery, "Scenery")
@@ -304,22 +336,114 @@ impl VizApp {
             );
             ui.separator();
         }
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if patch.fixtures.is_empty() {
-                ui.label("No fixtures patched");
-            }
-            for f in &patch.fixtures {
-                let id = f.channel;
-                let selected = id.is_some() && id == self.selected_fixture;
-                let text = match id {
-                    Some(ch) => format!("#{ch} {}", f.name),
-                    None => f.name.clone(),
-                };
-                if ui.selectable_label(selected, text).clicked() {
-                    self.selected_fixture = if selected { None } else { id };
+        let show_oip = self.view_mode == ViewMode::Plan2D
+            && self
+                .selected_fixture
+                .and_then(|sel| patch.fixtures.iter().find(|f| f.channel == Some(sel)))
+                .is_some();
+        let list_height = if show_oip {
+            (ui.available_height() - 165.0).max(80.0)
+        } else {
+            ui.available_height()
+        };
+        egui::ScrollArea::vertical()
+            .max_height(list_height)
+            .show(ui, |ui| {
+                if patch.fixtures.is_empty() {
+                    ui.label("No fixtures patched");
+                }
+                for f in &patch.fixtures {
+                    let id = f.channel;
+                    let selected = id.is_some() && id == self.selected_fixture;
+                    let text = match id {
+                        Some(ch) => format!("#{ch} {}", f.name),
+                        None => f.name.clone(),
+                    };
+                    if ui.selectable_label(selected, text).clicked() {
+                        self.selected_fixture = if selected { None } else { id };
+                    }
+                }
+            });
+
+        // Object Info Palette (OIP) for the selected fixture in Plan 2D mode
+        if self.view_mode == ViewMode::Plan2D {
+            if let Some(sel_id) = self.selected_fixture {
+                if let Some(f) = patch.fixtures.iter().find(|f| f.channel == Some(sel_id)) {
+                    ui.separator();
+                    ui.strong(format!("Object Info #{sel_id}"));
+                    let mut pos = [f.position.x, f.position.y, f.position.z];
+                    let mut yaw = f.orientation.yaw;
+                    let mut pos_changed = false;
+                    let mut pos_commit = false;
+                    let mut yaw_changed = false;
+                    let mut yaw_commit = false;
+
+                    egui::Grid::new("plan_oip_grid")
+                        .num_columns(2)
+                        .spacing([8.0, 4.0])
+                        .show(ui, |ui| {
+                            for (label, idx) in [("X:", 0usize), ("Y:", 1), ("Z:", 2)] {
+                                ui.label(label);
+                                let resp = ui.add(
+                                    egui::DragValue::new(&mut pos[idx])
+                                        .speed(0.05)
+                                        .fixed_decimals(2)
+                                        .suffix(" m"),
+                                );
+                                if resp.changed() {
+                                    pos_changed = true;
+                                }
+                                if resp.drag_stopped() || resp.lost_focus() {
+                                    pos_commit = true;
+                                }
+                                ui.end_row();
+                            }
+                            ui.label("Yaw:");
+                            let resp = ui.add(
+                                egui::DragValue::new(&mut yaw)
+                                    .speed(1.0)
+                                    .range(-180.0..=180.0)
+                                    .fixed_decimals(1)
+                                    .suffix("°"),
+                            );
+                            if resp.changed() {
+                                yaw_changed = true;
+                            }
+                            if resp.drag_stopped() || resp.lost_focus() {
+                                yaw_commit = true;
+                            }
+                            ui.end_row();
+                        });
+
+                    if pos_changed || (pos_commit && (pos != [f.position.x, f.position.y, f.position.z])) {
+                        self.send_throttled(
+                            VizCommand::Set3D {
+                                device_id: sel_id,
+                                position: Some(pos),
+                                focus_point: None,
+                                orientation: None,
+                                beam_angle: None,
+                                commit: pos_commit,
+                            },
+                            pos_commit,
+                        );
+                    }
+                    if yaw_changed || (yaw_commit && (yaw - f.orientation.yaw).abs() > 1e-3) {
+                        self.send_throttled(
+                            VizCommand::Set3D {
+                                device_id: sel_id,
+                                position: None,
+                                focus_point: None,
+                                orientation: Some([yaw, f.orientation.pitch, f.orientation.roll]),
+                                beam_angle: None,
+                                commit: yaw_commit,
+                            },
+                            yaw_commit,
+                        );
+                    }
                 }
             }
-        });
+        }
     }
 
     fn stage_3d(&mut self, ui: &mut egui::Ui) {
@@ -516,16 +640,51 @@ impl VizApp {
             self.start_time.elapsed().as_secs_f32(),
             |u| self.source.universe(u),
         );
-        show_plan_2d(
+        if let Some(action) = show_plan_2d(
             ui,
             &mut self.plan_camera,
             &self.plan_settings,
+            &mut self.plan_state,
             &patch,
             &resolved,
             &scenery,
             &mut self.selected_fixture,
             &mut self.plan_fit_requested,
-        );
+        ) {
+            match action {
+                PlanAction::SetPosition {
+                    device_id,
+                    position,
+                    commit,
+                } => {
+                    self.send_throttled(
+                        VizCommand::Set3D {
+                            device_id,
+                            position: Some(position),
+                            focus_point: None,
+                            orientation: None,
+                            beam_angle: None,
+                            commit,
+                        },
+                        commit,
+                    );
+                }
+                PlanAction::SetFocus {
+                    device_id,
+                    target,
+                    commit,
+                } => {
+                    self.send_throttled(
+                        VizCommand::SetFocus {
+                            device_id,
+                            target,
+                            commit,
+                        },
+                        commit,
+                    );
+                }
+            }
+        }
     }
 
     fn levels(&self, ui: &mut egui::Ui) {

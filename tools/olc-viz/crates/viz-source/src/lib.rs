@@ -23,6 +23,19 @@ pub enum VizCommand {
         target: [f32; 3],
         commit: bool,
     },
+    #[serde(rename = "set_3d")]
+    Set3D {
+        device_id: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        position: Option<[f32; 3]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        focus_point: Option<[f32; 3]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        orientation: Option<[f32; 3]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        beam_angle: Option<f32>,
+        commit: bool,
+    },
     SetStage {
         #[serde(skip_serializing_if = "Option::is_none")]
         enabled: Option<bool>,
@@ -1108,6 +1121,25 @@ pub mod zmq {
         fn parse_patch_rejects_garbage() {
             assert!(parse_patch(b"{}").is_none());
             assert!(parse_patch(b"nope").is_none());
+        }
+
+        #[test]
+        fn serialize_set_3d_command() {
+            let cmd = VizCommand::Set3D {
+                device_id: 12,
+                position: Some([1.5, -2.0, 5.5]),
+                focus_point: None,
+                orientation: Some([45.0, 0.0, 0.0]),
+                beam_angle: None,
+                commit: true,
+            };
+            let json = serde_json::to_string(&cmd).expect("serialize");
+            assert!(json.contains("\"cmd\":\"set_3d\""));
+            assert!(json.contains("\"device_id\":12"));
+            assert!(json.contains("\"position\":[1.5,-2.0,5.5]"));
+            assert!(json.contains("\"orientation\":[45.0,0.0,0.0]"));
+            assert!(!json.contains("focus_point"));
+            assert!(!json.contains("beam_angle"));
         }
     }
 }

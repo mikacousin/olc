@@ -411,6 +411,53 @@ def test_device_set_3d_action_and_undo_redo() -> None:
     assert dev.beam_angle == pytest.approx(40.0)
 
 
+def test_set_3d_command_preview_and_commit_undo() -> None:
+    """Viz command set_3d supports preview (commit=False) and undoable commit."""
+    from unittest.mock import MagicMock
+
+    from olc.core.app import CoreApplication
+    from olc.devices.channel import Channel, ChannelType, FixtureType
+    from olc.devices.device import LightingDevice
+
+    app = CoreApplication(MagicMock())
+    dev = LightingDevice(
+        fixture_id=3,
+        label="Face",
+        fixture_type=FixtureType.DIMMER,
+        channels=[Channel(ChannelType.INTENSITY, 1, 1)],
+    )
+    app.lightshow.patch.devices[3] = dev
+
+    # Non-committing preview during drag should update position without pushing Undo
+    res_preview = app._handle_viz_command(
+        {"cmd": "set_3d", "device_id": 3, "position": [2.0, -1.5, 6.0], "commit": False}
+    )
+    assert isinstance(res_preview, dict)
+    assert res_preview["ok"] is True
+    assert dev.position == pytest.approx((2.0, -1.5, 6.0))
+    assert not app.history.can_undo
+
+    # Committing update should push Undo
+    res_commit = app._handle_viz_command(
+        {
+            "cmd": "set_3d",
+            "device_id": 3,
+            "position": [2.5, -1.0, 6.0],
+            "orientation": [30.0, 0.0, 0.0],
+            "commit": True,
+        }
+    )
+    assert isinstance(res_commit, dict)
+    assert res_commit["ok"] is True
+    assert dev.position == pytest.approx((2.5, -1.0, 6.0))
+    assert dev.orientation == pytest.approx((30.0, 0.0, 0.0))
+    assert app.history.can_undo
+
+    app.history.undo()
+    assert dev.position == pytest.approx((2.0, -1.5, 6.0))
+    assert dev.orientation == pytest.approx((0.0, 0.0, 0.0))
+
+
 def test_snapshot_gobo_ranges_static_gobo_and_get_gobo_command() -> None:
     """Snapshot exports gobo ranges/static_gobo and get_gobo returns raw PNG bytes."""
     from unittest.mock import MagicMock

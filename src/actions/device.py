@@ -1243,6 +1243,7 @@ class DeviceSet3DAction(Action):
     def __init__(self, app: CoreApplication) -> None:
         super().__init__(app)
         self.device_id: int = 0
+        self.commit: bool = True
         self._updates: dict[str, typing.Any] = {}
         self._old_state: dict[str, typing.Any] = {}
         self._new_state: dict[str, typing.Any] = {}
@@ -1255,9 +1256,11 @@ class DeviceSet3DAction(Action):
         focus_point: tuple[float, float, float] | None = None,
         orientation: tuple[float, float, float] | None = None,
         beam_angle: float | None = None,
+        commit: bool = True,
     ) -> None:
         """Configure device ID and 3D attributes to update."""
         self.device_id = int(device_id)
+        self.commit = bool(commit)
         self._updates = {}
         if position is not None:
             self._updates["position"] = (
@@ -1308,6 +1311,7 @@ class DeviceSet3DAction(Action):
         }
         self._new_state = {**self._old_state, **self._updates}
         self._apply_state(self._new_state)
+        self.can_undo = self.commit
 
     def undo(self) -> None:
         """Restore previous 3D attributes."""
