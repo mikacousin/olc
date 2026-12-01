@@ -25,6 +25,7 @@ if cargo.found() and not viz_opt.disabled()
     'crates/viz-render/src/mesh.rs',
     'crates/viz-app/Cargo.toml',
     'crates/viz-app/src/main.rs',
+    'crates/viz-app/src/plan_view.rs',
   )
 
   custom_target(

@@ -1,7 +1,10 @@
+mod plan_view;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use plan_view::{show_plan_2d, PlanCamera, PlanSettings};
 use viz_core::{FixtureModelQuality, DMX_CHANNELS};
 use viz_render::camera::{ray_plane_z, OrbitCamera};
 use viz_render::dmx_eval::evaluate_fixtures;
@@ -14,6 +17,7 @@ const COLUMNS: usize = 32;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ViewMode {
     Stage3D,
+    Plan2D,
     DmxGrid,
 }
 
@@ -30,6 +34,9 @@ struct VizApp {
     view_mode: ViewMode,
     nav_mode: NavMode,
     camera: OrbitCamera,
+    plan_camera: PlanCamera,
+    plan_settings: PlanSettings,
+    plan_fit_requested: bool,
     selected_fixture: Option<u32>,
     show_labels: bool,
     show_scenery: bool,
@@ -54,6 +61,9 @@ impl VizApp {
             view_mode: ViewMode::Stage3D,
             nav_mode: NavMode::Mouse,
             camera: OrbitCamera::iso(),
+            plan_camera: PlanCamera::default(),
+            plan_settings: PlanSettings::default(),
+            plan_fit_requested: true,
             selected_fixture: None,
             show_labels: true,
             show_scenery: true,
@@ -117,6 +127,7 @@ impl VizApp {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.selectable_value(&mut self.view_mode, ViewMode::DmxGrid, "DMX");
+                ui.selectable_value(&mut self.view_mode, ViewMode::Plan2D, "Plan");
                 ui.selectable_value(&mut self.view_mode, ViewMode::Stage3D, "3D");
             });
         });
@@ -234,6 +245,39 @@ impl VizApp {
                         self.focus_height_z = 1.6;
                     }
                 }
+            });
+        } else if self.view_mode == ViewMode::Plan2D {
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Fit")
+                    .on_hover_text("Frame stage and all fixtures in view")
+                    .clicked()
+                {
+                    self.plan_fit_requested = true;
+                }
+                ui.separator();
+                ui.selectable_value(&mut self.plan_settings.paper_theme, true, "Paper")
+                    .on_hover_text("Vectorworks drafting sheet theme");
+                ui.selectable_value(&mut self.plan_settings.paper_theme, false, "Dark")
+                    .on_hover_text("Dark technical theme");
+                ui.separator();
+                ui.checkbox(&mut self.plan_settings.show_channel, "Ch")
+                    .on_hover_text("Show channel number badge (#id)");
+                ui.checkbox(&mut self.plan_settings.show_address, "DMX")
+                    .on_hover_text("Show universe.address label");
+                ui.checkbox(&mut self.plan_settings.show_gel, "Gel")
+                    .on_hover_text("Show gel / color swatch");
+                ui.checkbox(&mut self.plan_settings.show_z_height, "Z")
+                    .on_hover_text("Show trim height (Z)");
+                ui.checkbox(&mut self.plan_settings.show_focus_lines, "Focus")
+                    .on_hover_text("Show focus vector & target");
+                ui.separator();
+                ui.checkbox(&mut self.plan_settings.show_live_fill, "Live")
+                    .on_hover_text("Tint symbols with live DMX intensity & color");
+                ui.checkbox(&mut self.plan_settings.show_scenery, "Scenery")
+                    .on_hover_text("Show 2D scenery wireframe");
+                ui.checkbox(&mut self.plan_settings.show_summary, "Summary")
+                    .on_hover_text("Show Instrument Summary legend");
             });
         } else {
             ui.horizontal(|ui| {
@@ -464,6 +508,26 @@ impl VizApp {
         }
     }
 
+    fn plan_2d(&mut self, ui: &mut egui::Ui) {
+        let patch = self.source.patch();
+        let scenery = self.source.scenery();
+        let resolved = evaluate_fixtures(
+            &patch,
+            self.start_time.elapsed().as_secs_f32(),
+            |u| self.source.universe(u),
+        );
+        show_plan_2d(
+            ui,
+            &mut self.plan_camera,
+            &self.plan_settings,
+            &patch,
+            &resolved,
+            &scenery,
+            &mut self.selected_fixture,
+            &mut self.plan_fit_requested,
+        );
+    }
+
     fn levels(&self, ui: &mut egui::Ui) {
         let Some(frame) = self.source.universe(self.selected_universe) else {
             ui.label("Waiting for data…");
@@ -506,13 +570,17 @@ impl eframe::App for VizApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.sync_from_source();
         egui::Panel::top("header").show(ui, |ui| self.header(ui));
-        if self.view_mode == ViewMode::Stage3D {
+        if matches!(self.view_mode, ViewMode::Stage3D | ViewMode::Plan2D) {
             egui::Panel::left("fixtures")
                 .default_size(190.0)
                 .show(ui, |ui| self.fixture_sidebar(ui));
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
-                .show(ui, |ui| self.stage_3d(ui));
+                .show(ui, |ui| match self.view_mode {
+                    ViewMode::Stage3D => self.stage_3d(ui),
+                    ViewMode::Plan2D => self.plan_2d(ui),
+                    ViewMode::DmxGrid => unreachable!(),
+                });
         } else {
             egui::CentralPanel::default().show(ui, |ui| self.levels(ui));
         }
