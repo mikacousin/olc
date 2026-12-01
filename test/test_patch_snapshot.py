@@ -661,3 +661,20 @@ def test_extract_gdtf_geometry_payload_includes_svg_symbols(tmp_path: object) ->
     assert payload["models_svg"]["base_front"] == svg_front
     assert "base_side" not in payload["models_svg"]
     assert payload["thumbnail_svg"] == thumb_svg
+
+
+def test_eos_euler_to_olc_floor_mounted_fixtures_aim_inward() -> None:
+    """Eos Augment3d Z-X-Y floor fixtures (ry=180) aim inward toward stage center."""
+    from olc.devices.device import compute_focus_point_from_orientation
+    from olc.files.eos.a3d import eos_euler_to_olc
+
+    # Overhead fixture (ry=0) keeps yaw unchanged
+    assert eos_euler_to_olc(0.0, 0.0, 120.0) == pytest.approx((120.0, 0.0, 0.0))
+
+    # Floor-mounted fixture at (-1.77, +1.77, 0.10) with Eos (rx=40, ry=180, rz=45)
+    orient = eos_euler_to_olc(40.0, 180.0, 45.0)
+    focus = compute_focus_point_from_orientation((-1.77, 1.77, 0.10), orient)
+    # Beam must travel inward (+X, -Y) and upward (+Z), not outward
+    assert focus[0] > -1.77
+    assert focus[1] < 1.77
+    assert focus[2] > 1.0

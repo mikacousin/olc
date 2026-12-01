@@ -83,11 +83,12 @@ def test_import_esf3d_autonomous_fixtures_and_show(
     assert dim1.orientation == pytest.approx((-90.0, 0.0, 0.0))
 
     # Moving head ch 5 on universe 2 (addr 525 -> univ 2, addr 13), floor orient
+    # Eos Augment3d Z-X-Y (rx=40, ry=180, rz=-45) converts to OLC Z-Y-X (135, 0, 140)
     spot5 = show.patch.devices[5]
     assert spot5.channels[0].universe == 2
     assert spot5.channels[0].address == 13
     assert spot5.beam_angle == pytest.approx(60.0)
-    assert spot5.orientation == pytest.approx((-45.0, 180.0, 40.0))
+    assert spot5.orientation == pytest.approx((135.0, 0.0, 140.0), abs=1e-4)
 
     # Cue 1: Ch 1 cloned to Ch 2 (both at 80%), not blocked
     cue1 = next(

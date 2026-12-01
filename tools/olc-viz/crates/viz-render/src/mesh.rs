@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use viz_core::{FixtureModel3D, FixtureModelQuality, FixtureType, PartRole};
+use viz_core::{FixtureModel3D, FixtureModelQuality, FixtureType, Orientation, PartRole};
 
 use crate::dmx_eval::{GoboWheelState, ResolvedFixture};
 use crate::math::{
@@ -152,6 +152,33 @@ fn push_cylinder_z(
     }
 }
 
+/// Matrice qui aligne l'axe `-Z` local sur `dir`, en préservant le roulis / retournement
+/// (ex. projecteur posé au sol avec `ry=180°`) issu de `orient`.
+fn aim_matrix_oriented(pos: [f32; 3], dir: [f32; 3], orient: Orientation) -> Mat4 {
+    let f = normalize3(dir);
+    let back = [-f[0], -f[1], -f[2]];
+    let rot = orientation_matrix(orient);
+    let orient_y = [rot[1][0], rot[1][1], rot[1][2]];
+    let mut right = cross3(orient_y, back);
+    let r_len = (right[0] * right[0] + right[1] * right[1] + right[2] * right[2]).sqrt();
+    if r_len < 1e-4 {
+        let fallback_up = if f[2].abs() > 0.98 {
+            [0.0, 1.0, 0.0]
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+        right = cross3(fallback_up, back);
+    }
+    let right = normalize3(right);
+    let up = cross3(back, right);
+    [
+        [right[0], right[1], right[2], 0.0],
+        [up[0], up[1], up[2], 0.0],
+        [back[0], back[1], back[2], 0.0],
+        [pos[0], pos[1], pos[2], 1.0],
+    ]
+}
+
 /// Matrice qui aligne l'axe `-Z` local sur `dir` (vecteur unitaire).
 fn aim_matrix(pos: [f32; 3], dir: [f32; 3]) -> Mat4 {
     let f = normalize3(dir);
@@ -226,7 +253,7 @@ pub fn compute_part_world_matrix(
                 }
             }
         }
-        _ => aim_matrix(f.position, f.direction),
+        _ => aim_matrix_oriented(f.position, f.direction, f.orientation),
     };
     mat4_mul(pivot, local_matrix)
 }
@@ -331,13 +358,13 @@ pub fn build_fixtures_mesh_subset(
                 );
             }
             FixtureType::Strobe => {
-                let m = aim_matrix(f.position, f.direction);
+                let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
                 push_box(&mut verts, m, [0.22, 0.09, 0.08], [0.0, 0.0, 0.06], body_color, 0.0);
                 push_box(&mut verts, m, [0.19, 0.06, 0.01], [0.0, 0.0, -0.025], lens_color, lens_emissive);
             }
             _ => {
                 // PAR / PC / Dimmer: slightly tapered cylindrical body aimed at focus_point
-                let m = aim_matrix(f.position, f.direction);
+                let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
                 let rear = add3(f.position, scale_neg_dir(f.direction, 0.22));
                 let _ = rear;
                 push_cylinder_z(
@@ -607,5 +634,29 @@ mod tests {
         assert_eq!(orig_proc, [1.0, 2.0, 5.0]);
         assert_eq!(off_proc, 0.16);
         assert_eq!(r_proc, 0.09);
+    }
+
+    #[test]
+    fn aim_matrix_oriented_preserves_floor_fixture_roll() {
+        // Floor-mounted fixture converted from Eos (rx=40, ry=180, rz=45) -> OLC (-135, 0, 140)
+        let orient = Orientation {
+            yaw: -135.0,
+            pitch: 0.0,
+            roll: 140.0,
+        };
+        let rot = orientation_matrix(orient);
+        let dir = [-rot[2][0], -rot[2][1], -rot[2][2]];
+        let m = aim_matrix_oriented([0.0, 0.0, 0.1], dir, orient);
+        // Aiming along orientation's own beam must reproduce the exact rotation matrix (not upside-down)
+        for c in 0..3 {
+            for r in 0..3 {
+                assert!(
+                    (m[c][r] - rot[c][r]).abs() < 1e-4,
+                    "mismatch at [{c}][{r}]: {} vs {}",
+                    m[c][r],
+                    rot[c][r]
+                );
+            }
+        }
     }
 }

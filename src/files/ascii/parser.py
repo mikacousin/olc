@@ -52,6 +52,7 @@ from olc.files.ascii.gdtf_matcher import (
     MatchStatus,
     match_eos_personality,
 )
+from olc.files.eos.a3d import eos_euler_to_olc
 from olc.files.read import ReadFile
 from olc.show.curve import LimitCurve
 from olc.show.fader import LEGACY_FADER_TYPE_GROUP, FaderType
@@ -1434,7 +1435,7 @@ class AsciiParser(ReadFile):
                     )
                 except ValueError:
                     return
-                orient = (rz, ry, rx)
+                orient = eos_euler_to_olc(rx, ry, rz)
                 target["orientation"] = [orient[0], orient[1], orient[2]]
                 p = target.get("position", (0.0, 0.0, 4.0))
                 target["focus_point"] = list(

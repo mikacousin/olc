@@ -47,8 +47,41 @@ _TYPE_COUNT: dict[str, int] = {
 
 
 def eos_euler_to_olc(rx: float, ry: float, rz: float) -> _Vec3:
-    """Convert Eos Augment3d XYZ Euler degrees to OLC ``(rz, ry, rx)``."""
-    return (float(rz), float(ry), float(rx))
+    """Convert Eos Augment3d Z-X-Y Euler degrees to OLC Z-Y-X ``(yaw, pitch, roll)``.
+
+    Eos Augment3d applies rotations in ``Rz(rz) * Rx(rx) * Ry(ry)`` order (e.g.
+    floor-mounted fixtures flipped with ``ry=180°`` then tilted with ``rx`` and
+    rotated with ``rz``), whereas OLC uses Z-Y-X ``Rz(yaw) * Ry(pitch) * Rx(roll)``.
+    """
+    rx_r = math.radians(float(rx))
+    ry_r = math.radians(float(ry))
+    rz_r = math.radians(float(rz))
+    cx, sx = math.cos(rx_r), math.sin(rx_r)
+    cy, sy = math.cos(ry_r), math.sin(ry_r)
+    cz, sz = math.cos(rz_r), math.sin(rz_r)
+
+    # M = Rz(rz) * Rx(rx) * Ry(ry)
+    a00, a01 = cy, 0.0
+    a10, a11 = sx * sy, cx
+    a20, a21, a22 = -cx * sy, sx, cx * cy
+
+    r00 = cz * a00 - sz * a10
+    r01 = cz * a01 - sz * a11
+    r10 = sz * a00 + cz * a10
+    r11 = sz * a01 + cz * a11
+    r20 = a20
+    r21 = a21
+    r22 = a22
+
+    # Decompose M = Rz(yaw) * Ry(pitch) * Rx(roll)
+    pitch = math.asin(max(-1.0, min(1.0, -r20)))
+    if abs(math.cos(pitch)) > 1e-6:
+        roll = math.atan2(r21, r22)
+        yaw = math.atan2(r10, r00)
+    else:
+        roll = 0.0
+        yaw = math.atan2(-r01, r11)
+    return (math.degrees(yaw), math.degrees(pitch), math.degrees(roll))
 
 
 def _mat4_identity() -> _Mat4:
