@@ -605,6 +605,68 @@ fn build_primitive_box(length: f32, width: f32, height: f32) -> RawMesh {
     }
 }
 
+/// Scale a decoded mesh around its local origin `(0, 0, 0)` so its bounding box
+/// matches the GDTF `<Model Length="..." Width="..." Height="..."/>` dimensions
+/// in meters (GDTF 1.2 §5.2). Handles GLBs exported in millimeters, centimeters,
+/// or inches without a glTF node scale.
+fn fit_mesh_to_model_dimensions(mesh: &mut RawMesh, length: f32, width: f32, height: f32) {
+    if mesh.vertices.is_empty() {
+        return;
+    }
+    let mut mn = [f32::INFINITY; 3];
+    let mut mx = [f32::NEG_INFINITY; 3];
+    for v in &mesh.vertices {
+        for k in 0..3 {
+            mn[k] = mn[k].min(v[k]);
+            mx[k] = mx[k].max(v[k]);
+        }
+    }
+    let span = [mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]];
+    let target = [length, width, height];
+
+    // Collect valid per-axis scale ratios; fall back to mean ratio for flat axes.
+    let mut scales = [None; 3];
+    let mut sum = 0.0f32;
+    let mut count = 0usize;
+    for k in 0..3 {
+        if span[k] > 1e-5 && target[k] > 1e-5 {
+            let s = target[k] / span[k];
+            scales[k] = Some(s);
+            sum += s;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return;
+    }
+    let fallback = sum / count as f32;
+    let sx = scales[0].unwrap_or(fallback);
+    let sy = scales[1].unwrap_or(fallback);
+    let sz = scales[2].unwrap_or(fallback);
+
+    if (sx - 1.0).abs() < 1e-3 && (sy - 1.0).abs() < 1e-3 && (sz - 1.0).abs() < 1e-3 {
+        return;
+    }
+
+    for v in &mut mesh.vertices {
+        v[0] *= sx;
+        v[1] *= sy;
+        v[2] *= sz;
+    }
+    let inv = [1.0 / sx, 1.0 / sy, 1.0 / sz];
+    for n in &mut mesh.normals {
+        n[0] *= inv[0];
+        n[1] *= inv[1];
+        n[2] *= inv[2];
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        if len > 1e-6 {
+            n[0] /= len;
+            n[1] /= len;
+            n[2] /= len;
+        }
+    }
+}
+
 /// Parse a GDTF `description.xml` and its referenced `.glb` blobs into an
 /// articulated [`FixtureModel3D`].
 pub fn parse_gdtf_model(
@@ -776,7 +838,7 @@ pub fn parse_gdtf_model_with_limit(
                 if let Some(mdef) = model_defs.get(model_name) {
                     let prim_low = mdef.primitive_type.to_ascii_lowercase();
                     let raw_opt = if !mdef.file.is_empty() {
-                        if let Some(cached) = glb_cache.get(&mdef.file) {
+                        let base_mesh = if let Some(cached) = glb_cache.get(&mdef.file) {
                             Some(cached.clone())
                         } else if let Some(glb_bytes) = models_glb.get(&mdef.file) {
                             let decoded = decode_glb(glb_bytes)?;
@@ -784,7 +846,16 @@ pub fn parse_gdtf_model_with_limit(
                             Some(decoded)
                         } else {
                             None
-                        }
+                        };
+                        base_mesh.map(|mut m| {
+                            fit_mesh_to_model_dimensions(
+                                &mut m,
+                                mdef.length,
+                                mdef.width,
+                                mdef.height,
+                            );
+                            m
+                        })
                     } else if prim_low == "cylinder" || prim_low == "conventional" {
                         Some(build_primitive_cylinder(
                             mdef.length,
@@ -955,5 +1026,24 @@ mod tests {
     fn base64_roundtrip() {
         assert_eq!(decode_base64("SGVsbG8=").as_deref(), Some(b"Hello".as_slice()));
         assert_eq!(decode_base64("YWJj").as_deref(), Some(b"abc".as_slice()));
+    }
+
+    #[test]
+    fn fit_mesh_scales_millimeter_glb_to_xml_meters() {
+        let mut mesh = RawMesh {
+            vertices: vec![
+                [-124.0, -114.0, -208.5],
+                [124.0, 114.0, 208.5],
+                [0.0, 0.0, 0.0],
+            ],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            indices: vec![0, 1, 2],
+        };
+        fit_mesh_to_model_dimensions(&mut mesh, 0.248, 0.228, 0.417);
+        assert!((mesh.vertices[0][0] - (-0.124)).abs() < 1e-5);
+        assert!((mesh.vertices[1][1] - 0.114).abs() < 1e-5);
+        assert!((mesh.vertices[1][2] - 0.2085).abs() < 1e-5);
+        // Pivot at origin stays at (0, 0, 0)
+        assert_eq!(mesh.vertices[2], [0.0, 0.0, 0.0]);
     }
 }
