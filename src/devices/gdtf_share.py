@@ -40,7 +40,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
-from olc.devices.fixture import get_user_fixtures_dir
+from olc.devices.fixture import FixtureDefinition, FixtureLibrary, get_user_fixtures_dir
+from olc.devices.gdtf import read_gdtf_revision_info
 
 DEFAULT_BASE_URL = "https://gdtf-share.com/apis/public"
 DEFAULT_CACHE_TTL_SECONDS = 2 * 3600  # 2 hours (GDTF Share recommendation)
@@ -797,3 +798,137 @@ class GdtfShareClient:
                 self._cookie_jar.set_cookie(cookie)
         except (OSError, ValueError, json.JSONDecodeError):
             pass
+
+
+@dataclass(frozen=True)
+class GdtfUpdateCandidate:
+    """Available GDTF Share update for a locally installed FixtureDefinition."""
+
+    local_def: FixtureDefinition
+    remote_entry: GdtfShareEntry
+    local_revision_date: int
+    local_revision_text: str
+    used_in_show: int = 0
+    footprint_compatible: bool = True
+
+
+_REVISION_TIME_SKEW_SECONDS = 3600  # 1h margin for ISO timezone / upload skew
+
+
+def find_local_gdtf_updates(
+    fixture_library: FixtureLibrary,
+    catalog: list[GdtfShareEntry],
+    *,
+    patch: Any = None,  # noqa: ANN401
+    official_only: bool = True,
+) -> list[GdtfUpdateCandidate]:
+    """Compare local GDTF-backed FixtureDefinitions against a GDTF Share catalog."""
+    by_uuid: dict[str, list[GdtfShareEntry]] = {}
+    for entry in catalog:
+        uid = entry.uuid.strip().lower()
+        if uid:
+            by_uuid.setdefault(uid, []).append(entry)
+
+    if not by_uuid:
+        return []
+
+    updates: list[GdtfUpdateCandidate] = []
+    for fdef in fixture_library.all():
+        if fdef.is_builtin:
+            continue
+        uid = (fdef.gdtf_id or "").strip().lower()
+        if not uid:
+            continue
+        remote_list = by_uuid.get(uid)
+        if not remote_list:
+            continue
+
+        official_list = [e for e in remote_list if e.is_official]
+        if official_only:
+            pool = official_list
+        else:
+            pool = official_list if official_list else remote_list
+        if not pool:
+            continue
+
+        pool_sorted = sorted(
+            pool,
+            key=lambda e: (
+                1 if e.is_official else 0,
+                _version_sort_key(e.version),
+                e.last_modified,
+                e.rid,
+            ),
+            reverse=True,
+        )
+        best = pool_sorted[0]
+
+        local_rid = int(getattr(fdef, "gdtf_rid", 0) or 0)
+        local_date = int(getattr(fdef, "gdtf_revision_date", 0) or 0)
+        local_text = str(getattr(fdef, "gdtf_revision_text", "") or "")
+        if local_date == 0 and fdef.gdtf_path:
+            file_date, file_text = read_gdtf_revision_info(fdef.gdtf_path)
+            if file_date > 0:
+                local_date = file_date
+            if not local_text and file_text:
+                local_text = file_text
+
+        is_newer = False
+        if local_rid > 0:
+            if best.rid != local_rid:
+                if best.last_modified > 0 and local_date > 0:
+                    is_newer = best.last_modified > local_date
+                else:
+                    is_newer = best.rid > local_rid
+        else:
+            if best.last_modified > 0 and local_date > 0:
+                same_text = bool(
+                    local_text
+                    and best.revision
+                    and local_text.strip().lower() == best.revision.strip().lower()
+                )
+                is_newer = (
+                    not same_text
+                    and best.last_modified > local_date + _REVISION_TIME_SKEW_SECONDS
+                )
+            elif best.last_modified > 0 and local_date == 0:
+                is_newer = True
+
+        if not is_newer:
+            continue
+
+        used_count = 0
+        fp_ok = True
+        if patch is not None and hasattr(patch, "count_devices_using_definition"):
+            used_count = int(
+                patch.count_devices_using_definition(fdef.manufacturer, fdef.model)
+            )
+            if used_count > 0 and best.footprints:
+                used_fps = {
+                    len(dev.channels)
+                    for dev in getattr(patch, "devices", {}).values()
+                    if getattr(dev, "manufacturer", "") == fdef.manufacturer
+                    and getattr(dev, "model", "") == fdef.model
+                    and getattr(dev, "channels", None)
+                }
+                if used_fps and not used_fps.issubset(set(best.footprints)):
+                    fp_ok = False
+
+        updates.append(
+            GdtfUpdateCandidate(
+                local_def=fdef,
+                remote_entry=best,
+                local_revision_date=local_date,
+                local_revision_text=local_text,
+                used_in_show=used_count,
+                footprint_compatible=fp_ok,
+            )
+        )
+
+    updates.sort(
+        key=lambda u: (
+            u.local_def.manufacturer.casefold(),
+            u.local_def.model.casefold(),
+        )
+    )
+    return updates

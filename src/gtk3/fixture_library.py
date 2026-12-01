@@ -230,7 +230,14 @@ class FixtureLibraryTab(Gtk.Box):
             _("Search and download fixtures from GDTF Share")
         )
         self.btn_gdtf_share.connect("clicked", self._on_gdtf_share_clicked)
-        tbar.attach(self.btn_gdtf_share, 0, 2, 2, 1)
+        tbar.attach(self.btn_gdtf_share, 0, 2, 1, 1)
+
+        self.btn_gdtf_updates = Gtk.Button(label=_("Updates…"))
+        self.btn_gdtf_updates.set_tooltip_text(
+            _("Check GDTF Share for updates to local fixtures")
+        )
+        self.btn_gdtf_updates.connect("clicked", self._on_gdtf_updates_clicked)
+        tbar.attach(self.btn_gdtf_updates, 1, 2, 1, 1)
 
         box.pack_start(tbar, False, False, 2)
         return box
@@ -1652,6 +1659,16 @@ class FixtureLibraryTab(Gtk.Box):
             self.refresh_catalog(select_key=(defn.manufacturer, defn.model))
 
         dialog = GdtfShareDialog(parent, self.app, on_imported=_on_imported)
+        dialog.run()
+        dialog.destroy()
+
+    def _on_gdtf_updates_clicked(self, _button: Gtk.Button) -> None:
+        from olc.gtk3.gdtf_updates_dialog import (  # pylint: disable=import-outside-toplevel
+            GdtfUpdatesDialog,
+        )
+
+        parent = self.app.window if self.app is not None else None
+        dialog = GdtfUpdatesDialog(parent, self.app, on_updated=self.refresh_catalog)
         dialog.run()
         dialog.destroy()
 

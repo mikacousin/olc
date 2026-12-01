@@ -21,9 +21,33 @@ from pathlib import Path
 from typing import Any, Optional
 
 from olc.core.action import Action
-from olc.devices.gdtf_share import GdtfShareEntry
+from olc.devices.fixture import FixtureDefinition, save_user_fixture
+from olc.devices.gdtf_share import (
+    GdtfShareEntry,
+    GdtfUpdateCandidate,
+    find_local_gdtf_updates,
+)
 
 GDTF_SHARE_IMPORT_TASK_ID = "gdtf_share.import"
+GDTF_SHARE_UPDATE_TASK_ID = "gdtf_share.update"
+
+
+def _stamp_gdtf_share_metadata(
+    defn: Any,  # noqa: ANN401
+    entry: Optional[GdtfShareEntry],
+    rid: int,
+) -> None:
+    """Persist GDTF Share revision metadata onto an imported FixtureDefinition."""
+    if not isinstance(defn, FixtureDefinition):
+        return
+    defn.gdtf_rid = int(rid)
+    if entry is not None:
+        if entry.last_modified > 0:
+            defn.gdtf_revision_date = int(entry.last_modified)
+        if entry.revision:
+            defn.gdtf_revision_text = entry.revision
+    save_user_fixture(defn)
+
 
 if typing.TYPE_CHECKING:
     from olc.core.app import CoreApplication
@@ -161,6 +185,7 @@ class GdtfShareDownloadAndImportAction(Action):
         defn: Any = self.app.action_registry.execute(
             "fixture.import_gdtf", str(gdtf_path)
         )
+        _stamp_gdtf_share_metadata(defn, self.entry, self.rid)
         self.app.emit("gdtf_share.fixture_imported", self.rid, str(gdtf_path))
         return defn
 
@@ -238,7 +263,9 @@ class GdtfShareDownloadBatchAction(Action):
                     range_start=0.70,
                     range_end=0.95,
                 )
-                self.app.action_registry.execute("fixture.import_gdtf", gpath)
+                defn = self.app.action_registry.execute("fixture.import_gdtf", gpath)
+                entry_obj = next((e for e in self.entries if e.rid == rid), None)
+                _stamp_gdtf_share_metadata(defn, entry_obj, rid)
                 self.app.emit("gdtf_share.fixture_imported", rid, gpath)
                 imported_count += 1
                 prog.update(
@@ -339,3 +366,80 @@ class GdtfShareResolveImportAction(Action):
                     GDTF_SHARE_IMPORT_TASK_ID,
                 )
         return suggestions
+
+
+class GdtfShareCheckUpdatesAction(Action):
+    """Check GDTF Share for newer revisions of locally installed GDTF fixtures."""
+
+    name = "gdtf_share.check_updates"
+    can_undo = False
+
+    def __init__(self, app: CoreApplication) -> None:
+        super().__init__(app)
+        self.force_refresh: bool = True
+        self.official_only: bool = True
+
+    def configure(
+        self,
+        force_refresh: bool = True,
+        official_only: bool = True,
+    ) -> None:
+        self.force_refresh = bool(force_refresh)
+        self.official_only = bool(official_only)
+
+    def execute(self) -> list[GdtfUpdateCandidate]:
+        with self.app.progress.start(
+            GDTF_SHARE_UPDATE_TASK_ID,
+            message="Checking GDTF Share for updates…",
+            phase="searching",
+        ) as prog:
+            catalog = self.app.gdtf_share.get_catalog(force_refresh=self.force_refresh)
+            updates = find_local_gdtf_updates(
+                self.app.lightshow.fixture_library,
+                catalog,
+                patch=self.app.lightshow.patch,
+                official_only=self.official_only,
+            )
+            msg = (
+                f"Found {len(updates)} GDTF update(s) available."
+                if updates
+                else "All local GDTF fixtures are up to date."
+            )
+            prog.finish(msg)
+        return updates
+
+
+class GdtfShareApplyUpdatesAction(Action):
+    """Download and apply selected GDTF Share updates with agnostic progress."""
+
+    name = "gdtf_share.apply_updates"
+    can_undo = False
+
+    def __init__(self, app: CoreApplication) -> None:
+        super().__init__(app)
+        self.candidates: list[GdtfUpdateCandidate] = []
+        self.dest_dir: Optional[Path] = None
+
+    def configure(
+        self,
+        candidates: list[GdtfUpdateCandidate],
+        dest_dir: Optional[str | Path] = None,
+    ) -> None:
+        self.candidates = list(candidates)
+        self.dest_dir = Path(dest_dir) if dest_dir is not None else None
+
+    def execute(self) -> int:
+        if not self.candidates:
+            return 0
+        entries = [c.remote_entry for c in self.candidates]
+        updated_raw = self.app.action_registry.execute(
+            "gdtf_share.download_and_import_batch",
+            entries,
+            None,
+            self.dest_dir,
+            GDTF_SHARE_UPDATE_TASK_ID,
+        )
+        updated = int(updated_raw) if isinstance(updated_raw, int) else 0
+        if updated > 0 and hasattr(self.app, "publish_patch"):
+            self.app.publish_patch()
+        return updated

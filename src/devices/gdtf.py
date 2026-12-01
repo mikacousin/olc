@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import base64
+import datetime
 import os
 import re
 import tempfile
@@ -282,7 +283,14 @@ class GdtfImporter:
         gdtf_obj = pygdtf.FixtureType(str(path))
         thumbnail = self._read_thumbnail(path)
         self.last_gobo_assets = self._read_wheel_gobos(path, gdtf_obj)
-        return self._adapt(gdtf_obj, thumbnail, gdtf_path=str(path.resolve()))
+        rev_date, rev_text = read_gdtf_revision_info(path)
+        return self._adapt(
+            gdtf_obj,
+            thumbnail,
+            gdtf_path=str(path.resolve()),
+            gdtf_revision_date=rev_date,
+            gdtf_revision_text=rev_text,
+        )
 
     def load_from_bytes(self, data: bytes) -> FixtureDefinition:
         """Load a .gdtf file from raw bytes."""
@@ -308,6 +316,8 @@ class GdtfImporter:
         thumbnail: Optional[bytes],
         *,
         gdtf_path: str = "",
+        gdtf_revision_date: int = 0,
+        gdtf_revision_text: str = "",
     ) -> FixtureDefinition:
         dmx_modes = [self._adapt_mode(m) for m in getattr(gdtf_obj, "dmx_modes", [])]
 
@@ -331,6 +341,8 @@ class GdtfImporter:
             color_profile=color_profile,
             gdtf_id=str(getattr(gdtf_obj, "fixture_type_id", None) or ""),
             gdtf_path=gdtf_path,
+            gdtf_revision_date=gdtf_revision_date,
+            gdtf_revision_text=gdtf_revision_text,
             thumbnail=thumbnail,
             notes=getattr(gdtf_obj, "description", None) or "",
         )
@@ -622,6 +634,47 @@ class GdtfImporter:
         except Exception:  # pylint: disable=broad-exception-caught
             pass
         return None
+
+
+def read_gdtf_revision_info(gdtf_path: str | Path) -> tuple[int, str]:
+    """Read the latest ``<Revision Date="..." Text="..."/>`` from a ``.gdtf`` file.
+
+    Returns:
+        ``(unix_timestamp, revision_text)``, or ``(0, "")`` if unavailable.
+    """
+    path = Path(gdtf_path)
+    if not path.is_file():
+        return (0, "")
+    try:
+        with zipfile.ZipFile(path) as zf:
+            names_lower = {n.lower(): n for n in zf.namelist()}
+            desc_name = names_lower.get("description.xml")
+            if desc_name is None:
+                return (0, "")
+            root = ET.fromstring(zf.read(desc_name))
+    except (OSError, zipfile.BadZipFile, ET.ParseError):
+        return (0, "")
+
+    best_ts = 0
+    best_text = ""
+    for rev in root.findall(".//Revisions/Revision"):
+        raw_date = (rev.get("Date") or "").strip()
+        raw_text = (rev.get("Text") or "").strip()
+        ts = 0
+        if raw_date:
+            iso = raw_date[:-1] + "+00:00" if raw_date.endswith("Z") else raw_date
+            try:
+                dt = datetime.datetime.fromisoformat(iso)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=datetime.timezone.utc)
+                ts = int(dt.timestamp())
+            except ValueError:
+                ts = 0
+        if ts >= best_ts:
+            best_ts = ts
+            if raw_text:
+                best_text = raw_text
+    return (best_ts, best_text)
 
 
 def extract_gdtf_geometry_payload(

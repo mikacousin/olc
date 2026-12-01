@@ -306,6 +306,9 @@ class FixtureDefinition:  # pylint: disable=too-many-instance-attributes
         color_profile: Optional[FixtureColorProfile] = None,
         gdtf_id: str = "",
         gdtf_path: str = "",
+        gdtf_rid: int = 0,
+        gdtf_revision_date: int = 0,
+        gdtf_revision_text: str = "",
         thumbnail: Optional[bytes] = None,
         notes: str = "",
         is_builtin: bool = False,
@@ -317,6 +320,9 @@ class FixtureDefinition:  # pylint: disable=too-many-instance-attributes
         self.color_profile = color_profile
         self.gdtf_id = gdtf_id
         self.gdtf_path = gdtf_path
+        self.gdtf_rid = int(gdtf_rid or 0)
+        self.gdtf_revision_date = int(gdtf_revision_date or 0)
+        self.gdtf_revision_text = str(gdtf_revision_text or "")
         self.thumbnail = thumbnail
         self.notes = notes
         self.is_builtin = bool(is_builtin)
@@ -387,6 +393,12 @@ class FixtureDefinition:  # pylint: disable=too-many-instance-attributes
         }
         if self.gdtf_path:
             result["gdtf_path"] = self.gdtf_path
+        if self.gdtf_rid:
+            result["gdtf_rid"] = self.gdtf_rid
+        if self.gdtf_revision_date:
+            result["gdtf_revision_date"] = self.gdtf_revision_date
+        if self.gdtf_revision_text:
+            result["gdtf_revision_text"] = self.gdtf_revision_text
         if self.color_profile is not None:
             result["color_profile"] = self.color_profile.to_dict()
         if self.thumbnail is not None:
@@ -418,6 +430,9 @@ class FixtureDefinition:  # pylint: disable=too-many-instance-attributes
             color_profile=color_profile,
             gdtf_id=str(data.get("gdtf_id", "")),
             gdtf_path=str(data.get("gdtf_path", "")),
+            gdtf_rid=int(data.get("gdtf_rid", 0) or 0),
+            gdtf_revision_date=int(data.get("gdtf_revision_date", 0) or 0),
+            gdtf_revision_text=str(data.get("gdtf_revision_text", "")),
             thumbnail=thumbnail,
             notes=str(data.get("notes", "")),
             is_builtin=bool(data.get("is_builtin", False)),
