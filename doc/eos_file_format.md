@@ -25,6 +25,7 @@ The `showdat.dat` file is a self-describing **little-endian** binary stream with
 ### 2.1 Header (4 bytes)
 
 The first 4 bytes form a little-endian `uint32` identifying the format version:
+- **`0x0000006b`** (`107`): observed on Eos **3.0.2.6** (legacy layout)
 - **`0x00000076`** (`118`): observed on Eos **3.2.3.19** and **3.2.10.36**
 - **`0x00000078`** (`120`): observed on Eos **3.3.6.60**
 
@@ -48,16 +49,16 @@ From byte `4` onwards, the stream is a sequence of typed elements prefixed by a 
 
 ## 3. Logical architecture of the root tree (`tree`)
 
-Once decoded, the stream produces a tree of `["OBJ", ver, ...]` containers at the root (`tree`):
+Once decoded, the stream produces a tree of `["OBJ", ver, ...]` containers at the root (`tree`). Eos 3.0.x (header `107`) uses a compact root layout shifted earlier than Eos 3.2/3.3:
 
-| Index `tree[i]` | Content |
-| :--- | :--- |
-| `tree[0]`, `tree[1]` | Internal resources / images. |
-| `tree[2]` | **Fixture personalities** (`Personalities`) and **Wheel** definitions (Gobo / Color / Effect Wheels). |
-| `tree[3]` | **Parameter types** (`ParamTypes`: `param_id ↔ name` table). |
-| `tree[4]` | System, network and FPE calibration configuration. |
-| `tree[5]` | **Patch** (channel → personality association, DMX address, label, 3D, gel). |
-| `tree[6..]` | Flat show objects: **Cue Lists**, **Cues**, **Palettes / Presets**, **Groups**, **Submasters**, **Macros**, **Snapshots**, **Magic Sheets**, **Curves**, **Effects**, **Show metadata**. |
+| Index (3.2 / 3.3) | Index (3.0.x, header `107`) | Content |
+| :--- | :--- | :--- |
+| `tree[0]`, `tree[1]` | `tree[0]` | Internal resources / images. |
+| `tree[2]` | `tree[1]` | **Fixture personalities** (`Personalities`) and **Wheel** definitions (Gobo / Color / Effect Wheels). |
+| `tree[3]` | `tree[2]` | **Parameter types** (`ParamTypes`: `param_id ↔ name` table). |
+| `tree[4]` | *(merged)* | System, network and FPE calibration configuration. |
+| `tree[5]` | `tree[3]` | **Patch** (channel → personality association, DMX address, label, 3D, gel). |
+| `tree[6..]` | `tree[4..]` | Flat show objects: **Cue Lists**, **Cues**, **Palettes / Presets**, **Groups**, **Submasters**, **Macros**, **Snapshots**, **Magic Sheets**, **Curves**, **Effects**, **Show metadata**. |
 
 Objects in `tree[6..]` are reliably discriminated by their **length**, their **`OBJ` version** and the structure of their first fields.
 
@@ -149,7 +150,7 @@ Each range block (`block`) associates:
 
 ### 4.3 `tree[5]` — Patch
 
-Each patched channel entry is a list of length **75** (Eos 3.2) or **78** (Eos 3.3).
+Each patched channel entry is a list of length **73** (Eos 3.0.x), **75** (Eos 3.2) or **78** (Eos 3.3).
 Template/header entries have a non-integer or `<= 0` `item[3]` and must be ignored.
 
 | Index | Content |
@@ -178,7 +179,7 @@ Template/header entries have a non-integer or `<= 0` `item[3]` and must be ignor
 | `item[4]` (`len == 27`) | Cue List label (`str`, or `0` / `None` if unnamed). |
 | `item[2]` (`len == 8`) | Playback start cue record: `item[2][2] / 10000.0` = start cue number, `item[2][3]` = target `cl_id`. |
 
-#### B. Cues (`len == 31`)
+#### B. Cues (`len == 30` or `31`)
 
 | Index | Content |
 | :--- | :--- |
@@ -212,7 +213,7 @@ In `item[22]` (Cues) as in `item[6]` (Palettes), a channel's parameters use an a
 | :--- | :--- | :--- |
 | **Group** | `len == 4`, `item[2]` list | `num = item[2][2] / 10000.0`, `label = item[2][3]`, channels in `item[3][6:]`. |
 | **Curve** | `len == 5` | Numeric identifier, label and `(x, y)` point table of the response curve. |
-| **Palette / Preset** | `len == 10`, `item[5]` and `item[6]` lists | `num = item[5][2] / 10000.0`, `label = item[5][3]`, per-channel levels and cloning in `item[6]` (same format as `cue[22]`, `v_node` at `val_obj[2][2]`), and **By-Type** channels in `item[7]`. |
+| **Palette / Preset** | `len == 10` (3.2/3.3: `item[5]`, `item[6]`, `item[7]`) or `len == 9` (3.0.x: `item[4]`, `item[5]`, `item[6]`) | `num = hdr[2] / 10000.0`, `label = hdr[3]`, per-channel levels and cloning in `ch_block` (same format as `cue[22]`, `v_node` at `val_obj[2][2]`), and **By-Type** channels in `bt_block`. |
 | **Submaster** | `len == 21` | Header `[2]` (`num`, `label`), static levels in `item[16]`, optional embedded effect in `item[17]` (channels) + `item[18]` (`eff_num * 10000`, `size`/`rate` in `%`) mapped to `FaderType.EFFECT`, and multi-width controls in `item[19][19]` (`ctrl_k[2]` = `1` Rate / `2` Size, `ctrl_k[6..7]` = `min_pct..max_pct`). |
 | **FaderConfig** | `len in (37, 39)`, `item[2] == 30` | Summary of the first 30 pages (`item[3..32]`, 10 slots `['OBJ', 1, target_id, target_type]`) + full `$FaderDef` table in `item[-1]` (triplets `(idx, meta, target)` from index `10`, `fader_num = meta[2][2] + 1`, width in `meta[19][19][3]`, `target[2]` = `2` Submaster / `7` CueList / `30` GrandMaster → `FaderType.MAIN`, supporting pages `1..100`). |
 | **Show metadata** | `len == 11`, `item[0] == "OBJ"`, `item[1] == 1` | `item[5]` = show title, `item[6]` = creation date, `item[7]` = modification date. |

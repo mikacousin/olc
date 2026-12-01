@@ -2177,3 +2177,126 @@ def test_esf3d_multi_width_effect_faders(tmp_path: pathlib.Path) -> None:
     assert f3.max_scale == pytest.approx(4.0)
     assert f3.level == pytest.approx(0.5)
     assert f3.text.endswith("Size")
+
+
+def test_esf3d_legacy_eos_30_layout_parity(tmp_path: pathlib.Path) -> None:
+    """Eos 3.0.x legacy layout (header 107, tree[1..3], cue 30, pal 9) matches 3.2."""
+    import copy
+
+    from olc.files.eos.parser import (
+        _LAYOUT_LEGACY,
+        _LAYOUT_MODERN,
+        _detect_tree_layout,
+    )
+    from olc.show.palette import PaletteCategory, PaletteMode
+
+    with zipfile.ZipFile(DATA_DIR / "eos_sample_32.esf3d", "r") as zf:
+        header, modern_tree = decode_showdat(zf.read("showdat.dat"))
+
+    # Add a By-Type block on the first palette so both modern & legacy test it
+    for it in modern_tree[6:]:
+        if (
+            isinstance(it, list)
+            and len(it) == 10
+            and isinstance(it[5], list)
+            and isinstance(it[6], list)
+            and len(it[6]) >= 6
+            and isinstance(it[6][3], int)
+            and it[6][3] > 0
+        ):
+            ref_ch = it[6][3]
+            it[7] = [
+                "OBJ",
+                0,
+                1,
+                ref_ch,
+                0,
+                [
+                    "OBJ",
+                    0,
+                    0,
+                    ["OBJ", 1, ref_ch, "00000000-0000-0000-0000-000000000000 ", 0],
+                ],
+                0,
+                ["OBJ", 0, 0],
+            ]
+            break
+
+    modern_path = tmp_path / "modern_ref.esf3d"
+    with zipfile.ZipFile(modern_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("showdat.dat", encode_showdat(header, modern_tree))
+
+    # Convert modern_tree -> legacy 3.0.x layout (header 107)
+    legacy_patch = [
+        (row[:73] if isinstance(row, list) and len(row) >= 75 else copy.deepcopy(row))
+        for row in modern_tree[5]
+    ]
+    legacy_objects: list[object] = []
+    for it in modern_tree[6:]:
+        obj = copy.deepcopy(it)
+        if isinstance(obj, list) and len(obj) == 31:
+            obj = obj[:30]
+        elif (
+            isinstance(obj, list)
+            and len(obj) == 10
+            and isinstance(obj[5], list)
+            and isinstance(obj[6], list)
+        ):
+            obj = obj[:2] + obj[3:]
+            assert len(obj) == 9
+        legacy_objects.append(obj)
+
+    legacy_tree = [
+        copy.deepcopy(modern_tree[0]),
+        copy.deepcopy(modern_tree[2]),
+        copy.deepcopy(modern_tree[3]),
+        legacy_patch,
+        *legacy_objects,
+    ]
+    assert _detect_tree_layout(header, modern_tree) == _LAYOUT_MODERN
+    assert _detect_tree_layout(107, legacy_tree) == _LAYOUT_LEGACY
+    assert _detect_tree_layout(118, legacy_tree) == _LAYOUT_LEGACY
+
+    legacy_path = tmp_path / "legacy_30.esf3d"
+    with zipfile.ZipFile(legacy_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("showdat.dat", encode_showdat(107, legacy_tree))
+
+    show_mod = LightShow()
+    ImportFile(show_mod, modern_path, FileType.ESF3D).parse_sync()
+
+    show_leg = LightShow()
+    ImportFile(show_leg, legacy_path, FileType.ESF3D).parse_sync()
+
+    assert set(show_leg.patch.devices.keys()) == set(show_mod.patch.devices.keys())
+    for dev_id, mod_dev in show_mod.patch.devices.items():
+        leg_dev = show_leg.patch.devices[dev_id]
+        assert leg_dev.universe == mod_dev.universe
+        assert leg_dev.address == mod_dev.address
+        assert leg_dev.model == mod_dev.model
+
+    mod_cues = [s.cue.number for s in show_mod.main_playback.steps if s.cue is not None]
+    leg_cues = [s.cue.number for s in show_leg.main_playback.steps if s.cue is not None]
+    assert leg_cues == mod_cues and len(leg_cues) > 0
+
+    for cat in (
+        PaletteCategory.INTENSITY,
+        PaletteCategory.FOCUS,
+        PaletteCategory.COLOR,
+        PaletteCategory.BEAM,
+        PaletteCategory.PRESET,
+    ):
+        mod_pals = {p.number: p.mode for p in show_mod.palettes.list_by_category(cat)}
+        leg_pals = {p.number: p.mode for p in show_leg.palettes.list_by_category(cat)}
+        assert leg_pals == mod_pals
+
+    assert any(
+        p.mode is PaletteMode.BY_TYPE
+        for cat in (
+            PaletteCategory.INTENSITY,
+            PaletteCategory.FOCUS,
+            PaletteCategory.COLOR,
+            PaletteCategory.BEAM,
+            PaletteCategory.PRESET,
+        )
+        for p in show_leg.palettes.list_by_category(cat)
+    )

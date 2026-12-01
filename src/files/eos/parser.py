@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 import pathlib
 import zipfile
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from olc.define import (
     MAX_ALLOWED_FADER_PAGES,
@@ -891,6 +891,42 @@ def _parse_fader_config(
     return slots
 
 
+class _TreeLayout(NamedTuple):
+    """Root ``showdat.dat`` tree indices for personalities, params, patch, objects."""
+
+    pers: int
+    params: int
+    patch: int
+    objects: int
+
+
+_LAYOUT_MODERN = _TreeLayout(pers=2, params=3, patch=5, objects=6)
+_LAYOUT_LEGACY = _TreeLayout(pers=1, params=2, patch=3, objects=4)
+
+
+def _has_patch_rows(node: object) -> bool:
+    """Return True if *node* looks like an Eos patch container."""
+    if not isinstance(node, list):
+        return False
+    return any(
+        isinstance(row, list)
+        and len(row) >= 40
+        and isinstance(row[3], int)
+        and row[3] > 0
+        and isinstance(row[5], str)
+        for row in node
+    )
+
+
+def _detect_tree_layout(header: int, tree: list[Any]) -> _TreeLayout:
+    """Detect whether *tree* uses the Eos 3.0.x (legacy) or 3.2/3.3 (modern) layout."""
+    if header <= 107:
+        return _LAYOUT_LEGACY
+    if len(tree) > 5 and _has_patch_rows(tree[3]) and not _has_patch_rows(tree[5]):
+        return _LAYOUT_LEGACY
+    return _LAYOUT_MODERN
+
+
 class Esf3dParser:
     """Parser for native ETC Eos ``.esf3d`` / ``.esf2`` binary showfiles."""
 
@@ -919,16 +955,17 @@ class Esf3dParser:
                 zf.read("working.a3d") if "working.a3d" in zf.namelist() else b""
             )
 
-        _header, tree = decode_showdat(showdat_bytes)
+        header, tree = decode_showdat(showdat_bytes)
+        layout = _detect_tree_layout(header, tree)
         a3d_patch = parse_working_a3d_patch(a3d_bytes)
         a3d_scenery = parse_working_a3d_scenery(a3d_bytes)
         a3d_stage = parse_working_a3d_scene_info(a3d_bytes)
 
-        tree3 = tree[3] if len(tree) > 3 else []
-        param_names = parse_param_types(tree3)
-        param_categories = parse_param_categories(tree3)
+        param_tree = tree[layout.params] if len(tree) > layout.params else []
+        param_names = parse_param_types(param_tree)
+        param_categories = parse_param_categories(param_tree)
         personalities = parse_personalities(
-            tree[2] if len(tree) > 2 else [], param_names
+            tree[layout.pers] if len(tree) > layout.pers else [], param_names
         )
 
         # Register FixtureDefinitions from tree[2], optionally enriched via local GDTF
@@ -961,12 +998,12 @@ class Esf3dParser:
             data["fixture_definitions"].append(fdef_dict)
 
         # Parse Show Metadata
-        self._parse_metadata(tree, data)
+        self._parse_metadata(tree, data, start_idx=layout.objects)
 
-        # Parse Patch (tree[5])
+        # Parse Patch (tree[5] modern / tree[3] legacy)
         pending_props: dict[int, float] = {}
         ch_personalities = self._parse_patch(
-            tree[5] if len(tree) > 5 else [],
+            tree[layout.patch] if len(tree) > layout.patch else [],
             personalities,
             fdef_by_guid,
             a3d_patch,
@@ -974,9 +1011,9 @@ class Esf3dParser:
             pending_props=pending_props,
         )
 
-        # Parse Cues, Groups, Palettes from tree[6:]
+        # Parse Cues, Groups, Palettes from tree[layout.objects:]
         self._parse_show_objects(
-            tree[6:] if len(tree) > 6 else [],
+            tree[layout.objects :] if len(tree) > layout.objects else [],
             ch_personalities,
             param_names,
             param_categories,
@@ -1015,8 +1052,10 @@ class Esf3dParser:
                 self.imported.select_data()
 
     @staticmethod
-    def _parse_metadata(tree: list[Any], data: dict[str, Any]) -> None:
-        for item in tree[6:]:
+    def _parse_metadata(
+        tree: list[Any], data: dict[str, Any], start_idx: int = 6
+    ) -> None:
+        for item in tree[start_idx:]:
             if (
                 isinstance(item, list)
                 and len(item) == 11
@@ -1339,9 +1378,9 @@ class Esf3dParser:
                 cuelist_start_cues[item[2][2] / 10000.0] = item[2][3]
                 continue
 
-            # Cue: len == 31, item[2] is ['OBJ', 1, cue_num*10000, label, ...]
+            # Cue: len == 31 (Eos 3.2/3.3) or 30 (Eos 3.0.x), item[2] is header
             if (
-                len(item) == 31
+                len(item) in (30, 31)
                 and isinstance(item[2], list)
                 and len(item[2]) >= 4
                 and isinstance(item[2][2], int)
@@ -1485,22 +1524,27 @@ class Esf3dParser:
                         "channels": list(dict.fromkeys(channels)),
                     }
 
-            # Palette / Preset: len == 10, item[5] header, item[6] channel params
+            # Palette / Preset: len == 10 (Eos 3.2/3.3, hdr [5], ch [6], bt [7])
+            # or len == 9 (Eos 3.0.x, hdr [4], ch [5], bt [6])
             elif (
-                len(item) == 10
-                and isinstance(item[5], list)
-                and len(item[5]) >= 4
-                and isinstance(item[5][2], int)
-                and isinstance(item[6], list)
-                and len(item[6]) >= 5
+                len(item) in (9, 10)
+                and isinstance(item[len(item) - 5], list)
+                and len(item[len(item) - 5]) >= 4
+                and isinstance(item[len(item) - 5][2], int)
+                and isinstance(item[len(item) - 4], list)
+                and len(item[len(item) - 4]) >= 5
             ):
-                pal_num = item[5][2] / 10000.0
-                label = str(item[5][3]) if isinstance(item[5][3], str) else ""
+                hdr_idx = len(item) - 5
+                pal_hdr = item[hdr_idx]
+                pal_ch_block = item[hdr_idx + 1]
+                pal_bt_block = item[hdr_idx + 2]
+                pal_num = pal_hdr[2] / 10000.0
+                label = str(pal_hdr[3]) if isinstance(pal_hdr[3], str) else ""
                 raw_by_ch: dict[int, dict[int, float]] = {}
                 pal_channels: dict[int, float] = {}
                 pal_dev_vals: dict[int, dict[str, Any]] = {}
 
-                for channels, ch_obj in _iter_eos_channel_blocks(item[6]):
+                for channels, ch_obj in _iter_eos_channel_blocks(pal_ch_block):
                     raw_p = _parse_eos_channel_params(ch_obj, channels[0])
                     if raw_p:
                         for ch in channels:
@@ -1524,7 +1568,7 @@ class Esf3dParser:
                         "channels": pal_channels,
                         "device_values": pal_dev_vals,
                     }
-                    by_type_chs = _parse_palette_by_type_channels(item[7])
+                    by_type_chs = _parse_palette_by_type_channels(pal_bt_block)
                     if by_type_chs:
                         bt_ch: dict[str, float] = {}
                         bt_vals: dict[str, dict[str, Any]] = {}
