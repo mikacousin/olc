@@ -69,6 +69,29 @@ def test_extract_gdtf_geometry_payload_standard_and_high(tmp_path: Path) -> None
     assert base64.b64decode(hi["models_glb"]["base"]) == b"glTF_HIGH_BYTES"
 
 
+def test_extract_gdtf_geometry_payload_3ds_fallback(tmp_path: Path) -> None:
+    """When models/gltf/ has no GLB, falls back to models/3ds/<stem>.3ds."""
+    gdtf_file = tmp_path / "fresnel_1_1.gdtf"
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GDTF DataVersion="1.1">
+  <FixtureType Name="CameoFresnel">
+    <Models>
+      <Model Name="Body" Length="0.25" Width="0.25" Height="0.3"
+             PrimitiveType="Undefined" File="body"/>
+    </Models>
+  </FixtureType>
+</GDTF>"""
+    with zipfile.ZipFile(gdtf_file, "w") as zf:
+        zf.writestr("description.xml", xml)
+        zf.writestr("models/3ds/body.3ds", b"\x4d\x4d\x06\x00\x00\x00")
+
+    payload = extract_gdtf_geometry_payload(gdtf_file, quality="standard")
+    assert payload is not None
+    assert base64.b64decode(payload["models_glb"]["body"]) == (
+        b"\x4d\x4d\x06\x00\x00\x00"
+    )
+
+
 def test_viz_command_get_gdtf_geometry_and_gdtf_path_roundtrip(tmp_path: Path) -> None:
     """CoreApplication serves GDTF 3D geometry via get_gdtf_geometry command."""
     gdtf_file = tmp_path / "spot.gdtf"

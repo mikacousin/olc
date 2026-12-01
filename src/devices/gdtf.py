@@ -672,15 +672,24 @@ def extract_gdtf_geometry_payload(
             )
             models_glb: dict[str, str] = {}
             for stem in file_stems:
-                clean = stem[:-4] if stem.lower().endswith(".glb") else stem
+                low = stem.lower()
+                if low.endswith(".glb") or low.endswith(".3ds"):
+                    clean = stem[:-4]
+                else:
+                    clean = stem
+                found_entry: Optional[str] = None
                 for folder in folders:
                     cand = f"{folder}/{clean}.glb".lower()
                     actual = names_lower.get(cand)
                     if actual is not None:
-                        models_glb[stem] = base64.b64encode(zf.read(actual)).decode(
-                            "ascii"
-                        )
+                        found_entry = actual
                         break
+                if found_entry is None:
+                    found_entry = names_lower.get(f"models/3ds/{clean}.3ds".lower())
+                if found_entry is not None:
+                    models_glb[stem] = base64.b64encode(zf.read(found_entry)).decode(
+                        "ascii"
+                    )
 
             return {
                 "ok": True,

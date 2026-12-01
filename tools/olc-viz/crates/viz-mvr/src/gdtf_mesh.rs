@@ -482,6 +482,112 @@ pub fn decode_glb(bytes: &[u8]) -> Result<RawMesh, GdtfMeshError> {
     Ok(out)
 }
 
+/// Decode an Autodesk `.3ds` binary mesh (used by GDTF 1.0/1.1 archives) into a
+/// Z-up [`RawMesh`].
+pub fn decode_3ds(bytes: &[u8]) -> Result<RawMesh, GdtfMeshError> {
+    if bytes.len() < 6 || u16::from_le_bytes([bytes[0], bytes[1]]) != 0x4D4D {
+        return Err(GdtfMeshError::Glb("Invalid 3DS magic header".into()));
+    }
+
+    let mut out = RawMesh::default();
+
+    fn parse_chunks(data: &[u8], mut pos: usize, end: usize, out: &mut RawMesh, obj_base: &mut u32) {
+        while pos + 6 <= end && pos + 6 <= data.len() {
+            let id = u16::from_le_bytes([data[pos], data[pos + 1]]);
+            let len = u32::from_le_bytes([
+                data[pos + 2],
+                data[pos + 3],
+                data[pos + 4],
+                data[pos + 5],
+            ]) as usize;
+            if len < 6 || pos + len > end || pos + len > data.len() {
+                break;
+            }
+            let body_start = pos + 6;
+            let chunk_end = pos + len;
+            match id {
+                0x4D4D | 0x3D3D => {
+                    parse_chunks(data, body_start, chunk_end, out, obj_base);
+                }
+                0x4000 => {
+                    // Object block starts with a null-terminated ASCII name
+                    let mut p = body_start;
+                    while p < chunk_end && data[p] != 0 {
+                        p += 1;
+                    }
+                    if p < chunk_end {
+                        parse_chunks(data, p + 1, chunk_end, out, obj_base);
+                    }
+                }
+                0x4100 => {
+                    *obj_base = out.vertices.len() as u32;
+                    parse_chunks(data, body_start, chunk_end, out, obj_base);
+                }
+                0x4110 => {
+                    // Vertex list: u16 count, then count * 3 * f32
+                    if body_start + 2 <= chunk_end {
+                        let count =
+                            u16::from_le_bytes([data[body_start], data[body_start + 1]]) as usize;
+                        let mut p = body_start + 2;
+                        for _ in 0..count {
+                            if p + 12 > chunk_end {
+                                break;
+                            }
+                            let x = f32::from_le_bytes(data[p..p + 4].try_into().unwrap());
+                            let y = f32::from_le_bytes(data[p + 4..p + 8].try_into().unwrap());
+                            let z = f32::from_le_bytes(data[p + 8..p + 12].try_into().unwrap());
+                            out.vertices.push([x, y, z]);
+                            p += 12;
+                        }
+                    }
+                }
+                0x4120 if body_start + 2 <= chunk_end => {
+                    // Face list: u16 count, then count * (3 * u16 indices + u16 flags)
+                    let count =
+                        u16::from_le_bytes([data[body_start], data[body_start + 1]]) as usize;
+                    let mut p = body_start + 2;
+                    let base = *obj_base;
+                    let max_v = out.vertices.len() as u32;
+                    for _ in 0..count {
+                        if p + 8 > chunk_end {
+                            break;
+                        }
+                        let a = base + u16::from_le_bytes([data[p], data[p + 1]]) as u32;
+                        let b = base + u16::from_le_bytes([data[p + 2], data[p + 3]]) as u32;
+                        let c = base + u16::from_le_bytes([data[p + 4], data[p + 5]]) as u32;
+                        if a < max_v && b < max_v && c < max_v {
+                            out.indices.extend_from_slice(&[a, b, c]);
+                        }
+                        p += 8;
+                    }
+                }
+                _ => {}
+            }
+            pos = chunk_end;
+        }
+    }
+
+    let mut obj_base = 0u32;
+    parse_chunks(bytes, 0, bytes.len(), &mut out, &mut obj_base);
+    if out.vertices.is_empty() || out.indices.is_empty() {
+        return Err(GdtfMeshError::Glb("3DS file contains no triangles".into()));
+    }
+    out.normals = compute_smooth_normals(&out.vertices, &out.indices);
+    Ok(out)
+}
+
+fn decode_mesh_auto(bytes: &[u8]) -> Result<RawMesh, GdtfMeshError> {
+    if bytes.len() >= 4 && &bytes[0..4] == b"glTF" {
+        decode_glb(bytes)
+    } else if bytes.len() >= 6 && u16::from_le_bytes([bytes[0], bytes[1]]) == 0x4D4D {
+        decode_3ds(bytes)
+    } else {
+        Err(GdtfMeshError::Glb(
+            "Unsupported 3D mesh format (expected GLB or 3DS)".into(),
+        ))
+    }
+}
+
 #[derive(Clone, Debug)]
 struct GdtfModelDef {
     file: String,
@@ -840,8 +946,8 @@ pub fn parse_gdtf_model_with_limit(
                     let raw_opt = if !mdef.file.is_empty() {
                         let base_mesh = if let Some(cached) = glb_cache.get(&mdef.file) {
                             Some(cached.clone())
-                        } else if let Some(glb_bytes) = models_glb.get(&mdef.file) {
-                            let decoded = decode_glb(glb_bytes)?;
+                        } else if let Some(mesh_bytes) = models_glb.get(&mdef.file) {
+                            let decoded = decode_mesh_auto(mesh_bytes)?;
                             glb_cache.insert(mdef.file.clone(), decoded.clone());
                             Some(decoded)
                         } else {
@@ -856,7 +962,10 @@ pub fn parse_gdtf_model_with_limit(
                             );
                             m
                         })
-                    } else if prim_low == "cylinder" || prim_low == "conventional" {
+                    } else if prim_low == "cylinder"
+                        || prim_low == "conventional"
+                        || prim_low == "conventional1_1"
+                    {
                         Some(build_primitive_cylinder(
                             mdef.length,
                             mdef.width,
@@ -865,8 +974,12 @@ pub fn parse_gdtf_model_with_limit(
                         ))
                     } else if prim_low == "cube"
                         || prim_low == "base"
+                        || prim_low == "base1_1"
                         || prim_low == "yoke"
                         || prim_low == "head"
+                        || prim_low == "scanner"
+                        || prim_low == "scanner1_1"
+                        || prim_low == "sphere"
                     {
                         Some(build_primitive_box(mdef.length, mdef.width, mdef.height))
                     } else {
@@ -903,7 +1016,9 @@ pub fn parse_gdtf_model_with_limit(
         buf.clear();
     }
 
-    if out.parts.is_empty() {
+    // Require at least one structural body part (avoid rendering only a floating lens disk)
+    let has_body = out.parts.iter().any(|p| p.role != PartRole::Lens);
+    if out.parts.is_empty() || !has_body {
         return Err(GdtfMeshError::EmptyModel);
     }
     Ok(out)
@@ -1045,5 +1160,57 @@ mod tests {
         assert!((mesh.vertices[1][2] - 0.2085).abs() < 1e-5);
         // Pivot at origin stays at (0, 0, 0)
         assert_eq!(mesh.vertices[2], [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn decode_3ds_parses_vertices_and_faces() {
+        fn chunk(id: u16, body: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(6 + body.len());
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&((6 + body.len()) as u32).to_le_bytes());
+            out.extend_from_slice(body);
+            out
+        }
+        let mut vbody = Vec::new();
+        vbody.extend_from_slice(&3u16.to_le_bytes());
+        for p in [[0.0f32, 0.0, 0.0], [100.0, 0.0, 0.0], [0.0, 100.0, 50.0]] {
+            for f in p {
+                vbody.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        let mut fbody = Vec::new();
+        fbody.extend_from_slice(&1u16.to_le_bytes());
+        for i in [0u16, 1, 2, 0] {
+            fbody.extend_from_slice(&i.to_le_bytes());
+        }
+        let mut trimesh = Vec::new();
+        trimesh.extend_from_slice(&chunk(0x4110, &vbody));
+        trimesh.extend_from_slice(&chunk(0x4120, &fbody));
+        let mut obj_body = b"Body\0".to_vec();
+        obj_body.extend_from_slice(&chunk(0x4100, &trimesh));
+        let editor = chunk(0x3D3D, &chunk(0x4000, &obj_body));
+        let main = chunk(0x4D4D, &editor);
+
+        let mesh = decode_3ds(&main).expect("valid 3DS");
+        assert_eq!(mesh.vertices.len(), 3);
+        assert_eq!(mesh.indices, vec![0, 1, 2]);
+        assert!((mesh.vertices[2][2] - 50.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn lens_only_model_returns_empty_to_trigger_procedural_fallback() {
+        let xml = r#"<GDTF DataVersion="1.1"><FixtureType Name="LensOnly">
+          <Models>
+            <Model Name="Body" Length="0.3" Width="0.2" Height="0.2" PrimitiveType="Undefined" File="missing_mesh"/>
+            <Model Name="Beam" Length="0.15" Width="0.15" Height="0.01" PrimitiveType="Cylinder" File=""/>
+          </Models>
+          <Geometries>
+            <Geometry Name="Body" Model="Body">
+              <Beam Name="Beam" Model="Beam"/>
+            </Geometry>
+          </Geometries>
+        </FixtureType></GDTF>"#;
+        let err = parse_gdtf_model(xml, &HashMap::new()).unwrap_err();
+        assert!(matches!(err, GdtfMeshError::EmptyModel));
     }
 }
