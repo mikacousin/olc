@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use pdf::{build_pdf_document, FontKind, PdfPageCanvas, TextAlign};
-use viz_core::{Fixture, FixtureModel3D, FixtureType, Paper, Patch, SceneryMesh, View};
+use viz_core::{Fixture, FixtureModel3D, FixtureShape, Paper, Patch, SceneryMesh, View};
 
 pub use footprint::{compute_model_footprint, convex_hull_2d, ModelFootprint2D};
 pub use pdf::MM_TO_PT;
@@ -602,39 +602,162 @@ fn fixture_angle_deg(f: &Fixture, proj: PlanProjection) -> f32 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_symbol<C: VectorCanvas>(
     canvas: &mut C,
-    ftype: FixtureType,
+    shape: FixtureShape,
     cx: f32,
     cy: f32,
     angle_deg: f32,
     r: f32,
+    beam_ratio: f32,
+    beam_rot_deg: f32,
     fill: &str,
 ) {
+    if shape == FixtureShape::Par64 {
+        draw_par64_symbol(canvas, cx, cy, angle_deg, r, beam_ratio, beam_rot_deg, fill);
+        return;
+    }
     canvas.push_local(cx, cy, angle_deg);
-    match ftype {
-        FixtureType::MovingHead => {
+    match shape {
+        FixtureShape::Par64 => unreachable!(),
+        FixtureShape::Pc => {
+            canvas.polygon(
+                &[
+                    (-r * 0.58, -r * 0.78),
+                    (r * 0.58, -r * 0.78),
+                    (r * 0.66, r * 0.56),
+                    (-r * 0.66, r * 0.56),
+                ],
+                Some(fill),
+                Some(("#1c1e24", 0.35)),
+                true,
+            );
+            // Smooth convex lens arc
+            let steps = 8usize;
+            let mut prev = (-r * 0.54, r * 0.56);
+            for i in 1..=steps {
+                let t = i as f32 / steps as f32;
+                let cur = (
+                    -r * 0.54 + r * 1.08 * t,
+                    r * 0.56 + (t * std::f32::consts::PI).sin() * r * 0.24,
+                );
+                canvas.local_line(prev.0, prev.1, cur.0, cur.1, "#1c1e24", 0.32);
+                prev = cur;
+            }
+            canvas.local_line(-r * 0.76, r * 0.82, r * 0.76, r * 0.82, "#1c1e24", 0.45);
+        }
+        FixtureShape::Fresnel => {
+            canvas.local_rect(
+                -r * 0.66,
+                -r * 0.72,
+                r * 1.32,
+                r * 1.34,
+                Some(fill),
+                Some(("#1c1e24", 0.35)),
+            );
+            for (y_off, half_w) in [(0.14f32, 0.50f32), (0.34, 0.40), (0.52, 0.26)] {
+                canvas.local_line(
+                    -r * half_w,
+                    r * y_off,
+                    r * half_w,
+                    r * y_off,
+                    "#1c1e24",
+                    0.22,
+                );
+            }
+            canvas.local_line(-r * 0.80, r * 0.78, r * 0.80, r * 0.78, "#1c1e24", 0.45);
+        }
+        FixtureShape::Profile => {
+            canvas.polygon(
+                &[
+                    (-r * 0.42, -r * 1.05),
+                    (r * 0.42, -r * 1.05),
+                    (r * 0.56, -r * 0.18),
+                    (-r * 0.56, -r * 0.18),
+                ],
+                Some(fill),
+                Some(("#1c1e24", 0.35)),
+                true,
+            );
+            canvas.local_rect(
+                -r * 0.58,
+                -r * 0.18,
+                r * 1.16,
+                r * 0.32,
+                Some(fill),
+                Some(("#1c1e24", 0.35)),
+            );
+            canvas.local_line(-r * 0.84, -r * 0.02, -r * 0.58, -r * 0.02, "#1c1e24", 0.30);
+            canvas.local_line(r * 0.58, -r * 0.02, r * 0.84, -r * 0.02, "#1c1e24", 0.30);
+            canvas.polygon(
+                &[
+                    (-r * 0.38, r * 0.14),
+                    (r * 0.38, r * 0.14),
+                    (r * 0.34, r * 1.02),
+                    (-r * 0.34, r * 1.02),
+                ],
+                Some(fill),
+                Some(("#1c1e24", 0.35)),
+                true,
+            );
+            canvas.local_line(-r * 0.54, r * 1.08, r * 0.54, r * 1.08, "#1c1e24", 0.45);
+        }
+        FixtureShape::Blinder4 => {
+            canvas.local_rect(
+                -r * 1.05,
+                -r * 0.46,
+                r * 2.10,
+                r * 0.92,
+                Some(fill),
+                Some(("#1c1e24", 0.35)),
+            );
+            for x in [-0.525f32, 0.0, 0.525] {
+                canvas.local_line(r * x, -r * 0.46, r * x, r * 0.46, "#1c1e24", 0.22);
+            }
+            canvas.local_line(-r * 1.05, 0.0, r * 1.05, 0.0, "#1c1e24", 0.22);
+            canvas.local_line(-r * 1.05, r * 0.46, r * 1.05, r * 0.46, "#1c1e24", 0.45);
+        }
+        FixtureShape::LedBar => {
+            canvas.local_rect(
+                -r * 1.55,
+                -r * 0.26,
+                r * 3.10,
+                r * 0.52,
+                Some(fill),
+                Some(("#1c1e24", 0.35)),
+            );
+            for i in 0..6 {
+                let lx = -1.25 + (i as f32) * 0.50;
+                canvas.circle(r * lx, r * 0.02, r * 0.14, None, Some(("#1c1e24", 0.22)), true);
+            }
+            canvas.local_line(-r * 1.55, r * 0.26, r * 1.55, r * 0.26, "#1c1e24", 0.45);
+        }
+        FixtureShape::Strobe => {
+            canvas.local_rect(
+                -r * 1.05,
+                -r * 0.48,
+                r * 2.10,
+                r * 0.96,
+                Some(fill),
+                Some(("#1c1e24", 0.35)),
+            );
+            canvas.local_line(-r * 1.05, r * 0.48, r * 1.05, r * 0.48, "#1c1e24", 0.45);
+            canvas.local_line(-r * 0.18, -r * 0.32, r * 0.16, -r * 0.02, "#1c1e24", 0.28);
+            canvas.local_line(r * 0.16, -r * 0.02, -r * 0.12, r * 0.04, "#1c1e24", 0.28);
+            canvas.local_line(-r * 0.12, r * 0.04, r * 0.22, r * 0.34, "#1c1e24", 0.28);
+        }
+        FixtureShape::MovingHead => {
             let s = r * 0.85;
             canvas.local_rect(-s, -s, s * 2.0, s * 2.0, Some(fill), Some(("#1c1e24", 0.35)));
             canvas.circle(0.0, 0.0, r * 0.55, None, Some(("#1c1e24", 0.30)), true);
             canvas.local_line(0.0, 0.0, 0.0, r * 1.15, "#1c1e24", 0.35);
         }
-        FixtureType::LedPar => {
+        FixtureShape::LedPar => {
             canvas.circle(0.0, 0.0, r * 0.85, Some(fill), Some(("#1c1e24", 0.35)), true);
             canvas.local_line(-r * 0.55, r * 0.45, r * 0.55, r * 0.45, "#1c1e24", 0.30);
         }
-        FixtureType::Strobe => {
-            canvas.local_rect(
-                -r * 1.1,
-                -r * 0.45,
-                r * 2.2,
-                r * 0.9,
-                Some(fill),
-                Some(("#1c1e24", 0.35)),
-            );
-            canvas.local_line(-r * 0.8, 0.0, r * 0.8, 0.0, "#1c1e24", 0.30);
-        }
-        FixtureType::Laser => {
+        FixtureShape::Laser => {
             canvas.local_rect(
                 -r * 0.7,
                 -r * 0.7,
@@ -650,7 +773,7 @@ fn draw_symbol<C: VectorCanvas>(
                 true,
             );
         }
-        FixtureType::Dimmer | FixtureType::Generic => {
+        FixtureShape::Generic => {
             canvas.polygon(
                 &[
                     (-r * 0.45, -r * 0.95),
@@ -975,9 +1098,10 @@ fn draw_plan_sheet<C: VectorCanvas>(
         let angle = fixture_angle_deg(f, opts.projection);
         if let Some(fp) = f.gdtf.as_deref().and_then(|g| footprints.get(g)) {
             draw_footprint_symbol(canvas, fp, cx, cy, angle, mm_per_m, fill);
-        } else if f.is_par64() {
-            draw_par64_symbol(
+        } else {
+            draw_symbol(
                 canvas,
+                f.shape(),
                 cx,
                 cy,
                 angle,
@@ -986,8 +1110,6 @@ fn draw_plan_sheet<C: VectorCanvas>(
                 f.beam_rotation,
                 fill,
             );
-        } else {
-            draw_symbol(canvas, f.fixture_type, cx, cy, angle, sym_r, fill);
         }
     }
     canvas.end_layer();
@@ -1095,8 +1217,7 @@ fn draw_plan_sheet<C: VectorCanvas>(
     let tb_y = ph - margin - tb_h;
     if opts.show_summary && !patch.fixtures.is_empty() {
         struct SummaryAcc {
-            ftype: FixtureType,
-            is_par64: bool,
+            shape: FixtureShape,
             fp: Option<u16>,
             gdtf: Option<String>,
             count: usize,
@@ -1109,8 +1230,7 @@ fn draw_plan_sheet<C: VectorCanvas>(
                 format!("{:?}", f.fixture_type)
             };
             let entry = grouped.entry((label, f.footprint.unwrap_or(0))).or_insert(SummaryAcc {
-                ftype: f.fixture_type,
-                is_par64: f.is_par64(),
+                shape: f.shape(),
                 fp: f.footprint,
                 gdtf: f.gdtf.clone(),
                 count: 0,
@@ -1118,7 +1238,6 @@ fn draw_plan_sheet<C: VectorCanvas>(
             if entry.gdtf.is_none() && f.gdtf.is_some() {
                 entry.gdtf = f.gdtf.clone();
             }
-            entry.is_par64 = entry.is_par64 || f.is_par64();
             entry.count += 1;
         }
         let rows: Vec<_> = grouped.into_iter().take(14).collect();
@@ -1156,10 +1275,18 @@ fn draw_plan_sheet<C: VectorCanvas>(
                     mini_scale,
                     "#e8ebf0",
                 );
-            } else if acc.is_par64 {
-                draw_par64_symbol(canvas, tb_x + 4.5, ry - 0.8, 0.0, 1.4, 1.0, 0.0, "#e8ebf0");
             } else {
-                draw_symbol(canvas, acc.ftype, tb_x + 4.5, ry - 0.8, 0.0, 1.4, "#e8ebf0");
+                draw_symbol(
+                    canvas,
+                    acc.shape,
+                    tb_x + 4.5,
+                    ry - 0.8,
+                    0.0,
+                    1.2,
+                    1.0,
+                    0.0,
+                    "#e8ebf0",
+                );
             }
             let fp_str = acc.fp.map(|n| format!(" ({n}ch)")).unwrap_or_default();
             canvas.text(
@@ -1306,7 +1433,7 @@ pub fn render_plan_pdf_pages(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use viz_core::{DmxAddress, Orientation, Stage, Vec3};
+    use viz_core::{DmxAddress, FixtureType, Orientation, Stage, Vec3};
 
     fn sample_patch() -> Patch {
         Patch {
@@ -1541,6 +1668,44 @@ mod tests {
         assert!(svg.contains("<polygon points="));
         assert!(svg.contains("<rect x="));
 
+        let pdf = render_plan_pdf(&patch, &[], &opts);
+        assert!(pdf.starts_with(b"%PDF-1.4\n"));
+    }
+
+    #[test]
+    fn render_plan_draws_all_pro_theatrical_and_stage_symbols() {
+        let mut patch = sample_patch();
+        let base = patch.fixtures[0].clone();
+        patch.fixtures.clear();
+        let specs = [
+            ("PC 1kW", FixtureType::Dimmer, FixtureShape::Pc),
+            ("Fresnel 1kW", FixtureType::Dimmer, FixtureShape::Fresnel),
+            ("Profile 614SX", FixtureType::Dimmer, FixtureShape::Profile),
+            ("Blinder 4-Lite", FixtureType::Dimmer, FixtureShape::Blinder4),
+            ("LED Bar RGBW", FixtureType::LedPar, FixtureShape::LedBar),
+            ("Strobe", FixtureType::Strobe, FixtureShape::Strobe),
+        ];
+        for (i, (model, ftype, expected_shape)) in specs.iter().enumerate() {
+            let mut f = base.clone();
+            f.id = format!("olc:{}", i + 1);
+            f.channel = Some((i + 1) as u32);
+            f.name = (*model).into();
+            f.model = (*model).into();
+            f.fixture_type = *ftype;
+            f.position = Vec3::new(-3.0 + i as f32 * 1.2, 1.0, 5.0);
+            assert_eq!(f.shape(), *expected_shape);
+            patch.fixtures.push(f);
+        }
+
+        let opts = ExportOptions {
+            paper: Paper::A3,
+            scale: ExportScale::Fixed(50),
+            ..Default::default()
+        };
+        let svg = render_plan_svg(&patch, &[], &opts);
+        for (model, _, _) in &specs {
+            assert!(svg.contains(model), "SVG missing {model}");
+        }
         let pdf = render_plan_pdf(&patch, &[], &opts);
         assert!(pdf.starts_with(b"%PDF-1.4\n"));
     }

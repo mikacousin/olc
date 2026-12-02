@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use viz_core::{
-    Fixture, FixtureModel3D, FixtureModelQuality, FixtureType, Patch, SceneryMesh, Stage,
+    Fixture, FixtureModel3D, FixtureModelQuality, FixtureShape, Patch, SceneryMesh, Stage,
 };
 pub use viz_export::PlanProjection;
 use viz_export::{compute_model_footprint, ModelFootprint2D};
@@ -548,8 +548,7 @@ pub fn detect_lighting_pipes(fixtures: &[Fixture]) -> Vec<DetectedPipe> {
 /// Aggregated row in the Instrument Summary legend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstrumentSummaryRow {
-    pub fixture_type: FixtureType,
-    pub is_par64: bool,
+    pub shape: FixtureShape,
     pub name: String,
     pub footprint: Option<u16>,
     pub gdtf: Option<String>,
@@ -559,8 +558,7 @@ pub struct InstrumentSummaryRow {
 /// Group patch fixtures into an Instrument Summary table sorted by name.
 pub fn build_instrument_summary(fixtures: &[Fixture]) -> Vec<InstrumentSummaryRow> {
     struct Acc {
-        fixture_type: FixtureType,
-        is_par64: bool,
+        shape: FixtureShape,
         footprint: Option<u16>,
         gdtf: Option<String>,
         count: usize,
@@ -574,8 +572,7 @@ pub fn build_instrument_summary(fixtures: &[Fixture]) -> Vec<InstrumentSummaryRo
         };
         let fp_key = f.footprint.unwrap_or(0);
         let entry = grouped.entry((label, fp_key)).or_insert(Acc {
-            fixture_type: f.fixture_type,
-            is_par64: f.is_par64(),
+            shape: f.shape(),
             footprint: f.footprint,
             gdtf: f.gdtf.clone(),
             count: 0,
@@ -583,14 +580,12 @@ pub fn build_instrument_summary(fixtures: &[Fixture]) -> Vec<InstrumentSummaryRo
         if entry.gdtf.is_none() && f.gdtf.is_some() {
             entry.gdtf = f.gdtf.clone();
         }
-        entry.is_par64 = entry.is_par64 || f.is_par64();
         entry.count += 1;
     }
     grouped
         .into_iter()
         .map(|((name, _), acc)| InstrumentSummaryRow {
-            fixture_type: acc.fixture_type,
-            is_par64: acc.is_par64,
+            shape: acc.shape,
             name,
             footprint: acc.footprint,
             gdtf: acc.gdtf,
@@ -689,19 +684,175 @@ fn rot_pt(center: egui::Pos2, local: [f32; 2], angle: f32, scale: f32) -> egui::
     egui::pos2(center.x + rx * scale, center.y + ry * scale)
 }
 
-/// Draw a normalized 2D fixture symbol centered at `center`, oriented by `angle`.
+/// Draw a normalized USITT/DIN 2D fixture symbol centered at `center`, oriented by `angle`.
+#[allow(clippy::too_many_arguments)]
 fn draw_fixture_symbol(
     painter: &egui::Painter,
-    ftype: FixtureType,
+    shape: FixtureShape,
     center: egui::Pos2,
     angle: f32,
     size: f32,
+    beam_ratio: f32,
+    beam_rot_deg: f32,
     fill: egui::Color32,
     stroke: egui::Stroke,
 ) {
-    match ftype {
-        FixtureType::MovingHead => {
-            // Square base + circular head + front lens indicator
+    let thin = egui::Stroke::new((stroke.width * 0.65).max(0.7), stroke.color);
+    let bold = egui::Stroke::new(stroke.width + 0.8, stroke.color);
+    match shape {
+        FixtureShape::Par64 => {
+            draw_par64_symbol(painter, center, angle, size, beam_ratio, beam_rot_deg, fill, stroke);
+        }
+        FixtureShape::Pc => {
+            // USITT/DIN PC: compact rectangular/tapered body + protruding gel frame + smooth convex front arc
+            let body = vec![
+                rot_pt(center, [-0.58, -0.78], angle, size),
+                rot_pt(center, [0.58, -0.78], angle, size),
+                rot_pt(center, [0.66, 0.56], angle, size),
+                rot_pt(center, [-0.66, 0.56], angle, size),
+            ];
+            painter.add(egui::Shape::convex_polygon(body, fill, stroke));
+            // Smooth convex lens arc at front
+            let steps = 8usize;
+            let mut prev = rot_pt(center, [-0.54, 0.56], angle, size);
+            for i in 1..=steps {
+                let t = i as f32 / steps as f32;
+                let lx = -0.54 + 1.08 * t;
+                let ly = 0.56 + (t * std::f32::consts::PI).sin() * 0.24;
+                let cur = rot_pt(center, [lx, ly], angle, size);
+                painter.line_segment([prev, cur], stroke);
+                prev = cur;
+            }
+            // Protruding gel-frame bar
+            let f0 = rot_pt(center, [-0.76, 0.82], angle, size);
+            let f1 = rot_pt(center, [0.76, 0.82], angle, size);
+            painter.line_segment([f0, f1], bold);
+            // Plano-convex lens base line
+            let c0 = rot_pt(center, [-0.54, 0.56], angle, size);
+            let c1 = rot_pt(center, [0.54, 0.56], angle, size);
+            painter.line_segment([c0, c1], thin);
+        }
+        FixtureShape::Fresnel => {
+            // USITT/DIN Fresnel: wider rectangular box + 3 stepped concentric bars + gel-frame bar
+            let body = vec![
+                rot_pt(center, [-0.66, -0.72], angle, size),
+                rot_pt(center, [0.66, -0.72], angle, size),
+                rot_pt(center, [0.66, 0.62], angle, size),
+                rot_pt(center, [-0.66, 0.62], angle, size),
+            ];
+            painter.add(egui::Shape::convex_polygon(body, fill, stroke));
+            // Iconic 3 stepped concentric Fresnel lines inside front face
+            for (y_off, half_w) in [(0.14f32, 0.50f32), (0.34, 0.40), (0.52, 0.26)] {
+                let p0 = rot_pt(center, [-half_w, y_off], angle, size);
+                let p1 = rot_pt(center, [half_w, y_off], angle, size);
+                painter.line_segment([p0, p1], thin);
+            }
+            // Protruding gel-frame / barn-door bar
+            let f0 = rot_pt(center, [-0.80, 0.78], angle, size);
+            let f1 = rot_pt(center, [0.80, 0.78], angle, size);
+            painter.line_segment([f0, f1], bold);
+        }
+        FixtureShape::Profile => {
+            // USITT/DIN Profile / Découpe: rear lamp house + wider central shutter gate (with side wings) + long zoom tube
+            let rear = vec![
+                rot_pt(center, [-0.42, -1.05], angle, size),
+                rot_pt(center, [0.42, -1.05], angle, size),
+                rot_pt(center, [0.56, -0.18], angle, size),
+                rot_pt(center, [-0.56, -0.18], angle, size),
+            ];
+            painter.add(egui::Shape::convex_polygon(rear, fill, stroke));
+            // Central shutter/gobo gate
+            let gate = vec![
+                rot_pt(center, [-0.58, -0.18], angle, size),
+                rot_pt(center, [0.58, -0.18], angle, size),
+                rot_pt(center, [0.58, 0.14], angle, size),
+                rot_pt(center, [-0.58, 0.14], angle, size),
+            ];
+            painter.add(egui::Shape::convex_polygon(gate, fill, stroke));
+            // Side shutter handles
+            let sl0 = rot_pt(center, [-0.84, -0.02], angle, size);
+            let sl1 = rot_pt(center, [-0.58, -0.02], angle, size);
+            let sr0 = rot_pt(center, [0.58, -0.02], angle, size);
+            let sr1 = rot_pt(center, [0.84, -0.02], angle, size);
+            painter.line_segment([sl0, sl1], stroke);
+            painter.line_segment([sr0, sr1], stroke);
+            // Narrow elongated zoom barrel extending forward
+            let barrel = vec![
+                rot_pt(center, [-0.38, 0.14], angle, size),
+                rot_pt(center, [0.38, 0.14], angle, size),
+                rot_pt(center, [0.34, 1.02], angle, size),
+                rot_pt(center, [-0.34, 1.02], angle, size),
+            ];
+            painter.add(egui::Shape::convex_polygon(barrel, fill, stroke));
+            // Protruding gel-frame bar at front tip
+            let g0 = rot_pt(center, [-0.54, 1.08], angle, size);
+            let g1 = rot_pt(center, [0.54, 1.08], angle, size);
+            painter.line_segment([g0, g1], bold);
+        }
+        FixtureShape::Blinder4 => {
+            // Pro 4-Lite Blinder: wide flat housing divided into 4 PAR-36 cells + thick front face
+            let body = vec![
+                rot_pt(center, [-1.05, -0.46], angle, size),
+                rot_pt(center, [1.05, -0.46], angle, size),
+                rot_pt(center, [1.05, 0.46], angle, size),
+                rot_pt(center, [-1.05, 0.46], angle, size),
+            ];
+            painter.add(egui::Shape::convex_polygon(body, fill, stroke));
+            // 3 vertical cell dividers (4 cells across) + center horizontal seam
+            for x in [-0.525f32, 0.0, 0.525] {
+                let p0 = rot_pt(center, [x, -0.46], angle, size);
+                let p1 = rot_pt(center, [x, 0.46], angle, size);
+                painter.line_segment([p0, p1], thin);
+            }
+            let h0 = rot_pt(center, [-1.05, 0.0], angle, size);
+            let h1 = rot_pt(center, [1.05, 0.0], angle, size);
+            painter.line_segment([h0, h1], thin);
+            let f0 = rot_pt(center, [-1.05, 0.46], angle, size);
+            let f1 = rot_pt(center, [1.05, 0.46], angle, size);
+            painter.line_segment([f0, f1], bold);
+        }
+        FixtureShape::LedBar => {
+            // Pro 1m Linear LED Bar: slim elongated batten + 6 circular LED emitter dots + end brackets
+            let body = vec![
+                rot_pt(center, [-1.55, -0.26], angle, size),
+                rot_pt(center, [1.55, -0.26], angle, size),
+                rot_pt(center, [1.55, 0.26], angle, size),
+                rot_pt(center, [-1.55, 0.26], angle, size),
+            ];
+            painter.add(egui::Shape::convex_polygon(body, fill, stroke));
+            let cell_r = (size * 0.14).max(1.2);
+            for i in 0..6 {
+                let lx = -1.25 + (i as f32) * 0.50;
+                let c = rot_pt(center, [lx, 0.02], angle, size);
+                painter.circle_stroke(c, cell_r, thin);
+            }
+            // Front lens edge
+            let f0 = rot_pt(center, [-1.55, 0.26], angle, size);
+            let f1 = rot_pt(center, [1.55, 0.26], angle, size);
+            painter.line_segment([f0, f1], bold);
+        }
+        FixtureShape::Strobe => {
+            // Pro Strobe: wide rectangular chassis + thick front + centered 3-segment lightning bolt
+            let pts = vec![
+                rot_pt(center, [-1.05, -0.48], angle, size),
+                rot_pt(center, [1.05, -0.48], angle, size),
+                rot_pt(center, [1.05, 0.48], angle, size),
+                rot_pt(center, [-1.05, 0.48], angle, size),
+            ];
+            painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
+            let f0 = rot_pt(center, [-1.05, 0.48], angle, size);
+            let f1 = rot_pt(center, [1.05, 0.48], angle, size);
+            painter.line_segment([f0, f1], bold);
+            // Lightning bolt zigzag inside housing
+            let z0 = rot_pt(center, [-0.18, -0.32], angle, size);
+            let z1 = rot_pt(center, [0.16, -0.02], angle, size);
+            let z2 = rot_pt(center, [-0.12, 0.04], angle, size);
+            let z3 = rot_pt(center, [0.22, 0.34], angle, size);
+            painter.line_segment([z0, z1], stroke);
+            painter.line_segment([z1, z2], stroke);
+            painter.line_segment([z2, z3], stroke);
+        }
+        FixtureShape::MovingHead => {
             let b = 0.85;
             let base_pts = vec![
                 rot_pt(center, [-b, -b], angle, size),
@@ -712,14 +863,12 @@ fn draw_fixture_symbol(
             painter.add(egui::Shape::convex_polygon(base_pts, fill, stroke));
             painter.circle_filled(center, size * 0.62, fill);
             painter.circle_stroke(center, size * 0.62, stroke);
-            // Front direction arrow notch (+local Y = front)
             let tip = rot_pt(center, [0.0, 1.05], angle, size);
             let l = rot_pt(center, [-0.28, 0.58], angle, size);
             let r = rot_pt(center, [0.28, 0.58], angle, size);
             painter.add(egui::Shape::convex_polygon(vec![l, tip, r], stroke.color, stroke));
         }
-        FixtureType::LedPar => {
-            // Octagonal PAR can + front lens arc
+        FixtureShape::LedPar => {
             let mut pts = Vec::with_capacity(8);
             for i in 0..8 {
                 let a = (i as f32 + 0.5) * std::f32::consts::TAU / 8.0;
@@ -728,21 +877,9 @@ fn draw_fixture_symbol(
             painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
             let p0 = rot_pt(center, [-0.55, 0.65], angle, size);
             let p1 = rot_pt(center, [0.55, 0.65], angle, size);
-            painter.line_segment([p0, p1], egui::Stroke::new(stroke.width + 0.8, stroke.color));
+            painter.line_segment([p0, p1], bold);
         }
-        FixtureType::Strobe => {
-            let pts = vec![
-                rot_pt(center, [-1.05, -0.45], angle, size),
-                rot_pt(center, [1.05, -0.45], angle, size),
-                rot_pt(center, [1.05, 0.45], angle, size),
-                rot_pt(center, [-1.05, 0.45], angle, size),
-            ];
-            painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
-            let p0 = rot_pt(center, [-0.85, 0.45], angle, size);
-            let p1 = rot_pt(center, [0.85, 0.45], angle, size);
-            painter.line_segment([p0, p1], egui::Stroke::new(stroke.width + 1.0, stroke.color));
-        }
-        FixtureType::Laser => {
+        FixtureShape::Laser => {
             let pts = vec![
                 rot_pt(center, [-0.75, -0.55], angle, size),
                 rot_pt(center, [0.75, -0.55], angle, size),
@@ -755,8 +892,7 @@ fn draw_fixture_symbol(
             let r = rot_pt(center, [0.3, 0.45], angle, size);
             painter.add(egui::Shape::convex_polygon(vec![l, tip, r], fill, stroke));
         }
-        FixtureType::Dimmer | FixtureType::Generic => {
-            // Classic theatrical ERS / PC tapered trapezoid body
+        FixtureShape::Generic => {
             let pts = vec![
                 rot_pt(center, [-0.45, -0.95], angle, size),
                 rot_pt(center, [0.45, -0.95], angle, size),
@@ -1561,9 +1697,10 @@ pub fn show_plan_2d(
                 stroke,
             );
             clearance = (fp.max_extent_m() * camera.pixels_per_meter).max(sym_size);
-        } else if f.is_par64() {
-            draw_par64_symbol(
+        } else {
+            draw_fixture_symbol(
                 &painter,
+                f.shape(),
                 pos,
                 angle,
                 sym_size,
@@ -1572,8 +1709,6 @@ pub fn show_plan_2d(
                 fill,
                 stroke,
             );
-        } else {
-            draw_fixture_symbol(&painter, f.fixture_type, pos, angle, sym_size, fill, stroke);
         }
 
         if is_sel {
@@ -1708,24 +1843,15 @@ pub fn show_plan_2d(
                     pal.symbol_fill,
                     icon_stroke,
                 );
-            } else if row.is_par64 {
-                draw_par64_symbol(
-                    &painter,
-                    icon_c,
-                    0.0,
-                    5.5,
-                    1.0,
-                    0.0,
-                    pal.symbol_fill,
-                    icon_stroke,
-                );
             } else {
                 draw_fixture_symbol(
                     &painter,
-                    row.fixture_type,
+                    row.shape,
                     icon_c,
                     0.0,
-                    5.5,
+                    5.0,
+                    1.0,
+                    0.0,
                     pal.symbol_fill,
                     icon_stroke,
                 );
@@ -1907,7 +2033,7 @@ pub fn show_plan_2d(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use viz_core::{Orientation, Vec3};
+    use viz_core::{FixtureType, Orientation, Vec3};
 
     fn make_test_fixture(ch: u32, name: &str, ftype: FixtureType, fp: Option<u16>, pos: [f32; 3]) -> Fixture {
         Fixture {

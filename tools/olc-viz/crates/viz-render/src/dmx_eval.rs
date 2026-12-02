@@ -1,6 +1,6 @@
 //! Real-time evaluation of fixture optical parameters from DMX frames.
 
-use viz_core::{DmxChannel, DmxFrame, Fixture, FixtureType, Orientation, Patch};
+use viz_core::{DmxChannel, DmxFrame, Fixture, FixtureShape, FixtureType, Orientation, Patch};
 
 use crate::math::{forward_pan_tilt, normalize3, sub3};
 
@@ -18,7 +18,7 @@ pub struct ResolvedFixture {
     pub id: String,
     pub channel_id: Option<u32>,
     pub name: String,
-    pub is_par64: bool,
+    pub shape: FixtureShape,
     pub fixture_type: FixtureType,
     pub gdtf: Option<String>,
     pub position: [f32; 3],
@@ -508,7 +508,7 @@ fn evaluate_one(
         id: f.id.clone(),
         channel_id: f.channel,
         name: f.name.clone(),
-        is_par64: f.is_par64(),
+        shape: f.shape(),
         fixture_type: f.fixture_type,
         gdtf: f.gdtf.clone(),
         position: pos,

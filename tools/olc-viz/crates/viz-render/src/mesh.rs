@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use viz_core::{FixtureModel3D, FixtureModelQuality, FixtureType, Orientation, PartRole};
+use viz_core::{FixtureModel3D, FixtureModelQuality, FixtureShape, FixtureType, Orientation, PartRole};
 
 use crate::dmx_eval::{GoboWheelState, ResolvedFixture};
 use crate::math::{
@@ -313,8 +313,8 @@ pub fn build_fixtures_mesh_subset(
         };
         let (body_color, lens_color, lens_emissive) = fixture_colors(f, selected_channel);
 
-        match f.fixture_type {
-            FixtureType::MovingHead => {
+        match f.shape {
+            FixtureShape::MovingHead => {
                 // Fixed base + yoke (Pan) + head (Tilt)
                 let base_m = mat4_mul(mat4_translation(f.position), orientation_matrix(f.orientation));
                 push_box(&mut verts, base_m, [0.16, 0.14, 0.06], [0.0, 0.0, 0.22], body_color, 0.0);
@@ -340,15 +340,9 @@ pub fn build_fixtures_mesh_subset(
                     lens_emissive,
                 );
             }
-            FixtureType::Strobe => {
-                let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
-                push_box(&mut verts, m, [0.22, 0.09, 0.08], [0.0, 0.0, 0.06], body_color, 0.0);
-                push_box(&mut verts, m, [0.19, 0.06, 0.01], [0.0, 0.0, -0.025], lens_color, lens_emissive);
-            }
-            _ if f.is_par64 => {
+            FixtureShape::Par64 => {
                 // Pro 3D PAR 64 Long Nose (Ø220mm × L420mm) + yoke + 245mm square gel frame
                 let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
-                // Main cylindrical barrel (lens at z=-0.17, back of barrel at z=+0.17)
                 push_cylinder_z(
                     &mut verts,
                     m,
@@ -361,7 +355,6 @@ pub fn build_fixtures_mesh_subset(
                     lens_color,
                     lens_emissive,
                 );
-                // Conical rear cap & GX16d socket housing
                 push_cylinder_z(
                     &mut verts,
                     m,
@@ -374,7 +367,6 @@ pub fn build_fixtures_mesh_subset(
                     body_color,
                     0.0,
                 );
-                // Front square gel-frame holder (245 × 245 mm, 4 perimeter bars at z=-0.175)
                 let frame_r = 0.123;
                 let bar_t = 0.012;
                 let frame_z = -0.174;
@@ -382,13 +374,150 @@ pub fn build_fixtures_mesh_subset(
                 push_box(&mut verts, m, [frame_r, bar_t, 0.008], [0.0, -(frame_r - bar_t), frame_z], body_color, 0.0);
                 push_box(&mut verts, m, [bar_t, frame_r, 0.008], [frame_r - bar_t, 0.0, frame_z], body_color, 0.0);
                 push_box(&mut verts, m, [bar_t, frame_r, 0.008], [-(frame_r - bar_t), 0.0, frame_z], body_color, 0.0);
-                // U-shaped mounting yoke (side arms + rear crossbar + tightening knobs)
                 push_box(&mut verts, m, [0.010, 0.018, 0.135], [0.126, 0.0, 0.13], body_color, 0.0);
                 push_box(&mut verts, m, [0.010, 0.018, 0.135], [-0.126, 0.0, 0.13], body_color, 0.0);
                 push_box(&mut verts, m, [0.136, 0.018, 0.012], [0.0, 0.0, 0.27], body_color, 0.0);
             }
-            _ => {
-                // Conventional PC / Dimmer: slightly tapered cylindrical body aimed at focus_point
+            FixtureShape::Pc => {
+                // Pro 3D PC 1kW theatrical box (0.24×0.24×0.34 m) + top vent hood + yoke + gel frame + convex lens
+                let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
+                // Main housing box
+                push_box(&mut verts, m, [0.115, 0.115, 0.16], [0.0, 0.0, 0.02], body_color, 0.0);
+                // Top ventilation hood
+                push_box(&mut verts, m, [0.095, 0.022, 0.12], [0.0, 0.13, 0.04], body_color, 0.0);
+                // Rear focus handle / knob
+                push_box(&mut verts, m, [0.06, 0.014, 0.025], [0.0, -0.02, 0.195], body_color, 0.0);
+                // Protruding square gel frame
+                let fr = 0.115;
+                let bt = 0.011;
+                push_box(&mut verts, m, [fr, bt, 0.008], [0.0, fr - bt, -0.15], body_color, 0.0);
+                push_box(&mut verts, m, [fr, bt, 0.008], [0.0, -(fr - bt), -0.15], body_color, 0.0);
+                push_box(&mut verts, m, [bt, fr, 0.008], [fr - bt, 0.0, -0.15], body_color, 0.0);
+                push_box(&mut verts, m, [bt, fr, 0.008], [-(fr - bt), 0.0, -0.15], body_color, 0.0);
+                // Convex plano-convex lens
+                push_cylinder_z(&mut verts, m, -0.152, -0.125, 0.082, 0.092, 14, body_color, lens_color, lens_emissive);
+                // U-yoke
+                push_box(&mut verts, m, [0.010, 0.016, 0.13], [0.132, 0.0, 0.09], body_color, 0.0);
+                push_box(&mut verts, m, [0.010, 0.016, 0.13], [-0.132, 0.0, 0.09], body_color, 0.0);
+                push_box(&mut verts, m, [0.142, 0.016, 0.012], [0.0, 0.0, 0.225], body_color, 0.0);
+            }
+            FixtureShape::Fresnel => {
+                // Pro 3D Fresnel 1kW (0.26×0.26×0.30 m) + chimney + stepped concentric Fresnel lens + yoke
+                let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
+                push_box(&mut verts, m, [0.128, 0.128, 0.14], [0.0, 0.0, 0.01], body_color, 0.0);
+                // Rounded top heat chimney
+                push_box(&mut verts, m, [0.105, 0.026, 0.105], [0.0, 0.145, 0.02], body_color, 0.0);
+                // Gel / barn-door frame
+                let fr = 0.128;
+                let bt = 0.012;
+                push_box(&mut verts, m, [fr, bt, 0.009], [0.0, fr - bt, -0.14], body_color, 0.0);
+                push_box(&mut verts, m, [fr, bt, 0.009], [0.0, -(fr - bt), -0.14], body_color, 0.0);
+                push_box(&mut verts, m, [bt, fr, 0.009], [fr - bt, 0.0, -0.14], body_color, 0.0);
+                push_box(&mut verts, m, [bt, fr, 0.009], [-(fr - bt), 0.0, -0.14], body_color, 0.0);
+                // Stepped concentric Fresnel rings (outer + inner step)
+                push_cylinder_z(&mut verts, m, -0.142, -0.125, 0.098, 0.102, 16, body_color, lens_color, lens_emissive);
+                push_cylinder_z(&mut verts, m, -0.150, -0.138, 0.058, 0.064, 14, body_color, lens_color, lens_emissive);
+                // U-yoke
+                push_box(&mut verts, m, [0.010, 0.016, 0.125], [0.144, 0.0, 0.08], body_color, 0.0);
+                push_box(&mut verts, m, [0.010, 0.016, 0.125], [-0.144, 0.0, 0.08], body_color, 0.0);
+                push_box(&mut verts, m, [0.154, 0.016, 0.012], [0.0, 0.0, 0.21], body_color, 0.0);
+            }
+            FixtureShape::Profile => {
+                // Pro 3D Profile / Découpe 614SX (~0.60 m long): lamp house + shutter gate (4 handles) + zoom barrel + gel frame + yoke
+                let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
+                // Rear lamp house cylinder
+                push_cylinder_z(&mut verts, m, 0.06, 0.26, 0.092, 0.072, 14, body_color, body_color, 0.0);
+                // Rear handle
+                push_box(&mut verts, m, [0.055, 0.014, 0.025], [0.0, 0.0, 0.28], body_color, 0.0);
+                // Central shutter / gobo gate block
+                push_box(&mut verts, m, [0.105, 0.105, 0.05], [0.0, 0.0, 0.02], body_color, 0.0);
+                // 4 protruding shutter blades/handles (left, right, top, bottom)
+                push_box(&mut verts, m, [0.045, 0.012, 0.008], [0.135, 0.0, 0.02], body_color, 0.0);
+                push_box(&mut verts, m, [0.045, 0.012, 0.008], [-0.135, 0.0, 0.02], body_color, 0.0);
+                push_box(&mut verts, m, [0.012, 0.045, 0.008], [0.0, 0.135, 0.02], body_color, 0.0);
+                push_box(&mut verts, m, [0.012, 0.045, 0.008], [0.0, -0.135, 0.02], body_color, 0.0);
+                // Long narrow zoom lens tube extending forward
+                push_cylinder_z(&mut verts, m, -0.30, -0.02, 0.068, 0.082, 14, body_color, lens_color, lens_emissive);
+                // Protruding square gel frame at front tip
+                let fr = 0.095;
+                let bt = 0.010;
+                push_box(&mut verts, m, [fr, bt, 0.008], [0.0, fr - bt, -0.305], body_color, 0.0);
+                push_box(&mut verts, m, [fr, bt, 0.008], [0.0, -(fr - bt), -0.305], body_color, 0.0);
+                push_box(&mut verts, m, [bt, fr, 0.008], [fr - bt, 0.0, -0.305], body_color, 0.0);
+                push_box(&mut verts, m, [bt, fr, 0.008], [-(fr - bt), 0.0, -0.305], body_color, 0.0);
+                // U-yoke mounted around center of gravity
+                push_box(&mut verts, m, [0.010, 0.018, 0.14], [0.125, 0.0, 0.10], body_color, 0.0);
+                push_box(&mut verts, m, [0.010, 0.018, 0.14], [-0.125, 0.0, 0.10], body_color, 0.0);
+                push_box(&mut verts, m, [0.135, 0.018, 0.012], [0.0, 0.0, 0.245], body_color, 0.0);
+            }
+            FixtureShape::Blinder4 => {
+                // Pro 3D 4-Lite DWE Blinder (0.44×0.44×0.14 m) with 2×2 glowing PAR 36 pods + heavy yoke
+                let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
+                push_box(&mut verts, m, [0.22, 0.22, 0.055], [0.0, 0.0, 0.03], body_color, 0.0);
+                // 2×2 PAR 36 lamp pods
+                for sx in [-0.105f32, 0.105] {
+                    for sy in [-0.105f32, 0.105] {
+                        let pod_m = mat4_mul(m, mat4_translation([sx, sy, 0.0]));
+                        push_cylinder_z(
+                            &mut verts,
+                            pod_m,
+                            -0.065,
+                            0.01,
+                            0.082,
+                            0.088,
+                            12,
+                            body_color,
+                            lens_color,
+                            lens_emissive,
+                        );
+                    }
+                }
+                // Heavy U-yoke
+                push_box(&mut verts, m, [0.014, 0.022, 0.14], [0.242, 0.0, 0.10], body_color, 0.0);
+                push_box(&mut verts, m, [0.014, 0.022, 0.14], [-0.242, 0.0, 0.10], body_color, 0.0);
+                push_box(&mut verts, m, [0.256, 0.022, 0.014], [0.0, 0.0, 0.24], body_color, 0.0);
+            }
+            FixtureShape::LedBar => {
+                // Pro 3D 1.00 m Linear RGBW LED Bar + 8 distinct LED emitter lenses + dual end trunnions
+                let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
+                // Main 1 m aluminum extrusion
+                push_box(&mut verts, m, [0.50, 0.045, 0.052], [0.0, 0.0, 0.02], body_color, 0.0);
+                // 8 circular LED emitter optics along X
+                for i in 0..8 {
+                    let x = -0.42 + (i as f32) * (0.84 / 7.0);
+                    let cell_m = mat4_mul(m, mat4_translation([x, 0.0, 0.0]));
+                    push_cylinder_z(
+                        &mut verts,
+                        cell_m,
+                        -0.042,
+                        -0.015,
+                        0.032,
+                        0.036,
+                        10,
+                        body_color,
+                        lens_color,
+                        lens_emissive,
+                    );
+                }
+                // Dual end-trunnion brackets
+                push_box(&mut verts, m, [0.012, 0.022, 0.085], [0.515, 0.0, 0.07], body_color, 0.0);
+                push_box(&mut verts, m, [0.012, 0.022, 0.085], [-0.515, 0.0, 0.07], body_color, 0.0);
+            }
+            FixtureShape::Strobe => {
+                // Pro 3D Strobe (0.44×0.24×0.18 m) + heatsink + yoke + central linear flash tube
+                let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
+                push_box(&mut verts, m, [0.22, 0.11, 0.075], [0.0, 0.0, 0.055], body_color, 0.0);
+                // Recessed reflector surround
+                push_box(&mut verts, m, [0.205, 0.095, 0.012], [0.0, 0.0, -0.022], body_color, 0.0);
+                // Bright central linear flash tube
+                push_box(&mut verts, m, [0.185, 0.032, 0.012], [0.0, 0.0, -0.035], lens_color, lens_emissive);
+                // U-yoke
+                push_box(&mut verts, m, [0.012, 0.020, 0.11], [0.238, 0.0, 0.10], body_color, 0.0);
+                push_box(&mut verts, m, [0.012, 0.020, 0.11], [-0.238, 0.0, 0.10], body_color, 0.0);
+                push_box(&mut verts, m, [0.250, 0.020, 0.012], [0.0, 0.0, 0.21], body_color, 0.0);
+            }
+            FixtureShape::LedPar | FixtureShape::Laser | FixtureShape::Generic => {
+                // Conventional Dimmer / LED PAR: tapered cylindrical body aimed at focus_point
                 let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
                 push_cylinder_z(
                     &mut verts,
@@ -542,7 +671,7 @@ mod tests {
             channel_id: Some(ch),
             name: format!("Fix {ch}"),
             fixture_type: FixtureType::MovingHead,
-            is_par64: false,
+            shape: FixtureShape::MovingHead,
             gdtf: gdtf.map(str::to_string),
             position: [1.0, 2.0, 5.0],
             focus_point: [1.0, 2.0, 0.0],
@@ -695,7 +824,7 @@ mod tests {
     fn par64_builds_detailed_3d_mesh_and_elliptical_beam() {
         let mut par = dummy_fixture(10, None, 0.0, 0.0);
         par.fixture_type = FixtureType::Dimmer;
-        par.is_par64 = true;
+        par.shape = FixtureShape::Par64;
         par.position = [0.0, 0.0, 5.0];
         par.focus_point = [0.0, 0.0, 0.0];
         par.direction = [0.0, 0.0, -1.0];
@@ -704,7 +833,7 @@ mod tests {
         par.beam_rotation_deg = 0.0;
 
         let mut generic = par.clone();
-        generic.is_par64 = false;
+        generic.shape = FixtureShape::Generic;
 
         let par_verts = build_fixtures_mesh(&[par.clone()], None);
         let gen_verts = build_fixtures_mesh(&[generic], None);
@@ -747,5 +876,30 @@ mod tests {
             max_x90 / max_y90,
             max_y0 / max_x0
         );
+    }
+
+    #[test]
+    fn all_theatrical_and_stage_shapes_build_detailed_3d_meshes() {
+        let mut generic = dummy_fixture(1, None, 0.0, 0.0);
+        generic.shape = FixtureShape::Generic;
+        let gen_count = build_fixtures_mesh(&[generic.clone()], None).len();
+
+        for shape in [
+            FixtureShape::Pc,
+            FixtureShape::Fresnel,
+            FixtureShape::Profile,
+            FixtureShape::Blinder4,
+            FixtureShape::LedBar,
+            FixtureShape::Strobe,
+        ] {
+            let mut f = generic.clone();
+            f.shape = shape;
+            let verts = build_fixtures_mesh(&[f], None);
+            assert!(
+                verts.len() > gen_count,
+                "{shape:?} 3D mesh should be more detailed than Generic ({} <= {gen_count})",
+                verts.len()
+            );
+        }
     }
 }

@@ -165,15 +165,75 @@ pub struct Fixture {
     pub virtual_patch: bool,
 }
 
+/// Detailed procedural 3D/2D fixture silhouette resolved from model name or type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FixtureShape {
+    #[default]
+    Generic,
+    Par64,
+    Pc,
+    Fresnel,
+    Profile,
+    Blinder4,
+    LedBar,
+    Strobe,
+    LedPar,
+    MovingHead,
+    Laser,
+}
+
 impl Fixture {
-    /// True when this fixture represents a PAR 64 canister (by model or label).
-    pub fn is_par64(&self) -> bool {
+    /// Resolve the detailed 3D/2D shape for this fixture from its model, name, and type.
+    pub fn shape(&self) -> FixtureShape {
         let m = self.model.to_ascii_lowercase();
         let n = self.name.to_ascii_lowercase();
-        m.contains("par 64")
-            || m.contains("par64")
-            || n.contains("par 64")
-            || n.contains("par64")
+        let has = |kw: &str| m.contains(kw) || n.contains(kw);
+        if has("par 64") || has("par64") {
+            return FixtureShape::Par64;
+        }
+        if has("profile")
+            || has("decoupe")
+            || has("découpe")
+            || has("614")
+            || has("ers")
+            || has("source four")
+        {
+            return FixtureShape::Profile;
+        }
+        if has("fresnel") {
+            return FixtureShape::Fresnel;
+        }
+        if has("pc 1kw")
+            || has("pc ")
+            || m == "pc"
+            || n == "pc"
+            || has("plano")
+            || has("pebble")
+        {
+            return FixtureShape::Pc;
+        }
+        if has("blinder") || has("4-lite") || has("4 lite") || has("molefay") {
+            return FixtureShape::Blinder4;
+        }
+        if has("led bar") || has("bar rgb") || has("batten") || has("sunstrip") {
+            return FixtureShape::LedBar;
+        }
+        if has("strobe") || has("atomic") || has("jdc") {
+            return FixtureShape::Strobe;
+        }
+        match self.fixture_type {
+            FixtureType::MovingHead => FixtureShape::MovingHead,
+            FixtureType::LedPar => FixtureShape::LedPar,
+            FixtureType::Strobe => FixtureShape::Strobe,
+            FixtureType::Laser => FixtureShape::Laser,
+            FixtureType::Dimmer | FixtureType::Generic => FixtureShape::Generic,
+        }
+    }
+
+    /// True when this fixture represents a PAR 64 canister (by model or label).
+    pub fn is_par64(&self) -> bool {
+        self.shape() == FixtureShape::Par64
     }
 
     /// Return the plot-only UID when this fixture has no console channel (`id = "plot:<uid>"`).
