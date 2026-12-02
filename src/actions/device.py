@@ -1258,9 +1258,15 @@ class DeviceSet3DAction(Action):
         beam_angle: float | None = None,
         beam_ratio: float | None = None,
         beam_rotation: float | None = None,
+        shutters: dict[str, typing.Any] | None = None,
+        has_shutters: bool = False,
         commit: bool = True,
     ) -> None:
         """Configure device ID and 3D attributes to update."""
+        from olc.devices.device import (  # pylint: disable=import-outside-toplevel
+            normalize_shutters,
+        )
+
         self.device_id = int(device_id)
         self.commit = bool(commit)
         self._updates = {}
@@ -1290,6 +1296,8 @@ class DeviceSet3DAction(Action):
             self._updates["beam_rotation"] = max(
                 -180.0, min(180.0, float(beam_rotation))
             )
+        if has_shutters or shutters is not None:
+            self._updates["shutters"] = normalize_shutters(shutters)
 
     def _apply_state(self, state: dict[str, typing.Any]) -> None:
         patch = getattr(self.app.lightshow, "patch", None)
@@ -1302,6 +1310,7 @@ class DeviceSet3DAction(Action):
         dev.beam_angle = state["beam_angle"]
         dev.beam_ratio = state["beam_ratio"]
         dev.beam_rotation = state["beam_rotation"]
+        dev.shutters = state["shutters"]
         if hasattr(self.app, "publish_patch"):
             self.app.publish_patch()
         self.app.emit("device.3d_changed", self.device_id)
@@ -1320,6 +1329,7 @@ class DeviceSet3DAction(Action):
             "beam_angle": dev.beam_angle,
             "beam_ratio": dev.beam_ratio,
             "beam_rotation": dev.beam_rotation,
+            "shutters": dev.shutters,
         }
         self._new_state = {**self._old_state, **self._updates}
         self._apply_state(self._new_state)

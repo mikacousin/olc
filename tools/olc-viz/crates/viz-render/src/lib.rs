@@ -67,8 +67,14 @@ struct SpotLightGpu {
     dir_cos_outer: [f32; 4],    // dx, dy, dz, cos(outer_half)
     color_cos_inner: [f32; 4],  // r, g, b, cos(inner_half)
     right_gobo: [f32; 4],       // rx, ry, rz, gobo1_layer
-    rot_blur: [f32; 4],         // cos(rot1), sin(rot1), blur_lod, 0
+    rot_blur: [f32; 4],         // cos(rot1), sin(rot1), blur_lod, beam_ratio
     gobo2_rot_layer: [f32; 4],  // cos(rot2), sin(rot2), gobo2_layer, 0
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable)]
+struct ShutterGpu {
+    planes: [[f32; 4]; 4],
 }
 
 const FLOOR_SHADER: &str = r#"
@@ -88,10 +94,18 @@ struct SpotLight {
     gobo2_rot_layer: vec4<f32>,
 };
 
+struct ShutterPlanes {
+    p0: vec4<f32>,
+    p1: vec4<f32>,
+    p2: vec4<f32>,
+    p3: vec4<f32>,
+};
+
 @group(0) @binding(0) var<uniform> u_scene: SceneUniform;
 @group(0) @binding(1) var<storage, read> u_lights: array<SpotLight>;
 @group(0) @binding(2) var t_gobos: texture_2d_array<f32>;
 @group(0) @binding(3) var s_gobos: sampler;
+@group(0) @binding(4) var<storage, read> u_shutters: array<ShutterPlanes>;
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -160,6 +174,28 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             } else {
                 cone = smoothstep(l.dir_cos_outer.w, l.color_cos_inner.w, cos_theta);
             }
+            let sh = u_shutters[i];
+            if (cone > 0.001 && z_proj > 0.05 && (sh.p0.w + sh.p1.w + sh.p2.w + sh.p3.w) > 0.5) {
+                let right0 = l.right_gobo.xyz;
+                let up0 = cross(l.dir_cos_outer.xyz, right0);
+                let cos_o = clamp(l.dir_cos_outer.w, 0.05, 0.999);
+                let tan_x = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
+                let tan_y = tan_x * beam_ratio;
+                let su = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
+                let sv = dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
+                if (sh.p0.w > 0.5) {
+                    cone = cone * smoothstep(-0.025, 0.025, sh.p0.z - (su * sh.p0.x + sv * sh.p0.y));
+                }
+                if (sh.p1.w > 0.5) {
+                    cone = cone * smoothstep(-0.025, 0.025, sh.p1.z - (su * sh.p1.x + sv * sh.p1.y));
+                }
+                if (sh.p2.w > 0.5) {
+                    cone = cone * smoothstep(-0.025, 0.025, sh.p2.z - (su * sh.p2.x + sv * sh.p2.y));
+                }
+                if (sh.p3.w > 0.5) {
+                    cone = cone * smoothstep(-0.025, 0.025, sh.p3.z - (su * sh.p3.x + sv * sh.p3.y));
+                }
+            }
             let ndotl = max(dot(-ldir, n), 0.0);
             let atten = 1.0 / (1.0 + 0.035 * dist * dist);
 
@@ -224,10 +260,18 @@ struct SpotLight {
     gobo2_rot_layer: vec4<f32>,
 };
 
+struct ShutterPlanes {
+    p0: vec4<f32>,
+    p1: vec4<f32>,
+    p2: vec4<f32>,
+    p3: vec4<f32>,
+};
+
 @group(0) @binding(0) var<uniform> u_scene: SceneUniform;
 @group(0) @binding(1) var<storage, read> u_lights: array<SpotLight>;
 @group(0) @binding(2) var t_gobos: texture_2d_array<f32>;
 @group(0) @binding(3) var s_gobos: sampler;
+@group(0) @binding(4) var<storage, read> u_shutters: array<ShutterPlanes>;
 
 struct VsIn {
     @location(0) pos: vec3<f32>,
@@ -296,6 +340,28 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 }
             } else {
                 cone = smoothstep(l.dir_cos_outer.w, l.color_cos_inner.w, cos_theta);
+            }
+            let sh = u_shutters[i];
+            if (cone > 0.001 && z_proj > 0.05 && (sh.p0.w + sh.p1.w + sh.p2.w + sh.p3.w) > 0.5) {
+                let right0 = l.right_gobo.xyz;
+                let up0 = cross(l.dir_cos_outer.xyz, right0);
+                let cos_o = clamp(l.dir_cos_outer.w, 0.05, 0.999);
+                let tan_x = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
+                let tan_y = tan_x * beam_ratio;
+                let su = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
+                let sv = dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
+                if (sh.p0.w > 0.5) {
+                    cone = cone * smoothstep(-0.025, 0.025, sh.p0.z - (su * sh.p0.x + sv * sh.p0.y));
+                }
+                if (sh.p1.w > 0.5) {
+                    cone = cone * smoothstep(-0.025, 0.025, sh.p1.z - (su * sh.p1.x + sv * sh.p1.y));
+                }
+                if (sh.p2.w > 0.5) {
+                    cone = cone * smoothstep(-0.025, 0.025, sh.p2.z - (su * sh.p2.x + sv * sh.p2.y));
+                }
+                if (sh.p3.w > 0.5) {
+                    cone = cone * smoothstep(-0.025, 0.025, sh.p3.z - (su * sh.p3.x + sv * sh.p3.y));
+                }
             }
             let ndotl = max(abs(dot(-ldir, n)), 0.0);
             let atten = 1.0 / (1.0 + 0.035 * dist * dist);
@@ -569,6 +635,7 @@ struct GpuResources {
     blit_bind_group: Option<wgpu::BindGroup>,
     uniform_buf: wgpu::Buffer,
     lights_buf: wgpu::Buffer,
+    shutters_buf: wgpu::Buffer,
     floor_bind_group: wgpu::BindGroup,
     fixture_bind_group: wgpu::BindGroup,
     beam_bind_group: wgpu::BindGroup,
@@ -602,6 +669,12 @@ impl GpuResources {
         let lights_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("viz_spot_lights"),
             size: (std::mem::size_of::<SpotLightGpu>() * MAX_LIGHTS) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shutters_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("viz_shutters"),
+            size: (std::mem::size_of::<ShutterGpu>() * MAX_LIGHTS) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -673,6 +746,16 @@ impl GpuResources {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let floor_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -694,6 +777,10 @@ impl GpuResources {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: wgpu::BindingResource::Sampler(&gobo_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: shutters_buf.as_entire_binding(),
                 },
             ],
         });
@@ -1190,6 +1277,7 @@ impl GpuResources {
             blit_bind_group: None,
             uniform_buf,
             lights_buf,
+            shutters_buf,
             floor_bind_group,
             fixture_bind_group,
             beam_bind_group,
@@ -1369,6 +1457,7 @@ impl egui_wgpu::CallbackTrait for StageCallback {
         let vp = self.scene.camera.view_proj(self.scene.aspect);
 
         let mut lights = Vec::with_capacity(MAX_LIGHTS);
+        let mut shutters = Vec::with_capacity(MAX_LIGHTS);
         for f in self.scene.fixtures.iter().take(MAX_LIGHTS) {
             if f.intensity <= 0.005 {
                 continue;
@@ -1413,10 +1502,14 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                 rot_blur: [rc1, rs1, f.gobo_blur_lod, f.beam_ratio.clamp(1.0, 4.0)],
                 gobo2_rot_layer: [rc2, rs2, gobo_layer2, 0.0],
             });
+            shutters.push(ShutterGpu {
+                planes: f.shutters.half_planes(),
+            });
         }
         let light_count = lights.len() as f32;
         if !lights.is_empty() {
             queue.write_buffer(&res.lights_buf, 0, bytemuck::cast_slice(&lights));
+            queue.write_buffer(&res.shutters_buf, 0, bytemuck::cast_slice(&shutters));
         }
 
         let sc = parse_hex_color(&self.scene.stage.color);

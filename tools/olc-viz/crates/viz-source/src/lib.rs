@@ -38,6 +38,8 @@ pub enum VizCommand {
         beam_ratio: Option<f32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         beam_rotation: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        shutters: Option<viz_core::Shutters>,
         commit: bool,
     },
     SetStage {
@@ -92,6 +94,8 @@ pub enum VizCommand {
         beam_ratio: Option<f32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         beam_rotation: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        shutters: Option<viz_core::Shutters>,
         #[serde(skip_serializing_if = "Option::is_none")]
         label: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -369,8 +373,11 @@ impl SharedState {
                     focus_point: Vec3::new(-1.0, 0.0, 0.0),
                     orientation: Orientation::default(),
                     beam_angle: 22.0,
+                    beam_angle_min: None,
+                    beam_angle_max: None,
                     beam_ratio: 1.0,
                     beam_rotation: 0.0,
+                    shutters: Default::default(),
                     channels: vec![
                         DmxChannel { channel_type: "intensity".into(), universe: 1, address: 1, ..Default::default() },
                         DmxChannel { channel_type: "red".into(), universe: 1, address: 2, ..Default::default() },
@@ -414,8 +421,11 @@ impl SharedState {
                     focus_point: Vec3::new(1.0, 0.0, 0.0),
                     orientation: Orientation::default(),
                     beam_angle: 22.0,
+                    beam_angle_min: None,
+                    beam_angle_max: None,
                     beam_ratio: 1.0,
                     beam_rotation: 0.0,
+                    shutters: Default::default(),
                     static_gobo: String::new(),
                     gel: String::new(),
                     gel_color: String::new(),
@@ -444,8 +454,11 @@ impl SharedState {
                     focus_point: Vec3::new(0.0, 0.0, 0.0),
                     orientation: Orientation::default(),
                     beam_angle: 32.0,
+                    beam_angle_min: None,
+                    beam_angle_max: None,
                     beam_ratio: 1.0,
                     beam_rotation: 0.0,
+                    shutters: Default::default(),
                     static_gobo: String::new(),
                     gel: String::new(),
                     gel_color: String::new(),
@@ -472,8 +485,11 @@ impl SharedState {
                     focus_point: Vec3::new(-2.5, 0.0, 0.0),
                     orientation: Orientation::default(),
                     beam_angle: 28.0,
+                    beam_angle_min: None,
+                    beam_angle_max: None,
                     beam_ratio: 1.0,
                     beam_rotation: 0.0,
+                    shutters: Default::default(),
                     static_gobo: "builtin:breakup".into(),
                     gel: String::new(),
                     gel_color: String::new(),
@@ -705,10 +721,16 @@ pub mod zmq {
         orientation: [f32; 3],
         #[serde(default = "default_beam_angle")]
         beam_angle: f32,
+        #[serde(default)]
+        beam_angle_min: Option<f32>,
+        #[serde(default)]
+        beam_angle_max: Option<f32>,
         #[serde(default = "default_beam_ratio")]
         beam_ratio: f32,
         #[serde(default)]
         beam_rotation: f32,
+        #[serde(default)]
+        shutters: Option<viz_core::Shutters>,
         #[serde(default)]
         static_gobo: String,
         #[serde(default)]
@@ -744,10 +766,16 @@ pub mod zmq {
         orientation: [f32; 3],
         #[serde(default = "default_beam_angle")]
         beam_angle: f32,
+        #[serde(default)]
+        beam_angle_min: Option<f32>,
+        #[serde(default)]
+        beam_angle_max: Option<f32>,
         #[serde(default = "default_beam_ratio")]
         beam_ratio: f32,
         #[serde(default)]
         beam_rotation: f32,
+        #[serde(default)]
+        shutters: Option<viz_core::Shutters>,
         #[serde(default)]
         static_gobo: String,
         #[serde(default)]
@@ -814,8 +842,11 @@ pub mod zmq {
                         roll: d.orientation[2],
                     },
                     beam_angle: d.beam_angle,
+                    beam_angle_min: d.beam_angle_min,
+                    beam_angle_max: d.beam_angle_max,
                     beam_ratio: d.beam_ratio.clamp(1.0, 4.0),
                     beam_rotation: d.beam_rotation.clamp(-180.0, 180.0),
+                    shutters: d.shutters.unwrap_or_default(),
                     static_gobo: d.static_gobo,
                     gel: d.gel,
                     gel_color: d.gel_color,
@@ -853,8 +884,11 @@ pub mod zmq {
                     roll: pf.orientation[2],
                 },
                 beam_angle: pf.beam_angle,
+                beam_angle_min: pf.beam_angle_min,
+                beam_angle_max: pf.beam_angle_max,
                 beam_ratio: pf.beam_ratio.clamp(1.0, 4.0),
                 beam_rotation: pf.beam_rotation.clamp(-180.0, 180.0),
+                shutters: pf.shutters.unwrap_or_default(),
                 static_gobo: pf.static_gobo,
                 gel: pf.gel,
                 gel_color: pf.gel_color,
@@ -1373,6 +1407,7 @@ pub mod zmq {
                 beam_angle: None,
                 beam_ratio: Some(2.18),
                 beam_rotation: Some(30.0),
+                shutters: None,
                 commit: true,
             };
             let json = serde_json::to_string(&cmd).expect("serialize");

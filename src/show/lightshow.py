@@ -129,15 +129,18 @@ class PlotFixture:
     focus_point: tuple[float, float, float] = (0.0, 0.0, 0.0)
     orientation: tuple[float, float, float] = (0.0, 0.0, 0.0)
     beam_angle: float = 25.0
+    beam_angle_min: float | None = None
+    beam_angle_max: float | None = None
     beam_ratio: float = 1.0
     beam_rotation: float = 0.0
+    shutters: dict[str, typing.Any] | None = None
     gel: str = ""
     gel_color: str = ""
     static_gobo: str = ""
 
     def to_dict(self) -> dict[str, typing.Any]:
         """Serialize plot-only fixture to a JSON-safe dictionary."""
-        return {
+        out: dict[str, typing.Any] = {
             "uid": str(self.uid),
             "label": str(self.label),
             "manufacturer": str(self.manufacturer),
@@ -155,10 +158,20 @@ class PlotFixture:
             "gel_color": str(self.gel_color),
             "static_gobo": str(self.static_gobo),
         }
+        if self.beam_angle_min is not None:
+            out["beam_angle_min"] = float(self.beam_angle_min)
+        if self.beam_angle_max is not None:
+            out["beam_angle_max"] = float(self.beam_angle_max)
+        if self.shutters is not None:
+            out["shutters"] = self.shutters
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, typing.Any]) -> PlotFixture:
         """Instantiate PlotFixture from a dictionary with safe bounds."""
+        from olc.devices.device import (  # pylint: disable=import-outside-toplevel
+            normalize_shutters,
+        )
 
         def _vec3(
             raw: object, default: tuple[float, float, float]
@@ -179,10 +192,21 @@ class PlotFixture:
             focus_point=_vec3(data.get("focus_point"), (0.0, 0.0, 0.0)),
             orientation=_vec3(data.get("orientation"), (0.0, 0.0, 0.0)),
             beam_angle=max(1.0, min(170.0, float(data.get("beam_angle", 25.0)))),
+            beam_angle_min=(
+                max(1.0, min(180.0, float(data["beam_angle_min"])))
+                if data.get("beam_angle_min") is not None
+                else None
+            ),
+            beam_angle_max=(
+                max(1.0, min(180.0, float(data["beam_angle_max"])))
+                if data.get("beam_angle_max") is not None
+                else None
+            ),
             beam_ratio=max(1.0, min(4.0, float(data.get("beam_ratio", 1.0)))),
             beam_rotation=max(
                 -180.0, min(180.0, float(data.get("beam_rotation", 0.0)))
             ),
+            shutters=normalize_shutters(data.get("shutters")),
             gel=str(data.get("gel", "")),
             gel_color=str(data.get("gel_color", "")),
             static_gobo=str(data.get("static_gobo", "")),

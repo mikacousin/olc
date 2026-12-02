@@ -159,6 +159,29 @@ def compute_focus_point_from_orientation(
     )
 
 
+def normalize_shutters(raw: object) -> dict[str, Any] | None:
+    """Validate framing shutters dict, or return None when all blades are open."""
+    if not isinstance(raw, dict):
+        return None
+    raw_blades = raw.get("blades")
+    if not isinstance(raw_blades, (list, tuple)) or len(raw_blades) != 4:
+        return None
+    blades: list[list[float]] = []
+    any_active = False
+    for b in raw_blades:
+        if not isinstance(b, (list, tuple)) or len(b) < 2:
+            return None
+        ins = max(0.0, min(1.0, float(b[0])))
+        ang = max(-45.0, min(45.0, float(b[1])))
+        if ins > 1e-4:
+            any_active = True
+        blades.append([ins, ang])
+    rot = max(-90.0, min(90.0, float(raw.get("rotation", 0.0))))
+    if not any_active:
+        return None
+    return {"blades": blades, "rotation": rot}
+
+
 class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-public-methods
     """Patched lighting fixture in the show."""
 
@@ -179,8 +202,11 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
         focus_point: tuple[float, float, float] = (0.0, 0.0, 0.0),
         orientation: tuple[float, float, float] = (0.0, 0.0, 0.0),
         beam_angle: float = 25.0,
+        beam_angle_min: float | None = None,
+        beam_angle_max: float | None = None,
         beam_ratio: float = 1.0,
         beam_rotation: float = 0.0,
+        shutters: dict[str, Any] | None = None,
         static_gobo: str = "",
         gel: str = "",
         gel_color: str = "",
@@ -213,8 +239,19 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             float(orientation[2]),
         )
         self.beam_angle: float = max(1.0, min(180.0, float(beam_angle)))
+        self.beam_angle_min: float | None = (
+            max(1.0, min(180.0, float(beam_angle_min)))
+            if beam_angle_min is not None
+            else None
+        )
+        self.beam_angle_max: float | None = (
+            max(1.0, min(180.0, float(beam_angle_max)))
+            if beam_angle_max is not None
+            else None
+        )
         self.beam_ratio: float = max(1.0, min(4.0, float(beam_ratio)))
         self.beam_rotation: float = max(-180.0, min(180.0, float(beam_rotation)))
+        self.shutters: dict[str, Any] | None = normalize_shutters(shutters)
         self.static_gobo: str = str(static_gobo)
         self.gel: str = str(gel)
         self.gel_color: str = str(gel_color)
@@ -1774,6 +1811,12 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             result["color_profile"] = self.color_profile.to_dict()
         if self.swap_pan_tilt:
             result["swap_pan_tilt"] = True
+        if self.beam_angle_min is not None:
+            result["beam_angle_min"] = self.beam_angle_min
+        if self.beam_angle_max is not None:
+            result["beam_angle_max"] = self.beam_angle_max
+        if self.shutters is not None:
+            result["shutters"] = self.shutters
         return result
 
     @classmethod
@@ -1827,8 +1870,19 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             focus_point=_parse_vec3(data.get("focus_point"), (0.0, 0.0, 0.0)),
             orientation=_parse_vec3(data.get("orientation"), (0.0, 0.0, 0.0)),
             beam_angle=float(data.get("beam_angle", 25.0)),
+            beam_angle_min=(
+                float(data["beam_angle_min"])
+                if data.get("beam_angle_min") is not None
+                else None
+            ),
+            beam_angle_max=(
+                float(data["beam_angle_max"])
+                if data.get("beam_angle_max") is not None
+                else None
+            ),
             beam_ratio=float(data.get("beam_ratio", 1.0)),
             beam_rotation=float(data.get("beam_rotation", 0.0)),
+            shutters=data.get("shutters"),
             static_gobo=str(data.get("static_gobo", "")),
             gel=str(data.get("gel", "")),
             gel_color=str(data.get("gel_color", "")),

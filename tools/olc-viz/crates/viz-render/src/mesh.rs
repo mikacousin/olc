@@ -562,6 +562,35 @@ pub fn resolve_beam_origin_and_radius(
     (f.position, 0.16, 0.09)
 }
 
+/// Clip a 2D convex polygon against half-plane `u * nx + v * ny <= d` (Sutherland–Hodgman).
+pub fn clip_polygon_half_plane(poly: &[[f32; 2]], plane: [f32; 4]) -> Vec<[f32; 2]> {
+    if poly.is_empty() || plane[3] <= 0.5 {
+        return poly.to_vec();
+    }
+    let [nx, ny, d, _] = plane;
+    let eval = |p: [f32; 2]| p[0] * nx + p[1] * ny - d;
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    for i in 0..poly.len() {
+        let a = poly[i];
+        let b = poly[(i + 1) % poly.len()];
+        let da = eval(a);
+        let db = eval(b);
+        let in_a = da <= 1e-5;
+        let in_b = db <= 1e-5;
+        if in_a {
+            out.push(a);
+        }
+        if in_a != in_b {
+            let denom = da - db;
+            if denom.abs() > 1e-6 {
+                let t = (da / denom).clamp(0.0, 1.0);
+                out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+            }
+        }
+    }
+    out
+}
+
 /// Build additive volumetric cones for atmospheric fog.
 pub fn build_beams_mesh(
     fixtures: &[ResolvedFixture],
@@ -618,12 +647,41 @@ pub fn build_beams_mesh(
         let (rot2_s, rot2_c) = f.gobos[1].rot_rad.sin_cos();
 
         let step = std::f32::consts::TAU / sides as f32;
+        let mut ring: Vec<[f32; 2]> = (0..sides)
+            .map(|i| {
+                let a = i as f32 * step;
+                let (s, c) = a.sin_cos();
+                [c, s]
+            })
+            .collect();
+        if f.shutters.is_active() {
+            for plane in f.shutters.half_planes() {
+                ring = clip_polygon_half_plane(&ring, plane);
+                if ring.len() < 3 {
+                    break;
+                }
+            }
+        }
+        let area2: f32 = if ring.len() >= 3 {
+            (0..ring.len())
+                .map(|i| {
+                    let a = ring[i];
+                    let b = ring[(i + 1) % ring.len()];
+                    a[0] * b[1] - b[0] * a[1]
+                })
+                .sum::<f32>()
+                .abs()
+        } else {
+            0.0
+        };
+        if ring.len() < 3 || area2 < 1e-3 {
+            continue;
+        }
         let slope = ((rx1 + ry1) * 0.5 - r0) / cone_len;
-        for i in 0..sides {
-            let a0 = i as f32 * step;
-            let a1 = (i + 1) as f32 * step;
-            let (s0, c0) = a0.sin_cos();
-            let (s1, c1) = a1.sin_cos();
+        let n_pts = ring.len();
+        for i in 0..n_pts {
+            let [c0, s0] = ring[i];
+            let [c1, s1] = ring[(i + 1) % n_pts];
 
             let n0_local = normalize3([c0, s0, slope]);
             let n1_local = normalize3([c1, s1, slope]);
@@ -684,6 +742,7 @@ mod tests {
             beam_angle_deg: 25.0,
             beam_ratio: 1.0,
             beam_rotation_deg: 0.0,
+            shutters: Default::default(),
             gobos: Default::default(),
             gobo_blur_lod: 0.0,
         }
@@ -901,5 +960,32 @@ mod tests {
                 verts.len()
             );
         }
+    }
+
+    #[test]
+    fn shutters_clip_volumetric_beam_half_and_full() {
+        let mut prof = dummy_fixture(20, None, 0.0, 0.0);
+        prof.shape = FixtureShape::Profile;
+        prof.position = [0.0, 0.0, 5.0];
+        prof.focus_point = [0.0, 0.0, 0.0];
+        prof.direction = [0.0, 0.0, -1.0];
+        prof.beam_angle_deg = 22.0;
+
+        let models = HashMap::new();
+        // Top blade (index 0, normal +Y) inserted 50% -> cuts away all y > 0
+        prof.shutters = viz_core::Shutters {
+            blades: [[0.5, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
+            rotation: 0.0,
+        };
+        assert!(prof.shutters.is_active());
+        let half = build_beams_mesh(&[prof.clone()], 0.5, &models, FixtureModelQuality::Procedural, |_| 0);
+        assert!(!half.is_empty());
+        let max_y = half.iter().map(|v| v.pos[1]).fold(f32::NEG_INFINITY, f32::max);
+        assert!(max_y < 0.02, "50% top shutter should clip +Y half of beam, got max_y={max_y}");
+
+        // Top blade inserted 100% -> beam completely blocked
+        prof.shutters.blades[0][0] = 1.0;
+        let blocked = build_beams_mesh(&[prof], 0.5, &models, FixtureModelQuality::Procedural, |_| 0);
+        assert!(blocked.is_empty(), "100% shutter should eliminate volumetric beam");
     }
 }

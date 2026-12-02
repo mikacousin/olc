@@ -484,6 +484,9 @@ class CoreApplication(EventDispatcher):
             for opt_key in ("beam_angle", "beam_ratio", "beam_rotation"):
                 if opt_key in payload and payload[opt_key] is not None:
                     kwargs_3d[opt_key] = float(payload[opt_key])
+            if "shutters" in payload:
+                kwargs_3d["shutters"] = payload["shutters"]
+                kwargs_3d["has_shutters"] = True
 
             def _do_3d() -> dict[str, typing.Any]:
                 self.action_registry.execute("device.set_3d", device_id, **kwargs_3d)
@@ -565,6 +568,8 @@ class CoreApplication(EventDispatcher):
         ftype_str = str(payload.get("fixture_type") or "dimmer")
         gdtf = str(payload.get("gdtf") or "")
         beam_angle = float(payload.get("beam_angle", 25.0))
+        beam_angle_min: float | None = None
+        beam_angle_max: float | None = None
         beam_ratio = float(payload.get("beam_ratio", 1.0))
         beam_rotation = float(payload.get("beam_rotation", 0.0))
 
@@ -584,6 +589,8 @@ class CoreApplication(EventDispatcher):
                     beam_angle = float(fdef.default_beam_angle)
                 if "beam_ratio" not in payload:
                     beam_ratio = float(fdef.default_beam_ratio)
+                beam_angle_min = getattr(fdef, "beam_angle_min", None)
+                beam_angle_max = getattr(fdef, "beam_angle_max", None)
 
         label = str(payload.get("label") or model)
         gel = str(payload.get("gel") or "")
@@ -599,6 +606,8 @@ class CoreApplication(EventDispatcher):
             focus_point=focus_pt,
             orientation=ori,
             beam_angle=max(1.0, min(170.0, beam_angle)),
+            beam_angle_min=beam_angle_min,
+            beam_angle_max=beam_angle_max,
             beam_ratio=max(1.0, min(4.0, beam_ratio)),
             beam_rotation=max(-180.0, min(180.0, beam_rotation)),
             gel=gel,
@@ -657,6 +666,12 @@ class CoreApplication(EventDispatcher):
             pf.beam_ratio = max(1.0, min(4.0, float(payload["beam_ratio"])))
         if "beam_rotation" in payload and payload["beam_rotation"] is not None:
             pf.beam_rotation = max(-180.0, min(180.0, float(payload["beam_rotation"])))
+        if "shutters" in payload:
+            from olc.devices.device import (  # pylint: disable=import-outside-toplevel
+                normalize_shutters,
+            )
+
+            pf.shutters = normalize_shutters(payload["shutters"])
         if "label" in payload and payload["label"] is not None:
             pf.label = str(payload["label"])
         if "gel" in payload and payload["gel"] is not None:
@@ -688,6 +703,8 @@ class CoreApplication(EventDispatcher):
                     pf.beam_angle = float(fdef.default_beam_angle)
                 if "beam_ratio" not in payload:
                     pf.beam_ratio = float(fdef.default_beam_ratio)
+                pf.beam_angle_min = getattr(fdef, "beam_angle_min", None)
+                pf.beam_angle_max = getattr(fdef, "beam_angle_max", None)
             if not pf.label or pf.label == old_model:
                 pf.label = new_model
 
@@ -759,8 +776,11 @@ class CoreApplication(EventDispatcher):
         dev.focus_point = pf.focus_point
         dev.orientation = pf.orientation
         dev.beam_angle = pf.beam_angle
+        dev.beam_angle_min = pf.beam_angle_min
+        dev.beam_angle_max = pf.beam_angle_max
         dev.beam_ratio = pf.beam_ratio
         dev.beam_rotation = pf.beam_rotation
+        dev.shutters = pf.shutters
         dev.gel = pf.gel
         dev.gel_color = pf.gel_color
         dev.static_gobo = pf.static_gobo
@@ -831,8 +851,11 @@ class CoreApplication(EventDispatcher):
             dev.focus_point = pf.focus_point
             dev.orientation = pf.orientation
             dev.beam_angle = pf.beam_angle
+            dev.beam_angle_min = pf.beam_angle_min
+            dev.beam_angle_max = pf.beam_angle_max
             dev.beam_ratio = pf.beam_ratio
             dev.beam_rotation = pf.beam_rotation
+            dev.shutters = pf.shutters
             dev.gel = pf.gel
             dev.gel_color = pf.gel_color
             dev.static_gobo = pf.static_gobo

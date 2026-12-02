@@ -982,3 +982,69 @@ def test_builtin_theatrical_catalog_gdtf_id_and_plot_model_swap() -> None:
     assert pf.fixture_type == "moving_head"
     assert pf.gdtf == "Robe@T1_Profile"
     assert pf.beam_angle == pytest.approx(18.0)
+
+
+def test_zoom_bounds_and_profile_shutters_lifecycle() -> None:
+    """Built-ins expose real zoom bounds; Profile shutters persist & transfer to OLC."""
+    from olc.core.app import CoreApplication
+    from olc.devices.device import LightingDevice
+
+    app = CoreApplication(settings=None)
+    expected_bounds = {
+        "PC 1kW": (10.0, 55.0),
+        "Fresnel 1kW": (12.0, 60.0),
+        "Profile 614SX": (16.0, 35.0),
+        "PAR 64 CP62 (MFL)": (11.0, 11.0),
+    }
+    for model, (lo, hi) in expected_bounds.items():
+        fdef = app.lightshow.fixture_library.get("Generic", model)
+        assert fdef.beam_angle_min == pytest.approx(lo)
+        assert fdef.beam_angle_max == pytest.approx(hi)
+
+    # Add Profile 614SX plot fixture and apply framing shutters
+    r_add = app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "plot_add",
+            "manufacturer": "Generic",
+            "model": "Profile 614SX",
+            "position": [0.0, -3.0, 5.0],
+        }
+    )
+    assert isinstance(r_add, dict) and r_add["ok"] is True
+    uid = str(r_add["uid"])
+    shutters_payload = {
+        "blades": [[0.35, 10.0], [0.2, 0.0], [0.0, 0.0], [0.4, -15.0]],
+        "rotation": 12.0,
+    }
+    r_upd = app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "plot_update",
+            "uid": uid,
+            "beam_angle": 28.0,
+            "shutters": shutters_payload,
+        }
+    )
+    assert isinstance(r_upd, dict) and r_upd["ok"] is True
+    pf = app.lightshow.plot_fixtures[0]
+    assert pf.beam_angle == pytest.approx(28.0)
+    assert pf.beam_angle_min == pytest.approx(16.0)
+    assert pf.beam_angle_max == pytest.approx(35.0)
+    assert pf.shutters == shutters_payload
+
+    # Promote to channel 25 -> shutters & zoom bounds transfer cleanly to LightingDevice
+    r_prom = app._handle_viz_command(  # noqa: SLF001
+        {"cmd": "plot_assign_channel", "uid": uid, "channel": 25}
+    )
+    assert isinstance(r_prom, dict) and r_prom["ok"] is True
+    dev25 = app.lightshow.patch.devices[25]
+    assert dev25.beam_angle_min == pytest.approx(16.0)
+    assert dev25.beam_angle_max == pytest.approx(35.0)
+    assert dev25.shutters == shutters_payload
+
+    reloaded = LightingDevice.from_dict(dev25.to_dict())
+    assert reloaded.shutters == shutters_payload
+
+    snap = json.loads(build_snapshot([dev25], version=1))
+    assert snap["devices"][0]["beam_angle_min"] == pytest.approx(16.0)
+    assert snap["devices"][0]["beam_angle_max"] == pytest.approx(35.0)
+    assert snap["devices"][0]["shutters"] == shutters_payload

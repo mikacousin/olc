@@ -122,6 +122,41 @@ impl Default for Stage {
     }
 }
 
+/// Framing shutters for an ellipsoidal / profile fixture (4 blades + gate rotation).
+/// Blade order: 0 = Top (+v), 1 = Right (+u), 2 = Bottom (-v), 3 = Left (-u).
+/// Each blade is `[insertion (0.0..=1.0), angle_deg (-45.0..=45.0)]`.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Shutters {
+    #[serde(default)]
+    pub blades: [[f32; 2]; 4],
+    #[serde(default)]
+    pub rotation: f32,
+}
+
+impl Shutters {
+    /// True when at least one shutter blade is inserted into the beam.
+    pub fn is_active(&self) -> bool {
+        self.blades.iter().any(|b| b[0] > 1e-4)
+    }
+
+    /// Return 4 half-planes `[nx, ny, d, active]` in normalized beam space `(u, v) ∈ [-1, 1]²`.
+    /// The lit side satisfies `u * nx + v * ny <= d`.
+    pub fn half_planes(&self) -> [[f32; 4]; 4] {
+        const BASE_DEG: [f32; 4] = [90.0, 0.0, -90.0, 180.0];
+        let mut out = [[0.0f32; 4]; 4];
+        for i in 0..4 {
+            let ins = self.blades[i][0].clamp(0.0, 1.0);
+            let ang = self.blades[i][1].clamp(-45.0, 45.0);
+            let theta = (BASE_DEG[i] + self.rotation.clamp(-90.0, 90.0) + ang).to_radians();
+            let (sy, cx) = theta.sin_cos();
+            let d = 1.0 - 2.0 * ins;
+            let active = if ins > 1e-4 { 1.0 } else { 0.0 };
+            out[i] = [cx, sy, d, active];
+        }
+        out
+    }
+}
+
 /// A fixture placed in the scene.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Fixture {
@@ -149,10 +184,16 @@ pub struct Fixture {
     pub orientation: Orientation,
     #[serde(default = "default_beam_angle")]
     pub beam_angle: f32,
+    #[serde(default)]
+    pub beam_angle_min: Option<f32>,
+    #[serde(default)]
+    pub beam_angle_max: Option<f32>,
     #[serde(default = "default_beam_ratio")]
     pub beam_ratio: f32,
     #[serde(default)]
     pub beam_rotation: f32,
+    #[serde(default)]
+    pub shutters: Shutters,
     #[serde(default)]
     pub static_gobo: String,
     #[serde(default)]
@@ -257,6 +298,10 @@ pub struct CatalogEntry {
     pub fixture_type: FixtureType,
     #[serde(default = "default_beam_angle")]
     pub beam_angle: f32,
+    #[serde(default)]
+    pub beam_angle_min: Option<f32>,
+    #[serde(default)]
+    pub beam_angle_max: Option<f32>,
     #[serde(default = "default_beam_ratio")]
     pub beam_ratio: f32,
     #[serde(default)]

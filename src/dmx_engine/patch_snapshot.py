@@ -225,6 +225,15 @@ def _device_row(
     }
     if is_virtual:
         row["virtual_patch"] = True
+    bmin = getattr(device, "beam_angle_min", None)
+    bmax = getattr(device, "beam_angle_max", None)
+    if bmin is not None:
+        row["beam_angle_min"] = float(bmin)
+    if bmax is not None:
+        row["beam_angle_max"] = float(bmax)
+    shutters = getattr(device, "shutters", None)
+    if shutters is not None:
+        row["shutters"] = shutters
     return row
 
 
@@ -253,7 +262,7 @@ def _catalog_row(fdef: Any) -> dict[str, Any]:  # noqa: ANN401
     default_mode = str(modes[0].name) if modes else ""
     ftype = getattr(fdef, "fixture_type", None)
     ftype_str = str(ftype.value) if hasattr(ftype, "value") else str(ftype or "dimmer")
-    return {
+    row_cat: dict[str, Any] = {
         "manufacturer": str(getattr(fdef, "manufacturer", "")),
         "model": str(getattr(fdef, "model", "")),
         "mode": default_mode,
@@ -262,6 +271,13 @@ def _catalog_row(fdef: Any) -> dict[str, Any]:  # noqa: ANN401
         "beam_ratio": float(getattr(fdef, "default_beam_ratio", 1.0)),
         "gdtf": str(getattr(fdef, "gdtf_id", "") or ""),
     }
+    bmin = getattr(fdef, "beam_angle_min", None)
+    bmax = getattr(fdef, "beam_angle_max", None)
+    if bmin is not None:
+        row_cat["beam_angle_min"] = float(bmin)
+    if bmax is not None:
+        row_cat["beam_angle_max"] = float(bmax)
+    return row_cat
 
 
 def build_snapshot(

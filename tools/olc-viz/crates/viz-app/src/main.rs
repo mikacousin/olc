@@ -10,7 +10,7 @@ use plan_view::{
     AlignAxis, AutoNumberOrder, DistributeAxis, PlanAction, PlanCamera, PlanInteractionState,
     PlanProjection, PlanSettings, PlanTool, SnapStep,
 };
-use viz_core::{FixtureModelQuality, Paper, DMX_CHANNELS};
+use viz_core::{FixtureModelQuality, FixtureShape, Paper, Shutters, DMX_CHANNELS};
 use viz_export::{
     render_plan_pdf, render_plan_pdf_pages, render_plan_svg, ExportOptions, ExportScale,
     TitleBlock,
@@ -18,6 +18,7 @@ use viz_export::{
 use viz_render::camera::{ray_plane_z, OrbitCamera};
 use viz_render::dmx_eval::evaluate_fixtures;
 use viz_render::math::project_world_to_screen;
+use viz_render::mesh::clip_polygon_half_plane;
 use viz_render::{paint_callback, RenderScene};
 use viz_source::{zmq, DmxSource, SharedState, VizCommand};
 
@@ -69,6 +70,7 @@ struct VizApp {
     oip_label_buf: String,
     oip_gel_buf: String,
     oip_channel_buf: String,
+    oip_shutter_blade: usize,
     batch_z: f32,
     batch_gel_buf: String,
     batch_ratio: f32,
@@ -116,6 +118,7 @@ impl VizApp {
             oip_label_buf: String::new(),
             oip_gel_buf: String::new(),
             oip_channel_buf: String::new(),
+            oip_shutter_blade: 0,
             batch_z: 5.0,
             batch_gel_buf: String::new(),
             batch_ratio: 1.0,
@@ -539,6 +542,7 @@ impl VizApp {
                         beam_angle,
                         beam_ratio,
                         beam_rotation,
+                        shutters: None,
                         commit,
                     },
                     commit,
@@ -554,6 +558,51 @@ impl VizApp {
                     beam_angle,
                     beam_ratio,
                     beam_rotation,
+                    shutters: None,
+                    label: None,
+                    gel: None,
+                    manufacturer: None,
+                    model: None,
+                    mode: None,
+                    commit,
+                },
+                commit,
+            );
+        }
+    }
+
+    fn send_fixture_shutters(
+        &mut self,
+        f: &viz_core::Fixture,
+        shutters: Shutters,
+        commit: bool,
+    ) {
+        if let Some(ch) = f.channel {
+            self.send_throttled(
+                VizCommand::Set3D {
+                    device_id: ch,
+                    position: None,
+                    focus_point: None,
+                    orientation: None,
+                    beam_angle: None,
+                    beam_ratio: None,
+                    beam_rotation: None,
+                    shutters: Some(shutters),
+                    commit,
+                },
+                commit,
+            );
+        } else if let Some(uid) = f.plot_uid() {
+            self.send_throttled(
+                VizCommand::PlotUpdate {
+                    uid: uid.to_string(),
+                    position: None,
+                    focus_point: None,
+                    orientation: None,
+                    beam_angle: None,
+                    beam_ratio: None,
+                    beam_rotation: None,
+                    shutters: Some(shutters),
                     label: None,
                     gel: None,
                     manufacturer: None,
@@ -652,15 +701,14 @@ impl VizApp {
             .iter()
             .filter_map(|sel| patch.fixtures.iter().find(|f| f.id == *sel).cloned())
             .collect();
-        let show_oip = self.view_mode == ViewMode::Plan2D && !selected_list.is_empty();
-        let oip_reserve = if selected_list.len() >= 2 {
+        let oip_active = matches!(self.view_mode, ViewMode::Plan2D | ViewMode::Stage3D);
+        let show_oip = oip_active && !selected_list.is_empty();
+        let oip_reserve = if !show_oip {
+            0.0
+        } else if selected_list.len() >= 2 {
             355.0
         } else {
-            match selected_list.first() {
-                Some(f) if f.channel.is_none() => 340.0,
-                Some(_) => 210.0,
-                None => 0.0,
-            }
+            (ui.available_height() * 0.62).clamp(240.0, 440.0)
         };
         let list_height = if show_oip {
             (ui.available_height() - oip_reserve).max(70.0)
@@ -700,8 +748,8 @@ impl VizApp {
                 }
             });
 
-        // Object Info Palette (OIP) in Plan 2D mode
-        if self.view_mode == ViewMode::Plan2D && selected_list.len() >= 2 {
+        // Object Info Palette (OIP) in Plan 2D and 3D modes
+        if oip_active && selected_list.len() >= 2 {
             let plot_items: Vec<(String, [f32; 3])> = selected_list
                 .iter()
                 .filter_map(|f| {
@@ -838,6 +886,7 @@ impl VizApp {
                                 beam_angle: None,
                                 beam_ratio: None,
                                 beam_rotation: None,
+                                shutters: None,
                                 label: None,
                                 gel: Some(self.batch_gel_buf.clone()),
                                 manufacturer: None,
@@ -957,7 +1006,7 @@ impl VizApp {
                     ui.colored_label(egui::Color32::from_rgb(230, 95, 95), err);
                 }
             }
-        } else if self.view_mode == ViewMode::Plan2D {
+        } else if oip_active {
             if let Some(f) = selected_list.into_iter().next() {
                 if self.oip_synced_id.as_deref() != Some(f.id.as_str()) {
                     self.oip_synced_id = Some(f.id.clone());
@@ -967,6 +1016,7 @@ impl VizApp {
                     self.source.set_command_error(None);
                 }
                 ui.separator();
+                let shape = f.shape();
                 match f.channel {
                     Some(ch) => ui.strong(format!("Object Info #{ch}")),
                     None => ui.strong("Object Info (Plan only)"),
@@ -976,6 +1026,7 @@ impl VizApp {
                 let mut beam_angle = f.beam_angle;
                 let mut beam_ratio = f.beam_ratio;
                 let mut beam_rot = f.beam_rotation;
+                let mut shutters = f.shutters;
                 let mut pos_changed = false;
                 let mut pos_commit = false;
                 let mut yaw_changed = false;
@@ -986,169 +1037,411 @@ impl VizApp {
                 let mut ratio_commit = false;
                 let mut rot_changed = false;
                 let mut rot_commit = false;
+                let mut shutters_changed = false;
+                let mut shutters_commit = false;
                 let mut label_commit = false;
                 let mut gel_commit = false;
 
-                egui::Grid::new("plan_oip_grid")
-                    .num_columns(2)
-                    .spacing([8.0, 4.0])
+                egui::ScrollArea::vertical()
+                    .id_salt("oip_scroll")
                     .show(ui, |ui| {
-                        if f.channel.is_none() {
-                            if let Some(uid) = f.plot_uid() {
-                                if !patch.catalog.is_empty() {
-                                    ui.label("Model:");
-                                    let cur_model = if f.model.is_empty() {
-                                        "Dimmer"
-                                    } else {
-                                        f.model.as_str()
-                                    };
-                                    let mut chosen_cat: Option<usize> = None;
-                                    egui::ComboBox::from_id_salt("oip_model_combo")
-                                        .selected_text(cur_model)
-                                        .width(115.0)
-                                        .show_ui(ui, |ui| {
-                                            for (i, entry) in patch.catalog.iter().enumerate() {
-                                                let selected = entry.model == f.model;
-                                                if ui
-                                                    .selectable_label(
-                                                        selected,
-                                                        entry.display_name(),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    chosen_cat = Some(i);
-                                                }
+                        egui::Grid::new("plan_oip_grid")
+                            .num_columns(2)
+                            .spacing([8.0, 4.0])
+                            .show(ui, |ui| {
+                                if f.channel.is_none() {
+                                    if let Some(uid) = f.plot_uid() {
+                                        if !patch.catalog.is_empty() {
+                                            ui.label("Model:");
+                                            let cur_model = if f.model.is_empty() {
+                                                "Dimmer"
+                                            } else {
+                                                f.model.as_str()
+                                            };
+                                            let mut chosen_cat: Option<usize> = None;
+                                            egui::ComboBox::from_id_salt("oip_model_combo")
+                                                .selected_text(cur_model)
+                                                .width(125.0)
+                                                .show_ui(ui, |ui| {
+                                                    for (i, entry) in
+                                                        patch.catalog.iter().enumerate()
+                                                    {
+                                                        let selected = entry.model == f.model;
+                                                        if ui
+                                                            .selectable_label(
+                                                                selected,
+                                                                entry.display_name(),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            chosen_cat = Some(i);
+                                                        }
+                                                    }
+                                                });
+                                            if let Some(ci) = chosen_cat {
+                                                let entry = &patch.catalog[ci];
+                                                self.source.send_command(VizCommand::PlotUpdate {
+                                                    uid: uid.to_string(),
+                                                    position: None,
+                                                    focus_point: None,
+                                                    orientation: None,
+                                                    beam_angle: None,
+                                                    beam_ratio: None,
+                                                    beam_rotation: None,
+                                                    shutters: None,
+                                                    label: None,
+                                                    gel: None,
+                                                    manufacturer: Some(entry.manufacturer.clone()),
+                                                    model: Some(entry.model.clone()),
+                                                    mode: (!entry.mode.is_empty())
+                                                        .then(|| entry.mode.clone()),
+                                                    commit: true,
+                                                });
+                                                self.oip_synced_id = None;
                                             }
-                                        });
-                                    if let Some(ci) = chosen_cat {
-                                        let entry = &patch.catalog[ci];
-                                        self.source.send_command(VizCommand::PlotUpdate {
-                                            uid: uid.to_string(),
-                                            position: None,
-                                            focus_point: None,
-                                            orientation: None,
-                                            beam_angle: None,
-                                            beam_ratio: None,
-                                            beam_rotation: None,
-                                            label: None,
-                                            gel: None,
-                                            manufacturer: Some(entry.manufacturer.clone()),
-                                            model: Some(entry.model.clone()),
-                                            mode: (!entry.mode.is_empty())
-                                                .then(|| entry.mode.clone()),
-                                            commit: true,
-                                        });
-                                        self.oip_synced_id = None;
+                                            ui.end_row();
+                                        }
+                                    }
+                                    ui.label("Label:");
+                                    let r = ui.add(
+                                        egui::TextEdit::singleline(&mut self.oip_label_buf)
+                                            .desired_width(125.0),
+                                    );
+                                    if r.lost_focus() && self.oip_label_buf != f.name {
+                                        label_commit = true;
+                                    }
+                                    ui.end_row();
+
+                                    ui.label("Gel:");
+                                    let r = ui.add(
+                                        egui::TextEdit::singleline(&mut self.oip_gel_buf)
+                                            .hint_text("L201, R02…")
+                                            .desired_width(125.0),
+                                    );
+                                    if r.lost_focus() && self.oip_gel_buf != f.gel {
+                                        gel_commit = true;
                                     }
                                     ui.end_row();
                                 }
-                            }
-                            ui.label("Label:");
-                            let r = ui.add(
-                                egui::TextEdit::singleline(&mut self.oip_label_buf)
-                                    .desired_width(115.0),
+
+                                for (label, idx) in [("X:", 0usize), ("Y:", 1), ("Z:", 2)] {
+                                    ui.label(label);
+                                    let resp = ui.add(
+                                        egui::DragValue::new(&mut pos[idx])
+                                            .speed(0.05)
+                                            .fixed_decimals(2)
+                                            .suffix(" m"),
+                                    );
+                                    if resp.changed() {
+                                        pos_changed = true;
+                                    }
+                                    if resp.drag_stopped() || resp.lost_focus() {
+                                        pos_commit = true;
+                                    }
+                                    ui.end_row();
+                                }
+                                ui.label("Yaw:");
+                                let resp = ui.add(
+                                    egui::DragValue::new(&mut yaw)
+                                        .speed(1.0)
+                                        .range(-180.0..=180.0)
+                                        .fixed_decimals(1)
+                                        .suffix("°"),
+                                );
+                                if resp.changed() {
+                                    yaw_changed = true;
+                                }
+                                if resp.drag_stopped() || resp.lost_focus() {
+                                    yaw_commit = true;
+                                }
+                                ui.end_row();
+                            });
+
+                        // --- Fixture-specific optics ---
+                        let (b_min, b_max, is_fixed_beam) = beam_angle_bounds(&f);
+                        if !is_fixed_beam {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label("Zoom:");
+                                let resp = ui.add(
+                                    egui::Slider::new(&mut beam_angle, b_min..=b_max)
+                                        .fixed_decimals(1)
+                                        .suffix("°"),
+                                );
+                                if resp.changed() {
+                                    beam_changed = true;
+                                }
+                                if resp.drag_stopped() || resp.lost_focus() {
+                                    beam_commit = true;
+                                }
+                            });
+                            let dx = f.focus_point.x - f.position.x;
+                            let dy = f.focus_point.y - f.position.y;
+                            let dz = f.focus_point.z - f.position.z;
+                            let dist = (dx * dx + dy * dy + dz * dz).sqrt().max(0.5);
+                            let diam = 2.0 * dist * (beam_angle * 0.5).to_radians().tan();
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Ø {diam:.1} m @ {dist:.1} m  ({b_min:.0}°–{b_max:.0}°)"
+                                ))
+                                .small()
+                                .weak(),
                             );
-                            if r.lost_focus() && self.oip_label_buf != f.name {
-                                label_commit = true;
-                            }
-                            ui.end_row();
-
-                            ui.label("Gel:");
-                            let r = ui.add(
-                                egui::TextEdit::singleline(&mut self.oip_gel_buf)
-                                    .hint_text("L201, R02…")
-                                    .desired_width(115.0),
-                            );
-                            if r.lost_focus() && self.oip_gel_buf != f.gel {
-                                gel_commit = true;
-                            }
-                            ui.end_row();
                         }
 
-                        for (label, idx) in [("X:", 0usize), ("Y:", 1), ("Z:", 2)] {
-                            ui.label(label);
-                            let resp = ui.add(
-                                egui::DragValue::new(&mut pos[idx])
-                                    .speed(0.05)
-                                    .fixed_decimals(2)
-                                    .suffix(" m"),
-                            );
-                            if resp.changed() {
-                                pos_changed = true;
+                        // PAR 64: interactive lamp rotation dial + quick presets + CP60/61/62/95 buttons
+                        if shape == FixtureShape::Par64 {
+                            ui.separator();
+                            ui.strong("PAR 64 Lamp");
+                            if let Some(uid) = f.plot_uid() {
+                                ui.horizontal(|ui| {
+                                    for code in ["CP60", "CP61", "CP62", "CP95"] {
+                                        let active = f.model.contains(code);
+                                        if ui.selectable_label(active, code).clicked() && !active {
+                                            if let Some(entry) = patch
+                                                .catalog
+                                                .iter()
+                                                .find(|c| c.model.contains(code))
+                                            {
+                                                self.source.send_command(VizCommand::PlotUpdate {
+                                                    uid: uid.to_string(),
+                                                    position: None,
+                                                    focus_point: None,
+                                                    orientation: None,
+                                                    beam_angle: None,
+                                                    beam_ratio: None,
+                                                    beam_rotation: None,
+                                                    shutters: None,
+                                                    label: None,
+                                                    gel: None,
+                                                    manufacturer: Some(entry.manufacturer.clone()),
+                                                    model: Some(entry.model.clone()),
+                                                    mode: (!entry.mode.is_empty())
+                                                        .then(|| entry.mode.clone()),
+                                                    commit: true,
+                                                });
+                                                self.oip_synced_id = None;
+                                            }
+                                        }
+                                    }
+                                });
                             }
-                            if resp.drag_stopped() || resp.lost_focus() {
-                                pos_commit = true;
-                            }
-                            ui.end_row();
+                            ui.horizontal(|ui| {
+                                let (dc, dcom) =
+                                    show_par_rotation_dial(ui, &mut beam_rot, beam_ratio);
+                                if dc {
+                                    rot_changed = true;
+                                }
+                                if dcom {
+                                    rot_commit = true;
+                                }
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        for (lbl, deg) in [("0°", 0.0f32), ("90°", 90.0)] {
+                                            if ui.button(lbl).clicked() {
+                                                beam_rot = deg;
+                                                rot_changed = true;
+                                                rot_commit = true;
+                                            }
+                                        }
+                                    });
+                                    ui.horizontal(|ui| {
+                                        for (lbl, deg) in [("-45°", -45.0f32), ("+45°", 45.0)] {
+                                            if ui.button(lbl).clicked() {
+                                                beam_rot = deg;
+                                                rot_changed = true;
+                                                rot_commit = true;
+                                            }
+                                        }
+                                    });
+                                    let resp = ui.add(
+                                        egui::DragValue::new(&mut beam_rot)
+                                            .speed(1.0)
+                                            .range(-180.0..=180.0)
+                                            .fixed_decimals(0)
+                                            .suffix("°"),
+                                    );
+                                    if resp.changed() {
+                                        rot_changed = true;
+                                    }
+                                    if resp.drag_stopped() || resp.lost_focus() {
+                                        rot_commit = true;
+                                    }
+                                });
+                            });
+                        } else if matches!(shape, FixtureShape::LedBar | FixtureShape::Blinder4)
+                            || f.beam_ratio > 1.01
+                        {
+                            ui.horizontal(|ui| {
+                                ui.label("Ratio:");
+                                let r1 = ui.add(
+                                    egui::DragValue::new(&mut beam_ratio)
+                                        .speed(0.02)
+                                        .range(1.0..=4.0)
+                                        .fixed_decimals(2)
+                                        .suffix("×"),
+                                );
+                                if r1.changed() {
+                                    ratio_changed = true;
+                                }
+                                if r1.drag_stopped() || r1.lost_focus() {
+                                    ratio_commit = true;
+                                }
+                                ui.label("Rot:");
+                                let r2 = ui.add(
+                                    egui::DragValue::new(&mut beam_rot)
+                                        .speed(1.0)
+                                        .range(-180.0..=180.0)
+                                        .fixed_decimals(0)
+                                        .suffix("°"),
+                                );
+                                if r2.changed() {
+                                    rot_changed = true;
+                                }
+                                if r2.drag_stopped() || r2.lost_focus() {
+                                    rot_commit = true;
+                                }
+                            });
                         }
-                        ui.label("Yaw:");
-                        let resp = ui.add(
-                            egui::DragValue::new(&mut yaw)
-                                .speed(1.0)
-                                .range(-180.0..=180.0)
-                                .fixed_decimals(1)
-                                .suffix("°"),
-                        );
-                        if resp.changed() {
-                            yaw_changed = true;
-                        }
-                        if resp.drag_stopped() || resp.lost_focus() {
-                            yaw_commit = true;
-                        }
-                        ui.end_row();
 
-                        if f.channel.is_none() {
-                            ui.label("Beam:");
-                            let resp = ui.add(
-                                egui::DragValue::new(&mut beam_angle)
-                                    .speed(0.5)
-                                    .range(1.0..=170.0)
-                                    .fixed_decimals(1)
-                                    .suffix("°"),
-                            );
-                            if resp.changed() {
-                                beam_changed = true;
+                        // Profile / Découpe: interactive 4-blade framing shutters
+                        if shape == FixtureShape::Profile {
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                ui.strong("Shutters");
+                                if ui.small_button("Reset").clicked() {
+                                    shutters = Shutters::default();
+                                    shutters_changed = true;
+                                    shutters_commit = true;
+                                }
+                            });
+                            let (sc, scom) =
+                                show_shutter_pad(ui, &mut shutters, self.oip_shutter_blade);
+                            if sc {
+                                shutters_changed = true;
                             }
-                            if resp.drag_stopped() || resp.lost_focus() {
-                                beam_commit = true;
+                            if scom {
+                                shutters_commit = true;
                             }
-                            ui.end_row();
+                            ui.horizontal(|ui| {
+                                for (i, lbl) in [(0, "T"), (1, "R"), (2, "B"), (3, "L")] {
+                                    ui.selectable_value(&mut self.oip_shutter_blade, i, lbl);
+                                }
+                            });
+                            let bi = self.oip_shutter_blade.min(3);
+                            let mut ins_pct = shutters.blades[bi][0] * 100.0;
+                            ui.horizontal(|ui| {
+                                ui.label("In:");
+                                let r = ui.add(
+                                    egui::Slider::new(&mut ins_pct, 0.0..=100.0)
+                                        .fixed_decimals(0)
+                                        .suffix("%"),
+                                );
+                                if r.changed() {
+                                    shutters.blades[bi][0] = ins_pct / 100.0;
+                                    shutters_changed = true;
+                                }
+                                if r.drag_stopped() || r.lost_focus() {
+                                    shutters_commit = true;
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Ang:");
+                                let r = ui.add(
+                                    egui::Slider::new(&mut shutters.blades[bi][1], -45.0..=45.0)
+                                        .fixed_decimals(0)
+                                        .suffix("°"),
+                                );
+                                if r.changed() {
+                                    shutters_changed = true;
+                                }
+                                if r.drag_stopped() || r.lost_focus() {
+                                    shutters_commit = true;
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Gate:");
+                                let r = ui.add(
+                                    egui::Slider::new(&mut shutters.rotation, -90.0..=90.0)
+                                        .fixed_decimals(0)
+                                        .suffix("°"),
+                                );
+                                if r.changed() {
+                                    shutters_changed = true;
+                                }
+                                if r.drag_stopped() || r.lost_focus() {
+                                    shutters_commit = true;
+                                }
+                            });
                         }
 
-                        ui.label("Ratio:");
-                        let resp = ui.add(
-                            egui::DragValue::new(&mut beam_ratio)
-                                .speed(0.02)
-                                .range(1.0..=4.0)
-                                .fixed_decimals(2)
-                                .suffix("×"),
-                        );
-                        if resp.changed() {
-                            ratio_changed = true;
+                        if let Some(uid) = f.plot_uid() {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button("Dup")
+                                    .on_hover_text("Duplicate as plot-only fixture (Ctrl+D)")
+                                    .clicked()
+                                {
+                                    self.duplicate_fixture_as_plot(&f);
+                                }
+                                if ui
+                                    .button("Mirror")
+                                    .on_hover_text("Duplicate mirrored across X=0 (plot-only)")
+                                    .clicked()
+                                {
+                                    self.mirror_fixture_x_as_plot(&f);
+                                }
+                                if ui
+                                    .button("Del")
+                                    .on_hover_text("Remove plot-only fixture (Del)")
+                                    .clicked()
+                                {
+                                    self.source.send_command(VizCommand::PlotDelete {
+                                        uid: uid.to_string(),
+                                    });
+                                    self.selected_fixtures.clear();
+                                }
+                            });
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                ui.label("Ch:");
+                                let r = ui.add(
+                                    egui::TextEdit::singleline(&mut self.oip_channel_buf)
+                                        .hint_text("12")
+                                        .desired_width(48.0),
+                                );
+                                let submit = (r.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                                    || ui
+                                        .button("→ OLC")
+                                        .on_hover_text(
+                                            "Assign console channel and add to OLC patch",
+                                        )
+                                        .clicked();
+                                if submit {
+                                    if let Ok(ch) = self.oip_channel_buf.trim().parse::<u32>() {
+                                        if ch > 0 {
+                                            self.source.send_command(
+                                                VizCommand::PlotAssignChannel {
+                                                    uid: uid.to_string(),
+                                                    channel: ch,
+                                                },
+                                            );
+                                            self.oip_channel_buf.clear();
+                                        }
+                                    }
+                                }
+                            });
+                            if let Some(err) = self.source.last_command_error() {
+                                ui.colored_label(egui::Color32::from_rgb(230, 95, 95), err);
+                            }
                         }
-                        if resp.drag_stopped() || resp.lost_focus() {
-                            ratio_commit = true;
-                        }
-                        ui.end_row();
-
-                        ui.label("Lamp rot:");
-                        let resp = ui.add(
-                            egui::DragValue::new(&mut beam_rot)
-                                .speed(1.0)
-                                .range(-180.0..=180.0)
-                                .fixed_decimals(0)
-                                .suffix("°"),
-                        );
-                        if resp.changed() {
-                            rot_changed = true;
-                        }
-                        if resp.drag_stopped() || resp.lost_focus() {
-                            rot_commit = true;
-                        }
-                        ui.end_row();
                     });
 
-                if pos_changed || (pos_commit && (pos != [f.position.x, f.position.y, f.position.z])) {
+                if pos_changed
+                    || (pos_commit && (pos != [f.position.x, f.position.y, f.position.z]))
+                {
                     self.send_fixture_transform(
                         &f,
                         Some(pos),
@@ -1208,6 +1501,9 @@ impl VizApp {
                         rot_commit,
                     );
                 }
+                if shutters_changed || shutters_commit {
+                    self.send_fixture_shutters(&f, shutters, shutters_commit);
+                }
                 if let Some(uid) = f.plot_uid() {
                     if label_commit || gel_commit {
                         self.source.send_command(VizCommand::PlotUpdate {
@@ -1218,6 +1514,7 @@ impl VizApp {
                             beam_angle: None,
                             beam_ratio: None,
                             beam_rotation: None,
+                            shutters: None,
                             label: label_commit.then(|| self.oip_label_buf.clone()),
                             gel: gel_commit.then(|| self.oip_gel_buf.clone()),
                             manufacturer: None,
@@ -1225,62 +1522,6 @@ impl VizApp {
                             mode: None,
                             commit: true,
                         });
-                    }
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .button("Dup")
-                            .on_hover_text("Duplicate as plot-only fixture (Ctrl+D)")
-                            .clicked()
-                        {
-                            self.duplicate_fixture_as_plot(&f);
-                        }
-                        if ui
-                            .button("Mirror")
-                            .on_hover_text("Duplicate mirrored across X=0 (plot-only)")
-                            .clicked()
-                        {
-                            self.mirror_fixture_x_as_plot(&f);
-                        }
-                        if ui
-                            .button("Del")
-                            .on_hover_text("Remove plot-only fixture (Del)")
-                            .clicked()
-                        {
-                            self.source.send_command(VizCommand::PlotDelete {
-                                uid: uid.to_string(),
-                            });
-                            self.selected_fixtures.clear();
-                        }
-                    });
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label("Ch:");
-                        let r = ui.add(
-                            egui::TextEdit::singleline(&mut self.oip_channel_buf)
-                                .hint_text("12")
-                                .desired_width(48.0),
-                        );
-                        let submit = (r.lost_focus()
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                            || ui
-                                .button("→ OLC")
-                                .on_hover_text("Assign console channel and add to OLC patch")
-                                .clicked();
-                        if submit {
-                            if let Ok(ch) = self.oip_channel_buf.trim().parse::<u32>() {
-                                if ch > 0 {
-                                    self.source.send_command(VizCommand::PlotAssignChannel {
-                                        uid: uid.to_string(),
-                                        channel: ch,
-                                    });
-                                    self.oip_channel_buf.clear();
-                                }
-                            }
-                        }
-                    });
-                    if let Some(err) = self.source.last_command_error() {
-                        ui.colored_label(egui::Color32::from_rgb(230, 95, 95), err);
                     }
                 }
             }
@@ -1964,6 +2205,175 @@ fn main() -> eframe::Result {
             Ok(Box::new(VizApp::new(state, label)))
         }),
     )
+}
+
+/// Return `(min_deg, max_deg, is_fixed)` for a fixture's beam zoom range.
+fn beam_angle_bounds(f: &viz_core::Fixture) -> (f32, f32, bool) {
+    if let (Some(mn), Some(mx)) = (f.beam_angle_min, f.beam_angle_max) {
+        let lo = mn.min(mx).clamp(1.0, 170.0);
+        let hi = mn.max(mx).clamp(1.0, 170.0);
+        return (lo, hi, (hi - lo) < 0.25);
+    }
+    match f.shape() {
+        FixtureShape::Par64 | FixtureShape::Blinder4 => (f.beam_angle, f.beam_angle, true),
+        FixtureShape::Pc => (10.0, 55.0, false),
+        FixtureShape::Fresnel => (12.0, 60.0, false),
+        FixtureShape::Profile => (16.0, 35.0, false),
+        _ => (5.0, 90.0, false),
+    }
+}
+
+/// Interactive circular dial for rotating a PAR 64 elliptical lamp beam.
+/// Returns `(changed, commit)`.
+fn show_par_rotation_dial(
+    ui: &mut egui::Ui,
+    rot_deg: &mut f32,
+    beam_ratio: f32,
+) -> (bool, bool) {
+    let size = 62.0f32;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click_and_drag());
+    let center = rect.center();
+    let r = size * 0.46;
+
+    let mut changed = false;
+    let mut commit = false;
+    if (resp.dragged() || resp.clicked()) && resp.interact_pointer_pos().is_some() {
+        let p = resp.interact_pointer_pos().unwrap();
+        let d = p - center;
+        if d.length_sq() > 9.0 {
+            // Top (-Y screen) = 0°, rotating clockwise = +deg
+            let deg = d.x.atan2(-d.y).to_degrees();
+            *rot_deg = deg.round().clamp(-180.0, 180.0);
+            changed = true;
+            if resp.clicked() {
+                commit = true;
+            }
+        }
+    }
+    if resp.drag_stopped() {
+        commit = true;
+    }
+
+    let painter = ui.painter_at(rect);
+    painter.circle_filled(center, r, egui::Color32::from_rgb(24, 26, 32));
+    painter.circle_stroke(center, r, egui::Stroke::new(1.0, egui::Color32::from_gray(90)));
+
+    // Draw rotated beam ellipse inside the dial
+    let ratio = beam_ratio.clamp(1.15, 3.0);
+    let ry = r * 0.78;
+    let rx = (ry / ratio).max(r * 0.22);
+    let (s, c) = rot_deg.to_radians().sin_cos();
+    let steps = 24usize;
+    let mut pts = Vec::with_capacity(steps);
+    for i in 0..steps {
+        let a = i as f32 * std::f32::consts::TAU / steps as f32;
+        let lx = a.cos() * rx;
+        let ly = a.sin() * ry;
+        let px = center.x + lx * c + ly * s;
+        let py = center.y + lx * s - ly * c;
+        pts.push(egui::pos2(px, py));
+    }
+    painter.add(egui::Shape::convex_polygon(
+        pts,
+        egui::Color32::from_rgba_unmultiplied(255, 220, 130, 110),
+        egui::Stroke::new(1.2, egui::Color32::from_rgb(255, 210, 95)),
+    ));
+    // Major-axis handle dot
+    let handle = egui::pos2(center.x + ry * s, center.y - ry * c);
+    painter.line_segment(
+        [
+            egui::pos2(center.x - ry * s, center.y + ry * c),
+            handle,
+        ],
+        egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 225, 135)),
+    );
+    painter.circle_filled(handle, 3.2, egui::Color32::from_rgb(255, 195, 60));
+    (changed, commit)
+}
+
+/// Interactive 4-blade framing shutter gate visualizer for Profile / Découpe fixtures.
+/// Dragging inside the gate adjusts insertion of `active_blade` in real time.
+fn show_shutter_pad(
+    ui: &mut egui::Ui,
+    shutters: &mut Shutters,
+    active_blade: usize,
+) -> (bool, bool) {
+    let size = 128.0f32;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click_and_drag());
+    let center = rect.center();
+    let r = size * 0.44;
+    let bi = active_blade.min(3);
+
+    let mut changed = false;
+    let mut commit = false;
+    if (resp.dragged() || resp.clicked()) && resp.interact_pointer_pos().is_some() {
+        let p = resp.interact_pointer_pos().unwrap();
+        let u = (p.x - center.x) / r;
+        let v = -(p.y - center.y) / r; // +v = up
+        let plane = shutters.half_planes()[bi];
+        let proj = u * plane[0] + v * plane[1];
+        // d = 1 - 2 * ins => ins = (1 - proj) / 2
+        let new_ins = ((1.0 - proj) * 0.5).clamp(0.0, 1.0);
+        if (new_ins - shutters.blades[bi][0]).abs() > 1e-3 {
+            shutters.blades[bi][0] = new_ins;
+            changed = true;
+        }
+        if resp.clicked() {
+            commit = true;
+        }
+    }
+    if resp.drag_stopped() {
+        commit = true;
+    }
+
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, egui::Color32::from_rgb(20, 22, 28));
+    painter.rect_stroke(
+        rect,
+        4.0,
+        egui::Stroke::new(1.0, egui::Color32::from_gray(70)),
+        egui::StrokeKind::Middle,
+    );
+    // Dark unlit beam disk outline
+    painter.circle_filled(center, r, egui::Color32::from_rgb(36, 38, 46));
+    painter.circle_stroke(center, r, egui::Stroke::new(1.0, egui::Color32::from_gray(100)));
+
+    // Clip unit disk by all 4 shutter half-planes to draw the lit aperture
+    let steps = 28usize;
+    let mut poly: Vec<[f32; 2]> = (0..steps)
+        .map(|i| {
+            let a = i as f32 * std::f32::consts::TAU / steps as f32;
+            [a.cos(), a.sin()]
+        })
+        .collect();
+    let planes = shutters.half_planes();
+    for pl in planes {
+        poly = clip_polygon_half_plane(&poly, pl);
+        if poly.len() < 3 {
+            break;
+        }
+    }
+    if poly.len() >= 3 {
+        let screen_pts: Vec<egui::Pos2> = poly
+            .iter()
+            .map(|&[u, v]| egui::pos2(center.x + u * r, center.y - v * r))
+            .collect();
+        painter.add(egui::Shape::convex_polygon(
+            screen_pts,
+            egui::Color32::from_rgba_unmultiplied(255, 230, 150, 195),
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 225, 130)),
+        ));
+    }
+
+    // Highlight the active blade's cut line across the gate
+    let [nx, ny, d, _] = planes[bi];
+    let tx = -ny;
+    let ty = nx;
+    let a = egui::pos2(center.x + (nx * d - tx * 1.05) * r, center.y - (ny * d - ty * 1.05) * r);
+    let b = egui::pos2(center.x + (nx * d + tx * 1.05) * r, center.y - (ny * d + ty * 1.05) * r);
+    painter.line_segment([a, b], egui::Stroke::new(1.8, egui::Color32::from_rgb(90, 185, 255)));
+
+    (changed, commit)
 }
 
 #[cfg(test)]

@@ -446,14 +446,40 @@ def create_par64_definition(lamp: str = "CP62") -> FixtureDefinition:
         is_builtin=True,
         default_beam_angle=beam_angle,
         default_beam_ratio=beam_ratio,
+        beam_angle_min=beam_angle,
+        beam_angle_max=beam_angle,
     )
 
 
-_THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, str]] = {
-    "PC 1kW": (26.0, 1.0, "1000W Plano-Convex theatrical spotlight (10°–55°)"),
-    "Fresnel 1kW": (36.0, 1.0, "1000W Fresnel soft-edge theatrical spotlight"),
-    "Profile 614SX": (22.0, 1.0, "1000W Ellipsoidal / Profile zoom (16°–35°)"),
-    "Blinder 4-Lite": (60.0, 1.35, "4×650W DWE audience blinder"),
+_THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, float, float, str]] = {
+    "PC 1kW": (
+        26.0,
+        10.0,
+        55.0,
+        1.0,
+        "1000W Plano-Convex theatrical spotlight (10°–55°)",
+    ),
+    "Fresnel 1kW": (
+        36.0,
+        12.0,
+        60.0,
+        1.0,
+        "1000W Fresnel soft-edge theatrical spotlight (12°–60°)",
+    ),
+    "Profile 614SX": (
+        22.0,
+        16.0,
+        35.0,
+        1.0,
+        "1000W Ellipsoidal / Profile zoom (16°–35°)",
+    ),
+    "Blinder 4-Lite": (
+        60.0,
+        60.0,
+        60.0,
+        1.35,
+        "4×650W DWE audience blinder",
+    ),
 }
 
 
@@ -461,7 +487,7 @@ def create_conventional_definition(name: str) -> FixtureDefinition:
     """Create a built-in theatrical conventional fixture definition."""
     if name not in _THEATRICAL_CONVENTIONALS:
         raise ValueError(f"Unknown conventional fixture '{name}'")
-    beam_angle, beam_ratio, desc = _THEATRICAL_CONVENTIONALS[name]
+    beam_angle, b_min, b_max, beam_ratio, desc = _THEATRICAL_CONVENTIONALS[name]
     mode_8bit = DmxModeDefinition(
         name="8-bit",
         channel_defs=[
@@ -484,6 +510,8 @@ def create_conventional_definition(name: str) -> FixtureDefinition:
         is_builtin=True,
         default_beam_angle=beam_angle,
         default_beam_ratio=beam_ratio,
+        beam_angle_min=b_min,
+        beam_angle_max=b_max,
     )
 
 
