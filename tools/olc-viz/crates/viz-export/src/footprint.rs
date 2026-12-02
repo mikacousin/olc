@@ -145,7 +145,7 @@ pub fn compute_model_footprint(
         }
     }
 
-    if model.parts.is_empty() {
+    if model.parts.is_empty() || model.primitive_only {
         return None;
     }
     let head_root = mat4_mul(model.yoke_pivot, model.head_pivot);

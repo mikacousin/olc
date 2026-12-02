@@ -551,6 +551,9 @@ pub struct FixtureModel3D {
     /// Optional 2D vector CAD symbols (`models/svg/` or vector `thumbnail.svg`).
     #[serde(default)]
     pub svg_symbols: GdtfSvgSymbols,
+    /// True when the GDTF contains only fallback primitives (no `.glb`/`.3ds` and no `.svg`).
+    #[serde(default)]
+    pub primitive_only: bool,
 }
 
 impl Default for FixtureModel3D {
@@ -569,6 +572,7 @@ impl Default for FixtureModel3D {
             beam_radius: 0.09,
             triangle_count: 0,
             svg_symbols: GdtfSvgSymbols::default(),
+            primitive_only: false,
         }
     }
 }

@@ -621,35 +621,39 @@ fn parse_gdtf_matrix(s: &str) -> Mat4 {
     m
 }
 
-fn build_primitive_cylinder(length: f32, width: f32, height: f32, sides: usize) -> RawMesh {
-    let rx = (length * 0.5).max(0.01);
-    let ry = (width * 0.5).max(0.01);
-    let hz = (height * 0.5).max(0.002);
+fn build_primitive_cylinder_range(
+    rx_bot: f32,
+    ry_bot: f32,
+    rx_top: f32,
+    ry_top: f32,
+    z_bot: f32,
+    z_top: f32,
+    sides: usize,
+) -> RawMesh {
     let mut verts = Vec::new();
     let mut norms = Vec::new();
     let mut indices = Vec::new();
     let step = std::f32::consts::TAU / sides as f32;
 
-    // Top (+hz) and bottom (-hz) disks + side wall
     for i in 0..sides {
         let a0 = i as f32 * step;
         let a1 = (i + 1) as f32 * step;
         let (s0, c0) = a0.sin_cos();
         let (s1, c1) = a1.sin_cos();
-        let b0 = [c0 * rx, s0 * ry, -hz];
-        let b1 = [c1 * rx, s1 * ry, -hz];
-        let t0 = [c0 * rx, s0 * ry, hz];
-        let t1 = [c1 * rx, s1 * ry, hz];
+        let b0 = [c0 * rx_bot, s0 * ry_bot, z_bot];
+        let b1 = [c1 * rx_bot, s1 * ry_bot, z_bot];
+        let t0 = [c0 * rx_top, s0 * ry_top, z_top];
+        let t1 = [c1 * rx_top, s1 * ry_top, z_top];
 
         // Bottom cap (-Z)
         let base = verts.len() as u32;
-        verts.extend_from_slice(&[[0.0, 0.0, -hz], b1, b0]);
+        verts.extend_from_slice(&[[0.0, 0.0, z_bot], b1, b0]);
         norms.extend_from_slice(&[[0.0, 0.0, -1.0]; 3]);
         indices.extend_from_slice(&[base, base + 1, base + 2]);
 
         // Top cap (+Z)
         let base = verts.len() as u32;
-        verts.extend_from_slice(&[[0.0, 0.0, hz], t0, t1]);
+        verts.extend_from_slice(&[[0.0, 0.0, z_top], t0, t1]);
         norms.extend_from_slice(&[[0.0, 0.0, 1.0]; 3]);
         indices.extend_from_slice(&[base, base + 1, base + 2]);
 
@@ -666,6 +670,30 @@ fn build_primitive_cylinder(length: f32, width: f32, height: f32, sides: usize) 
         normals: norms,
         indices,
     }
+}
+
+fn build_primitive_cylinder(length: f32, width: f32, height: f32, sides: usize) -> RawMesh {
+    let rx = (length * 0.5).max(0.01);
+    let ry = (width * 0.5).max(0.01);
+    let hz = (height * 0.5).max(0.002);
+    build_primitive_cylinder_range(rx, ry, rx, ry, -hz, hz, sides)
+}
+
+/// Build a GDTF `Conventional` / `Conventional1_1` primitive anchored in `z ∈ [-height, 0]`
+/// per GDTF 1.2 (mounting origin at `z = 0`, beam aperture at `z = -height`):
+/// conical rear cap + main cylindrical barrel + U-yoke arms.
+fn build_primitive_conventional(length: f32, width: f32, height: f32) -> RawMesh {
+    let rx = (length * 0.5).max(0.02);
+    let ry = (width * 0.5).max(0.02);
+    let h = height.max(0.05);
+    let cap_z = -h * 0.24;
+    let mut out = build_primitive_cylinder_range(rx, ry, rx, ry, -h, cap_z, 16);
+    let rear = build_primitive_cylinder_range(rx, ry, rx * 0.65, ry * 0.65, cap_z, 0.0, 16);
+    let off = out.vertices.len() as u32;
+    out.vertices.extend(rear.vertices);
+    out.normals.extend(rear.normals);
+    out.indices.extend(rear.indices.into_iter().map(|i| i + off));
+    out
 }
 
 fn build_primitive_box(length: f32, width: f32, height: f32) -> RawMesh {
@@ -819,6 +847,7 @@ pub fn parse_gdtf_model_with_svg(
     reader.config_mut().trim_text(true);
 
     let mut model_defs: HashMap<String, GdtfModelDef> = HashMap::new();
+    let mut has_custom_mesh = false;
     let mut glb_cache: HashMap<String, RawMesh> = HashMap::new();
     let mut out = FixtureModel3D::default();
 
@@ -1017,12 +1046,16 @@ pub fn parse_gdtf_model_with_svg(
                                 mdef.width,
                                 mdef.height,
                             );
+                            has_custom_mesh = true;
                             m
                         })
-                    } else if prim_low == "cylinder"
-                        || prim_low == "conventional"
-                        || prim_low == "conventional1_1"
-                    {
+                    } else if prim_low == "conventional" || prim_low == "conventional1_1" {
+                        Some(build_primitive_conventional(
+                            mdef.length,
+                            mdef.width,
+                            mdef.height,
+                        ))
+                    } else if prim_low == "cylinder" {
                         Some(build_primitive_cylinder(
                             mdef.length,
                             mdef.width,
@@ -1108,6 +1141,11 @@ pub fn parse_gdtf_model_with_svg(
             out.svg_symbols.top = crate::gdtf_svg::parse_svg_symbol(thumb, None);
         }
     }
+
+    out.primitive_only = !has_custom_mesh
+        && out.svg_symbols.top.is_empty()
+        && out.svg_symbols.front.is_empty()
+        && out.svg_symbols.side.is_empty();
 
     Ok(out)
 }
@@ -1300,5 +1338,27 @@ mod tests {
         </FixtureType></GDTF>"#;
         let err = parse_gdtf_model(xml, &HashMap::new()).unwrap_err();
         assert!(matches!(err, GdtfMeshError::EmptyModel));
+    }
+
+    #[test]
+    fn conventional1_1_primitive_anchors_to_neg_z_and_sets_primitive_only() {
+        let xml = r#"<GDTF DataVersion="1.2"><FixtureType Name="RushParTest">
+          <Models>
+            <Model Name="Body" Length="0.18" Width="0.18" Height="0.384" PrimitiveType="Conventional1_1" File=""/>
+            <Model Name="Beam" Length="0.145" Width="0.145" Height="0.02" PrimitiveType="Cylinder" File=""/>
+          </Models>
+          <Geometries>
+            <Geometry Name="Body" Model="Body" Position="{1,0,0,0}{0,1,0,0}{0,0,1,0}{0,0,0,1}">
+              <Beam Name="Beam" Model="Beam" Position="{1,0,0,0}{0,1,0,0}{0,0,1,-0.36}{0,0,0,1}"/>
+            </Geometry>
+          </Geometries>
+        </FixtureType></GDTF>"#;
+        let model = parse_gdtf_model(xml, &HashMap::new()).expect("parse conventional");
+        assert!(model.primitive_only);
+        let body = model.parts.iter().find(|p| p.role == PartRole::Base).expect("body");
+        let z_min = body.vertices.iter().map(|v| v[2]).fold(f32::INFINITY, f32::min);
+        let z_max = body.vertices.iter().map(|v| v[2]).fold(f32::NEG_INFINITY, f32::max);
+        assert!((z_max - 0.0).abs() < 1e-4, "expected rear z_max=0, got {z_max}");
+        assert!((z_min - (-0.384)).abs() < 1e-4, "expected front z_min=-0.384, got {z_min}");
     }
 }
