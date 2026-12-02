@@ -104,6 +104,7 @@ impl PlanCamera {
 pub enum PlanTool {
     #[default]
     SelectMove,
+    Insert,
     Focus,
     Ruler,
 }
@@ -138,30 +139,54 @@ impl SnapStep {
     }
 }
 
-/// Ephemeral interaction state for dragging, focusing, and measuring in 2D.
-#[derive(Debug, Clone, Default)]
+/// Ephemeral interaction state for dragging, focusing, inserting, and measuring in 2D.
+#[derive(Debug, Clone)]
 pub struct PlanInteractionState {
-    pub dragging_fixture: Option<(u32, [f32; 3])>,
-    pub focus_preview: Option<(u32, [f32; 3])>,
+    pub dragging_fixture: Option<(String, [f32; 3])>,
+    pub focus_preview: Option<(String, [f32; 3])>,
     pub ruler: Option<([f32; 2], [f32; 2])>,
     pub align_guides: (Option<f32>, Option<f32>),
     pub focus_height_z: f32,
+    pub insert_height_z: f32,
     /// Cached 2D GDTF footprints keyed by `(gdtf_id, projection_idx)`.
     pub footprint_cache: HashMap<(String, u8), Option<ModelFootprint2D>>,
+}
+
+impl Default for PlanInteractionState {
+    fn default() -> Self {
+        Self {
+            dragging_fixture: None,
+            focus_preview: None,
+            ruler: None,
+            align_guides: (None, None),
+            focus_height_z: 0.0,
+            insert_height_z: 5.0,
+            footprint_cache: HashMap::new(),
+        }
+    }
 }
 
 /// Command emitted by user interaction on the 2D plan.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlanAction {
     SetPosition {
-        device_id: u32,
+        fixture_id: String,
         position: [f32; 3],
         commit: bool,
     },
     SetFocus {
-        device_id: u32,
+        fixture_id: String,
         target: [f32; 3],
         commit: bool,
+    },
+    InsertFixture {
+        position: [f32; 3],
+    },
+    DuplicateSelected {
+        fixture_id: String,
+    },
+    DeleteSelected {
+        fixture_id: String,
     },
 }
 
@@ -224,7 +249,7 @@ pub fn snap_world_point(pt: [f32; 2], step: SnapStep, alt_held: bool) -> [f32; 2
 
 /// Softly align a dragged fixture's projected `(u, v)` to stage axes or other fixtures.
 pub fn find_alignment_guides(
-    moving_id: u32,
+    moving_id: &str,
     pt: [f32; 2],
     fixtures: &[Fixture],
     proj: PlanProjection,
@@ -249,7 +274,7 @@ pub fn find_alignment_guides(
     check_u(0.0);
     check_v(0.0);
     for f in fixtures {
-        if f.channel == Some(moving_id) {
+        if !moving_id.is_empty() && f.id == moving_id {
             continue;
         }
         let uv = proj.project([f.position.x, f.position.y, f.position.z]);
@@ -626,19 +651,17 @@ fn pick_fixture_at(
     fixtures: &[Fixture],
     proj: PlanProjection,
     max_dist_px: f32,
-) -> Option<(u32, [f32; 3])> {
-    let mut best: Option<(u32, [f32; 3], f32)> = None;
+) -> Option<(String, [f32; 3])> {
+    let mut best: Option<(String, [f32; 3], f32)> = None;
     for f in fixtures {
-        if let Some(ch) = f.channel {
-            let p3 = [f.position.x, f.position.y, f.position.z];
-            let sp = camera.world_to_screen(proj.project(p3), rect);
-            let d = sp.distance(pos);
-            if d < max_dist_px && best.is_none_or(|(_, _, bd)| d < bd) {
-                best = Some((ch, p3, d));
-            }
+        let p3 = [f.position.x, f.position.y, f.position.z];
+        let sp = camera.world_to_screen(proj.project(p3), rect);
+        let d = sp.distance(pos);
+        if d < max_dist_px && best.as_ref().is_none_or(|(_, _, bd)| d < *bd) {
+            best = Some((f.id.clone(), p3, d));
         }
     }
-    best.map(|(ch, p, _)| (ch, p))
+    best.map(|(id, p, _)| (id, p))
 }
 
 fn draw_dashed_line(
@@ -742,7 +765,7 @@ pub fn show_plan_2d(
     scenery: &[SceneryMesh],
     fixture_models: &HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>,
     model_quality: FixtureModelQuality,
-    selected_fixture: &mut Option<u32>,
+    selected_fixture: &mut Option<String>,
     fit_requested: &mut bool,
 ) -> Option<PlanAction> {
     let proj = settings.projection;
@@ -757,6 +780,27 @@ pub fn show_plan_2d(
         ui.input(|i| (i.modifiers.alt, i.key_down(egui::Key::Space)));
     let mut action: Option<PlanAction> = None;
 
+    // Keyboard shortcuts when not editing a text input (Ctrl+D duplicate, Delete remove plot-only)
+    if !ui.ctx().egui_wants_keyboard_input() {
+        if let Some(sel_id) = selected_fixture.as_ref() {
+            let (dup_pressed, del_pressed) = ui.input(|i| {
+                (
+                    i.modifiers.command && i.key_pressed(egui::Key::D),
+                    i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
+                )
+            });
+            if dup_pressed {
+                action = Some(PlanAction::DuplicateSelected {
+                    fixture_id: sel_id.clone(),
+                });
+            } else if del_pressed && sel_id.starts_with("plot:") {
+                action = Some(PlanAction::DeleteSelected {
+                    fixture_id: sel_id.clone(),
+                });
+            }
+        }
+    }
+
     // Middle/secondary drag or Space+primary drag always pans
     if response.dragged_by(egui::PointerButton::Middle)
         || response.dragged_by(egui::PointerButton::Secondary)
@@ -768,29 +812,29 @@ pub fn show_plan_2d(
             PlanTool::SelectMove => {
                 if response.drag_started_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
-                        if let Some((ch, orig_pos)) =
+                        if let Some((fid, orig_pos)) =
                             pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0)
                         {
-                            *selected_fixture = Some(ch);
-                            state.dragging_fixture = Some((ch, orig_pos));
+                            *selected_fixture = Some(fid.clone());
+                            state.dragging_fixture = Some((fid, orig_pos));
                         }
                     }
                 }
                 if response.dragged_by(egui::PointerButton::Primary) {
-                    if let Some((dev_id, orig_pos)) = state.dragging_fixture {
+                    if let Some((fid, orig_pos)) = state.dragging_fixture.clone() {
                         if let Some(pos) = response.interact_pointer_pos() {
                             let raw = camera.screen_to_world(pos, rect);
                             let snapped = snap_world_point(raw, settings.snap, alt_held);
                             let (aligned, gx, gy) = if alt_held {
                                 (snapped, None, None)
                             } else {
-                                find_alignment_guides(dev_id, snapped, &patch.fixtures, proj, 0.12)
+                                find_alignment_guides(&fid, snapped, &patch.fixtures, proj, 0.12)
                             };
                             let next_pos = proj.unproject(aligned, orig_pos);
-                            state.dragging_fixture = Some((dev_id, next_pos));
+                            state.dragging_fixture = Some((fid.clone(), next_pos));
                             state.align_guides = (gx, gy);
                             action = Some(PlanAction::SetPosition {
-                                device_id: dev_id,
+                                fixture_id: fid,
                                 position: next_pos,
                                 commit: false,
                             });
@@ -800,10 +844,10 @@ pub fn show_plan_2d(
                     }
                 }
                 if response.drag_stopped_by(egui::PointerButton::Primary) {
-                    if let Some((dev_id, final_pos)) = state.dragging_fixture.take() {
+                    if let Some((fid, final_pos)) = state.dragging_fixture.take() {
                         state.align_guides = (None, None);
                         action = Some(PlanAction::SetPosition {
-                            device_id: dev_id,
+                            fixture_id: fid,
                             position: final_pos,
                             commit: true,
                         });
@@ -813,29 +857,47 @@ pub fn show_plan_2d(
                     if let Some(pos) = response.interact_pointer_pos() {
                         *selected_fixture =
                             pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0)
-                                .map(|(ch, _)| ch);
+                                .map(|(fid, _)| fid);
+                    }
+                }
+            }
+            PlanTool::Insert => {
+                if response.clicked_by(egui::PointerButton::Primary) {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let raw = camera.screen_to_world(pos, rect);
+                        let snapped = snap_world_point(raw, settings.snap, alt_held);
+                        let (aligned, _, _) = if alt_held {
+                            (snapped, None, None)
+                        } else {
+                            find_alignment_guides("", snapped, &patch.fixtures, proj, 0.12)
+                        };
+                        let base = [0.0, 0.0, state.insert_height_z];
+                        let world_pos = proj.unproject(aligned, base);
+                        action = Some(PlanAction::InsertFixture {
+                            position: world_pos,
+                        });
                     }
                 }
             }
             PlanTool::Focus => {
-                let focus_target_for = |dev_id: u32, pt: [f32; 2]| -> [f32; 3] {
+                let focus_target_for = |fid: &str, pt: [f32; 2]| -> [f32; 3] {
                     let base = patch
                         .fixtures
                         .iter()
-                        .find(|f| f.channel == Some(dev_id))
+                        .find(|f| f.id == fid)
                         .map(|f| [f.focus_point.x, f.focus_point.y, state.focus_height_z])
                         .unwrap_or([0.0, 0.0, state.focus_height_z]);
                     proj.unproject(pt, base)
                 };
-                if let Some(dev_id) = *selected_fixture {
+                if let Some(fid) = selected_fixture.clone() {
                     if response.dragged_by(egui::PointerButton::Primary) {
                         if let Some(pos) = response.interact_pointer_pos() {
                             let raw = camera.screen_to_world(pos, rect);
                             let pt = snap_world_point(raw, settings.snap, alt_held);
-                            let target = focus_target_for(dev_id, pt);
-                            state.focus_preview = Some((dev_id, target));
+                            let target = focus_target_for(&fid, pt);
+                            state.focus_preview = Some((fid.clone(), target));
                             action = Some(PlanAction::SetFocus {
-                                device_id: dev_id,
+                                fixture_id: fid,
                                 target,
                                 commit: false,
                             });
@@ -843,25 +905,25 @@ pub fn show_plan_2d(
                     } else if response.drag_stopped_by(egui::PointerButton::Primary) {
                         if let Some((id, target)) = state.focus_preview.take() {
                             action = Some(PlanAction::SetFocus {
-                                device_id: id,
+                                fixture_id: id,
                                 target,
                                 commit: true,
                             });
                         }
                     } else if response.clicked_by(egui::PointerButton::Primary) {
                         if let Some(pos) = response.interact_pointer_pos() {
-                            if let Some((ch, _)) =
+                            if let Some((picked, _)) =
                                 pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 18.0)
                             {
-                                *selected_fixture = Some(ch);
+                                *selected_fixture = Some(picked);
                                 state.focus_preview = None;
                             } else {
                                 let raw = camera.screen_to_world(pos, rect);
                                 let pt = snap_world_point(raw, settings.snap, alt_held);
-                                let target = focus_target_for(dev_id, pt);
+                                let target = focus_target_for(&fid, pt);
                                 state.focus_preview = None;
                                 action = Some(PlanAction::SetFocus {
-                                    device_id: dev_id,
+                                    fixture_id: fid,
                                     target,
                                     commit: true,
                                 });
@@ -872,7 +934,7 @@ pub fn show_plan_2d(
                     if let Some(pos) = response.interact_pointer_pos() {
                         *selected_fixture =
                             pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0)
-                                .map(|(ch, _)| ch);
+                                .map(|(fid, _)| fid);
                     }
                 }
             }
@@ -1112,19 +1174,19 @@ pub fn show_plan_2d(
     let mut hovered_fixture: Option<&Fixture> = None;
 
     for (idx, f) in patch.fixtures.iter().enumerate() {
-        let eff_pos = match state.dragging_fixture {
-            Some((id, p)) if f.channel == Some(id) => p,
+        let eff_pos = match &state.dragging_fixture {
+            Some((id, p)) if f.id == *id => *p,
             _ => [f.position.x, f.position.y, f.position.z],
         };
-        let eff_focus = match state.focus_preview {
-            Some((id, t)) if f.channel == Some(id) => t,
+        let eff_focus = match &state.focus_preview {
+            Some((id, t)) if f.id == *id => *t,
             _ => [f.focus_point.x, f.focus_point.y, f.focus_point.z],
         };
         let pos = camera.world_to_screen(proj.project(eff_pos), rect);
         if !rect.expand(40.0).contains(pos) {
             continue;
         }
-        let is_sel = f.channel.is_some() && f.channel == *selected_fixture;
+        let is_sel = selected_fixture.as_deref() == Some(f.id.as_str());
         if let Some(hp) = hover_pos {
             if pos.distance(hp) < (sym_size + 6.0) {
                 hovered_fixture = Some(f);
@@ -1171,6 +1233,8 @@ pub fn show_plan_2d(
 
         let stroke = if is_sel {
             egui::Stroke::new(2.2, pal.selected_stroke)
+        } else if f.channel.is_none() {
+            egui::Stroke::new(1.3, egui::Color32::from_rgb(50, 145, 165))
         } else {
             egui::Stroke::new(1.2, pal.symbol_stroke)
         };
@@ -1399,9 +1463,9 @@ pub fn show_plan_2d(
         }
     }
 
-    // 6. Live drag / focus coordinate badge
-    if let Some((_, p)) = state.dragging_fixture {
-        let sp = camera.world_to_screen(proj.project(p), rect);
+    // 6. Live drag / focus / insert coordinate badge
+    if let Some((_, p)) = &state.dragging_fixture {
+        let sp = camera.world_to_screen(proj.project(*p), rect);
         painter.text(
             sp + egui::vec2(14.0, -14.0),
             egui::Align2::LEFT_BOTTOM,
@@ -1409,8 +1473,8 @@ pub fn show_plan_2d(
             egui::FontId::monospace(10.5),
             pal.guide,
         );
-    } else if let Some((_, t)) = state.focus_preview {
-        let sp = camera.world_to_screen(proj.project(t), rect);
+    } else if let Some((_, t)) = &state.focus_preview {
+        let sp = camera.world_to_screen(proj.project(*t), rect);
         painter.text(
             sp + egui::vec2(10.0, -10.0),
             egui::Align2::LEFT_BOTTOM,
@@ -1418,6 +1482,61 @@ pub fn show_plan_2d(
             egui::FontId::monospace(10.5),
             pal.focus_line,
         );
+    } else if settings.tool == PlanTool::Insert {
+        if let Some(hp) = hover_pos {
+            let raw = camera.screen_to_world(hp, rect);
+            let snapped = snap_world_point(raw, settings.snap, alt_held);
+            let (aligned, gx, gy) = if alt_held {
+                (snapped, None, None)
+            } else {
+                find_alignment_guides("", snapped, &patch.fixtures, proj, 0.12)
+            };
+            let g_stroke = egui::Stroke::new(1.0, pal.guide);
+            if let Some(x) = gx {
+                let sx = camera.world_to_screen([x, 0.0], rect).x;
+                draw_dashed_line(
+                    &painter,
+                    egui::pos2(sx, rect.top()),
+                    egui::pos2(sx, rect.bottom()),
+                    g_stroke,
+                    6.0,
+                    4.0,
+                );
+            }
+            if let Some(y) = gy {
+                let sy = camera.world_to_screen([0.0, y], rect).y;
+                draw_dashed_line(
+                    &painter,
+                    egui::pos2(rect.left(), sy),
+                    egui::pos2(rect.right(), sy),
+                    g_stroke,
+                    6.0,
+                    4.0,
+                );
+            }
+            let sp = camera.world_to_screen(aligned, rect);
+            let ghost_stroke = egui::Stroke::new(1.4, egui::Color32::from_rgb(50, 145, 165));
+            painter.circle_stroke(sp, sym_size * 0.85, ghost_stroke);
+            painter.line_segment(
+                [sp + egui::vec2(-6.0, 0.0), sp + egui::vec2(6.0, 0.0)],
+                ghost_stroke,
+            );
+            painter.line_segment(
+                [sp + egui::vec2(0.0, -6.0), sp + egui::vec2(0.0, 6.0)],
+                ghost_stroke,
+            );
+            let world_pos = proj.unproject(aligned, [0.0, 0.0, state.insert_height_z]);
+            painter.text(
+                sp + egui::vec2(12.0, -12.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!(
+                    "+ ({:.2}, {:.2}, {:.2}) m",
+                    world_pos[0], world_pos[1], world_pos[2]
+                ),
+                egui::FontId::monospace(10.0),
+                egui::Color32::from_rgb(50, 145, 165),
+            );
+        }
     }
 
     // 7. Ruler / dimension measurement overlay
@@ -1530,7 +1649,7 @@ mod tests {
             make_test_fixture(2, "B", FixtureType::LedPar, None, [-1.5, 3.0, 5.0]),
         ];
         let (aligned, gx, gy) =
-            find_alignment_guides(2, [0.05, 2.95], &fixtures, PlanProjection::Top, 0.12);
+            find_alignment_guides("B-2", [0.05, 2.95], &fixtures, PlanProjection::Top, 0.12);
         assert_eq!(gx, Some(0.0));
         assert_eq!(gy, Some(3.0));
         assert_eq!(aligned, [0.0, 3.0]);

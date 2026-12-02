@@ -1313,6 +1313,7 @@ mod tests {
             version: 1,
             stage: Stage::default(),
             scenery_count: 0,
+            catalog: Vec::new(),
             fixtures: vec![
                 Fixture {
                     id: "1".into(),

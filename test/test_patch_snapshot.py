@@ -749,3 +749,107 @@ def test_builtin_par64_optics_snapshot_and_exchange() -> None:
     assert exchanged.beam_ratio == pytest.approx(2.18)
     assert exchanged.beam_rotation == pytest.approx(35.0)
     assert exchanged.position == pytest.approx((1.5, -2.0, 5.5))
+
+
+def test_plot_fixtures_lifecycle_isolation_and_promotion(tmp_path: object) -> None:
+    """Plot-only fixtures stay isolated from show.patch until promoted to a channel."""
+    from pathlib import Path
+
+    from olc.core.app import CoreApplication
+    from olc.files.file_type import FileType
+    from olc.files.import_file import ImportFile
+    from olc.files.olc.writer import OlcWriter
+    from olc.show.lightshow import LightShow
+
+    app = CoreApplication(settings=None)
+    # 1. Add plot-only PAR 64 CP62 via viz command -> zero impact on show.patch
+    res_add = app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "plot_add",
+            "manufacturer": "Generic",
+            "model": "PAR 64 CP62 (MFL)",
+            "position": [-2.0, -3.0, 5.0],
+        }
+    )
+    assert isinstance(res_add, dict) and res_add["ok"] is True
+    uid = str(res_add["uid"])
+    assert len(app.lightshow.patch.devices) == 0
+    assert len(app.lightshow.plot_fixtures) == 1
+    pf = app.lightshow.plot_fixtures[0]
+    assert pf.beam_angle == pytest.approx(11.0)
+    assert pf.beam_ratio == pytest.approx(2.18)
+
+    # 2. Update label, gel, position, and lamp rotation -> still 0 console devices
+    res_upd = app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "plot_update",
+            "uid": uid,
+            "label": "Face Jardin",
+            "gel": "L201",
+            "position": [-1.5, -3.0, 5.5],
+            "beam_rotation": 25.0,
+        }
+    )
+    assert isinstance(res_upd, dict) and res_upd["ok"] is True
+    assert len(app.lightshow.patch.devices) == 0
+    assert pf.label == "Face Jardin"
+    assert pf.gel == "L201"
+    assert pf.gel_color.startswith("#")
+    assert pf.beam_rotation == pytest.approx(25.0)
+
+    # 3. Snapshot exposes plot_fixtures + catalog while keeping devices empty
+    snap = json.loads(
+        build_snapshot(
+            app.lightshow.patch.devices.values(),
+            version=2,
+            plot_fixtures=app.lightshow.plot_fixtures,
+            catalog=app.lightshow.fixture_library.all(),
+        )
+    )
+    assert snap["devices"] == []
+    assert len(snap["plot_fixtures"]) == 1
+    assert snap["plot_fixtures"][0]["uid"] == uid
+    assert any(c["model"] == "PAR 64 CP62 (MFL)" for c in snap["catalog"])
+
+    # 4. .olc save & reload preserves plot_fixtures with 0 console devices
+    olc_path = Path(str(tmp_path)) / "plot_only.olc"
+    writer = OlcWriter(olc_path, app.lightshow)
+    writer.export()
+    writer.write()
+    reloaded = LightShow()
+    ImportFile(reloaded, olc_path, FileType.OLC).parse_sync()
+    assert len(reloaded.patch.devices) == 0
+    assert len(reloaded.plot_fixtures) == 1
+    assert reloaded.plot_fixtures[0].uid == uid
+    assert reloaded.plot_fixtures[0].gel == "L201"
+
+    # 5. Promote to channel 12 -> moves from plot_fixtures to show.patch
+    res_prom = app._handle_viz_command(  # noqa: SLF001
+        {"cmd": "plot_assign_channel", "uid": uid, "channel": 12}
+    )
+    assert isinstance(res_prom, dict) and res_prom["ok"] is True
+    assert len(app.lightshow.plot_fixtures) == 0
+    assert 12 in app.lightshow.patch.devices
+    dev12 = app.lightshow.patch.devices[12]
+    assert dev12.label == "Face Jardin"
+    assert dev12.gel == "L201"
+    assert dev12.beam_ratio == pytest.approx(2.18)
+    assert dev12.beam_rotation == pytest.approx(25.0)
+    assert dev12.position == pytest.approx((-1.5, -3.0, 5.5))
+
+    # 6. Assigning an already-occupied channel fails without removing plot fixture
+    res_add2 = app._handle_viz_command(  # noqa: SLF001
+        {"cmd": "plot_add", "manufacturer": "Generic", "model": "Dimmer"}
+    )
+    assert isinstance(res_add2, dict) and res_add2["ok"] is True
+    uid2 = str(res_add2["uid"])
+    res_dup = app._handle_viz_command(  # noqa: SLF001
+        {"cmd": "plot_assign_channel", "uid": uid2, "channel": 12}
+    )
+    assert isinstance(res_dup, dict) and res_dup["ok"] is False
+    assert len(app.lightshow.plot_fixtures) == 1
+
+    # 7. Delete plot-only fixture
+    res_del = app._handle_viz_command({"cmd": "plot_delete", "uid": uid2})  # noqa: SLF001
+    assert isinstance(res_del, dict) and res_del["ok"] is True
+    assert len(app.lightshow.plot_fixtures) == 0

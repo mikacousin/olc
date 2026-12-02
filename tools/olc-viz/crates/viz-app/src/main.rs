@@ -61,7 +61,12 @@ struct VizApp {
     export_last_dir: Option<PathBuf>,
     export_save_rx: Option<mpsc::Receiver<Result<Option<PathBuf>, String>>>,
     export_status: Option<(bool, String)>,
-    selected_fixture: Option<u32>,
+    selected_fixture: Option<String>,
+    insert_catalog_idx: usize,
+    oip_synced_id: Option<String>,
+    oip_label_buf: String,
+    oip_gel_buf: String,
+    oip_channel_buf: String,
     show_labels: bool,
     show_scenery: bool,
     model_quality: FixtureModelQuality,
@@ -72,7 +77,7 @@ struct VizApp {
     last_patch_version: u64,
     last_cmd_sent: Instant,
     start_time: Instant,
-    focus_preview: Option<(u32, [f32; 3])>,
+    focus_preview: Option<(String, [f32; 3])>,
 }
 
 impl VizApp {
@@ -99,6 +104,11 @@ impl VizApp {
             export_save_rx: None,
             export_status: None,
             selected_fixture: None,
+            insert_catalog_idx: 0,
+            oip_synced_id: None,
+            oip_label_buf: String::new(),
+            oip_gel_buf: String::new(),
+            oip_channel_buf: String::new(),
             show_labels: true,
             show_scenery: true,
             model_quality: FixtureModelQuality::Standard,
@@ -118,12 +128,21 @@ impl VizApp {
         if !universes.is_empty() && !universes.contains(&self.selected_universe) {
             self.selected_universe = universes[0];
         }
+        if let Some(next_id) = self.source.take_pending_select_id() {
+            self.selected_fixture = Some(next_id);
+            self.oip_synced_id = None;
+        }
         let patch = self.source.patch();
         if patch.version != self.last_patch_version {
             self.last_patch_version = patch.version;
             self.local_fog = patch.stage.fog_density;
             self.local_stage_enabled = patch.stage.enabled;
             self.focus_preview = None;
+            if let Some(sel) = self.selected_fixture.as_deref() {
+                if !patch.fixtures.iter().any(|f| f.id == sel) {
+                    self.selected_fixture = None;
+                }
+            }
         }
     }
 
@@ -307,12 +326,41 @@ impl VizApp {
                 }
                 ui.separator();
                 ui.selectable_value(&mut self.plan_settings.tool, PlanTool::SelectMove, "Move")
-                    .on_hover_text("Click to select · Drag fixture to move (Alt disables snap) · Drag empty space to pan");
+                    .on_hover_text("Click to select · Drag fixture to move (Alt disables snap) · Ctrl+D duplicate · Del remove plot-only");
+                ui.selectable_value(&mut self.plan_settings.tool, PlanTool::Insert, "+ Add")
+                    .on_hover_text("Click on the plan to add a plot-only fixture (no console channel)");
                 ui.selectable_value(&mut self.plan_settings.tool, PlanTool::Focus, "Focus")
                     .on_hover_text("Click or drag on plan to aim selected fixture");
                 ui.selectable_value(&mut self.plan_settings.tool, PlanTool::Ruler, "Ruler")
                     .on_hover_text("Drag between two points to measure distance & angle");
-                if self.plan_settings.tool == PlanTool::Focus {
+                if self.plan_settings.tool == PlanTool::Insert {
+                    if !patch.catalog.is_empty() {
+                        if self.insert_catalog_idx >= patch.catalog.len() {
+                            self.insert_catalog_idx = 0;
+                        }
+                        let cur_label = patch.catalog[self.insert_catalog_idx].display_name();
+                        egui::ComboBox::from_id_salt("insert_catalog_combo")
+                            .selected_text(cur_label)
+                            .width(150.0)
+                            .show_ui(ui, |ui| {
+                                for (i, entry) in patch.catalog.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut self.insert_catalog_idx,
+                                        i,
+                                        entry.display_name(),
+                                    );
+                                }
+                            });
+                    }
+                    ui.label("Z:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.plan_state.insert_height_z)
+                            .speed(0.1)
+                            .range(0.0..=15.0)
+                            .fixed_decimals(1)
+                            .suffix(" m"),
+                    );
+                } else if self.plan_settings.tool == PlanTool::Focus {
                     ui.label("Z:");
                     ui.add(
                         egui::DragValue::new(&mut self.plan_state.focus_height_z)
@@ -385,6 +433,101 @@ impl VizApp {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn send_fixture_transform(
+        &mut self,
+        f: &viz_core::Fixture,
+        position: Option<[f32; 3]>,
+        focus_point: Option<[f32; 3]>,
+        orientation: Option<[f32; 3]>,
+        beam_angle: Option<f32>,
+        beam_ratio: Option<f32>,
+        beam_rotation: Option<f32>,
+        commit: bool,
+    ) {
+        if let Some(ch) = f.channel {
+            if let (None, Some(target), None, None, None, None) = (
+                position,
+                focus_point,
+                orientation,
+                beam_angle,
+                beam_ratio,
+                beam_rotation,
+            ) {
+                self.send_throttled(
+                    VizCommand::SetFocus {
+                        device_id: ch,
+                        target,
+                        commit,
+                    },
+                    commit,
+                );
+            } else {
+                self.send_throttled(
+                    VizCommand::Set3D {
+                        device_id: ch,
+                        position,
+                        focus_point,
+                        orientation,
+                        beam_angle,
+                        beam_ratio,
+                        beam_rotation,
+                        commit,
+                    },
+                    commit,
+                );
+            }
+        } else if let Some(uid) = f.plot_uid() {
+            self.send_throttled(
+                VizCommand::PlotUpdate {
+                    uid: uid.to_string(),
+                    position,
+                    focus_point,
+                    orientation,
+                    beam_angle,
+                    beam_ratio,
+                    beam_rotation,
+                    label: None,
+                    gel: None,
+                    commit,
+                },
+                commit,
+            );
+        }
+    }
+
+    fn duplicate_fixture_as_plot(&mut self, f: &viz_core::Fixture) {
+        let mfr = if f.model.is_empty() {
+            "Generic".to_string()
+        } else {
+            // Try to match manufacturer from catalog by model name
+            self.source
+                .patch()
+                .catalog
+                .iter()
+                .find(|c| c.model == f.model)
+                .map(|c| c.manufacturer.clone())
+                .unwrap_or_else(|| "Generic".to_string())
+        };
+        let model = if f.model.is_empty() {
+            "Dimmer".to_string()
+        } else {
+            f.model.clone()
+        };
+        self.source.send_command(VizCommand::PlotAdd {
+            manufacturer: mfr,
+            model,
+            mode: f.mode.clone(),
+            label: Some(f.name.clone()),
+            position: [f.position.x + 0.5, f.position.y, f.position.z],
+            orientation: Some([f.orientation.yaw, f.orientation.pitch, f.orientation.roll]),
+            beam_angle: Some(f.beam_angle),
+            beam_ratio: Some(f.beam_ratio),
+            beam_rotation: Some(f.beam_rotation),
+            gel: (!f.gel.is_empty()).then(|| f.gel.clone()),
+        });
+    }
+
     fn fixture_sidebar(&mut self, ui: &mut egui::Ui) {
         let patch = self.source.patch();
         ui.heading("Fixtures");
@@ -396,13 +539,19 @@ impl VizApp {
             );
             ui.separator();
         }
-        let show_oip = self.view_mode == ViewMode::Plan2D
-            && self
-                .selected_fixture
-                .and_then(|sel| patch.fixtures.iter().find(|f| f.channel == Some(sel)))
-                .is_some();
+        let selected_fix = self
+            .selected_fixture
+            .as_deref()
+            .and_then(|sel| patch.fixtures.iter().find(|f| f.id == sel))
+            .cloned();
+        let show_oip = self.view_mode == ViewMode::Plan2D && selected_fix.is_some();
+        let oip_reserve = match selected_fix.as_ref() {
+            Some(f) if f.channel.is_none() => 330.0,
+            Some(_) => 195.0,
+            None => 0.0,
+        };
         let list_height = if show_oip {
-            (ui.available_height() - 165.0).max(80.0)
+            (ui.available_height() - oip_reserve).max(70.0)
         } else {
             ui.available_height()
         };
@@ -410,168 +559,287 @@ impl VizApp {
             .max_height(list_height)
             .show(ui, |ui| {
                 if patch.fixtures.is_empty() {
-                    ui.label("No fixtures patched");
+                    ui.label("No fixtures");
                 }
                 for f in &patch.fixtures {
-                    let id = f.channel;
-                    let selected = id.is_some() && id == self.selected_fixture;
-                    let text = match id {
+                    let selected = self.selected_fixture.as_deref() == Some(f.id.as_str());
+                    let text = match f.channel {
                         Some(ch) => format!("#{ch} {}", f.name),
-                        None => f.name.clone(),
+                        None => format!("[Plan] {}", f.name),
                     };
                     if ui.selectable_label(selected, text).clicked() {
-                        self.selected_fixture = if selected { None } else { id };
+                        self.selected_fixture = if selected { None } else { Some(f.id.clone()) };
+                        self.oip_synced_id = None;
                     }
                 }
             });
 
         // Object Info Palette (OIP) for the selected fixture in Plan 2D mode
         if self.view_mode == ViewMode::Plan2D {
-            if let Some(sel_id) = self.selected_fixture {
-                if let Some(f) = patch.fixtures.iter().find(|f| f.channel == Some(sel_id)) {
-                    ui.separator();
-                    ui.strong(format!("Object Info #{sel_id}"));
-                    let mut pos = [f.position.x, f.position.y, f.position.z];
-                    let mut yaw = f.orientation.yaw;
-                    let mut beam_ratio = f.beam_ratio;
-                    let mut beam_rot = f.beam_rotation;
-                    let mut pos_changed = false;
-                    let mut pos_commit = false;
-                    let mut yaw_changed = false;
-                    let mut yaw_commit = false;
-                    let mut ratio_changed = false;
-                    let mut ratio_commit = false;
-                    let mut rot_changed = false;
-                    let mut rot_commit = false;
+            if let Some(f) = selected_fix {
+                if self.oip_synced_id.as_deref() != Some(f.id.as_str()) {
+                    self.oip_synced_id = Some(f.id.clone());
+                    self.oip_label_buf = f.name.clone();
+                    self.oip_gel_buf = f.gel.clone();
+                    self.oip_channel_buf.clear();
+                    self.source.set_command_error(None);
+                }
+                ui.separator();
+                match f.channel {
+                    Some(ch) => ui.strong(format!("Object Info #{ch}")),
+                    None => ui.strong("Object Info (Plan only)"),
+                };
+                let mut pos = [f.position.x, f.position.y, f.position.z];
+                let mut yaw = f.orientation.yaw;
+                let mut beam_angle = f.beam_angle;
+                let mut beam_ratio = f.beam_ratio;
+                let mut beam_rot = f.beam_rotation;
+                let mut pos_changed = false;
+                let mut pos_commit = false;
+                let mut yaw_changed = false;
+                let mut yaw_commit = false;
+                let mut beam_changed = false;
+                let mut beam_commit = false;
+                let mut ratio_changed = false;
+                let mut ratio_commit = false;
+                let mut rot_changed = false;
+                let mut rot_commit = false;
+                let mut label_commit = false;
+                let mut gel_commit = false;
 
-                    egui::Grid::new("plan_oip_grid")
-                        .num_columns(2)
-                        .spacing([8.0, 4.0])
-                        .show(ui, |ui| {
-                            for (label, idx) in [("X:", 0usize), ("Y:", 1), ("Z:", 2)] {
-                                ui.label(label);
-                                let resp = ui.add(
-                                    egui::DragValue::new(&mut pos[idx])
-                                        .speed(0.05)
-                                        .fixed_decimals(2)
-                                        .suffix(" m"),
-                                );
-                                if resp.changed() {
-                                    pos_changed = true;
-                                }
-                                if resp.drag_stopped() || resp.lost_focus() {
-                                    pos_commit = true;
-                                }
-                                ui.end_row();
+                egui::Grid::new("plan_oip_grid")
+                    .num_columns(2)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        if f.channel.is_none() {
+                            ui.label("Label:");
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut self.oip_label_buf)
+                                    .desired_width(115.0),
+                            );
+                            if r.lost_focus() && self.oip_label_buf != f.name {
+                                label_commit = true;
                             }
-                            ui.label("Yaw:");
+                            ui.end_row();
+
+                            ui.label("Gel:");
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut self.oip_gel_buf)
+                                    .hint_text("L201, R02…")
+                                    .desired_width(115.0),
+                            );
+                            if r.lost_focus() && self.oip_gel_buf != f.gel {
+                                gel_commit = true;
+                            }
+                            ui.end_row();
+                        }
+
+                        for (label, idx) in [("X:", 0usize), ("Y:", 1), ("Z:", 2)] {
+                            ui.label(label);
                             let resp = ui.add(
-                                egui::DragValue::new(&mut yaw)
-                                    .speed(1.0)
-                                    .range(-180.0..=180.0)
+                                egui::DragValue::new(&mut pos[idx])
+                                    .speed(0.05)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                            if resp.changed() {
+                                pos_changed = true;
+                            }
+                            if resp.drag_stopped() || resp.lost_focus() {
+                                pos_commit = true;
+                            }
+                            ui.end_row();
+                        }
+                        ui.label("Yaw:");
+                        let resp = ui.add(
+                            egui::DragValue::new(&mut yaw)
+                                .speed(1.0)
+                                .range(-180.0..=180.0)
+                                .fixed_decimals(1)
+                                .suffix("°"),
+                        );
+                        if resp.changed() {
+                            yaw_changed = true;
+                        }
+                        if resp.drag_stopped() || resp.lost_focus() {
+                            yaw_commit = true;
+                        }
+                        ui.end_row();
+
+                        if f.channel.is_none() {
+                            ui.label("Beam:");
+                            let resp = ui.add(
+                                egui::DragValue::new(&mut beam_angle)
+                                    .speed(0.5)
+                                    .range(1.0..=170.0)
                                     .fixed_decimals(1)
                                     .suffix("°"),
                             );
                             if resp.changed() {
-                                yaw_changed = true;
+                                beam_changed = true;
                             }
                             if resp.drag_stopped() || resp.lost_focus() {
-                                yaw_commit = true;
+                                beam_commit = true;
                             }
                             ui.end_row();
+                        }
 
-                            ui.label("Ratio:");
-                            let resp = ui.add(
-                                egui::DragValue::new(&mut beam_ratio)
-                                    .speed(0.02)
-                                    .range(1.0..=4.0)
-                                    .fixed_decimals(2)
-                                    .suffix("×"),
-                            );
-                            if resp.changed() {
-                                ratio_changed = true;
-                            }
-                            if resp.drag_stopped() || resp.lost_focus() {
-                                ratio_commit = true;
-                            }
-                            ui.end_row();
+                        ui.label("Ratio:");
+                        let resp = ui.add(
+                            egui::DragValue::new(&mut beam_ratio)
+                                .speed(0.02)
+                                .range(1.0..=4.0)
+                                .fixed_decimals(2)
+                                .suffix("×"),
+                        );
+                        if resp.changed() {
+                            ratio_changed = true;
+                        }
+                        if resp.drag_stopped() || resp.lost_focus() {
+                            ratio_commit = true;
+                        }
+                        ui.end_row();
 
-                            ui.label("Lamp rot:");
-                            let resp = ui.add(
-                                egui::DragValue::new(&mut beam_rot)
-                                    .speed(1.0)
-                                    .range(-180.0..=180.0)
-                                    .fixed_decimals(0)
-                                    .suffix("°"),
-                            );
-                            if resp.changed() {
-                                rot_changed = true;
-                            }
-                            if resp.drag_stopped() || resp.lost_focus() {
-                                rot_commit = true;
-                            }
-                            ui.end_row();
+                        ui.label("Lamp rot:");
+                        let resp = ui.add(
+                            egui::DragValue::new(&mut beam_rot)
+                                .speed(1.0)
+                                .range(-180.0..=180.0)
+                                .fixed_decimals(0)
+                                .suffix("°"),
+                        );
+                        if resp.changed() {
+                            rot_changed = true;
+                        }
+                        if resp.drag_stopped() || resp.lost_focus() {
+                            rot_commit = true;
+                        }
+                        ui.end_row();
+                    });
+
+                if pos_changed || (pos_commit && (pos != [f.position.x, f.position.y, f.position.z])) {
+                    self.send_fixture_transform(
+                        &f,
+                        Some(pos),
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        pos_commit,
+                    );
+                }
+                if yaw_changed || (yaw_commit && (yaw - f.orientation.yaw).abs() > 1e-3) {
+                    self.send_fixture_transform(
+                        &f,
+                        None,
+                        None,
+                        Some([yaw, f.orientation.pitch, f.orientation.roll]),
+                        None,
+                        None,
+                        None,
+                        yaw_commit,
+                    );
+                }
+                if beam_changed || (beam_commit && (beam_angle - f.beam_angle).abs() > 1e-3) {
+                    self.send_fixture_transform(
+                        &f,
+                        None,
+                        None,
+                        None,
+                        Some(beam_angle),
+                        None,
+                        None,
+                        beam_commit,
+                    );
+                }
+                if ratio_changed || (ratio_commit && (beam_ratio - f.beam_ratio).abs() > 1e-3) {
+                    self.send_fixture_transform(
+                        &f,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(beam_ratio),
+                        None,
+                        ratio_commit,
+                    );
+                }
+                if rot_changed || (rot_commit && (beam_rot - f.beam_rotation).abs() > 1e-3) {
+                    self.send_fixture_transform(
+                        &f,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(beam_rot),
+                        rot_commit,
+                    );
+                }
+                if let Some(uid) = f.plot_uid() {
+                    if label_commit || gel_commit {
+                        self.source.send_command(VizCommand::PlotUpdate {
+                            uid: uid.to_string(),
+                            position: None,
+                            focus_point: None,
+                            orientation: None,
+                            beam_angle: None,
+                            beam_ratio: None,
+                            beam_rotation: None,
+                            label: label_commit.then(|| self.oip_label_buf.clone()),
+                            gel: gel_commit.then(|| self.oip_gel_buf.clone()),
+                            commit: true,
                         });
-
-                    if pos_changed || (pos_commit && (pos != [f.position.x, f.position.y, f.position.z])) {
-                        self.send_throttled(
-                            VizCommand::Set3D {
-                                device_id: sel_id,
-                                position: Some(pos),
-                                focus_point: None,
-                                orientation: None,
-                                beam_angle: None,
-                                beam_ratio: None,
-                                beam_rotation: None,
-                                commit: pos_commit,
-                            },
-                            pos_commit,
-                        );
                     }
-                    if yaw_changed || (yaw_commit && (yaw - f.orientation.yaw).abs() > 1e-3) {
-                        self.send_throttled(
-                            VizCommand::Set3D {
-                                device_id: sel_id,
-                                position: None,
-                                focus_point: None,
-                                orientation: Some([yaw, f.orientation.pitch, f.orientation.roll]),
-                                beam_angle: None,
-                                beam_ratio: None,
-                                beam_rotation: None,
-                                commit: yaw_commit,
-                            },
-                            yaw_commit,
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button("Duplicate")
+                            .on_hover_text("Duplicate as plot-only fixture (Ctrl+D)")
+                            .clicked()
+                        {
+                            self.duplicate_fixture_as_plot(&f);
+                        }
+                        if ui
+                            .button("Delete")
+                            .on_hover_text("Remove plot-only fixture (Del)")
+                            .clicked()
+                        {
+                            self.source.send_command(VizCommand::PlotDelete {
+                                uid: uid.to_string(),
+                            });
+                            self.selected_fixture = None;
+                        }
+                    });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label("Ch:");
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut self.oip_channel_buf)
+                                .hint_text("12")
+                                .desired_width(48.0),
                         );
-                    }
-                    if ratio_changed || (ratio_commit && (beam_ratio - f.beam_ratio).abs() > 1e-3) {
-                        self.send_throttled(
-                            VizCommand::Set3D {
-                                device_id: sel_id,
-                                position: None,
-                                focus_point: None,
-                                orientation: None,
-                                beam_angle: None,
-                                beam_ratio: Some(beam_ratio),
-                                beam_rotation: None,
-                                commit: ratio_commit,
-                            },
-                            ratio_commit,
-                        );
-                    }
-                    if rot_changed || (rot_commit && (beam_rot - f.beam_rotation).abs() > 1e-3) {
-                        self.send_throttled(
-                            VizCommand::Set3D {
-                                device_id: sel_id,
-                                position: None,
-                                focus_point: None,
-                                orientation: None,
-                                beam_angle: None,
-                                beam_ratio: None,
-                                beam_rotation: Some(beam_rot),
-                                commit: rot_commit,
-                            },
-                            rot_commit,
-                        );
+                        let submit = (r.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                            || ui
+                                .button("→ OLC")
+                                .on_hover_text("Assign console channel and add to OLC patch")
+                                .clicked();
+                        if submit {
+                            if let Ok(ch) = self.oip_channel_buf.trim().parse::<u32>() {
+                                if ch > 0 {
+                                    self.source.send_command(VizCommand::PlotAssignChannel {
+                                        uid: uid.to_string(),
+                                        channel: ch,
+                                    });
+                                    self.oip_channel_buf.clear();
+                                }
+                            }
+                        }
+                    });
+                    if let Some(err) = self.source.last_command_error() {
+                        ui.colored_label(egui::Color32::from_rgb(230, 95, 95), err);
                     }
                 }
             }
@@ -583,11 +851,21 @@ impl VizApp {
         let mut stage = patch.stage.clone();
         stage.fog_density = self.local_fog;
         stage.enabled = self.local_stage_enabled;
-        let resolved = Arc::new(evaluate_fixtures(
+        let mut resolved_vec = evaluate_fixtures(
             &patch,
             self.start_time.elapsed().as_secs_f32(),
             |u| self.source.universe(u),
-        ));
+        );
+        // 3D Pre-focus worklight: softly illuminate selected plot-only fixture so its beam can be aimed
+        if let Some(sel) = self.selected_fixture.as_deref() {
+            if let Some(rf) = resolved_vec
+                .iter_mut()
+                .find(|r| r.id == sel && r.channel_id.is_none())
+            {
+                rf.intensity = rf.intensity.max(0.35);
+            }
+        }
+        let resolved = Arc::new(resolved_vec);
 
         let avail = ui.available_size();
         let (rect, response) = ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
@@ -595,25 +873,30 @@ impl VizApp {
         let vp = self.camera.view_proj(aspect);
 
         // 3D interactions: Focus 3D when active with a selected fixture, otherwise camera / selection
-        let focus_target_id = if self.focus_mode {
+        let focus_target_fix = if self.focus_mode {
             self.selected_fixture
+                .as_deref()
+                .and_then(|sel| patch.fixtures.iter().find(|f| f.id == sel))
+                .cloned()
         } else {
             None
         };
 
-        if let Some(dev_id) = focus_target_id {
+        if let Some(target_fix) = focus_target_fix {
             let pointer_pos = response.interact_pointer_pos();
             if response.dragged_by(egui::PointerButton::Primary) {
                 if let Some(pos) = pointer_pos {
                     if let Some((orig, dir)) = self.camera.screen_ray(pos, rect) {
                         if let Some(hit) = ray_plane_z(orig, dir, self.focus_height_z) {
-                            self.focus_preview = Some((dev_id, hit));
-                            self.send_throttled(
-                                VizCommand::SetFocus {
-                                    device_id: dev_id,
-                                    target: hit,
-                                    commit: false,
-                                },
+                            self.focus_preview = Some((target_fix.id.clone(), hit));
+                            self.send_fixture_transform(
+                                &target_fix,
+                                None,
+                                Some(hit),
+                                None,
+                                None,
+                                None,
+                                None,
                                 false,
                             );
                         }
@@ -625,13 +908,15 @@ impl VizApp {
                 if let Some(pos) = pointer_pos {
                     if let Some((orig, dir)) = self.camera.screen_ray(pos, rect) {
                         if let Some(hit) = ray_plane_z(orig, dir, self.focus_height_z) {
-                            self.focus_preview = Some((dev_id, hit));
-                            self.send_throttled(
-                                VizCommand::SetFocus {
-                                    device_id: dev_id,
-                                    target: hit,
-                                    commit: true,
-                                },
+                            self.focus_preview = Some((target_fix.id.clone(), hit));
+                            self.send_fixture_transform(
+                                &target_fix,
+                                None,
+                                Some(hit),
+                                None,
+                                None,
+                                None,
+                                None,
                                 true,
                             );
                         }
@@ -653,18 +938,16 @@ impl VizApp {
         } else {
             if response.clicked_by(egui::PointerButton::Primary) {
                 if let Some(pos) = response.interact_pointer_pos() {
-                    let mut best: Option<(u32, f32)> = None;
+                    let mut best: Option<(String, f32)> = None;
                     for f in resolved.iter() {
-                        if let Some(ch) = f.channel_id {
-                            if let Some(sp) = project_world_to_screen(vp, f.position, rect) {
-                                let d = sp.distance(pos);
-                                if d < 24.0 && best.is_none_or(|(_, bd)| d < bd) {
-                                    best = Some((ch, d));
-                                }
+                        if let Some(sp) = project_world_to_screen(vp, f.position, rect) {
+                            let d = sp.distance(pos);
+                            if d < 24.0 && best.as_ref().is_none_or(|(_, bd)| d < *bd) {
+                                best = Some((f.id.clone(), d));
                             }
                         }
                     }
-                    self.selected_fixture = best.map(|(ch, _)| ch);
+                    self.selected_fixture = best.map(|(id, _)| id);
                 }
             }
             if response.dragged_by(egui::PointerButton::Primary) {
@@ -700,11 +983,16 @@ impl VizApp {
             }
         }
 
+        let selected_channel = self
+            .selected_fixture
+            .as_deref()
+            .and_then(|sel| patch.fixtures.iter().find(|f| f.id == sel))
+            .and_then(|f| f.channel);
         let scene = RenderScene {
             camera: self.camera.clone(),
             stage,
             fixtures: resolved.clone(),
-            selected_channel: self.selected_fixture,
+            selected_channel,
             aspect,
             gobo_images: self.source.gobo_images(),
             scenery: self.source.scenery(),
@@ -717,32 +1005,36 @@ impl VizApp {
         let painter = ui.painter_at(rect);
         if self.show_labels {
             for f in resolved.iter() {
-                if let Some(ch) = f.channel_id {
-                    let pos = [f.position[0], f.position[1], f.position[2] + 0.35];
-                    if let Some(sp) = project_world_to_screen(vp, pos, rect) {
-                        let is_sel = Some(ch) == self.selected_fixture;
-                        let color = if is_sel {
-                            egui::Color32::from_rgb(130, 195, 255)
-                        } else {
-                            egui::Color32::from_gray(220)
-                        };
-                        painter.text(
-                            sp,
-                            egui::Align2::CENTER_BOTTOM,
-                            format!("#{ch}"),
-                            egui::FontId::monospace(11.0),
-                            color,
-                        );
-                    }
+                let pos = [f.position[0], f.position[1], f.position[2] + 0.35];
+                if let Some(sp) = project_world_to_screen(vp, pos, rect) {
+                    let is_sel = self.selected_fixture.as_deref() == Some(f.id.as_str());
+                    let color = if is_sel {
+                        egui::Color32::from_rgb(130, 195, 255)
+                    } else if f.channel_id.is_none() {
+                        egui::Color32::from_rgb(120, 200, 215)
+                    } else {
+                        egui::Color32::from_gray(220)
+                    };
+                    let lbl = match f.channel_id {
+                        Some(ch) => format!("#{ch}"),
+                        None => f.name.clone(),
+                    };
+                    painter.text(
+                        sp,
+                        egui::Align2::CENTER_BOTTOM,
+                        lbl,
+                        egui::FontId::monospace(11.0),
+                        color,
+                    );
                 }
             }
         }
 
         // Visual marker for the selected fixture's focus target
-        if let Some(sel_id) = self.selected_fixture {
-            if let Some(f) = resolved.iter().find(|f| f.channel_id == Some(sel_id)) {
-                let target = match self.focus_preview {
-                    Some((id, p)) if id == sel_id => p,
+        if let Some(sel_id) = self.selected_fixture.as_deref() {
+            if let Some(f) = resolved.iter().find(|f| f.id == sel_id) {
+                let target = match &self.focus_preview {
+                    Some((id, p)) if id == sel_id => *p,
                     _ => f.focus_point,
                 };
                 if let (Some(p_src), Some(p_tgt)) = (
@@ -788,37 +1080,86 @@ impl VizApp {
         ) {
             match action {
                 PlanAction::SetPosition {
-                    device_id,
+                    fixture_id,
                     position,
                     commit,
                 } => {
-                    self.send_throttled(
-                        VizCommand::Set3D {
-                            device_id,
-                            position: Some(position),
-                            focus_point: None,
-                            orientation: None,
-                            beam_angle: None,
-                            beam_ratio: None,
-                            beam_rotation: None,
+                    if let Some(f) = patch.fixtures.iter().find(|f| f.id == fixture_id).cloned() {
+                        self.send_fixture_transform(
+                            &f,
+                            Some(position),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
                             commit,
-                        },
-                        commit,
-                    );
+                        );
+                    }
                 }
                 PlanAction::SetFocus {
-                    device_id,
+                    fixture_id,
                     target,
                     commit,
                 } => {
-                    self.send_throttled(
-                        VizCommand::SetFocus {
-                            device_id,
-                            target,
+                    if let Some(f) = patch.fixtures.iter().find(|f| f.id == fixture_id).cloned() {
+                        self.send_fixture_transform(
+                            &f,
+                            None,
+                            Some(target),
+                            None,
+                            None,
+                            None,
+                            None,
                             commit,
-                        },
-                        commit,
-                    );
+                        );
+                    }
+                }
+                PlanAction::InsertFixture { position } => {
+                    let entry = patch.catalog.get(self.insert_catalog_idx).or_else(|| {
+                        patch.catalog.first()
+                    });
+                    let (mfr, model, mode, beam_angle, beam_ratio) = match entry {
+                        Some(c) => (
+                            c.manufacturer.clone(),
+                            c.model.clone(),
+                            (!c.mode.is_empty()).then(|| c.mode.clone()),
+                            Some(c.beam_angle),
+                            Some(c.beam_ratio),
+                        ),
+                        None => (
+                            "Generic".to_string(),
+                            "PAR 64 CP62 (MFL)".to_string(),
+                            Some("8-bit".to_string()),
+                            Some(11.0),
+                            Some(2.18),
+                        ),
+                    };
+                    self.source.send_command(VizCommand::PlotAdd {
+                        manufacturer: mfr,
+                        model,
+                        mode,
+                        label: None,
+                        position,
+                        orientation: None,
+                        beam_angle,
+                        beam_ratio,
+                        beam_rotation: None,
+                        gel: None,
+                    });
+                }
+                PlanAction::DuplicateSelected { fixture_id } => {
+                    if let Some(f) = patch.fixtures.iter().find(|f| f.id == fixture_id).cloned() {
+                        self.duplicate_fixture_as_plot(&f);
+                    }
+                }
+                PlanAction::DeleteSelected { fixture_id } => {
+                    if let Some(uid) = fixture_id.strip_prefix("plot:") {
+                        self.source.send_command(VizCommand::PlotDelete {
+                            uid: uid.to_string(),
+                        });
+                        self.selected_fixture = None;
+                    }
                 }
             }
         }

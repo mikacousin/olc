@@ -538,6 +538,7 @@ mod tests {
 
     fn dummy_fixture(ch: u32, gdtf: Option<&str>, pan_deg: f32, tilt_deg: f32) -> ResolvedFixture {
         ResolvedFixture {
+            id: format!("olc:{ch}"),
             channel_id: Some(ch),
             name: format!("Fix {ch}"),
             fixture_type: FixtureType::MovingHead,

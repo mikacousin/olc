@@ -175,6 +175,42 @@ impl Fixture {
             || n.contains("par 64")
             || n.contains("par64")
     }
+
+    /// Return the plot-only UID when this fixture has no console channel (`id = "plot:<uid>"`).
+    pub fn plot_uid(&self) -> Option<&str> {
+        if self.channel.is_none() {
+            self.id.strip_prefix("plot:")
+        } else {
+            None
+        }
+    }
+}
+
+/// Fixture definition available in OLC's library for insertion on the 2D plan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CatalogEntry {
+    pub manufacturer: String,
+    pub model: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub fixture_type: FixtureType,
+    #[serde(default = "default_beam_angle")]
+    pub beam_angle: f32,
+    #[serde(default = "default_beam_ratio")]
+    pub beam_ratio: f32,
+    #[serde(default)]
+    pub gdtf: String,
+}
+
+impl CatalogEntry {
+    pub fn display_name(&self) -> String {
+        if self.manufacturer.is_empty() || self.manufacturer == "Generic" {
+            self.model.clone()
+        } else {
+            format!("{} {}", self.manufacturer, self.model)
+        }
+    }
 }
 
 fn default_beam_angle() -> f32 {
@@ -253,6 +289,8 @@ pub struct Patch {
     pub fixtures: Vec<Fixture>,
     #[serde(default)]
     pub scenery_count: usize,
+    #[serde(default)]
+    pub catalog: Vec<CatalogEntry>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

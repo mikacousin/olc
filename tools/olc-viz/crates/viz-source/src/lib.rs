@@ -55,6 +55,51 @@ pub enum VizCommand {
         fog_density: Option<f32>,
         commit: bool,
     },
+    /// Add a plot-only fixture (without console channel) to OLC's `plot_fixtures`.
+    PlotAdd {
+        manufacturer: String,
+        model: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        position: [f32; 3],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        orientation: Option<[f32; 3]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        beam_angle: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        beam_ratio: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        beam_rotation: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        gel: Option<String>,
+    },
+    /// Update properties of a plot-only fixture without touching OLC's patch.
+    PlotUpdate {
+        uid: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        position: Option<[f32; 3]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        focus_point: Option<[f32; 3]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        orientation: Option<[f32; 3]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        beam_angle: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        beam_ratio: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        beam_rotation: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        gel: Option<String>,
+        commit: bool,
+    },
+    /// Delete a plot-only fixture by UID.
+    PlotDelete { uid: String },
+    /// Promote a plot-only fixture to an OLC console channel.
+    PlotAssignChannel { uid: String, channel: u32 },
     /// Internal visualizer request to fetch GDTF 3D models for the chosen quality.
     #[serde(skip)]
     FetchGdtfModels { quality: FixtureModelQuality },
@@ -92,6 +137,8 @@ struct Inner {
     fixture_models: Arc<HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>>,
     unavailable_models: HashSet<(String, FixtureModelQuality)>,
     model_quality: FixtureModelQuality,
+    last_command_error: Option<String>,
+    pending_select_id: Option<String>,
 }
 
 /// Shared state between the receiver thread and the UI.
@@ -127,6 +174,26 @@ impl SharedState {
         if let Ok(mut s) = self.0.write() {
             s.universes.clear();
         }
+    }
+
+    pub fn set_command_error(&self, err: Option<String>) {
+        if let Ok(mut s) = self.0.write() {
+            s.last_command_error = err;
+        }
+    }
+
+    pub fn last_command_error(&self) -> Option<String> {
+        self.0.read().ok().and_then(|s| s.last_command_error.clone())
+    }
+
+    pub fn set_pending_select_id(&self, id: Option<String>) {
+        if let Ok(mut s) = self.0.write() {
+            s.pending_select_id = id;
+        }
+    }
+
+    pub fn take_pending_select_id(&self) -> Option<String> {
+        self.0.write().ok().and_then(|mut s| s.pending_select_id.take())
     }
 
     pub fn set_patch(&self, patch: Patch) {
@@ -270,6 +337,7 @@ impl SharedState {
             version: 1,
             stage: Stage::default(),
             scenery_count: 0,
+            catalog: Vec::new(),
             fixtures: vec![
                 Fixture {
                     id: "demo:1".into(),
@@ -593,6 +661,45 @@ pub mod zmq {
         devices: Vec<DeviceWire>,
         #[serde(default)]
         scenery_count: usize,
+        #[serde(default)]
+        plot_fixtures: Vec<PlotFixtureWire>,
+        #[serde(default)]
+        catalog: Vec<viz_core::CatalogEntry>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct PlotFixtureWire {
+        uid: String,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        manufacturer: String,
+        #[serde(default)]
+        model: String,
+        #[serde(default)]
+        mode: String,
+        #[serde(default)]
+        gdtf: String,
+        #[serde(default)]
+        fixture_type: FixtureType,
+        #[serde(default = "default_position")]
+        position: [f32; 3],
+        #[serde(default)]
+        focus_point: [f32; 3],
+        #[serde(default)]
+        orientation: [f32; 3],
+        #[serde(default = "default_beam_angle")]
+        beam_angle: f32,
+        #[serde(default = "default_beam_ratio")]
+        beam_ratio: f32,
+        #[serde(default)]
+        beam_rotation: f32,
+        #[serde(default)]
+        static_gobo: String,
+        #[serde(default)]
+        gel: String,
+        #[serde(default)]
+        gel_color: String,
     }
 
     #[derive(Debug, Deserialize)]
@@ -657,7 +764,7 @@ pub mod zmq {
     /// Decode a patch snapshot.
     pub fn parse_patch(bytes: &[u8]) -> Option<Patch> {
         let wire: PatchWire = serde_json::from_slice(bytes).ok()?;
-        let fixtures = wire
+        let mut fixtures: Vec<Fixture> = wire
             .devices
             .into_iter()
             .map(|d| {
@@ -702,11 +809,50 @@ pub mod zmq {
                 }
             })
             .collect();
+        for pf in wire.plot_fixtures {
+            let name = if pf.label.is_empty() {
+                format!("{} {}", pf.manufacturer, pf.model).trim().to_string()
+            } else {
+                pf.label
+            };
+            fixtures.push(Fixture {
+                id: format!("plot:{}", pf.uid),
+                channel: None,
+                unit: None,
+                name,
+                model: pf.model,
+                fixture_type: pf.fixture_type,
+                gdtf: non_empty(pf.gdtf),
+                mode: non_empty(pf.mode),
+                address: None,
+                footprint: None,
+                position: Vec3::new(pf.position[0], pf.position[1], pf.position[2]),
+                focus_point: Vec3::new(
+                    pf.focus_point[0],
+                    pf.focus_point[1],
+                    pf.focus_point[2],
+                ),
+                orientation: Orientation {
+                    yaw: pf.orientation[0],
+                    pitch: pf.orientation[1],
+                    roll: pf.orientation[2],
+                },
+                beam_angle: pf.beam_angle,
+                beam_ratio: pf.beam_ratio.clamp(1.0, 4.0),
+                beam_rotation: pf.beam_rotation.clamp(-180.0, 180.0),
+                static_gobo: pf.static_gobo,
+                gel: pf.gel,
+                gel_color: pf.gel_color,
+                channels: Vec::new(),
+                virtual_patch: false,
+            });
+        }
         Some(Patch {
             version: wire.version,
             stage: wire.stage.unwrap_or_default(),
             fixtures,
             scenery_count: wire.scenery_count,
+            catalog: wire.catalog,
         })
     }
 
@@ -901,8 +1047,20 @@ pub mod zmq {
         }
     }
 
+    #[derive(Debug, Deserialize)]
+    struct CmdReply {
+        #[serde(default)]
+        ok: bool,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default)]
+        uid: Option<String>,
+        #[serde(default)]
+        channel: Option<u32>,
+    }
+
     /// Envoie une commande JSON sur le socket REQ/REP (port `monitor_port + 1`).
-    async fn send_viz_command(endpoint: &str, cmd: &VizCommand) -> Option<()> {
+    async fn send_viz_command(endpoint: &str, cmd: &VizCommand) -> Option<CmdReply> {
         use ::zeromq::{ReqSocket, Socket, SocketRecv, SocketSend, ZmqMessage};
 
         let json = serde_json::to_string(cmd).ok()?;
@@ -910,8 +1068,8 @@ pub mod zmq {
             let mut req = ReqSocket::new();
             req.connect(endpoint).await.ok()?;
             req.send(ZmqMessage::from(json)).await.ok()?;
-            let _reply = req.recv().await.ok()?;
-            Some(())
+            let reply = req.recv().await.ok()?;
+            serde_json::from_slice::<CmdReply>(reply.get(0)?).ok()
         };
         tokio::time::timeout(Duration::from_secs(2), attempt)
             .await
@@ -946,7 +1104,33 @@ pub mod zmq {
                                 fetch_missing_gdtf_models(state, endpoint, &patch, quality).await;
                             }
                             other => {
-                                let _ = send_viz_command(endpoint, &other).await;
+                                let is_plot_cmd = matches!(
+                                    other,
+                                    VizCommand::PlotAdd { .. }
+                                        | VizCommand::PlotUpdate { .. }
+                                        | VizCommand::PlotDelete { .. }
+                                        | VizCommand::PlotAssignChannel { .. }
+                                );
+                                if let Some(reply) = send_viz_command(endpoint, &other).await {
+                                    if !reply.ok {
+                                        state.set_command_error(reply.error);
+                                    } else {
+                                        state.set_command_error(None);
+                                        if let Some(ch) = reply.channel {
+                                            state.set_pending_select_id(Some(format!("olc:{ch}")));
+                                        } else if matches!(other, VizCommand::PlotAdd { .. }) {
+                                            if let Some(uid) = reply.uid {
+                                                state.set_pending_select_id(Some(format!("plot:{uid}")));
+                                            }
+                                        }
+                                        if is_plot_cmd {
+                                            if let Some(patch) = fetch_patch(endpoint).await {
+                                                patch_seen = Some(patch.version);
+                                                state.set_patch(patch);
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1182,6 +1366,69 @@ pub mod zmq {
             assert!(json.contains("\"beam_rotation\":30.0"));
             assert!(!json.contains("focus_point"));
             assert!(!json.contains("beam_angle"));
+        }
+
+        #[test]
+        fn parse_plot_fixtures_catalog_and_serialize_plot_commands() {
+            let snap = br##"{
+                "version": 7,
+                "devices": [],
+                "plot_fixtures": [{
+                    "uid": "abc123",
+                    "label": "Face Jardin",
+                    "manufacturer": "Generic",
+                    "model": "PAR 64 CP62 (MFL)",
+                    "fixture_type": "dimmer",
+                    "position": [-2.0, -3.0, 5.0],
+                    "focus_point": [0.0, 0.0, 0.0],
+                    "orientation": [0.0, 0.0, 0.0],
+                    "beam_angle": 11.0,
+                    "beam_ratio": 2.18,
+                    "beam_rotation": 15.0,
+                    "gel": "L201",
+                    "gel_color": "#88bbff"
+                }],
+                "catalog": [{
+                    "manufacturer": "Generic",
+                    "model": "PAR 64 CP62 (MFL)",
+                    "mode": "8-bit",
+                    "fixture_type": "dimmer",
+                    "beam_angle": 11.0,
+                    "beam_ratio": 2.18
+                }]
+            }"##;
+            let patch = parse_patch(snap).expect("parse plot snapshot");
+            assert_eq!(patch.fixtures.len(), 1);
+            assert_eq!(patch.catalog.len(), 1);
+            let f = &patch.fixtures[0];
+            assert_eq!(f.id, "plot:abc123");
+            assert_eq!(f.channel, None);
+            assert_eq!(f.plot_uid(), Some("abc123"));
+            assert!(f.is_par64());
+            assert!((f.beam_ratio - 2.18).abs() < 1e-4);
+
+            let add = serde_json::to_string(&VizCommand::PlotAdd {
+                manufacturer: "Generic".into(),
+                model: "PAR 64 CP62 (MFL)".into(),
+                mode: Some("8-bit".into()),
+                label: None,
+                position: [1.0, 2.0, 5.0],
+                orientation: None,
+                beam_angle: Some(11.0),
+                beam_ratio: Some(2.18),
+                beam_rotation: None,
+                gel: None,
+            })
+            .expect("serialize PlotAdd");
+            assert!(add.contains("\"cmd\":\"plot_add\""));
+
+            let assign = serde_json::to_string(&VizCommand::PlotAssignChannel {
+                uid: "abc123".into(),
+                channel: 12,
+            })
+            .expect("serialize PlotAssignChannel");
+            assert!(assign.contains("\"cmd\":\"plot_assign_channel\""));
+            assert!(assign.contains("\"channel\":12"));
         }
     }
 }

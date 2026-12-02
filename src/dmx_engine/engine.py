@@ -257,6 +257,8 @@ class CoreEngine:  # pylint: disable=too-many-instance-attributes,too-many-branc
         devices: Iterable[Any],
         stage: object = None,
         scenery_count: int = 0,
+        plot_fixtures: Iterable[Any] = (),
+        catalog: Iterable[Any] = (),
     ) -> None:
         """Publish a new patch snapshot for external viewers.
 
@@ -264,7 +266,13 @@ class CoreEngine:  # pylint: disable=too-many-instance-attributes,too-many-branc
         change. The new version is announced in the monitor metadata.
         """
         if self._patch_server is not None:
-            self._patch_server.update(devices, stage=stage, scenery_count=scenery_count)
+            self._patch_server.update(
+                devices,
+                stage=stage,
+                scenery_count=scenery_count,
+                plot_fixtures=plot_fixtures,
+                catalog=catalog,
+            )
 
     def get_virtual_viz_routes(
         self,

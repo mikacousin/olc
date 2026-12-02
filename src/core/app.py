@@ -406,10 +406,14 @@ class CoreApplication(EventDispatcher):
     def publish_patch(self) -> None:
         """Republish current patch and stage snapshot to external viewers."""
         if self.engine is not None:
+            lib = getattr(self.lightshow, "fixture_library", None)
+            catalog = lib.all() if lib is not None and hasattr(lib, "all") else ()
             self.engine.publish_patch(
                 self.lightshow.patch.devices.values(),
                 stage=self.lightshow.stage,
                 scenery_count=len(getattr(self.lightshow, "scenery", ())),
+                plot_fixtures=getattr(self.lightshow, "plot_fixtures", ()),
+                catalog=catalog,
             )
 
     def _run_viz_action(
@@ -519,7 +523,224 @@ class CoreApplication(EventDispatcher):
 
             return self._run_viz_action(_do_stage)
 
+        if cmd == "plot_add":
+            return self._run_viz_action(lambda: self._viz_plot_add(payload))
+
+        if cmd == "plot_update":
+            return self._run_viz_action(lambda: self._viz_plot_update(payload))
+
+        if cmd == "plot_delete":
+            return self._run_viz_action(lambda: self._viz_plot_delete(payload))
+
+        if cmd == "plot_assign_channel":
+            return self._run_viz_action(lambda: self._viz_plot_assign_channel(payload))
+
         return {"ok": False, "error": f"Unknown command: {cmd}"}
+
+    def _viz_plot_add(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
+        """Add a plot-only fixture (no channel) to ``lightshow.plot_fixtures``."""
+        from olc.devices.device import (  # pylint: disable=import-outside-toplevel
+            compute_focus_point_from_orientation,
+        )
+        from olc.show.lightshow import (  # pylint: disable=import-outside-toplevel
+            PlotFixture,
+        )
+
+        mfr = str(payload.get("manufacturer") or "Generic")
+        model = str(payload.get("model") or "Dimmer")
+        mode = str(payload.get("mode") or "")
+        raw_pos = payload.get("position") or [0.0, 0.0, 5.0]
+        pos = (float(raw_pos[0]), float(raw_pos[1]), float(raw_pos[2]))
+        raw_ori = payload.get("orientation") or [0.0, 0.0, 0.0]
+        ori = (float(raw_ori[0]), float(raw_ori[1]), float(raw_ori[2]))
+        raw_fp = payload.get("focus_point")
+        if isinstance(raw_fp, (list, tuple)) and len(raw_fp) == 3:
+            focus_pt = (float(raw_fp[0]), float(raw_fp[1]), float(raw_fp[2]))
+        else:
+            focus_pt = compute_focus_point_from_orientation(pos, ori)
+
+        ftype_str = str(payload.get("fixture_type") or "dimmer")
+        gdtf = str(payload.get("gdtf") or "")
+        beam_angle = float(payload.get("beam_angle", 25.0))
+        beam_ratio = float(payload.get("beam_ratio", 1.0))
+        beam_rotation = float(payload.get("beam_rotation", 0.0))
+
+        lib = getattr(self.lightshow, "fixture_library", None)
+        if lib is not None:
+            try:
+                fdef = lib.get(mfr, model)
+            except KeyError:
+                fdef = None
+            if fdef is not None:
+                ftype_str = str(fdef.fixture_type.value)
+                if not mode and fdef.dmx_modes:
+                    mode = str(fdef.dmx_modes[0].name)
+                if not gdtf and getattr(fdef, "gdtf_name", ""):
+                    gdtf = str(fdef.gdtf_name)
+                if "beam_angle" not in payload:
+                    beam_angle = float(fdef.default_beam_angle)
+                if "beam_ratio" not in payload:
+                    beam_ratio = float(fdef.default_beam_ratio)
+
+        label = str(payload.get("label") or model)
+        gel = str(payload.get("gel") or "")
+        gel_color = str(payload.get("gel_color") or "")
+        pf = PlotFixture(
+            label=label,
+            manufacturer=mfr,
+            model=model,
+            mode=mode,
+            gdtf=gdtf,
+            fixture_type=ftype_str,
+            position=pos,
+            focus_point=focus_pt,
+            orientation=ori,
+            beam_angle=max(1.0, min(170.0, beam_angle)),
+            beam_ratio=max(1.0, min(4.0, beam_ratio)),
+            beam_rotation=max(-180.0, min(180.0, beam_rotation)),
+            gel=gel,
+            gel_color=gel_color,
+        )
+        self.lightshow.plot_fixtures.append(pf)
+        self.lightshow.set_modified()
+        self.publish_patch()
+        return {"ok": True, "uid": pf.uid, "fixture": pf.to_dict()}
+
+    def _viz_plot_update(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
+        """Update properties of a plot-only fixture without touching show.patch."""
+        from olc.devices.color_pick.gels import (  # pylint: disable=import-outside-toplevel
+            resolve_gel_hex,
+        )
+        from olc.devices.device import (  # pylint: disable=import-outside-toplevel
+            compute_focus_point_from_orientation,
+        )
+
+        uid = str(payload.get("uid") or "")
+        pf = next(
+            (item for item in self.lightshow.plot_fixtures if item.uid == uid), None
+        )
+        if pf is None:
+            return {"ok": False, "error": f"Unknown plot fixture {uid}"}
+
+        has_pos = "position" in payload and payload["position"] is not None
+        has_fp = "focus_point" in payload and payload["focus_point"] is not None
+        has_ori = "orientation" in payload and payload["orientation"] is not None
+
+        if has_pos:
+            old_pos = pf.position
+            raw = payload["position"]
+            pf.position = (float(raw[0]), float(raw[1]), float(raw[2]))
+            if not has_fp and not has_ori:
+                dx = pf.position[0] - old_pos[0]
+                dy = pf.position[1] - old_pos[1]
+                pf.focus_point = (
+                    pf.focus_point[0] + dx,
+                    pf.focus_point[1] + dy,
+                    pf.focus_point[2],
+                )
+        if has_fp:
+            raw = payload["focus_point"]
+            pf.focus_point = (float(raw[0]), float(raw[1]), float(raw[2]))
+        if has_ori:
+            raw = payload["orientation"]
+            pf.orientation = (float(raw[0]), float(raw[1]), float(raw[2]))
+            if not has_fp:
+                pf.focus_point = compute_focus_point_from_orientation(
+                    pf.position, pf.orientation
+                )
+        if "beam_angle" in payload and payload["beam_angle"] is not None:
+            pf.beam_angle = max(1.0, min(170.0, float(payload["beam_angle"])))
+        if "beam_ratio" in payload and payload["beam_ratio"] is not None:
+            pf.beam_ratio = max(1.0, min(4.0, float(payload["beam_ratio"])))
+        if "beam_rotation" in payload and payload["beam_rotation"] is not None:
+            pf.beam_rotation = max(-180.0, min(180.0, float(payload["beam_rotation"])))
+        if "label" in payload and payload["label"] is not None:
+            pf.label = str(payload["label"])
+        if "gel" in payload and payload["gel"] is not None:
+            pf.gel = str(payload["gel"]).strip()
+            pf.gel_color = resolve_gel_hex(pf.gel) if pf.gel else ""
+        if "gel_color" in payload and payload["gel_color"] is not None:
+            pf.gel_color = str(payload["gel_color"])
+
+        if bool(payload.get("commit", True)):
+            self.lightshow.set_modified()
+        self.publish_patch()
+        return {"ok": True, "uid": pf.uid, "fixture": pf.to_dict()}
+
+    def _viz_plot_delete(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
+        """Remove a plot-only fixture by UID."""
+        uid = str(payload.get("uid") or "")
+        before = len(self.lightshow.plot_fixtures)
+        self.lightshow.plot_fixtures = [
+            item for item in self.lightshow.plot_fixtures if item.uid != uid
+        ]
+        if len(self.lightshow.plot_fixtures) == before:
+            return {"ok": False, "error": f"Unknown plot fixture {uid}"}
+        self.lightshow.set_modified()
+        self.publish_patch()
+        return {"ok": True, "uid": uid}
+
+    def _viz_plot_assign_channel(
+        self, payload: dict[str, typing.Any]
+    ) -> dict[str, typing.Any]:
+        """Promote a plot-only fixture into ``show.patch`` with a console channel."""
+        from olc.devices.builtin import (  # pylint: disable=import-outside-toplevel
+            create_dimmer_definition,
+        )
+
+        uid = str(payload.get("uid") or "")
+        channel = int(payload.get("channel") or 0)
+        if channel <= 0:
+            return {"ok": False, "error": "Channel number must be >= 1"}
+        if channel in self.lightshow.patch.devices:
+            return {"ok": False, "error": f"Channel {channel} already exists in patch"}
+
+        idx = next(
+            (
+                i
+                for i, item in enumerate(self.lightshow.plot_fixtures)
+                if item.uid == uid
+            ),
+            None,
+        )
+        if idx is None:
+            return {"ok": False, "error": f"Unknown plot fixture {uid}"}
+        pf = self.lightshow.plot_fixtures[idx]
+
+        lib = getattr(self.lightshow, "fixture_library", None)
+        fdef = None
+        if lib is not None:
+            try:
+                fdef = lib.get(pf.manufacturer, pf.model)
+            except KeyError:
+                fdef = None
+        if fdef is None:
+            fdef = create_dimmer_definition()
+
+        mode_name = pf.mode or (fdef.dmx_modes[0].name if fdef.dmx_modes else None)
+        dev = self.lightshow.patch.patch_device(
+            channel,
+            fdef,
+            universe=0,
+            address=0,
+            mode_name=mode_name,
+            label=pf.label or pf.model,
+        )
+        dev.position = pf.position
+        dev.focus_point = pf.focus_point
+        dev.orientation = pf.orientation
+        dev.beam_angle = pf.beam_angle
+        dev.beam_ratio = pf.beam_ratio
+        dev.beam_rotation = pf.beam_rotation
+        dev.gel = pf.gel
+        dev.gel_color = pf.gel_color
+        dev.static_gobo = pf.static_gobo
+
+        self.lightshow.plot_fixtures.pop(idx)
+        self.lightshow.set_modified()
+        self.publish_patch()
+        self.emit("patch.changed", None)
+        return {"ok": True, "channel": channel, "uid": uid}
 
     def init_midi(
         self, on_ports_changed: typing.Optional[typing.Callable[[], None]] = None

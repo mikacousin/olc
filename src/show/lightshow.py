@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import os
 import typing
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, field
 
 from olc.define import DEFAULT_UNIVERSES
 from olc.devices.builtin import populate_builtin_library
@@ -109,6 +110,85 @@ class StageConfig:
         )
 
 
+@dataclass
+class PlotFixture:
+    """Plot-only lighting fixture without a console channel number.
+
+    Lives in ``LightShow.plot_fixtures`` completely isolated from ``show.patch``,
+    Live/Blind, Cues, and DMX output until explicitly promoted to a channel.
+    """
+
+    uid: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    label: str = ""
+    manufacturer: str = "Generic"
+    model: str = "Dimmer"
+    mode: str = ""
+    gdtf: str = ""
+    fixture_type: str = "dimmer"
+    position: tuple[float, float, float] = (0.0, 0.0, 5.0)
+    focus_point: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    orientation: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    beam_angle: float = 25.0
+    beam_ratio: float = 1.0
+    beam_rotation: float = 0.0
+    gel: str = ""
+    gel_color: str = ""
+    static_gobo: str = ""
+
+    def to_dict(self) -> dict[str, typing.Any]:
+        """Serialize plot-only fixture to a JSON-safe dictionary."""
+        return {
+            "uid": str(self.uid),
+            "label": str(self.label),
+            "manufacturer": str(self.manufacturer),
+            "model": str(self.model),
+            "mode": str(self.mode),
+            "gdtf": str(self.gdtf),
+            "fixture_type": str(self.fixture_type),
+            "position": [float(v) for v in self.position],
+            "focus_point": [float(v) for v in self.focus_point],
+            "orientation": [float(v) for v in self.orientation],
+            "beam_angle": max(1.0, min(170.0, float(self.beam_angle))),
+            "beam_ratio": max(1.0, min(4.0, float(self.beam_ratio))),
+            "beam_rotation": max(-180.0, min(180.0, float(self.beam_rotation))),
+            "gel": str(self.gel),
+            "gel_color": str(self.gel_color),
+            "static_gobo": str(self.static_gobo),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, typing.Any]) -> PlotFixture:
+        """Instantiate PlotFixture from a dictionary with safe bounds."""
+
+        def _vec3(
+            raw: object, default: tuple[float, float, float]
+        ) -> tuple[float, float, float]:
+            if isinstance(raw, (list, tuple)) and len(raw) == 3:
+                return (float(raw[0]), float(raw[1]), float(raw[2]))
+            return default
+
+        return cls(
+            uid=str(data.get("uid") or uuid.uuid4().hex[:12]),
+            label=str(data.get("label", "")),
+            manufacturer=str(data.get("manufacturer", "Generic")),
+            model=str(data.get("model", "Dimmer")),
+            mode=str(data.get("mode", "")),
+            gdtf=str(data.get("gdtf", "")),
+            fixture_type=str(data.get("fixture_type", "dimmer")),
+            position=_vec3(data.get("position"), (0.0, 0.0, 5.0)),
+            focus_point=_vec3(data.get("focus_point"), (0.0, 0.0, 0.0)),
+            orientation=_vec3(data.get("orientation"), (0.0, 0.0, 0.0)),
+            beam_angle=max(1.0, min(170.0, float(data.get("beam_angle", 25.0)))),
+            beam_ratio=max(1.0, min(4.0, float(data.get("beam_ratio", 1.0)))),
+            beam_rotation=max(
+                -180.0, min(180.0, float(data.get("beam_rotation", 0.0)))
+            ),
+            gel=str(data.get("gel", "")),
+            gel_color=str(data.get("gel_color", "")),
+            static_gobo=str(data.get("static_gobo", "")),
+        )
+
+
 def default_workspace() -> dict[str, typing.Any]:
     """Return default workspace configuration dictionary."""
     return {
@@ -145,6 +225,7 @@ class LightShow(ShowFile):
     workspace: dict[str, typing.Any]
     stage: StageConfig
     scenery: list[dict[str, typing.Any]]
+    plot_fixtures: list[PlotFixture]
     title: str
     home_preset: float | None
 
@@ -154,10 +235,9 @@ class LightShow(ShowFile):
         self.workspace = default_workspace()
         self.stage = StageConfig()
         self.scenery = []
+        self.plot_fixtures = []
         self.title = ""
         self.home_preset = None
-        self.stage = StageConfig()
-        self.scenery = []
         lightshow_type = typing.cast("olc.show.lightshow.LightShow", self)
         # Fixture Library
         self.fixture_library = populate_builtin_library()
@@ -254,6 +334,7 @@ class LightShow(ShowFile):
         self.home_preset = None
         self.stage = StageConfig()
         self.scenery = []
+        self.plot_fixtures = []
         self.fixture_library = populate_builtin_library()
         self.gobo_library.clear()
         del self.main_playback.steps[1:]

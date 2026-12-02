@@ -15,6 +15,7 @@ pub struct GoboWheelState {
 /// Resolved optical state of a fixture for a render frame.
 #[derive(Debug, Clone)]
 pub struct ResolvedFixture {
+    pub id: String,
     pub channel_id: Option<u32>,
     pub name: String,
     pub is_par64: bool,
@@ -504,6 +505,7 @@ fn evaluate_one(
     let gobo_blur_lod = (frost_blur + focus_blur).clamp(0.0, 4.0);
 
     ResolvedFixture {
+        id: f.id.clone(),
         channel_id: f.channel,
         name: f.name.clone(),
         is_par64: f.is_par64(),
@@ -536,6 +538,7 @@ mod tests {
             version: 1,
             stage: Stage::default(),
             scenery_count: 0,
+            catalog: Vec::new(),
             fixtures: vec![Fixture {
                 id: "olc:1".into(),
                 channel: Some(1),
@@ -661,6 +664,7 @@ mod tests {
             version: 1,
             stage: Stage::default(),
             scenery_count: 0,
+            catalog: Vec::new(),
             fixtures: vec![Fixture {
                 id: "olc:2".into(),
                 channel: Some(2),
@@ -730,6 +734,7 @@ mod tests {
             version: 1,
             stage: Stage::default(),
             scenery_count: 0,
+            catalog: Vec::new(),
             fixtures: vec![Fixture {
                 id: "olc:3".into(),
                 channel: Some(3),
@@ -804,6 +809,7 @@ mod tests {
             version: 1,
             stage: Stage::default(),
             scenery_count: 0,
+            catalog: Vec::new(),
             fixtures: vec![
                 mk_dimmer("gelled", 1, "#ff6600"),
                 mk_dimmer("open", 2, ""),
@@ -847,6 +853,7 @@ mod tests {
             version: 1,
             stage: Stage::default(),
             scenery_count: 0,
+            catalog: Vec::new(),
             fixtures: vec![Fixture {
                 id: "olc:4".into(),
                 channel: Some(4),
@@ -971,6 +978,7 @@ mod tests {
             version: 1,
             stage: Stage::default(),
             scenery_count: 0,
+            catalog: Vec::new(),
             fixtures: vec![make_fixture(10), make_fixture(11)],
         };
 
@@ -1028,6 +1036,7 @@ mod tests {
             version: 1,
             stage: Stage::default(),
             scenery_count: 0,
+            catalog: Vec::new(),
             fixtures: vec![Fixture {
                 id: "olc:12".into(),
                 channel: Some(12),
@@ -1088,6 +1097,7 @@ mod tests {
             version: 1,
             stage: Stage::default(),
             scenery_count: 0,
+            catalog: Vec::new(),
             fixtures: vec![
                 Fixture {
                     id: "olc:20".into(),

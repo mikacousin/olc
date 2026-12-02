@@ -237,11 +237,40 @@ def _stage_dict(stage: object) -> dict[str, Any]:
     return dict(_DEFAULT_STAGE)
 
 
+def _plot_fixture_row(pf: Any) -> dict[str, Any]:  # noqa: ANN401
+    row = pf.to_dict() if hasattr(pf, "to_dict") else dict(pf)
+    if not row.get("gel_color") and row.get("gel"):
+        from olc.devices.color_pick.gels import (  # pylint: disable=import-outside-toplevel
+            resolve_gel_hex,
+        )
+
+        row["gel_color"] = resolve_gel_hex(str(row["gel"]))
+    return row
+
+
+def _catalog_row(fdef: Any) -> dict[str, Any]:  # noqa: ANN401
+    modes = getattr(fdef, "dmx_modes", ()) or ()
+    default_mode = str(modes[0].name) if modes else ""
+    ftype = getattr(fdef, "fixture_type", None)
+    ftype_str = str(ftype.value) if hasattr(ftype, "value") else str(ftype or "dimmer")
+    return {
+        "manufacturer": str(getattr(fdef, "manufacturer", "")),
+        "model": str(getattr(fdef, "model", "")),
+        "mode": default_mode,
+        "fixture_type": ftype_str,
+        "beam_angle": float(getattr(fdef, "default_beam_angle", 25.0)),
+        "beam_ratio": float(getattr(fdef, "default_beam_ratio", 1.0)),
+        "gdtf": str(getattr(fdef, "gdtf_name", "") or ""),
+    }
+
+
 def build_snapshot(
     devices: Iterable[Any],
     version: int,
     stage: object = None,
     scenery_count: int = 0,
+    plot_fixtures: Iterable[Any] = (),
+    catalog: Iterable[Any] = (),
 ) -> bytes:
     """Serialize patched and virtual-preview devices into snapshot JSON (UTF-8)."""
     dev_list = list(devices)
@@ -257,6 +286,12 @@ def build_snapshot(
     }
     if scenery_count > 0:
         payload["scenery_count"] = int(scenery_count)
+    plot_rows = [_plot_fixture_row(pf) for pf in plot_fixtures]
+    if plot_rows:
+        payload["plot_fixtures"] = plot_rows
+    cat_rows = [_catalog_row(fdef) for fdef in catalog]
+    if cat_rows:
+        payload["catalog"] = cat_rows
     return json.dumps(payload).encode("utf-8")
 
 
@@ -308,6 +343,8 @@ class PatchSnapshotServer:
         devices: Iterable[Any],
         stage: object = None,
         scenery_count: int = 0,
+        plot_fixtures: Iterable[Any] = (),
+        catalog: Iterable[Any] = (),
     ) -> int:
         """Rebuild the snapshot from current devices and stage; return version."""
         dev_list = list(devices)
@@ -324,7 +361,14 @@ class PatchSnapshotServer:
         self._virtual_routing = (routes, virt_univs)
         self._snapshot = (
             version,
-            build_snapshot(dev_list, version, stage=stage, scenery_count=scenery_count),
+            build_snapshot(
+                dev_list,
+                version,
+                stage=stage,
+                scenery_count=scenery_count,
+                plot_fixtures=plot_fixtures,
+                catalog=catalog,
+            ),
         )
         return version
 

@@ -64,6 +64,7 @@ class ParsedData:
             "show_metadata": {},
             "stage": {},
             "scenery": [],
+            "plot_fixtures": [],
             "sequences": {1: {"label": "", "mode": "normal", "steps": {}, "cues": {}}},
             "groups": {},
             "palettes": {},
@@ -604,6 +605,16 @@ class ParsedData:
         scenery = self.data.get("scenery")
         if isinstance(scenery, list) and scenery:
             self.lightshow.scenery = list(scenery)
+
+    def import_plot_fixtures(self) -> None:
+        """Load plot-only fixtures (without console channels) into lightshow."""
+        raw = self.data.get("plot_fixtures")
+        if isinstance(raw, list) and raw:
+            from olc.show.lightshow import PlotFixture  # pylint: disable=import-outside-toplevel
+
+            self.lightshow.plot_fixtures = [
+                PlotFixture.from_dict(item) for item in raw if isinstance(item, dict)
+            ]
 
     def import_gobo_library(self) -> None:
         """Load custom gobo image assets into lightshow.gobo_library."""
