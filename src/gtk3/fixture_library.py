@@ -132,9 +132,10 @@ class FixtureLibraryTab(Gtk.Box):
 
     def _build_ui(self) -> None:
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        paned.set_position(220)
+        paned.set_position(360)
 
         left_box = self._build_catalog_pane()
+        left_box.set_size_request(280, -1)
         right_box = self._build_editor_pane()
 
         paned.pack1(left_box, False, True)
@@ -184,10 +185,10 @@ class FixtureLibraryTab(Gtk.Box):
         sel.connect("changed", self._on_catalog_selection_changed)
 
         cols = [
-            ("Mfg", COL_CAT_MANUFACTURER, 75),
-            ("Model", COL_CAT_MODEL, 90),
-            ("Type", COL_CAT_TYPE, 65),
-            ("Used", COL_CAT_USED, 35),
+            ("Mfg", COL_CAT_MANUFACTURER, 85),
+            ("Model", COL_CAT_MODEL, 140),
+            ("Type", COL_CAT_TYPE, 70),
+            ("Used", COL_CAT_USED, 40),
         ]
         for title, col_idx, width in cols:
             renderer = Gtk.CellRendererText()

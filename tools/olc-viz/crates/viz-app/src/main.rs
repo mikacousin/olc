@@ -1890,7 +1890,8 @@ impl eframe::App for VizApp {
         egui::Panel::top("header").show(ui, |ui| self.header(ui));
         if matches!(self.view_mode, ViewMode::Stage3D | ViewMode::Plan2D) {
             egui::Panel::left("fixtures")
-                .default_size(190.0)
+                .default_size(240.0)
+                .min_size(210.0)
                 .show(ui, |ui| self.fixture_sidebar(ui));
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
