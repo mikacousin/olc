@@ -1494,17 +1494,40 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                 &self.scene.fixture_models,
                 self.scene.model_quality,
             );
-            lights.push(SpotLightGpu {
-                pos_intensity: [beam_origin[0], beam_origin[1], beam_origin[2], f.intensity],
-                dir_cos_outer: [dir[0], dir[1], dir[2], outer],
-                color_cos_inner: [f.color[0], f.color[1], f.color[2], inner],
-                right_gobo: [right[0], right[1], right[2], gobo_layer1],
-                rot_blur: [rc1, rs1, f.gobo_blur_lod, f.beam_ratio.clamp(1.0, 4.0)],
-                gobo2_rot_layer: [rc2, rs2, gobo_layer2, 0.0],
-            });
-            shutters.push(ShutterGpu {
-                planes: f.shutters.half_planes(),
-            });
+            if f.shape == viz_core::FixtureShape::LedBar {
+                // Emit 4 linear sub-spots along the 1 m bar for a realistic linear floor/wall wash
+                for off in [-0.36f32, -0.12, 0.12, 0.36] {
+                    if lights.len() >= MAX_LIGHTS {
+                        break;
+                    }
+                    let px = beam_origin[0] + right0[0] * off;
+                    let py = beam_origin[1] + right0[1] * off;
+                    let pz = beam_origin[2] + right0[2] * off;
+                    lights.push(SpotLightGpu {
+                        pos_intensity: [px, py, pz, f.intensity * 0.36],
+                        dir_cos_outer: [dir[0], dir[1], dir[2], outer],
+                        color_cos_inner: [f.color[0], f.color[1], f.color[2], inner],
+                        right_gobo: [right[0], right[1], right[2], 0.0],
+                        rot_blur: [1.0, 0.0, 0.0, 1.0],
+                        gobo2_rot_layer: [1.0, 0.0, 0.0, 0.0],
+                    });
+                    shutters.push(ShutterGpu {
+                        planes: [[0.0; 4]; 4],
+                    });
+                }
+            } else if lights.len() < MAX_LIGHTS {
+                lights.push(SpotLightGpu {
+                    pos_intensity: [beam_origin[0], beam_origin[1], beam_origin[2], f.intensity],
+                    dir_cos_outer: [dir[0], dir[1], dir[2], outer],
+                    color_cos_inner: [f.color[0], f.color[1], f.color[2], inner],
+                    right_gobo: [right[0], right[1], right[2], gobo_layer1],
+                    rot_blur: [rc1, rs1, f.gobo_blur_lod, f.beam_ratio.clamp(1.0, 4.0)],
+                    gobo2_rot_layer: [rc2, rs2, gobo_layer2, 0.0],
+                });
+                shutters.push(ShutterGpu {
+                    planes: f.shutters.half_planes(),
+                });
+            }
         }
         let light_count = lights.len() as f32;
         if !lights.is_empty() {

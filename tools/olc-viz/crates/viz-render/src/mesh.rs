@@ -646,6 +646,46 @@ pub fn build_beams_mesh(
         let gobo_layer2 = gobo_layer_fn(&f.gobos[1]) as f32;
         let (rot2_s, rot2_c) = f.gobos[1].rot_rad.sin_cos();
 
+        // Linear 1 m LED Bar: emit 8 individual emitter cones aligned with the 8 LED lenses
+        if f.shape == FixtureShape::LedBar {
+            let cell_sides = 12usize;
+            let cell_r0 = 0.032f32;
+            let cell_z0 = -0.042f32;
+            let cell_len = (raw_len - 0.042).max(0.2);
+            let cell_z1 = -(0.042 + cell_len);
+            let cell_r1 = cell_r0 + cell_len * half_x.tan();
+            let cell_alpha0 = (alpha0 * 0.42).clamp(0.0, 1.0);
+            let cell_slope = (cell_r1 - cell_r0) / cell_len;
+            let cell_step = std::f32::consts::TAU / cell_sides as f32;
+            for c_idx in 0..8 {
+                let cx = -0.42 + (c_idx as f32) * (0.84 / 7.0);
+                for i in 0..cell_sides {
+                    let a0 = i as f32 * cell_step;
+                    let a1 = (i + 1) as f32 * cell_step;
+                    let (s0, c0) = a0.sin_cos();
+                    let (s1, c1) = a1.sin_cos();
+                    let n0 = xform_dir(m, normalize3([c0, s0, cell_slope]));
+                    let n1 = xform_dir(m, normalize3([c1, s1, cell_slope]));
+                    let p00 = xform_point(m, [cx + c0 * cell_r0, s0 * cell_r0, cell_z0]);
+                    let p10 = xform_point(m, [cx + c1 * cell_r0, s1 * cell_r0, cell_z0]);
+                    let p01 = xform_point(m, [cx + c0 * cell_r1, s0 * cell_r1, cell_z1]);
+                    let p11 = xform_point(m, [cx + c1 * cell_r1, s1 * cell_r1, cell_z1]);
+                    let uv0 = [0.0, 0.0, 0.0];
+                    let v00 = BeamVertex { pos: p00, normal: n0, color: f.color, alpha: cell_alpha0, gobo_uv: uv0, gobo2_uv: uv0 };
+                    let v10 = BeamVertex { pos: p10, normal: n1, color: f.color, alpha: cell_alpha0, gobo_uv: uv0, gobo2_uv: uv0 };
+                    let v01 = BeamVertex { pos: p01, normal: n0, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv0 };
+                    let v11 = BeamVertex { pos: p11, normal: n1, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv0 };
+                    verts.push(v00);
+                    verts.push(v01);
+                    verts.push(v11);
+                    verts.push(v00);
+                    verts.push(v11);
+                    verts.push(v10);
+                }
+            }
+            continue;
+        }
+
         let step = std::f32::consts::TAU / sides as f32;
         let mut ring: Vec<[f32; 2]> = (0..sides)
             .map(|i| {
@@ -987,5 +1027,28 @@ mod tests {
         prof.shutters.blades[0][0] = 1.0;
         let blocked = build_beams_mesh(&[prof], 0.5, &models, FixtureModelQuality::Procedural, |_| 0);
         assert!(blocked.is_empty(), "100% shutter should eliminate volumetric beam");
+    }
+
+    #[test]
+    fn led_bar_builds_eight_linear_emitter_beams() {
+        let mut bar = dummy_fixture(30, None, 0.0, 0.0);
+        bar.shape = FixtureShape::LedBar;
+        bar.fixture_type = FixtureType::LedPar;
+        bar.position = [0.0, 0.0, 5.0];
+        bar.focus_point = [0.0, 0.0, 0.0];
+        bar.direction = [0.0, 0.0, -1.0];
+        bar.beam_angle_deg = 25.0;
+
+        let models = HashMap::new();
+        let verts = build_beams_mesh(&[bar], 0.5, &models, FixtureModelQuality::Procedural, |_| 0);
+        // 8 cells × 12 sides × 6 verts = 576 vertices
+        assert_eq!(verts.len(), 8 * 12 * 6);
+        // Near-emitter vertices (z close to 5.0) should span at least ±0.42 m along X
+        let near_max_x = verts
+            .iter()
+            .filter(|v| v.pos[2] > 4.5)
+            .map(|v| v.pos[0].abs())
+            .fold(0.0f32, f32::max);
+        assert!(near_max_x > 0.42, "LED bar emitters should span ±0.42 m, got {near_max_x}");
     }
 }

@@ -563,10 +563,10 @@ def create_led_bar_definition() -> FixtureDefinition:
         model="LED Bar RGBW",
         fixture_type=FixtureType.LED_PAR,
         dmx_modes=[mode_rgbw],
-        notes="Generic 1m linear RGBW LED bar (25° × 50°)",
+        notes="Generic 1m linear RGBW LED bar (8 emitters, 25°)",
         is_builtin=True,
         default_beam_angle=25.0,
-        default_beam_ratio=2.0,
+        default_beam_ratio=1.0,
     )
 
 
