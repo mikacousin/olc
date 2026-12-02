@@ -96,6 +96,12 @@ pub enum VizCommand {
         label: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         gel: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        manufacturer: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
         commit: bool,
     },
     /// Delete a plot-only fixture by UID.
@@ -1136,6 +1142,8 @@ pub mod zmq {
                                         if is_plot_cmd {
                                             if let Some(patch) = fetch_patch(endpoint).await {
                                                 patch_seen = Some(patch.version);
+                                                let quality = state.model_quality();
+                                                fetch_missing_gdtf_models(state, endpoint, &patch, quality).await;
                                                 state.set_patch(patch);
                                             }
                                         }

@@ -64,6 +64,7 @@ struct VizApp {
     export_status: Option<(bool, String)>,
     selected_fixtures: Vec<String>,
     insert_catalog_idx: usize,
+    catalog_filter: String,
     oip_synced_id: Option<String>,
     oip_label_buf: String,
     oip_gel_buf: String,
@@ -110,6 +111,7 @@ impl VizApp {
             export_status: None,
             selected_fixtures: Vec::new(),
             insert_catalog_idx: 0,
+            catalog_filter: String::new(),
             oip_synced_id: None,
             oip_label_buf: String::new(),
             oip_gel_buf: String::new(),
@@ -339,64 +341,9 @@ impl VizApp {
                 ui.selectable_value(&mut self.plan_settings.tool, PlanTool::Focus, "Focus")
                     .on_hover_text("Click or drag on plan to aim selected fixture");
                 ui.selectable_value(&mut self.plan_settings.tool, PlanTool::Number, "# Num")
-                    .on_hover_text("Spotlight Auto-Numbering: click plot-only fixtures to assign sequential OLC channels");
+                    .on_hover_text("Auto-Numbering: click plot-only fixtures to assign sequential OLC channels");
                 ui.selectable_value(&mut self.plan_settings.tool, PlanTool::Ruler, "Ruler")
                     .on_hover_text("Drag between two points to measure distance & angle");
-                if self.plan_settings.tool == PlanTool::Insert {
-                    if !patch.catalog.is_empty() {
-                        if self.insert_catalog_idx >= patch.catalog.len() {
-                            self.insert_catalog_idx = 0;
-                        }
-                        let cur_label = patch.catalog[self.insert_catalog_idx].display_name();
-                        egui::ComboBox::from_id_salt("insert_catalog_combo")
-                            .selected_text(cur_label)
-                            .width(150.0)
-                            .show_ui(ui, |ui| {
-                                for (i, entry) in patch.catalog.iter().enumerate() {
-                                    ui.selectable_value(
-                                        &mut self.insert_catalog_idx,
-                                        i,
-                                        entry.display_name(),
-                                    );
-                                }
-                            });
-                    }
-                    ui.label("Z:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.plan_state.insert_height_z)
-                            .speed(0.1)
-                            .range(0.0..=15.0)
-                            .fixed_decimals(1)
-                            .suffix(" m"),
-                    );
-                } else if self.plan_settings.tool == PlanTool::Number {
-                    ui.label("Next:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.plan_state.number_next)
-                            .speed(1)
-                            .range(1..=9999),
-                    );
-                    ui.label("Step:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.plan_state.number_step)
-                            .speed(1)
-                            .range(1..=100),
-                    );
-                } else if self.plan_settings.tool == PlanTool::Focus {
-                    ui.label("Z:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.plan_state.focus_height_z)
-                            .speed(0.05)
-                            .range(0.0..=6.0)
-                            .suffix(" m"),
-                    );
-                    if ui.button("Floor").clicked() {
-                        self.plan_state.focus_height_z = 0.0;
-                    }
-                    if ui.button("Face").clicked() {
-                        self.plan_state.focus_height_z = 1.6;
-                    }
-                }
                 ui.separator();
                 ui.label("Snap:");
                 for step in [SnapStep::Off, SnapStep::Q25, SnapStep::Half, SnapStep::One] {
@@ -404,7 +351,7 @@ impl VizApp {
                 }
                 ui.separator();
                 ui.selectable_value(&mut self.plan_settings.paper_theme, true, "Paper")
-                    .on_hover_text("Vectorworks drafting sheet theme");
+                    .on_hover_text("Drafting sheet theme");
                 ui.selectable_value(&mut self.plan_settings.paper_theme, false, "Dark")
                     .on_hover_text("Dark technical theme");
                 ui.separator();
@@ -441,6 +388,104 @@ impl VizApp {
                     self.export_status = None;
                 }
             });
+
+            // Dedicated contextual sub-bar for Insert / Number / Focus (never clipped)
+            if matches!(
+                self.plan_settings.tool,
+                PlanTool::Insert | PlanTool::Number | PlanTool::Focus
+            ) {
+                ui.horizontal(|ui| match self.plan_settings.tool {
+                    PlanTool::Insert => {
+                        ui.label("Fixture:");
+                        if !patch.catalog.is_empty() {
+                            if self.insert_catalog_idx >= patch.catalog.len() {
+                                self.insert_catalog_idx = 0;
+                            }
+                            let q = self.catalog_filter.trim().to_ascii_lowercase();
+                            let filtered: Vec<(usize, String)> = patch
+                                .catalog
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(i, e)| {
+                                    let name = e.display_name();
+                                    if q.is_empty() || name.to_ascii_lowercase().contains(&q) {
+                                        Some((i, name))
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect();
+                            if !filtered.is_empty()
+                                && !filtered.iter().any(|(i, _)| *i == self.insert_catalog_idx)
+                            {
+                                self.insert_catalog_idx = filtered[0].0;
+                            }
+                            let cur_label = patch.catalog[self.insert_catalog_idx].display_name();
+                            egui::ComboBox::from_id_salt("insert_catalog_combo")
+                                .selected_text(cur_label)
+                                .width(220.0)
+                                .show_ui(ui, |ui| {
+                                    for (i, name) in &filtered {
+                                        ui.selectable_value(&mut self.insert_catalog_idx, *i, name);
+                                    }
+                                    if filtered.is_empty() {
+                                        ui.label("No matching fixture");
+                                    }
+                                });
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.catalog_filter)
+                                    .hint_text("Filter (PAR, PC, GDTF…)")
+                                    .desired_width(140.0),
+                            );
+                            if !self.catalog_filter.is_empty() && ui.button("×").clicked() {
+                                self.catalog_filter.clear();
+                            }
+                        } else {
+                            ui.label("PAR 64 CP62 (MFL)");
+                        }
+                        ui.separator();
+                        ui.label("Z:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.insert_height_z)
+                                .speed(0.1)
+                                .range(0.0..=15.0)
+                                .fixed_decimals(1)
+                                .suffix(" m"),
+                        );
+                    }
+                    PlanTool::Number => {
+                        ui.label("Next Ch:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.number_next)
+                                .speed(1)
+                                .range(1..=9999),
+                        );
+                        ui.label("Step:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.number_step)
+                                .speed(1)
+                                .range(1..=100),
+                        );
+                        ui.checkbox(&mut self.plan_state.number_skip_occupied, "Skip used");
+                    }
+                    PlanTool::Focus => {
+                        ui.label("Focus Z:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.focus_height_z)
+                                .speed(0.05)
+                                .range(0.0..=6.0)
+                                .suffix(" m"),
+                        );
+                        if ui.button("Floor").clicked() {
+                            self.plan_state.focus_height_z = 0.0;
+                        }
+                        if ui.button("Face").clicked() {
+                            self.plan_state.focus_height_z = 1.6;
+                        }
+                    }
+                    _ => {}
+                });
+            }
         } else {
             ui.horizontal(|ui| {
                 ui.label("Universes:");
@@ -511,6 +556,9 @@ impl VizApp {
                     beam_rotation,
                     label: None,
                     gel: None,
+                    manufacturer: None,
+                    model: None,
+                    mode: None,
                     commit,
                 },
                 commit,
@@ -792,6 +840,9 @@ impl VizApp {
                                 beam_rotation: None,
                                 label: None,
                                 gel: Some(self.batch_gel_buf.clone()),
+                                manufacturer: None,
+                                model: None,
+                                mode: None,
                                 commit: true,
                             });
                         }
@@ -943,6 +994,55 @@ impl VizApp {
                     .spacing([8.0, 4.0])
                     .show(ui, |ui| {
                         if f.channel.is_none() {
+                            if let Some(uid) = f.plot_uid() {
+                                if !patch.catalog.is_empty() {
+                                    ui.label("Model:");
+                                    let cur_model = if f.model.is_empty() {
+                                        "Dimmer"
+                                    } else {
+                                        f.model.as_str()
+                                    };
+                                    let mut chosen_cat: Option<usize> = None;
+                                    egui::ComboBox::from_id_salt("oip_model_combo")
+                                        .selected_text(cur_model)
+                                        .width(115.0)
+                                        .show_ui(ui, |ui| {
+                                            for (i, entry) in patch.catalog.iter().enumerate() {
+                                                let selected = entry.model == f.model;
+                                                if ui
+                                                    .selectable_label(
+                                                        selected,
+                                                        entry.display_name(),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    chosen_cat = Some(i);
+                                                }
+                                            }
+                                        });
+                                    if let Some(ci) = chosen_cat {
+                                        let entry = &patch.catalog[ci];
+                                        self.source.send_command(VizCommand::PlotUpdate {
+                                            uid: uid.to_string(),
+                                            position: None,
+                                            focus_point: None,
+                                            orientation: None,
+                                            beam_angle: None,
+                                            beam_ratio: None,
+                                            beam_rotation: None,
+                                            label: None,
+                                            gel: None,
+                                            manufacturer: Some(entry.manufacturer.clone()),
+                                            model: Some(entry.model.clone()),
+                                            mode: (!entry.mode.is_empty())
+                                                .then(|| entry.mode.clone()),
+                                            commit: true,
+                                        });
+                                        self.oip_synced_id = None;
+                                    }
+                                    ui.end_row();
+                                }
+                            }
                             ui.label("Label:");
                             let r = ui.add(
                                 egui::TextEdit::singleline(&mut self.oip_label_buf)
@@ -1120,6 +1220,9 @@ impl VizApp {
                             beam_rotation: None,
                             label: label_commit.then(|| self.oip_label_buf.clone()),
                             gel: gel_commit.then(|| self.oip_gel_buf.clone()),
+                            manufacturer: None,
+                            model: None,
+                            mode: None,
                             commit: true,
                         });
                     }

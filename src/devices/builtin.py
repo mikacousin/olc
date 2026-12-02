@@ -449,6 +449,133 @@ def create_par64_definition(lamp: str = "CP62") -> FixtureDefinition:
     )
 
 
+_THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, str]] = {
+    "PC 1kW": (26.0, 1.0, "1000W Plano-Convex theatrical spotlight (10°–55°)"),
+    "Fresnel 1kW": (36.0, 1.0, "1000W Fresnel soft-edge theatrical spotlight"),
+    "Profile 614SX": (22.0, 1.0, "1000W Ellipsoidal / Profile zoom (16°–35°)"),
+    "Blinder 4-Lite": (60.0, 1.35, "4×650W DWE audience blinder"),
+}
+
+
+def create_conventional_definition(name: str) -> FixtureDefinition:
+    """Create a built-in theatrical conventional fixture definition."""
+    if name not in _THEATRICAL_CONVENTIONALS:
+        raise ValueError(f"Unknown conventional fixture '{name}'")
+    beam_angle, beam_ratio, desc = _THEATRICAL_CONVENTIONALS[name]
+    mode_8bit = DmxModeDefinition(
+        name="8-bit",
+        channel_defs=[
+            ChannelDefinition(
+                channel_type=ChannelType.INTENSITY,
+                offset=0,
+                label="Dimmer",
+                default_value=0,
+                highlight_value=255,
+            )
+        ],
+        description=f"{desc} — 1-channel 8-bit dimmer",
+    )
+    return FixtureDefinition(
+        manufacturer="Generic",
+        model=name,
+        fixture_type=FixtureType.DIMMER,
+        dmx_modes=[mode_8bit],
+        notes=desc,
+        is_builtin=True,
+        default_beam_angle=beam_angle,
+        default_beam_ratio=beam_ratio,
+    )
+
+
+def create_led_bar_definition() -> FixtureDefinition:
+    """Create a built-in generic RGBW LED Bar (elliptical wash)."""
+    mode_rgbw = DmxModeDefinition(
+        name="5-ch (Dim+RGBW)",
+        channel_defs=[
+            ChannelDefinition(
+                channel_type=ChannelType.INTENSITY,
+                offset=0,
+                label="Dimmer",
+                default_value=0,
+                highlight_value=255,
+            ),
+            ChannelDefinition(
+                channel_type=ChannelType.RED,
+                offset=1,
+                label="Red",
+                default_value=255,
+                highlight_value=255,
+            ),
+            ChannelDefinition(
+                channel_type=ChannelType.GREEN,
+                offset=2,
+                label="Green",
+                default_value=255,
+                highlight_value=255,
+            ),
+            ChannelDefinition(
+                channel_type=ChannelType.BLUE,
+                offset=3,
+                label="Blue",
+                default_value=255,
+                highlight_value=255,
+            ),
+            ChannelDefinition(
+                channel_type=ChannelType.WHITE,
+                offset=4,
+                label="White",
+                default_value=0,
+                highlight_value=255,
+            ),
+        ],
+        description="5-channel linear RGBW LED bar",
+    )
+    return FixtureDefinition(
+        manufacturer="Generic",
+        model="LED Bar RGBW",
+        fixture_type=FixtureType.LED_PAR,
+        dmx_modes=[mode_rgbw],
+        notes="Generic 1m linear RGBW LED bar (25° × 50°)",
+        is_builtin=True,
+        default_beam_angle=25.0,
+        default_beam_ratio=2.0,
+    )
+
+
+def create_strobe_definition() -> FixtureDefinition:
+    """Create a built-in generic 2-channel Strobe fixture."""
+    mode_2ch = DmxModeDefinition(
+        name="2-ch",
+        channel_defs=[
+            ChannelDefinition(
+                channel_type=ChannelType.INTENSITY,
+                offset=0,
+                label="Dimmer",
+                default_value=0,
+                highlight_value=255,
+            ),
+            ChannelDefinition(
+                channel_type=ChannelType.STROBE,
+                offset=1,
+                label="Strobe",
+                default_value=0,
+                highlight_value=0,
+            ),
+        ],
+        description="2-channel strobe (Dimmer + Rate)",
+    )
+    return FixtureDefinition(
+        manufacturer="Generic",
+        model="Strobe",
+        fixture_type=FixtureType.STROBE,
+        dmx_modes=[mode_2ch],
+        notes="Generic high-output xenon/LED strobe",
+        is_builtin=True,
+        default_beam_angle=90.0,
+        default_beam_ratio=1.5,
+    )
+
+
 def populate_builtin_library(
     library: FixtureLibrary | None = None,
 ) -> FixtureLibrary:
@@ -458,9 +585,13 @@ def populate_builtin_library(
     lib.register(create_dimmer_definition(fine=True))
     for lamp_code in ("CP60", "CP61", "CP62", "CP95"):
         lib.register(create_par64_definition(lamp_code))
+    for conv_name in _THEATRICAL_CONVENTIONALS:
+        lib.register(create_conventional_definition(conv_name))
     lib.register(create_rgb_definition())
     lib.register(create_rgbw_definition())
     lib.register(create_rgba_definition())
+    lib.register(create_led_bar_definition())
+    lib.register(create_strobe_definition())
     lib.register(create_moving_head_definition())
     lib.register(create_cmy_definition())
     load_user_fixtures(lib)

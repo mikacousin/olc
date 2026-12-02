@@ -912,3 +912,73 @@ def test_plot_assign_batch_skip_and_conflict() -> None:
     assert r_ok["next_channel"] == 5
     assert len(app.lightshow.plot_fixtures) == 0
     assert set(app.lightshow.patch.devices.keys()) == {1, 2, 3, 4}
+
+
+def test_builtin_theatrical_catalog_gdtf_id_and_plot_model_swap() -> None:
+    """Catalog exports gdtf_id & theatrical fixtures; plot_update swaps models."""
+    from olc.core.app import CoreApplication
+    from olc.devices.channel import ChannelType, FixtureType
+    from olc.devices.fixture import (
+        ChannelDefinition,
+        DmxModeDefinition,
+        FixtureDefinition,
+    )
+
+    app = CoreApplication(settings=None)
+    # All new theatrical & stage built-ins exist in the library
+    for model in (
+        "PC 1kW",
+        "Fresnel 1kW",
+        "Profile 614SX",
+        "Blinder 4-Lite",
+        "LED Bar RGBW",
+        "Strobe",
+    ):
+        assert app.lightshow.fixture_library.get("Generic", model) is not None
+
+    # Register a GDTF fixture and verify catalog + plot_add + plot_update carry gdtf_id
+    gdtf_def = FixtureDefinition(
+        manufacturer="Robe",
+        model="T1 Profile",
+        fixture_type=FixtureType.MOVING_HEAD,
+        dmx_modes=[
+            DmxModeDefinition(
+                name="Mode 1",
+                channel_defs=[ChannelDefinition(ChannelType.INTENSITY, 0)],
+            )
+        ],
+        gdtf_id="Robe@T1_Profile",
+        default_beam_angle=18.0,
+    )
+    app.lightshow.fixture_library.register(gdtf_def)
+
+    snap = json.loads(
+        build_snapshot(
+            [],
+            version=1,
+            catalog=app.lightshow.fixture_library.all(),
+        )
+    )
+    t1_entry = next(c for c in snap["catalog"] if c["model"] == "T1 Profile")
+    assert t1_entry["gdtf"] == "Robe@T1_Profile"
+
+    # Add a Dimmer plot fixture, then swap its model to Robe T1 Profile via plot_update
+    r_add = app._handle_viz_command(  # noqa: SLF001
+        {"cmd": "plot_add", "manufacturer": "Generic", "model": "Dimmer"}
+    )
+    assert isinstance(r_add, dict) and r_add["ok"] is True
+    uid = str(r_add["uid"])
+    r_swap = app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "plot_update",
+            "uid": uid,
+            "manufacturer": "Robe",
+            "model": "T1 Profile",
+        }
+    )
+    assert isinstance(r_swap, dict) and r_swap["ok"] is True
+    pf = app.lightshow.plot_fixtures[0]
+    assert pf.model == "T1 Profile"
+    assert pf.fixture_type == "moving_head"
+    assert pf.gdtf == "Robe@T1_Profile"
+    assert pf.beam_angle == pytest.approx(18.0)

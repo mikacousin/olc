@@ -260,7 +260,7 @@ def _catalog_row(fdef: Any) -> dict[str, Any]:  # noqa: ANN401
         "fixture_type": ftype_str,
         "beam_angle": float(getattr(fdef, "default_beam_angle", 25.0)),
         "beam_ratio": float(getattr(fdef, "default_beam_ratio", 1.0)),
-        "gdtf": str(getattr(fdef, "gdtf_name", "") or ""),
+        "gdtf": str(getattr(fdef, "gdtf_id", "") or ""),
     }
 
 

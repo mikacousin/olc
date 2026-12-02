@@ -578,8 +578,8 @@ class CoreApplication(EventDispatcher):
                 ftype_str = str(fdef.fixture_type.value)
                 if not mode and fdef.dmx_modes:
                     mode = str(fdef.dmx_modes[0].name)
-                if not gdtf and getattr(fdef, "gdtf_name", ""):
-                    gdtf = str(fdef.gdtf_name)
+                if not gdtf and getattr(fdef, "gdtf_id", ""):
+                    gdtf = str(fdef.gdtf_id)
                 if "beam_angle" not in payload:
                     beam_angle = float(fdef.default_beam_angle)
                 if "beam_ratio" not in payload:
@@ -664,6 +664,32 @@ class CoreApplication(EventDispatcher):
             pf.gel_color = resolve_gel_hex(pf.gel) if pf.gel else ""
         if "gel_color" in payload and payload["gel_color"] is not None:
             pf.gel_color = str(payload["gel_color"])
+        if "model" in payload and payload["model"]:
+            old_model = pf.model
+            new_mfr = str(payload.get("manufacturer") or pf.manufacturer or "Generic")
+            new_model = str(payload["model"])
+            new_mode = str(payload.get("mode") or "")
+            pf.manufacturer = new_mfr
+            pf.model = new_model
+            pf.mode = new_mode
+            lib = getattr(self.lightshow, "fixture_library", None)
+            fdef = None
+            if lib is not None:
+                try:
+                    fdef = lib.get(new_mfr, new_model)
+                except KeyError:
+                    fdef = None
+            if fdef is not None:
+                pf.fixture_type = str(fdef.fixture_type.value)
+                if not pf.mode and fdef.dmx_modes:
+                    pf.mode = str(fdef.dmx_modes[0].name)
+                pf.gdtf = str(getattr(fdef, "gdtf_id", "") or "")
+                if "beam_angle" not in payload:
+                    pf.beam_angle = float(fdef.default_beam_angle)
+                if "beam_ratio" not in payload:
+                    pf.beam_ratio = float(fdef.default_beam_ratio)
+            if not pf.label or pf.label == old_model:
+                pf.label = new_model
 
         if bool(payload.get("commit", True)):
             self.lightshow.set_modified()
