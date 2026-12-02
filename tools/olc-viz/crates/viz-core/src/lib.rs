@@ -225,8 +225,15 @@ pub enum FixtureShape {
 }
 
 impl Fixture {
-    /// Resolve the detailed 3D/2D shape for this fixture from its model, name, and type.
+    /// Resolve the detailed 3D/2D shape for this fixture from its type, model, and name.
     pub fn shape(&self) -> FixtureShape {
+        // Motorized moving heads and lasers always keep their dedicated shape
+        // even when their model name contains theatrical optics terms (e.g. "ROBIN T1 Profile", "T1 Fresnel").
+        match self.fixture_type {
+            FixtureType::MovingHead => return FixtureShape::MovingHead,
+            FixtureType::Laser => return FixtureShape::Laser,
+            _ => {}
+        }
         let m = self.model.to_ascii_lowercase();
         let n = self.name.to_ascii_lowercase();
         let has = |kw: &str| m.contains(kw) || n.contains(kw);
@@ -264,11 +271,10 @@ impl Fixture {
             return FixtureShape::Strobe;
         }
         match self.fixture_type {
-            FixtureType::MovingHead => FixtureShape::MovingHead,
             FixtureType::LedPar => FixtureShape::LedPar,
             FixtureType::Strobe => FixtureShape::Strobe,
-            FixtureType::Laser => FixtureShape::Laser,
             FixtureType::Dimmer | FixtureType::Generic => FixtureShape::Generic,
+            FixtureType::MovingHead | FixtureType::Laser => unreachable!(),
         }
     }
 
@@ -587,5 +593,48 @@ mod tests {
         assert_eq!(v.kind, ViewKind::Plan);
         assert_eq!(v.scale, 50);
         assert_eq!(v.paper.size_mm(), (420.0, 297.0));
+    }
+
+    #[test]
+    fn moving_head_with_profile_or_fresnel_name_keeps_moving_head_shape() {
+        let base = |model: &str, ftype: FixtureType| Fixture {
+            id: "f1".into(),
+            channel: Some(1),
+            unit: None,
+            name: model.into(),
+            model: model.into(),
+            fixture_type: ftype,
+            gdtf: None,
+            mode: None,
+            address: None,
+            footprint: None,
+            position: Vec3::ZERO,
+            focus_point: Vec3::ZERO,
+            orientation: Orientation::default(),
+            beam_angle: 25.0,
+            beam_angle_min: None,
+            beam_angle_max: None,
+            beam_ratio: 1.0,
+            beam_rotation: 0.0,
+            shutters: Shutters::default(),
+            static_gobo: String::new(),
+            gel: String::new(),
+            gel_color: String::new(),
+            channels: Vec::new(),
+            virtual_patch: false,
+        };
+
+        assert_eq!(
+            base("ROBIN T1 Profile", FixtureType::MovingHead).shape(),
+            FixtureShape::MovingHead
+        );
+        assert_eq!(
+            base("ROBIN T1 Fresnel", FixtureType::MovingHead).shape(),
+            FixtureShape::MovingHead
+        );
+        assert_eq!(
+            base("Profile 614SX", FixtureType::Dimmer).shape(),
+            FixtureShape::Profile
+        );
     }
 }
