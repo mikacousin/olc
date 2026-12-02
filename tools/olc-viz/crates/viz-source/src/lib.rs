@@ -65,6 +65,8 @@ pub enum VizCommand {
         label: Option<String>,
         position: [f32; 3],
         #[serde(skip_serializing_if = "Option::is_none")]
+        focus_point: Option<[f32; 3]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         orientation: Option<[f32; 3]>,
         #[serde(skip_serializing_if = "Option::is_none")]
         beam_angle: Option<f32>,
@@ -100,6 +102,13 @@ pub enum VizCommand {
     PlotDelete { uid: String },
     /// Promote a plot-only fixture to an OLC console channel.
     PlotAssignChannel { uid: String, channel: u32 },
+    /// Promote multiple plot-only fixtures to sequential OLC console channels atomically.
+    PlotAssignBatch {
+        uids: Vec<String>,
+        start: u32,
+        step: u32,
+        skip_occupied: bool,
+    },
     /// Internal visualizer request to fetch GDTF 3D models for the chosen quality.
     #[serde(skip)]
     FetchGdtfModels { quality: FixtureModelQuality },
@@ -1110,6 +1119,7 @@ pub mod zmq {
                                         | VizCommand::PlotUpdate { .. }
                                         | VizCommand::PlotDelete { .. }
                                         | VizCommand::PlotAssignChannel { .. }
+                                        | VizCommand::PlotAssignBatch { .. }
                                 );
                                 if let Some(reply) = send_viz_command(endpoint, &other).await {
                                     if !reply.ok {
@@ -1413,6 +1423,7 @@ pub mod zmq {
                 mode: Some("8-bit".into()),
                 label: None,
                 position: [1.0, 2.0, 5.0],
+                focus_point: None,
                 orientation: None,
                 beam_angle: Some(11.0),
                 beam_ratio: Some(2.18),
@@ -1429,6 +1440,17 @@ pub mod zmq {
             .expect("serialize PlotAssignChannel");
             assert!(assign.contains("\"cmd\":\"plot_assign_channel\""));
             assert!(assign.contains("\"channel\":12"));
+
+            let batch = serde_json::to_string(&VizCommand::PlotAssignBatch {
+                uids: vec!["u1".into(), "u2".into()],
+                start: 10,
+                step: 2,
+                skip_occupied: true,
+            })
+            .expect("serialize PlotAssignBatch");
+            assert!(batch.contains("\"cmd\":\"plot_assign_batch\""));
+            assert!(batch.contains("\"start\":10"));
+            assert!(batch.contains("\"step\":2"));
         }
     }
 }

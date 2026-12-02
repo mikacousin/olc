@@ -535,6 +535,9 @@ class CoreApplication(EventDispatcher):
         if cmd == "plot_assign_channel":
             return self._run_viz_action(lambda: self._viz_plot_assign_channel(payload))
 
+        if cmd == "plot_assign_batch":
+            return self._run_viz_action(lambda: self._viz_plot_assign_batch(payload))
+
         return {"ok": False, "error": f"Unknown command: {cmd}"}
 
     def _viz_plot_add(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
@@ -741,6 +744,85 @@ class CoreApplication(EventDispatcher):
         self.publish_patch()
         self.emit("patch.changed", None)
         return {"ok": True, "channel": channel, "uid": uid}
+
+    def _viz_plot_assign_batch(
+        self, payload: dict[str, typing.Any]
+    ) -> dict[str, typing.Any]:
+        """Promote multiple plot-only fixtures to sequential console channels."""
+        from olc.devices.builtin import (  # pylint: disable=import-outside-toplevel
+            create_dimmer_definition,
+        )
+
+        raw_uids = payload.get("uids") or []
+        uids = [str(u) for u in raw_uids if u]
+        if not uids:
+            return {"ok": False, "error": "No plot fixtures provided"}
+        start = max(1, int(payload.get("start") or 1))
+        step = max(1, int(payload.get("step") or 1))
+        skip_occupied = bool(payload.get("skip_occupied", True))
+
+        by_uid = {pf.uid: pf for pf in self.lightshow.plot_fixtures}
+        missing = [u for u in uids if u not in by_uid]
+        if missing:
+            return {"ok": False, "error": f"Unknown plot fixture {missing[0]}"}
+
+        # Pre-compute target channel numbers to validate atomically
+        used = set(self.lightshow.patch.devices.keys())
+        plan: list[tuple[str, int]] = []
+        ch = start
+        for uid in uids:
+            if skip_occupied:
+                while ch in used:
+                    ch += step
+            elif ch in used:
+                return {"ok": False, "error": f"Channel {ch} already exists in patch"}
+            plan.append((uid, ch))
+            used.add(ch)
+            ch += step
+
+        lib = getattr(self.lightshow, "fixture_library", None)
+        promoted_uids: set[str] = set()
+        for uid, target_ch in plan:
+            pf = by_uid[uid]
+            fdef = None
+            if lib is not None:
+                try:
+                    fdef = lib.get(pf.manufacturer, pf.model)
+                except KeyError:
+                    fdef = None
+            if fdef is None:
+                fdef = create_dimmer_definition()
+            mode_name = pf.mode or (fdef.dmx_modes[0].name if fdef.dmx_modes else None)
+            dev = self.lightshow.patch.patch_device(
+                target_ch,
+                fdef,
+                universe=0,
+                address=0,
+                mode_name=mode_name,
+                label=pf.label or pf.model,
+            )
+            dev.position = pf.position
+            dev.focus_point = pf.focus_point
+            dev.orientation = pf.orientation
+            dev.beam_angle = pf.beam_angle
+            dev.beam_ratio = pf.beam_ratio
+            dev.beam_rotation = pf.beam_rotation
+            dev.gel = pf.gel
+            dev.gel_color = pf.gel_color
+            dev.static_gobo = pf.static_gobo
+            promoted_uids.add(uid)
+
+        self.lightshow.plot_fixtures = [
+            pf for pf in self.lightshow.plot_fixtures if pf.uid not in promoted_uids
+        ]
+        self.lightshow.set_modified()
+        self.publish_patch()
+        self.emit("patch.changed", None)
+        return {
+            "ok": True,
+            "assigned": [[u, c] for u, c in plan],
+            "next_channel": ch,
+        }
 
     def init_midi(
         self, on_ports_changed: typing.Optional[typing.Callable[[], None]] = None

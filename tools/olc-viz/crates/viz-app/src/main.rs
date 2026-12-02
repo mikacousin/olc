@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use plan_view::{
-    show_plan_2d, PlanAction, PlanCamera, PlanInteractionState, PlanProjection, PlanSettings,
-    PlanTool, SnapStep,
+    align_positions, distribute_positions, mirror_x_transform, show_plan_2d, sort_for_numbering,
+    AlignAxis, AutoNumberOrder, DistributeAxis, PlanAction, PlanCamera, PlanInteractionState,
+    PlanProjection, PlanSettings, PlanTool, SnapStep,
 };
 use viz_core::{FixtureModelQuality, Paper, DMX_CHANNELS};
 use viz_export::{
@@ -61,12 +62,16 @@ struct VizApp {
     export_last_dir: Option<PathBuf>,
     export_save_rx: Option<mpsc::Receiver<Result<Option<PathBuf>, String>>>,
     export_status: Option<(bool, String)>,
-    selected_fixture: Option<String>,
+    selected_fixtures: Vec<String>,
     insert_catalog_idx: usize,
     oip_synced_id: Option<String>,
     oip_label_buf: String,
     oip_gel_buf: String,
     oip_channel_buf: String,
+    batch_z: f32,
+    batch_gel_buf: String,
+    batch_ratio: f32,
+    batch_rot: f32,
     show_labels: bool,
     show_scenery: bool,
     model_quality: FixtureModelQuality,
@@ -103,12 +108,16 @@ impl VizApp {
             export_last_dir: None,
             export_save_rx: None,
             export_status: None,
-            selected_fixture: None,
+            selected_fixtures: Vec::new(),
             insert_catalog_idx: 0,
             oip_synced_id: None,
             oip_label_buf: String::new(),
             oip_gel_buf: String::new(),
             oip_channel_buf: String::new(),
+            batch_z: 5.0,
+            batch_gel_buf: String::new(),
+            batch_ratio: 1.0,
+            batch_rot: 0.0,
             show_labels: true,
             show_scenery: true,
             model_quality: FixtureModelQuality::Standard,
@@ -129,7 +138,8 @@ impl VizApp {
             self.selected_universe = universes[0];
         }
         if let Some(next_id) = self.source.take_pending_select_id() {
-            self.selected_fixture = Some(next_id);
+            self.selected_fixtures.clear();
+            self.selected_fixtures.push(next_id);
             self.oip_synced_id = None;
         }
         let patch = self.source.patch();
@@ -138,11 +148,8 @@ impl VizApp {
             self.local_fog = patch.stage.fog_density;
             self.local_stage_enabled = patch.stage.enabled;
             self.focus_preview = None;
-            if let Some(sel) = self.selected_fixture.as_deref() {
-                if !patch.fixtures.iter().any(|f| f.id == sel) {
-                    self.selected_fixture = None;
-                }
-            }
+            self.selected_fixtures
+                .retain(|sel| patch.fixtures.iter().any(|f| f.id == *sel));
         }
     }
 
@@ -326,11 +333,13 @@ impl VizApp {
                 }
                 ui.separator();
                 ui.selectable_value(&mut self.plan_settings.tool, PlanTool::SelectMove, "Move")
-                    .on_hover_text("Click to select · Drag fixture to move (Alt disables snap) · Ctrl+D duplicate · Del remove plot-only");
+                    .on_hover_text("Click to select · Shift+click / Shift+drag multi-select · Drag to move · Ctrl+D duplicate · Del remove plot-only");
                 ui.selectable_value(&mut self.plan_settings.tool, PlanTool::Insert, "+ Add")
                     .on_hover_text("Click on the plan to add a plot-only fixture (no console channel)");
                 ui.selectable_value(&mut self.plan_settings.tool, PlanTool::Focus, "Focus")
                     .on_hover_text("Click or drag on plan to aim selected fixture");
+                ui.selectable_value(&mut self.plan_settings.tool, PlanTool::Number, "# Num")
+                    .on_hover_text("Spotlight Auto-Numbering: click plot-only fixtures to assign sequential OLC channels");
                 ui.selectable_value(&mut self.plan_settings.tool, PlanTool::Ruler, "Ruler")
                     .on_hover_text("Drag between two points to measure distance & angle");
                 if self.plan_settings.tool == PlanTool::Insert {
@@ -359,6 +368,19 @@ impl VizApp {
                             .range(0.0..=15.0)
                             .fixed_decimals(1)
                             .suffix(" m"),
+                    );
+                } else if self.plan_settings.tool == PlanTool::Number {
+                    ui.label("Next:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.plan_state.number_next)
+                            .speed(1)
+                            .range(1..=9999),
+                    );
+                    ui.label("Step:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.plan_state.number_step)
+                            .speed(1)
+                            .range(1..=100),
                     );
                 } else if self.plan_settings.tool == PlanTool::Focus {
                     ui.label("Z:");
@@ -500,7 +522,6 @@ impl VizApp {
         let mfr = if f.model.is_empty() {
             "Generic".to_string()
         } else {
-            // Try to match manufacturer from catalog by model name
             self.source
                 .patch()
                 .catalog
@@ -520,6 +541,7 @@ impl VizApp {
             mode: f.mode.clone(),
             label: Some(f.name.clone()),
             position: [f.position.x + 0.5, f.position.y, f.position.z],
+            focus_point: Some([f.focus_point.x + 0.5, f.focus_point.y, f.focus_point.z]),
             orientation: Some([f.orientation.yaw, f.orientation.pitch, f.orientation.roll]),
             beam_angle: Some(f.beam_angle),
             beam_ratio: Some(f.beam_ratio),
@@ -528,33 +550,76 @@ impl VizApp {
         });
     }
 
+    fn mirror_fixture_x_as_plot(&mut self, f: &viz_core::Fixture) {
+        let mfr = if f.model.is_empty() {
+            "Generic".to_string()
+        } else {
+            self.source
+                .patch()
+                .catalog
+                .iter()
+                .find(|c| c.model == f.model)
+                .map(|c| c.manufacturer.clone())
+                .unwrap_or_else(|| "Generic".to_string())
+        };
+        let model = if f.model.is_empty() {
+            "Dimmer".to_string()
+        } else {
+            f.model.clone()
+        };
+        let (m_pos, m_focus, m_ori, m_rot) = mirror_x_transform(
+            [f.position.x, f.position.y, f.position.z],
+            [f.focus_point.x, f.focus_point.y, f.focus_point.z],
+            [f.orientation.yaw, f.orientation.pitch, f.orientation.roll],
+            f.beam_rotation,
+        );
+        self.source.send_command(VizCommand::PlotAdd {
+            manufacturer: mfr,
+            model,
+            mode: f.mode.clone(),
+            label: Some(f.name.clone()),
+            position: m_pos,
+            focus_point: Some(m_focus),
+            orientation: Some(m_ori),
+            beam_angle: Some(f.beam_angle),
+            beam_ratio: Some(f.beam_ratio),
+            beam_rotation: Some(m_rot),
+            gel: (!f.gel.is_empty()).then(|| f.gel.clone()),
+        });
+    }
+
     fn fixture_sidebar(&mut self, ui: &mut egui::Ui) {
         let patch = self.source.patch();
         ui.heading("Fixtures");
         ui.separator();
-        if self.focus_mode && self.selected_fixture.is_none() {
+        if self.focus_mode && self.selected_fixtures.is_empty() {
             ui.colored_label(
                 egui::Color32::from_rgb(245, 190, 80),
                 "Select a fixture to use Focus 3D",
             );
             ui.separator();
         }
-        let selected_fix = self
-            .selected_fixture
-            .as_deref()
-            .and_then(|sel| patch.fixtures.iter().find(|f| f.id == sel))
-            .cloned();
-        let show_oip = self.view_mode == ViewMode::Plan2D && selected_fix.is_some();
-        let oip_reserve = match selected_fix.as_ref() {
-            Some(f) if f.channel.is_none() => 330.0,
-            Some(_) => 195.0,
-            None => 0.0,
+        let selected_list: Vec<viz_core::Fixture> = self
+            .selected_fixtures
+            .iter()
+            .filter_map(|sel| patch.fixtures.iter().find(|f| f.id == *sel).cloned())
+            .collect();
+        let show_oip = self.view_mode == ViewMode::Plan2D && !selected_list.is_empty();
+        let oip_reserve = if selected_list.len() >= 2 {
+            355.0
+        } else {
+            match selected_list.first() {
+                Some(f) if f.channel.is_none() => 340.0,
+                Some(_) => 210.0,
+                None => 0.0,
+            }
         };
         let list_height = if show_oip {
             (ui.available_height() - oip_reserve).max(70.0)
         } else {
             ui.available_height()
         };
+        let shift_held = ui.input(|i| i.modifiers.shift);
         egui::ScrollArea::vertical()
             .max_height(list_height)
             .show(ui, |ui| {
@@ -562,21 +627,287 @@ impl VizApp {
                     ui.label("No fixtures");
                 }
                 for f in &patch.fixtures {
-                    let selected = self.selected_fixture.as_deref() == Some(f.id.as_str());
+                    let selected = self.selected_fixtures.iter().any(|id| id == &f.id);
                     let text = match f.channel {
                         Some(ch) => format!("#{ch} {}", f.name),
                         None => format!("[Plan] {}", f.name),
                     };
                     if ui.selectable_label(selected, text).clicked() {
-                        self.selected_fixture = if selected { None } else { Some(f.id.clone()) };
+                        if shift_held {
+                            if let Some(pos) =
+                                self.selected_fixtures.iter().position(|id| id == &f.id)
+                            {
+                                self.selected_fixtures.remove(pos);
+                            } else {
+                                self.selected_fixtures.push(f.id.clone());
+                            }
+                        } else if selected && self.selected_fixtures.len() == 1 {
+                            self.selected_fixtures.clear();
+                        } else {
+                            self.selected_fixtures.clear();
+                            self.selected_fixtures.push(f.id.clone());
+                        }
                         self.oip_synced_id = None;
                     }
                 }
             });
 
-        // Object Info Palette (OIP) for the selected fixture in Plan 2D mode
-        if self.view_mode == ViewMode::Plan2D {
-            if let Some(f) = selected_fix {
+        // Object Info Palette (OIP) in Plan 2D mode
+        if self.view_mode == ViewMode::Plan2D && selected_list.len() >= 2 {
+            let plot_items: Vec<(String, [f32; 3])> = selected_list
+                .iter()
+                .filter_map(|f| {
+                    f.plot_uid()
+                        .map(|u| (u.to_string(), [f.position.x, f.position.y, f.position.z]))
+                })
+                .collect();
+            let all_items: Vec<(String, [f32; 3])> = selected_list
+                .iter()
+                .map(|f| (f.id.clone(), [f.position.x, f.position.y, f.position.z]))
+                .collect();
+
+            ui.separator();
+            ui.strong(format!(
+                "{} selected ({} plot-only)",
+                selected_list.len(),
+                plot_items.len()
+            ));
+
+            // CAD Align & Distribute
+            ui.horizontal(|ui| {
+                ui.label("Align:");
+                for (lbl, axis) in [("X", AlignAxis::X), ("Y", AlignAxis::Y), ("Z", AlignAxis::Z)]
+                {
+                    if ui.button(lbl).clicked() {
+                        for (fid, pos) in align_positions(&all_items, axis) {
+                            if let Some(f) = selected_list.iter().find(|f| f.id == fid) {
+                                self.send_fixture_transform(
+                                    f,
+                                    Some(pos),
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Dist:");
+                let can_dist = selected_list.len() >= 3;
+                ui.add_enabled_ui(can_dist, |ui| {
+                    for (lbl, axis) in [("X", DistributeAxis::X), ("Y", DistributeAxis::Y)] {
+                        if ui.button(lbl).clicked() {
+                            for (fid, pos) in distribute_positions(&all_items, axis) {
+                                if let Some(f) = selected_list.iter().find(|f| f.id == fid) {
+                                    self.send_fixture_transform(
+                                        f,
+                                        Some(pos),
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                        true,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                });
+                if ui
+                    .button("Mirror X=0")
+                    .on_hover_text("Duplicate selection mirrored across center axis X=0 (plot-only)")
+                    .clicked()
+                {
+                    for f in &selected_list {
+                        self.mirror_fixture_x_as_plot(f);
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Dup all").clicked() {
+                    for f in &selected_list {
+                        self.duplicate_fixture_as_plot(f);
+                    }
+                }
+                if !plot_items.is_empty() && ui.button("Del plot").clicked() {
+                    for (uid, _) in &plot_items {
+                        self.source
+                            .send_command(VizCommand::PlotDelete { uid: uid.clone() });
+                    }
+                    self.selected_fixtures.retain(|id| !id.starts_with("plot:"));
+                }
+            });
+
+            // Group property editing (Z, Gel, Ratio, Lamp rot)
+            ui.separator();
+            egui::Grid::new("plan_batch_grid")
+                .num_columns(3)
+                .spacing([4.0, 3.0])
+                .show(ui, |ui| {
+                    ui.label("Z:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.batch_z)
+                            .speed(0.1)
+                            .range(0.0..=15.0)
+                            .fixed_decimals(2)
+                            .suffix(" m"),
+                    );
+                    if ui.button("Set").clicked() {
+                        for f in &selected_list {
+                            self.send_fixture_transform(
+                                f,
+                                Some([f.position.x, f.position.y, self.batch_z]),
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                true,
+                            );
+                        }
+                    }
+                    ui.end_row();
+
+                    ui.label("Gel:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.batch_gel_buf)
+                            .hint_text("L201")
+                            .desired_width(60.0),
+                    );
+                    if ui.button("Set").clicked() {
+                        for (uid, _) in &plot_items {
+                            self.source.send_command(VizCommand::PlotUpdate {
+                                uid: uid.clone(),
+                                position: None,
+                                focus_point: None,
+                                orientation: None,
+                                beam_angle: None,
+                                beam_ratio: None,
+                                beam_rotation: None,
+                                label: None,
+                                gel: Some(self.batch_gel_buf.clone()),
+                                commit: true,
+                            });
+                        }
+                    }
+                    ui.end_row();
+
+                    ui.label("Ratio:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.batch_ratio)
+                            .speed(0.02)
+                            .range(1.0..=4.0)
+                            .fixed_decimals(2)
+                            .suffix("×"),
+                    );
+                    if ui.button("Set").clicked() {
+                        for f in &selected_list {
+                            self.send_fixture_transform(
+                                f,
+                                None,
+                                None,
+                                None,
+                                None,
+                                Some(self.batch_ratio),
+                                None,
+                                true,
+                            );
+                        }
+                    }
+                    ui.end_row();
+
+                    ui.label("Rot:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.batch_rot)
+                            .speed(1.0)
+                            .range(-180.0..=180.0)
+                            .fixed_decimals(0)
+                            .suffix("°"),
+                    );
+                    if ui.button("Set").clicked() {
+                        for f in &selected_list {
+                            self.send_fixture_transform(
+                                f,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                Some(self.batch_rot),
+                                true,
+                            );
+                        }
+                    }
+                    ui.end_row();
+                });
+
+            // Spotlight Auto-Numbering batch
+            if !plot_items.is_empty() {
+                ui.separator();
+                ui.strong("Auto-Number → OLC");
+                ui.horizontal(|ui| {
+                    ui.label("Order:");
+                    egui::ComboBox::from_id_salt("batch_num_order")
+                        .selected_text(self.plan_state.number_order.label())
+                        .width(105.0)
+                        .show_ui(ui, |ui| {
+                            for ord in [
+                                AutoNumberOrder::LeftToRight,
+                                AutoNumberOrder::RightToLeft,
+                                AutoNumberOrder::FrontToBack,
+                                AutoNumberOrder::SelectionOrder,
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.plan_state.number_order,
+                                    ord,
+                                    ord.label(),
+                                );
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Start:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.plan_state.number_next)
+                            .speed(1)
+                            .range(1..=9999),
+                    );
+                    ui.label("Step:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.plan_state.number_step)
+                            .speed(1)
+                            .range(1..=100),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.plan_state.number_skip_occupied, "Skip used");
+                    if ui.button("Number → OLC").clicked() {
+                        let sorted_uids =
+                            sort_for_numbering(&plot_items, self.plan_state.number_order);
+                        let count = sorted_uids.len() as u32;
+                        let start = self.plan_state.number_next;
+                        let step = self.plan_state.number_step.max(1);
+                        self.source.send_command(VizCommand::PlotAssignBatch {
+                            uids: sorted_uids,
+                            start,
+                            step,
+                            skip_occupied: self.plan_state.number_skip_occupied,
+                        });
+                        self.plan_state.number_next = start.saturating_add(count * step);
+                    }
+                });
+                if let Some(err) = self.source.last_command_error() {
+                    ui.colored_label(egui::Color32::from_rgb(230, 95, 95), err);
+                }
+            }
+        } else if self.view_mode == ViewMode::Plan2D {
+            if let Some(f) = selected_list.into_iter().next() {
                 if self.oip_synced_id.as_deref() != Some(f.id.as_str()) {
                     self.oip_synced_id = Some(f.id.clone());
                     self.oip_label_buf = f.name.clone();
@@ -795,21 +1126,28 @@ impl VizApp {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         if ui
-                            .button("Duplicate")
+                            .button("Dup")
                             .on_hover_text("Duplicate as plot-only fixture (Ctrl+D)")
                             .clicked()
                         {
                             self.duplicate_fixture_as_plot(&f);
                         }
                         if ui
-                            .button("Delete")
+                            .button("Mirror")
+                            .on_hover_text("Duplicate mirrored across X=0 (plot-only)")
+                            .clicked()
+                        {
+                            self.mirror_fixture_x_as_plot(&f);
+                        }
+                        if ui
+                            .button("Del")
                             .on_hover_text("Remove plot-only fixture (Del)")
                             .clicked()
                         {
                             self.source.send_command(VizCommand::PlotDelete {
                                 uid: uid.to_string(),
                             });
-                            self.selected_fixture = None;
+                            self.selected_fixtures.clear();
                         }
                     });
                     ui.separator();
@@ -856,12 +1194,9 @@ impl VizApp {
             self.start_time.elapsed().as_secs_f32(),
             |u| self.source.universe(u),
         );
-        // 3D Pre-focus worklight: softly illuminate selected plot-only fixture so its beam can be aimed
-        if let Some(sel) = self.selected_fixture.as_deref() {
-            if let Some(rf) = resolved_vec
-                .iter_mut()
-                .find(|r| r.id == sel && r.channel_id.is_none())
-            {
+        // 3D Pre-focus worklight: softly illuminate selected plot-only fixtures so their beams can be aimed
+        for rf in &mut resolved_vec {
+            if rf.channel_id.is_none() && self.selected_fixtures.iter().any(|s| s == &rf.id) {
                 rf.intensity = rf.intensity.max(0.35);
             }
         }
@@ -874,9 +1209,9 @@ impl VizApp {
 
         // 3D interactions: Focus 3D when active with a selected fixture, otherwise camera / selection
         let focus_target_fix = if self.focus_mode {
-            self.selected_fixture
-                .as_deref()
-                .and_then(|sel| patch.fixtures.iter().find(|f| f.id == sel))
+            self.selected_fixtures
+                .last()
+                .and_then(|sel| patch.fixtures.iter().find(|f| f.id == *sel))
                 .cloned()
         } else {
             None
@@ -947,7 +1282,10 @@ impl VizApp {
                             }
                         }
                     }
-                    self.selected_fixture = best.map(|(id, _)| id);
+                    self.selected_fixtures.clear();
+                    if let Some((id, _)) = best {
+                        self.selected_fixtures.push(id);
+                    }
                 }
             }
             if response.dragged_by(egui::PointerButton::Primary) {
@@ -984,9 +1322,9 @@ impl VizApp {
         }
 
         let selected_channel = self
-            .selected_fixture
-            .as_deref()
-            .and_then(|sel| patch.fixtures.iter().find(|f| f.id == sel))
+            .selected_fixtures
+            .last()
+            .and_then(|sel| patch.fixtures.iter().find(|f| f.id == *sel))
             .and_then(|f| f.channel);
         let scene = RenderScene {
             camera: self.camera.clone(),
@@ -1007,7 +1345,7 @@ impl VizApp {
             for f in resolved.iter() {
                 let pos = [f.position[0], f.position[1], f.position[2] + 0.35];
                 if let Some(sp) = project_world_to_screen(vp, pos, rect) {
-                    let is_sel = self.selected_fixture.as_deref() == Some(f.id.as_str());
+                    let is_sel = self.selected_fixtures.iter().any(|s| s == &f.id);
                     let color = if is_sel {
                         egui::Color32::from_rgb(130, 195, 255)
                     } else if f.channel_id.is_none() {
@@ -1031,7 +1369,7 @@ impl VizApp {
         }
 
         // Visual marker for the selected fixture's focus target
-        if let Some(sel_id) = self.selected_fixture.as_deref() {
+        if let Some(sel_id) = self.selected_fixtures.last().map(String::as_str) {
             if let Some(f) = resolved.iter().find(|f| f.id == sel_id) {
                 let target = match &self.focus_preview {
                     Some((id, p)) if id == sel_id => *p,
@@ -1075,26 +1413,25 @@ impl VizApp {
             &scenery,
             &fixture_models,
             self.model_quality,
-            &mut self.selected_fixture,
+            &mut self.selected_fixtures,
             &mut self.plan_fit_requested,
         ) {
             match action {
-                PlanAction::SetPosition {
-                    fixture_id,
-                    position,
-                    commit,
-                } => {
-                    if let Some(f) = patch.fixtures.iter().find(|f| f.id == fixture_id).cloned() {
-                        self.send_fixture_transform(
-                            &f,
-                            Some(position),
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            commit,
-                        );
+                PlanAction::SetPositions { updates, commit } => {
+                    for (fixture_id, position) in updates {
+                        if let Some(f) = patch.fixtures.iter().find(|f| f.id == fixture_id).cloned()
+                        {
+                            self.send_fixture_transform(
+                                &f,
+                                Some(position),
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                commit,
+                            );
+                        }
                     }
                 }
                 PlanAction::SetFocus {
@@ -1116,9 +1453,10 @@ impl VizApp {
                     }
                 }
                 PlanAction::InsertFixture { position } => {
-                    let entry = patch.catalog.get(self.insert_catalog_idx).or_else(|| {
-                        patch.catalog.first()
-                    });
+                    let entry = patch
+                        .catalog
+                        .get(self.insert_catalog_idx)
+                        .or_else(|| patch.catalog.first());
                     let (mfr, model, mode, beam_angle, beam_ratio) = match entry {
                         Some(c) => (
                             c.manufacturer.clone(),
@@ -1141,6 +1479,7 @@ impl VizApp {
                         mode,
                         label: None,
                         position,
+                        focus_point: None,
                         orientation: None,
                         beam_angle,
                         beam_ratio,
@@ -1148,18 +1487,36 @@ impl VizApp {
                         gel: None,
                     });
                 }
-                PlanAction::DuplicateSelected { fixture_id } => {
-                    if let Some(f) = patch.fixtures.iter().find(|f| f.id == fixture_id).cloned() {
-                        self.duplicate_fixture_as_plot(&f);
+                PlanAction::NumberFixture { fixture_id } => {
+                    if let Some(uid) = fixture_id.strip_prefix("plot:") {
+                        let ch = self.plan_state.number_next.max(1);
+                        let step = self.plan_state.number_step.max(1);
+                        self.source.send_command(VizCommand::PlotAssignBatch {
+                            uids: vec![uid.to_string()],
+                            start: ch,
+                            step,
+                            skip_occupied: self.plan_state.number_skip_occupied,
+                        });
+                        self.plan_state.number_next = ch.saturating_add(step);
                     }
                 }
-                PlanAction::DeleteSelected { fixture_id } => {
-                    if let Some(uid) = fixture_id.strip_prefix("plot:") {
-                        self.source.send_command(VizCommand::PlotDelete {
-                            uid: uid.to_string(),
-                        });
-                        self.selected_fixture = None;
+                PlanAction::DuplicateSelected { fixture_ids } => {
+                    for fid in fixture_ids {
+                        if let Some(f) = patch.fixtures.iter().find(|f| f.id == fid).cloned() {
+                            self.duplicate_fixture_as_plot(&f);
+                        }
                     }
+                }
+                PlanAction::DeleteSelected { fixture_ids } => {
+                    for fid in &fixture_ids {
+                        if let Some(uid) = fid.strip_prefix("plot:") {
+                            self.source.send_command(VizCommand::PlotDelete {
+                                uid: uid.to_string(),
+                            });
+                        }
+                    }
+                    self.selected_fixtures
+                        .retain(|id| !fixture_ids.iter().any(|del| del == id));
                 }
             }
         }

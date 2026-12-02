@@ -853,3 +853,62 @@ def test_plot_fixtures_lifecycle_isolation_and_promotion(tmp_path: object) -> No
     res_del = app._handle_viz_command({"cmd": "plot_delete", "uid": uid2})  # noqa: SLF001
     assert isinstance(res_del, dict) and res_del["ok"] is True
     assert len(app.lightshow.plot_fixtures) == 0
+
+
+def test_plot_assign_batch_skip_and_conflict() -> None:
+    """Spotlight batch auto-numbering promotes multiple plot fixtures atomically."""
+    from olc.core.app import CoreApplication
+
+    app = CoreApplication(settings=None)
+    uids: list[str] = []
+    for i in range(3):
+        r = app._handle_viz_command(  # noqa: SLF001
+            {
+                "cmd": "plot_add",
+                "manufacturer": "Generic",
+                "model": "PAR 64 CP62 (MFL)",
+                "position": [float(i), 0.0, 5.0],
+            }
+        )
+        assert isinstance(r, dict) and r["ok"] is True
+        uids.append(str(r["uid"]))
+
+    # Occupy channel 2 first
+    r_occ = app._handle_viz_command(  # noqa: SLF001
+        {"cmd": "plot_add", "manufacturer": "Generic", "model": "Dimmer"}
+    )
+    assert isinstance(r_occ, dict) and r_occ["ok"] is True
+    r_ch2 = app._handle_viz_command(  # noqa: SLF001
+        {"cmd": "plot_assign_channel", "uid": r_occ["uid"], "channel": 2}
+    )
+    assert isinstance(r_ch2, dict) and r_ch2["ok"] is True
+
+    # With skip_occupied=False, starting at 1 fails atomically (nothing promoted)
+    r_fail = app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "plot_assign_batch",
+            "uids": uids,
+            "start": 1,
+            "step": 1,
+            "skip_occupied": False,
+        }
+    )
+    assert isinstance(r_fail, dict) and r_fail["ok"] is False
+    assert len(app.lightshow.plot_fixtures) == 3
+    assert set(app.lightshow.patch.devices.keys()) == {2}
+
+    # With skip_occupied=True, assigns 1, 3, 4 and clears plot_fixtures
+    r_ok = app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "plot_assign_batch",
+            "uids": uids,
+            "start": 1,
+            "step": 1,
+            "skip_occupied": True,
+        }
+    )
+    assert isinstance(r_ok, dict) and r_ok["ok"] is True
+    assert [ch for _, ch in r_ok["assigned"]] == [1, 3, 4]
+    assert r_ok["next_channel"] == 5
+    assert len(app.lightshow.plot_fixtures) == 0
+    assert set(app.lightshow.patch.devices.keys()) == {1, 2, 3, 4}

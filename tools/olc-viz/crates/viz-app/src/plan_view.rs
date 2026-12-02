@@ -106,7 +106,44 @@ pub enum PlanTool {
     SelectMove,
     Insert,
     Focus,
+    Number,
     Ruler,
+}
+
+/// Axis for CAD alignment operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlignAxis {
+    X,
+    Y,
+    Z,
+}
+
+/// Axis for CAD uniform distribution operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DistributeAxis {
+    X,
+    Y,
+}
+
+/// Sort order for Spotlight batch auto-numbering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AutoNumberOrder {
+    #[default]
+    LeftToRight,
+    RightToLeft,
+    FrontToBack,
+    SelectionOrder,
+}
+
+impl AutoNumberOrder {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LeftToRight => "J→C (X+)",
+            Self::RightToLeft => "C→J (X-)",
+            Self::FrontToBack => "Face→Loin (Y+)",
+            Self::SelectionOrder => "Ordre clic",
+        }
+    }
 }
 
 /// Grid snapping increment in meters.
@@ -139,15 +176,56 @@ impl SnapStep {
     }
 }
 
-/// Ephemeral interaction state for dragging, focusing, inserting, and measuring in 2D.
+/// Active group-drag state for one or more selected fixtures.
+#[derive(Debug, Clone)]
+pub struct DragGroupState {
+    pub anchor_id: String,
+    pub anchor_start: [f32; 3],
+    pub initial_positions: Vec<(String, [f32; 3])>,
+    pub current_delta: [f32; 3],
+}
+
+impl DragGroupState {
+    pub fn current_positions(&self) -> Vec<(String, [f32; 3])> {
+        let d = self.current_delta;
+        self.initial_positions
+            .iter()
+            .map(|(id, p)| (id.clone(), [p[0] + d[0], p[1] + d[1], p[2] + d[2]]))
+            .collect()
+    }
+
+    pub fn position_of(&self, id: &str) -> Option<[f32; 3]> {
+        let d = self.current_delta;
+        self.initial_positions
+            .iter()
+            .find(|(fid, _)| fid == id)
+            .map(|(_, p)| [p[0] + d[0], p[1] + d[1], p[2] + d[2]])
+    }
+
+    pub fn anchor_current(&self) -> [f32; 3] {
+        let d = self.current_delta;
+        [
+            self.anchor_start[0] + d[0],
+            self.anchor_start[1] + d[1],
+            self.anchor_start[2] + d[2],
+        ]
+    }
+}
+
+/// Ephemeral interaction state for dragging, focusing, inserting, numbering, and measuring in 2D.
 #[derive(Debug, Clone)]
 pub struct PlanInteractionState {
-    pub dragging_fixture: Option<(String, [f32; 3])>,
+    pub dragging_group: Option<DragGroupState>,
+    pub marquee: Option<(egui::Pos2, egui::Pos2)>,
     pub focus_preview: Option<(String, [f32; 3])>,
     pub ruler: Option<([f32; 2], [f32; 2])>,
     pub align_guides: (Option<f32>, Option<f32>),
     pub focus_height_z: f32,
     pub insert_height_z: f32,
+    pub number_next: u32,
+    pub number_step: u32,
+    pub number_skip_occupied: bool,
+    pub number_order: AutoNumberOrder,
     /// Cached 2D GDTF footprints keyed by `(gdtf_id, projection_idx)`.
     pub footprint_cache: HashMap<(String, u8), Option<ModelFootprint2D>>,
 }
@@ -155,12 +233,17 @@ pub struct PlanInteractionState {
 impl Default for PlanInteractionState {
     fn default() -> Self {
         Self {
-            dragging_fixture: None,
+            dragging_group: None,
+            marquee: None,
             focus_preview: None,
             ruler: None,
             align_guides: (None, None),
             focus_height_z: 0.0,
             insert_height_z: 5.0,
+            number_next: 1,
+            number_step: 1,
+            number_skip_occupied: true,
+            number_order: AutoNumberOrder::LeftToRight,
             footprint_cache: HashMap::new(),
         }
     }
@@ -169,9 +252,8 @@ impl Default for PlanInteractionState {
 /// Command emitted by user interaction on the 2D plan.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlanAction {
-    SetPosition {
-        fixture_id: String,
-        position: [f32; 3],
+    SetPositions {
+        updates: Vec<(String, [f32; 3])>,
         commit: bool,
     },
     SetFocus {
@@ -182,11 +264,14 @@ pub enum PlanAction {
     InsertFixture {
         position: [f32; 3],
     },
-    DuplicateSelected {
+    NumberFixture {
         fixture_id: String,
     },
+    DuplicateSelected {
+        fixture_ids: Vec<String>,
+    },
     DeleteSelected {
-        fixture_id: String,
+        fixture_ids: Vec<String>,
     },
 }
 
@@ -245,6 +330,113 @@ pub fn snap_world_point(pt: [f32; 2], step: SnapStep, alt_held: bool) -> [f32; 2
     } else {
         [snap_coord(pt[0], step), snap_coord(pt[1], step)]
     }
+}
+
+/// Align all selected fixtures to the first selected fixture's coordinate on `axis`.
+pub fn align_positions(items: &[(String, [f32; 3])], axis: AlignAxis) -> Vec<(String, [f32; 3])> {
+    if items.len() < 2 {
+        return Vec::new();
+    }
+    let idx = match axis {
+        AlignAxis::X => 0,
+        AlignAxis::Y => 1,
+        AlignAxis::Z => 2,
+    };
+    let target = items[0].1[idx];
+    items
+        .iter()
+        .map(|(id, p)| {
+            let mut next = *p;
+            next[idx] = target;
+            (id.clone(), next)
+        })
+        .collect()
+}
+
+/// Uniformly distribute 3+ fixtures along `axis` between their min and max endpoints.
+pub fn distribute_positions(
+    items: &[(String, [f32; 3])],
+    axis: DistributeAxis,
+) -> Vec<(String, [f32; 3])> {
+    if items.len() < 3 {
+        return Vec::new();
+    }
+    let idx = match axis {
+        DistributeAxis::X => 0,
+        DistributeAxis::Y => 1,
+    };
+    let mut sorted: Vec<(String, [f32; 3])> = items.to_vec();
+    sorted.sort_by(|a, b| a.1[idx].total_cmp(&b.1[idx]));
+    let start = sorted[0].1[idx];
+    let end = sorted[sorted.len() - 1].1[idx];
+    let n = (sorted.len() - 1) as f32;
+    for (i, (_, p)) in sorted.iter_mut().enumerate() {
+        p[idx] = start + (end - start) * (i as f32 / n);
+    }
+    sorted
+}
+
+/// Mirror a fixture's 3D position, focus point, Euler orientation, and lamp rotation across `X = 0`.
+pub fn mirror_x_transform(
+    pos: [f32; 3],
+    focus: [f32; 3],
+    ori: [f32; 3],
+    beam_rot: f32,
+) -> ([f32; 3], [f32; 3], [f32; 3], f32) {
+    (
+        [-pos[0], pos[1], pos[2]],
+        [-focus[0], focus[1], focus[2]],
+        [-ori[0], ori[1], -ori[2]],
+        -beam_rot,
+    )
+}
+
+/// Sort fixture IDs according to the chosen Spotlight auto-numbering sweep direction.
+pub fn sort_for_numbering(items: &[(String, [f32; 3])], order: AutoNumberOrder) -> Vec<String> {
+    let mut list = items.to_vec();
+    match order {
+        AutoNumberOrder::SelectionOrder => {}
+        AutoNumberOrder::LeftToRight => {
+            list.sort_by(|a, b| {
+                a.1[0]
+                    .total_cmp(&b.1[0])
+                    .then_with(|| a.1[1].total_cmp(&b.1[1]))
+            });
+        }
+        AutoNumberOrder::RightToLeft => {
+            list.sort_by(|a, b| {
+                b.1[0]
+                    .total_cmp(&a.1[0])
+                    .then_with(|| a.1[1].total_cmp(&b.1[1]))
+            });
+        }
+        AutoNumberOrder::FrontToBack => {
+            list.sort_by(|a, b| {
+                a.1[1]
+                    .total_cmp(&b.1[1])
+                    .then_with(|| a.1[0].total_cmp(&b.1[0]))
+            });
+        }
+    }
+    list.into_iter().map(|(id, _)| id).collect()
+}
+
+/// Collect all fixture IDs whose projected 2D center falls inside `marquee_rect`.
+pub fn pick_fixtures_in_rect(
+    marquee_rect: egui::Rect,
+    camera: &PlanCamera,
+    canvas_rect: egui::Rect,
+    fixtures: &[Fixture],
+    proj: PlanProjection,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for f in fixtures {
+        let sp = camera.world_to_screen(proj.project([f.position.x, f.position.y, f.position.z]), canvas_rect);
+        if marquee_rect.contains(sp) {
+            out.push(f.id.clone());
+        }
+    }
+    out
 }
 
 /// Softly align a dragged fixture's projected `(u, v)` to stage axes or other fixtures.
@@ -765,7 +957,7 @@ pub fn show_plan_2d(
     scenery: &[SceneryMesh],
     fixture_models: &HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>,
     model_quality: FixtureModelQuality,
-    selected_fixture: &mut Option<String>,
+    selected_fixtures: &mut Vec<String>,
     fit_requested: &mut bool,
 ) -> Option<PlanAction> {
     let proj = settings.projection;
@@ -776,27 +968,44 @@ pub fn show_plan_2d(
         *fit_requested = false;
     }
 
-    let (alt_held, space_held) =
-        ui.input(|i| (i.modifiers.alt, i.key_down(egui::Key::Space)));
+    let (alt_held, shift_held, space_held) = ui.input(|i| {
+        (
+            i.modifiers.alt,
+            i.modifiers.shift,
+            i.key_down(egui::Key::Space),
+        )
+    });
     let mut action: Option<PlanAction> = None;
 
-    // Keyboard shortcuts when not editing a text input (Ctrl+D duplicate, Delete remove plot-only)
+    // Keyboard shortcuts when not editing a text input (Esc clear, Ctrl+D duplicate, Del remove plot-only)
     if !ui.ctx().egui_wants_keyboard_input() {
-        if let Some(sel_id) = selected_fixture.as_ref() {
-            let (dup_pressed, del_pressed) = ui.input(|i| {
-                (
-                    i.modifiers.command && i.key_pressed(egui::Key::D),
-                    i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
-                )
-            });
+        let (esc_pressed, dup_pressed, del_pressed) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::Escape),
+                i.modifiers.command && i.key_pressed(egui::Key::D),
+                i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
+            )
+        });
+        if esc_pressed {
+            selected_fixtures.clear();
+            state.marquee = None;
+            state.focus_preview = None;
+        } else if !selected_fixtures.is_empty() {
             if dup_pressed {
                 action = Some(PlanAction::DuplicateSelected {
-                    fixture_id: sel_id.clone(),
+                    fixture_ids: selected_fixtures.clone(),
                 });
-            } else if del_pressed && sel_id.starts_with("plot:") {
-                action = Some(PlanAction::DeleteSelected {
-                    fixture_id: sel_id.clone(),
-                });
+            } else if del_pressed {
+                let plot_ids: Vec<String> = selected_fixtures
+                    .iter()
+                    .filter(|id| id.starts_with("plot:"))
+                    .cloned()
+                    .collect();
+                if !plot_ids.is_empty() {
+                    action = Some(PlanAction::DeleteSelected {
+                        fixture_ids: plot_ids,
+                    });
+                }
             }
         }
     }
@@ -815,49 +1024,111 @@ pub fn show_plan_2d(
                         if let Some((fid, orig_pos)) =
                             pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0)
                         {
-                            *selected_fixture = Some(fid.clone());
-                            state.dragging_fixture = Some((fid, orig_pos));
+                            if !selected_fixtures.contains(&fid) {
+                                if !shift_held {
+                                    selected_fixtures.clear();
+                                }
+                                selected_fixtures.push(fid.clone());
+                            }
+                            let initial_positions: Vec<(String, [f32; 3])> = selected_fixtures
+                                .iter()
+                                .filter_map(|id| {
+                                    patch
+                                        .fixtures
+                                        .iter()
+                                        .find(|f| f.id == *id)
+                                        .map(|f| (f.id.clone(), [f.position.x, f.position.y, f.position.z]))
+                                })
+                                .collect();
+                            state.dragging_group = Some(DragGroupState {
+                                anchor_id: fid,
+                                anchor_start: orig_pos,
+                                initial_positions,
+                                current_delta: [0.0, 0.0, 0.0],
+                            });
+                        } else if shift_held {
+                            state.marquee = Some((pos, pos));
                         }
                     }
                 }
                 if response.dragged_by(egui::PointerButton::Primary) {
-                    if let Some((fid, orig_pos)) = state.dragging_fixture.clone() {
+                    if let Some(mut grp) = state.dragging_group.clone() {
                         if let Some(pos) = response.interact_pointer_pos() {
                             let raw = camera.screen_to_world(pos, rect);
                             let snapped = snap_world_point(raw, settings.snap, alt_held);
                             let (aligned, gx, gy) = if alt_held {
                                 (snapped, None, None)
                             } else {
-                                find_alignment_guides(&fid, snapped, &patch.fixtures, proj, 0.12)
+                                find_alignment_guides(
+                                    &grp.anchor_id,
+                                    snapped,
+                                    &patch.fixtures,
+                                    proj,
+                                    0.12,
+                                )
                             };
-                            let next_pos = proj.unproject(aligned, orig_pos);
-                            state.dragging_fixture = Some((fid.clone(), next_pos));
+                            let next_anchor = proj.unproject(aligned, grp.anchor_start);
+                            grp.current_delta = [
+                                next_anchor[0] - grp.anchor_start[0],
+                                next_anchor[1] - grp.anchor_start[1],
+                                next_anchor[2] - grp.anchor_start[2],
+                            ];
+                            let updates = grp.current_positions();
+                            state.dragging_group = Some(grp);
                             state.align_guides = (gx, gy);
-                            action = Some(PlanAction::SetPosition {
-                                fixture_id: fid,
-                                position: next_pos,
+                            action = Some(PlanAction::SetPositions {
+                                updates,
                                 commit: false,
                             });
+                        }
+                    } else if let Some((start, _)) = state.marquee {
+                        if let Some(pos) = response.interact_pointer_pos() {
+                            state.marquee = Some((start, pos));
                         }
                     } else {
                         camera.pan_px(response.drag_delta());
                     }
                 }
                 if response.drag_stopped_by(egui::PointerButton::Primary) {
-                    if let Some((fid, final_pos)) = state.dragging_fixture.take() {
+                    if let Some(grp) = state.dragging_group.take() {
                         state.align_guides = (None, None);
-                        action = Some(PlanAction::SetPosition {
-                            fixture_id: fid,
-                            position: final_pos,
+                        action = Some(PlanAction::SetPositions {
+                            updates: grp.current_positions(),
                             commit: true,
                         });
+                    } else if let Some((a, b)) = state.marquee.take() {
+                        let mrect = egui::Rect::from_two_pos(a, b);
+                        let picked = pick_fixtures_in_rect(mrect, camera, rect, &patch.fixtures, proj);
+                        for id in picked {
+                            if !selected_fixtures.contains(&id) {
+                                selected_fixtures.push(id);
+                            }
+                        }
                     }
                 }
                 if response.clicked_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
-                        *selected_fixture =
-                            pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0)
-                                .map(|(fid, _)| fid);
+                        match pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0) {
+                            Some((fid, _)) => {
+                                if shift_held {
+                                    if let Some(idx) =
+                                        selected_fixtures.iter().position(|id| id == &fid)
+                                    {
+                                        selected_fixtures.remove(idx);
+                                    } else {
+                                        selected_fixtures.push(fid);
+                                    }
+                                } else {
+                                    selected_fixtures.clear();
+                                    selected_fixtures.push(fid);
+                                }
+                            }
+                            None => {
+                                if !shift_held {
+                                    selected_fixtures.clear();
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -879,6 +1150,19 @@ pub fn show_plan_2d(
                     }
                 }
             }
+            PlanTool::Number => {
+                if response.clicked_by(egui::PointerButton::Primary) {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        if let Some((fid, _)) =
+                            pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0)
+                        {
+                            if fid.starts_with("plot:") {
+                                action = Some(PlanAction::NumberFixture { fixture_id: fid });
+                            }
+                        }
+                    }
+                }
+            }
             PlanTool::Focus => {
                 let focus_target_for = |fid: &str, pt: [f32; 2]| -> [f32; 3] {
                     let base = patch
@@ -889,7 +1173,7 @@ pub fn show_plan_2d(
                         .unwrap_or([0.0, 0.0, state.focus_height_z]);
                     proj.unproject(pt, base)
                 };
-                if let Some(fid) = selected_fixture.clone() {
+                if let Some(fid) = selected_fixtures.last().cloned() {
                     if response.dragged_by(egui::PointerButton::Primary) {
                         if let Some(pos) = response.interact_pointer_pos() {
                             let raw = camera.screen_to_world(pos, rect);
@@ -915,7 +1199,8 @@ pub fn show_plan_2d(
                             if let Some((picked, _)) =
                                 pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 18.0)
                             {
-                                *selected_fixture = Some(picked);
+                                selected_fixtures.clear();
+                                selected_fixtures.push(picked);
                                 state.focus_preview = None;
                             } else {
                                 let raw = camera.screen_to_world(pos, rect);
@@ -932,9 +1217,12 @@ pub fn show_plan_2d(
                     }
                 } else if response.clicked_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
-                        *selected_fixture =
+                        if let Some((fid, _)) =
                             pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0)
-                                .map(|(fid, _)| fid);
+                        {
+                            selected_fixtures.clear();
+                            selected_fixtures.push(fid);
+                        }
                     }
                 }
             }
@@ -1142,7 +1430,7 @@ pub fn show_plan_2d(
     }
 
     // 2c. Alignment guides during fixture drag
-    if state.dragging_fixture.is_some() {
+    if state.dragging_group.is_some() {
         let g_stroke = egui::Stroke::new(1.2, pal.guide);
         if let Some(gx) = state.align_guides.0 {
             let sx = camera.world_to_screen([gx, 0.0], rect).x;
@@ -1174,10 +1462,11 @@ pub fn show_plan_2d(
     let mut hovered_fixture: Option<&Fixture> = None;
 
     for (idx, f) in patch.fixtures.iter().enumerate() {
-        let eff_pos = match &state.dragging_fixture {
-            Some((id, p)) if f.id == *id => *p,
-            _ => [f.position.x, f.position.y, f.position.z],
-        };
+        let eff_pos = state
+            .dragging_group
+            .as_ref()
+            .and_then(|g| g.position_of(&f.id))
+            .unwrap_or([f.position.x, f.position.y, f.position.z]);
         let eff_focus = match &state.focus_preview {
             Some((id, t)) if f.id == *id => *t,
             _ => [f.focus_point.x, f.focus_point.y, f.focus_point.z],
@@ -1186,7 +1475,7 @@ pub fn show_plan_2d(
         if !rect.expand(40.0).contains(pos) {
             continue;
         }
-        let is_sel = selected_fixture.as_deref() == Some(f.id.as_str());
+        let is_sel = selected_fixtures.iter().any(|id| id == &f.id);
         if let Some(hp) = hover_pos {
             if pos.distance(hp) < (sym_size + 6.0) {
                 hovered_fixture = Some(f);
@@ -1463,13 +1752,33 @@ pub fn show_plan_2d(
         }
     }
 
-    // 6. Live drag / focus / insert coordinate badge
-    if let Some((_, p)) = &state.dragging_fixture {
-        let sp = camera.world_to_screen(proj.project(*p), rect);
+    // 6. Live drag / marquee / focus / insert / numbering overlay
+    if let Some((a, b)) = state.marquee {
+        let mrect = egui::Rect::from_two_pos(a, b);
+        painter.rect_filled(
+            mrect,
+            0.0,
+            egui::Color32::from_rgba_unmultiplied(60, 145, 235, 36),
+        );
+        painter.rect_stroke(
+            mrect,
+            0.0,
+            egui::Stroke::new(1.2, pal.selected_stroke),
+            egui::StrokeKind::Middle,
+        );
+    }
+    if let Some(grp) = &state.dragging_group {
+        let p = grp.anchor_current();
+        let sp = camera.world_to_screen(proj.project(p), rect);
+        let suffix = if grp.initial_positions.len() > 1 {
+            format!(" ({} fixt.)", grp.initial_positions.len())
+        } else {
+            String::new()
+        };
         painter.text(
             sp + egui::vec2(14.0, -14.0),
             egui::Align2::LEFT_BOTTOM,
-            format!("({:.2}, {:.2}, {:.2}) m", p[0], p[1], p[2]),
+            format!("({:.2}, {:.2}, {:.2}) m{suffix}", p[0], p[1], p[2]),
             egui::FontId::monospace(10.5),
             pal.guide,
         );
@@ -1482,6 +1791,24 @@ pub fn show_plan_2d(
             egui::FontId::monospace(10.5),
             pal.focus_line,
         );
+    } else if settings.tool == PlanTool::Number {
+        if let Some(hf) = hovered_fixture {
+            if hf.channel.is_none() {
+                let sp = camera.world_to_screen(
+                    proj.project([hf.position.x, hf.position.y, hf.position.z]),
+                    rect,
+                );
+                let badge_pos = sp + egui::vec2(0.0, -(sym_size + 12.0));
+                painter.circle_filled(badge_pos, 10.0, egui::Color32::from_rgb(50, 145, 165));
+                painter.text(
+                    badge_pos,
+                    egui::Align2::CENTER_CENTER,
+                    format!("#{}", state.number_next),
+                    egui::FontId::monospace(9.5),
+                    egui::Color32::WHITE,
+                );
+            }
+        }
     } else if settings.tool == PlanTool::Insert {
         if let Some(hp) = hover_pos {
             let raw = camera.screen_to_world(hp, rect);
@@ -1670,5 +1997,53 @@ mod tests {
         assert_eq!(pipes[0].count, 3);
         assert!((pipes[0].z - 6.0).abs() < 0.05);
         assert!(pipes[0].x_min < -3.0 && pipes[0].x_max > 3.0);
+    }
+
+    #[test]
+    fn cad_align_distribute_mirror_and_numbering_sort() {
+        let items = vec![
+            ("a".into(), [-3.0, 2.0, 5.0]),
+            ("b".into(), [1.0, 2.5, 6.0]),
+            ("c".into(), [3.0, 1.5, 5.5]),
+        ];
+
+        // Align Y aligns all to first item's Y (2.0)
+        let aligned = align_positions(&items, AlignAxis::Y);
+        assert_eq!(aligned.len(), 3);
+        for (_, p) in &aligned {
+            assert!((p[1] - 2.0).abs() < 1e-5);
+        }
+
+        // Distribute X spaces [-3.0, 1.0, 3.0] -> [-3.0, 0.0, 3.0]
+        let dist = distribute_positions(&items, DistributeAxis::X);
+        assert!((dist[0].1[0] - (-3.0)).abs() < 1e-5);
+        assert!((dist[1].1[0] - 0.0).abs() < 1e-5);
+        assert!((dist[2].1[0] - 3.0).abs() < 1e-5);
+
+        // Mirror across X=0 flips X, focus X, yaw, roll, and beam_rotation
+        let (mp, mf, mo, mrot) =
+            mirror_x_transform([-2.5, 1.0, 5.0], [-0.5, 0.0, 0.0], [30.0, 10.0, 15.0], 20.0);
+        assert_eq!(mp, [2.5, 1.0, 5.0]);
+        assert_eq!(mf, [0.5, 0.0, 0.0]);
+        assert_eq!(mo, [-30.0, 10.0, -15.0]);
+        assert_eq!(mrot, -20.0);
+
+        // Spotlight Auto-Numbering sort orders
+        assert_eq!(
+            sort_for_numbering(&items, AutoNumberOrder::LeftToRight),
+            vec!["a", "b", "c"]
+        );
+        assert_eq!(
+            sort_for_numbering(&items, AutoNumberOrder::RightToLeft),
+            vec!["c", "b", "a"]
+        );
+        assert_eq!(
+            sort_for_numbering(&items, AutoNumberOrder::FrontToBack),
+            vec!["c", "a", "b"]
+        );
+        assert_eq!(
+            sort_for_numbering(&items, AutoNumberOrder::SelectionOrder),
+            vec!["a", "b", "c"]
+        );
     }
 }
