@@ -660,28 +660,43 @@ impl PlanPalette {
     }
 }
 
-/// Compute aiming angle in screen space (0 = pointing +screen Y / down).
+/// Compute 2D orientation angle in radians (world-aligned: `+local Y` = front/up,
+/// positive angle = counter-clockwise, matching 3D `mat4_rot_z`).
+/// Moving heads always reflect their physical base mounting (`orientation.yaw`),
+/// never their `focus_point`, so the plot matches real-world truss orientation.
 fn fixture_plan_angle(f: &Fixture, proj: PlanProjection) -> f32 {
+    if f.fixture_type == viz_core::FixtureType::MovingHead {
+        return match proj {
+            PlanProjection::Top => f.orientation.yaw.to_radians(),
+            PlanProjection::Front | PlanProjection::Side => {
+                if f.orientation.roll.abs() > 90.0 {
+                    std::f32::consts::PI
+                } else {
+                    0.0
+                }
+            }
+        };
+    }
     let p = proj.project([f.position.x, f.position.y, f.position.z]);
     let t = proj.project([f.focus_point.x, f.focus_point.y, f.focus_point.z]);
     let du = t[0] - p[0];
     let dv = t[1] - p[1];
     if du * du + dv * dv > 0.01 {
-        let sx = du;
-        let sy = -dv;
-        sy.atan2(sx) - std::f32::consts::FRAC_PI_2
+        dv.atan2(du) - std::f32::consts::FRAC_PI_2
     } else if proj == PlanProjection::Top {
-        -f.orientation.yaw.to_radians()
+        f.orientation.yaw.to_radians()
     } else {
         0.0
     }
 }
 
+/// Transform a world-aligned local 2D point (`+X` right, `+Y` up/front) rotated
+/// counter-clockwise by `angle` (matching 3D `mat4_rot_z`) into screen coordinates.
 fn rot_pt(center: egui::Pos2, local: [f32; 2], angle: f32, scale: f32) -> egui::Pos2 {
     let (s, c) = angle.sin_cos();
-    let rx = local[0] * c - local[1] * s;
-    let ry = local[0] * s + local[1] * c;
-    egui::pos2(center.x + rx * scale, center.y + ry * scale)
+    let wx = local[0] * c - local[1] * s;
+    let wy = local[0] * s + local[1] * c;
+    egui::pos2(center.x + wx * scale, center.y - wy * scale)
 }
 
 /// Draw a normalized USITT/DIN 2D fixture symbol centered at `center`, oriented by `angle`.
@@ -861,11 +876,20 @@ fn draw_fixture_symbol(
                 rot_pt(center, [-b, b], angle, size),
             ];
             painter.add(egui::Shape::convex_polygon(base_pts, fill, stroke));
-            painter.circle_filled(center, size * 0.62, fill);
-            painter.circle_stroke(center, size * 0.62, stroke);
-            let tip = rot_pt(center, [0.0, 1.05], angle, size);
-            let l = rot_pt(center, [-0.28, 0.58], angle, size);
-            let r = rot_pt(center, [0.28, 0.58], angle, size);
+            // Rear LCD / DMX connector bar at -local Y (rigging alignment reference)
+            let lcd_pts = vec![
+                rot_pt(center, [-0.40, -b], angle, size),
+                rot_pt(center, [0.40, -b], angle, size),
+                rot_pt(center, [0.40, -b + 0.22], angle, size),
+                rot_pt(center, [-0.40, -b + 0.22], angle, size),
+            ];
+            painter.add(egui::Shape::convex_polygon(lcd_pts, fill, thin));
+            painter.circle_filled(center, size * 0.56, fill);
+            painter.circle_stroke(center, size * 0.56, stroke);
+            // Prominent FRONT arrow at +local Y (+Tilt direction)
+            let tip = rot_pt(center, [0.0, 1.15], angle, size);
+            let l = rot_pt(center, [-0.30, 0.62], angle, size);
+            let r = rot_pt(center, [0.30, 0.62], angle, size);
             painter.add(egui::Shape::convex_polygon(vec![l, tip, r], stroke.color, stroke));
         }
         FixtureShape::LedPar => {
@@ -1032,12 +1056,7 @@ fn draw_gdtf_footprint_2d(
     fill: egui::Color32,
     stroke: egui::Stroke,
 ) {
-    let (s, c) = angle.sin_cos();
-    let to_screen = |[u, v]: [f32; 2]| -> egui::Pos2 {
-        let lx = u * ppm;
-        let ly = -v * ppm;
-        egui::pos2(center.x + lx * c - ly * s, center.y + lx * s + ly * c)
-    };
+    let to_screen = |uv: [f32; 2]| -> egui::Pos2 { rot_pt(center, uv, angle, ppm) };
     let outer: Vec<egui::Pos2> = fp.outline.iter().copied().map(to_screen).collect();
     if !fp.svg_strokes.is_empty() {
         // Niveau 1: DMX/gel fill on outer hull + official GDTF 2D SVG polylines.
@@ -1073,9 +1092,9 @@ fn draw_gdtf_footprint_2d(
                 inner_stroke,
             ));
         }
-        let front_r = fp.min_v.abs().max(0.10) * ppm;
-        let p0 = egui::pos2(center.x - front_r * 0.75 * s, center.y + front_r * 0.75 * c);
-        let p1 = egui::pos2(center.x - front_r * 1.15 * s, center.y + front_r * 1.15 * c);
+        let front_r = fp.max_v.max(0.10);
+        let p0 = rot_pt(center, [0.0, front_r * 0.75], angle, ppm);
+        let p1 = rot_pt(center, [0.0, front_r * 1.15], angle, ppm);
         painter.line_segment([p0, p1], stroke);
     }
 }
@@ -1697,6 +1716,14 @@ pub fn show_plan_2d(
                 stroke,
             );
             clearance = (fp.max_extent_m() * camera.pixels_per_meter).max(sym_size);
+            // Clear FRONT mounting arrow on GDTF moving heads in Top view
+            if f.fixture_type == viz_core::FixtureType::MovingHead && proj == PlanProjection::Top {
+                let arrow_r = clearance;
+                let tip = rot_pt(pos, [0.0, 1.22], angle, arrow_r);
+                let l = rot_pt(pos, [-0.20, 0.92], angle, arrow_r);
+                let r = rot_pt(pos, [0.20, 0.92], angle, arrow_r);
+                painter.add(egui::Shape::convex_polygon(vec![l, tip, r], stroke.color, stroke));
+            }
         } else {
             draw_fixture_symbol(
                 &painter,
@@ -1708,6 +1735,20 @@ pub fn show_plan_2d(
                 f.beam_rotation,
                 fill,
                 stroke,
+            );
+        }
+
+        // Subtle "FL" badge for floor-mounted moving heads (roll ≈ 180°)
+        if f.fixture_type == viz_core::FixtureType::MovingHead
+            && f.orientation.roll.abs() > 90.0
+            && camera.pixels_per_meter >= 18.0
+        {
+            painter.text(
+                pos + egui::vec2(-(clearance + 4.0), 0.0),
+                egui::Align2::RIGHT_CENTER,
+                "FL",
+                egui::FontId::monospace(8.5),
+                pal.focus_line,
             );
         }
 
@@ -2174,5 +2215,55 @@ mod tests {
             sort_for_numbering(&items, AutoNumberOrder::SelectionOrder),
             vec!["a", "b", "c"]
         );
+    }
+
+    #[test]
+    fn moving_head_and_conventional_2d_angles_match_3d_world_axes() {
+        let center = egui::pos2(100.0, 100.0);
+        // Moving head: local +Y (FRONT arrow) must match 3D mat4_rot_z(yaw) * (0, 1, 0)
+        // mapped to screen (+X right, +Y world -> -Y screen / up).
+        let cases = [
+            (0.0f32, egui::pos2(100.0, 90.0)),   // +Y world = screen UP
+            (90.0, egui::pos2(90.0, 100.0)),     // -X world = screen LEFT
+            (180.0, egui::pos2(100.0, 110.0)),   // -Y world = screen DOWN
+            (-90.0, egui::pos2(110.0, 100.0)),   // +X world = screen RIGHT
+        ];
+        for (yaw, expected) in cases {
+            let mut mh = make_test_fixture(1, "MH", FixtureType::MovingHead, None, [0.0, 0.0, 5.0]);
+            mh.orientation.yaw = yaw;
+            mh.focus_point = Vec3::new(3.0, -4.0, 0.0); // ignored for MovingHead
+            let angle = fixture_plan_angle(&mh, PlanProjection::Top);
+            let front = rot_pt(center, [0.0, 1.0], angle, 10.0);
+            assert!(
+                (front.x - expected.x).abs() < 1e-3 && (front.y - expected.y).abs() < 1e-3,
+                "yaw={yaw}: got ({:.2},{:.2}), expected ({:.2},{:.2})",
+                front.x,
+                front.y,
+                expected.x,
+                expected.y
+            );
+        }
+
+        // Conventional fixture: local +Y (lens/gel) must point toward focus_point in screen space
+        let focus_cases = [
+            ([0.0, 4.0, 0.0], egui::pos2(100.0, 90.0)),  // focus +Y = screen UP
+            ([0.0, -4.0, 0.0], egui::pos2(100.0, 110.0)), // focus -Y = screen DOWN
+            ([4.0, 0.0, 0.0], egui::pos2(110.0, 100.0)),  // focus +X = screen RIGHT
+            ([-4.0, 0.0, 0.0], egui::pos2(90.0, 100.0)),  // focus -X = screen LEFT
+        ];
+        for (focus, expected) in focus_cases {
+            let mut par = make_test_fixture(2, "PAR", FixtureType::Dimmer, None, [0.0, 0.0, 5.0]);
+            par.focus_point = Vec3::new(focus[0], focus[1], focus[2]);
+            let angle = fixture_plan_angle(&par, PlanProjection::Top);
+            let front = rot_pt(center, [0.0, 1.0], angle, 10.0);
+            assert!(
+                (front.x - expected.x).abs() < 1e-3 && (front.y - expected.y).abs() < 1e-3,
+                "focus={focus:?}: got ({:.2},{:.2}), expected ({:.2},{:.2})",
+                front.x,
+                front.y,
+                expected.x,
+                expected.y
+            );
+        }
     }
 }

@@ -303,9 +303,11 @@ impl VectorCanvas for SvgCanvas {
     }
 
     fn push_local(&mut self, cx: f32, cy: f32, angle_deg: f32) {
+        // World-aligned local frame (+X right, +Y up/front, +angle CCW matching 3D mat4_rot_z)
+        let rot = if angle_deg.abs() < 1e-4 { 0.0 } else { -angle_deg };
         let _ = writeln!(
             self.out,
-            "    <g transform=\"translate({cx:.2},{cy:.2}) rotate({angle_deg:.1})\">"
+            "    <g transform=\"translate({cx:.2},{cy:.2}) rotate({rot:.1}) scale(1,-1)\">"
         );
     }
 
@@ -589,14 +591,26 @@ fn detect_pipes(fixtures: &[Fixture]) -> Vec<ExportPipe> {
 }
 
 fn fixture_angle_deg(f: &Fixture, proj: PlanProjection) -> f32 {
+    if f.fixture_type == viz_core::FixtureType::MovingHead {
+        return match proj {
+            PlanProjection::Top => f.orientation.yaw,
+            PlanProjection::Front | PlanProjection::Side => {
+                if f.orientation.roll.abs() > 90.0 {
+                    180.0
+                } else {
+                    0.0
+                }
+            }
+        };
+    }
     let p = proj.project([f.position.x, f.position.y, f.position.z]);
     let t = proj.project([f.focus_point.x, f.focus_point.y, f.focus_point.z]);
     let du = t[0] - p[0];
     let dv = t[1] - p[1];
     if du * du + dv * dv > 0.01 {
-        (-dv).atan2(du).to_degrees() - 90.0
+        dv.atan2(du).to_degrees() - 90.0
     } else if proj == PlanProjection::Top {
-        -f.orientation.yaw
+        f.orientation.yaw
     } else {
         0.0
     }
@@ -750,8 +764,23 @@ fn draw_symbol<C: VectorCanvas>(
         FixtureShape::MovingHead => {
             let s = r * 0.85;
             canvas.local_rect(-s, -s, s * 2.0, s * 2.0, Some(fill), Some(("#1c1e24", 0.35)));
-            canvas.circle(0.0, 0.0, r * 0.55, None, Some(("#1c1e24", 0.30)), true);
-            canvas.local_line(0.0, 0.0, 0.0, r * 1.15, "#1c1e24", 0.35);
+            // Rear LCD / connector bar (-local Y)
+            canvas.local_rect(
+                -r * 0.40,
+                -s,
+                r * 0.80,
+                r * 0.22,
+                Some(fill),
+                Some(("#1c1e24", 0.22)),
+            );
+            canvas.circle(0.0, 0.0, r * 0.52, None, Some(("#1c1e24", 0.30)), true);
+            // Prominent FRONT triangle (+local Y = +Tilt direction)
+            canvas.polygon(
+                &[(-r * 0.30, r * 0.62), (0.0, r * 1.15), (r * 0.30, r * 0.62)],
+                Some("#1c1e24"),
+                Some(("#1c1e24", 0.25)),
+                true,
+            );
         }
         FixtureShape::LedPar => {
             canvas.circle(0.0, 0.0, r * 0.85, Some(fill), Some(("#1c1e24", 0.35)), true);
@@ -861,7 +890,7 @@ fn draw_footprint_symbol<C: VectorCanvas>(
     let outer: Vec<(f32, f32)> = fp
         .outline
         .iter()
-        .map(|&[u, v]| (u * mm_per_m, -v * mm_per_m))
+        .map(|&[u, v]| (u * mm_per_m, v * mm_per_m))
         .collect();
     if !fp.svg_strokes.is_empty() {
         // Niveau 1: soft fill on outer hull + individual SVG segments (no miter spikes)
@@ -870,7 +899,7 @@ fn draw_footprint_symbol<C: VectorCanvas>(
             let pts: Vec<(f32, f32)> = poly
                 .points
                 .iter()
-                .map(|&[u, v]| (u * mm_per_m, -v * mm_per_m))
+                .map(|&[u, v]| (u * mm_per_m, v * mm_per_m))
                 .collect();
             for seg in pts.windows(2) {
                 canvas.local_line(seg[0].0, seg[0].1, seg[1].0, seg[1].1, "#1c1e24", 0.25);
@@ -887,11 +916,11 @@ fn draw_footprint_symbol<C: VectorCanvas>(
             let inner: Vec<(f32, f32)> = fp
                 .head_outline
                 .iter()
-                .map(|&[u, v]| (u * mm_per_m, -v * mm_per_m))
+                .map(|&[u, v]| (u * mm_per_m, v * mm_per_m))
                 .collect();
             canvas.polygon(&inner, None, Some(("#1c1e24", 0.25)), true);
         }
-        let front_r = fp.min_v.abs().max(0.10) * mm_per_m;
+        let front_r = fp.max_v.max(0.10) * mm_per_m;
         canvas.local_line(0.0, front_r * 0.75, 0.0, front_r * 1.15, "#1c1e24", 0.30);
     }
     canvas.pop_local();
@@ -1098,6 +1127,23 @@ fn draw_plan_sheet<C: VectorCanvas>(
         let angle = fixture_angle_deg(f, opts.projection);
         if let Some(fp) = f.gdtf.as_deref().and_then(|g| footprints.get(g)) {
             draw_footprint_symbol(canvas, fp, cx, cy, angle, mm_per_m, fill);
+            if f.fixture_type == viz_core::FixtureType::MovingHead
+                && opts.projection == PlanProjection::Top
+            {
+                let ext = (fp.max_extent_m() * mm_per_m).max(sym_r);
+                canvas.push_local(cx, cy, angle);
+                canvas.polygon(
+                    &[
+                        (-ext * 0.20, ext * 0.92),
+                        (0.0, ext * 1.22),
+                        (ext * 0.20, ext * 0.92),
+                    ],
+                    Some("#1c1e24"),
+                    Some(("#1c1e24", 0.20)),
+                    true,
+                );
+                canvas.pop_local();
+            }
         } else {
             draw_symbol(
                 canvas,
@@ -1164,6 +1210,19 @@ fn draw_plan_sheet<C: VectorCanvas>(
                 2.0,
                 TextAlign::Center,
                 "#16181e",
+            );
+        }
+        if f.fixture_type == viz_core::FixtureType::MovingHead
+            && f.orientation.roll.abs() > 90.0
+        {
+            canvas.text(
+                cx - clearance - 1.2,
+                cy + 0.6,
+                "FL",
+                FontKind::Mono,
+                1.9,
+                TextAlign::End,
+                "#c87814",
             );
         }
         if opts.show_z_height {

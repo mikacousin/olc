@@ -143,22 +143,22 @@ impl PdfPageCanvas {
         self.write_str("Q\n");
     }
 
-    /// Push a local coordinate frame centered at `(cx, cy)` rotated by `angle_deg` clockwise
-    /// (matching SVG `translate(cx, cy) rotate(angle_deg)`).
-    /// Inside this frame, coordinates are passed in mm with `+Y` downward (SVG convention).
+    /// Push a local coordinate frame centered at `(cx, cy)` rotated by `angle_deg`
+    /// counter-clockwise in world-aligned space (`+X` right, `+Y` up/front,
+    /// matching SVG `translate(cx, cy) rotate(-angle_deg) scale(1, -1)` and 3D `mat4_rot_z`).
     pub fn push_local_transform(&mut self, cx: f32, cy: f32, angle_deg: f32) {
         let tx = self.px(cx);
         let ty = self.py(cy);
         let rad = angle_deg.to_radians();
         let cos = rad.cos();
         let sin = rad.sin();
-        // Map local (lx, ly) in mm (with +ly down) to PDF pts (with +y up):
+        // Map local (lx, ly) in mm (with +ly up) to PDF pts (with +y up):
         // x_pt = tx + (lx*cos - ly*sin) * MM_TO_PT
-        // y_pt = ty - (lx*sin + ly*cos) * MM_TO_PT
+        // y_pt = ty + (lx*sin + ly*cos) * MM_TO_PT
         let a = cos * MM_TO_PT;
-        let b = -sin * MM_TO_PT;
+        let b = sin * MM_TO_PT;
         let c = -sin * MM_TO_PT;
-        let d = -cos * MM_TO_PT;
+        let d = cos * MM_TO_PT;
         let _ = writeln!(
             self.stream_fmt(),
             "q {a:.4} {b:.4} {c:.4} {d:.4} {tx:.2} {ty:.2} cm"

@@ -315,9 +315,13 @@ pub fn build_fixtures_mesh_subset(
 
         match f.shape {
             FixtureShape::MovingHead => {
-                // Fixed base + yoke (Pan) + head (Tilt)
+                // Fixed base + FRONT indicator strip (+Y) + rear LCD panel (-Y) + yoke (Pan) + head (Tilt)
                 let base_m = mat4_mul(mat4_translation(f.position), orientation_matrix(f.orientation));
                 push_box(&mut verts, base_m, [0.16, 0.14, 0.06], [0.0, 0.0, 0.22], body_color, 0.0);
+                // Subtle FRONT orientation indicator bar on +Y face (+Tilt side)
+                push_box(&mut verts, base_m, [0.09, 0.008, 0.014], [0.0, 0.144, 0.22], [0.85, 0.55, 0.15], 0.35);
+                // Rear LCD / DMX connector panel on -Y face
+                push_box(&mut verts, base_m, [0.055, 0.006, 0.022], [0.0, -0.143, 0.22], [0.22, 0.45, 0.65], 0.25);
 
                 // Yoke rotating in Pan (-pan_deg around Z to match atan2(lx, ly))
                 let yoke_m = mat4_mul(base_m, mat4_rot_z(-f.pan_deg.to_radians()));

@@ -1157,6 +1157,53 @@ impl VizApp {
                                 ui.end_row();
                             });
 
+                        // Moving Head mounting orientation shortcuts (Hung/Floor + 0°/90°/180°/-90°)
+                        if shape == FixtureShape::MovingHead {
+                            ui.add_space(3.0);
+                            let is_floor = f.orientation.roll.abs() > 90.0;
+                            ui.horizontal(|ui| {
+                                ui.label("Mount:");
+                                if ui.selectable_label(!is_floor, "Hung").clicked() && is_floor {
+                                    self.send_fixture_transform(
+                                        &f,
+                                        None,
+                                        None,
+                                        Some([f.orientation.yaw, f.orientation.pitch, 0.0]),
+                                        None,
+                                        None,
+                                        None,
+                                        true,
+                                    );
+                                }
+                                if ui.selectable_label(is_floor, "Floor").clicked() && !is_floor {
+                                    self.send_fixture_transform(
+                                        &f,
+                                        None,
+                                        None,
+                                        Some([f.orientation.yaw, f.orientation.pitch, 180.0]),
+                                        None,
+                                        None,
+                                        None,
+                                        true,
+                                    );
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                for (lbl, deg) in [
+                                    ("0°", 0.0f32),
+                                    ("90°", 90.0),
+                                    ("180°", 180.0),
+                                    ("-90°", -90.0),
+                                ] {
+                                    if ui.small_button(lbl).clicked() {
+                                        yaw = deg;
+                                        yaw_changed = true;
+                                        yaw_commit = true;
+                                    }
+                                }
+                            });
+                        }
+
                         // --- Fixture-specific optics ---
                         let (b_min, b_max, is_fixed_beam) = beam_angle_bounds(&f);
                         if !is_fixed_beam {
