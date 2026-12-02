@@ -667,6 +667,64 @@ fn draw_symbol<C: VectorCanvas>(
     canvas.pop_local();
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_par64_symbol<C: VectorCanvas>(
+    canvas: &mut C,
+    cx: f32,
+    cy: f32,
+    angle_deg: f32,
+    r: f32,
+    beam_ratio: f32,
+    beam_rot_deg: f32,
+    fill: &str,
+) {
+    canvas.push_local(cx, cy, angle_deg);
+    let half_w = r * 0.56;
+    let rear_cy = -r * 0.36;
+    let front_y = r * 0.78;
+
+    // 1. Barrel + semicircular rear cap
+    let arc_steps = 10usize;
+    let mut body = Vec::with_capacity(arc_steps + 3);
+    body.push((-half_w, front_y));
+    for i in 0..=arc_steps {
+        let theta = std::f32::consts::PI + (i as f32 / arc_steps as f32) * std::f32::consts::PI;
+        body.push((theta.cos() * half_w, rear_cy + theta.sin() * half_w));
+    }
+    body.push((half_w, front_y));
+    canvas.polygon(&body, Some(fill), Some(("#1c1e24", 0.35)), true);
+
+    // 2. Rear cap seam line
+    canvas.local_line(-half_w, rear_cy, half_w, rear_cy, "#1c1e24", 0.22);
+
+    // 3. Protruding square gel-frame holder (wider than barrel)
+    let frame_w = r * 0.74;
+    canvas.local_rect(
+        -frame_w,
+        front_y,
+        frame_w * 2.0,
+        r * 0.18,
+        Some(fill),
+        Some(("#1c1e24", 0.35)),
+    );
+
+    // 4. Ovality major-axis indicator inside barrel when elliptical
+    if beam_ratio > 1.05 && r >= 1.8 {
+        let (sr, cr) = beam_rot_deg.to_radians().sin_cos();
+        let axis_r = r * 0.34;
+        let cy_bar = r * 0.18;
+        canvas.local_line(
+            -sr * axis_r,
+            cy_bar + cr * axis_r,
+            sr * axis_r,
+            cy_bar - cr * axis_r,
+            "#1c1e24",
+            0.22,
+        );
+    }
+    canvas.pop_local();
+}
+
 fn draw_footprint_symbol<C: VectorCanvas>(
     canvas: &mut C,
     fp: &ModelFootprint2D,
@@ -917,6 +975,17 @@ fn draw_plan_sheet<C: VectorCanvas>(
         let angle = fixture_angle_deg(f, opts.projection);
         if let Some(fp) = f.gdtf.as_deref().and_then(|g| footprints.get(g)) {
             draw_footprint_symbol(canvas, fp, cx, cy, angle, mm_per_m, fill);
+        } else if f.is_par64() {
+            draw_par64_symbol(
+                canvas,
+                cx,
+                cy,
+                angle,
+                sym_r,
+                f.beam_ratio,
+                f.beam_rotation,
+                fill,
+            );
         } else {
             draw_symbol(canvas, f.fixture_type, cx, cy, angle, sym_r, fill);
         }
@@ -1027,6 +1096,7 @@ fn draw_plan_sheet<C: VectorCanvas>(
     if opts.show_summary && !patch.fixtures.is_empty() {
         struct SummaryAcc {
             ftype: FixtureType,
+            is_par64: bool,
             fp: Option<u16>,
             gdtf: Option<String>,
             count: usize,
@@ -1040,6 +1110,7 @@ fn draw_plan_sheet<C: VectorCanvas>(
             };
             let entry = grouped.entry((label, f.footprint.unwrap_or(0))).or_insert(SummaryAcc {
                 ftype: f.fixture_type,
+                is_par64: f.is_par64(),
                 fp: f.footprint,
                 gdtf: f.gdtf.clone(),
                 count: 0,
@@ -1047,6 +1118,7 @@ fn draw_plan_sheet<C: VectorCanvas>(
             if entry.gdtf.is_none() && f.gdtf.is_some() {
                 entry.gdtf = f.gdtf.clone();
             }
+            entry.is_par64 = entry.is_par64 || f.is_par64();
             entry.count += 1;
         }
         let rows: Vec<_> = grouped.into_iter().take(14).collect();
@@ -1084,6 +1156,8 @@ fn draw_plan_sheet<C: VectorCanvas>(
                     mini_scale,
                     "#e8ebf0",
                 );
+            } else if acc.is_par64 {
+                draw_par64_symbol(canvas, tb_x + 4.5, ry - 0.8, 0.0, 1.4, 1.0, 0.0, "#e8ebf0");
             } else {
                 draw_symbol(canvas, acc.ftype, tb_x + 4.5, ry - 0.8, 0.0, 1.4, "#e8ebf0");
             }
@@ -1245,6 +1319,7 @@ mod tests {
                     channel: Some(1),
                     unit: Some(1),
                     name: "Robin <T1> & Co".into(),
+                    model: String::new(),
                     fixture_type: FixtureType::MovingHead,
                     gdtf: None,
                     mode: None,
@@ -1254,6 +1329,8 @@ mod tests {
                     focus_point: Vec3::new(0.0, 0.0, 0.0),
                     orientation: Orientation::default(),
                     beam_angle: 25.0,
+                    beam_ratio: 1.0,
+                    beam_rotation: 0.0,
                     static_gobo: String::new(),
                     gel: "L201".into(),
                     gel_color: "#88bbff".into(),
@@ -1265,6 +1342,7 @@ mod tests {
                     channel: Some(2),
                     unit: Some(2),
                     name: "Robin <T1> & Co".into(),
+                    model: String::new(),
                     fixture_type: FixtureType::MovingHead,
                     gdtf: None,
                     mode: None,
@@ -1274,6 +1352,8 @@ mod tests {
                     focus_point: Vec3::new(0.0, 0.0, 0.0),
                     orientation: Orientation::default(),
                     beam_angle: 25.0,
+                    beam_ratio: 1.0,
+                    beam_rotation: 0.0,
                     static_gobo: String::new(),
                     gel: String::new(),
                     gel_color: String::new(),
@@ -1432,6 +1512,33 @@ mod tests {
         // At 1:50, 0.5m = 10.00mm and 0.1m = 2.00mm in the footprint polygon
         assert!(svg.contains("-10.00,2.00"));
         assert!(svg.contains("10.00,-2.00"));
+
+        let pdf = render_plan_pdf(&patch, &[], &opts);
+        assert!(pdf.starts_with(b"%PDF-1.4\n"));
+    }
+
+    #[test]
+    fn render_plan_draws_par64_symbol_and_ovality_indicator() {
+        let mut patch = sample_patch();
+        patch.fixtures.truncate(1);
+        patch.fixtures[0].name = "PAR 64 CP62".into();
+        patch.fixtures[0].model = "PAR 64 CP62".into();
+        patch.fixtures[0].fixture_type = FixtureType::Dimmer;
+        patch.fixtures[0].beam_angle = 11.0;
+        patch.fixtures[0].beam_ratio = 2.18;
+        patch.fixtures[0].beam_rotation = 30.0;
+        assert!(patch.fixtures[0].is_par64());
+
+        let opts = ExportOptions {
+            paper: Paper::A3,
+            scale: ExportScale::Fixed(50),
+            ..Default::default()
+        };
+        let svg = render_plan_svg(&patch, &[], &opts);
+        assert!(svg.contains("PAR 64 CP62"));
+        // PAR 64 symbol emits a multi-point rounded polygon + protruding gel-frame rect + seam/axis lines
+        assert!(svg.contains("<polygon points="));
+        assert!(svg.contains("<rect x="));
 
         let pdf = render_plan_pdf(&patch, &[], &opts);
         assert!(pdf.starts_with(b"%PDF-1.4\n"));

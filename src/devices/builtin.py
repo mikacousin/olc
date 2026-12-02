@@ -396,6 +396,59 @@ def create_cmy_definition() -> FixtureDefinition:
     )
 
 
+_PAR64_LAMPS: dict[str, tuple[str, float, float, str]] = {
+    "CP60": ("VNSP", 9.0, 1.33, "PAR 64 1000W CP60 Very Narrow Spot (9° × 12°)"),
+    "CP61": ("NSP", 10.0, 1.40, "PAR 64 1000W CP61 Narrow Spot (10° × 14°)"),
+    "CP62": ("MFL", 11.0, 2.18, "PAR 64 1000W CP62 Medium Flood (11° × 24°)"),
+    "CP95": ("EWFL", 24.0, 2.00, "PAR 64 1000W CP95 Extra Wide Flood (24° × 48°)"),
+}
+
+
+def create_par64_definition(lamp: str = "CP62") -> FixtureDefinition:
+    """Create a built-in PAR 64 1000W definition with elliptical lamp optics."""
+    code = lamp.strip().upper()
+    if code not in _PAR64_LAMPS:
+        raise ValueError(f"Unknown PAR 64 lamp '{lamp}'")
+    beam_type, beam_angle, beam_ratio, desc = _PAR64_LAMPS[code]
+    mode_8bit = DmxModeDefinition(
+        name="8-bit",
+        channel_defs=[
+            ChannelDefinition(
+                channel_type=ChannelType.INTENSITY,
+                offset=0,
+                label="Dimmer",
+                default_value=0,
+                highlight_value=255,
+            )
+        ],
+        description=f"{desc} — 1-channel 8-bit dimmer",
+    )
+    mode_16bit = DmxModeDefinition(
+        name="16-bit",
+        channel_defs=[
+            ChannelDefinition(
+                channel_type=ChannelType.INTENSITY,
+                offset=0,
+                fine_offset=1,
+                label="Dimmer",
+                default_value=0,
+                highlight_value=65535,
+            )
+        ],
+        description=f"{desc} — 2-channel 16-bit dimmer",
+    )
+    return FixtureDefinition(
+        manufacturer="Generic",
+        model=f"PAR 64 {code} ({beam_type})",
+        fixture_type=FixtureType.DIMMER,
+        dmx_modes=[mode_8bit, mode_16bit],
+        notes=desc,
+        is_builtin=True,
+        default_beam_angle=beam_angle,
+        default_beam_ratio=beam_ratio,
+    )
+
+
 def populate_builtin_library(
     library: FixtureLibrary | None = None,
 ) -> FixtureLibrary:
@@ -403,6 +456,8 @@ def populate_builtin_library(
     lib = library if library is not None else FixtureLibrary()
     lib.register(create_dimmer_definition(fine=False))
     lib.register(create_dimmer_definition(fine=True))
+    for lamp_code in ("CP60", "CP61", "CP62", "CP95"):
+        lib.register(create_par64_definition(lamp_code))
     lib.register(create_rgb_definition())
     lib.register(create_rgbw_definition())
     lib.register(create_rgba_definition())

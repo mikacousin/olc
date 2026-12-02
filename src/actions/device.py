@@ -1256,6 +1256,8 @@ class DeviceSet3DAction(Action):
         focus_point: tuple[float, float, float] | None = None,
         orientation: tuple[float, float, float] | None = None,
         beam_angle: float | None = None,
+        beam_ratio: float | None = None,
+        beam_rotation: float | None = None,
         commit: bool = True,
     ) -> None:
         """Configure device ID and 3D attributes to update."""
@@ -1282,6 +1284,12 @@ class DeviceSet3DAction(Action):
             )
         if beam_angle is not None:
             self._updates["beam_angle"] = max(1.0, min(180.0, float(beam_angle)))
+        if beam_ratio is not None:
+            self._updates["beam_ratio"] = max(1.0, min(4.0, float(beam_ratio)))
+        if beam_rotation is not None:
+            self._updates["beam_rotation"] = max(
+                -180.0, min(180.0, float(beam_rotation))
+            )
 
     def _apply_state(self, state: dict[str, typing.Any]) -> None:
         patch = getattr(self.app.lightshow, "patch", None)
@@ -1292,6 +1300,8 @@ class DeviceSet3DAction(Action):
         dev.focus_point = state["focus_point"]
         dev.orientation = state["orientation"]
         dev.beam_angle = state["beam_angle"]
+        dev.beam_ratio = state["beam_ratio"]
+        dev.beam_rotation = state["beam_rotation"]
         if hasattr(self.app, "publish_patch"):
             self.app.publish_patch()
         self.app.emit("device.3d_changed", self.device_id)
@@ -1308,6 +1318,8 @@ class DeviceSet3DAction(Action):
             "focus_point": dev.focus_point,
             "orientation": dev.orientation,
             "beam_angle": dev.beam_angle,
+            "beam_ratio": dev.beam_ratio,
+            "beam_rotation": dev.beam_rotation,
         }
         self._new_state = {**self._old_state, **self._updates}
         self._apply_state(self._new_state)

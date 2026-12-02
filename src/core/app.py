@@ -477,8 +477,9 @@ class CoreApplication(EventDispatcher):
                 if key in payload and payload[key] is not None:
                     raw = payload[key]
                     kwargs_3d[key] = (float(raw[0]), float(raw[1]), float(raw[2]))
-            if "beam_angle" in payload and payload["beam_angle"] is not None:
-                kwargs_3d["beam_angle"] = float(payload["beam_angle"])
+            for opt_key in ("beam_angle", "beam_ratio", "beam_rotation"):
+                if opt_key in payload and payload[opt_key] is not None:
+                    kwargs_3d[opt_key] = float(payload[opt_key])
 
             def _do_3d() -> dict[str, typing.Any]:
                 self.action_registry.execute("device.set_3d", device_id, **kwargs_3d)
@@ -491,6 +492,8 @@ class CoreApplication(EventDispatcher):
                     "focus_point": list(dev.focus_point),
                     "orientation": list(dev.orientation),
                     "beam_angle": float(dev.beam_angle),
+                    "beam_ratio": float(dev.beam_ratio),
+                    "beam_rotation": float(dev.beam_rotation),
                 }
 
             return self._run_viz_action(_do_3d)

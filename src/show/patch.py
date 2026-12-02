@@ -674,7 +674,13 @@ class PatchManager:
             new_dev.position = old_dev.position
             new_dev.focus_point = old_dev.focus_point
             new_dev.orientation = old_dev.orientation
-            new_dev.beam_angle = old_dev.beam_angle
+            new_dev.beam_rotation = old_dev.beam_rotation
+            if (
+                new_fixture_def.default_beam_angle == 25.0
+                and new_fixture_def.default_beam_ratio == 1.0
+            ):
+                new_dev.beam_angle = old_dev.beam_angle
+                new_dev.beam_ratio = old_dev.beam_ratio
             new_dev.gel = old_dev.gel
             new_dev.gel_color = old_dev.gel_color
             new_dev.static_gobo = old_dev.static_gobo

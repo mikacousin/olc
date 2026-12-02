@@ -277,6 +277,8 @@ def test_build_snapshot_includes_stage_3d_and_optical_channels() -> None:
             "focus_point": [0.0, 0.0, 0.0],
             "orientation": [0.0, 0.0, 0.0],
             "beam_angle": 25.0,
+            "beam_ratio": 1.0,
+            "beam_rotation": 0.0,
             "static_gobo": "",
             "gel": "",
             "gel_color": "",
@@ -678,3 +680,72 @@ def test_eos_euler_to_olc_floor_mounted_fixtures_aim_inward() -> None:
     assert focus[0] > -1.77
     assert focus[1] < 1.77
     assert focus[2] > 1.0
+
+
+def test_builtin_par64_optics_snapshot_and_exchange() -> None:
+    """Built-in PAR 64 CP60/61/62/95 expose elliptical optics in snapshot & exchange."""
+    from olc.devices.builtin import populate_builtin_library
+    from olc.devices.device import LightingDevice
+    from olc.devices.fixture import FixtureLibrary
+    from olc.show.lightshow import LightShow
+
+    lib = FixtureLibrary()
+    populate_builtin_library(lib)
+
+    expected = {
+        "PAR 64 CP60 (VNSP)": (9.0, 1.33),
+        "PAR 64 CP61 (NSP)": (10.0, 1.40),
+        "PAR 64 CP62 (MFL)": (11.0, 2.18),
+        "PAR 64 CP95 (EWFL)": (24.0, 2.00),
+    }
+    for model, (angle, ratio) in expected.items():
+        fdef = lib.get("Generic", model)
+        assert fdef is not None, f"missing builtin {model}"
+        assert fdef.default_beam_angle == pytest.approx(angle)
+        assert fdef.default_beam_ratio == pytest.approx(ratio)
+        dev = fdef.instantiate(
+            fixture_id=1,
+            label=model,
+            mode_name="8-bit",
+            universe=1,
+            address=1,
+        )
+        assert dev.beam_angle == pytest.approx(angle)
+        assert dev.beam_ratio == pytest.approx(ratio)
+        assert dev.beam_rotation == 0.0
+
+    # Round-trip to_dict / from_dict + snapshot export
+    cp60_def = lib.get("Generic", "PAR 64 CP60 (VNSP)")
+    cp62_def = lib.get("Generic", "PAR 64 CP62 (MFL)")
+    assert cp60_def is not None and cp62_def is not None
+    dev = cp60_def.instantiate(
+        fixture_id=10,
+        label="PAR 64 CP60",
+        mode_name="8-bit",
+        universe=1,
+        address=10,
+    )
+    dev.beam_rotation = 35.0
+    dev.position = (1.5, -2.0, 5.5)
+
+    reloaded = LightingDevice.from_dict(dev.to_dict())
+    assert reloaded.beam_ratio == pytest.approx(1.33)
+    assert reloaded.beam_rotation == pytest.approx(35.0)
+
+    snap = json.loads(build_snapshot([dev], version=1))
+    d10 = snap["devices"][0]
+    assert d10["beam_angle"] == pytest.approx(9.0)
+    assert d10["beam_ratio"] == pytest.approx(1.33)
+    assert d10["beam_rotation"] == pytest.approx(35.0)
+
+    # Exchanging CP60 -> CP62 applies CP62 optics while keeping rotation & 3D pos
+    show = LightShow()
+    patched = show.patch.patch_device(10, cp60_def, 1, 10, mode_name="8-bit")
+    patched.beam_rotation = 35.0
+    patched.position = (1.5, -2.0, 5.5)
+    exchanged = show.patch.exchange_fixture(10, cp62_def, "8-bit")
+    assert exchanged is not None
+    assert exchanged.beam_angle == pytest.approx(11.0)
+    assert exchanged.beam_ratio == pytest.approx(2.18)
+    assert exchanged.beam_rotation == pytest.approx(35.0)
+    assert exchanged.position == pytest.approx((1.5, -2.0, 5.5))

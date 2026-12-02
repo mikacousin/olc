@@ -312,6 +312,8 @@ class FixtureDefinition:  # pylint: disable=too-many-instance-attributes
         thumbnail: Optional[bytes] = None,
         notes: str = "",
         is_builtin: bool = False,
+        default_beam_angle: float = 25.0,
+        default_beam_ratio: float = 1.0,
     ) -> None:
         self.manufacturer = manufacturer
         self.model = model
@@ -326,6 +328,8 @@ class FixtureDefinition:  # pylint: disable=too-many-instance-attributes
         self.thumbnail = thumbnail
         self.notes = notes
         self.is_builtin = bool(is_builtin)
+        self.default_beam_angle = max(1.0, min(180.0, float(default_beam_angle)))
+        self.default_beam_ratio = max(1.0, min(4.0, float(default_beam_ratio)))
 
     @property
     def full_name(self) -> str:
@@ -378,6 +382,8 @@ class FixtureDefinition:  # pylint: disable=too-many-instance-attributes
             model=self.model,
             mode_name=mode.name,
             gdtf_id=self.gdtf_id,
+            beam_angle=self.default_beam_angle,
+            beam_ratio=self.default_beam_ratio,
         )
 
     def to_dict(self) -> dict[str, Any]:

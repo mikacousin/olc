@@ -133,6 +133,8 @@ pub struct Fixture {
     pub unit: Option<u32>,
     pub name: String,
     #[serde(default)]
+    pub model: String,
+    #[serde(default)]
     pub fixture_type: FixtureType,
     /// GDTF file reference (name or fingerprint), not geometry.
     pub gdtf: Option<String>,
@@ -147,6 +149,10 @@ pub struct Fixture {
     pub orientation: Orientation,
     #[serde(default = "default_beam_angle")]
     pub beam_angle: f32,
+    #[serde(default = "default_beam_ratio")]
+    pub beam_ratio: f32,
+    #[serde(default)]
+    pub beam_rotation: f32,
     #[serde(default)]
     pub static_gobo: String,
     #[serde(default)]
@@ -159,8 +165,24 @@ pub struct Fixture {
     pub virtual_patch: bool,
 }
 
+impl Fixture {
+    /// True when this fixture represents a PAR 64 canister (by model or label).
+    pub fn is_par64(&self) -> bool {
+        let m = self.model.to_ascii_lowercase();
+        let n = self.name.to_ascii_lowercase();
+        m.contains("par 64")
+            || m.contains("par64")
+            || n.contains("par 64")
+            || n.contains("par64")
+    }
+}
+
 fn default_beam_angle() -> f32 {
     25.0
+}
+
+fn default_beam_ratio() -> f32 {
+    1.0
 }
 
 fn default_scenery_color() -> [f32; 3] {

@@ -213,6 +213,8 @@ def _device_row(
             getattr(device, "orientation", None), (0.0, 0.0, 0.0)
         ),
         "beam_angle": float(getattr(device, "beam_angle", 25.0)),
+        "beam_ratio": float(getattr(device, "beam_ratio", 1.0)),
+        "beam_rotation": float(getattr(device, "beam_rotation", 0.0)),
         "static_gobo": str(getattr(device, "static_gobo", "")),
         "gel": str(getattr(device, "gel", "")),
         "gel_color": str(

@@ -142,14 +142,30 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (dist > 0.01) {
             let ldir = to_frag / dist;
             let cos_theta = dot(ldir, l.dir_cos_outer.xyz);
-            let cone = smoothstep(l.dir_cos_outer.w, l.color_cos_inner.w, cos_theta);
+            let z_proj = cos_theta;
+            let beam_ratio = max(l.rot_blur.w, 1.0);
+            var cone = 0.0;
+            if (beam_ratio > 1.01) {
+                if (z_proj > 0.05) {
+                    let right0 = l.right_gobo.xyz;
+                    let up0 = cross(l.dir_cos_outer.xyz, right0);
+                    let cos_o = clamp(l.dir_cos_outer.w, 0.05, 0.999);
+                    let tan_x = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
+                    let tan_y = tan_x * beam_ratio;
+                    let eu = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
+                    let ev = dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
+                    let ed = sqrt(eu * eu + ev * ev);
+                    cone = 1.0 - smoothstep(0.64, 1.0, ed);
+                }
+            } else {
+                cone = smoothstep(l.dir_cos_outer.w, l.color_cos_inner.w, cos_theta);
+            }
             let ndotl = max(dot(-ldir, n), 0.0);
             let atten = 1.0 / (1.0 + 0.035 * dist * dist);
 
             var gobo_mask = 1.0;
             let g_layer1 = i32(l.right_gobo.w + 0.5);
             let g_layer2 = i32(l.gobo2_rot_layer.z + 0.5);
-            let z_proj = dot(ldir, l.dir_cos_outer.xyz);
             if ((g_layer1 > 0 || g_layer2 > 0) && z_proj > 0.05) {
                 let right0 = l.right_gobo.xyz;
                 let up0 = cross(l.dir_cos_outer.xyz, right0);
@@ -263,14 +279,30 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (dist > 0.01) {
             let ldir = to_frag / dist;
             let cos_theta = dot(ldir, l.dir_cos_outer.xyz);
-            let cone = smoothstep(l.dir_cos_outer.w, l.color_cos_inner.w, cos_theta);
+            let z_proj = cos_theta;
+            let beam_ratio = max(l.rot_blur.w, 1.0);
+            var cone = 0.0;
+            if (beam_ratio > 1.01) {
+                if (z_proj > 0.05) {
+                    let right0 = l.right_gobo.xyz;
+                    let up0 = cross(l.dir_cos_outer.xyz, right0);
+                    let cos_o = clamp(l.dir_cos_outer.w, 0.05, 0.999);
+                    let tan_x = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
+                    let tan_y = tan_x * beam_ratio;
+                    let eu = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
+                    let ev = dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
+                    let ed = sqrt(eu * eu + ev * ev);
+                    cone = 1.0 - smoothstep(0.64, 1.0, ed);
+                }
+            } else {
+                cone = smoothstep(l.dir_cos_outer.w, l.color_cos_inner.w, cos_theta);
+            }
             let ndotl = max(abs(dot(-ldir, n)), 0.0);
             let atten = 1.0 / (1.0 + 0.035 * dist * dist);
 
             var gobo_mask = 1.0;
             let g_layer1 = i32(l.right_gobo.w + 0.5);
             let g_layer2 = i32(l.gobo2_rot_layer.z + 0.5);
-            let z_proj = dot(ldir, l.dir_cos_outer.xyz);
             if ((g_layer1 > 0 || g_layer2 > 0) && z_proj > 0.05) {
                 let right0 = l.right_gobo.xyz;
                 let up0 = cross(l.dir_cos_outer.xyz, right0);
@@ -1342,12 +1374,26 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                 continue;
             }
             let dir = normalize3(f.direction);
-            let up_ref = if dir[2].abs() > 0.98 {
-                [0.0, 1.0, 0.0]
-            } else {
-                [0.0, 0.0, 1.0]
-            };
-            let right = normalize3(cross3(up_ref, [-dir[0], -dir[1], -dir[2]]));
+            let back = [-dir[0], -dir[1], -dir[2]];
+            let orient_rot = crate::math::orientation_matrix(f.orientation);
+            let orient_y = [orient_rot[1][0], orient_rot[1][1], orient_rot[1][2]];
+            let mut r_vec = cross3(orient_y, back);
+            if (r_vec[0] * r_vec[0] + r_vec[1] * r_vec[1] + r_vec[2] * r_vec[2]).sqrt() < 1e-4 {
+                let up_ref = if dir[2].abs() > 0.98 {
+                    [0.0, 1.0, 0.0]
+                } else {
+                    [0.0, 0.0, 1.0]
+                };
+                r_vec = cross3(up_ref, back);
+            }
+            let right0 = normalize3(r_vec);
+            let up0 = cross3(dir, right0);
+            let (br_s, br_c) = f.beam_rotation_deg.to_radians().sin_cos();
+            let right = normalize3([
+                right0[0] * br_c + up0[0] * br_s,
+                right0[1] * br_c + up0[1] * br_s,
+                right0[2] * br_c + up0[2] * br_s,
+            ]);
             let gobo_layer1 = res.resolve_gobo_layer(&f.gobos[0]) as f32;
             let outer = (f.beam_angle_deg * 0.5).to_radians().cos();
             let inner = (f.beam_angle_deg * 0.32).to_radians().cos();
@@ -1364,7 +1410,7 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                 dir_cos_outer: [dir[0], dir[1], dir[2], outer],
                 color_cos_inner: [f.color[0], f.color[1], f.color[2], inner],
                 right_gobo: [right[0], right[1], right[2], gobo_layer1],
-                rot_blur: [rc1, rs1, f.gobo_blur_lod, 0.0],
+                rot_blur: [rc1, rs1, f.gobo_blur_lod, f.beam_ratio.clamp(1.0, 4.0)],
                 gobo2_rot_layer: [rc2, rs2, gobo_layer2, 0.0],
             });
         }

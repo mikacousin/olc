@@ -179,6 +179,8 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
         focus_point: tuple[float, float, float] = (0.0, 0.0, 0.0),
         orientation: tuple[float, float, float] = (0.0, 0.0, 0.0),
         beam_angle: float = 25.0,
+        beam_ratio: float = 1.0,
+        beam_rotation: float = 0.0,
         static_gobo: str = "",
         gel: str = "",
         gel_color: str = "",
@@ -211,6 +213,8 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             float(orientation[2]),
         )
         self.beam_angle: float = max(1.0, min(180.0, float(beam_angle)))
+        self.beam_ratio: float = max(1.0, min(4.0, float(beam_ratio)))
+        self.beam_rotation: float = max(-180.0, min(180.0, float(beam_rotation)))
         self.static_gobo: str = str(static_gobo)
         self.gel: str = str(gel)
         self.gel_color: str = str(gel_color)
@@ -1737,6 +1741,8 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             "focus_point": list(self.focus_point),
             "orientation": list(self.orientation),
             "beam_angle": self.beam_angle,
+            "beam_ratio": self.beam_ratio,
+            "beam_rotation": self.beam_rotation,
             "static_gobo": self.static_gobo,
             "gel": self.gel,
             "gel_color": self.gel_color,
@@ -1821,6 +1827,8 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             focus_point=_parse_vec3(data.get("focus_point"), (0.0, 0.0, 0.0)),
             orientation=_parse_vec3(data.get("orientation"), (0.0, 0.0, 0.0)),
             beam_angle=float(data.get("beam_angle", 25.0)),
+            beam_ratio=float(data.get("beam_ratio", 1.0)),
+            beam_rotation=float(data.get("beam_rotation", 0.0)),
             static_gobo=str(data.get("static_gobo", "")),
             gel=str(data.get("gel", "")),
             gel_color=str(data.get("gel_color", "")),

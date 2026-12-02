@@ -8,7 +8,7 @@ use viz_core::{FixtureModel3D, FixtureModelQuality, FixtureType, Orientation, Pa
 
 use crate::dmx_eval::{GoboWheelState, ResolvedFixture};
 use crate::math::{
-    add3, cross3, mat4_mul, mat4_mul_vec4, mat4_rot_x, mat4_rot_z, mat4_translation, normalize3,
+    cross3, mat4_mul, mat4_mul_vec4, mat4_rot_x, mat4_rot_z, mat4_translation, normalize3,
     orientation_matrix, sub3, Mat4,
 };
 
@@ -121,6 +121,7 @@ fn push_box(
 }
 
 /// Cylinder along local Z axis, from `z0` to `z1` (emissive lens at `z0`).
+#[allow(clippy::too_many_arguments)]
 fn push_cylinder_z(
     out: &mut Vec<FixtureVertex>,
     m: Mat4,
@@ -175,24 +176,6 @@ fn aim_matrix_oriented(pos: [f32; 3], dir: [f32; 3], orient: Orientation) -> Mat
         [right[0], right[1], right[2], 0.0],
         [up[0], up[1], up[2], 0.0],
         [back[0], back[1], back[2], 0.0],
-        [pos[0], pos[1], pos[2], 1.0],
-    ]
-}
-
-/// Matrice qui aligne l'axe `-Z` local sur `dir` (vecteur unitaire).
-fn aim_matrix(pos: [f32; 3], dir: [f32; 3]) -> Mat4 {
-    let f = normalize3(dir);
-    let up_ref = if f[2].abs() > 0.98 {
-        [0.0, 1.0, 0.0]
-    } else {
-        [0.0, 0.0, 1.0]
-    };
-    let right = normalize3(cross3(up_ref, [-f[0], -f[1], -f[2]]));
-    let up = cross3([-f[0], -f[1], -f[2]], right);
-    [
-        [right[0], right[1], right[2], 0.0],
-        [up[0], up[1], up[2], 0.0],
-        [-f[0], -f[1], -f[2], 0.0],
         [pos[0], pos[1], pos[2], 1.0],
     ]
 }
@@ -362,11 +345,51 @@ pub fn build_fixtures_mesh_subset(
                 push_box(&mut verts, m, [0.22, 0.09, 0.08], [0.0, 0.0, 0.06], body_color, 0.0);
                 push_box(&mut verts, m, [0.19, 0.06, 0.01], [0.0, 0.0, -0.025], lens_color, lens_emissive);
             }
-            _ => {
-                // PAR / PC / Dimmer: slightly tapered cylindrical body aimed at focus_point
+            _ if f.is_par64 => {
+                // Pro 3D PAR 64 Long Nose (Ø220mm × L420mm) + yoke + 245mm square gel frame
                 let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
-                let rear = add3(f.position, scale_neg_dir(f.direction, 0.22));
-                let _ = rear;
+                // Main cylindrical barrel (lens at z=-0.17, back of barrel at z=+0.17)
+                push_cylinder_z(
+                    &mut verts,
+                    m,
+                    -0.17,
+                    0.17,
+                    0.11,
+                    0.11,
+                    16,
+                    body_color,
+                    lens_color,
+                    lens_emissive,
+                );
+                // Conical rear cap & GX16d socket housing
+                push_cylinder_z(
+                    &mut verts,
+                    m,
+                    0.17,
+                    0.25,
+                    0.11,
+                    0.072,
+                    14,
+                    body_color,
+                    body_color,
+                    0.0,
+                );
+                // Front square gel-frame holder (245 × 245 mm, 4 perimeter bars at z=-0.175)
+                let frame_r = 0.123;
+                let bar_t = 0.012;
+                let frame_z = -0.174;
+                push_box(&mut verts, m, [frame_r, bar_t, 0.008], [0.0, frame_r - bar_t, frame_z], body_color, 0.0);
+                push_box(&mut verts, m, [frame_r, bar_t, 0.008], [0.0, -(frame_r - bar_t), frame_z], body_color, 0.0);
+                push_box(&mut verts, m, [bar_t, frame_r, 0.008], [frame_r - bar_t, 0.0, frame_z], body_color, 0.0);
+                push_box(&mut verts, m, [bar_t, frame_r, 0.008], [-(frame_r - bar_t), 0.0, frame_z], body_color, 0.0);
+                // U-shaped mounting yoke (side arms + rear crossbar + tightening knobs)
+                push_box(&mut verts, m, [0.010, 0.018, 0.135], [0.126, 0.0, 0.13], body_color, 0.0);
+                push_box(&mut verts, m, [0.010, 0.018, 0.135], [-0.126, 0.0, 0.13], body_color, 0.0);
+                push_box(&mut verts, m, [0.136, 0.018, 0.012], [0.0, 0.0, 0.27], body_color, 0.0);
+            }
+            _ => {
+                // Conventional PC / Dimmer: slightly tapered cylindrical body aimed at focus_point
+                let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
                 push_cylinder_z(
                     &mut verts,
                     m,
@@ -383,10 +406,6 @@ pub fn build_fixtures_mesh_subset(
         }
     }
     verts
-}
-
-fn scale_neg_dir(dir: [f32; 3], s: f32) -> [f32; 3] {
-    [-dir[0] * s, -dir[1] * s, -dir[2] * s]
 }
 
 /// Resolve the world-space beam origin, forward start offset, and initial cone
@@ -448,10 +467,18 @@ pub fn build_beams_mesh(
             continue;
         }
         let cone_len = raw_len - start_offset;
-        let half_rad = (f.beam_angle_deg * 0.5).clamp(1.0, 65.0).to_radians();
-        let r1 = r0 + cone_len * half_rad.tan();
+        let ratio = f.beam_ratio.clamp(1.0, 4.0);
+        let half_x = (f.beam_angle_deg * 0.5).clamp(1.0, 65.0).to_radians();
+        let half_y = (f.beam_angle_deg * ratio * 0.5).clamp(1.0, 75.0).to_radians();
+        let rx1 = r0 + cone_len * half_x.tan();
+        let ry1 = r0 + cone_len * half_y.tan();
 
-        let m = aim_matrix(beam_origin, dir);
+        let base_aim = aim_matrix_oriented(beam_origin, dir, f.orientation);
+        let m = if f.beam_rotation_deg.abs() > 0.01 {
+            mat4_mul(base_aim, mat4_rot_z(f.beam_rotation_deg.to_radians()))
+        } else {
+            base_aim
+        };
         let z0 = -start_offset;
         let z1 = -(start_offset + cone_len);
         let alpha0 = (f.intensity * fog_density).clamp(0.0, 1.0);
@@ -462,7 +489,7 @@ pub fn build_beams_mesh(
         let (rot2_s, rot2_c) = f.gobos[1].rot_rad.sin_cos();
 
         let step = std::f32::consts::TAU / sides as f32;
-        let slope = (r1 - r0) / cone_len;
+        let slope = ((rx1 + ry1) * 0.5 - r0) / cone_len;
         for i in 0..sides {
             let a0 = i as f32 * step;
             let a1 = (i + 1) as f32 * step;
@@ -476,8 +503,8 @@ pub fn build_beams_mesh(
 
             let p00 = xform_point(m, [c0 * r0, s0 * r0, z0]);
             let p10 = xform_point(m, [c1 * r0, s1 * r0, z0]);
-            let p01 = xform_point(m, [c0 * r1, s0 * r1, z1]);
-            let p11 = xform_point(m, [c1 * r1, s1 * r1, z1]);
+            let p01 = xform_point(m, [c0 * rx1, s0 * ry1, z1]);
+            let p11 = xform_point(m, [c1 * rx1, s1 * ry1, z1]);
 
             let uv0 = [c0 * rot1_c - s0 * rot1_s, c0 * rot1_s + s0 * rot1_c, gobo_layer1];
             let uv1 = [c1 * rot1_c - s1 * rot1_s, c1 * rot1_s + s1 * rot1_c, gobo_layer1];
@@ -514,6 +541,7 @@ mod tests {
             channel_id: Some(ch),
             name: format!("Fix {ch}"),
             fixture_type: FixtureType::MovingHead,
+            is_par64: false,
             gdtf: gdtf.map(str::to_string),
             position: [1.0, 2.0, 5.0],
             focus_point: [1.0, 2.0, 0.0],
@@ -524,6 +552,8 @@ mod tests {
             intensity: 0.8,
             color: [1.0, 0.5, 0.25],
             beam_angle_deg: 25.0,
+            beam_ratio: 1.0,
+            beam_rotation_deg: 0.0,
             gobos: Default::default(),
             gobo_blur_lod: 0.0,
         }
@@ -658,5 +688,63 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn par64_builds_detailed_3d_mesh_and_elliptical_beam() {
+        let mut par = dummy_fixture(10, None, 0.0, 0.0);
+        par.fixture_type = FixtureType::Dimmer;
+        par.is_par64 = true;
+        par.position = [0.0, 0.0, 5.0];
+        par.focus_point = [0.0, 0.0, 0.0];
+        par.direction = [0.0, 0.0, -1.0];
+        par.beam_angle_deg = 11.0;
+        par.beam_ratio = 2.18;
+        par.beam_rotation_deg = 0.0;
+
+        let mut generic = par.clone();
+        generic.is_par64 = false;
+
+        let par_verts = build_fixtures_mesh(&[par.clone()], None);
+        let gen_verts = build_fixtures_mesh(&[generic], None);
+        assert!(
+            par_verts.len() > gen_verts.len() * 3,
+            "PAR 64 3D mesh should have detailed barrel, rear cap, yoke, and gel frame"
+        );
+
+        let models = HashMap::new();
+        let beam0 = build_beams_mesh(
+            &[par.clone()],
+            0.5,
+            &models,
+            FixtureModelQuality::Procedural,
+            |_| 0,
+        );
+        let max_x0 = beam0.iter().map(|v| v.pos[0].abs()).fold(0.0f32, f32::max);
+        let max_y0 = beam0.iter().map(|v| v.pos[1].abs()).fold(0.0f32, f32::max);
+        // Lens aperture r0 is circular (0.09 m), so far-end aspect ratio is ~2.01 for beam_ratio=2.18
+        assert!(
+            max_y0 / max_x0 > 1.95 && max_y0 / max_x0 < 2.20,
+            "expected elliptical ratio ~2.01, got {}",
+            max_y0 / max_x0
+        );
+
+        // Rotating lamp by 90° swaps major/minor axes
+        par.beam_rotation_deg = 90.0;
+        let beam90 = build_beams_mesh(
+            &[par],
+            0.5,
+            &models,
+            FixtureModelQuality::Procedural,
+            |_| 0,
+        );
+        let max_x90 = beam90.iter().map(|v| v.pos[0].abs()).fold(0.0f32, f32::max);
+        let max_y90 = beam90.iter().map(|v| v.pos[1].abs()).fold(0.0f32, f32::max);
+        assert!(
+            (max_x90 / max_y90 - max_y0 / max_x0).abs() < 1e-3,
+            "90° lamp rotation should swap ellipse axes: {} vs {}",
+            max_x90 / max_y90,
+            max_y0 / max_x0
+        );
     }
 }

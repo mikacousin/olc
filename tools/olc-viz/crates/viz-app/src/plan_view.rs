@@ -332,6 +332,7 @@ pub fn detect_lighting_pipes(fixtures: &[Fixture]) -> Vec<DetectedPipe> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstrumentSummaryRow {
     pub fixture_type: FixtureType,
+    pub is_par64: bool,
     pub name: String,
     pub footprint: Option<u16>,
     pub gdtf: Option<String>,
@@ -342,6 +343,7 @@ pub struct InstrumentSummaryRow {
 pub fn build_instrument_summary(fixtures: &[Fixture]) -> Vec<InstrumentSummaryRow> {
     struct Acc {
         fixture_type: FixtureType,
+        is_par64: bool,
         footprint: Option<u16>,
         gdtf: Option<String>,
         count: usize,
@@ -356,6 +358,7 @@ pub fn build_instrument_summary(fixtures: &[Fixture]) -> Vec<InstrumentSummaryRo
         let fp_key = f.footprint.unwrap_or(0);
         let entry = grouped.entry((label, fp_key)).or_insert(Acc {
             fixture_type: f.fixture_type,
+            is_par64: f.is_par64(),
             footprint: f.footprint,
             gdtf: f.gdtf.clone(),
             count: 0,
@@ -363,12 +366,14 @@ pub fn build_instrument_summary(fixtures: &[Fixture]) -> Vec<InstrumentSummaryRo
         if entry.gdtf.is_none() && f.gdtf.is_some() {
             entry.gdtf = f.gdtf.clone();
         }
+        entry.is_par64 = entry.is_par64 || f.is_par64();
         entry.count += 1;
     }
     grouped
         .into_iter()
         .map(|((name, _), acc)| InstrumentSummaryRow {
             fixture_type: acc.fixture_type,
+            is_par64: acc.is_par64,
             name,
             footprint: acc.footprint,
             gdtf: acc.gdtf,
@@ -543,6 +548,65 @@ fn draw_fixture_symbol(
             ];
             painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
         }
+    }
+}
+
+/// USITT / Vectorworks Spotlight 2D PAR 64 symbol:
+/// rounded semicircular rear cap, parallel barrel sides, protruding flat gel-frame bar,
+/// and an optional ovality axis indicator when `beam_ratio > 1.05`.
+#[allow(clippy::too_many_arguments)]
+fn draw_par64_symbol(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    angle: f32,
+    size: f32,
+    beam_ratio: f32,
+    beam_rot_deg: f32,
+    fill: egui::Color32,
+    stroke: egui::Stroke,
+) {
+    let half_w = 0.56f32;
+    let rear_cy = -0.36f32;
+    let front_y = 0.78f32;
+
+    // 1. Barrel + semicircular rear cap (convex polygon)
+    let arc_steps = 10usize;
+    let mut body = Vec::with_capacity(arc_steps + 3);
+    body.push(rot_pt(center, [-half_w, front_y], angle, size));
+    for i in 0..=arc_steps {
+        let theta = std::f32::consts::PI + (i as f32 / arc_steps as f32) * std::f32::consts::PI;
+        let lx = theta.cos() * half_w;
+        let ly = rear_cy + theta.sin() * half_w;
+        body.push(rot_pt(center, [lx, ly], angle, size));
+    }
+    body.push(rot_pt(center, [half_w, front_y], angle, size));
+    painter.add(egui::Shape::convex_polygon(body, fill, stroke));
+
+    // 2. Rear cap seam line separating dome from barrel
+    let thin = egui::Stroke::new((stroke.width * 0.65).max(0.7), stroke.color);
+    let seam_l = rot_pt(center, [-half_w, rear_cy], angle, size);
+    let seam_r = rot_pt(center, [half_w, rear_cy], angle, size);
+    painter.line_segment([seam_l, seam_r], thin);
+
+    // 3. Protruding square gel-frame holder (wider than barrel, ~245 mm vs 220 mm)
+    let frame_w = 0.74f32;
+    let frame_pts = vec![
+        rot_pt(center, [-frame_w, front_y], angle, size),
+        rot_pt(center, [frame_w, front_y], angle, size),
+        rot_pt(center, [frame_w, front_y + 0.18], angle, size),
+        rot_pt(center, [-frame_w, front_y + 0.18], angle, size),
+    ];
+    painter.add(egui::Shape::convex_polygon(frame_pts, fill, stroke));
+
+    // 4. Ovality major-axis indicator inside barrel when elliptical
+    if beam_ratio > 1.05 && size >= 6.5 {
+        let rot_rad = beam_rot_deg.to_radians();
+        let (sr, cr) = rot_rad.sin_cos();
+        let axis_r = 0.34f32;
+        let cy_bar = 0.18f32;
+        let a0 = rot_pt(center, [-sr * axis_r, cy_bar + cr * axis_r], angle, size);
+        let a1 = rot_pt(center, [sr * axis_r, cy_bar - cr * axis_r], angle, size);
+        painter.line_segment([a0, a1], thin);
     }
 }
 
@@ -1144,6 +1208,17 @@ pub fn show_plan_2d(
                 stroke,
             );
             clearance = (fp.max_extent_m() * camera.pixels_per_meter).max(sym_size);
+        } else if f.is_par64() {
+            draw_par64_symbol(
+                &painter,
+                pos,
+                angle,
+                sym_size,
+                f.beam_ratio,
+                f.beam_rotation,
+                fill,
+                stroke,
+            );
         } else {
             draw_fixture_symbol(&painter, f.fixture_type, pos, angle, sym_size, fill, stroke);
         }
@@ -1280,6 +1355,17 @@ pub fn show_plan_2d(
                     pal.symbol_fill,
                     icon_stroke,
                 );
+            } else if row.is_par64 {
+                draw_par64_symbol(
+                    &painter,
+                    icon_c,
+                    0.0,
+                    5.5,
+                    1.0,
+                    0.0,
+                    pal.symbol_fill,
+                    icon_stroke,
+                );
             } else {
                 draw_fixture_symbol(
                     &painter,
@@ -1383,6 +1469,7 @@ mod tests {
             channel: Some(ch),
             unit: None,
             name: name.into(),
+            model: String::new(),
             fixture_type: ftype,
             gdtf: None,
             mode: None,
@@ -1392,6 +1479,8 @@ mod tests {
             focus_point: Vec3::ZERO,
             orientation: Orientation::default(),
             beam_angle: 25.0,
+            beam_ratio: 1.0,
+            beam_rotation: 0.0,
             static_gobo: String::new(),
             gel: String::new(),
             gel_color: String::new(),

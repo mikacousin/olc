@@ -433,10 +433,16 @@ impl VizApp {
                     ui.strong(format!("Object Info #{sel_id}"));
                     let mut pos = [f.position.x, f.position.y, f.position.z];
                     let mut yaw = f.orientation.yaw;
+                    let mut beam_ratio = f.beam_ratio;
+                    let mut beam_rot = f.beam_rotation;
                     let mut pos_changed = false;
                     let mut pos_commit = false;
                     let mut yaw_changed = false;
                     let mut yaw_commit = false;
+                    let mut ratio_changed = false;
+                    let mut ratio_commit = false;
+                    let mut rot_changed = false;
+                    let mut rot_commit = false;
 
                     egui::Grid::new("plan_oip_grid")
                         .num_columns(2)
@@ -473,6 +479,38 @@ impl VizApp {
                                 yaw_commit = true;
                             }
                             ui.end_row();
+
+                            ui.label("Ratio:");
+                            let resp = ui.add(
+                                egui::DragValue::new(&mut beam_ratio)
+                                    .speed(0.02)
+                                    .range(1.0..=4.0)
+                                    .fixed_decimals(2)
+                                    .suffix("×"),
+                            );
+                            if resp.changed() {
+                                ratio_changed = true;
+                            }
+                            if resp.drag_stopped() || resp.lost_focus() {
+                                ratio_commit = true;
+                            }
+                            ui.end_row();
+
+                            ui.label("Lamp rot:");
+                            let resp = ui.add(
+                                egui::DragValue::new(&mut beam_rot)
+                                    .speed(1.0)
+                                    .range(-180.0..=180.0)
+                                    .fixed_decimals(0)
+                                    .suffix("°"),
+                            );
+                            if resp.changed() {
+                                rot_changed = true;
+                            }
+                            if resp.drag_stopped() || resp.lost_focus() {
+                                rot_commit = true;
+                            }
+                            ui.end_row();
                         });
 
                     if pos_changed || (pos_commit && (pos != [f.position.x, f.position.y, f.position.z])) {
@@ -483,6 +521,8 @@ impl VizApp {
                                 focus_point: None,
                                 orientation: None,
                                 beam_angle: None,
+                                beam_ratio: None,
+                                beam_rotation: None,
                                 commit: pos_commit,
                             },
                             pos_commit,
@@ -496,9 +536,41 @@ impl VizApp {
                                 focus_point: None,
                                 orientation: Some([yaw, f.orientation.pitch, f.orientation.roll]),
                                 beam_angle: None,
+                                beam_ratio: None,
+                                beam_rotation: None,
                                 commit: yaw_commit,
                             },
                             yaw_commit,
+                        );
+                    }
+                    if ratio_changed || (ratio_commit && (beam_ratio - f.beam_ratio).abs() > 1e-3) {
+                        self.send_throttled(
+                            VizCommand::Set3D {
+                                device_id: sel_id,
+                                position: None,
+                                focus_point: None,
+                                orientation: None,
+                                beam_angle: None,
+                                beam_ratio: Some(beam_ratio),
+                                beam_rotation: None,
+                                commit: ratio_commit,
+                            },
+                            ratio_commit,
+                        );
+                    }
+                    if rot_changed || (rot_commit && (beam_rot - f.beam_rotation).abs() > 1e-3) {
+                        self.send_throttled(
+                            VizCommand::Set3D {
+                                device_id: sel_id,
+                                position: None,
+                                focus_point: None,
+                                orientation: None,
+                                beam_angle: None,
+                                beam_ratio: None,
+                                beam_rotation: Some(beam_rot),
+                                commit: rot_commit,
+                            },
+                            rot_commit,
                         );
                     }
                 }
@@ -727,6 +799,8 @@ impl VizApp {
                             focus_point: None,
                             orientation: None,
                             beam_angle: None,
+                            beam_ratio: None,
+                            beam_rotation: None,
                             commit,
                         },
                         commit,

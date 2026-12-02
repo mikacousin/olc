@@ -34,6 +34,10 @@ pub enum VizCommand {
         orientation: Option<[f32; 3]>,
         #[serde(skip_serializing_if = "Option::is_none")]
         beam_angle: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        beam_ratio: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        beam_rotation: Option<f32>,
         commit: bool,
     },
     SetStage {
@@ -272,6 +276,7 @@ impl SharedState {
                     channel: Some(1),
                     unit: Some(1),
                     name: "Moving Head SL".into(),
+                    model: String::new(),
                     fixture_type: FixtureType::MovingHead,
                     gdtf: None,
                     mode: None,
@@ -281,6 +286,8 @@ impl SharedState {
                     focus_point: Vec3::new(-1.0, 0.0, 0.0),
                     orientation: Orientation::default(),
                     beam_angle: 22.0,
+                    beam_ratio: 1.0,
+                    beam_rotation: 0.0,
                     channels: vec![
                         DmxChannel { channel_type: "intensity".into(), universe: 1, address: 1, ..Default::default() },
                         DmxChannel { channel_type: "red".into(), universe: 1, address: 2, ..Default::default() },
@@ -314,6 +321,7 @@ impl SharedState {
                     channel: Some(2),
                     unit: Some(2),
                     name: "Moving Head SR".into(),
+                    model: String::new(),
                     fixture_type: FixtureType::MovingHead,
                     gdtf: None,
                     mode: None,
@@ -323,6 +331,8 @@ impl SharedState {
                     focus_point: Vec3::new(1.0, 0.0, 0.0),
                     orientation: Orientation::default(),
                     beam_angle: 22.0,
+                    beam_ratio: 1.0,
+                    beam_rotation: 0.0,
                     static_gobo: String::new(),
                     gel: String::new(),
                     gel_color: String::new(),
@@ -341,6 +351,7 @@ impl SharedState {
                     channel: Some(3),
                     unit: Some(3),
                     name: "Front Center".into(),
+                    model: String::new(),
                     fixture_type: FixtureType::LedPar,
                     gdtf: None,
                     mode: None,
@@ -350,6 +361,8 @@ impl SharedState {
                     focus_point: Vec3::new(0.0, 0.0, 0.0),
                     orientation: Orientation::default(),
                     beam_angle: 32.0,
+                    beam_ratio: 1.0,
+                    beam_rotation: 0.0,
                     static_gobo: String::new(),
                     gel: String::new(),
                     gel_color: String::new(),
@@ -366,6 +379,7 @@ impl SharedState {
                     channel: Some(4),
                     unit: Some(4),
                     name: "Douche Jardin".into(),
+                    model: String::new(),
                     fixture_type: FixtureType::Dimmer,
                     gdtf: None,
                     mode: None,
@@ -375,6 +389,8 @@ impl SharedState {
                     focus_point: Vec3::new(-2.5, 0.0, 0.0),
                     orientation: Orientation::default(),
                     beam_angle: 28.0,
+                    beam_ratio: 1.0,
+                    beam_rotation: 0.0,
                     static_gobo: "builtin:breakup".into(),
                     gel: String::new(),
                     gel_color: String::new(),
@@ -606,6 +622,10 @@ pub mod zmq {
         orientation: [f32; 3],
         #[serde(default = "default_beam_angle")]
         beam_angle: f32,
+        #[serde(default = "default_beam_ratio")]
+        beam_ratio: f32,
+        #[serde(default)]
+        beam_rotation: f32,
         #[serde(default)]
         static_gobo: String,
         #[serde(default)]
@@ -624,6 +644,10 @@ pub mod zmq {
 
     fn default_beam_angle() -> f32 {
         25.0
+    }
+
+    fn default_beam_ratio() -> f32 {
+        1.0
     }
 
     fn non_empty(s: String) -> Option<String> {
@@ -647,6 +671,7 @@ pub mod zmq {
                     channel: Some(d.id),
                     unit: None,
                     name,
+                    model: d.model,
                     fixture_type: d.fixture_type,
                     gdtf: non_empty(d.gdtf),
                     mode: non_empty(d.mode),
@@ -667,6 +692,8 @@ pub mod zmq {
                         roll: d.orientation[2],
                     },
                     beam_angle: d.beam_angle,
+                    beam_ratio: d.beam_ratio.clamp(1.0, 4.0),
+                    beam_rotation: d.beam_rotation.clamp(-180.0, 180.0),
                     static_gobo: d.static_gobo,
                     gel: d.gel,
                     gel_color: d.gel_color,
@@ -1142,6 +1169,8 @@ pub mod zmq {
                 focus_point: None,
                 orientation: Some([45.0, 0.0, 0.0]),
                 beam_angle: None,
+                beam_ratio: Some(2.18),
+                beam_rotation: Some(30.0),
                 commit: true,
             };
             let json = serde_json::to_string(&cmd).expect("serialize");
@@ -1149,6 +1178,8 @@ pub mod zmq {
             assert!(json.contains("\"device_id\":12"));
             assert!(json.contains("\"position\":[1.5,-2.0,5.5]"));
             assert!(json.contains("\"orientation\":[45.0,0.0,0.0]"));
+            assert!(json.contains("\"beam_ratio\":2.18"));
+            assert!(json.contains("\"beam_rotation\":30.0"));
             assert!(!json.contains("focus_point"));
             assert!(!json.contains("beam_angle"));
         }
