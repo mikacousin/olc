@@ -241,7 +241,6 @@ class GelSelectionPopover(Gtk.Popover):
     def __init__(self, on_gel_selected: Callable[[str, str], None]) -> None:
         super().__init__()
         self._on_gel_selected = on_gel_selected
-        self._row_gels: dict[Gtk.ListBoxRow, tuple[str, str]] = {}
         self.set_position(Gtk.PositionType.BOTTOM)
         self.set_size_request(320, 360)
 
@@ -272,12 +271,30 @@ class GelSelectionPopover(Gtk.Popover):
         open_btn.connect("clicked", lambda _b: self.select_gel("", ""))
         box.pack_start(open_btn, False, False, 0)
 
+        # Virtualized Gtk.TreeView displays all 1,200+ gels instantaneously with zero
+        # truncation
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self._listbox = Gtk.ListBox()
-        self._listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        self._listbox.connect("row-activated", self._on_row_activated)
-        scroll.add(self._listbox)
+        self._store = Gtk.ListStore(str, str, str)  # code, label, hex_color
+        self._treeview = Gtk.TreeView(model=self._store)
+        self._treeview.set_headers_visible(False)
+        self._treeview.set_activate_on_single_click(True)
+        self._treeview.get_selection().set_mode(Gtk.SelectionMode.SINGLE)
+        self._treeview.connect("row-activated", self._on_row_activated)
+
+        swatch_renderer = Gtk.CellRendererText()
+        swatch_renderer.set_property("width", 22)
+        swatch_col = Gtk.TreeViewColumn("", swatch_renderer)
+        swatch_col.add_attribute(swatch_renderer, "cell-background", 2)
+        self._treeview.append_column(swatch_col)
+
+        label_renderer = Gtk.CellRendererText()
+        label_col = Gtk.TreeViewColumn("", label_renderer)
+        label_col.add_attribute(label_renderer, "text", 1)
+        label_col.set_expand(True)
+        self._treeview.append_column(label_col)
+
+        scroll.add(self._treeview)
         box.pack_start(scroll, True, True, 0)
 
         custom_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
@@ -294,40 +311,23 @@ class GelSelectionPopover(Gtk.Popover):
         self.add(box)
 
     def _populate_list(self) -> None:
-        for child in self._listbox.get_children():
-            child.destroy()
-        self._row_gels.clear()
+        self._treeview.set_model(None)
+        self._store.clear()
 
         query = self._search_entry.get_text().strip()
         mfg = self._mfg_combo.get_active_id() or "All"
-        matches = filter_gels(query=query, manufacturer=mfg)
-        max_rows = 120
-        for gel in matches[:max_rows]:
+        for gel in filter_gels(query=query, manufacturer=mfg):
             r = round(gel.rgb[0] * 255)
             g = round(gel.rgb[1] * 255)
             b = round(gel.rgb[2] * 255)
             hex_col = f"#{r:02x}{g:02x}{b:02x}"
-            row = Gtk.ListBoxRow()
-            self._row_gels[row] = (gel.code, hex_col)
+            self._store.append([gel.code, f"{gel.code} — {gel.name}", hex_col])
 
-            hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            hbox.set_margin_start(6)
-            hbox.set_margin_end(6)
-            hbox.set_margin_top(3)
-            hbox.set_margin_bottom(3)
-
-            swatch = Gtk.Label()
-            swatch.set_markup(f'<span background="{hex_col}">   </span>')
-            lbl = Gtk.Label(label=f"{gel.code} — {gel.name}", xalign=0.0)
-            hbox.pack_start(swatch, False, False, 0)
-            hbox.pack_start(lbl, True, True, 0)
-            row.add(hbox)
-            self._listbox.add(row)
-
-        self._listbox.show_all()
-        first_row = self._listbox.get_row_at_index(0)
-        if first_row is not None:
-            self._listbox.select_row(first_row)
+        self._treeview.set_model(self._store)
+        if len(self._store) > 0:
+            first_path = Gtk.TreePath.new_first()
+            self._treeview.get_selection().select_path(first_path)
+            self._treeview.scroll_to_cell(first_path, None, False, 0.0, 0.0)
 
     def select_gel(self, gel: str, gel_color: str = "") -> None:
         """Close popover and notify callback with chosen gel and hex color."""
@@ -358,19 +358,36 @@ class GelSelectionPopover(Gtk.Popover):
         self._populate_list()
 
     def _on_search_activate(self, _entry: Gtk.SearchEntry) -> None:
-        row = self._listbox.get_selected_row()
-        if row is not None:
-            self._on_row_activated(self._listbox, row)
+        model, tree_iter = self._treeview.get_selection().get_selected()
+        if tree_iter is not None:
+            self.select_gel(model[tree_iter][0], model[tree_iter][2])
 
     def _on_search_key_press(
         self, _entry: Gtk.SearchEntry, event: Gdk.EventKey
     ) -> bool:
-        return _handle_listbox_nav(self._listbox, event.keyval)
+        if event.keyval not in (Gdk.KEY_Down, Gdk.KEY_Up):
+            return False
+        count = len(self._store)
+        if count == 0:
+            return True
+        _model, tree_iter = self._treeview.get_selection().get_selected()
+        cur = self._store.get_path(tree_iter).get_indices()[0] if tree_iter else -1
+        delta = 1 if event.keyval == Gdk.KEY_Down else -1
+        nxt = max(0, min(count - 1, cur + delta))
+        path = Gtk.TreePath.new_from_indices([nxt])
+        self._treeview.get_selection().select_path(path)
+        self._treeview.scroll_to_cell(path, None, False, 0.0, 0.0)
+        return True
 
-    def _on_row_activated(self, _listbox: Gtk.ListBox, row: Gtk.ListBoxRow) -> None:
-        pair = self._row_gels.get(row)
-        if pair is not None:
-            self.select_gel(pair[0], pair[1])
+    def _on_row_activated(
+        self,
+        _treeview: Gtk.TreeView,
+        path: Gtk.TreePath,
+        _column: Gtk.TreeViewColumn,
+    ) -> None:
+        tree_iter = self._store.get_iter(path)
+        if tree_iter is not None:
+            self.select_gel(self._store[tree_iter][0], self._store[tree_iter][2])
 
     def _on_custom_apply_clicked(self, _btn: Gtk.Button) -> None:
         rgba = self._custom_color_btn.get_rgba()

@@ -261,10 +261,21 @@ class ConsoleColorPicker(Gtk.Box):  # pylint: disable=too-many-instance-attribut
         gel_bar.pack_end(self.gel_filter_combo, False, False, 0)
         right_col.pack_start(gel_bar, False, False, 0)
 
-        # Swatchbook Grid inside a dedicated ScrolledWindow
+        # Swatchbook Grid inside a dedicated ScrolledWindow (progressive loading on
+        # scroll; non-overlay scrollbar so it stays visible inside DeviceInspector)
+        self._pending_gels: list[cp.GelSwatch] = []
+        self._loaded_gel_count: int = 0
+        self._gel_search_timer: int = 0
         swatch_scroll = Gtk.ScrolledWindow()
-        swatch_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        swatch_scroll.set_min_content_height(110)
+        swatch_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.ALWAYS)
+        swatch_scroll.set_overlay_scrolling(False)
+        swatch_scroll.set_propagate_natural_height(False)
+        swatch_scroll.set_min_content_height(150)
+        swatch_scroll.set_max_content_height(240)
+        swatch_scroll.set_size_request(-1, 160)
+        swatch_scroll.connect("edge-reached", self._on_swatch_edge_reached)
+        swatch_scroll.get_vadjustment().connect("value-changed", self._on_swatch_scroll)
+        self._swatch_scroll = swatch_scroll
         self.swatch_flow = Gtk.FlowBox()
         self.swatch_flow.set_halign(Gtk.Align.START)
         self.swatch_flow.set_valign(Gtk.Align.START)
@@ -275,6 +286,12 @@ class ConsoleColorPicker(Gtk.Box):  # pylint: disable=too-many-instance-attribut
         self.swatch_flow.set_selection_mode(Gtk.SelectionMode.NONE)
         swatch_scroll.add(self.swatch_flow)
         right_col.pack_start(swatch_scroll, True, True, 0)
+
+        self._more_gels_btn = Gtk.Button(label="Load more gels…")
+        self._more_gels_btn.set_no_show_all(True)
+        self._more_gels_btn.connect("clicked", lambda _b: self._append_next_gel_batch())
+        right_col.pack_start(self._more_gels_btn, False, False, 0)
+
         self._rebuild_swatches()
 
     # -- public ---------------------------------------------------------------
@@ -442,6 +459,8 @@ class ConsoleColorPicker(Gtk.Box):  # pylint: disable=too-many-instance-attribut
         for child in self.swatch_flow.get_children():
             self.swatch_flow.remove(child)
         self.swatch_widgets.clear()
+        self._pending_gels = []
+        self._loaded_gel_count = 0
 
         query = self.gel_search_entry.get_text().strip()
         mode = self.gel_filter_combo.get_active_id() or "quick"
@@ -452,29 +471,74 @@ class ConsoleColorPicker(Gtk.Box):  # pylint: disable=too-many-instance-attribut
                 sw.show_all()
                 self.swatch_flow.add(sw)
                 self.swatch_widgets.append(sw)
+            self._update_swatch_badges()
+            self._update_more_gels_button()
         else:
             mfg = "All" if mode in ("quick", "All") else mode
-            for gel in cp.filter_gels(query=query, manufacturer=mfg)[:120]:
-                tooltip = (
-                    f"{gel.code} · {gel.name} ({gel.manufacturer}) "
-                    f"[{gel.category}, Y={gel.transmission_y:.0f}%]"
-                )
-                sw = _Swatch(
-                    tooltip,
-                    gel.rgb,
-                    self._on_preset,
-                    code=gel.code,
-                    gel=gel,
-                )
-                sw.show_all()
-                self.swatch_flow.add(sw)
-                self.swatch_widgets.append(sw)
+            self._pending_gels = cp.filter_gels(query=query, manufacturer=mfg)
+            self._append_next_gel_batch()
 
-        self._update_swatch_badges()
+        vadj = self._swatch_scroll.get_vadjustment()
+        if vadj is not None:
+            vadj.set_value(0.0)
 
-    def _update_swatch_badges(self) -> None:
+    def _update_more_gels_button(self) -> None:
+        """Show a subtle load-more button whenever additional gels remain."""
+        total = len(self._pending_gels)
+        remaining = total - self._loaded_gel_count
+        if remaining > 0:
+            self._more_gels_btn.set_label(
+                f"Afficher plus ({self._loaded_gel_count} / {total})"
+            )
+            self._more_gels_btn.show()
+        else:
+            self._more_gels_btn.hide()
+
+    def _append_next_gel_batch(self, batch_size: int = 120) -> None:
+        """Append the next slice of pending gels into swatch_flow (infinite scroll)."""
+        if self._loaded_gel_count >= len(self._pending_gels):
+            self._update_more_gels_button()
+            return
+        start = self._loaded_gel_count
+        end = min(start + batch_size, len(self._pending_gels))
+        new_widgets: list[_Swatch] = []
+        for gel in self._pending_gels[start:end]:
+            tooltip = (
+                f"{gel.code} · {gel.name} ({gel.manufacturer}) "
+                f"[{gel.category}, Y={gel.transmission_y:.0f}%]"
+            )
+            sw = _Swatch(
+                tooltip,
+                gel.rgb,
+                self._on_preset,
+                code=gel.code,
+                gel=gel,
+            )
+            sw.show_all()
+            self.swatch_flow.add(sw)
+            self.swatch_widgets.append(sw)
+            new_widgets.append(sw)
+        self._loaded_gel_count = end
+        self._update_swatch_badges(new_widgets)
+        self._update_more_gels_button()
+
+    def _on_swatch_edge_reached(
+        self, _scroll: Gtk.ScrolledWindow, pos: Gtk.PositionType
+    ) -> None:
+        if pos == Gtk.PositionType.BOTTOM:
+            self._append_next_gel_batch()
+
+    def _on_swatch_scroll(self, adj: Gtk.Adjustment) -> None:
+        if self._loaded_gel_count >= len(self._pending_gels):
+            return
+        upper = adj.get_upper()
+        page = adj.get_page_size()
+        if upper > page and (adj.get_value() + page) >= upper * 0.78:
+            self._append_next_gel_batch()
+
+    def _update_swatch_badges(self, widgets: Optional[list[_Swatch]] = None) -> None:
         """Update ΔE feasibility badges on visible gel swatches for Lead profile."""
-        for sw in self.swatch_widgets:
+        for sw in self.swatch_widgets if widgets is None else widgets:
             if sw.gel is None or self._lead_profile is None:
                 sw.set_match_badge(None)
                 continue
@@ -610,10 +674,21 @@ class ConsoleColorPicker(Gtk.Box):  # pylint: disable=too-many-instance-attribut
         if self._on_strategy_changed is not None:
             self._on_strategy_changed(strat)
 
-    def _on_gel_filter_changed(self, _widget: Gtk.Widget) -> None:
+    def _on_gel_filter_changed(self, widget: Gtk.Widget) -> None:
         if self._silent:
             return
+        if self._gel_search_timer:
+            GLib.source_remove(self._gel_search_timer)
+            self._gel_search_timer = 0
+        if widget is self.gel_search_entry:
+            self._gel_search_timer = GLib.timeout_add(80, self._flush_gel_search)
+        else:
+            self._rebuild_swatches()
+
+    def _flush_gel_search(self) -> bool:
+        self._gel_search_timer = 0
         self._rebuild_swatches()
+        return False
 
     def _on_gel_search_activate(self, entry: Gtk.SearchEntry) -> None:
         query = entry.get_text().strip()
