@@ -19,6 +19,8 @@ pub struct ResolvedFixture {
     pub channel_id: Option<u32>,
     pub name: String,
     pub shape: FixtureShape,
+    pub physical_scale: (f32, f32),
+    pub fog_output: f32,
     pub fixture_type: FixtureType,
     pub gdtf: Option<String>,
     pub position: [f32; 3],
@@ -505,11 +507,29 @@ fn evaluate_one(
         .unwrap_or(0.0);
     let gobo_blur_lod = (frost_blur + focus_blur).clamp(0.0, 4.0);
 
+    // 7. Atmospheric machines (Fogger / Hazer): DMX channel 1 drives 3D stage fog, never emits light
+    let is_atmo = f.is_atmospheric();
+    let fog_output = if is_atmo {
+        f.channels
+            .first()
+            .and_then(|ch| {
+                let frame = get_universe(ch.universe)?;
+                let idx = ch.address.saturating_sub(1) as usize;
+                frame.get(idx).map(|&v| v as f32 / 255.0)
+            })
+            .unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let intensity = if is_atmo { 0.0 } else { intensity };
+
     ResolvedFixture {
         id: f.id.clone(),
         channel_id: f.channel,
         name: f.name.clone(),
         shape: f.shape(),
+        physical_scale: f.physical_scale(),
+        fog_output,
         fixture_type: f.fixture_type,
         gdtf: f.gdtf.clone(),
         position: pos,

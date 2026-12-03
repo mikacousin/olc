@@ -1346,7 +1346,7 @@ impl VizApp {
                                     }
                                 }
                             });
-                        } else {
+                        } else if !f.is_atmospheric() {
                             // Conventional fixture: physical rigging aim angles (Tilt / Pan / Throw)
                             let angles = f.rigging_angles();
                             let conv = self.plan_settings.tilt_convention;
@@ -1847,9 +1847,18 @@ impl VizApp {
             self.start_time.elapsed().as_secs_f32(),
             |u| self.source.universe(u),
         );
-        // 3D Pre-focus worklight: softly illuminate selected plot-only fixtures so their beams can be aimed
+        // Atmospheric DMX machines (Fogger / Hazer) dynamically contribute to 3D stage haze
+        let dmx_fog = resolved_vec
+            .iter()
+            .map(|rf| rf.fog_output)
+            .fold(0.0f32, f32::max);
+        stage.fog_density = (self.local_fog + dmx_fog * 0.75).clamp(0.0, 1.0);
+        // 3D Pre-focus worklight: softly illuminate selected plot-only fixtures (not atmospheric)
         for rf in &mut resolved_vec {
-            if rf.channel_id.is_none() && self.selected_fixtures.iter().any(|s| s == &rf.id) {
+            if rf.channel_id.is_none()
+                && !matches!(rf.shape, FixtureShape::Fogger | FixtureShape::Hazer)
+                && self.selected_fixtures.iter().any(|s| s == &rf.id)
+            {
                 rf.intensity = rf.intensity.max(0.35);
             }
         }
@@ -2650,7 +2659,12 @@ fn beam_angle_bounds(f: &viz_core::Fixture) -> (f32, f32, bool) {
         return (lo, hi, (hi - lo) < 0.25);
     }
     match f.shape() {
-        FixtureShape::Par64 | FixtureShape::Blinder4 => (f.beam_angle, f.beam_angle, true),
+        FixtureShape::Par64
+        | FixtureShape::Pinspot
+        | FixtureShape::Cyc
+        | FixtureShape::Blinder4
+        | FixtureShape::Fogger
+        | FixtureShape::Hazer => (f.beam_angle, f.beam_angle, true),
         FixtureShape::Pc => (10.0, 55.0, false),
         FixtureShape::Fresnel => (12.0, 60.0, false),
         FixtureShape::Profile => (16.0, 35.0, false),

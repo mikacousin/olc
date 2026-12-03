@@ -63,6 +63,15 @@ pub struct BeamVertex {
     pub gobo2_uv: [f32; 3], // cos(theta2), sin(theta2), gobo2_layer
 }
 
+fn mat4_scale(sx: f32, sy: f32, sz: f32) -> Mat4 {
+    [
+        [sx, 0.0, 0.0, 0.0],
+        [0.0, sy, 0.0, 0.0],
+        [0.0, 0.0, sz, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+}
+
 fn push_tri(
     out: &mut Vec<FixtureVertex>,
     m: Mat4,
@@ -432,80 +441,160 @@ pub fn build_fixtures_mesh_subset(
                 push_box(&mut verts, yoke_m, [0.010, 0.018, 0.135], [-0.126, 0.0, 0.13], body_color, 0.0);
                 push_box(&mut verts, yoke_m, [0.136, 0.018, 0.012], [0.0, 0.0, 0.27], body_color, 0.0);
             }
-            FixtureShape::Pc => {
-                // Pro 3D PC 1kW theatrical box (0.24×0.24×0.34 m) + top vent hood + vertical yoke + gel frame + convex lens
+            FixtureShape::Pinspot => {
+                // F1 (PAR 36 Pinspot, Ø110mm × L170mm) + rear 6V transformer block + vertical U-yoke
                 let (yoke_m, m) =
                     conventional_yoke_and_head_matrices(f.position, f.direction, f.orientation);
-                // Main housing box
+                push_cylinder_z(
+                    &mut verts,
+                    m,
+                    -0.085,
+                    0.075,
+                    0.055,
+                    0.055,
+                    14,
+                    body_color,
+                    lens_color,
+                    lens_emissive,
+                );
+                // Rear 6V transformer housing
+                push_box(&mut verts, m, [0.044, 0.044, 0.038], [0.0, 0.0, 0.105], body_color, 0.0);
+                // Fine vertical U-yoke
+                push_box(&mut verts, yoke_m, [0.007, 0.012, 0.085], [0.066, 0.0, 0.08], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.007, 0.012, 0.085], [-0.066, 0.0, 0.08], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.073, 0.012, 0.008], [0.0, 0.0, 0.165], body_color, 0.0);
+            }
+            FixtureShape::Pc => {
+                // Pro 3D PC theatrical box (scaled for 500W / 1kW / 2kW) + top vent hood + vertical yoke + gel frame + convex lens
+                let (bs, _) = f.physical_scale;
+                let (yoke_raw, head_raw) =
+                    conventional_yoke_and_head_matrices(f.position, f.direction, f.orientation);
+                let s_m = mat4_scale(bs, bs, bs);
+                let yoke_m = mat4_mul(yoke_raw, s_m);
+                let m = mat4_mul(head_raw, s_m);
                 push_box(&mut verts, m, [0.115, 0.115, 0.16], [0.0, 0.0, 0.02], body_color, 0.0);
-                // Top ventilation hood
                 push_box(&mut verts, m, [0.095, 0.022, 0.12], [0.0, 0.13, 0.04], body_color, 0.0);
-                // Rear focus handle / knob
                 push_box(&mut verts, m, [0.06, 0.014, 0.025], [0.0, -0.02, 0.195], body_color, 0.0);
-                // Protruding square gel frame
                 let fr = 0.115;
                 let bt = 0.011;
                 push_box(&mut verts, m, [fr, bt, 0.008], [0.0, fr - bt, -0.15], body_color, 0.0);
                 push_box(&mut verts, m, [fr, bt, 0.008], [0.0, -(fr - bt), -0.15], body_color, 0.0);
                 push_box(&mut verts, m, [bt, fr, 0.008], [fr - bt, 0.0, -0.15], body_color, 0.0);
                 push_box(&mut verts, m, [bt, fr, 0.008], [-(fr - bt), 0.0, -0.15], body_color, 0.0);
-                // Convex plano-convex lens
                 push_cylinder_z(&mut verts, m, -0.152, -0.125, 0.082, 0.092, 14, body_color, lens_color, lens_emissive);
-                // U-yoke (stays vertical on pipe)
                 push_box(&mut verts, yoke_m, [0.010, 0.016, 0.13], [0.132, 0.0, 0.09], body_color, 0.0);
                 push_box(&mut verts, yoke_m, [0.010, 0.016, 0.13], [-0.132, 0.0, 0.09], body_color, 0.0);
                 push_box(&mut verts, yoke_m, [0.142, 0.016, 0.012], [0.0, 0.0, 0.225], body_color, 0.0);
             }
             FixtureShape::Fresnel => {
-                // Pro 3D Fresnel 1kW (0.26×0.26×0.30 m) + chimney + stepped concentric Fresnel lens + vertical yoke
-                let (yoke_m, m) =
+                // Pro 3D Fresnel (scaled for 1kW / 5kW) + chimney + stepped concentric Fresnel lens + vertical yoke
+                let (bs, _) = f.physical_scale;
+                let (yoke_raw, head_raw) =
                     conventional_yoke_and_head_matrices(f.position, f.direction, f.orientation);
+                let s_m = mat4_scale(bs, bs, bs);
+                let yoke_m = mat4_mul(yoke_raw, s_m);
+                let m = mat4_mul(head_raw, s_m);
                 push_box(&mut verts, m, [0.128, 0.128, 0.14], [0.0, 0.0, 0.01], body_color, 0.0);
-                // Rounded top heat chimney
                 push_box(&mut verts, m, [0.105, 0.026, 0.105], [0.0, 0.145, 0.02], body_color, 0.0);
-                // Gel / barn-door frame
                 let fr = 0.128;
                 let bt = 0.012;
                 push_box(&mut verts, m, [fr, bt, 0.009], [0.0, fr - bt, -0.14], body_color, 0.0);
                 push_box(&mut verts, m, [fr, bt, 0.009], [0.0, -(fr - bt), -0.14], body_color, 0.0);
                 push_box(&mut verts, m, [bt, fr, 0.009], [fr - bt, 0.0, -0.14], body_color, 0.0);
                 push_box(&mut verts, m, [bt, fr, 0.009], [-(fr - bt), 0.0, -0.14], body_color, 0.0);
-                // Stepped concentric Fresnel rings (outer + inner step)
                 push_cylinder_z(&mut verts, m, -0.142, -0.125, 0.098, 0.102, 16, body_color, lens_color, lens_emissive);
                 push_cylinder_z(&mut verts, m, -0.150, -0.138, 0.058, 0.064, 14, body_color, lens_color, lens_emissive);
-                // U-yoke (stays vertical on pipe)
                 push_box(&mut verts, yoke_m, [0.010, 0.016, 0.125], [0.144, 0.0, 0.08], body_color, 0.0);
                 push_box(&mut verts, yoke_m, [0.010, 0.016, 0.125], [-0.144, 0.0, 0.08], body_color, 0.0);
                 push_box(&mut verts, yoke_m, [0.154, 0.016, 0.012], [0.0, 0.0, 0.21], body_color, 0.0);
             }
             FixtureShape::Profile => {
-                // Pro 3D Profile / Découpe 614SX (~0.60 m long): lamp house + shutter gate (4 handles) + zoom barrel + gel frame + vertical yoke
-                let (yoke_m, m) =
+                // Pro 3D Profile / Découpe (613SX/614SX 1kW vs 713SX/714SX 2kW; short vs long barrel) + vertical yoke
+                let (bs, br) = f.physical_scale;
+                let (yoke_raw, head_raw) =
                     conventional_yoke_and_head_matrices(f.position, f.direction, f.orientation);
-                // Rear lamp house cylinder
+                let s_m = mat4_scale(bs, bs, bs);
+                let yoke_m = mat4_mul(yoke_raw, s_m);
+                let m = mat4_mul(head_raw, s_m);
+                let barrel_len = 0.28 * br;
+                let front_z = -0.02 - barrel_len;
                 push_cylinder_z(&mut verts, m, 0.06, 0.26, 0.092, 0.072, 14, body_color, body_color, 0.0);
-                // Rear handle
                 push_box(&mut verts, m, [0.055, 0.014, 0.025], [0.0, 0.0, 0.28], body_color, 0.0);
-                // Central shutter / gobo gate block
                 push_box(&mut verts, m, [0.105, 0.105, 0.05], [0.0, 0.0, 0.02], body_color, 0.0);
-                // 4 protruding shutter blades/handles (left, right, top, bottom)
                 push_box(&mut verts, m, [0.045, 0.012, 0.008], [0.135, 0.0, 0.02], body_color, 0.0);
                 push_box(&mut verts, m, [0.045, 0.012, 0.008], [-0.135, 0.0, 0.02], body_color, 0.0);
                 push_box(&mut verts, m, [0.012, 0.045, 0.008], [0.0, 0.135, 0.02], body_color, 0.0);
                 push_box(&mut verts, m, [0.012, 0.045, 0.008], [0.0, -0.135, 0.02], body_color, 0.0);
-                // Long narrow zoom lens tube extending forward
-                push_cylinder_z(&mut verts, m, -0.30, -0.02, 0.068, 0.082, 14, body_color, lens_color, lens_emissive);
-                // Protruding square gel frame at front tip
+                push_cylinder_z(&mut verts, m, front_z, -0.02, 0.068, 0.082, 14, body_color, lens_color, lens_emissive);
                 let fr = 0.095;
                 let bt = 0.010;
-                push_box(&mut verts, m, [fr, bt, 0.008], [0.0, fr - bt, -0.305], body_color, 0.0);
-                push_box(&mut verts, m, [fr, bt, 0.008], [0.0, -(fr - bt), -0.305], body_color, 0.0);
-                push_box(&mut verts, m, [bt, fr, 0.008], [fr - bt, 0.0, -0.305], body_color, 0.0);
-                push_box(&mut verts, m, [bt, fr, 0.008], [-(fr - bt), 0.0, -0.305], body_color, 0.0);
-                // U-yoke mounted around center of gravity (stays vertical on pipe)
+                push_box(&mut verts, m, [fr, bt, 0.008], [0.0, fr - bt, front_z - 0.005], body_color, 0.0);
+                push_box(&mut verts, m, [fr, bt, 0.008], [0.0, -(fr - bt), front_z - 0.005], body_color, 0.0);
+                push_box(&mut verts, m, [bt, fr, 0.008], [fr - bt, 0.0, front_z - 0.005], body_color, 0.0);
+                push_box(&mut verts, m, [bt, fr, 0.008], [-(fr - bt), 0.0, front_z - 0.005], body_color, 0.0);
                 push_box(&mut verts, yoke_m, [0.010, 0.018, 0.14], [0.125, 0.0, 0.10], body_color, 0.0);
                 push_box(&mut verts, yoke_m, [0.010, 0.018, 0.14], [-0.125, 0.0, 0.10], body_color, 0.0);
                 push_box(&mut verts, yoke_m, [0.135, 0.018, 0.012], [0.0, 0.0, 0.245], body_color, 0.0);
+            }
+            FixtureShape::Cyc => {
+                // Pro 3D Asymmetric Cycliode (ADB ACP 1001 style: 0.44×0.30×0.24 m) + wide reflector + vertical yoke
+                let (yoke_m, m) =
+                    conventional_yoke_and_head_matrices(f.position, f.direction, f.orientation);
+                // Main wide trough body
+                push_box(&mut verts, m, [0.22, 0.14, 0.085], [0.0, 0.0, 0.03], body_color, 0.0);
+                // Asymmetric offset rear reflector hump (+Y side)
+                push_box(&mut verts, m, [0.21, 0.085, 0.065], [0.0, 0.055, 0.115], body_color, 0.0);
+                // Wide glowing asymmetric reflector aperture
+                push_box(&mut verts, m, [0.195, 0.115, 0.010], [0.0, 0.0, -0.056], lens_color, lens_emissive);
+                // Front safety grille bars & gel frame rails
+                push_box(&mut verts, m, [0.225, 0.010, 0.010], [0.0, 0.135, -0.062], body_color, 0.0);
+                push_box(&mut verts, m, [0.225, 0.010, 0.010], [0.0, -0.135, -0.062], body_color, 0.0);
+                push_box(&mut verts, m, [0.20, 0.004, 0.004], [0.0, 0.0, -0.065], body_color, 0.0);
+                // Vertical U-yoke
+                push_box(&mut verts, yoke_m, [0.012, 0.020, 0.14], [0.238, 0.0, 0.10], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.012, 0.020, 0.14], [-0.238, 0.0, 0.10], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.250, 0.020, 0.014], [0.0, 0.0, 0.24], body_color, 0.0);
+            }
+            FixtureShape::Fogger => {
+                // Pro 3D Smoke / Fog machine (0.46×0.28×0.24 m, floor-oriented by yaw, no light beam)
+                let m = mat4_mul(mat4_translation(f.position), orientation_matrix(f.orientation));
+                // Main metal body
+                push_box(&mut verts, m, [0.14, 0.23, 0.11], [0.0, 0.0, 0.11], body_color, 0.0);
+                // Translucent blue-gray fluid tank recessed at rear (-Y)
+                push_box(&mut verts, m, [0.10, 0.065, 0.095], [0.0, -0.145, 0.13], [0.28, 0.48, 0.68], 0.12);
+                // Top carry handle
+                push_box(&mut verts, m, [0.014, 0.11, 0.014], [0.0, 0.02, 0.245], body_color, 0.0);
+                push_box(&mut verts, m, [0.014, 0.014, 0.025], [0.0, -0.08, 0.23], body_color, 0.0);
+                push_box(&mut verts, m, [0.014, 0.014, 0.025], [0.0, 0.12, 0.23], body_color, 0.0);
+                // Front metallic output nozzle (+Y)
+                push_box(&mut verts, m, [0.032, 0.045, 0.032], [0.0, 0.26, 0.12], [0.45, 0.47, 0.50], 0.0);
+                // Status LED (amber when firing fog, subtle green when ready)
+                let (led_c, led_e) = if f.fog_output > 0.05 {
+                    ([0.95, 0.65, 0.15], 0.8 + f.fog_output * 0.6)
+                } else {
+                    ([0.20, 0.75, 0.35], 0.4)
+                };
+                push_box(&mut verts, m, [0.014, 0.008, 0.014], [0.09, 0.232, 0.17], led_c, led_e);
+            }
+            FixtureShape::Hazer => {
+                // Pro 3D Tour Hazer flight-case (0.48×0.36×0.32 m, floor-oriented by yaw, no light beam)
+                let m = mat4_mul(mat4_translation(f.position), orientation_matrix(f.orientation));
+                // Flight-case body
+                push_box(&mut verts, m, [0.24, 0.18, 0.16], [0.0, 0.0, 0.16], body_color, 0.0);
+                // Metallic silver/gray corner rails
+                let rail = [0.42, 0.44, 0.48];
+                push_box(&mut verts, m, [0.245, 0.012, 0.012], [0.0, 0.18, 0.315], rail, 0.0);
+                push_box(&mut verts, m, [0.245, 0.012, 0.012], [0.0, -0.18, 0.315], rail, 0.0);
+                // Front air deflector / vent grille (+Y)
+                push_box(&mut verts, m, [0.16, 0.018, 0.09], [0.0, 0.185, 0.20], [0.10, 0.11, 0.13], 0.0);
+                push_box(&mut verts, m, [0.16, 0.04, 0.008], [0.0, 0.205, 0.26], rail, 0.0);
+                // Status LED (cyan when hazing, subtle green when ready)
+                let (led_c, led_e) = if f.fog_output > 0.05 {
+                    ([0.25, 0.85, 0.95], 0.8 + f.fog_output * 0.6)
+                } else {
+                    ([0.20, 0.75, 0.35], 0.4)
+                };
+                push_box(&mut verts, m, [0.016, 0.008, 0.016], [-0.18, 0.182, 0.26], led_c, led_e);
             }
             FixtureShape::Blinder4 => {
                 // Pro 3D 4-Lite DWE Blinder (0.44×0.44×0.14 m) with 2×2 glowing PAR 36 pods + heavy vertical yoke
@@ -845,6 +934,8 @@ mod tests {
             shutters: Default::default(),
             gobos: Default::default(),
             gobo_blur_lod: 0.0,
+            physical_scale: (1.0, 1.0),
+            fog_output: 0.0,
         }
     }
 
@@ -1044,12 +1135,16 @@ mod tests {
         let gen_count = build_fixtures_mesh(&[generic.clone()], None).len();
 
         for shape in [
+            FixtureShape::Pinspot,
             FixtureShape::Pc,
             FixtureShape::Fresnel,
             FixtureShape::Profile,
+            FixtureShape::Cyc,
             FixtureShape::Blinder4,
             FixtureShape::LedBar,
             FixtureShape::Strobe,
+            FixtureShape::Fogger,
+            FixtureShape::Hazer,
         ] {
             let mut f = generic.clone();
             f.shape = shape;

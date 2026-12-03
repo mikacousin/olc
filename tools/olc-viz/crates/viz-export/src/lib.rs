@@ -597,7 +597,7 @@ fn detect_pipes(fixtures: &[Fixture]) -> Vec<ExportPipe> {
 }
 
 fn fixture_angle_deg(f: &Fixture, proj: PlanProjection) -> f32 {
-    if f.fixture_type == viz_core::FixtureType::MovingHead {
+    if f.fixture_type == viz_core::FixtureType::MovingHead || f.is_atmospheric() {
         return match proj {
             PlanProjection::Top => f.orientation.yaw,
             PlanProjection::Front | PlanProjection::Side => {
@@ -630,6 +630,7 @@ fn draw_symbol<C: VectorCanvas>(
     cy: f32,
     angle_deg: f32,
     r: f32,
+    scale_xy: (f32, f32),
     beam_ratio: f32,
     beam_rot_deg: f32,
     fill: &str,
@@ -638,90 +639,216 @@ fn draw_symbol<C: VectorCanvas>(
         draw_par64_symbol(canvas, cx, cy, angle_deg, r, beam_ratio, beam_rot_deg, fill);
         return;
     }
+    let (body_s, barrel_s) = scale_xy;
     canvas.push_local(cx, cy, angle_deg);
     match shape {
         FixtureShape::Par64 => unreachable!(),
+        FixtureShape::Pinspot => {
+            let s = r * 0.64;
+            let hw = s * 0.50;
+            let rear_cy = -s * 0.22;
+            let front_y = s * 0.72;
+            let mut body = Vec::with_capacity(11);
+            body.push((-hw, front_y));
+            for i in 0..=8 {
+                let theta = std::f32::consts::PI + (i as f32 / 8.0) * std::f32::consts::PI;
+                body.push((theta.cos() * hw, rear_cy + theta.sin() * hw));
+            }
+            body.push((hw, front_y));
+            canvas.polygon(&body, Some(fill), Some(("#1c1e24", 0.35)), true);
+            canvas.local_rect(
+                -s * 0.42,
+                -s * 0.96,
+                s * 0.84,
+                s * 0.38,
+                Some(fill),
+                Some(("#1c1e24", 0.22)),
+            );
+            canvas.local_line(-s * 0.58, front_y, s * 0.58, front_y, "#1c1e24", 0.45);
+        }
         FixtureShape::Pc => {
+            let s = r * body_s;
             canvas.polygon(
                 &[
-                    (-r * 0.58, -r * 0.78),
-                    (r * 0.58, -r * 0.78),
-                    (r * 0.66, r * 0.56),
-                    (-r * 0.66, r * 0.56),
+                    (-s * 0.58, -s * 0.78),
+                    (s * 0.58, -s * 0.78),
+                    (s * 0.66, s * 0.56),
+                    (-s * 0.66, s * 0.56),
                 ],
                 Some(fill),
                 Some(("#1c1e24", 0.35)),
                 true,
             );
-            // Smooth convex lens arc
             let steps = 8usize;
-            let mut prev = (-r * 0.54, r * 0.56);
+            let mut prev = (-s * 0.54, s * 0.56);
             for i in 1..=steps {
                 let t = i as f32 / steps as f32;
                 let cur = (
-                    -r * 0.54 + r * 1.08 * t,
-                    r * 0.56 + (t * std::f32::consts::PI).sin() * r * 0.24,
+                    -s * 0.54 + s * 1.08 * t,
+                    s * 0.56 + (t * std::f32::consts::PI).sin() * s * 0.24,
                 );
                 canvas.local_line(prev.0, prev.1, cur.0, cur.1, "#1c1e24", 0.32);
                 prev = cur;
             }
-            canvas.local_line(-r * 0.76, r * 0.82, r * 0.76, r * 0.82, "#1c1e24", 0.45);
+            canvas.local_line(-s * 0.76, s * 0.82, s * 0.76, s * 0.82, "#1c1e24", 0.45);
         }
         FixtureShape::Fresnel => {
+            let s = r * body_s;
             canvas.local_rect(
-                -r * 0.66,
-                -r * 0.72,
-                r * 1.32,
-                r * 1.34,
+                -s * 0.66,
+                -s * 0.72,
+                s * 1.32,
+                s * 1.34,
                 Some(fill),
                 Some(("#1c1e24", 0.35)),
             );
-            for (y_off, half_w) in [(0.14f32, 0.50f32), (0.34, 0.40), (0.52, 0.26)] {
+            let rings: &[(f32, f32)] = if body_s > 1.25 {
+                &[(0.02, 0.54), (0.20, 0.46), (0.38, 0.36), (0.54, 0.22)]
+            } else {
+                &[(0.14, 0.50), (0.34, 0.40), (0.52, 0.26)]
+            };
+            for &(y_off, half_w) in rings {
                 canvas.local_line(
-                    -r * half_w,
-                    r * y_off,
-                    r * half_w,
-                    r * y_off,
+                    -s * half_w,
+                    s * y_off,
+                    s * half_w,
+                    s * y_off,
                     "#1c1e24",
                     0.22,
                 );
             }
-            canvas.local_line(-r * 0.80, r * 0.78, r * 0.80, r * 0.78, "#1c1e24", 0.45);
+            canvas.local_line(-s * 0.80, s * 0.78, s * 0.80, s * 0.78, "#1c1e24", 0.45);
         }
         FixtureShape::Profile => {
+            let bs = r * body_s;
+            let barrel_tip = 0.14 + 0.88 * barrel_s;
             canvas.polygon(
                 &[
-                    (-r * 0.42, -r * 1.05),
-                    (r * 0.42, -r * 1.05),
-                    (r * 0.56, -r * 0.18),
-                    (-r * 0.56, -r * 0.18),
+                    (-bs * 0.42, -bs * 1.05),
+                    (bs * 0.42, -bs * 1.05),
+                    (bs * 0.56, -bs * 0.18),
+                    (-bs * 0.56, -bs * 0.18),
                 ],
                 Some(fill),
                 Some(("#1c1e24", 0.35)),
                 true,
             );
             canvas.local_rect(
-                -r * 0.58,
-                -r * 0.18,
-                r * 1.16,
-                r * 0.32,
+                -bs * 0.58,
+                -bs * 0.18,
+                bs * 1.16,
+                bs * 0.32,
                 Some(fill),
                 Some(("#1c1e24", 0.35)),
             );
-            canvas.local_line(-r * 0.84, -r * 0.02, -r * 0.58, -r * 0.02, "#1c1e24", 0.30);
-            canvas.local_line(r * 0.58, -r * 0.02, r * 0.84, -r * 0.02, "#1c1e24", 0.30);
+            canvas.local_line(-bs * 0.84, -bs * 0.02, -bs * 0.58, -bs * 0.02, "#1c1e24", 0.30);
+            canvas.local_line(bs * 0.58, -bs * 0.02, bs * 0.84, -bs * 0.02, "#1c1e24", 0.30);
             canvas.polygon(
                 &[
-                    (-r * 0.38, r * 0.14),
-                    (r * 0.38, r * 0.14),
-                    (r * 0.34, r * 1.02),
-                    (-r * 0.34, r * 1.02),
+                    (-bs * 0.38, bs * 0.14),
+                    (bs * 0.38, bs * 0.14),
+                    (bs * 0.34, bs * barrel_tip),
+                    (-bs * 0.34, bs * barrel_tip),
                 ],
                 Some(fill),
                 Some(("#1c1e24", 0.35)),
                 true,
             );
-            canvas.local_line(-r * 0.54, r * 1.08, r * 0.54, r * 1.08, "#1c1e24", 0.45);
+            canvas.local_line(
+                -bs * 0.54,
+                bs * (barrel_tip + 0.06),
+                bs * 0.54,
+                bs * (barrel_tip + 0.06),
+                "#1c1e24",
+                0.45,
+            );
+        }
+        FixtureShape::Cyc => {
+            let steps = 8usize;
+            let mut body = Vec::with_capacity(steps + 3);
+            body.push((-r * 1.05, r * 0.48));
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                let lx = -1.05 + 2.10 * t;
+                let ly = -0.34 - (t * std::f32::consts::PI).sin() * 0.28;
+                body.push((r * lx, r * ly));
+            }
+            body.push((r * 1.05, r * 0.48));
+            canvas.polygon(&body, Some(fill), Some(("#1c1e24", 0.35)), true);
+            for y_off in [-0.14f32, 0.08, 0.28] {
+                canvas.local_line(-r * 0.88, r * y_off, r * 0.88, r * y_off, "#1c1e24", 0.22);
+            }
+            canvas.local_line(-r * 1.12, r * 0.54, r * 1.12, r * 0.54, "#1c1e24", 0.45);
+        }
+        FixtureShape::Fogger => {
+            canvas.local_rect(
+                -r * 0.62,
+                -r * 0.92,
+                r * 1.24,
+                r * 1.50,
+                Some(fill),
+                Some(("#1c1e24", 0.35)),
+            );
+            canvas.local_rect(
+                -r * 0.46,
+                -r * 0.82,
+                r * 0.92,
+                r * 0.54,
+                Some(fill),
+                Some(("#1c1e24", 0.22)),
+            );
+            canvas.polygon(
+                &[
+                    (-r * 0.24, r * 0.58),
+                    (r * 0.24, r * 0.58),
+                    (r * 0.14, r * 0.86),
+                    (-r * 0.14, r * 0.86),
+                ],
+                Some(fill),
+                Some(("#1c1e24", 0.32)),
+                true,
+            );
+            for dx in [-0.30f32, 0.0, 0.30] {
+                canvas.local_line(
+                    r * dx * 0.5,
+                    r * 0.94,
+                    r * (dx + 0.08),
+                    r * 1.12,
+                    "#1c1e24",
+                    0.22,
+                );
+                canvas.local_line(
+                    r * (dx + 0.08),
+                    r * 1.12,
+                    r * (dx - 0.06),
+                    r * 1.30,
+                    "#1c1e24",
+                    0.22,
+                );
+            }
+        }
+        FixtureShape::Hazer => {
+            canvas.local_rect(
+                -r * 0.76,
+                -r * 0.76,
+                r * 1.52,
+                r * 1.40,
+                Some(fill),
+                Some(("#1c1e24", 0.35)),
+            );
+            canvas.local_rect(
+                -r * 0.52,
+                -r * 0.10,
+                r * 1.04,
+                r * 0.58,
+                Some(fill),
+                Some(("#1c1e24", 0.22)),
+            );
+            canvas.local_line(-r * 0.64, r * 0.64, r * 0.64, r * 0.64, "#1c1e24", 0.45);
+            for y_off in [0.84f32, 1.02, 1.20] {
+                let w = 0.38 + (y_off - 0.84) * 0.55;
+                canvas.local_line(-r * w, r * y_off, r * w, r * y_off, "#1c1e24", 0.22);
+            }
         }
         FixtureShape::Blinder4 => {
             canvas.local_rect(
@@ -1158,6 +1285,7 @@ fn draw_plan_sheet<C: VectorCanvas>(
                 cy,
                 angle,
                 sym_r,
+                f.physical_scale(),
                 f.beam_ratio,
                 f.beam_rotation,
                 fill,
@@ -1324,7 +1452,7 @@ fn draw_plan_sheet<C: VectorCanvas>(
             }
             entry.count += 1;
         }
-        let rows: Vec<_> = grouped.into_iter().take(14).collect();
+        let rows: Vec<_> = grouped.into_iter().take(18).collect();
         let row_h = 4.2f32;
         let sum_h = 7.0 + rows.len() as f32 * row_h + 2.0;
         let sum_y = (tb_y - sum_h - 2.0).max(margin + 2.0);
@@ -1367,6 +1495,7 @@ fn draw_plan_sheet<C: VectorCanvas>(
                     ry - 0.8,
                     0.0,
                     1.2,
+                    (1.0, 1.0),
                     1.0,
                     0.0,
                     "#e8ebf0",
@@ -1768,12 +1897,22 @@ mod tests {
         let base = patch.fixtures[0].clone();
         patch.fixtures.clear();
         let specs = [
+            ("PC 500W", FixtureType::Dimmer, FixtureShape::Pc),
             ("PC 1kW", FixtureType::Dimmer, FixtureShape::Pc),
+            ("PC 2kW", FixtureType::Dimmer, FixtureShape::Pc),
             ("Fresnel 1kW", FixtureType::Dimmer, FixtureShape::Fresnel),
+            ("Fresnel 5kW", FixtureType::Dimmer, FixtureShape::Fresnel),
+            ("Cycliode ACP 1001", FixtureType::Dimmer, FixtureShape::Cyc),
+            ("Profile 613SX", FixtureType::Dimmer, FixtureShape::Profile),
             ("Profile 614SX", FixtureType::Dimmer, FixtureShape::Profile),
+            ("Profile 713SX", FixtureType::Dimmer, FixtureShape::Profile),
+            ("Profile 714SX", FixtureType::Dimmer, FixtureShape::Profile),
+            ("F1 (PAR 36)", FixtureType::Dimmer, FixtureShape::Pinspot),
             ("Blinder 4-Lite", FixtureType::Dimmer, FixtureShape::Blinder4),
             ("LED Bar RGBW", FixtureType::LedPar, FixtureShape::LedBar),
             ("Strobe", FixtureType::Strobe, FixtureShape::Strobe),
+            ("Fog Machine", FixtureType::Generic, FixtureShape::Fogger),
+            ("Hazer", FixtureType::Generic, FixtureShape::Hazer),
         ];
         for (i, (model, ftype, expected_shape)) in specs.iter().enumerate() {
             let mut f = base.clone();

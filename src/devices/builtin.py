@@ -452,12 +452,26 @@ def create_par64_definition(lamp: str = "CP62") -> FixtureDefinition:
 
 
 _THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, float, float, str]] = {
+    "PC 500W": (
+        24.0,
+        10.0,
+        55.0,
+        1.0,
+        "500W Plano-Convex compact theatrical spotlight (10°–55°)",
+    ),
     "PC 1kW": (
         26.0,
         10.0,
         55.0,
         1.0,
         "1000W Plano-Convex theatrical spotlight (10°–55°)",
+    ),
+    "PC 2kW": (
+        28.0,
+        8.0,
+        60.0,
+        1.0,
+        "2000W Plano-Convex theatrical spotlight (8°–60°)",
     ),
     "Fresnel 1kW": (
         36.0,
@@ -466,12 +480,54 @@ _THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, float, float, str]] = {
         1.0,
         "1000W Fresnel soft-edge theatrical spotlight (12°–60°)",
     ),
+    "Fresnel 5kW": (
+        38.0,
+        12.0,
+        62.0,
+        1.0,
+        "5000W Fresnel studio/theatrical spotlight Ø300mm (12°–62°)",
+    ),
+    "Cycliode ACP 1001": (
+        85.0,
+        85.0,
+        85.0,
+        1.50,
+        "1000W R7s asymmetric cyclorama flood (ADB ACP 1001 style)",
+    ),
+    "Profile 613SX": (
+        38.0,
+        28.0,
+        54.0,
+        1.0,
+        "1000W Ellipsoidal / Profile short-throw zoom (28°–54°)",
+    ),
     "Profile 614SX": (
         22.0,
         16.0,
         35.0,
         1.0,
         "1000W Ellipsoidal / Profile zoom (16°–35°)",
+    ),
+    "Profile 713SX": (
+        38.0,
+        29.0,
+        50.0,
+        1.0,
+        "2000W Ellipsoidal / Profile short-throw zoom (29°–50°)",
+    ),
+    "Profile 714SX": (
+        24.0,
+        16.0,
+        35.0,
+        1.0,
+        "2000W Ellipsoidal / Profile long-throw zoom (16°–35°)",
+    ),
+    "F1 (PAR 36)": (
+        6.0,
+        6.0,
+        6.0,
+        1.0,
+        "PAR 36 Pinspot 6V/30W narrow-beam spotlight (6°)",
     ),
     "Blinder 4-Lite": (
         60.0,
@@ -604,6 +660,87 @@ def create_strobe_definition() -> FixtureDefinition:
     )
 
 
+def create_fog_machine_definition() -> FixtureDefinition:
+    """Create a built-in DMX Smoke / Fog Machine fixture definition."""
+    mode_1ch = DmxModeDefinition(
+        name="1-ch (Output)",
+        channel_defs=[
+            ChannelDefinition(
+                channel_type=ChannelType.GENERIC,
+                offset=0,
+                label="Fog Output",
+                default_value=0,
+                highlight_value=0,
+            ),
+        ],
+        description="1-channel smoke/fog machine (Output)",
+    )
+    mode_2ch = DmxModeDefinition(
+        name="2-ch (Output+Fan)",
+        channel_defs=[
+            ChannelDefinition(
+                channel_type=ChannelType.GENERIC,
+                offset=0,
+                label="Fog Output",
+                default_value=0,
+                highlight_value=0,
+            ),
+            ChannelDefinition(
+                channel_type=ChannelType.GENERIC,
+                offset=1,
+                label="Fan",
+                default_value=0,
+                highlight_value=0,
+            ),
+        ],
+        description="2-channel smoke/fog machine (Output + Fan)",
+    )
+    return FixtureDefinition(
+        manufacturer="Generic",
+        model="Fog Machine",
+        fixture_type=FixtureType.GENERIC,
+        dmx_modes=[mode_1ch, mode_2ch],
+        notes="DMX Smoke / Fog Machine (Machine à fumée)",
+        is_builtin=True,
+        default_beam_angle=0.0,
+        default_beam_ratio=1.0,
+    )
+
+
+def create_hazer_definition() -> FixtureDefinition:
+    """Create a built-in DMX Hazer (Machine à brouillard) fixture definition."""
+    mode_2ch = DmxModeDefinition(
+        name="2-ch (Haze+Fan)",
+        channel_defs=[
+            ChannelDefinition(
+                channel_type=ChannelType.GENERIC,
+                offset=0,
+                label="Haze",
+                default_value=0,
+                highlight_value=0,
+            ),
+            ChannelDefinition(
+                channel_type=ChannelType.GENERIC,
+                offset=1,
+                label="Fan",
+                default_value=0,
+                highlight_value=0,
+            ),
+        ],
+        description="2-channel tour hazer (Haze + Fan)",
+    )
+    return FixtureDefinition(
+        manufacturer="Generic",
+        model="Hazer",
+        fixture_type=FixtureType.GENERIC,
+        dmx_modes=[mode_2ch],
+        notes="DMX Tour Hazer (Machine à brouillard)",
+        is_builtin=True,
+        default_beam_angle=0.0,
+        default_beam_ratio=1.0,
+    )
+
+
 def populate_builtin_library(
     library: FixtureLibrary | None = None,
 ) -> FixtureLibrary:
@@ -620,6 +757,8 @@ def populate_builtin_library(
     lib.register(create_rgba_definition())
     lib.register(create_led_bar_definition())
     lib.register(create_strobe_definition())
+    lib.register(create_fog_machine_definition())
+    lib.register(create_hazer_definition())
     lib.register(create_moving_head_definition())
     lib.register(create_cmy_definition())
     load_user_fixtures(lib)

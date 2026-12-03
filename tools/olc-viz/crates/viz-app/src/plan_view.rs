@@ -670,7 +670,7 @@ impl PlanPalette {
 /// Moving heads always reflect their physical base mounting (`orientation.yaw`),
 /// never their `focus_point`, so the plot matches real-world truss orientation.
 fn fixture_plan_angle(f: &Fixture, proj: PlanProjection) -> f32 {
-    if f.fixture_type == viz_core::FixtureType::MovingHead {
+    if f.fixture_type == viz_core::FixtureType::MovingHead || f.is_atmospheric() {
         return match proj {
             PlanProjection::Top => f.orientation.yaw.to_radians(),
             PlanProjection::Front | PlanProjection::Side => {
@@ -712,102 +712,223 @@ fn draw_fixture_symbol(
     center: egui::Pos2,
     angle: f32,
     size: f32,
+    scale_xy: (f32, f32),
     beam_ratio: f32,
     beam_rot_deg: f32,
     fill: egui::Color32,
     stroke: egui::Stroke,
 ) {
+    let (body_s, barrel_s) = scale_xy;
     let thin = egui::Stroke::new((stroke.width * 0.65).max(0.7), stroke.color);
     let bold = egui::Stroke::new(stroke.width + 0.8, stroke.color);
     match shape {
         FixtureShape::Par64 => {
             draw_par64_symbol(painter, center, angle, size, beam_ratio, beam_rot_deg, fill, stroke);
         }
+        FixtureShape::Pinspot => {
+            // Compact F1 (PAR 36 Pinspot): small rounded can (~0.62× PAR 64) + rear 6V transformer block
+            let s = size * 0.64;
+            let hw = 0.50f32;
+            let rear_cy = -0.22f32;
+            let front_y = 0.72f32;
+            let mut body = Vec::with_capacity(11);
+            body.push(rot_pt(center, [-hw, front_y], angle, s));
+            for i in 0..=8 {
+                let theta = std::f32::consts::PI + (i as f32 / 8.0) * std::f32::consts::PI;
+                body.push(rot_pt(
+                    center,
+                    [theta.cos() * hw, rear_cy + theta.sin() * hw],
+                    angle,
+                    s,
+                ));
+            }
+            body.push(rot_pt(center, [hw, front_y], angle, s));
+            painter.add(egui::Shape::convex_polygon(body, fill, stroke));
+            // Rear 6V transformer box
+            let tx = vec![
+                rot_pt(center, [-0.42, -0.96], angle, s),
+                rot_pt(center, [0.42, -0.96], angle, s),
+                rot_pt(center, [0.42, -0.58], angle, s),
+                rot_pt(center, [-0.42, -0.58], angle, s),
+            ];
+            painter.add(egui::Shape::convex_polygon(tx, fill, thin));
+            // Front lens collar
+            let f0 = rot_pt(center, [-0.58, front_y], angle, s);
+            let f1 = rot_pt(center, [0.58, front_y], angle, s);
+            painter.line_segment([f0, f1], bold);
+        }
         FixtureShape::Pc => {
-            // USITT/DIN PC: compact rectangular/tapered body + protruding gel frame + smooth convex front arc
+            // USITT/DIN PC (scaled by wattage: 500W / 1kW / 2kW)
+            let s = size * body_s;
             let body = vec![
-                rot_pt(center, [-0.58, -0.78], angle, size),
-                rot_pt(center, [0.58, -0.78], angle, size),
-                rot_pt(center, [0.66, 0.56], angle, size),
-                rot_pt(center, [-0.66, 0.56], angle, size),
+                rot_pt(center, [-0.58, -0.78], angle, s),
+                rot_pt(center, [0.58, -0.78], angle, s),
+                rot_pt(center, [0.66, 0.56], angle, s),
+                rot_pt(center, [-0.66, 0.56], angle, s),
             ];
             painter.add(egui::Shape::convex_polygon(body, fill, stroke));
-            // Smooth convex lens arc at front
             let steps = 8usize;
-            let mut prev = rot_pt(center, [-0.54, 0.56], angle, size);
+            let mut prev = rot_pt(center, [-0.54, 0.56], angle, s);
             for i in 1..=steps {
                 let t = i as f32 / steps as f32;
                 let lx = -0.54 + 1.08 * t;
                 let ly = 0.56 + (t * std::f32::consts::PI).sin() * 0.24;
-                let cur = rot_pt(center, [lx, ly], angle, size);
+                let cur = rot_pt(center, [lx, ly], angle, s);
                 painter.line_segment([prev, cur], stroke);
                 prev = cur;
             }
-            // Protruding gel-frame bar
-            let f0 = rot_pt(center, [-0.76, 0.82], angle, size);
-            let f1 = rot_pt(center, [0.76, 0.82], angle, size);
+            let f0 = rot_pt(center, [-0.76, 0.82], angle, s);
+            let f1 = rot_pt(center, [0.76, 0.82], angle, s);
             painter.line_segment([f0, f1], bold);
-            // Plano-convex lens base line
-            let c0 = rot_pt(center, [-0.54, 0.56], angle, size);
-            let c1 = rot_pt(center, [0.54, 0.56], angle, size);
+            let c0 = rot_pt(center, [-0.54, 0.56], angle, s);
+            let c1 = rot_pt(center, [0.54, 0.56], angle, s);
             painter.line_segment([c0, c1], thin);
         }
         FixtureShape::Fresnel => {
-            // USITT/DIN Fresnel: wider rectangular box + 3 stepped concentric bars + gel-frame bar
+            // USITT/DIN Fresnel (scaled by wattage: 1kW / 5kW)
+            let s = size * body_s;
             let body = vec![
-                rot_pt(center, [-0.66, -0.72], angle, size),
-                rot_pt(center, [0.66, -0.72], angle, size),
-                rot_pt(center, [0.66, 0.62], angle, size),
-                rot_pt(center, [-0.66, 0.62], angle, size),
+                rot_pt(center, [-0.66, -0.72], angle, s),
+                rot_pt(center, [0.66, -0.72], angle, s),
+                rot_pt(center, [0.66, 0.62], angle, s),
+                rot_pt(center, [-0.66, 0.62], angle, s),
             ];
             painter.add(egui::Shape::convex_polygon(body, fill, stroke));
-            // Iconic 3 stepped concentric Fresnel lines inside front face
-            for (y_off, half_w) in [(0.14f32, 0.50f32), (0.34, 0.40), (0.52, 0.26)] {
-                let p0 = rot_pt(center, [-half_w, y_off], angle, size);
-                let p1 = rot_pt(center, [half_w, y_off], angle, size);
+            let rings: &[(f32, f32)] = if body_s > 1.25 {
+                &[(0.02, 0.54), (0.20, 0.46), (0.38, 0.36), (0.54, 0.22)]
+            } else {
+                &[(0.14, 0.50), (0.34, 0.40), (0.52, 0.26)]
+            };
+            for &(y_off, half_w) in rings {
+                let p0 = rot_pt(center, [-half_w, y_off], angle, s);
+                let p1 = rot_pt(center, [half_w, y_off], angle, s);
                 painter.line_segment([p0, p1], thin);
             }
-            // Protruding gel-frame / barn-door bar
-            let f0 = rot_pt(center, [-0.80, 0.78], angle, size);
-            let f1 = rot_pt(center, [0.80, 0.78], angle, size);
+            let f0 = rot_pt(center, [-0.80, 0.78], angle, s);
+            let f1 = rot_pt(center, [0.80, 0.78], angle, s);
             painter.line_segment([f0, f1], bold);
         }
         FixtureShape::Profile => {
-            // USITT/DIN Profile / Découpe: rear lamp house + wider central shutter gate (with side wings) + long zoom tube
+            // USITT/DIN Profile / Découpe (613SX/614SX 1kW vs 713SX/714SX 2kW; short vs long barrel)
+            let bs = size * body_s;
+            let barrel_tip = 0.14 + 0.88 * barrel_s;
             let rear = vec![
-                rot_pt(center, [-0.42, -1.05], angle, size),
-                rot_pt(center, [0.42, -1.05], angle, size),
-                rot_pt(center, [0.56, -0.18], angle, size),
-                rot_pt(center, [-0.56, -0.18], angle, size),
+                rot_pt(center, [-0.42, -1.05], angle, bs),
+                rot_pt(center, [0.42, -1.05], angle, bs),
+                rot_pt(center, [0.56, -0.18], angle, bs),
+                rot_pt(center, [-0.56, -0.18], angle, bs),
             ];
             painter.add(egui::Shape::convex_polygon(rear, fill, stroke));
-            // Central shutter/gobo gate
             let gate = vec![
-                rot_pt(center, [-0.58, -0.18], angle, size),
-                rot_pt(center, [0.58, -0.18], angle, size),
-                rot_pt(center, [0.58, 0.14], angle, size),
-                rot_pt(center, [-0.58, 0.14], angle, size),
+                rot_pt(center, [-0.58, -0.18], angle, bs),
+                rot_pt(center, [0.58, -0.18], angle, bs),
+                rot_pt(center, [0.58, 0.14], angle, bs),
+                rot_pt(center, [-0.58, 0.14], angle, bs),
             ];
             painter.add(egui::Shape::convex_polygon(gate, fill, stroke));
-            // Side shutter handles
-            let sl0 = rot_pt(center, [-0.84, -0.02], angle, size);
-            let sl1 = rot_pt(center, [-0.58, -0.02], angle, size);
-            let sr0 = rot_pt(center, [0.58, -0.02], angle, size);
-            let sr1 = rot_pt(center, [0.84, -0.02], angle, size);
+            let sl0 = rot_pt(center, [-0.84, -0.02], angle, bs);
+            let sl1 = rot_pt(center, [-0.58, -0.02], angle, bs);
+            let sr0 = rot_pt(center, [0.58, -0.02], angle, bs);
+            let sr1 = rot_pt(center, [0.84, -0.02], angle, bs);
             painter.line_segment([sl0, sl1], stroke);
             painter.line_segment([sr0, sr1], stroke);
-            // Narrow elongated zoom barrel extending forward
             let barrel = vec![
-                rot_pt(center, [-0.38, 0.14], angle, size),
-                rot_pt(center, [0.38, 0.14], angle, size),
-                rot_pt(center, [0.34, 1.02], angle, size),
-                rot_pt(center, [-0.34, 1.02], angle, size),
+                rot_pt(center, [-0.38, 0.14], angle, bs),
+                rot_pt(center, [0.38, 0.14], angle, bs),
+                rot_pt(center, [0.34, barrel_tip], angle, bs),
+                rot_pt(center, [-0.34, barrel_tip], angle, bs),
             ];
             painter.add(egui::Shape::convex_polygon(barrel, fill, stroke));
-            // Protruding gel-frame bar at front tip
-            let g0 = rot_pt(center, [-0.54, 1.08], angle, size);
-            let g1 = rot_pt(center, [0.54, 1.08], angle, size);
+            let g0 = rot_pt(center, [-0.54, barrel_tip + 0.06], angle, bs);
+            let g1 = rot_pt(center, [0.54, barrel_tip + 0.06], angle, bs);
             painter.line_segment([g0, g1], bold);
+        }
+        FixtureShape::Cyc => {
+            // Pro asymmetric Cycliode (ADB ACP 1001 style): wide trough + curved parabolic rear + asymmetric reflector ribs
+            let steps = 8usize;
+            let mut body = Vec::with_capacity(steps + 3);
+            body.push(rot_pt(center, [-1.05, 0.48], angle, size));
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                let lx = -1.05 + 2.10 * t;
+                let ly = -0.34 - (t * std::f32::consts::PI).sin() * 0.28;
+                body.push(rot_pt(center, [lx, ly], angle, size));
+            }
+            body.push(rot_pt(center, [1.05, 0.48], angle, size));
+            painter.add(egui::Shape::convex_polygon(body, fill, stroke));
+            // Asymmetric internal reflector lines
+            for y_off in [-0.14f32, 0.08, 0.28] {
+                let p0 = rot_pt(center, [-0.88, y_off], angle, size);
+                let p1 = rot_pt(center, [0.88, y_off], angle, size);
+                painter.line_segment([p0, p1], thin);
+            }
+            // Bold front aperture / gel frame
+            let f0 = rot_pt(center, [-1.12, 0.54], angle, size);
+            let f1 = rot_pt(center, [1.12, 0.54], angle, size);
+            painter.line_segment([f0, f1], bold);
+        }
+        FixtureShape::Fogger => {
+            // Pro Smoke / Fog machine: rectangular chassis + rear fluid tank + front nozzle + 3 wavy plumes
+            let body = vec![
+                rot_pt(center, [-0.62, -0.92], angle, size),
+                rot_pt(center, [0.62, -0.92], angle, size),
+                rot_pt(center, [0.62, 0.58], angle, size),
+                rot_pt(center, [-0.62, 0.58], angle, size),
+            ];
+            painter.add(egui::Shape::convex_polygon(body, fill, stroke));
+            // Rear fluid tank compartment
+            let tank = vec![
+                rot_pt(center, [-0.46, -0.82], angle, size),
+                rot_pt(center, [0.46, -0.82], angle, size),
+                rot_pt(center, [0.46, -0.28], angle, size),
+                rot_pt(center, [-0.46, -0.28], angle, size),
+            ];
+            painter.add(egui::Shape::convex_polygon(tank, fill, thin));
+            // Front tapered nozzle
+            let nozzle = vec![
+                rot_pt(center, [-0.24, 0.58], angle, size),
+                rot_pt(center, [0.24, 0.58], angle, size),
+                rot_pt(center, [0.14, 0.86], angle, size),
+                rot_pt(center, [-0.14, 0.86], angle, size),
+            ];
+            painter.add(egui::Shape::convex_polygon(nozzle, fill, stroke));
+            // 3 wavy smoke plumes ahead of nozzle
+            for dx in [-0.30f32, 0.0, 0.30] {
+                let p0 = rot_pt(center, [dx * 0.5, 0.94], angle, size);
+                let p1 = rot_pt(center, [dx + 0.08, 1.12], angle, size);
+                let p2 = rot_pt(center, [dx - 0.06, 1.30], angle, size);
+                painter.line_segment([p0, p1], thin);
+                painter.line_segment([p1, p2], thin);
+            }
+        }
+        FixtureShape::Hazer => {
+            // Pro Tour Hazer flight-case: compact square case + angled front vent louver + fine mist lines
+            let body = vec![
+                rot_pt(center, [-0.76, -0.76], angle, size),
+                rot_pt(center, [0.76, -0.76], angle, size),
+                rot_pt(center, [0.76, 0.64], angle, size),
+                rot_pt(center, [-0.76, 0.64], angle, size),
+            ];
+            painter.add(egui::Shape::convex_polygon(body, fill, stroke));
+            // Inner flight-case rim / fan grille
+            let grille = vec![
+                rot_pt(center, [-0.52, -0.10], angle, size),
+                rot_pt(center, [0.52, -0.10], angle, size),
+                rot_pt(center, [0.52, 0.48], angle, size),
+                rot_pt(center, [-0.52, 0.48], angle, size),
+            ];
+            painter.add(egui::Shape::convex_polygon(grille, fill, thin));
+            // Angled front air deflector
+            let d0 = rot_pt(center, [-0.64, 0.64], angle, size);
+            let d1 = rot_pt(center, [0.64, 0.64], angle, size);
+            painter.line_segment([d0, d1], bold);
+            // 3 parallel fine mist dashes ahead of deflector
+            for y_off in [0.84f32, 1.02, 1.20] {
+                let w = 0.38 + (y_off - 0.84) * 0.55;
+                let m0 = rot_pt(center, [-w, y_off], angle, size);
+                let m1 = rot_pt(center, [w, y_off], angle, size);
+                painter.line_segment([m0, m1], thin);
+            }
         }
         FixtureShape::Blinder4 => {
             // Pro 4-Lite Blinder: wide flat housing divided into 4 PAR-36 cells + thick front face
@@ -1688,7 +1809,7 @@ pub fn show_plan_2d(
             egui::Stroke::new(1.2, pal.symbol_stroke)
         };
         let angle = fixture_plan_angle(f, proj);
-        let mut clearance = sym_size;
+        let clearance;
         let gdtf_fp = if settings.use_gdtf_symbols {
             f.gdtf.as_deref().and_then(|g| {
                 let cache_key = (g.to_string(), proj_cache_idx(proj));
@@ -1730,12 +1851,15 @@ pub fn show_plan_2d(
                 painter.add(egui::Shape::convex_polygon(vec![l, tip, r], stroke.color, stroke));
             }
         } else {
+            let pscale = f.physical_scale();
+            clearance = sym_size * pscale.0.max(1.0);
             draw_fixture_symbol(
                 &painter,
                 f.shape(),
                 pos,
                 angle,
                 sym_size,
+                pscale,
                 f.beam_ratio,
                 f.beam_rotation,
                 fill,
@@ -1913,6 +2037,7 @@ pub fn show_plan_2d(
                     icon_c,
                     0.0,
                     5.0,
+                    (1.0, 1.0),
                     1.0,
                     0.0,
                     pal.symbol_fill,

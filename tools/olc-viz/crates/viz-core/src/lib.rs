@@ -215,12 +215,16 @@ pub enum FixtureShape {
     #[default]
     Generic,
     Par64,
+    Pinspot,
     Pc,
     Fresnel,
     Profile,
+    Cyc,
     Blinder4,
     LedBar,
     Strobe,
+    Fogger,
+    Hazer,
     LedPar,
     MovingHead,
     Laser,
@@ -239,13 +243,28 @@ impl Fixture {
         let m = self.model.to_ascii_lowercase();
         let n = self.name.to_ascii_lowercase();
         let has = |kw: &str| m.contains(kw) || n.contains(kw);
+        if has("hazer") || has("haze") || has("brouillard") || has("tour hazer") {
+            return FixtureShape::Hazer;
+        }
+        if has("fog") || has("smoke") || has("fumée") || has("fumee") {
+            return FixtureShape::Fogger;
+        }
+        if has("par 36") || has("par36") || has("pinspot") || m.starts_with("f1") || n.starts_with("f1") || has(" f1") {
+            return FixtureShape::Pinspot;
+        }
         if has("par 64") || has("par64") {
             return FixtureShape::Par64;
+        }
+        if has("cycliode") || has("cyc") || has("acp 1001") || has("acp1001") || has("horizon") {
+            return FixtureShape::Cyc;
         }
         if has("profile")
             || has("decoupe")
             || has("découpe")
+            || has("613")
             || has("614")
+            || has("713")
+            || has("714")
             || has("ers")
             || has("source four")
         {
@@ -254,7 +273,9 @@ impl Fixture {
         if has("fresnel") {
             return FixtureShape::Fresnel;
         }
-        if has("pc 1kw")
+        if has("pc 500")
+            || has("pc 1kw")
+            || has("pc 2kw")
             || has("pc ")
             || m == "pc"
             || n == "pc"
@@ -278,6 +299,54 @@ impl Fixture {
             FixtureType::Dimmer | FixtureType::Generic => FixtureShape::Generic,
             FixtureType::MovingHead | FixtureType::Laser => unreachable!(),
         }
+    }
+
+    /// Physical `(body_scale, barrel_scale)` multiplier relative to the nominal 1kW model.
+    /// Reflects wattage/focal-length size differences (PC 500W/1kW/2kW, Fresnel 1kW/5kW,
+    /// Profile 613SX/614SX/713SX/714SX).
+    pub fn physical_scale(&self) -> (f32, f32) {
+        let m = self.model.to_ascii_lowercase();
+        let n = self.name.to_ascii_lowercase();
+        let has = |kw: &str| m.contains(kw) || n.contains(kw);
+        match self.shape() {
+            FixtureShape::Pc => {
+                if has("500") {
+                    (0.78, 0.78)
+                } else if has("2kw") || has("2000") || has("2 kw") {
+                    (1.28, 1.28)
+                } else {
+                    (1.0, 1.0)
+                }
+            }
+            FixtureShape::Fresnel => {
+                if has("5kw") || has("5000") || has("5 kw") {
+                    (1.48, 1.48)
+                } else if has("2kw") || has("2000") || has("2 kw") {
+                    (1.25, 1.25)
+                } else if has("500") || has("650") {
+                    (0.80, 0.80)
+                } else {
+                    (1.0, 1.0)
+                }
+            }
+            FixtureShape::Profile => {
+                if has("714") {
+                    (1.22, 1.15)
+                } else if has("713") {
+                    (1.22, 0.85)
+                } else if has("613") {
+                    (1.0, 0.72)
+                } else {
+                    (1.0, 1.0)
+                }
+            }
+            _ => (1.0, 1.0),
+        }
+    }
+
+    /// True when this fixture is an atmospheric effects machine (no light beam).
+    pub fn is_atmospheric(&self) -> bool {
+        matches!(self.shape(), FixtureShape::Fogger | FixtureShape::Hazer)
     }
 
     /// True when this fixture represents a PAR 64 canister (by model or label).
