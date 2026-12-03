@@ -788,7 +788,7 @@ class CoreApplication(EventDispatcher):
         self.lightshow.plot_fixtures.pop(idx)
         self.lightshow.set_modified()
         self.publish_patch()
-        self.emit("patch.changed", None)
+        self.emit("patch.changed")
         return {"ok": True, "channel": channel, "uid": uid}
 
     def _viz_plot_assign_batch(
@@ -866,7 +866,7 @@ class CoreApplication(EventDispatcher):
         ]
         self.lightshow.set_modified()
         self.publish_patch()
-        self.emit("patch.changed", None)
+        self.emit("patch.changed")
         return {
             "ok": True,
             "assigned": [[u, c] for u, c in plan],
