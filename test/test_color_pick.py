@@ -721,10 +721,20 @@ def test_gel_library_sorted_naturally() -> None:
         < rosco_codes.index("R119")
         < rosco_codes.index("R3202")
     )
+
+    def _num_val(num: str) -> int:
+        digits = "".join(ch for ch in num if ch.isdigit())
+        return int(digits) if digits else 0
+
     keys = [
-        (g.manufacturer.casefold(), int(g.number), g.code.casefold()) for g in all_gels
+        (g.manufacturer.casefold(), _num_val(g.number), g.code.casefold())
+        for g in all_gels
     ]
     assert keys == sorted(keys)
+    assert len(all_gels) >= 1000
+    assert {"Lee", "Rosco", "E-Colour+", "GAM", "Apollo", "Permacolor"}.issubset(
+        set(cp.GEL_MANUFACTURERS)
+    )
 
 
 def test_evaluate_gel_feasibility_on_profiles() -> None:

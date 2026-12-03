@@ -57,6 +57,7 @@ from .conversions import (
 )
 from .gels import (
     GEL_LIBRARY,
+    GEL_MANUFACTURERS,
     GelSwatch,
     classify_match,
     evaluate_gel_for_profile,
@@ -145,6 +146,7 @@ __all__ = [
     "render_hs_disc",
     # Gels
     "GEL_LIBRARY",
+    "GEL_MANUFACTURERS",
     "GelSwatch",
     "classify_match",
     "evaluate_gel_for_profile",

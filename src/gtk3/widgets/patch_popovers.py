@@ -22,7 +22,7 @@ from typing import Callable
 
 from gi.repository import Gdk, Gtk
 
-from olc.devices.color_pick.gels import filter_gels
+from olc.devices.color_pick.gels import GEL_MANUFACTURERS, filter_gels
 
 if typing.TYPE_CHECKING:
     from olc.devices.device import LightingDevice
@@ -261,8 +261,8 @@ class GelSelectionPopover(Gtk.Popover):
 
         self._mfg_combo = Gtk.ComboBoxText()
         self._mfg_combo.append("All", _("All"))
-        self._mfg_combo.append("Lee", "Lee")
-        self._mfg_combo.append("Rosco", "Rosco")
+        for mfg_name in GEL_MANUFACTURERS:
+            self._mfg_combo.append(mfg_name, mfg_name)
         self._mfg_combo.set_active_id("All")
         self._mfg_combo.connect("changed", self._on_filter_changed)
         search_row.pack_start(self._mfg_combo, False, False, 0)
@@ -300,7 +300,9 @@ class GelSelectionPopover(Gtk.Popover):
 
         query = self._search_entry.get_text().strip()
         mfg = self._mfg_combo.get_active_id() or "All"
-        for gel in filter_gels(query=query, manufacturer=mfg):
+        matches = filter_gels(query=query, manufacturer=mfg)
+        max_rows = 120
+        for gel in matches[:max_rows]:
             r = round(gel.rgb[0] * 255)
             g = round(gel.rgb[1] * 255)
             b = round(gel.rgb[2] * 255)

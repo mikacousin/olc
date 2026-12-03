@@ -253,8 +253,8 @@ class ConsoleColorPicker(Gtk.Box):  # pylint: disable=too-many-instance-attribut
         self.gel_filter_combo = Gtk.ComboBoxText()
         self.gel_filter_combo.append("quick", "Quick")
         self.gel_filter_combo.append("All", "All Gels")
-        self.gel_filter_combo.append("Lee", "Lee")
-        self.gel_filter_combo.append("Rosco", "Rosco")
+        for mfg_name in cp.GEL_MANUFACTURERS:
+            self.gel_filter_combo.append(mfg_name, mfg_name)
         self.gel_filter_combo.set_active_id("quick")
         self.gel_filter_combo.connect("changed", self._on_gel_filter_changed)
         gel_bar.pack_start(self.gel_search_entry, True, True, 0)
@@ -454,7 +454,7 @@ class ConsoleColorPicker(Gtk.Box):  # pylint: disable=too-many-instance-attribut
                 self.swatch_widgets.append(sw)
         else:
             mfg = "All" if mode in ("quick", "All") else mode
-            for gel in cp.filter_gels(query=query, manufacturer=mfg):
+            for gel in cp.filter_gels(query=query, manufacturer=mfg)[:120]:
                 tooltip = (
                     f"{gel.code} · {gel.name} ({gel.manufacturer}) "
                     f"[{gel.category}, Y={gel.transmission_y:.0f}%]"
