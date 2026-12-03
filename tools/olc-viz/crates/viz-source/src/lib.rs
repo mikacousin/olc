@@ -40,6 +40,8 @@ pub enum VizCommand {
         beam_rotation: Option<f32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         shutters: Option<viz_core::Shutters>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        gel: Option<String>,
         commit: bool,
     },
     SetStage {
@@ -1408,6 +1410,7 @@ pub mod zmq {
                 beam_ratio: Some(2.18),
                 beam_rotation: Some(30.0),
                 shutters: None,
+                gel: None,
                 commit: true,
             };
             let json = serde_json::to_string(&cmd).expect("serialize");

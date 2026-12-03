@@ -487,12 +487,28 @@ class CoreApplication(EventDispatcher):
             if "shutters" in payload:
                 kwargs_3d["shutters"] = payload["shutters"]
                 kwargs_3d["has_shutters"] = True
+            has_gel = "gel" in payload and payload["gel"] is not None
+            new_gel = str(payload["gel"]).strip() if has_gel else ""
 
             def _do_3d() -> dict[str, typing.Any]:
-                self.action_registry.execute("device.set_3d", device_id, **kwargs_3d)
+                if len(kwargs_3d) > 1:
+                    self.action_registry.execute(
+                        "device.set_3d", device_id, **kwargs_3d
+                    )
                 dev = self.lightshow.patch.devices.get(device_id)
                 if dev is None:
                     return {"ok": False, "error": f"Unknown device {device_id}"}
+                if has_gel:
+                    from olc.devices.color_pick.gels import (  # pylint: disable=import-outside-toplevel
+                        resolve_gel_hex,
+                    )
+
+                    dev.gel = new_gel
+                    dev.gel_color = resolve_gel_hex(new_gel) if new_gel else ""
+                    if commit:
+                        self.lightshow.set_modified()
+                    self.publish_patch()
+                    self.emit("patch.changed")
                 return {
                     "ok": True,
                     "position": list(dev.position),
@@ -501,6 +517,8 @@ class CoreApplication(EventDispatcher):
                     "beam_angle": float(dev.beam_angle),
                     "beam_ratio": float(dev.beam_ratio),
                     "beam_rotation": float(dev.beam_rotation),
+                    "gel": dev.gel,
+                    "gel_color": dev.gel_color,
                 }
 
             return self._run_viz_action(_do_3d)

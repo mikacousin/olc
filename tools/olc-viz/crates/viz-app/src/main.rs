@@ -10,6 +10,7 @@ use plan_view::{
     AlignAxis, AutoNumberOrder, DistributeAxis, PlanAction, PlanCamera, PlanInteractionState,
     PlanProjection, PlanSettings, PlanTool, SnapStep,
 };
+use viz_core::gels::{filter_gels as filter_gel_catalog, lookup_gel, GEL_MANUFACTURERS};
 use viz_core::{
     focus_point_from_rigging_angles, FixtureModelQuality, FixtureShape, Paper, Shutters,
     TiltConvention, DMX_CHANNELS,
@@ -66,6 +67,9 @@ struct VizApp {
     export_last_dir: Option<PathBuf>,
     export_save_rx: Option<mpsc::Receiver<Result<Option<PathBuf>, String>>>,
     export_status: Option<(bool, String)>,
+    gel_picker_open: bool,
+    gel_picker_query: String,
+    gel_picker_mfg: String,
     selected_fixtures: Vec<String>,
     insert_catalog_idx: usize,
     catalog_filter: String,
@@ -114,6 +118,9 @@ impl VizApp {
             export_last_dir: None,
             export_save_rx: None,
             export_status: None,
+            gel_picker_open: false,
+            gel_picker_query: String::new(),
+            gel_picker_mfg: "All".to_string(),
             selected_fixtures: Vec::new(),
             insert_catalog_idx: 0,
             catalog_filter: String::new(),
@@ -548,6 +555,7 @@ impl VizApp {
                         beam_ratio,
                         beam_rotation,
                         shutters: None,
+                        gel: None,
                         commit,
                     },
                     commit,
@@ -593,6 +601,7 @@ impl VizApp {
                     beam_ratio: None,
                     beam_rotation: None,
                     shutters: Some(shutters),
+                    gel: None,
                     commit,
                 },
                 commit,
@@ -617,6 +626,40 @@ impl VizApp {
                 },
                 commit,
             );
+        }
+    }
+
+    fn send_fixture_gel(&mut self, f: &viz_core::Fixture, gel: String) {
+        if let Some(ch) = f.channel {
+            self.source.send_command(VizCommand::Set3D {
+                device_id: ch,
+                position: None,
+                focus_point: None,
+                orientation: None,
+                beam_angle: None,
+                beam_ratio: None,
+                beam_rotation: None,
+                shutters: None,
+                gel: Some(gel),
+                commit: true,
+            });
+        } else if let Some(uid) = f.plot_uid() {
+            self.source.send_command(VizCommand::PlotUpdate {
+                uid: uid.to_string(),
+                position: None,
+                focus_point: None,
+                orientation: None,
+                beam_angle: None,
+                beam_ratio: None,
+                beam_rotation: None,
+                shutters: None,
+                label: None,
+                gel: Some(gel),
+                manufacturer: None,
+                model: None,
+                mode: None,
+                commit: true,
+            });
         }
     }
 
@@ -879,28 +922,22 @@ impl VizApp {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.batch_gel_buf)
                             .hint_text("L201")
-                            .desired_width(60.0),
+                            .desired_width(54.0),
                     );
-                    if ui.button("Set").clicked() {
-                        for (uid, _) in &plot_items {
-                            self.source.send_command(VizCommand::PlotUpdate {
-                                uid: uid.clone(),
-                                position: None,
-                                focus_point: None,
-                                orientation: None,
-                                beam_angle: None,
-                                beam_ratio: None,
-                                beam_rotation: None,
-                                shutters: None,
-                                label: None,
-                                gel: Some(self.batch_gel_buf.clone()),
-                                manufacturer: None,
-                                model: None,
-                                mode: None,
-                                commit: true,
-                            });
+                    ui.horizontal(|ui| {
+                        if ui.button("Set").clicked() {
+                            for f in &selected_list {
+                                self.send_fixture_gel(f, self.batch_gel_buf.clone());
+                            }
                         }
-                    }
+                        if ui
+                            .small_button("Pick")
+                            .on_hover_text("Open Gel Swatchbook (1,270 filters)")
+                            .clicked()
+                        {
+                            self.gel_picker_open = true;
+                        }
+                    });
                     ui.end_row();
 
                     ui.label("Ratio:");
@@ -1161,18 +1198,75 @@ impl VizApp {
                                         label_commit = true;
                                     }
                                     ui.end_row();
+                                }
 
-                                    ui.label("Gel:");
+                                ui.label("Gel:");
+                                ui.horizontal(|ui| {
+                                    let swatch_col = lookup_gel(&self.oip_gel_buf)
+                                        .map(|g| {
+                                            egui::Color32::from_rgb(g.rgb[0], g.rgb[1], g.rgb[2])
+                                        })
+                                        .or_else(|| {
+                                            (!f.gel_color.is_empty()).then(|| {
+                                                let rgb =
+                                                    viz_render::math::parse_hex_color(&f.gel_color);
+                                                egui::Color32::from_rgb(
+                                                    (rgb[0] * 255.0) as u8,
+                                                    (rgb[1] * 255.0) as u8,
+                                                    (rgb[2] * 255.0) as u8,
+                                                )
+                                            })
+                                        });
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(16.0, 16.0),
+                                        egui::Sense::click(),
+                                    );
+                                    let fill = swatch_col
+                                        .unwrap_or(egui::Color32::from_rgb(40, 42, 48));
+                                    ui.painter().rect_filled(rect, 2.0, fill);
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        2.0,
+                                        egui::Stroke::new(1.0, egui::Color32::from_gray(120)),
+                                        egui::StrokeKind::Middle,
+                                    );
+                                    if resp
+                                        .on_hover_text("Click to open Gel Swatchbook")
+                                        .clicked()
+                                    {
+                                        self.gel_picker_open = true;
+                                    }
+
                                     let r = ui.add(
                                         egui::TextEdit::singleline(&mut self.oip_gel_buf)
-                                            .hint_text("L201, R02…")
-                                            .desired_width(125.0),
+                                            .hint_text("L201…")
+                                            .desired_width(58.0),
                                     );
-                                    if r.lost_focus() && self.oip_gel_buf != f.gel {
+                                    if (r.lost_focus()
+                                        || (r.has_focus()
+                                            && ui.input(|i| i.key_pressed(egui::Key::Enter))))
+                                        && self.oip_gel_buf != f.gel
+                                    {
                                         gel_commit = true;
                                     }
-                                    ui.end_row();
-                                }
+                                    if ui
+                                        .small_button("Pick")
+                                        .on_hover_text("Open Gel Swatchbook (1,270 filters)")
+                                        .clicked()
+                                    {
+                                        self.gel_picker_open = true;
+                                    }
+                                    if !self.oip_gel_buf.is_empty()
+                                        && ui
+                                            .small_button("×")
+                                            .on_hover_text("Clear gel (Open white)")
+                                            .clicked()
+                                    {
+                                        self.oip_gel_buf.clear();
+                                        gel_commit = true;
+                                    }
+                                });
+                                ui.end_row();
 
                                 for (label, idx) in [("X:", 0usize), ("Y:", 1), ("Z:", 2)] {
                                     ui.label(label);
@@ -1716,8 +1810,11 @@ impl VizApp {
                 if shutters_changed || shutters_commit {
                     self.send_fixture_shutters(&f, shutters, shutters_commit);
                 }
+                if gel_commit {
+                    self.send_fixture_gel(&f, self.oip_gel_buf.clone());
+                }
                 if let Some(uid) = f.plot_uid() {
-                    if label_commit || gel_commit {
+                    if label_commit {
                         self.source.send_command(VizCommand::PlotUpdate {
                             uid: uid.to_string(),
                             position: None,
@@ -1727,8 +1824,8 @@ impl VizApp {
                             beam_ratio: None,
                             beam_rotation: None,
                             shutters: None,
-                            label: label_commit.then(|| self.oip_label_buf.clone()),
-                            gel: gel_commit.then(|| self.oip_gel_buf.clone()),
+                            label: Some(self.oip_label_buf.clone()),
+                            gel: None,
                             manufacturer: None,
                             model: None,
                             mode: None,
@@ -2322,6 +2419,108 @@ impl VizApp {
         self.export_dialog_open = open && self.export_dialog_open;
     }
 
+    fn gel_picker_dialog(&mut self, ctx: &egui::Context) {
+        if !self.gel_picker_open {
+            return;
+        }
+        let mut open = self.gel_picker_open;
+        let mut chosen_gel: Option<String> = None;
+
+        egui::Window::new("Gel Swatchbook")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([360.0, 440.0])
+            .min_size([300.0, 280.0])
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.gel_picker_query)
+                            .hint_text("Search L201, R80, Congo, Frost…")
+                            .desired_width(210.0),
+                    );
+                    if !self.gel_picker_query.is_empty() && ui.small_button("×").clicked() {
+                        self.gel_picker_query.clear();
+                    }
+                    if ui
+                        .button("Open")
+                        .on_hover_text("Clear gel (Open white)")
+                        .clicked()
+                    {
+                        chosen_gel = Some(String::new());
+                    }
+                });
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut self.gel_picker_mfg, "All".to_string(), "All");
+                    for &mfg in GEL_MANUFACTURERS {
+                        ui.selectable_value(&mut self.gel_picker_mfg, mfg.to_string(), mfg);
+                    }
+                });
+
+                let matches = filter_gel_catalog(&self.gel_picker_query, &self.gel_picker_mfg);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} gels  (click to apply to {} selected)",
+                        matches.len(),
+                        self.selected_fixtures.len()
+                    ))
+                    .small()
+                    .weak(),
+                );
+                ui.separator();
+
+                let row_h = 22.0;
+                egui::ScrollArea::vertical()
+                    .id_salt("gel_picker_scroll")
+                    .auto_shrink([false, false])
+                    .show_rows(ui, row_h, matches.len(), |ui, row_range| {
+                        for gel in &matches[row_range] {
+                            ui.horizontal(|ui| {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(22.0, 14.0),
+                                    egui::Sense::hover(),
+                                );
+                                let color =
+                                    egui::Color32::from_rgb(gel.rgb[0], gel.rgb[1], gel.rgb[2]);
+                                ui.painter().rect_filled(rect, 2.0, color);
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    2.0,
+                                    egui::Stroke::new(0.8, egui::Color32::from_gray(110)),
+                                    egui::StrokeKind::Middle,
+                                );
+                                let label = format!(
+                                    "{} — {}  ({:.0}%)",
+                                    gel.code, gel.name, gel.transmission_y
+                                );
+                                if ui
+                                    .selectable_label(self.oip_gel_buf == gel.code, label)
+                                    .clicked()
+                                {
+                                    chosen_gel = Some(gel.code.clone());
+                                }
+                            });
+                        }
+                    });
+            });
+
+        if let Some(code) = chosen_gel {
+            let patch = self.source.patch();
+            let targets: Vec<viz_core::Fixture> = self
+                .selected_fixtures
+                .iter()
+                .filter_map(|id| patch.fixtures.iter().find(|f| &f.id == id).cloned())
+                .collect();
+            for f in &targets {
+                self.send_fixture_gel(f, code.clone());
+            }
+            self.oip_gel_buf = code.clone();
+            self.batch_gel_buf = code;
+        }
+        self.gel_picker_open = open;
+    }
+
     fn levels(&self, ui: &mut egui::Ui) {
         let Some(frame) = self.source.universe(self.selected_universe) else {
             ui.label("Waiting for data…");
@@ -2380,6 +2579,7 @@ impl eframe::App for VizApp {
             egui::CentralPanel::default().show(ui, |ui| self.levels(ui));
         }
         self.export_svg_dialog(ui.ctx());
+        self.gel_picker_dialog(ui.ctx());
         // Levels arrive continuously: repaint at ~30 Hz.
         ui.ctx().request_repaint_after(Duration::from_millis(33));
     }

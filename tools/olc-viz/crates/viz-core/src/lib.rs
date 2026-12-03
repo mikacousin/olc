@@ -4,6 +4,8 @@
 //! Units: meters and degrees everywhere; conversion only at boundaries
 //! (MVR import in millimeters, plan export according to scale).
 
+pub mod gels;
+
 use serde::{Deserialize, Serialize};
 
 /// Number of channels in a DMX universe.
