@@ -314,10 +314,7 @@ class PatchChannelsTab(Gtk.Box):
                 swatch_renderer = Gtk.CellRendererText()
                 swatch_renderer.set_fixed_size(14, -1)
                 column.pack_start(swatch_renderer, False)
-                column.add_attribute(swatch_renderer, "cell-background", COL_GEL_BG)
-                column.add_attribute(
-                    swatch_renderer, "cell-background-set", COL_GEL_BG_SET
-                )
+                column.set_cell_data_func(swatch_renderer, self._gel_swatch_data_func)
                 column.pack_start(renderer, True)
                 column.add_attribute(renderer, "text", col_idx)
                 column.add_attribute(renderer, "foreground", COL_COLOR)
@@ -403,6 +400,20 @@ class PatchChannelsTab(Gtk.Box):
                 else 0
             )
             self.select_row_index(target_idx)
+
+    @staticmethod
+    def _gel_swatch_data_func(
+        _column: Gtk.TreeViewColumn,
+        cell: Gtk.CellRenderer,
+        model: Gtk.TreeModel,
+        treeiter: Gtk.TreeIter,
+        _data: object = None,
+    ) -> None:
+        """Render gel color swatch only when a gel is defined (avoid black box)."""
+        if bool(model.get_value(treeiter, COL_GEL_BG_SET)):
+            cell.set_property("cell-background", model.get_value(treeiter, COL_GEL_BG))
+        else:
+            cell.set_property("cell-background-set", False)
 
     @staticmethod
     def _gel_row_values(dev: Optional[LightingDevice]) -> tuple[str, str, bool]:

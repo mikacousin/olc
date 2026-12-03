@@ -265,7 +265,6 @@ class ConsoleColorPicker(Gtk.Box):  # pylint: disable=too-many-instance-attribut
         # scroll; non-overlay scrollbar so it stays visible inside DeviceInspector)
         self._pending_gels: list[cp.GelSwatch] = []
         self._loaded_gel_count: int = 0
-        self._gel_search_timer: int = 0
         swatch_scroll = Gtk.ScrolledWindow()
         swatch_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.ALWAYS)
         swatch_scroll.set_overlay_scrolling(False)
@@ -674,21 +673,10 @@ class ConsoleColorPicker(Gtk.Box):  # pylint: disable=too-many-instance-attribut
         if self._on_strategy_changed is not None:
             self._on_strategy_changed(strat)
 
-    def _on_gel_filter_changed(self, widget: Gtk.Widget) -> None:
+    def _on_gel_filter_changed(self, _widget: Gtk.Widget) -> None:
         if self._silent:
             return
-        if self._gel_search_timer:
-            GLib.source_remove(self._gel_search_timer)
-            self._gel_search_timer = 0
-        if widget is self.gel_search_entry:
-            self._gel_search_timer = GLib.timeout_add(80, self._flush_gel_search)
-        else:
-            self._rebuild_swatches()
-
-    def _flush_gel_search(self) -> bool:
-        self._gel_search_timer = 0
         self._rebuild_swatches()
-        return False
 
     def _on_gel_search_activate(self, entry: Gtk.SearchEntry) -> None:
         query = entry.get_text().strip()
