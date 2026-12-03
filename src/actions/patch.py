@@ -907,10 +907,202 @@ class PatchSetDevicePanTiltOptionsAction(Action):
         self._apply_options(self.invert_pan, self.invert_tilt, self.swap_pan_tilt)
 
 
+def plan_batch_patch(  # pylint: disable=too-many-arguments, too-many-positional-arguments
+    start_device_id: int,
+    quantity: int,
+    footprint: int,
+    universe: int,
+    start_address: int,
+    offset: int,
+    label: str = "",
+) -> list[tuple[int, int, int, str]]:
+    """Compute ``(device_id, universe, address, item_label)`` tuples for a batch patch.
+
+    Follows console patch-offset convention: ``offset`` is the total DMX step
+    between consecutive fixture start addresses (min = ``footprint``).
+    When ``address + footprint - 1 > 512``, wraps to ``universe + 1, address 1``.
+    When ``universe <= 0`` or ``start_address <= 0``, returns unpatched entries.
+    """
+    qty = max(1, int(quantity))
+    fp = max(1, int(footprint))
+    step = max(fp, int(offset)) if int(offset) > 0 else fp
+    unpatched = universe <= 0 or start_address <= 0
+    cur_u = int(universe)
+    cur_a = int(start_address)
+    base_lbl = label.strip()
+    plan: list[tuple[int, int, int, str]] = []
+
+    for i in range(qty):
+        dev_id = int(start_device_id) + i
+        item_lbl = f"{base_lbl} {i + 1}" if (base_lbl and qty > 1) else base_lbl
+        if unpatched:
+            plan.append((dev_id, 0, 0, item_lbl))
+        else:
+            if cur_a + fp - 1 > 512:
+                cur_u += 1
+                cur_a = 1
+            plan.append((dev_id, cur_u, cur_a, item_lbl))
+            cur_a += step
+    return plan
+
+
+class PatchDevicesBatchAction(Action):  # pylint: disable=too-many-instance-attributes
+    """Atomic undoable action to patch multiple identical fixtures with DMX offset."""
+
+    name = "patch.devices_batch"
+    history_label = _("Patch devices")
+    can_undo = True
+
+    def __init__(self, app: CoreApplication) -> None:
+        super().__init__(app)
+        self.start_device_id: int = 1
+        self.quantity: int = 1
+        self.fixture_def: typing.Optional[FixtureDefinition] = None
+        self.universe: int = 1
+        self.address: int = 1
+        self.offset: int = 1
+        self.mode_name: typing.Optional[str] = None
+        self.label: str = ""
+        self.curve_id: int = 0
+        self.force: bool = False
+        self._created_ids: list[int] = []
+        self._saved_devices: dict[int, dict[str, typing.Any]] = {}
+
+    def configure(  # pylint: disable=too-many-arguments, too-many-positional-arguments
+        self,
+        start_device_id: int,
+        quantity: int,
+        fixture_def: FixtureDefinition,
+        universe: int,
+        address: int,
+        offset: int = 0,
+        mode_name: typing.Optional[str] = None,
+        label: str = "",
+        curve_id: int = 0,
+        force: bool = False,
+    ) -> None:
+        """Configure batch fixture patching parameters."""
+        self.start_device_id = int(start_device_id)
+        self.quantity = max(1, int(quantity))
+        self.fixture_def = fixture_def
+        self.universe = int(universe)
+        self.address = int(address)
+        self.offset = int(offset)
+        self.mode_name = mode_name
+        self.label = label
+        self.curve_id = int(curve_id)
+        self.force = bool(force)
+
+    def _build_plan(self) -> list[tuple[int, int, int, str]]:
+        if self.fixture_def is None:
+            return []
+        mode = (
+            self.fixture_def.get_mode(self.mode_name)
+            if self.mode_name
+            else self.fixture_def.default_mode()
+        )
+        return plan_batch_patch(
+            start_device_id=self.start_device_id,
+            quantity=self.quantity,
+            footprint=mode.footprint(),
+            universe=self.universe,
+            start_address=self.address,
+            offset=self.offset,
+            label=self.label,
+        )
+
+    def execute(self) -> None:
+        """Patch all planned devices in one atomic undoable step."""
+        if self.fixture_def is None:
+            return
+        patch = self.app.lightshow.patch
+        mode = (
+            self.fixture_def.get_mode(self.mode_name)
+            if self.mode_name
+            else self.fixture_def.default_mode()
+        )
+        fp = mode.footprint()
+        plan = self._build_plan()
+
+        self._created_ids = [item[0] for item in plan]
+        self._saved_devices = {}
+
+        # Snapshot any existing devices that will be replaced or collided with
+        for dev_id, univ, addr, _lbl in plan:
+            existing = patch.get_device(dev_id)
+            if existing is not None and dev_id not in self._saved_devices:
+                self._saved_devices[dev_id] = existing.to_dict()
+            if univ > 0 and addr > 0:
+                for _cu, _ca, occ_id in patch.check_collision(
+                    univ, addr, fp, ignore_device_id=dev_id
+                ):
+                    occ_dev = patch.get_device(occ_id)
+                    if occ_dev is not None and occ_id not in self._saved_devices:
+                        self._saved_devices[occ_id] = occ_dev.to_dict()
+
+        for dev_id, univ, addr, item_lbl in plan:
+            if univ <= 0 or addr <= 0:
+                dev = self.fixture_def.instantiate(
+                    fixture_id=dev_id,
+                    label=item_lbl or f"{self.fixture_def.model} {dev_id}",
+                    universe=1,
+                    address=1,
+                    mode_name=self.mode_name,
+                )
+                for ch_obj in dev.channels:
+                    ch_obj.universe = 0
+                    ch_obj.address = 0
+                patch.restore_device(dev)
+            else:
+                dev = patch.patch_device(
+                    device_id=dev_id,
+                    fixture_def=self.fixture_def,
+                    universe=univ,
+                    address=addr,
+                    mode_name=self.mode_name,
+                    label=item_lbl,
+                    force=self.force,
+                )
+            if self.curve_id > 0:
+                dev.set_curve_id(self.curve_id)
+
+        patch.invalidate_cache()
+        self.app.lightshow.set_modified()
+        self.app.emit("patch.changed")
+
+    def undo(self) -> None:
+        """Unpatch all devices created by this batch and restore displaced devices."""
+        patch = self.app.lightshow.patch
+        for dev_id in reversed(self._created_ids):
+            patch.unpatch_device(dev_id)
+        for dev_dict in self._saved_devices.values():
+            patch.restore_device(LightingDevice.from_dict(dev_dict))
+        self.app.lightshow.set_modified()
+        self.app.emit("patch.changed")
+
+    def redo(self) -> None:
+        """Re-apply batch device patching."""
+        self.execute()
+
+    def get_history_details(self) -> str:
+        """Return summary of patched channel range, model, and starting address."""
+        model = self.fixture_def.model if self.fixture_def is not None else ""
+        end_id = self.start_device_id + self.quantity - 1
+        addr_txt = (
+            "Unpatched"
+            if self.address <= 0 or self.universe <= 0
+            else f"{self.universe}/{self.address} (offset {self.offset})"
+        )
+        return (
+            f"{self.quantity}× {model} (#{self.start_device_id}-#{end_id}) → {addr_txt}"
+        )
+
+
 __all__ = [
     "PatchAddOutputsAction",
     "PatchClearAction",
     "PatchDeviceAction",
+    "PatchDevicesBatchAction",
     "PatchExchangeFixtureAction",
     "PatchMoveDeviceAddressAction",
     "PatchSet1on1Action",
@@ -921,4 +1113,5 @@ __all__ = [
     "PatchSetDevicePanTiltOptionsAction",
     "PatchUnpatchBatchAction",
     "PatchUnpatchDeviceAction",
+    "plan_batch_patch",
 ]

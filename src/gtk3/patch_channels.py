@@ -1562,16 +1562,35 @@ class PatchChannelsTab(Gtk.Box):
         if response == Gtk.ResponseType.OK:
             vals = dialog.get_values()
             try:
-                self.add_patched_device(
-                    device_id=vals["device_id"],
-                    fixture_key=vals["fixture_key"],
-                    universe=vals["universe"],
-                    address=vals["address"],
-                    mode_name=vals["mode_name"],
-                    label=vals["label"],
-                    curve_id=vals["curve_id"],
-                    force=vals["force"],
-                )
+                qty = int(vals.get("quantity", 1))
+                if qty > 1:
+                    fdef = self.fixture_library.get_by_key(vals["fixture_key"])
+                    if fdef is not None:
+                        self.app.core.action_registry.execute(
+                            "patch.devices_batch",
+                            start_device_id=vals["device_id"],
+                            quantity=qty,
+                            fixture_def=fdef,
+                            universe=vals["universe"],
+                            address=vals["address"],
+                            offset=vals["offset"],
+                            mode_name=vals["mode_name"],
+                            label=vals["label"],
+                            curve_id=vals["curve_id"],
+                            force=vals["force"],
+                        )
+                        self.refresh()
+                else:
+                    self.add_patched_device(
+                        device_id=vals["device_id"],
+                        fixture_key=vals["fixture_key"],
+                        universe=vals["universe"],
+                        address=vals["address"],
+                        mode_name=vals["mode_name"],
+                        label=vals["label"],
+                        curve_id=vals["curve_id"],
+                        force=vals["force"],
+                    )
             except Exception:  # pylint: disable=broad-exception-caught
                 pass
         dialog.destroy()

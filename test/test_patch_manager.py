@@ -758,3 +758,84 @@ def test_patch_actions_immediately_publish_patch() -> None:
 
     app.history.redo()
     assert mock_engine.publish_patch.call_count == 5
+
+
+def test_plan_batch_patch_offset_and_universe_wrap() -> None:
+    """plan_batch_patch follows console offset convention and wraps universes at 512."""
+    from olc.actions.patch import plan_batch_patch
+
+    # Contiguous (offset == footprint = 16)
+    p1 = plan_batch_patch(10, 3, footprint=16, universe=1, start_address=1, offset=16)
+    assert p1 == [(10, 1, 1, ""), (11, 1, 17, ""), (12, 1, 33, "")]
+
+    # Console offset = 20 on 16-ch fixture -> 1, 21, 41 (+4 free channels between each)
+    p2 = plan_batch_patch(
+        10, 3, footprint=16, universe=1, start_address=1, offset=20, label="Wash"
+    )
+    assert p2 == [
+        (10, 1, 1, "Wash 1"),
+        (11, 1, 21, "Wash 2"),
+        (12, 1, 41, "Wash 3"),
+    ]
+
+    # Universe wrap: 49-ch fixture, offset 50 from U1:451 -> U1:451, U2:1, U2:51
+    p3 = plan_batch_patch(1, 3, footprint=49, universe=1, start_address=451, offset=50)
+    assert p3 == [(1, 1, 451, ""), (2, 2, 1, ""), (3, 2, 51, "")]
+
+    # Unpatched batch
+    p4 = plan_batch_patch(
+        5, 2, footprint=16, universe=0, start_address=0, offset=20, label="Spot"
+    )
+    assert p4 == [(5, 0, 0, "Spot 1"), (6, 0, 0, "Spot 2")]
+
+
+def test_patch_devices_batch_action_atomic_undo_redo() -> None:
+    """patch.devices_batch patches N fixtures atomically with one undo/redo."""
+    from olc.devices.builtin import create_moving_head_definition
+
+    settings = MagicMock()
+    app = CoreApplication(settings)
+    app.lightshow.patch.patch_empty()
+
+    changed = 0
+    app.subscribe("patch.changed", lambda: nonlocal_inc())
+
+    def nonlocal_inc() -> None:
+        nonlocal changed
+        changed += 1
+
+    mh_def = create_moving_head_definition()
+    fp = mh_def.default_mode().footprint()
+    offset = fp + 4
+
+    app.action_registry.execute(
+        "patch.devices_batch",
+        start_device_id=10,
+        quantity=4,
+        fixture_def=mh_def,
+        universe=1,
+        address=1,
+        offset=offset,
+        label="Spot",
+    )
+    assert changed == 1
+    for i in range(4):
+        dev = app.lightshow.patch.get_device(10 + i)
+        assert dev is not None
+        assert dev.label == f"Spot {i + 1}"
+        assert dev.universe == 1
+        assert dev.address == 1 + i * offset
+
+    # Single atomic undo removes all 4 devices
+    app.history.undo()
+    assert changed == 2
+    for i in range(4):
+        assert app.lightshow.patch.get_device(10 + i) is None
+
+    # Redo restores all 4 devices at their offset addresses
+    app.history.redo()
+    assert changed == 3
+    for i in range(4):
+        dev = app.lightshow.patch.get_device(10 + i)
+        assert dev is not None
+        assert dev.address == 1 + i * offset
