@@ -835,6 +835,69 @@ pub fn build_beams_mesh(
             continue;
         }
 
+        // Asymmetric Cycliode (ADB ACP 1001): truncated rectangular pyramid with sharp (+Y) and soft (-Y) edges
+        if f.shape == FixtureShape::Cyc {
+            let (_, cyc_aim) =
+                conventional_yoke_and_head_matrices(beam_origin, dir, f.orientation);
+            let cm = if f.beam_rotation_deg.abs() > 0.01 {
+                mat4_mul(cyc_aim, mat4_rot_z(f.beam_rotation_deg.to_radians()))
+            } else {
+                cyc_aim
+            };
+            let cz0 = -0.056f32;
+            let clen = (raw_len - 0.056).max(0.3);
+            let cz1 = -(0.056 + clen);
+            // Horizontal wide spread (rx) and asymmetric vertical spread (sharp +Y, soft -Y)
+            let hy_half = half_x;
+            let hx_half = (hy_half.tan() * f.beam_ratio.clamp(1.0, 3.0)).atan().min(1.38);
+            let hx0 = 0.195f32;
+            let hy0 = 0.115f32;
+            let hx1 = hx0 + clen * hx_half.tan();
+            let hy1_sharp = hy0 + clen * (hy_half * 0.65).tan();
+            let hy1_soft = hy0 + clen * (hy_half * 1.15).tan();
+
+            // 4 corners in CCW order: (+X,+Y sharp), (-X,+Y sharp), (-X,-Y soft), (+X,-Y soft)
+            let near = [
+                [hx0, hy0, cz0],
+                [-hx0, hy0, cz0],
+                [-hx0, -hy0, cz0],
+                [hx0, -hy0, cz0],
+            ];
+            let far = [
+                [hx1, hy1_sharp, cz1],
+                [-hx1, hy1_sharp, cz1],
+                [-hx1, -hy1_soft, cz1],
+                [hx1, -hy1_soft, cz1],
+            ];
+            // Sharp edge (+Y) is crisp & brighter; soft edge (-Y) fades gently
+            let edge_alpha = [
+                (alpha0 * 0.68).clamp(0.0, 1.0),
+                (alpha0 * 0.68).clamp(0.0, 1.0),
+                (alpha0 * 0.28).clamp(0.0, 1.0),
+                (alpha0 * 0.28).clamp(0.0, 1.0),
+            ];
+            let uv0 = [0.0, 0.0, 0.0];
+            for i in 0..4 {
+                let j = (i + 1) % 4;
+                let p00 = xform_point(cm, near[i]);
+                let p10 = xform_point(cm, near[j]);
+                let p01 = xform_point(cm, far[i]);
+                let p11 = xform_point(cm, far[j]);
+                let n = normalize3(cross3(sub3(p01, p00), sub3(p10, p00)));
+                let v00 = BeamVertex { pos: p00, normal: n, color: f.color, alpha: edge_alpha[i], gobo_uv: uv0, gobo2_uv: uv0 };
+                let v10 = BeamVertex { pos: p10, normal: n, color: f.color, alpha: edge_alpha[j], gobo_uv: uv0, gobo2_uv: uv0 };
+                let v01 = BeamVertex { pos: p01, normal: n, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv0 };
+                let v11 = BeamVertex { pos: p11, normal: n, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv0 };
+                verts.push(v00);
+                verts.push(v01);
+                verts.push(v11);
+                verts.push(v00);
+                verts.push(v11);
+                verts.push(v10);
+            }
+            continue;
+        }
+
         let step = std::f32::consts::TAU / sides as f32;
         let mut ring: Vec<[f32; 2]> = (0..sides)
             .map(|i| {
@@ -1232,5 +1295,29 @@ mod tests {
         let head_fl_beam = [-head_fl[2][0], -head_fl[2][1], -head_fl[2][2]];
         assert!((head_fl_beam[1] - dir_up[1]).abs() < 1e-4);
         assert!((head_fl_beam[2] - dir_up[2]).abs() < 1e-4);
+    }
+
+    #[test]
+    fn cyc_builds_rectangular_asymmetric_pyramid_beam() {
+        let mut cyc = dummy_fixture(40, None, 0.0, 0.0);
+        cyc.shape = FixtureShape::Cyc;
+        cyc.fixture_type = FixtureType::Dimmer;
+        cyc.position = [0.0, 0.0, 5.0];
+        cyc.focus_point = [0.0, 0.0, 0.0];
+        cyc.direction = [0.0, 0.0, -1.0];
+        cyc.beam_angle_deg = 70.0;
+        cyc.beam_ratio = 1.5;
+
+        let models = HashMap::new();
+        let verts = build_beams_mesh(&[cyc], 0.5, &models, FixtureModelQuality::Procedural, |_| 0);
+        // 4 rectangular pyramid faces × 6 verts = 24 vertices
+        assert_eq!(verts.len(), 24);
+        // Far plane (z near 0) is asymmetric along Y: |min_y| (soft edge) > max_y (sharp edge)
+        let far_max_y = verts.iter().filter(|v| v.pos[2] < 1.0).map(|v| v.pos[1]).fold(f32::NEG_INFINITY, f32::max);
+        let far_min_y = verts.iter().filter(|v| v.pos[2] < 1.0).map(|v| v.pos[1]).fold(f32::INFINITY, f32::min);
+        assert!(
+            far_min_y.abs() > far_max_y * 1.4,
+            "cyc beam should be asymmetric (soft -Y={far_min_y}, sharp +Y={far_max_y})"
+        );
     }
 }

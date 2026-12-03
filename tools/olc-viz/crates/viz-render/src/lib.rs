@@ -158,8 +158,23 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let cos_theta = dot(ldir, l.dir_cos_outer.xyz);
             let z_proj = cos_theta;
             let beam_ratio = max(l.rot_blur.w, 1.0);
+            let is_cyc = l.gobo2_rot_layer.w > 0.5;
             var cone = 0.0;
-            if (beam_ratio > 1.01) {
+            if (is_cyc) {
+                if (z_proj > 0.05) {
+                    let right0 = l.right_gobo.xyz;
+                    let up0 = cross(l.dir_cos_outer.xyz, right0);
+                    let cos_o = clamp(l.dir_cos_outer.w, 0.05, 0.999);
+                    let tan_y = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
+                    let tan_x = tan_y * beam_ratio;
+                    let nx = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
+                    let ny = dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
+                    let mx = 1.0 - smoothstep(0.62, 1.0, abs(nx));
+                    let my_sharp = 1.0 - smoothstep(0.78, 0.94, ny);
+                    let my_soft = smoothstep(-1.05, 0.25, ny);
+                    cone = mx * my_sharp * my_soft;
+                }
+            } else if (beam_ratio > 1.01) {
                 if (z_proj > 0.05) {
                     let right0 = l.right_gobo.xyz;
                     let up0 = cross(l.dir_cos_outer.xyz, right0);
@@ -325,8 +340,23 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let cos_theta = dot(ldir, l.dir_cos_outer.xyz);
             let z_proj = cos_theta;
             let beam_ratio = max(l.rot_blur.w, 1.0);
+            let is_cyc = l.gobo2_rot_layer.w > 0.5;
             var cone = 0.0;
-            if (beam_ratio > 1.01) {
+            if (is_cyc) {
+                if (z_proj > 0.05) {
+                    let right0 = l.right_gobo.xyz;
+                    let up0 = cross(l.dir_cos_outer.xyz, right0);
+                    let cos_o = clamp(l.dir_cos_outer.w, 0.05, 0.999);
+                    let tan_y = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
+                    let tan_x = tan_y * beam_ratio;
+                    let nx = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
+                    let ny = dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
+                    let mx = 1.0 - smoothstep(0.62, 1.0, abs(nx));
+                    let my_sharp = 1.0 - smoothstep(0.78, 0.94, ny);
+                    let my_soft = smoothstep(-1.05, 0.25, ny);
+                    cone = mx * my_sharp * my_soft;
+                }
+            } else if (beam_ratio > 1.01) {
                 if (z_proj > 0.05) {
                     let right0 = l.right_gobo.xyz;
                     let up0 = cross(l.dir_cos_outer.xyz, right0);
@@ -1516,13 +1546,14 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                     });
                 }
             } else if lights.len() < MAX_LIGHTS {
+                let cyc_flag = if f.shape == viz_core::FixtureShape::Cyc { 1.0 } else { 0.0 };
                 lights.push(SpotLightGpu {
                     pos_intensity: [beam_origin[0], beam_origin[1], beam_origin[2], f.intensity],
                     dir_cos_outer: [dir[0], dir[1], dir[2], outer],
                     color_cos_inner: [f.color[0], f.color[1], f.color[2], inner],
                     right_gobo: [right[0], right[1], right[2], gobo_layer1],
                     rot_blur: [rc1, rs1, f.gobo_blur_lod, f.beam_ratio.clamp(1.0, 4.0)],
-                    gobo2_rot_layer: [rc2, rs2, gobo_layer2, 0.0],
+                    gobo2_rot_layer: [rc2, rs2, gobo_layer2, cyc_flag],
                 });
                 shutters.push(ShutterGpu {
                     planes: f.shutters.half_planes(),
