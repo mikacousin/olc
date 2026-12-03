@@ -8,7 +8,7 @@ use viz_core::{FixtureModel3D, FixtureModelQuality, FixtureShape, FixtureType, O
 
 use crate::dmx_eval::{GoboWheelState, ResolvedFixture};
 use crate::math::{
-    cross3, mat4_mul, mat4_mul_vec4, mat4_rot_x, mat4_rot_z, mat4_translation, normalize3,
+    cross3, dot3, mat4_mul, mat4_mul_vec4, mat4_rot_x, mat4_rot_z, mat4_translation, normalize3,
     orientation_matrix, sub3, Mat4,
 };
 
@@ -208,6 +208,43 @@ pub fn fixture_colors(
     (body_color, lens_color, lens_emissive)
 }
 
+/// Compute `(yoke_m, head_m)` for a conventional fixture on a pipe or floor:
+/// - `yoke_m` stays strictly vertical (`+Z` toward the pipe when hung, or `-Z` toward the floor
+///   when inverted `roll/pitch ≈ 180°`) and rotates in Pan around world Z to face `dir`.
+/// - `head_m` tilts around the yoke's horizontal `X` axis so local `-Z` aligns with `dir`.
+fn conventional_yoke_and_head_matrices(
+    pos: [f32; 3],
+    dir: [f32; 3],
+    orient: Orientation,
+) -> (Mat4, Mat4) {
+    let f = normalize3(dir);
+    let rot = orientation_matrix(orient);
+    let z_axis = if rot[2][2] < 0.0 {
+        [0.0, 0.0, -1.0]
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let h_len = (f[0] * f[0] + f[1] * f[1]).sqrt();
+    let y_axis = if h_len > 1e-4 {
+        [f[0] / h_len, f[1] / h_len, 0.0]
+    } else {
+        let (sy, cy) = orient.yaw.to_radians().sin_cos();
+        [-sy, cy, 0.0]
+    };
+    let x_axis = normalize3(cross3(y_axis, z_axis));
+    let yoke_m: Mat4 = [
+        [x_axis[0], x_axis[1], x_axis[2], 0.0],
+        [y_axis[0], y_axis[1], y_axis[2], 0.0],
+        [z_axis[0], z_axis[1], z_axis[2], 0.0],
+        [pos[0], pos[1], pos[2], 1.0],
+    ];
+    let local_y = dot3(f, y_axis);
+    let local_z = dot3(f, z_axis);
+    let tilt_rad = local_y.atan2(-local_z);
+    let head_m = mat4_mul(yoke_m, mat4_rot_x(tilt_rad));
+    (yoke_m, head_m)
+}
+
 /// Compute the world-space transform for one articulated sub-part of a GDTF model.
 pub fn compute_part_world_matrix(
     f: &ResolvedFixture,
@@ -236,7 +273,19 @@ pub fn compute_part_world_matrix(
                 }
             }
         }
-        _ => aim_matrix_oriented(f.position, f.direction, f.orientation),
+        _ => {
+            let (yoke_m, head_m) =
+                conventional_yoke_and_head_matrices(f.position, f.direction, f.orientation);
+            let has_head = model
+                .parts
+                .iter()
+                .any(|p| matches!(p.role, PartRole::Head | PartRole::Lens));
+            if has_head && matches!(role, PartRole::Base | PartRole::Yoke) {
+                yoke_m
+            } else {
+                head_m
+            }
+        }
     };
     mat4_mul(pivot, local_matrix)
 }
@@ -345,8 +394,9 @@ pub fn build_fixtures_mesh_subset(
                 );
             }
             FixtureShape::Par64 => {
-                // Pro 3D PAR 64 Long Nose (Ø220mm × L420mm) + yoke + 245mm square gel frame
-                let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
+                // Pro 3D PAR 64 Long Nose (Ø220mm × L420mm) + vertical yoke + 245mm square gel frame
+                let (yoke_m, m) =
+                    conventional_yoke_and_head_matrices(f.position, f.direction, f.orientation);
                 push_cylinder_z(
                     &mut verts,
                     m,
@@ -378,13 +428,14 @@ pub fn build_fixtures_mesh_subset(
                 push_box(&mut verts, m, [frame_r, bar_t, 0.008], [0.0, -(frame_r - bar_t), frame_z], body_color, 0.0);
                 push_box(&mut verts, m, [bar_t, frame_r, 0.008], [frame_r - bar_t, 0.0, frame_z], body_color, 0.0);
                 push_box(&mut verts, m, [bar_t, frame_r, 0.008], [-(frame_r - bar_t), 0.0, frame_z], body_color, 0.0);
-                push_box(&mut verts, m, [0.010, 0.018, 0.135], [0.126, 0.0, 0.13], body_color, 0.0);
-                push_box(&mut verts, m, [0.010, 0.018, 0.135], [-0.126, 0.0, 0.13], body_color, 0.0);
-                push_box(&mut verts, m, [0.136, 0.018, 0.012], [0.0, 0.0, 0.27], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.010, 0.018, 0.135], [0.126, 0.0, 0.13], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.010, 0.018, 0.135], [-0.126, 0.0, 0.13], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.136, 0.018, 0.012], [0.0, 0.0, 0.27], body_color, 0.0);
             }
             FixtureShape::Pc => {
-                // Pro 3D PC 1kW theatrical box (0.24×0.24×0.34 m) + top vent hood + yoke + gel frame + convex lens
-                let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
+                // Pro 3D PC 1kW theatrical box (0.24×0.24×0.34 m) + top vent hood + vertical yoke + gel frame + convex lens
+                let (yoke_m, m) =
+                    conventional_yoke_and_head_matrices(f.position, f.direction, f.orientation);
                 // Main housing box
                 push_box(&mut verts, m, [0.115, 0.115, 0.16], [0.0, 0.0, 0.02], body_color, 0.0);
                 // Top ventilation hood
@@ -400,14 +451,15 @@ pub fn build_fixtures_mesh_subset(
                 push_box(&mut verts, m, [bt, fr, 0.008], [-(fr - bt), 0.0, -0.15], body_color, 0.0);
                 // Convex plano-convex lens
                 push_cylinder_z(&mut verts, m, -0.152, -0.125, 0.082, 0.092, 14, body_color, lens_color, lens_emissive);
-                // U-yoke
-                push_box(&mut verts, m, [0.010, 0.016, 0.13], [0.132, 0.0, 0.09], body_color, 0.0);
-                push_box(&mut verts, m, [0.010, 0.016, 0.13], [-0.132, 0.0, 0.09], body_color, 0.0);
-                push_box(&mut verts, m, [0.142, 0.016, 0.012], [0.0, 0.0, 0.225], body_color, 0.0);
+                // U-yoke (stays vertical on pipe)
+                push_box(&mut verts, yoke_m, [0.010, 0.016, 0.13], [0.132, 0.0, 0.09], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.010, 0.016, 0.13], [-0.132, 0.0, 0.09], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.142, 0.016, 0.012], [0.0, 0.0, 0.225], body_color, 0.0);
             }
             FixtureShape::Fresnel => {
-                // Pro 3D Fresnel 1kW (0.26×0.26×0.30 m) + chimney + stepped concentric Fresnel lens + yoke
-                let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
+                // Pro 3D Fresnel 1kW (0.26×0.26×0.30 m) + chimney + stepped concentric Fresnel lens + vertical yoke
+                let (yoke_m, m) =
+                    conventional_yoke_and_head_matrices(f.position, f.direction, f.orientation);
                 push_box(&mut verts, m, [0.128, 0.128, 0.14], [0.0, 0.0, 0.01], body_color, 0.0);
                 // Rounded top heat chimney
                 push_box(&mut verts, m, [0.105, 0.026, 0.105], [0.0, 0.145, 0.02], body_color, 0.0);
@@ -421,14 +473,15 @@ pub fn build_fixtures_mesh_subset(
                 // Stepped concentric Fresnel rings (outer + inner step)
                 push_cylinder_z(&mut verts, m, -0.142, -0.125, 0.098, 0.102, 16, body_color, lens_color, lens_emissive);
                 push_cylinder_z(&mut verts, m, -0.150, -0.138, 0.058, 0.064, 14, body_color, lens_color, lens_emissive);
-                // U-yoke
-                push_box(&mut verts, m, [0.010, 0.016, 0.125], [0.144, 0.0, 0.08], body_color, 0.0);
-                push_box(&mut verts, m, [0.010, 0.016, 0.125], [-0.144, 0.0, 0.08], body_color, 0.0);
-                push_box(&mut verts, m, [0.154, 0.016, 0.012], [0.0, 0.0, 0.21], body_color, 0.0);
+                // U-yoke (stays vertical on pipe)
+                push_box(&mut verts, yoke_m, [0.010, 0.016, 0.125], [0.144, 0.0, 0.08], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.010, 0.016, 0.125], [-0.144, 0.0, 0.08], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.154, 0.016, 0.012], [0.0, 0.0, 0.21], body_color, 0.0);
             }
             FixtureShape::Profile => {
-                // Pro 3D Profile / Découpe 614SX (~0.60 m long): lamp house + shutter gate (4 handles) + zoom barrel + gel frame + yoke
-                let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
+                // Pro 3D Profile / Découpe 614SX (~0.60 m long): lamp house + shutter gate (4 handles) + zoom barrel + gel frame + vertical yoke
+                let (yoke_m, m) =
+                    conventional_yoke_and_head_matrices(f.position, f.direction, f.orientation);
                 // Rear lamp house cylinder
                 push_cylinder_z(&mut verts, m, 0.06, 0.26, 0.092, 0.072, 14, body_color, body_color, 0.0);
                 // Rear handle
@@ -449,14 +502,15 @@ pub fn build_fixtures_mesh_subset(
                 push_box(&mut verts, m, [fr, bt, 0.008], [0.0, -(fr - bt), -0.305], body_color, 0.0);
                 push_box(&mut verts, m, [bt, fr, 0.008], [fr - bt, 0.0, -0.305], body_color, 0.0);
                 push_box(&mut verts, m, [bt, fr, 0.008], [-(fr - bt), 0.0, -0.305], body_color, 0.0);
-                // U-yoke mounted around center of gravity
-                push_box(&mut verts, m, [0.010, 0.018, 0.14], [0.125, 0.0, 0.10], body_color, 0.0);
-                push_box(&mut verts, m, [0.010, 0.018, 0.14], [-0.125, 0.0, 0.10], body_color, 0.0);
-                push_box(&mut verts, m, [0.135, 0.018, 0.012], [0.0, 0.0, 0.245], body_color, 0.0);
+                // U-yoke mounted around center of gravity (stays vertical on pipe)
+                push_box(&mut verts, yoke_m, [0.010, 0.018, 0.14], [0.125, 0.0, 0.10], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.010, 0.018, 0.14], [-0.125, 0.0, 0.10], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.135, 0.018, 0.012], [0.0, 0.0, 0.245], body_color, 0.0);
             }
             FixtureShape::Blinder4 => {
-                // Pro 3D 4-Lite DWE Blinder (0.44×0.44×0.14 m) with 2×2 glowing PAR 36 pods + heavy yoke
-                let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
+                // Pro 3D 4-Lite DWE Blinder (0.44×0.44×0.14 m) with 2×2 glowing PAR 36 pods + heavy vertical yoke
+                let (yoke_m, m) =
+                    conventional_yoke_and_head_matrices(f.position, f.direction, f.orientation);
                 push_box(&mut verts, m, [0.22, 0.22, 0.055], [0.0, 0.0, 0.03], body_color, 0.0);
                 // 2×2 PAR 36 lamp pods
                 for sx in [-0.105f32, 0.105] {
@@ -476,14 +530,15 @@ pub fn build_fixtures_mesh_subset(
                         );
                     }
                 }
-                // Heavy U-yoke
-                push_box(&mut verts, m, [0.014, 0.022, 0.14], [0.242, 0.0, 0.10], body_color, 0.0);
-                push_box(&mut verts, m, [0.014, 0.022, 0.14], [-0.242, 0.0, 0.10], body_color, 0.0);
-                push_box(&mut verts, m, [0.256, 0.022, 0.014], [0.0, 0.0, 0.24], body_color, 0.0);
+                // Heavy U-yoke (stays vertical on pipe)
+                push_box(&mut verts, yoke_m, [0.014, 0.022, 0.14], [0.242, 0.0, 0.10], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.014, 0.022, 0.14], [-0.242, 0.0, 0.10], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.256, 0.022, 0.014], [0.0, 0.0, 0.24], body_color, 0.0);
             }
             FixtureShape::LedBar => {
-                // Pro 3D 1.00 m Linear RGBW LED Bar + 8 distinct LED emitter lenses + dual end trunnions
-                let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
+                // Pro 3D 1.00 m Linear RGBW LED Bar + 8 distinct LED emitter lenses + vertical end trunnions
+                let (yoke_m, m) =
+                    conventional_yoke_and_head_matrices(f.position, f.direction, f.orientation);
                 // Main 1 m aluminum extrusion
                 push_box(&mut verts, m, [0.50, 0.045, 0.052], [0.0, 0.0, 0.02], body_color, 0.0);
                 // 8 circular LED emitter optics along X
@@ -503,22 +558,23 @@ pub fn build_fixtures_mesh_subset(
                         lens_emissive,
                     );
                 }
-                // Dual end-trunnion brackets
-                push_box(&mut verts, m, [0.012, 0.022, 0.085], [0.515, 0.0, 0.07], body_color, 0.0);
-                push_box(&mut verts, m, [0.012, 0.022, 0.085], [-0.515, 0.0, 0.07], body_color, 0.0);
+                // Dual end-trunnion brackets (stay vertical on pipe/floor)
+                push_box(&mut verts, yoke_m, [0.012, 0.022, 0.085], [0.515, 0.0, 0.07], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.012, 0.022, 0.085], [-0.515, 0.0, 0.07], body_color, 0.0);
             }
             FixtureShape::Strobe => {
-                // Pro 3D Strobe (0.44×0.24×0.18 m) + heatsink + yoke + central linear flash tube
-                let m = aim_matrix_oriented(f.position, f.direction, f.orientation);
+                // Pro 3D Strobe (0.44×0.24×0.18 m) + heatsink + vertical yoke + central linear flash tube
+                let (yoke_m, m) =
+                    conventional_yoke_and_head_matrices(f.position, f.direction, f.orientation);
                 push_box(&mut verts, m, [0.22, 0.11, 0.075], [0.0, 0.0, 0.055], body_color, 0.0);
                 // Recessed reflector surround
                 push_box(&mut verts, m, [0.205, 0.095, 0.012], [0.0, 0.0, -0.022], body_color, 0.0);
                 // Bright central linear flash tube
                 push_box(&mut verts, m, [0.185, 0.032, 0.012], [0.0, 0.0, -0.035], lens_color, lens_emissive);
-                // U-yoke
-                push_box(&mut verts, m, [0.012, 0.020, 0.11], [0.238, 0.0, 0.10], body_color, 0.0);
-                push_box(&mut verts, m, [0.012, 0.020, 0.11], [-0.238, 0.0, 0.10], body_color, 0.0);
-                push_box(&mut verts, m, [0.250, 0.020, 0.012], [0.0, 0.0, 0.21], body_color, 0.0);
+                // U-yoke (stays vertical on pipe)
+                push_box(&mut verts, yoke_m, [0.012, 0.020, 0.11], [0.238, 0.0, 0.10], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.012, 0.020, 0.11], [-0.238, 0.0, 0.10], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.250, 0.020, 0.012], [0.0, 0.0, 0.21], body_color, 0.0);
             }
             FixtureShape::LedPar | FixtureShape::Laser | FixtureShape::Generic => {
                 // Conventional Dimmer / LED PAR: tapered cylindrical body aimed at focus_point
@@ -1054,5 +1110,32 @@ mod tests {
             .map(|v| v.pos[0].abs())
             .fold(0.0f32, f32::max);
         assert!(near_max_x > 0.42, "LED bar emitters should span ±0.42 m, got {near_max_x}");
+    }
+
+    #[test]
+    fn conventional_yoke_stays_vertical_while_head_tilts() {
+        // 1. Hung on pipe, aiming 45° forward (+Y, -Z)
+        let dir45 = normalize3([0.0, 1.0, -1.0]);
+        let (yoke_m, head_m) =
+            conventional_yoke_and_head_matrices([0.0, -4.0, 6.0], dir45, Orientation::default());
+        // Yoke +Z stays strictly vertical (+Z world)
+        assert!(yoke_m[2][0].abs() < 1e-5);
+        assert!(yoke_m[2][1].abs() < 1e-5);
+        assert!((yoke_m[2][2] - 1.0).abs() < 1e-5);
+        // Head -Z aligns exactly with dir45
+        let head_beam = [-head_m[2][0], -head_m[2][1], -head_m[2][2]];
+        assert!((head_beam[0] - dir45[0]).abs() < 1e-4);
+        assert!((head_beam[1] - dir45[1]).abs() < 1e-4);
+        assert!((head_beam[2] - dir45[2]).abs() < 1e-4);
+
+        // 2. Floor-mounted (roll=180°), aiming 45° upward (+Y, +Z)
+        let dir_up = normalize3([0.0, 1.0, 1.0]);
+        let floor_ori = Orientation { yaw: 0.0, pitch: 0.0, roll: 180.0 };
+        let (yoke_fl, head_fl) =
+            conventional_yoke_and_head_matrices([0.0, -4.0, 0.2], dir_up, floor_ori);
+        assert!((yoke_fl[2][2] + 1.0).abs() < 1e-5);
+        let head_fl_beam = [-head_fl[2][0], -head_fl[2][1], -head_fl[2][2]];
+        assert!((head_fl_beam[1] - dir_up[1]).abs() < 1e-4);
+        assert!((head_fl_beam[2] - dir_up[2]).abs() < 1e-4);
     }
 }
