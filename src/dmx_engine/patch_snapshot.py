@@ -231,6 +231,9 @@ def _device_row(
         row["beam_angle_min"] = float(bmin)
     if bmax is not None:
         row["beam_angle_max"] = float(bmax)
+    flux = getattr(device, "luminous_flux", None)
+    if flux is not None:
+        row["luminous_flux"] = float(flux)
     shutters = getattr(device, "shutters", None)
     if shutters is not None:
         row["shutters"] = shutters

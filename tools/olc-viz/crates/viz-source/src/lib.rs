@@ -377,6 +377,7 @@ impl SharedState {
                     beam_angle: 22.0,
                     beam_angle_min: None,
                     beam_angle_max: None,
+                    luminous_flux: None,
                     beam_ratio: 1.0,
                     beam_rotation: 0.0,
                     shutters: Default::default(),
@@ -425,6 +426,7 @@ impl SharedState {
                     beam_angle: 22.0,
                     beam_angle_min: None,
                     beam_angle_max: None,
+                    luminous_flux: None,
                     beam_ratio: 1.0,
                     beam_rotation: 0.0,
                     shutters: Default::default(),
@@ -458,6 +460,7 @@ impl SharedState {
                     beam_angle: 32.0,
                     beam_angle_min: None,
                     beam_angle_max: None,
+                    luminous_flux: None,
                     beam_ratio: 1.0,
                     beam_rotation: 0.0,
                     shutters: Default::default(),
@@ -489,6 +492,7 @@ impl SharedState {
                     beam_angle: 28.0,
                     beam_angle_min: None,
                     beam_angle_max: None,
+                    luminous_flux: None,
                     beam_ratio: 1.0,
                     beam_rotation: 0.0,
                     shutters: Default::default(),
@@ -727,6 +731,8 @@ pub mod zmq {
         beam_angle_min: Option<f32>,
         #[serde(default)]
         beam_angle_max: Option<f32>,
+        #[serde(default)]
+        luminous_flux: Option<f32>,
         #[serde(default = "default_beam_ratio")]
         beam_ratio: f32,
         #[serde(default)]
@@ -772,6 +778,8 @@ pub mod zmq {
         beam_angle_min: Option<f32>,
         #[serde(default)]
         beam_angle_max: Option<f32>,
+        #[serde(default)]
+        luminous_flux: Option<f32>,
         #[serde(default = "default_beam_ratio")]
         beam_ratio: f32,
         #[serde(default)]
@@ -846,6 +854,7 @@ pub mod zmq {
                     beam_angle: d.beam_angle,
                     beam_angle_min: d.beam_angle_min,
                     beam_angle_max: d.beam_angle_max,
+                    luminous_flux: d.luminous_flux,
                     beam_ratio: d.beam_ratio.clamp(1.0, 4.0),
                     beam_rotation: d.beam_rotation.clamp(-180.0, 180.0),
                     shutters: d.shutters.unwrap_or_default(),
@@ -888,6 +897,7 @@ pub mod zmq {
                 beam_angle: pf.beam_angle,
                 beam_angle_min: pf.beam_angle_min,
                 beam_angle_max: pf.beam_angle_max,
+                luminous_flux: pf.luminous_flux,
                 beam_ratio: pf.beam_ratio.clamp(1.0, 4.0),
                 beam_rotation: pf.beam_rotation.clamp(-180.0, 180.0),
                 shutters: pf.shutters.unwrap_or_default(),

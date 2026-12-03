@@ -1534,7 +1534,7 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                     let py = beam_origin[1] + right0[1] * off;
                     let pz = beam_origin[2] + right0[2] * off;
                     lights.push(SpotLightGpu {
-                        pos_intensity: [px, py, pz, f.intensity * 0.36],
+                        pos_intensity: [px, py, pz, f.intensity * f.photometric_gain * 0.36],
                         dir_cos_outer: [dir[0], dir[1], dir[2], outer],
                         color_cos_inner: [f.color[0], f.color[1], f.color[2], inner],
                         right_gobo: [right[0], right[1], right[2], 0.0],
@@ -1548,7 +1548,12 @@ impl egui_wgpu::CallbackTrait for StageCallback {
             } else if lights.len() < MAX_LIGHTS {
                 let cyc_flag = if f.shape == viz_core::FixtureShape::Cyc { 1.0 } else { 0.0 };
                 lights.push(SpotLightGpu {
-                    pos_intensity: [beam_origin[0], beam_origin[1], beam_origin[2], f.intensity],
+                    pos_intensity: [
+                        beam_origin[0],
+                        beam_origin[1],
+                        beam_origin[2],
+                        f.intensity * f.photometric_gain,
+                    ],
                     dir_cos_outer: [dir[0], dir[1], dir[2], outer],
                     color_cos_inner: [f.color[0], f.color[1], f.color[2], inner],
                     right_gobo: [right[0], right[1], right[2], gobo_layer1],

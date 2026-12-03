@@ -263,6 +263,29 @@ def _normalize_ranges(ranges: list[ChannelRange]) -> list[ChannelRange]:
     return normalized
 
 
+def _extract_gdtf_luminous_flux(gdtf_obj: Any) -> float | None:  # noqa: ANN401
+    """Walk GDTF geometry tree and sum positive `<Beam LuminousFlux>` values (lm)."""
+    total = 0.0
+
+    def _walk(nodes: Any) -> None:  # noqa: ANN401
+        nonlocal total
+        if not nodes:
+            return
+        for node in nodes:
+            flux = getattr(node, "luminous_flux", None)
+            if flux is not None:
+                try:
+                    val = float(flux)
+                    if val > 0.0:
+                        total += val
+                except (TypeError, ValueError):
+                    pass
+            _walk(getattr(node, "geometries", None))
+
+    _walk(getattr(gdtf_obj, "geometries", None))
+    return total if total > 0.0 else None
+
+
 class GdtfImporter:
     """Imports GDTF archives and creates FixtureDefinition instances."""
 
@@ -333,6 +356,8 @@ class GdtfImporter:
         except ValueError:
             pass
 
+        luminous_flux = _extract_gdtf_luminous_flux(gdtf_obj)
+
         return FixtureDefinition(
             manufacturer=getattr(gdtf_obj, "manufacturer", None) or "Unknown",
             model=getattr(gdtf_obj, "name", None) or "Unknown",
@@ -345,6 +370,7 @@ class GdtfImporter:
             gdtf_revision_text=gdtf_revision_text,
             thumbnail=thumbnail,
             notes=getattr(gdtf_obj, "description", None) or "",
+            luminous_flux=luminous_flux,
         )
 
     def _adapt_mode(self, mode: Any) -> DmxModeDefinition:  # noqa: ANN401

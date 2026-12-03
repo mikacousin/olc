@@ -1,6 +1,9 @@
 //! Real-time evaluation of fixture optical parameters from DMX frames.
 
-use viz_core::{DmxChannel, DmxFrame, Fixture, FixtureShape, FixtureType, Orientation, Patch, Shutters};
+use viz_core::{
+    gels::lookup_gel, photometric_gain, DmxChannel, DmxFrame, Fixture, FixtureShape, FixtureType,
+    Orientation, Patch, Shutters,
+};
 
 use crate::math::{forward_pan_tilt, normalize3, sub3};
 
@@ -21,6 +24,8 @@ pub struct ResolvedFixture {
     pub shape: FixtureShape,
     pub physical_scale: (f32, f32),
     pub fog_output: f32,
+    pub luminous_flux: f32,
+    pub photometric_gain: f32,
     pub fixture_type: FixtureType,
     pub gdtf: Option<String>,
     pub position: [f32; 3],
@@ -522,6 +527,13 @@ fn evaluate_one(
         0.0
     };
     let intensity = if is_atmo { 0.0 } else { intensity };
+    let luminous_flux = f.effective_luminous_flux();
+    let gel_trans = if !f.gel.is_empty() {
+        lookup_gel(&f.gel).map(|g| g.transmission_y)
+    } else {
+        None
+    };
+    let gain = photometric_gain(luminous_flux, beam_angle_deg, gel_trans);
 
     ResolvedFixture {
         id: f.id.clone(),
@@ -530,6 +542,8 @@ fn evaluate_one(
         shape: f.shape(),
         physical_scale: f.physical_scale(),
         fog_output,
+        luminous_flux,
+        photometric_gain: gain,
         fixture_type: f.fixture_type,
         gdtf: f.gdtf.clone(),
         position: pos,
@@ -581,6 +595,7 @@ mod tests {
                 beam_angle: 25.0,
                 beam_angle_min: None,
                 beam_angle_max: None,
+            luminous_flux: None,
                 beam_ratio: 1.0,
                 beam_rotation: 0.0,
                 shutters: Default::default(),
@@ -707,6 +722,7 @@ mod tests {
                 beam_angle: 25.0,
                 beam_angle_min: None,
                 beam_angle_max: None,
+            luminous_flux: None,
                 beam_ratio: 1.0,
                 beam_rotation: 0.0,
                 shutters: Default::default(),
@@ -780,6 +796,7 @@ mod tests {
                 beam_angle: 25.0,
                 beam_angle_min: None,
                 beam_angle_max: None,
+            luminous_flux: None,
                 beam_ratio: 1.0,
                 beam_rotation: 0.0,
                 shutters: Default::default(),
@@ -830,6 +847,7 @@ mod tests {
             beam_angle: 35.0,
             beam_angle_min: None,
             beam_angle_max: None,
+            luminous_flux: None,
             beam_ratio: 1.0,
             beam_rotation: 0.0,
             shutters: Default::default(),
@@ -905,6 +923,7 @@ mod tests {
                 beam_angle: 25.0,
                 beam_angle_min: None,
                 beam_angle_max: None,
+            luminous_flux: None,
                 beam_ratio: 1.0,
                 beam_rotation: 0.0,
                 shutters: Default::default(),
@@ -1001,6 +1020,7 @@ mod tests {
             beam_angle: 25.0,
             beam_angle_min: None,
             beam_angle_max: None,
+            luminous_flux: None,
             beam_ratio: 1.0,
             beam_rotation: 0.0,
             shutters: Default::default(),
@@ -1094,6 +1114,7 @@ mod tests {
                 beam_angle: 25.0,
                 beam_angle_min: None,
                 beam_angle_max: None,
+            luminous_flux: None,
                 beam_ratio: 1.0,
                 beam_rotation: 0.0,
                 shutters: Default::default(),
@@ -1159,6 +1180,7 @@ mod tests {
                     beam_angle: 25.0,
                     beam_angle_min: None,
                     beam_angle_max: None,
+            luminous_flux: None,
                     beam_ratio: 1.0,
                     beam_rotation: 0.0,
                     shutters: Default::default(),
@@ -1195,6 +1217,7 @@ mod tests {
                     beam_angle: 25.0,
                     beam_angle_min: None,
                     beam_angle_max: None,
+            luminous_flux: None,
                     beam_ratio: 1.0,
                     beam_rotation: 0.0,
                     shutters: Default::default(),

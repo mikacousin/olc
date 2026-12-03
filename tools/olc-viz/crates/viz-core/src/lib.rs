@@ -190,6 +190,8 @@ pub struct Fixture {
     pub beam_angle_min: Option<f32>,
     #[serde(default)]
     pub beam_angle_max: Option<f32>,
+    #[serde(default)]
+    pub luminous_flux: Option<f32>,
     #[serde(default = "default_beam_ratio")]
     pub beam_ratio: f32,
     #[serde(default)]
@@ -349,6 +351,57 @@ impl Fixture {
         matches!(self.shape(), FixtureShape::Fogger | FixtureShape::Hazer)
     }
 
+    /// Effective luminous flux in lumens (`lm`). Uses explicit `luminous_flux` when provided,
+    /// otherwise infers realistic wattage-based flux from `shape()` and `physical_scale()`.
+    pub fn effective_luminous_flux(&self) -> f32 {
+        if let Some(lm) = self.luminous_flux {
+            if lm.is_finite() && lm >= 0.0 {
+                return lm;
+            }
+        }
+        let (bs, _) = self.physical_scale();
+        match self.shape() {
+            FixtureShape::Fogger | FixtureShape::Hazer => 0.0,
+            FixtureShape::Pinspot => 500.0,
+            FixtureShape::Pc => {
+                if bs < 0.85 {
+                    6500.0
+                } else if bs > 1.15 {
+                    28000.0
+                } else {
+                    12500.0
+                }
+            }
+            FixtureShape::Fresnel => {
+                if bs > 1.35 {
+                    90000.0
+                } else if bs > 1.15 {
+                    28000.0
+                } else if bs < 0.85 {
+                    6500.0
+                } else {
+                    12500.0
+                }
+            }
+            FixtureShape::Profile => {
+                if bs > 1.15 {
+                    28000.0
+                } else {
+                    12500.0
+                }
+            }
+            FixtureShape::Cyc => 14000.0,
+            FixtureShape::Par64 => 14000.0,
+            FixtureShape::Blinder4 => 45000.0,
+            FixtureShape::LedBar => 8000.0,
+            FixtureShape::LedPar => 5500.0,
+            FixtureShape::Strobe => 40000.0,
+            FixtureShape::MovingHead => 15000.0,
+            FixtureShape::Laser => 4000.0,
+            FixtureShape::Generic => 12500.0,
+        }
+    }
+
     /// True when this fixture represents a PAR 64 canister (by model or label).
     pub fn is_par64(&self) -> bool {
         self.shape() == FixtureShape::Par64
@@ -504,6 +557,50 @@ impl RiggingAngles {
     }
 }
 
+/// Compute perceptual photometric intensity multiplier relative to a nominal 1 kW (12,500 lm, 25°)
+/// fixture, combining luminous flux, zoom concentration, and optional gel transmission (%).
+pub fn photometric_gain(
+    luminous_flux: f32,
+    beam_angle_deg: f32,
+    gel_transmission_pct: Option<f32>,
+) -> f32 {
+    if luminous_flux <= 1.0 {
+        return 0.0;
+    }
+    let flux_factor = (luminous_flux / 12500.0).clamp(0.03, 12.0).powf(0.65);
+    let angle = beam_angle_deg.clamp(4.0, 120.0);
+    // Tightening the zoom concentrates flux; clamped so narrow pinspots stay balanced
+    let zoom_factor = (25.0 / angle).powf(0.38).clamp(0.62, 1.85);
+    // Gentle gel transmission attenuation so deep blues remain legible in 3D
+    let gel_factor = match gel_transmission_pct {
+        Some(pct) if pct > 0.0 => (pct / 100.0).clamp(0.01, 1.0).powf(0.22),
+        _ => 1.0,
+    };
+    (flux_factor * zoom_factor * gel_factor).clamp(0.12, 4.5)
+}
+
+/// Estimate center-beam illuminance in lux (`lx`) at `dist_m` meters (`E ≈ Φ / A_beam`).
+pub fn estimate_lux(
+    luminous_flux: f32,
+    beam_angle_deg: f32,
+    dist_m: f32,
+    gel_transmission_pct: Option<f32>,
+) -> f32 {
+    if luminous_flux <= 1.0 {
+        return 0.0;
+    }
+    let d = dist_m.max(0.5);
+    let half_rad = (beam_angle_deg.clamp(2.0, 150.0) * 0.5).to_radians();
+    let r = d * half_rad.tan();
+    let area = (std::f32::consts::PI * r * r).max(0.05);
+    let gel_t = match gel_transmission_pct {
+        Some(pct) if pct > 0.0 => (pct / 100.0).clamp(0.005, 1.0),
+        _ => 1.0,
+    };
+    // Real-world optical efficiency factor (~0.65 for theatrical lens trains)
+    (luminous_flux * 0.65 * gel_t) / area
+}
+
 /// Compute a 3D `focus_point` from `pos`, horizontal `pan_deg` (`0°` = `+Y`, `+90°` = `+X`),
 /// and vertical `tilt_deg` under `conv`. Intersects `Z = target_z` when aiming downward toward it,
 /// otherwise projects along `fallback_throw`.
@@ -547,6 +644,8 @@ pub struct CatalogEntry {
     pub beam_angle_min: Option<f32>,
     #[serde(default)]
     pub beam_angle_max: Option<f32>,
+    #[serde(default)]
+    pub luminous_flux: Option<f32>,
     #[serde(default = "default_beam_ratio")]
     pub beam_ratio: f32,
     #[serde(default)]
@@ -853,6 +952,7 @@ mod tests {
             beam_angle: 25.0,
             beam_angle_min: None,
             beam_angle_max: None,
+            luminous_flux: None,
             beam_ratio: 1.0,
             beam_rotation: 0.0,
             shutters: Shutters::default(),
@@ -911,5 +1011,26 @@ mod tests {
             assert!((back.display_tilt(conv) - tilt).abs() < 1e-2);
             assert!((back.pan_deg - (-25.0)).abs() < 1e-2);
         }
+    }
+
+    #[test]
+    fn photometric_power_scales_monotonically_with_wattage_zoom_and_gel() {
+        let g500 = photometric_gain(6500.0, 25.0, None);
+        let g1k = photometric_gain(12500.0, 25.0, None);
+        let g2k = photometric_gain(28000.0, 25.0, None);
+        let g5k = photometric_gain(90000.0, 25.0, None);
+        assert!(g500 < g1k && g1k < g2k && g2k < g5k);
+        assert!((g1k - 1.0).abs() < 1e-3);
+
+        // Tighter zoom concentrates flux; dense gel attenuates
+        assert!(photometric_gain(12500.0, 12.0, None) > g1k);
+        assert!(photometric_gain(12500.0, 50.0, None) < g1k);
+        assert!(photometric_gain(12500.0, 25.0, Some(5.0)) < g1k);
+
+        // Estimated lux increases with flux and decreases with distance
+        let lx_1k = estimate_lux(12500.0, 25.0, 6.0, None);
+        let lx_2k = estimate_lux(28000.0, 25.0, 6.0, None);
+        assert!(lx_2k > lx_1k * 2.0);
+        assert!(estimate_lux(12500.0, 25.0, 12.0, None) < lx_1k * 0.3);
     }
 }

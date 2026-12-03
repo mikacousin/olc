@@ -2241,6 +2241,7 @@ mod tests {
             beam_angle: 25.0,
             beam_angle_min: None,
             beam_angle_max: None,
+            luminous_flux: None,
             beam_ratio: 1.0,
             beam_rotation: 0.0,
             shutters: Default::default(),

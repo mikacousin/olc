@@ -451,12 +451,13 @@ def create_par64_definition(lamp: str = "CP62") -> FixtureDefinition:
     )
 
 
-_THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, float, float, str]] = {
+_THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, float, float, float, str]] = {
     "PC 500W": (
         24.0,
         10.0,
         55.0,
         1.0,
+        6500.0,
         "500W Plano-Convex compact theatrical spotlight (10°–55°)",
     ),
     "PC 1kW": (
@@ -464,6 +465,7 @@ _THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, float, float, str]] = {
         10.0,
         55.0,
         1.0,
+        12500.0,
         "1000W Plano-Convex theatrical spotlight (10°–55°)",
     ),
     "PC 2kW": (
@@ -471,6 +473,7 @@ _THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, float, float, str]] = {
         8.0,
         60.0,
         1.0,
+        28000.0,
         "2000W Plano-Convex theatrical spotlight (8°–60°)",
     ),
     "Fresnel 1kW": (
@@ -478,6 +481,7 @@ _THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, float, float, str]] = {
         12.0,
         60.0,
         1.0,
+        12500.0,
         "1000W Fresnel soft-edge theatrical spotlight (12°–60°)",
     ),
     "Fresnel 5kW": (
@@ -485,6 +489,7 @@ _THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, float, float, str]] = {
         12.0,
         62.0,
         1.0,
+        90000.0,
         "5000W Fresnel studio/theatrical spotlight Ø300mm (12°–62°)",
     ),
     "Cycliode ACP 1001": (
@@ -492,6 +497,7 @@ _THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, float, float, str]] = {
         85.0,
         85.0,
         1.50,
+        14000.0,
         "1000W R7s asymmetric cyclorama flood (ADB ACP 1001 style)",
     ),
     "Profile 613SX": (
@@ -499,6 +505,7 @@ _THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, float, float, str]] = {
         28.0,
         54.0,
         1.0,
+        12500.0,
         "1000W Ellipsoidal / Profile short-throw zoom (28°–54°)",
     ),
     "Profile 614SX": (
@@ -506,6 +513,7 @@ _THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, float, float, str]] = {
         16.0,
         35.0,
         1.0,
+        12500.0,
         "1000W Ellipsoidal / Profile zoom (16°–35°)",
     ),
     "Profile 713SX": (
@@ -513,6 +521,7 @@ _THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, float, float, str]] = {
         29.0,
         50.0,
         1.0,
+        28000.0,
         "2000W Ellipsoidal / Profile short-throw zoom (29°–50°)",
     ),
     "Profile 714SX": (
@@ -520,6 +529,7 @@ _THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, float, float, str]] = {
         16.0,
         35.0,
         1.0,
+        28000.0,
         "2000W Ellipsoidal / Profile long-throw zoom (16°–35°)",
     ),
     "F1 (PAR 36)": (
@@ -527,6 +537,7 @@ _THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, float, float, str]] = {
         6.0,
         6.0,
         1.0,
+        500.0,
         "PAR 36 Pinspot 6V/30W narrow-beam spotlight (6°)",
     ),
     "Blinder 4-Lite": (
@@ -534,6 +545,7 @@ _THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, float, float, str]] = {
         60.0,
         60.0,
         1.35,
+        45000.0,
         "4×650W DWE audience blinder",
     ),
 }
@@ -543,7 +555,9 @@ def create_conventional_definition(name: str) -> FixtureDefinition:
     """Create a built-in theatrical conventional fixture definition."""
     if name not in _THEATRICAL_CONVENTIONALS:
         raise ValueError(f"Unknown conventional fixture '{name}'")
-    beam_angle, b_min, b_max, beam_ratio, desc = _THEATRICAL_CONVENTIONALS[name]
+    beam_angle, b_min, b_max, beam_ratio, flux_lm, desc = _THEATRICAL_CONVENTIONALS[
+        name
+    ]
     mode_8bit = DmxModeDefinition(
         name="8-bit",
         channel_defs=[
@@ -568,6 +582,7 @@ def create_conventional_definition(name: str) -> FixtureDefinition:
         default_beam_ratio=beam_ratio,
         beam_angle_min=b_min,
         beam_angle_max=b_max,
+        luminous_flux=flux_lm,
     )
 
 

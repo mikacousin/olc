@@ -316,6 +316,7 @@ class FixtureDefinition:  # pylint: disable=too-many-instance-attributes
         default_beam_ratio: float = 1.0,
         beam_angle_min: float | None = None,
         beam_angle_max: float | None = None,
+        luminous_flux: float | None = None,
     ) -> None:
         self.manufacturer = manufacturer
         self.model = model
@@ -341,6 +342,9 @@ class FixtureDefinition:  # pylint: disable=too-many-instance-attributes
             max(1.0, min(180.0, float(beam_angle_max)))
             if beam_angle_max is not None
             else None
+        )
+        self.luminous_flux: float | None = (
+            max(0.0, float(luminous_flux)) if luminous_flux is not None else None
         )
 
     @property
@@ -397,6 +401,7 @@ class FixtureDefinition:  # pylint: disable=too-many-instance-attributes
             beam_angle=self.default_beam_angle,
             beam_angle_min=self.beam_angle_min,
             beam_angle_max=self.beam_angle_max,
+            luminous_flux=self.luminous_flux,
             beam_ratio=self.default_beam_ratio,
         )
 

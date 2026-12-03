@@ -788,7 +788,9 @@ pub fn build_beams_mesh(
         };
         let z0 = -start_offset;
         let z1 = -(start_offset + cone_len);
-        let alpha0 = (f.intensity * fog_density).clamp(0.0, 1.0);
+        // Scale volumetric beam density gently by fixture luminous power
+        let beam_gain = f.photometric_gain.max(0.1).powf(0.55);
+        let alpha0 = (f.intensity * fog_density * beam_gain).clamp(0.0, 1.0);
         let alpha1 = 0.0f32;
         let gobo_layer1 = gobo_layer_fn(&f.gobos[0]) as f32;
         let (rot1_s, rot1_c) = f.gobos[0].rot_rad.sin_cos();
@@ -999,6 +1001,8 @@ mod tests {
             gobo_blur_lod: 0.0,
             physical_scale: (1.0, 1.0),
             fog_output: 0.0,
+            luminous_flux: 12500.0,
+            photometric_gain: 1.0,
         }
     }
 

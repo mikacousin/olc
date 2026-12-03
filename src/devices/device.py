@@ -204,6 +204,7 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
         beam_angle: float = 25.0,
         beam_angle_min: float | None = None,
         beam_angle_max: float | None = None,
+        luminous_flux: float | None = None,
         beam_ratio: float = 1.0,
         beam_rotation: float = 0.0,
         shutters: dict[str, Any] | None = None,
@@ -248,6 +249,9 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             max(1.0, min(180.0, float(beam_angle_max)))
             if beam_angle_max is not None
             else None
+        )
+        self.luminous_flux: float | None = (
+            max(0.0, float(luminous_flux)) if luminous_flux is not None else None
         )
         self.beam_ratio: float = max(1.0, min(4.0, float(beam_ratio)))
         self.beam_rotation: float = max(-180.0, min(180.0, float(beam_rotation)))
