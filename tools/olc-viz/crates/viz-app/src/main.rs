@@ -10,7 +10,10 @@ use plan_view::{
     AlignAxis, AutoNumberOrder, DistributeAxis, PlanAction, PlanCamera, PlanInteractionState,
     PlanProjection, PlanSettings, PlanTool, SnapStep,
 };
-use viz_core::{FixtureModelQuality, FixtureShape, Paper, Shutters, DMX_CHANNELS};
+use viz_core::{
+    focus_point_from_rigging_angles, FixtureModelQuality, FixtureShape, Paper, Shutters,
+    TiltConvention, DMX_CHANNELS,
+};
 use viz_export::{
     render_plan_pdf, render_plan_pdf_pages, render_plan_svg, ExportOptions, ExportScale,
     TitleBlock,
@@ -371,6 +374,8 @@ impl VizApp {
                     .on_hover_text("Show gel / color swatch");
                 ui.checkbox(&mut self.plan_settings.show_z_height, "Z")
                     .on_hover_text("Show trim height (Z)");
+                ui.checkbox(&mut self.plan_settings.show_angles, "Ang")
+                    .on_hover_text("Show rigging tilt angle next to conventional fixtures");
                 ui.checkbox(&mut self.plan_settings.show_focus_lines, "Vec")
                     .on_hover_text("Show focus vector & target");
                 ui.checkbox(&mut self.plan_settings.show_pipes, "Pipes")
@@ -947,6 +952,50 @@ impl VizApp {
                     ui.end_row();
                 });
 
+            // Batch vertical tilt presets for conventional fixtures (preserves each fixture's Pan)
+            let has_conv = selected_list
+                .iter()
+                .any(|f| f.fixture_type != viz_core::FixtureType::MovingHead);
+            if has_conv {
+                let conv = self.plan_settings.tilt_convention;
+                let target_z = if self.view_mode == ViewMode::Plan2D {
+                    self.plan_state.focus_height_z
+                } else {
+                    self.focus_height_z
+                };
+                ui.horizontal(|ui| {
+                    ui.label("Tilt:");
+                    for &(deg, lbl) in conv.presets() {
+                        if ui.small_button(lbl).clicked() {
+                            for f in &selected_list {
+                                if f.fixture_type == viz_core::FixtureType::MovingHead {
+                                    continue;
+                                }
+                                let a = f.rigging_angles();
+                                let fp = focus_point_from_rigging_angles(
+                                    [f.position.x, f.position.y, f.position.z],
+                                    a.pan_deg,
+                                    deg,
+                                    conv,
+                                    target_z,
+                                    a.throw_m.max(4.0),
+                                );
+                                self.send_fixture_transform(
+                                    f,
+                                    None,
+                                    Some(fp),
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                });
+            }
+
             // Spotlight Auto-Numbering batch
             if !plot_items.is_empty() {
                 ui.separator();
@@ -1027,6 +1076,7 @@ impl VizApp {
                 let mut beam_ratio = f.beam_ratio;
                 let mut beam_rot = f.beam_rotation;
                 let mut shutters = f.shutters;
+                let mut focus_update: Option<([f32; 3], bool)> = None;
                 let mut pos_changed = false;
                 let mut pos_commit = false;
                 let mut yaw_changed = false;
@@ -1202,6 +1252,109 @@ impl VizApp {
                                     }
                                 }
                             });
+                        } else {
+                            // Conventional fixture: physical rigging aim angles (Tilt / Pan / Throw)
+                            let angles = f.rigging_angles();
+                            let conv = self.plan_settings.tilt_convention;
+                            let target_z = if self.view_mode == ViewMode::Plan2D {
+                                self.plan_state.focus_height_z
+                            } else {
+                                self.focus_height_z
+                            };
+                            let mut tilt_val = angles.display_tilt(conv);
+                            let mut pan_val = angles.pan_deg;
+                            let mut aim_changed = false;
+                            let mut aim_commit = false;
+
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                ui.strong("Aim / Perche");
+                                egui::ComboBox::from_id_salt("oip_tilt_conv")
+                                    .selected_text(match conv {
+                                        TiltConvention::FromHorizontal => "Plongée",
+                                        TiltConvention::FromVertical => "Verticale",
+                                    })
+                                    .width(78.0)
+                                    .show_ui(ui, |ui| {
+                                        for c in [
+                                            TiltConvention::FromHorizontal,
+                                            TiltConvention::FromVertical,
+                                        ] {
+                                            ui.selectable_value(
+                                                &mut self.plan_settings.tilt_convention,
+                                                c,
+                                                c.short_label(),
+                                            );
+                                        }
+                                    });
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Tilt:");
+                                let r = ui.add(
+                                    egui::DragValue::new(&mut tilt_val)
+                                        .speed(0.5)
+                                        .range(conv.slider_range())
+                                        .fixed_decimals(0)
+                                        .suffix("°"),
+                                );
+                                if r.changed() {
+                                    aim_changed = true;
+                                }
+                                if r.drag_stopped() || r.lost_focus() {
+                                    aim_commit = true;
+                                }
+                                ui.label("Pan:");
+                                let rp = ui.add(
+                                    egui::DragValue::new(&mut pan_val)
+                                        .speed(1.0)
+                                        .range(-180.0..=180.0)
+                                        .fixed_decimals(0)
+                                        .suffix("°"),
+                                );
+                                if rp.changed() {
+                                    aim_changed = true;
+                                }
+                                if rp.drag_stopped() || rp.lost_focus() {
+                                    aim_commit = true;
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                for &(deg, lbl) in conv.presets() {
+                                    if ui.small_button(lbl).clicked() {
+                                        tilt_val = deg;
+                                        aim_changed = true;
+                                        aim_commit = true;
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                if ui.small_button("Loin 0°").clicked() {
+                                    pan_val = 0.0;
+                                    aim_changed = true;
+                                    aim_commit = true;
+                                }
+                                if ui.small_button("Face 180°").clicked() {
+                                    pan_val = 180.0;
+                                    aim_changed = true;
+                                    aim_commit = true;
+                                }
+                            });
+                            ui.label(
+                                egui::RichText::new(angles.format_detail(conv))
+                                    .small()
+                                    .weak(),
+                            );
+                            if aim_changed || aim_commit {
+                                let fp = focus_point_from_rigging_angles(
+                                    pos,
+                                    pan_val,
+                                    tilt_val,
+                                    conv,
+                                    target_z,
+                                    angles.throw_m.max(4.0),
+                                );
+                                focus_update = Some((fp, aim_commit));
+                            }
                         }
 
                         // --- Fixture-specific optics ---
@@ -1498,6 +1651,18 @@ impl VizApp {
                         None,
                         None,
                         pos_commit,
+                    );
+                }
+                if let Some((fp, commit)) = focus_update {
+                    self.send_fixture_transform(
+                        &f,
+                        None,
+                        Some(fp),
+                        None,
+                        None,
+                        None,
+                        None,
+                        commit,
                     );
                 }
                 if yaw_changed || (yaw_commit && (yaw - f.orientation.yaw).abs() > 1e-3) {
@@ -2008,6 +2173,27 @@ impl VizApp {
                         ui.label("Date:");
                         ui.text_edit_singleline(&mut self.export_title_block.date);
                         ui.end_row();
+
+                        ui.label("Angles:");
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut self.plan_settings.show_angles, "Show");
+                            egui::ComboBox::from_id_salt("export_tilt_conv")
+                                .selected_text(self.plan_settings.tilt_convention.short_label())
+                                .width(140.0)
+                                .show_ui(ui, |ui| {
+                                    for c in [
+                                        TiltConvention::FromHorizontal,
+                                        TiltConvention::FromVertical,
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut self.plan_settings.tilt_convention,
+                                            c,
+                                            c.short_label(),
+                                        );
+                                    }
+                                });
+                        });
+                        ui.end_row();
                     });
 
                 ui.separator();
@@ -2056,6 +2242,8 @@ impl VizApp {
                             show_address: self.plan_settings.show_address,
                             show_gel: self.plan_settings.show_gel,
                             show_z_height: self.plan_settings.show_z_height,
+                            show_angles: self.plan_settings.show_angles,
+                            tilt_convention: self.plan_settings.tilt_convention,
                             show_focus_lines: self.plan_settings.show_focus_lines,
                             show_pipes: self.plan_settings.show_pipes,
                             show_scenery: self.plan_settings.show_scenery,

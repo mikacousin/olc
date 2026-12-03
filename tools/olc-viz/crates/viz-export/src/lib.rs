@@ -12,7 +12,9 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use pdf::{build_pdf_document, FontKind, PdfPageCanvas, TextAlign};
-use viz_core::{Fixture, FixtureModel3D, FixtureShape, Paper, Patch, SceneryMesh, View};
+use viz_core::{
+    Fixture, FixtureModel3D, FixtureShape, Paper, Patch, SceneryMesh, TiltConvention, View,
+};
 
 pub use footprint::{compute_model_footprint, convex_hull_2d, ModelFootprint2D};
 pub use pdf::MM_TO_PT;
@@ -141,6 +143,8 @@ pub struct ExportOptions {
     pub show_address: bool,
     pub show_gel: bool,
     pub show_z_height: bool,
+    pub show_angles: bool,
+    pub tilt_convention: TiltConvention,
     pub show_focus_lines: bool,
     pub show_pipes: bool,
     pub show_scenery: bool,
@@ -160,6 +164,8 @@ impl Default for ExportOptions {
             show_address: true,
             show_gel: true,
             show_z_height: false,
+            show_angles: false,
+            tilt_convention: TiltConvention::default(),
             show_focus_lines: false,
             show_pipes: true,
             show_scenery: true,
@@ -1225,6 +1231,25 @@ fn draw_plan_sheet<C: VectorCanvas>(
                 "#c87814",
             );
         }
+        if opts.show_angles && f.fixture_type != viz_core::FixtureType::MovingHead {
+            let angles = f.rigging_angles();
+            // WinAnsi-safe compact label (no Unicode arrows that fail in PDF Base-14 encoding)
+            let lbl = match opts.tilt_convention {
+                TiltConvention::FromHorizontal => {
+                    format!("{:.0}°", angles.tilt_from_horizontal_deg)
+                }
+                TiltConvention::FromVertical => format!("{:.0}°V", angles.tilt_from_vertical_deg),
+            };
+            canvas.text(
+                cx - clearance - 1.2,
+                cy + 0.6,
+                &lbl,
+                FontKind::Mono,
+                1.9,
+                TextAlign::End,
+                "#c87814",
+            );
+        }
         if opts.show_z_height {
             canvas.text(
                 cx + clearance + 1.2,
@@ -1773,5 +1798,34 @@ mod tests {
         }
         let pdf = render_plan_pdf(&patch, &[], &opts);
         assert!(pdf.starts_with(b"%PDF-1.4\n"));
+    }
+
+    #[test]
+    fn render_plan_exports_rigging_angles_in_both_conventions() {
+        let mut patch = sample_patch();
+        patch.fixtures.truncate(1);
+        patch.fixtures[0].fixture_type = FixtureType::Dimmer;
+        patch.fixtures[0].position = Vec3::new(0.0, -3.0, 6.0);
+        // dx=0, dy=3, dz=-6 -> plongée ≈ 63°, verticale ≈ 27°
+        patch.fixtures[0].focus_point = Vec3::new(0.0, 0.0, 0.0);
+
+        let opts_h = ExportOptions {
+            paper: Paper::A3,
+            scale: ExportScale::Fixed(50),
+            show_angles: true,
+            tilt_convention: TiltConvention::FromHorizontal,
+            ..Default::default()
+        };
+        let svg_h = render_plan_svg(&patch, &[], &opts_h);
+        assert!(svg_h.contains("63°"));
+        let pdf_h = render_plan_pdf(&patch, &[], &opts_h);
+        assert!(pdf_h.starts_with(b"%PDF-1.4\n"));
+
+        let opts_v = ExportOptions {
+            tilt_convention: TiltConvention::FromVertical,
+            ..opts_h
+        };
+        let svg_v = render_plan_svg(&patch, &[], &opts_v);
+        assert!(svg_v.contains("27°V"));
     }
 }

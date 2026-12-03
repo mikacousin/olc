@@ -6,6 +6,7 @@ use std::sync::Arc;
 use eframe::egui;
 use viz_core::{
     Fixture, FixtureModel3D, FixtureModelQuality, FixtureShape, Patch, SceneryMesh, Stage,
+    TiltConvention,
 };
 pub use viz_export::PlanProjection;
 use viz_export::{compute_model_footprint, ModelFootprint2D};
@@ -286,6 +287,8 @@ pub struct PlanSettings {
     pub show_address: bool,
     pub show_gel: bool,
     pub show_z_height: bool,
+    pub show_angles: bool,
+    pub tilt_convention: TiltConvention,
     pub show_focus_lines: bool,
     pub show_live_fill: bool,
     pub show_scenery: bool,
@@ -305,6 +308,8 @@ impl Default for PlanSettings {
             show_address: true,
             show_gel: true,
             show_z_height: false,
+            show_angles: false,
+            tilt_convention: TiltConvention::default(),
             show_focus_lines: false,
             show_live_fill: true,
             show_scenery: true,
@@ -1810,6 +1815,16 @@ pub fn show_plan_2d(
                     pal.text_muted,
                 );
             }
+            if settings.show_angles && f.fixture_type != viz_core::FixtureType::MovingHead {
+                let angles = f.rigging_angles();
+                painter.text(
+                    pos + egui::vec2(-(clearance + 4.0), 0.0),
+                    egui::Align2::RIGHT_CENTER,
+                    angles.format_short(settings.tilt_convention),
+                    egui::FontId::monospace(8.5),
+                    pal.focus_line,
+                );
+            }
         }
     }
 
@@ -1831,6 +1846,13 @@ pub fn show_plan_2d(
                 "Pos: ({:.2}, {:.2}, {:.2}) m",
                 f.position.x, f.position.y, f.position.z
             ));
+            if f.fixture_type != viz_core::FixtureType::MovingHead {
+                let angles = f.rigging_angles();
+                ui.label(format!(
+                    "Aim: {}",
+                    angles.format_detail(settings.tilt_convention)
+                ));
+            }
             if !f.gel.is_empty() {
                 ui.label(format!("Gel: {}", f.gel));
             }

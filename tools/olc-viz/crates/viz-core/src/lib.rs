@@ -291,6 +291,174 @@ impl Fixture {
             None
         }
     }
+
+    /// Compute physical rigging aim angles (vertical tilt, horizontal pan, throw distance)
+    /// from `position` to `focus_point`.
+    pub fn rigging_angles(&self) -> RiggingAngles {
+        RiggingAngles::from_points(
+            [self.position.x, self.position.y, self.position.z],
+            [self.focus_point.x, self.focus_point.y, self.focus_point.z],
+        )
+    }
+}
+
+/// Vertical tilt angle convention for fixture rigging readouts and presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TiltConvention {
+    /// Plongée from horizontal: 0° = horizontal, +45° = 45° down, +90° = straight down, <0° = up.
+    #[default]
+    FromHorizontal,
+    /// Inclination from vertical (nadir / inclinometer): 0° = straight down, 45° = 45°, 90° = horizontal.
+    FromVertical,
+}
+
+impl TiltConvention {
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::FromHorizontal => "Plongée (0°→90°↓)",
+            Self::FromVertical => "Verticale (0°↓→90°)",
+        }
+    }
+
+    pub fn presets(self) -> &'static [(f32, &'static str)] {
+        match self {
+            Self::FromHorizontal => &[(30.0, "30°"), (45.0, "45°"), (60.0, "60°"), (90.0, "90°")],
+            Self::FromVertical => &[(0.0, "0°"), (30.0, "30°"), (45.0, "45°"), (60.0, "60°")],
+        }
+    }
+
+    pub fn slider_range(self) -> std::ops::RangeInclusive<f32> {
+        match self {
+            Self::FromHorizontal => -89.0..=90.0,
+            Self::FromVertical => 0.0..=179.0,
+        }
+    }
+}
+
+/// Physical rigging aim angles computed from a fixture's position and focus point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RiggingAngles {
+    /// Plongée angle from horizontal in degrees (`+90°` = straight down, `0°` = horizontal, `<0°` = up).
+    pub tilt_from_horizontal_deg: f32,
+    /// Inclination angle from vertical/nadir in degrees (`0°` = straight down, `90°` = horizontal).
+    pub tilt_from_vertical_deg: f32,
+    /// Horizontal azimuth in degrees (`0°` = `+Y` upstage, `+90°` = `+X` SL/Cour, `-90°` = `-X` SR/Jardin, `±180°` = `-Y` downstage).
+    pub pan_deg: f32,
+    /// 3D throw distance in meters (`position → focus_point`).
+    pub throw_m: f32,
+    /// Horizontal ground projection distance in meters.
+    pub horiz_m: f32,
+}
+
+impl RiggingAngles {
+    pub fn from_points(pos: [f32; 3], focus: [f32; 3]) -> Self {
+        let dx = focus[0] - pos[0];
+        let dy = focus[1] - pos[1];
+        let dz = focus[2] - pos[2];
+        let horiz_m = (dx * dx + dy * dy).sqrt();
+        let throw_m = (dx * dx + dy * dy + dz * dz).sqrt();
+        if throw_m < 1e-4 {
+            return Self {
+                tilt_from_horizontal_deg: 90.0,
+                tilt_from_vertical_deg: 0.0,
+                pan_deg: 0.0,
+                throw_m: 0.0,
+                horiz_m: 0.0,
+            };
+        }
+        let tilt_from_horizontal_deg = (-dz).atan2(horiz_m).to_degrees();
+        let tilt_from_vertical_deg = horiz_m.atan2(-dz).to_degrees();
+        let pan_deg = if horiz_m > 1e-4 {
+            dx.atan2(dy).to_degrees()
+        } else {
+            0.0
+        };
+        Self {
+            tilt_from_horizontal_deg,
+            tilt_from_vertical_deg,
+            pan_deg,
+            throw_m,
+            horiz_m,
+        }
+    }
+
+    pub fn display_tilt(&self, conv: TiltConvention) -> f32 {
+        match conv {
+            TiltConvention::FromHorizontal => self.tilt_from_horizontal_deg,
+            TiltConvention::FromVertical => self.tilt_from_vertical_deg,
+        }
+    }
+
+    /// Compact label for 2D plan & PDF/SVG sheets (e.g. `↓50°` or `40°V`).
+    pub fn format_short(&self, conv: TiltConvention) -> String {
+        match conv {
+            TiltConvention::FromHorizontal => {
+                if self.tilt_from_horizontal_deg >= -0.5 {
+                    format!("↓{:.0}°", self.tilt_from_horizontal_deg.max(0.0))
+                } else {
+                    format!("↑{:.0}°", -self.tilt_from_horizontal_deg)
+                }
+            }
+            TiltConvention::FromVertical => format!("{:.0}°V", self.tilt_from_vertical_deg),
+        }
+    }
+
+    /// Pan offset relative to a horizontal X-axis pipe (`-90°..=+90°`, `+` toward `+X` Cour, `-` toward `-X` Jardin).
+    pub fn pan_relative_to_pipe(&self) -> f32 {
+        if self.pan_deg.abs() <= 90.0 {
+            self.pan_deg
+        } else if self.pan_deg > 0.0 {
+            180.0 - self.pan_deg
+        } else {
+            -180.0 - self.pan_deg
+        }
+    }
+
+    /// Detailed readout for tooltips and OIP (e.g. `↓50° · +37°C (7.8m)`).
+    pub fn format_detail(&self, conv: TiltConvention) -> String {
+        let tilt = self.format_short(conv);
+        if self.horiz_m < 0.05 {
+            return format!("{tilt} · Douche ({:.1}m)", self.throw_m);
+        }
+        let rel = self.pan_relative_to_pipe();
+        let pan_str = if rel.abs() < 1.5 {
+            "0°".to_string()
+        } else if rel > 0.0 {
+            format!("+{:.0}°C", rel)
+        } else {
+            format!("{:.0}°J", rel)
+        };
+        format!("{tilt} · {pan_str} ({:.1}m)", self.throw_m)
+    }
+}
+
+/// Compute a 3D `focus_point` from `pos`, horizontal `pan_deg` (`0°` = `+Y`, `+90°` = `+X`),
+/// and vertical `tilt_deg` under `conv`. Intersects `Z = target_z` when aiming downward toward it,
+/// otherwise projects along `fallback_throw`.
+pub fn focus_point_from_rigging_angles(
+    pos: [f32; 3],
+    pan_deg: f32,
+    tilt_deg: f32,
+    conv: TiltConvention,
+    target_z: f32,
+    fallback_throw: f32,
+) -> [f32; 3] {
+    let tilt_horiz_rad = match conv {
+        TiltConvention::FromHorizontal => tilt_deg.clamp(-89.0, 90.0).to_radians(),
+        TiltConvention::FromVertical => (90.0 - tilt_deg.clamp(0.0, 179.0)).to_radians(),
+    };
+    let pan_rad = pan_deg.to_radians();
+    let h = tilt_horiz_rad.cos();
+    let dx = h * pan_rad.sin();
+    let dy = h * pan_rad.cos();
+    let dz = -tilt_horiz_rad.sin();
+    let dist = if dz < -1e-4 && pos[2] > target_z + 1e-3 {
+        ((target_z - pos[2]) / dz).clamp(0.5, 40.0)
+    } else {
+        fallback_throw.clamp(0.5, 40.0)
+    };
+    [pos[0] + dx * dist, pos[1] + dy * dist, pos[2] + dz * dist]
 }
 
 /// Fixture definition available in OLC's library for insertion on the 2D plan.
@@ -636,5 +804,41 @@ mod tests {
             base("Profile 614SX", FixtureType::Dimmer).shape(),
             FixtureShape::Profile
         );
+    }
+
+    #[test]
+    fn rigging_angles_both_conventions_and_roundtrip() {
+        // 45° front shot from pipe (0, -6, 6) to center stage (0, 0, 0)
+        let a45 = RiggingAngles::from_points([0.0, -6.0, 6.0], [0.0, 0.0, 0.0]);
+        assert!((a45.tilt_from_horizontal_deg - 45.0).abs() < 1e-3);
+        assert!((a45.tilt_from_vertical_deg - 45.0).abs() < 1e-3);
+        assert!(a45.pan_deg.abs() < 1e-3);
+        assert_eq!(a45.format_short(TiltConvention::FromHorizontal), "↓45°");
+        assert_eq!(a45.format_short(TiltConvention::FromVertical), "45°V");
+
+        // Straight down (douche)
+        let down = RiggingAngles::from_points([0.0, 0.0, 6.0], [0.0, 0.0, 0.0]);
+        assert!((down.tilt_from_horizontal_deg - 90.0).abs() < 1e-3);
+        assert!(down.tilt_from_vertical_deg.abs() < 1e-3);
+        assert_eq!(down.format_short(TiltConvention::FromHorizontal), "↓90°");
+        assert_eq!(down.format_short(TiltConvention::FromVertical), "0°V");
+
+        // Angled shot: (-3, -4, 6) -> (0, 0, 0): dx=+3, dy=+4, dz=-6, horiz=5
+        let angled = RiggingAngles::from_points([-3.0, -4.0, 6.0], [0.0, 0.0, 0.0]);
+        assert!((angled.tilt_from_horizontal_deg - 50.194).abs() < 0.05);
+        assert!((angled.tilt_from_vertical_deg - 39.806).abs() < 0.05);
+        assert!((angled.pan_deg - 36.87).abs() < 0.05);
+
+        // Round-trip focus_point_from_rigging_angles in both conventions
+        for (conv, tilt) in [
+            (TiltConvention::FromHorizontal, 60.0f32),
+            (TiltConvention::FromVertical, 30.0f32),
+        ] {
+            let fp = focus_point_from_rigging_angles([2.0, -4.0, 6.0], -25.0, tilt, conv, 0.0, 6.0);
+            assert!(fp[2].abs() < 1e-3);
+            let back = RiggingAngles::from_points([2.0, -4.0, 6.0], fp);
+            assert!((back.display_tilt(conv) - tilt).abs() < 1e-2);
+            assert!((back.pan_deg - (-25.0)).abs() < 1e-2);
+        }
     }
 }
