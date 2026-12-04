@@ -1540,17 +1540,23 @@ pub fn show_plan_2d(
         state.focus_spread_anchor = None;
     }
 
-    let (alt_held, shift_held, space_held) = ui.input(|i| {
+    let (alt_held, shift_held, cmd_held, space_held) = ui.input(|i| {
         (
             i.modifiers.alt,
             i.modifiers.shift,
+            i.modifiers.command,
             i.key_down(egui::Key::Space),
         )
     });
+    let multi_mod = shift_held || cmd_held;
     let mut action: Option<PlanAction> = None;
 
     let detected_pipes = if !patch.fixtures.is_empty()
-        && (settings.show_pipes || settings.tool == PlanTool::Insert)
+        && (settings.show_pipes
+            || matches!(
+                settings.tool,
+                PlanTool::Insert | PlanTool::SelectMove | PlanTool::Focus
+            ))
     {
         detect_lighting_pipes(&patch.fixtures)
     } else {
@@ -1562,11 +1568,12 @@ pub fn show_plan_2d(
         None
     };
 
-    // Keyboard shortcuts when not editing a text input (Esc clear, Ctrl+D duplicate, Del remove plot-only)
+    // Keyboard shortcuts when not editing a text input (Esc clear, Ctrl+A select all, Ctrl+D duplicate, Del remove plot-only)
     if !ui.ctx().egui_wants_keyboard_input() {
-        let (esc_pressed, dup_pressed, del_pressed) = ui.input(|i| {
+        let (esc_pressed, select_all, dup_pressed, del_pressed) = ui.input(|i| {
             (
                 i.key_pressed(egui::Key::Escape),
+                i.modifiers.command && i.key_pressed(egui::Key::A),
                 i.modifiers.command && i.key_pressed(egui::Key::D),
                 i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
             )
@@ -1582,6 +1589,9 @@ pub fn show_plan_2d(
                 state.marquee = None;
                 state.focus_preview.clear();
             }
+        } else if select_all {
+            *selected_fixtures = patch.fixtures.iter().map(|f| f.id.clone()).collect();
+            state.focus_spread_anchor = None;
         } else if !selected_fixtures.is_empty() {
             if dup_pressed {
                 action = Some(PlanAction::DuplicateSelected {
@@ -1617,7 +1627,7 @@ pub fn show_plan_2d(
                             pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0)
                         {
                             if !selected_fixtures.contains(&fid) {
-                                if !shift_held {
+                                if !multi_mod {
                                     selected_fixtures.clear();
                                 }
                                 selected_fixtures.push(fid.clone());
@@ -1638,7 +1648,7 @@ pub fn show_plan_2d(
                                 initial_positions,
                                 current_delta: [0.0, 0.0, 0.0],
                             });
-                        } else if shift_held {
+                        } else if multi_mod {
                             state.marquee = Some((pos, pos));
                         }
                     }
@@ -1698,11 +1708,33 @@ pub fn show_plan_2d(
                         }
                     }
                 }
-                if response.clicked_by(egui::PointerButton::Primary) {
+                if response.double_clicked_by(egui::PointerButton::Primary)
+                    && proj == PlanProjection::Top
+                {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let raw = camera.screen_to_world(pos, rect);
+                        if let Some((pidx, _, _)) =
+                            snap_to_detected_pipe(raw, &detected_pipes, 0.30)
+                        {
+                            let pipe = &detected_pipes[pidx];
+                            if !multi_mod {
+                                selected_fixtures.clear();
+                            }
+                            for f in &patch.fixtures {
+                                if (f.position.y - pipe.y).abs() <= 0.35
+                                    && (f.position.z - pipe.z).abs() <= 0.6
+                                    && !selected_fixtures.contains(&f.id)
+                                {
+                                    selected_fixtures.push(f.id.clone());
+                                }
+                            }
+                        }
+                    }
+                } else if response.clicked_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
                         match pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0) {
                             Some((fid, _)) => {
-                                if shift_held {
+                                if multi_mod {
                                     if let Some(idx) =
                                         selected_fixtures.iter().position(|id| id == &fid)
                                     {
@@ -1716,7 +1748,7 @@ pub fn show_plan_2d(
                                 }
                             }
                             None => {
-                                if !shift_held {
+                                if !multi_mod {
                                     selected_fixtures.clear();
                                 }
                             }
@@ -1832,6 +1864,30 @@ pub fn show_plan_2d(
                 if response.clicked_by(egui::PointerButton::Secondary) {
                     state.focus_spread_anchor = None;
                     state.focus_preview.clear();
+                } else if response.double_clicked_by(egui::PointerButton::Primary)
+                    && proj == PlanProjection::Top
+                {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let raw = camera.screen_to_world(pos, rect);
+                        if let Some((pidx, _, _)) =
+                            snap_to_detected_pipe(raw, &detected_pipes, 0.30)
+                        {
+                            let pipe = &detected_pipes[pidx];
+                            if !multi_mod {
+                                selected_fixtures.clear();
+                            }
+                            for f in &patch.fixtures {
+                                if (f.position.y - pipe.y).abs() <= 0.35
+                                    && (f.position.z - pipe.z).abs() <= 0.6
+                                    && !selected_fixtures.contains(&f.id)
+                                {
+                                    selected_fixtures.push(f.id.clone());
+                                }
+                            }
+                            state.focus_spread_anchor = None;
+                            state.focus_preview.clear();
+                        }
+                    }
                 } else if !selected_items.is_empty() {
                     if state.focus_mode == FocusMode::Spread {
                         if response.clicked_by(egui::PointerButton::Primary) {
@@ -1845,7 +1901,7 @@ pub fn show_plan_2d(
                                         proj,
                                         18.0,
                                     ) {
-                                        if shift_held {
+                                        if multi_mod {
                                             if let Some(i) = selected_fixtures
                                                 .iter()
                                                 .position(|s| s == &picked)
@@ -1912,7 +1968,7 @@ pub fn show_plan_2d(
                             if let Some((picked, _)) =
                                 pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 18.0)
                             {
-                                if shift_held {
+                                if multi_mod {
                                     if let Some(i) =
                                         selected_fixtures.iter().position(|s| s == &picked)
                                     {
@@ -1943,13 +1999,37 @@ pub fn show_plan_2d(
                             }
                         }
                     }
-                } else if response.clicked_by(egui::PointerButton::Primary) {
-                    if let Some(pos) = response.interact_pointer_pos() {
-                        if let Some((fid, _)) =
-                            pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0)
-                        {
-                            selected_fixtures.clear();
-                            selected_fixtures.push(fid);
+                } else {
+                    // Nothing selected yet in Focus tool: allow marquee drag or click to select
+                    if response.drag_started_by(egui::PointerButton::Primary) {
+                        if let Some(pos) = response.interact_pointer_pos() {
+                            state.marquee = Some((pos, pos));
+                        }
+                    } else if response.dragged_by(egui::PointerButton::Primary) {
+                        if let Some((start, _)) = state.marquee {
+                            if let Some(pos) = response.interact_pointer_pos() {
+                                state.marquee = Some((start, pos));
+                            }
+                        }
+                    } else if response.drag_stopped_by(egui::PointerButton::Primary) {
+                        if let Some((a, b)) = state.marquee.take() {
+                            let mrect = egui::Rect::from_two_pos(a, b);
+                            let picked =
+                                pick_fixtures_in_rect(mrect, camera, rect, &patch.fixtures, proj);
+                            for id in picked {
+                                if !selected_fixtures.contains(&id) {
+                                    selected_fixtures.push(id);
+                                }
+                            }
+                        }
+                    } else if response.clicked_by(egui::PointerButton::Primary) {
+                        if let Some(pos) = response.interact_pointer_pos() {
+                            if let Some((fid, _)) =
+                                pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0)
+                            {
+                                selected_fixtures.clear();
+                                selected_fixtures.push(fid);
+                            }
                         }
                     }
                 }

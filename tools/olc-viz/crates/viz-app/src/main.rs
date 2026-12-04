@@ -838,7 +838,30 @@ impl VizApp {
 
     fn fixture_sidebar(&mut self, ui: &mut egui::Ui) {
         let patch = self.source.patch();
-        ui.heading("Fixtures");
+        ui.horizontal(|ui| {
+            ui.heading("Fixtures");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !self.selected_fixtures.is_empty()
+                    && ui
+                        .small_button("None")
+                        .on_hover_text("Clear selection (Esc)")
+                        .clicked()
+                {
+                    self.selected_fixtures.clear();
+                    self.oip_synced_id = None;
+                }
+                if !patch.fixtures.is_empty()
+                    && ui
+                        .small_button("All")
+                        .on_hover_text("Select all fixtures (Ctrl+A)")
+                        .clicked()
+                {
+                    self.selected_fixtures =
+                        patch.fixtures.iter().map(|f| f.id.clone()).collect();
+                    self.oip_synced_id = None;
+                }
+            });
+        });
         ui.separator();
         if self.focus_mode && self.selected_fixtures.is_empty() {
             ui.colored_label(
@@ -866,14 +889,14 @@ impl VizApp {
         } else {
             ui.available_height()
         };
-        let shift_held = ui.input(|i| i.modifiers.shift);
+        let (shift_held, cmd_held) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
         egui::ScrollArea::vertical()
             .max_height(list_height)
             .show(ui, |ui| {
                 if patch.fixtures.is_empty() {
                     ui.label("No fixtures");
                 }
-                for f in &patch.fixtures {
+                for (row_idx, f) in patch.fixtures.iter().enumerate() {
                     let selected = self.selected_fixtures.iter().any(|id| id == &f.id);
                     let text = match f.channel {
                         Some(ch) => format!("#{ch} {}", f.name),
@@ -881,6 +904,24 @@ impl VizApp {
                     };
                     if ui.selectable_label(selected, text).clicked() {
                         if shift_held {
+                            let anchor_idx = self
+                                .selected_fixtures
+                                .last()
+                                .and_then(|last_id| {
+                                    patch.fixtures.iter().position(|x| &x.id == last_id)
+                                })
+                                .unwrap_or(row_idx);
+                            let (lo, hi) = if anchor_idx <= row_idx {
+                                (anchor_idx, row_idx)
+                            } else {
+                                (row_idx, anchor_idx)
+                            };
+                            for item in &patch.fixtures[lo..=hi] {
+                                if !self.selected_fixtures.contains(&item.id) {
+                                    self.selected_fixtures.push(item.id.clone());
+                                }
+                            }
+                        } else if cmd_held {
                             if let Some(pos) =
                                 self.selected_fixtures.iter().position(|id| id == &f.id)
                             {
@@ -1980,6 +2021,23 @@ impl VizApp {
         let aspect = (rect.width() / rect.height().max(1.0)).max(0.1);
         let vp = self.camera.view_proj(aspect);
 
+        // Keyboard shortcuts in 3D view (Ctrl+A select all, Esc clear)
+        if !ui.ctx().egui_wants_keyboard_input() {
+            let (esc_pressed, select_all) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::Escape),
+                    i.modifiers.command && i.key_pressed(egui::Key::A),
+                )
+            });
+            if esc_pressed {
+                self.selected_fixtures.clear();
+                self.focus_preview.clear();
+            } else if select_all {
+                self.selected_fixtures = patch.fixtures.iter().map(|f| f.id.clone()).collect();
+            }
+        }
+        let multi_mod = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+
         // 3D interactions: Focus 3D when active with selected fixture(s), otherwise camera / selection
         let focus_selected: Vec<(String, [f32; 3])> = if self.focus_mode {
             self.selected_fixtures
@@ -1996,13 +2054,34 @@ impl VizApp {
             Vec::new()
         };
 
+        let pick_3d_fixture = |pos: egui::Pos2| -> Option<String> {
+            let mut best: Option<(String, f32)> = None;
+            for f in resolved.iter() {
+                if let Some(sp) = project_world_to_screen(vp, f.position, rect) {
+                    let d = sp.distance(pos);
+                    if d < 24.0 && best.as_ref().is_none_or(|(_, bd)| d < *bd) {
+                        best = Some((f.id.clone(), d));
+                    }
+                }
+            }
+            best.map(|(id, _)| id)
+        };
+
         if !focus_selected.is_empty() {
             let mode_3d = match self.plan_state.focus_mode {
                 FocusMode::Parallel => FocusMode::Parallel,
                 _ => FocusMode::Point,
             };
             let pointer_pos = response.interact_pointer_pos();
-            if response.dragged_by(egui::PointerButton::Primary) {
+            if response.clicked_by(egui::PointerButton::Primary) && multi_mod {
+                if let Some(id) = pointer_pos.and_then(pick_3d_fixture) {
+                    if let Some(i) = self.selected_fixtures.iter().position(|s| s == &id) {
+                        self.selected_fixtures.remove(i);
+                    } else {
+                        self.selected_fixtures.push(id);
+                    }
+                }
+            } else if response.dragged_by(egui::PointerButton::Primary) {
                 if let Some(pos) = pointer_pos {
                     if let Some((orig, dir)) = self.camera.screen_ray(pos, rect) {
                         if let Some(hit) = ray_plane_z(orig, dir, self.focus_height_z) {
@@ -2042,18 +2121,20 @@ impl VizApp {
         } else {
             if response.clicked_by(egui::PointerButton::Primary) {
                 if let Some(pos) = response.interact_pointer_pos() {
-                    let mut best: Option<(String, f32)> = None;
-                    for f in resolved.iter() {
-                        if let Some(sp) = project_world_to_screen(vp, f.position, rect) {
-                            let d = sp.distance(pos);
-                            if d < 24.0 && best.as_ref().is_none_or(|(_, bd)| d < *bd) {
-                                best = Some((f.id.clone(), d));
+                    let picked = pick_3d_fixture(pos);
+                    if multi_mod {
+                        if let Some(id) = picked {
+                            if let Some(i) = self.selected_fixtures.iter().position(|s| s == &id) {
+                                self.selected_fixtures.remove(i);
+                            } else {
+                                self.selected_fixtures.push(id);
                             }
                         }
-                    }
-                    self.selected_fixtures.clear();
-                    if let Some((id, _)) = best {
-                        self.selected_fixtures.push(id);
+                    } else {
+                        self.selected_fixtures.clear();
+                        if let Some(id) = picked {
+                            self.selected_fixtures.push(id);
+                        }
                     }
                 }
             }
