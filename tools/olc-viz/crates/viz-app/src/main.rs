@@ -2900,8 +2900,8 @@ impl eframe::App for VizApp {
         self.export_svg_dialog(ui.ctx());
         self.gel_picker_dialog(ui.ctx());
         self.symbol_picker_dialog(ui.ctx());
-        // Levels arrive continuously: repaint at ~30 Hz.
-        ui.ctx().request_repaint_after(Duration::from_millis(33));
+        // Levels and fast strobes/effects arrive continuously: repaint at ~60 Hz.
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
     }
 }
 

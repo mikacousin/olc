@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -441,6 +442,23 @@ def evaluate_eos_param_to_dmx(
     return max(0, min(param.max_dmx, dmx))
 
 
+_HZ_RANGE_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(?:to|-|–)\s*(\d+(?:\.\d+)?)\s*hz",
+    re.IGNORECASE,
+)
+
+
+def _parse_hz_range(label: str) -> tuple[float, float] | None:
+    """Extract a ``(min_hz, max_hz)`` pair from Eos strobe range labels."""
+    m = _HZ_RANGE_RE.search(label)
+    if not m:
+        return None
+    lo, hi = float(m.group(1)), float(m.group(2))
+    if lo > 0.0 and hi > lo:
+        return (lo, hi)
+    return None
+
+
 def _infer_fixture_type(pers: EosPersonality) -> FixtureType:
     cat = pers.category.lower()
     names = {p.name.lower() for p in pers.physical_params()}
@@ -501,12 +519,23 @@ def build_olc_fixture_definition(pers: EosPersonality) -> FixtureDefinition:
                 d_lo = max(0, min(255, d_lo))
                 d_hi = max(d_lo, min(255, d_hi))
                 if sr.label:
+                    r_pmin: float | None = None
+                    r_pmax: float | None = None
+                    r_unit = ""
+                    if ctype == ChannelType.STROBE:
+                        hz = _parse_hz_range(sr.label)
+                        if hz is not None:
+                            r_pmin, r_pmax = hz
+                            r_unit = "Hz"
                     ol_ranges.append(
                         ChannelRange(
                             label=sr.label,
                             channel_type=ctype,
                             value_min=d_lo,
                             value_max=d_hi,
+                            physical_min=r_pmin,
+                            physical_max=r_pmax,
+                            physical_unit=r_unit,
                         )
                     )
 

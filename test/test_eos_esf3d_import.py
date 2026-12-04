@@ -2301,3 +2301,56 @@ def test_esf3d_legacy_eos_30_layout_parity(tmp_path: pathlib.Path) -> None:
         )
         for p in show_leg.palettes.list_by_category(cat)
     )
+
+
+def test_eos_effect_step_bkgrd_and_strobe_hz_parsing() -> None:
+    """ref_kind=6 decodes to Bkgrd and Eos strobe labels populate Hz physical bounds."""
+    from olc.files.eos.parser import _extract_effect_step_token
+    from olc.files.eos.personality import _parse_hz_range
+
+    # Absolute effect step with ref_kind == 6 must return "Bkgrd" even if st[3] is 0/50
+    step_bkgrd = [
+        "OBJ",
+        0,
+        3,
+        50,
+        0,
+        0,
+        10,
+        6,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    ]
+    assert _extract_effect_step_token(step_bkgrd) == "Bkgrd"
+
+    step_num = [
+        "OBJ",
+        0,
+        3,
+        0,
+        0,
+        0,
+        20,
+        0,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    ]
+    assert _extract_effect_step_token(step_num) == "0"
+
+    assert _parse_hz_range("Strobe 1 to 25 Hz") == pytest.approx((1.0, 25.0))
+    assert _parse_hz_range("Strobe 0.5-20Hz") == pytest.approx((0.5, 20.0))
+    assert _parse_hz_range("Open 4") is None

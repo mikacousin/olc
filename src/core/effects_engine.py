@@ -306,7 +306,7 @@ class EffectsEngine:
         app: CoreApplication | None = None,
         lightshow: LightShow | None = None,
         scheduler: TimerScheduler | None = None,
-        interval_ms: int = 25,
+        interval_ms: int = 16,
     ) -> None:
         self._lock = threading.RLock()
         self.app = app

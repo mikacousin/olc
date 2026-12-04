@@ -140,6 +140,13 @@ const DEFAULT_STROBE_MIN_HZ: f32 = 1.0;
 const DEFAULT_STROBE_MAX_HZ: f32 = 18.0;
 const STROBE_DUTY_CYCLE: f32 = 0.25;
 
+/// Widen the visual duty cycle smoothly above 12 Hz so fast strobes (15–25 Hz)
+/// remain at least ~1 frame wide at 60 Hz instead of aliasing / dropping flashes.
+fn visual_strobe_duty(freq_hz: f32) -> f32 {
+    let hi = ((freq_hz - 12.0) / 14.0).clamp(0.0, 1.0);
+    STROBE_DUTY_CYCLE + hi * 0.25
+}
+
 fn resolve_freq_hz(
     t: f32,
     r_min: Option<f32>,
@@ -160,7 +167,14 @@ fn resolve_freq_hz(
     let (lo, hi) = valid_pair(r_min, r_max)
         .or_else(|| valid_pair(ch_min, ch_max))
         .unwrap_or((DEFAULT_STROBE_MIN_HZ, DEFAULT_STROBE_MAX_HZ));
-    (lo + t.clamp(0.0, 1.0) * (hi - lo)).clamp(0.25, 30.0)
+    let u = t.clamp(0.0, 1.0);
+    let freq = if lo > 0.0 && hi > lo {
+        // Real fixture strobe channels are logarithmic (fine slow/mid control, steep top end).
+        lo * (hi / lo).powf(u)
+    } else {
+        lo + u * (hi - lo)
+    };
+    freq.clamp(0.25, 30.0)
 }
 
 fn splitmix64(mut x: u64) -> u64 {
@@ -229,7 +243,11 @@ fn eval_shutter_strobe(
             {
                 let freq = resolve_freq_hz(t, r.physical_min, r.physical_max, None, None);
                 let phase = (time_sec.max(0.0) * freq).fract();
-                return if phase < STROBE_DUTY_CYCLE { 1.0 } else { 0.0 };
+                return if phase < visual_strobe_duty(freq) {
+                    1.0
+                } else {
+                    0.0
+                };
             }
 
             return 1.0;
@@ -242,7 +260,11 @@ fn eval_shutter_strobe(
     let t = dmx_val as f32 / 255.0;
     let freq = resolve_freq_hz(t, None, None, ch.physical_min, ch.physical_max);
     let phase = (time_sec.max(0.0) * freq).fract();
-    if phase < STROBE_DUTY_CYCLE { 1.0 } else { 0.0 }
+    if phase < visual_strobe_duty(freq) {
+        1.0
+    } else {
+        0.0
+    }
 }
 
 fn eval_bipolar_spin(norm: f32, lo: f32, hi: f32, time_sec: f32) -> f32 {

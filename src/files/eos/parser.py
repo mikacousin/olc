@@ -135,8 +135,10 @@ _REF_CAT_TO_PREFIX: dict[int, str] = {
 
 
 def _extract_effect_step_token(st: list[Any]) -> str:
-    """Extract palette/preset token or numeric level from an Eos effect step."""
+    """Extract palette/preset/Bkgrd token or numeric level from an Eos effect step."""
     ref_kind = st[7] if len(st) > 7 and isinstance(st[7], int) else 0
+    if ref_kind == 6:
+        return "Bkgrd"
     ref_obj = st[16] if len(st) > 16 and isinstance(st[16], list) else None
     if (
         ref_obj is not None
