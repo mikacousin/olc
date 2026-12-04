@@ -81,6 +81,20 @@ pub enum VizCommand {
         #[serde(skip_serializing_if = "Option::is_none")]
         gel: Option<String>,
     },
+    /// Add multiple plot-only fixtures along a line / pipe atomically in one snapshot.
+    PlotAddBatch {
+        manufacturer: String,
+        model: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+        positions: Vec<[f32; 3]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        beam_angle: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        beam_ratio: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        gel: Option<String>,
+    },
     /// Update properties of a plot-only fixture without touching OLC's patch.
     PlotUpdate {
         uid: String,
@@ -1507,6 +1521,20 @@ pub mod zmq {
             assert!(batch.contains("\"cmd\":\"plot_assign_batch\""));
             assert!(batch.contains("\"start\":10"));
             assert!(batch.contains("\"step\":2"));
+
+            let add_batch = serde_json::to_string(&VizCommand::PlotAddBatch {
+                manufacturer: "Generic".into(),
+                model: "PC 1kW".into(),
+                mode: Some("8-bit".into()),
+                positions: vec![[-3.0, 2.0, 5.5], [0.0, 2.0, 5.5], [3.0, 2.0, 5.5]],
+                beam_angle: Some(25.0),
+                beam_ratio: Some(1.0),
+                gel: Some("L201".into()),
+            })
+            .expect("serialize PlotAddBatch");
+            assert!(add_batch.contains("\"cmd\":\"plot_add_batch\""));
+            assert!(add_batch.contains("\"positions\""));
+            assert!(add_batch.contains("\"gel\":\"L201\""));
         }
     }
 }

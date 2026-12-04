@@ -660,6 +660,37 @@ impl CatalogEntry {
             format!("{} {}", self.manufacturer, self.model)
         }
     }
+
+    /// Build a lightweight preview `Fixture` for 2D ghost rendering & shape/scale queries.
+    pub fn preview_fixture(&self) -> Fixture {
+        Fixture {
+            id: String::new(),
+            channel: None,
+            unit: None,
+            name: self.model.clone(),
+            model: self.model.clone(),
+            fixture_type: self.fixture_type,
+            gdtf: (!self.gdtf.is_empty()).then(|| self.gdtf.clone()),
+            mode: (!self.mode.is_empty()).then(|| self.mode.clone()),
+            address: None,
+            footprint: None,
+            position: Vec3::ZERO,
+            focus_point: Vec3::ZERO,
+            orientation: Orientation::default(),
+            beam_angle: self.beam_angle,
+            beam_angle_min: self.beam_angle_min,
+            beam_angle_max: self.beam_angle_max,
+            luminous_flux: self.luminous_flux,
+            beam_ratio: self.beam_ratio,
+            beam_rotation: 0.0,
+            shutters: Shutters::default(),
+            static_gobo: String::new(),
+            gel: String::new(),
+            gel_color: String::new(),
+            channels: Vec::new(),
+            virtual_patch: false,
+        }
+    }
 }
 
 fn default_beam_angle() -> f32 {

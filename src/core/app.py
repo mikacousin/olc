@@ -547,6 +547,9 @@ class CoreApplication(EventDispatcher):
         if cmd == "plot_add":
             return self._run_viz_action(lambda: self._viz_plot_add(payload))
 
+        if cmd == "plot_add_batch":
+            return self._run_viz_action(lambda: self._viz_plot_add_batch(payload))
+
         if cmd == "plot_update":
             return self._run_viz_action(lambda: self._viz_plot_update(payload))
 
@@ -635,6 +638,83 @@ class CoreApplication(EventDispatcher):
         self.lightshow.set_modified()
         self.publish_patch()
         return {"ok": True, "uid": pf.uid, "fixture": pf.to_dict()}
+
+    def _viz_plot_add_batch(
+        self, payload: dict[str, typing.Any]
+    ) -> dict[str, typing.Any]:
+        """Add multiple plot-only fixtures atomically (Distributed Line Insertion)."""
+        from olc.devices.device import (  # pylint: disable=import-outside-toplevel
+            compute_focus_point_from_orientation,
+        )
+        from olc.show.lightshow import (  # pylint: disable=import-outside-toplevel
+            PlotFixture,
+        )
+
+        raw_positions = payload.get("positions") or []
+        if not raw_positions:
+            return {"ok": False, "error": "No positions provided"}
+
+        mfr = str(payload.get("manufacturer") or "Generic")
+        model = str(payload.get("model") or "Dimmer")
+        mode = str(payload.get("mode") or "")
+        ftype_str = str(payload.get("fixture_type") or "dimmer")
+        gdtf = str(payload.get("gdtf") or "")
+        beam_angle = float(payload.get("beam_angle", 25.0))
+        beam_angle_min: float | None = None
+        beam_angle_max: float | None = None
+        beam_ratio = float(payload.get("beam_ratio", 1.0))
+
+        lib = getattr(self.lightshow, "fixture_library", None)
+        if lib is not None:
+            try:
+                fdef = lib.get(mfr, model)
+            except KeyError:
+                fdef = None
+            if fdef is not None:
+                ftype_str = str(fdef.fixture_type.value)
+                if not mode and fdef.dmx_modes:
+                    mode = str(fdef.dmx_modes[0].name)
+                if not gdtf and getattr(fdef, "gdtf_id", ""):
+                    gdtf = str(fdef.gdtf_id)
+                if "beam_angle" not in payload:
+                    beam_angle = float(fdef.default_beam_angle)
+                if "beam_ratio" not in payload:
+                    beam_ratio = float(fdef.default_beam_ratio)
+                beam_angle_min = getattr(fdef, "beam_angle_min", None)
+                beam_angle_max = getattr(fdef, "beam_angle_max", None)
+
+        gel = str(payload.get("gel") or "")
+        gel_color = str(payload.get("gel_color") or "")
+        created_uids: list[str] = []
+        for raw_pos in raw_positions:
+            if not isinstance(raw_pos, (list, tuple)) or len(raw_pos) < 3:
+                continue
+            pos = (float(raw_pos[0]), float(raw_pos[1]), float(raw_pos[2]))
+            ori = (0.0, 0.0, 0.0)
+            focus_pt = compute_focus_point_from_orientation(pos, ori)
+            pf = PlotFixture(
+                label=model,
+                manufacturer=mfr,
+                model=model,
+                mode=mode,
+                gdtf=gdtf,
+                fixture_type=ftype_str,
+                position=pos,
+                focus_point=focus_pt,
+                orientation=ori,
+                beam_angle=max(1.0, min(170.0, beam_angle)),
+                beam_angle_min=beam_angle_min,
+                beam_angle_max=beam_angle_max,
+                beam_ratio=max(1.0, min(4.0, beam_ratio)),
+                gel=gel,
+                gel_color=gel_color,
+            )
+            self.lightshow.plot_fixtures.append(pf)
+            created_uids.append(pf.uid)
+
+        self.lightshow.set_modified()
+        self.publish_patch()
+        return {"ok": True, "uids": created_uids}
 
     def _viz_plot_update(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
         """Update properties of a plot-only fixture without touching show.patch."""

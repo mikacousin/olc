@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use eframe::egui;
 use viz_core::{
-    Fixture, FixtureModel3D, FixtureModelQuality, FixtureShape, Patch, SceneryMesh, Stage,
-    TiltConvention,
+    CatalogEntry, Fixture, FixtureModel3D, FixtureModelQuality, FixtureShape, Patch, SceneryMesh,
+    Stage, TiltConvention,
 };
 pub use viz_export::PlanProjection;
 use viz_export::{compute_model_footprint, ModelFootprint2D};
@@ -213,6 +213,28 @@ impl DragGroupState {
     }
 }
 
+/// Insertion workflow mode for the `+ Add` tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InsertMode {
+    /// 1 click places a single fixture at the cursor.
+    #[default]
+    Single,
+    /// 2 clicks: 1st fixes position, 2nd aims orientation or focus point.
+    Orient,
+    /// 2 clicks: distributes `N` fixtures evenly along a line / lighting pipe.
+    Line,
+}
+
+impl InsertMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Single => "1×",
+            Self::Orient => "Orient",
+            Self::Line => "Line N×",
+        }
+    }
+}
+
 /// Ephemeral interaction state for dragging, focusing, inserting, numbering, and measuring in 2D.
 #[derive(Debug, Clone)]
 pub struct PlanInteractionState {
@@ -223,6 +245,9 @@ pub struct PlanInteractionState {
     pub align_guides: (Option<f32>, Option<f32>),
     pub focus_height_z: f32,
     pub insert_height_z: f32,
+    pub insert_mode: InsertMode,
+    pub insert_line_count: usize,
+    pub insert_anchor: Option<[f32; 3]>,
     pub number_next: u32,
     pub number_step: u32,
     pub number_skip_occupied: bool,
@@ -241,6 +266,9 @@ impl Default for PlanInteractionState {
             align_guides: (None, None),
             focus_height_z: 0.0,
             insert_height_z: 5.0,
+            insert_mode: InsertMode::Single,
+            insert_line_count: 4,
+            insert_anchor: None,
             number_next: 1,
             number_step: 1,
             number_skip_occupied: true,
@@ -264,6 +292,11 @@ pub enum PlanAction {
     },
     InsertFixture {
         position: [f32; 3],
+        focus_point: Option<[f32; 3]>,
+        orientation: Option<[f32; 3]>,
+    },
+    InsertFixturesBatch {
+        positions: Vec<[f32; 3]>,
     },
     NumberFixture {
         fixture_id: String,
@@ -548,6 +581,47 @@ pub fn detect_lighting_pipes(fixtures: &[Fixture]) -> Vec<DetectedPipe> {
         .collect();
     pipes.sort_by(|a, b| a.y.total_cmp(&b.y));
     pipes
+}
+
+/// Evenly distribute `count` 3D positions from `start` to `end` (inclusive).
+pub fn distribute_line_positions(start: [f32; 3], end: [f32; 3], count: usize) -> Vec<[f32; 3]> {
+    if count == 0 {
+        return Vec::new();
+    }
+    if count == 1 {
+        return vec![start];
+    }
+    let denom = (count - 1) as f32;
+    (0..count)
+        .map(|i| {
+            let t = i as f32 / denom;
+            [
+                start[0] + (end[0] - start[0]) * t,
+                start[1] + (end[1] - start[1]) * t,
+                start[2] + (end[2] - start[2]) * t,
+            ]
+        })
+        .collect()
+}
+
+/// Snap a 2D Top-view point `[x, y]` onto the nearest detected lighting pipe within `tol_m`.
+/// Returns `(pipe_idx, pipe_y, pipe_z)` when within tolerance and within the pipe's X span (+0.8 m margin).
+pub fn snap_to_detected_pipe(
+    pt: [f32; 2],
+    pipes: &[DetectedPipe],
+    tol_m: f32,
+) -> Option<(usize, f32, f32)> {
+    let mut best: Option<(usize, f32, f32, f32)> = None;
+    for (idx, pipe) in pipes.iter().enumerate() {
+        if pt[0] < pipe.x_min - 0.8 || pt[0] > pipe.x_max + 0.8 {
+            continue;
+        }
+        let dy = (pt[1] - pipe.y).abs();
+        if dy <= tol_m && best.is_none_or(|b| dy < b.3) {
+            best = Some((idx, pipe.y, pipe.z, dy));
+        }
+    }
+    best.map(|(idx, y, z, _)| (idx, y, z))
 }
 
 /// Aggregated row in the Instrument Summary legend.
@@ -1225,6 +1299,59 @@ fn draw_gdtf_footprint_2d(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_ghost_fixture(
+    painter: &egui::Painter,
+    preview_fix: Option<&Fixture>,
+    gdtf_fp: Option<&ModelFootprint2D>,
+    center: egui::Pos2,
+    angle: f32,
+    ppm: f32,
+    sym_size: f32,
+    proj: PlanProjection,
+) {
+    let cyan = egui::Color32::from_rgb(50, 145, 165);
+    let fill = egui::Color32::from_rgba_unmultiplied(50, 145, 165, 55);
+    let stroke = egui::Stroke::new(1.4, cyan);
+    if let Some(fp) = gdtf_fp {
+        draw_gdtf_footprint_2d(painter, fp, center, angle, ppm, fill, stroke);
+        if preview_fix.is_some_and(|f| f.fixture_type == viz_core::FixtureType::MovingHead)
+            && proj == PlanProjection::Top
+        {
+            let arrow_r = (fp.max_extent_m() * ppm).max(sym_size);
+            let tip = rot_pt(center, [0.0, 1.22], angle, arrow_r);
+            let l = rot_pt(center, [-0.20, 0.92], angle, arrow_r);
+            let r = rot_pt(center, [0.20, 0.92], angle, arrow_r);
+            painter.add(egui::Shape::convex_polygon(vec![l, tip, r], cyan, stroke));
+        }
+    } else if let Some(pf) = preview_fix {
+        let pscale = pf.physical_scale();
+        draw_fixture_symbol(
+            painter,
+            pf.shape(),
+            center,
+            angle,
+            sym_size,
+            pscale,
+            pf.beam_ratio,
+            pf.beam_rotation,
+            fill,
+            stroke,
+        );
+    } else {
+        painter.circle_filled(center, sym_size * 0.85, fill);
+        painter.circle_stroke(center, sym_size * 0.85, stroke);
+    }
+    painter.line_segment(
+        [center + egui::vec2(-5.0, 0.0), center + egui::vec2(5.0, 0.0)],
+        stroke,
+    );
+    painter.line_segment(
+        [center + egui::vec2(0.0, -5.0), center + egui::vec2(0.0, 5.0)],
+        stroke,
+    );
+}
+
 /// Render the interactive 2D lighting plan view into `ui`.
 /// Returns an optional `PlanAction` when the user moves or focuses a fixture.
 #[allow(clippy::too_many_arguments)]
@@ -1238,6 +1365,7 @@ pub fn show_plan_2d(
     scenery: &[SceneryMesh],
     fixture_models: &HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>,
     model_quality: FixtureModelQuality,
+    insert_entry: Option<&CatalogEntry>,
     selected_fixtures: &mut Vec<String>,
     fit_requested: &mut bool,
 ) -> Option<PlanAction> {
@@ -1249,6 +1377,10 @@ pub fn show_plan_2d(
         *fit_requested = false;
     }
 
+    if settings.tool != PlanTool::Insert {
+        state.insert_anchor = None;
+    }
+
     let (alt_held, shift_held, space_held) = ui.input(|i| {
         (
             i.modifiers.alt,
@@ -1257,6 +1389,19 @@ pub fn show_plan_2d(
         )
     });
     let mut action: Option<PlanAction> = None;
+
+    let detected_pipes = if !patch.fixtures.is_empty()
+        && (settings.show_pipes || settings.tool == PlanTool::Insert)
+    {
+        detect_lighting_pipes(&patch.fixtures)
+    } else {
+        Vec::new()
+    };
+    let preview_fix = if settings.tool == PlanTool::Insert {
+        insert_entry.map(CatalogEntry::preview_fixture)
+    } else {
+        None
+    };
 
     // Keyboard shortcuts when not editing a text input (Esc clear, Ctrl+D duplicate, Del remove plot-only)
     if !ui.ctx().egui_wants_keyboard_input() {
@@ -1268,9 +1413,13 @@ pub fn show_plan_2d(
             )
         });
         if esc_pressed {
-            selected_fixtures.clear();
-            state.marquee = None;
-            state.focus_preview = None;
+            if state.insert_anchor.is_some() {
+                state.insert_anchor = None;
+            } else {
+                selected_fixtures.clear();
+                state.marquee = None;
+                state.focus_preview = None;
+            }
         } else if !selected_fixtures.is_empty() {
             if dup_pressed {
                 action = Some(PlanAction::DuplicateSelected {
@@ -1414,20 +1563,75 @@ pub fn show_plan_2d(
                 }
             }
             PlanTool::Insert => {
-                if response.clicked_by(egui::PointerButton::Primary) {
+                if response.clicked_by(egui::PointerButton::Secondary) {
+                    state.insert_anchor = None;
+                } else if response.clicked_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
                         let raw = camera.screen_to_world(pos, rect);
                         let snapped = snap_world_point(raw, settings.snap, alt_held);
-                        let (aligned, _, _) = if alt_held {
+                        let (mut aligned, _, _) = if alt_held {
                             (snapped, None, None)
                         } else {
                             find_alignment_guides("", snapped, &patch.fixtures, proj, 0.12)
                         };
-                        let base = [0.0, 0.0, state.insert_height_z];
-                        let world_pos = proj.unproject(aligned, base);
-                        action = Some(PlanAction::InsertFixture {
-                            position: world_pos,
-                        });
+                        let mut insert_z = state.insert_height_z;
+                        if !alt_held && proj == PlanProjection::Top {
+                            if let Some((_, py, pz)) =
+                                snap_to_detected_pipe(aligned, &detected_pipes, 0.22)
+                            {
+                                aligned[1] = py;
+                                insert_z = pz;
+                            }
+                        }
+                        let world_pos = proj.unproject(aligned, [0.0, 0.0, insert_z]);
+                        match state.insert_mode {
+                            InsertMode::Single => {
+                                action = Some(PlanAction::InsertFixture {
+                                    position: world_pos,
+                                    focus_point: None,
+                                    orientation: None,
+                                });
+                            }
+                            InsertMode::Orient => {
+                                if let Some(anchor) = state.insert_anchor.take() {
+                                    let dx = world_pos[0] - anchor[0];
+                                    let dy = world_pos[1] - anchor[1];
+                                    let (focus_point, orientation) = if dx.hypot(dy) < 0.05 {
+                                        (None, None)
+                                    } else if preview_fix.as_ref().is_some_and(|f| {
+                                        f.fixture_type == viz_core::FixtureType::MovingHead
+                                            || f.is_atmospheric()
+                                    }) {
+                                        let yaw_deg = (dy.atan2(dx)
+                                            - std::f32::consts::FRAC_PI_2)
+                                            .to_degrees();
+                                        (None, Some([yaw_deg, 0.0, 0.0]))
+                                    } else {
+                                        (
+                                            Some([world_pos[0], world_pos[1], state.focus_height_z]),
+                                            None,
+                                        )
+                                    };
+                                    action = Some(PlanAction::InsertFixture {
+                                        position: anchor,
+                                        focus_point,
+                                        orientation,
+                                    });
+                                } else {
+                                    state.insert_anchor = Some(world_pos);
+                                }
+                            }
+                            InsertMode::Line => {
+                                if let Some(anchor) = state.insert_anchor.take() {
+                                    let count = state.insert_line_count.clamp(2, 32);
+                                    let positions =
+                                        distribute_line_positions(anchor, world_pos, count);
+                                    action = Some(PlanAction::InsertFixturesBatch { positions });
+                                } else {
+                                    state.insert_anchor = Some(world_pos);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1668,13 +1872,12 @@ pub fn show_plan_2d(
 
     // 2b. Auto-detected horizontal lighting pipes / trusses
     if settings.show_pipes
-        && !patch.fixtures.is_empty()
+        && !detected_pipes.is_empty()
         && matches!(proj, PlanProjection::Top | PlanProjection::Front)
     {
-        let pipes = detect_lighting_pipes(&patch.fixtures);
         let bar_stroke = egui::Stroke::new(2.0, pal.pipe);
         let cap_stroke = egui::Stroke::new(1.5, pal.pipe);
-        for pipe in &pipes {
+        for pipe in &detected_pipes {
             let v = if proj == PlanProjection::Top {
                 pipe.y
             } else {
@@ -2124,14 +2327,57 @@ pub fn show_plan_2d(
             }
         }
     } else if settings.tool == PlanTool::Insert {
+        let preview_gdtf_fp = if settings.use_gdtf_symbols {
+            preview_fix
+                .as_ref()
+                .and_then(|pf| pf.gdtf.as_deref())
+                .and_then(|g| {
+                    let cache_key = (g.to_string(), proj_cache_idx(proj));
+                    if !state.footprint_cache.contains_key(&cache_key) {
+                        let model = fixture_models
+                            .get(&(g.to_string(), model_quality))
+                            .or_else(|| {
+                                fixture_models
+                                    .get(&(g.to_string(), FixtureModelQuality::Standard))
+                            });
+                        if let Some(m) = model {
+                            state
+                                .footprint_cache
+                                .insert(cache_key.clone(), compute_model_footprint(m, proj));
+                        }
+                    }
+                    state.footprint_cache.get(&cache_key).and_then(|opt| opt.as_ref())
+                })
+        } else {
+            None
+        };
+        let default_angle = preview_fix
+            .as_ref()
+            .map(|pf| fixture_plan_angle(pf, proj))
+            .unwrap_or(std::f32::consts::PI);
+        let cyan = egui::Color32::from_rgb(50, 145, 165);
+
         if let Some(hp) = hover_pos {
             let raw = camera.screen_to_world(hp, rect);
             let snapped = snap_world_point(raw, settings.snap, alt_held);
-            let (aligned, gx, gy) = if alt_held {
+            let (mut aligned, gx, mut gy) = if alt_held {
                 (snapped, None, None)
             } else {
                 find_alignment_guides("", snapped, &patch.fixtures, proj, 0.12)
             };
+            let mut insert_z = state.insert_height_z;
+            let mut snapped_pipe: Option<&DetectedPipe> = None;
+            if !alt_held && proj == PlanProjection::Top {
+                if let Some((pidx, py, pz)) =
+                    snap_to_detected_pipe(aligned, &detected_pipes, 0.22)
+                {
+                    aligned[1] = py;
+                    gy = Some(py);
+                    insert_z = pz;
+                    snapped_pipe = detected_pipes.get(pidx);
+                }
+            }
+
             let g_stroke = egui::Stroke::new(1.0, pal.guide);
             if let Some(x) = gx {
                 let sx = camera.world_to_screen([x, 0.0], rect).x;
@@ -2155,28 +2401,129 @@ pub fn show_plan_2d(
                     4.0,
                 );
             }
+            if let Some(pipe) = snapped_pipe {
+                let p0 = camera.world_to_screen([pipe.x_min, pipe.y], rect);
+                let p1 = camera.world_to_screen([pipe.x_max, pipe.y], rect);
+                painter.line_segment([p0, p1], egui::Stroke::new(3.0, cyan));
+            }
+
             let sp = camera.world_to_screen(aligned, rect);
-            let ghost_stroke = egui::Stroke::new(1.4, egui::Color32::from_rgb(50, 145, 165));
-            painter.circle_stroke(sp, sym_size * 0.85, ghost_stroke);
-            painter.line_segment(
-                [sp + egui::vec2(-6.0, 0.0), sp + egui::vec2(6.0, 0.0)],
-                ghost_stroke,
-            );
-            painter.line_segment(
-                [sp + egui::vec2(0.0, -6.0), sp + egui::vec2(0.0, 6.0)],
-                ghost_stroke,
-            );
-            let world_pos = proj.unproject(aligned, [0.0, 0.0, state.insert_height_z]);
-            painter.text(
-                sp + egui::vec2(12.0, -12.0),
-                egui::Align2::LEFT_BOTTOM,
-                format!(
-                    "+ ({:.2}, {:.2}, {:.2}) m",
-                    world_pos[0], world_pos[1], world_pos[2]
-                ),
-                egui::FontId::monospace(10.0),
-                egui::Color32::from_rgb(50, 145, 165),
-            );
+            let world_pos = proj.unproject(aligned, [0.0, 0.0, insert_z]);
+            let pipe_tag = snapped_pipe
+                .map(|p| format!(" [Pipe Z={:.1}m]", p.z))
+                .unwrap_or_default();
+
+            match (state.insert_mode, state.insert_anchor) {
+                (InsertMode::Orient, Some(anchor)) => {
+                    let anchor_sp = camera.world_to_screen(proj.project(anchor), rect);
+                    let dx = world_pos[0] - anchor[0];
+                    let dy = world_pos[1] - anchor[1];
+                    let aim_angle = if dx.hypot(dy) > 0.05 {
+                        dy.atan2(dx) - std::f32::consts::FRAC_PI_2
+                    } else {
+                        default_angle
+                    };
+                    draw_ghost_fixture(
+                        &painter,
+                        preview_fix.as_ref(),
+                        preview_gdtf_fp,
+                        anchor_sp,
+                        aim_angle,
+                        camera.pixels_per_meter,
+                        sym_size,
+                        proj,
+                    );
+                    draw_dashed_line(
+                        &painter,
+                        anchor_sp,
+                        sp,
+                        egui::Stroke::new(1.4, cyan),
+                        6.0,
+                        4.0,
+                    );
+                    painter.circle_filled(sp, 3.5, cyan);
+                    painter.text(
+                        sp + egui::vec2(10.0, -10.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        format!(
+                            "Aim {:.0}° · ({:.2}, {:.2}) m  [Esc]",
+                            aim_angle.to_degrees(),
+                            world_pos[0],
+                            world_pos[1]
+                        ),
+                        egui::FontId::monospace(10.0),
+                        cyan,
+                    );
+                }
+                (InsertMode::Line, Some(anchor)) => {
+                    let count = state.insert_line_count.clamp(2, 32);
+                    let positions = distribute_line_positions(anchor, world_pos, count);
+                    let anchor_sp = camera.world_to_screen(proj.project(anchor), rect);
+                    draw_dashed_line(
+                        &painter,
+                        anchor_sp,
+                        sp,
+                        egui::Stroke::new(1.4, cyan),
+                        6.0,
+                        4.0,
+                    );
+                    for p in &positions {
+                        let p_sp = camera.world_to_screen(proj.project(*p), rect);
+                        draw_ghost_fixture(
+                            &painter,
+                            preview_fix.as_ref(),
+                            preview_gdtf_fp,
+                            p_sp,
+                            default_angle,
+                            camera.pixels_per_meter,
+                            sym_size,
+                            proj,
+                        );
+                    }
+                    let total_len = ((world_pos[0] - anchor[0]).powi(2)
+                        + (world_pos[1] - anchor[1]).powi(2))
+                    .sqrt();
+                    let spacing = total_len / (count - 1) as f32;
+                    painter.text(
+                        sp + egui::vec2(12.0, -12.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        format!(
+                            "{count}× · L={total_len:.2}m (Δ={spacing:.2}m){pipe_tag}  [Esc]"
+                        ),
+                        egui::FontId::monospace(10.0),
+                        cyan,
+                    );
+                }
+                _ => {
+                    draw_ghost_fixture(
+                        &painter,
+                        preview_fix.as_ref(),
+                        preview_gdtf_fp,
+                        sp,
+                        default_angle,
+                        camera.pixels_per_meter,
+                        sym_size,
+                        proj,
+                    );
+                    let mode_hint = match state.insert_mode {
+                        InsertMode::Single => String::new(),
+                        InsertMode::Orient => " (click 1/2: pos)".to_string(),
+                        InsertMode::Line => {
+                            format!(" (click 1/2: start · {}×)", state.insert_line_count)
+                        }
+                    };
+                    painter.text(
+                        sp + egui::vec2(12.0, -12.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        format!(
+                            "+ ({:.2}, {:.2}, {:.2}) m{pipe_tag}{mode_hint}",
+                            world_pos[0], world_pos[1], world_pos[2]
+                        ),
+                        egui::FontId::monospace(10.0),
+                        cyan,
+                    );
+                }
+            }
         }
     }
 
@@ -2413,5 +2760,38 @@ mod tests {
                 expected.y
             );
         }
+    }
+
+    #[test]
+    fn distribute_line_positions_and_pipe_snap() {
+        let pts = distribute_line_positions([-3.0, 2.0, 5.0], [3.0, 2.0, 5.0], 4);
+        assert_eq!(pts.len(), 4);
+        assert_eq!(pts[0], [-3.0, 2.0, 5.0]);
+        assert_eq!(pts[1], [-1.0, 2.0, 5.0]);
+        assert_eq!(pts[2], [1.0, 2.0, 5.0]);
+        assert_eq!(pts[3], [3.0, 2.0, 5.0]);
+        assert_eq!(distribute_line_positions([1.0, 2.0, 3.0], [4.0, 5.0, 6.0], 1), vec![[1.0, 2.0, 3.0]]);
+        assert!(distribute_line_positions([0.0; 3], [1.0; 3], 0).is_empty());
+
+        let pipes = vec![
+            DetectedPipe {
+                y: 2.0,
+                z: 6.2,
+                x_min: -4.0,
+                x_max: 4.0,
+                count: 4,
+            },
+            DetectedPipe {
+                y: -1.5,
+                z: 4.8,
+                x_min: -3.0,
+                x_max: 3.0,
+                count: 3,
+            },
+        ];
+        assert_eq!(snap_to_detected_pipe([0.5, 2.15], &pipes, 0.22), Some((0, 2.0, 6.2)));
+        assert_eq!(snap_to_detected_pipe([0.0, -1.4], &pipes, 0.22), Some((1, -1.5, 4.8)));
+        assert_eq!(snap_to_detected_pipe([0.0, 0.0], &pipes, 0.22), None);
+        assert_eq!(snap_to_detected_pipe([10.0, 2.0], &pipes, 0.22), None);
     }
 }

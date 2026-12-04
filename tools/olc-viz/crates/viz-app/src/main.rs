@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use plan_view::{
     align_positions, distribute_positions, mirror_x_transform, show_plan_2d, sort_for_numbering,
-    AlignAxis, AutoNumberOrder, DistributeAxis, PlanAction, PlanCamera, PlanInteractionState,
-    PlanProjection, PlanSettings, PlanTool, SnapStep,
+    AlignAxis, AutoNumberOrder, DistributeAxis, InsertMode, PlanAction, PlanCamera,
+    PlanInteractionState, PlanProjection, PlanSettings, PlanTool, SnapStep,
 };
 use viz_core::gels::{filter_gels as filter_gel_catalog, lookup_gel, GEL_MANUFACTURERS};
 use viz_core::{
@@ -457,6 +457,35 @@ impl VizApp {
                             }
                         } else {
                             ui.label("PAR 64 CP62 (MFL)");
+                        }
+                        ui.separator();
+                        ui.label("Mode:");
+                        for mode in [InsertMode::Single, InsertMode::Orient, InsertMode::Line] {
+                            let tip = match mode {
+                                InsertMode::Single => "1 click places a single fixture",
+                                InsertMode::Orient => {
+                                    "2 clicks: 1st fixes position, 2nd aims orientation / focus"
+                                }
+                                InsertMode::Line => {
+                                    "2 clicks: distributes N fixtures evenly along a line / pipe"
+                                }
+                            };
+                            if ui
+                                .selectable_label(self.plan_state.insert_mode == mode, mode.label())
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                self.plan_state.insert_mode = mode;
+                                self.plan_state.insert_anchor = None;
+                            }
+                        }
+                        if self.plan_state.insert_mode == InsertMode::Line {
+                            ui.label("Qty:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.plan_state.insert_line_count)
+                                    .speed(0.2)
+                                    .range(2..=32),
+                            );
                         }
                         ui.separator();
                         ui.label("Z:");
@@ -2073,6 +2102,10 @@ impl VizApp {
             self.start_time.elapsed().as_secs_f32(),
             |u| self.source.universe(u),
         );
+        let insert_entry = patch
+            .catalog
+            .get(self.insert_catalog_idx)
+            .or_else(|| patch.catalog.first());
         if let Some(action) = show_plan_2d(
             ui,
             &mut self.plan_camera,
@@ -2083,6 +2116,7 @@ impl VizApp {
             &scenery,
             &fixture_models,
             self.model_quality,
+            insert_entry,
             &mut self.selected_fixtures,
             &mut self.plan_fit_requested,
         ) {
@@ -2122,7 +2156,11 @@ impl VizApp {
                         );
                     }
                 }
-                PlanAction::InsertFixture { position } => {
+                PlanAction::InsertFixture {
+                    position,
+                    focus_point,
+                    orientation,
+                } => {
                     let entry = patch
                         .catalog
                         .get(self.insert_catalog_idx)
@@ -2149,13 +2187,46 @@ impl VizApp {
                         mode,
                         label: None,
                         position,
-                        focus_point: None,
-                        orientation: None,
+                        focus_point,
+                        orientation,
                         beam_angle,
                         beam_ratio,
                         beam_rotation: None,
                         gel: None,
                     });
+                }
+                PlanAction::InsertFixturesBatch { positions } => {
+                    if !positions.is_empty() {
+                        let entry = patch
+                            .catalog
+                            .get(self.insert_catalog_idx)
+                            .or_else(|| patch.catalog.first());
+                        let (mfr, model, mode, beam_angle, beam_ratio) = match entry {
+                            Some(c) => (
+                                c.manufacturer.clone(),
+                                c.model.clone(),
+                                (!c.mode.is_empty()).then(|| c.mode.clone()),
+                                Some(c.beam_angle),
+                                Some(c.beam_ratio),
+                            ),
+                            None => (
+                                "Generic".to_string(),
+                                "PAR 64 CP62 (MFL)".to_string(),
+                                Some("8-bit".to_string()),
+                                Some(11.0),
+                                Some(2.18),
+                            ),
+                        };
+                        self.source.send_command(VizCommand::PlotAddBatch {
+                            manufacturer: mfr,
+                            model,
+                            mode,
+                            positions,
+                            beam_angle,
+                            beam_ratio,
+                            gel: None,
+                        });
+                    }
                 }
                 PlanAction::NumberFixture { fixture_id } => {
                     if let Some(uid) = fixture_id.strip_prefix("plot:") {

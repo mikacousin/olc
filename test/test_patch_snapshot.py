@@ -1048,3 +1048,42 @@ def test_zoom_bounds_and_profile_shutters_lifecycle() -> None:
     assert snap["devices"][0]["beam_angle_min"] == pytest.approx(16.0)
     assert snap["devices"][0]["beam_angle_max"] == pytest.approx(35.0)
     assert snap["devices"][0]["shutters"] == shutters_payload
+
+
+def test_viz_plot_add_batch() -> None:
+    """plot_add_batch creates N plot fixtures atomically at the requested positions."""
+    from olc.core.app import CoreApplication
+
+    app = CoreApplication(settings=None)
+    positions = [[-3.0, 2.0, 5.5], [-1.0, 2.0, 5.5], [1.0, 2.0, 5.5], [3.0, 2.0, 5.5]]
+    res = app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "plot_add_batch",
+            "manufacturer": "Generic",
+            "model": "PC 1kW",
+            "positions": positions,
+            "beam_angle": 25.0,
+            "gel": "L201",
+        }
+    )
+    assert isinstance(res, dict) and res["ok"] is True
+    uids = res["uids"]
+    assert isinstance(uids, list) and len(uids) == 4
+    assert len(set(uids)) == 4
+    assert len(app.lightshow.plot_fixtures) == 4
+    for pf, expected_pos in zip(app.lightshow.plot_fixtures, positions, strict=True):
+        assert pf.model == "PC 1kW"
+        assert pf.position == pytest.approx(tuple(expected_pos))
+        assert pf.gel == "L201"
+        assert pf.beam_angle == pytest.approx(25.0)
+
+    # Empty positions should be rejected cleanly
+    err = app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "plot_add_batch",
+            "manufacturer": "Generic",
+            "model": "PC 1kW",
+            "positions": [],
+        }
+    )
+    assert isinstance(err, dict) and err["ok"] is False
