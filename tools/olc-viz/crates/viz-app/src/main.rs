@@ -1,4 +1,5 @@
 mod plan_view;
+mod symbol_picker;
 
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
@@ -10,6 +11,7 @@ use plan_view::{
     AlignAxis, AutoNumberOrder, DistributeAxis, InsertMode, PlanAction, PlanCamera,
     PlanInteractionState, PlanProjection, PlanSettings, PlanTool, SnapStep,
 };
+use symbol_picker::{show_active_symbol_button, show_symbol_picker_contents, SymbolPickerState};
 use viz_core::gels::{filter_gels as filter_gel_catalog, lookup_gel, GEL_MANUFACTURERS};
 use viz_core::{
     focus_point_from_rigging_angles, FixtureModelQuality, FixtureShape, Paper, Shutters,
@@ -72,7 +74,7 @@ struct VizApp {
     gel_picker_mfg: String,
     selected_fixtures: Vec<String>,
     insert_catalog_idx: usize,
-    catalog_filter: String,
+    symbol_picker: SymbolPickerState,
     oip_synced_id: Option<String>,
     oip_label_buf: String,
     oip_gel_buf: String,
@@ -123,7 +125,7 @@ impl VizApp {
             gel_picker_mfg: "All".to_string(),
             selected_fixtures: Vec::new(),
             insert_catalog_idx: 0,
-            catalog_filter: String::new(),
+            symbol_picker: SymbolPickerState::default(),
             oip_synced_id: None,
             oip_label_buf: String::new(),
             oip_gel_buf: String::new(),
@@ -411,52 +413,25 @@ impl VizApp {
             ) {
                 ui.horizontal(|ui| match self.plan_settings.tool {
                     PlanTool::Insert => {
-                        ui.label("Fixture:");
-                        if !patch.catalog.is_empty() {
-                            if self.insert_catalog_idx >= patch.catalog.len() {
-                                self.insert_catalog_idx = 0;
-                            }
-                            let q = self.catalog_filter.trim().to_ascii_lowercase();
-                            let filtered: Vec<(usize, String)> = patch
-                                .catalog
-                                .iter()
-                                .enumerate()
-                                .filter_map(|(i, e)| {
-                                    let name = e.display_name();
-                                    if q.is_empty() || name.to_ascii_lowercase().contains(&q) {
-                                        Some((i, name))
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .collect();
-                            if !filtered.is_empty()
-                                && !filtered.iter().any(|(i, _)| *i == self.insert_catalog_idx)
-                            {
-                                self.insert_catalog_idx = filtered[0].0;
-                            }
-                            let cur_label = patch.catalog[self.insert_catalog_idx].display_name();
-                            egui::ComboBox::from_id_salt("insert_catalog_combo")
-                                .selected_text(cur_label)
-                                .width(220.0)
-                                .show_ui(ui, |ui| {
-                                    for (i, name) in &filtered {
-                                        ui.selectable_value(&mut self.insert_catalog_idx, *i, name);
-                                    }
-                                    if filtered.is_empty() {
-                                        ui.label("No matching fixture");
-                                    }
-                                });
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.catalog_filter)
-                                    .hint_text("Filter (PAR, PC, GDTF…)")
-                                    .desired_width(140.0),
-                            );
-                            if !self.catalog_filter.is_empty() && ui.button("×").clicked() {
-                                self.catalog_filter.clear();
-                            }
-                        } else {
-                            ui.label("PAR 64 CP62 (MFL)");
+                        ui.label("Symbol:");
+                        if !patch.catalog.is_empty() && self.insert_catalog_idx >= patch.catalog.len()
+                        {
+                            self.insert_catalog_idx = 0;
+                        }
+                        let active_entry = patch.catalog.get(self.insert_catalog_idx);
+                        let fixture_models = self.source.fixture_models();
+                        if show_active_symbol_button(
+                            ui,
+                            active_entry,
+                            self.symbol_picker.open,
+                            &mut self.plan_state.footprint_cache,
+                            &fixture_models,
+                            self.model_quality,
+                            self.plan_settings.use_gdtf_symbols,
+                        )
+                        .clicked()
+                        {
+                            self.symbol_picker.open = !self.symbol_picker.open;
                         }
                         ui.separator();
                         ui.label("Mode:");
@@ -2609,6 +2584,54 @@ impl VizApp {
         self.gel_picker_open = open;
     }
 
+    fn symbol_picker_dialog(&mut self, ctx: &egui::Context) {
+        if !self.symbol_picker.open
+            || self.symbol_picker.pinned
+            || self.view_mode != ViewMode::Plan2D
+            || self.plan_settings.tool != PlanTool::Insert
+        {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.symbol_picker.open = false;
+            return;
+        }
+        let patch = self.source.patch();
+        let fixture_models = self.source.fixture_models();
+        let mut open = self.symbol_picker.open;
+        let mut chosen: Option<usize> = None;
+
+        egui::Window::new("Symbol Selector")
+            .open(&mut open)
+            .resizable(true)
+            .collapsible(false)
+            .default_size([580.0, 430.0])
+            .min_size([400.0, 280.0])
+            .show(ctx, |ui| {
+                chosen = show_symbol_picker_contents(
+                    ui,
+                    &mut self.symbol_picker,
+                    &patch.catalog,
+                    &patch.fixtures,
+                    self.insert_catalog_idx,
+                    &mut self.plan_state.footprint_cache,
+                    &fixture_models,
+                    self.model_quality,
+                    self.plan_settings.use_gdtf_symbols,
+                    false,
+                );
+            });
+
+        if let Some(idx) = chosen {
+            self.insert_catalog_idx = idx;
+            self.plan_state.insert_anchor = None;
+            if !self.symbol_picker.pinned {
+                open = false;
+            }
+        }
+        self.symbol_picker.open = open;
+    }
+
     fn levels(&self, ui: &mut egui::Ui) {
         let Some(frame) = self.source.universe(self.selected_universe) else {
             ui.label("Waiting for data…");
@@ -2656,6 +2679,48 @@ impl eframe::App for VizApp {
                 .default_size(240.0)
                 .min_size(210.0)
                 .show(ui, |ui| self.fixture_sidebar(ui));
+            if self.view_mode == ViewMode::Plan2D
+                && self.plan_settings.tool == PlanTool::Insert
+                && self.symbol_picker.open
+                && self.symbol_picker.pinned
+            {
+                let patch = self.source.patch();
+                let fixture_models = self.source.fixture_models();
+                let mut chosen: Option<usize> = None;
+                egui::Panel::right("symbol_picker")
+                    .default_size(285.0)
+                    .min_size(240.0)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.strong("Symbol Selector");
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("×").clicked() {
+                                        self.symbol_picker.open = false;
+                                    }
+                                },
+                            );
+                        });
+                        ui.separator();
+                        chosen = show_symbol_picker_contents(
+                            ui,
+                            &mut self.symbol_picker,
+                            &patch.catalog,
+                            &patch.fixtures,
+                            self.insert_catalog_idx,
+                            &mut self.plan_state.footprint_cache,
+                            &fixture_models,
+                            self.model_quality,
+                            self.plan_settings.use_gdtf_symbols,
+                            true,
+                        );
+                    });
+                if let Some(idx) = chosen {
+                    self.insert_catalog_idx = idx;
+                    self.plan_state.insert_anchor = None;
+                }
+            }
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| match self.view_mode {
@@ -2668,6 +2733,7 @@ impl eframe::App for VizApp {
         }
         self.export_svg_dialog(ui.ctx());
         self.gel_picker_dialog(ui.ctx());
+        self.symbol_picker_dialog(ui.ctx());
         // Levels arrive continuously: repaint at ~30 Hz.
         ui.ctx().request_repaint_after(Duration::from_millis(33));
     }

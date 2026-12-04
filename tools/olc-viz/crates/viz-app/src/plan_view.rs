@@ -1299,6 +1299,84 @@ fn draw_gdtf_footprint_2d(
     }
 }
 
+/// Paint a centered, auto-fitted 2D CAD symbol thumbnail for a catalog entry inside `rect`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_fixture_thumbnail(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    entry: &CatalogEntry,
+    footprint_cache: &mut HashMap<(String, u8), Option<ModelFootprint2D>>,
+    fixture_models: &HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>,
+    model_quality: FixtureModelQuality,
+    use_gdtf_symbols: bool,
+    fill: egui::Color32,
+    stroke: egui::Stroke,
+) {
+    let preview = entry.preview_fixture();
+    let proj = PlanProjection::Top;
+    let angle = fixture_plan_angle(&preview, proj);
+    let center = rect.center();
+    let clipped = painter.with_clip_rect(rect);
+
+    let gdtf_fp = if use_gdtf_symbols {
+        preview.gdtf.as_deref().and_then(|g| {
+            let cache_key = (g.to_string(), proj_cache_idx(proj));
+            if !footprint_cache.contains_key(&cache_key) {
+                let model = fixture_models
+                    .get(&(g.to_string(), model_quality))
+                    .or_else(|| {
+                        fixture_models.get(&(g.to_string(), FixtureModelQuality::Standard))
+                    });
+                if let Some(m) = model {
+                    footprint_cache.insert(cache_key.clone(), compute_model_footprint(m, proj));
+                }
+            }
+            footprint_cache.get(&cache_key).and_then(|opt| opt.as_ref())
+        })
+    } else {
+        None
+    };
+
+    if let Some(fp) = gdtf_fp {
+        let max_ext = fp.max_extent_m().max(0.12);
+        let ppm = (rect.size().min_elem() * 0.36) / max_ext;
+        draw_gdtf_footprint_2d(&clipped, fp, center, angle, ppm, fill, stroke);
+        if preview.fixture_type == viz_core::FixtureType::MovingHead {
+            let arrow_r = max_ext * ppm;
+            let tip = rot_pt(center, [0.0, 1.20], angle, arrow_r);
+            let l = rot_pt(center, [-0.20, 0.90], angle, arrow_r);
+            let r = rot_pt(center, [0.20, 0.90], angle, arrow_r);
+            clipped.add(egui::Shape::convex_polygon(
+                vec![l, tip, r],
+                stroke.color,
+                stroke,
+            ));
+        }
+    } else {
+        let shape = preview.shape();
+        let pscale = preview.physical_scale();
+        let max_scale = pscale.0.max(pscale.1).max(1.0);
+        let base_factor = if matches!(shape, FixtureShape::LedBar) {
+            0.22
+        } else {
+            0.34
+        };
+        let sym_size = ((rect.size().min_elem() * base_factor) / max_scale).max(4.0);
+        draw_fixture_symbol(
+            &clipped,
+            shape,
+            center,
+            angle,
+            sym_size,
+            pscale,
+            preview.beam_ratio,
+            preview.beam_rotation,
+            fill,
+            stroke,
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_ghost_fixture(
     painter: &egui::Painter,
