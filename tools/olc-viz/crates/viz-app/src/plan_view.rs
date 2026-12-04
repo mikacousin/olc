@@ -235,12 +235,36 @@ impl InsertMode {
     }
 }
 
+/// Focus workflow mode for single or multi-selected fixtures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FocusMode {
+    /// All selected fixtures converge on a single target point.
+    #[default]
+    Point,
+    /// Selected fixtures stay parallel relative to their group centroid.
+    Parallel,
+    /// 2 clicks (start -> end): distribute focus points evenly along a line.
+    Spread,
+}
+
+impl FocusMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Point => "Point",
+            Self::Parallel => "Parallel",
+            Self::Spread => "Spread",
+        }
+    }
+}
+
 /// Ephemeral interaction state for dragging, focusing, inserting, numbering, and measuring in 2D.
 #[derive(Debug, Clone)]
 pub struct PlanInteractionState {
     pub dragging_group: Option<DragGroupState>,
     pub marquee: Option<(egui::Pos2, egui::Pos2)>,
-    pub focus_preview: Option<(String, [f32; 3])>,
+    pub focus_preview: Vec<(String, [f32; 3])>,
+    pub focus_mode: FocusMode,
+    pub focus_spread_anchor: Option<[f32; 3]>,
     pub ruler: Option<([f32; 2], [f32; 2])>,
     pub align_guides: (Option<f32>, Option<f32>),
     pub focus_height_z: f32,
@@ -261,7 +285,9 @@ impl Default for PlanInteractionState {
         Self {
             dragging_group: None,
             marquee: None,
-            focus_preview: None,
+            focus_preview: Vec::new(),
+            focus_mode: FocusMode::Point,
+            focus_spread_anchor: None,
             ruler: None,
             align_guides: (None, None),
             focus_height_z: 0.0,
@@ -286,8 +312,7 @@ pub enum PlanAction {
         commit: bool,
     },
     SetFocus {
-        fixture_id: String,
-        target: [f32; 3],
+        updates: Vec<(String, [f32; 3])>,
         commit: bool,
     },
     InsertFixture {
@@ -622,6 +647,59 @@ pub fn snap_to_detected_pipe(
         }
     }
     best.map(|(idx, y, z, _)| (idx, y, z))
+}
+
+/// Compute focus targets for one or more selected fixtures according to `FocusMode`.
+///
+/// - `Point`: all fixtures converge on `target_a`.
+/// - `Parallel`: preserves each fixture's XY offset from the group centroid while aiming at `target_a`.
+/// - `Spread`: sorts selected fixtures along the `target_a -> target_b` direction (to prevent beam
+///   crossing) and distributes their focus points evenly from `target_a` to `target_b`.
+pub fn compute_multi_focus_targets(
+    selected: &[(String, [f32; 3])],
+    mode: FocusMode,
+    target_a: [f32; 3],
+    target_b: Option<[f32; 3]>,
+) -> Vec<(String, [f32; 3])> {
+    if selected.is_empty() {
+        return Vec::new();
+    }
+    match mode {
+        FocusMode::Point => selected.iter().map(|(id, _)| (id.clone(), target_a)).collect(),
+        FocusMode::Parallel => {
+            let n = selected.len() as f32;
+            let cx = selected.iter().map(|(_, p)| p[0]).sum::<f32>() / n;
+            let cy = selected.iter().map(|(_, p)| p[1]).sum::<f32>() / n;
+            let dx = target_a[0] - cx;
+            let dy = target_a[1] - cy;
+            selected
+                .iter()
+                .map(|(id, p)| (id.clone(), [p[0] + dx, p[1] + dy, target_a[2]]))
+                .collect()
+        }
+        FocusMode::Spread => {
+            let end = target_b.unwrap_or(target_a);
+            let vx = end[0] - target_a[0];
+            let vy = end[1] - target_a[1];
+            let (dir_x, dir_y) = if vx.hypot(vy) > 1e-3 {
+                (vx, vy)
+            } else {
+                (1.0, 0.0)
+            };
+            let mut ordered: Vec<(String, [f32; 3])> = selected.to_vec();
+            ordered.sort_by(|(_, a), (_, b)| {
+                let pa = a[0] * dir_x + a[1] * dir_y;
+                let pb = b[0] * dir_x + b[1] * dir_y;
+                pa.total_cmp(&pb)
+            });
+            let pts = distribute_line_positions(target_a, end, ordered.len());
+            ordered
+                .into_iter()
+                .zip(pts)
+                .map(|((id, _), tgt)| (id, tgt))
+                .collect()
+        }
+    }
 }
 
 /// Aggregated row in the Instrument Summary legend.
@@ -1458,6 +1536,9 @@ pub fn show_plan_2d(
     if settings.tool != PlanTool::Insert {
         state.insert_anchor = None;
     }
+    if settings.tool != PlanTool::Focus {
+        state.focus_spread_anchor = None;
+    }
 
     let (alt_held, shift_held, space_held) = ui.input(|i| {
         (
@@ -1493,10 +1574,13 @@ pub fn show_plan_2d(
         if esc_pressed {
             if state.insert_anchor.is_some() {
                 state.insert_anchor = None;
+            } else if state.focus_spread_anchor.is_some() {
+                state.focus_spread_anchor = None;
+                state.focus_preview.clear();
             } else {
                 selected_fixtures.clear();
                 state.marquee = None;
-                state.focus_preview = None;
+                state.focus_preview.clear();
             }
         } else if !selected_fixtures.is_empty() {
             if dup_pressed {
@@ -1727,33 +1811,99 @@ pub fn show_plan_2d(
                 }
             }
             PlanTool::Focus => {
-                let focus_target_for = |fid: &str, pt: [f32; 2]| -> [f32; 3] {
-                    let base = patch
-                        .fixtures
-                        .iter()
-                        .find(|f| f.id == fid)
+                let selected_items: Vec<(String, [f32; 3])> = selected_fixtures
+                    .iter()
+                    .filter_map(|id| {
+                        patch
+                            .fixtures
+                            .iter()
+                            .find(|f| &f.id == id)
+                            .map(|f| (f.id.clone(), [f.position.x, f.position.y, f.position.z]))
+                    })
+                    .collect();
+                let focus_world_at = |pt: [f32; 2]| -> [f32; 3] {
+                    let base = selected_items
+                        .last()
+                        .and_then(|(id, _)| patch.fixtures.iter().find(|f| &f.id == id))
                         .map(|f| [f.focus_point.x, f.focus_point.y, state.focus_height_z])
                         .unwrap_or([0.0, 0.0, state.focus_height_z]);
                     proj.unproject(pt, base)
                 };
-                if let Some(fid) = selected_fixtures.last().cloned() {
-                    if response.dragged_by(egui::PointerButton::Primary) {
+                if response.clicked_by(egui::PointerButton::Secondary) {
+                    state.focus_spread_anchor = None;
+                    state.focus_preview.clear();
+                } else if !selected_items.is_empty() {
+                    if state.focus_mode == FocusMode::Spread {
+                        if response.clicked_by(egui::PointerButton::Primary) {
+                            if let Some(pos) = response.interact_pointer_pos() {
+                                if state.focus_spread_anchor.is_none() {
+                                    if let Some((picked, _)) = pick_fixture_at(
+                                        pos,
+                                        camera,
+                                        rect,
+                                        &patch.fixtures,
+                                        proj,
+                                        18.0,
+                                    ) {
+                                        if shift_held {
+                                            if let Some(i) = selected_fixtures
+                                                .iter()
+                                                .position(|s| s == &picked)
+                                            {
+                                                selected_fixtures.remove(i);
+                                            } else {
+                                                selected_fixtures.push(picked);
+                                            }
+                                        } else {
+                                            selected_fixtures.clear();
+                                            selected_fixtures.push(picked);
+                                        }
+                                        state.focus_preview.clear();
+                                    } else {
+                                        let raw = camera.screen_to_world(pos, rect);
+                                        let pt = snap_world_point(raw, settings.snap, alt_held);
+                                        state.focus_spread_anchor = Some(focus_world_at(pt));
+                                    }
+                                } else if let Some(anchor) = state.focus_spread_anchor.take() {
+                                    let raw = camera.screen_to_world(pos, rect);
+                                    let pt = snap_world_point(raw, settings.snap, alt_held);
+                                    let end = focus_world_at(pt);
+                                    let updates = compute_multi_focus_targets(
+                                        &selected_items,
+                                        FocusMode::Spread,
+                                        anchor,
+                                        Some(end),
+                                    );
+                                    state.focus_preview.clear();
+                                    action = Some(PlanAction::SetFocus {
+                                        updates,
+                                        commit: true,
+                                    });
+                                }
+                            }
+                        }
+                    } else if response.dragged_by(egui::PointerButton::Primary) {
                         if let Some(pos) = response.interact_pointer_pos() {
                             let raw = camera.screen_to_world(pos, rect);
                             let pt = snap_world_point(raw, settings.snap, alt_held);
-                            let target = focus_target_for(&fid, pt);
-                            state.focus_preview = Some((fid.clone(), target));
-                            action = Some(PlanAction::SetFocus {
-                                fixture_id: fid,
+                            let target = focus_world_at(pt);
+                            let updates = compute_multi_focus_targets(
+                                &selected_items,
+                                state.focus_mode,
                                 target,
+                                None,
+                            );
+                            state.focus_preview = updates.clone();
+                            action = Some(PlanAction::SetFocus {
+                                updates,
                                 commit: false,
                             });
                         }
                     } else if response.drag_stopped_by(egui::PointerButton::Primary) {
-                        if let Some((id, target)) = state.focus_preview.take() {
+                        if !state.focus_preview.is_empty() {
+                            let updates = std::mem::take(&mut state.focus_preview);
                             action = Some(PlanAction::SetFocus {
-                                fixture_id: id,
-                                target,
+                                updates,
                                 commit: true,
                             });
                         }
@@ -1762,17 +1912,32 @@ pub fn show_plan_2d(
                             if let Some((picked, _)) =
                                 pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 18.0)
                             {
-                                selected_fixtures.clear();
-                                selected_fixtures.push(picked);
-                                state.focus_preview = None;
+                                if shift_held {
+                                    if let Some(i) =
+                                        selected_fixtures.iter().position(|s| s == &picked)
+                                    {
+                                        selected_fixtures.remove(i);
+                                    } else {
+                                        selected_fixtures.push(picked);
+                                    }
+                                } else {
+                                    selected_fixtures.clear();
+                                    selected_fixtures.push(picked);
+                                }
+                                state.focus_preview.clear();
                             } else {
                                 let raw = camera.screen_to_world(pos, rect);
                                 let pt = snap_world_point(raw, settings.snap, alt_held);
-                                let target = focus_target_for(&fid, pt);
-                                state.focus_preview = None;
-                                action = Some(PlanAction::SetFocus {
-                                    fixture_id: fid,
+                                let target = focus_world_at(pt);
+                                let updates = compute_multi_focus_targets(
+                                    &selected_items,
+                                    state.focus_mode,
                                     target,
+                                    None,
+                                );
+                                state.focus_preview.clear();
+                                action = Some(PlanAction::SetFocus {
+                                    updates,
                                     commit: true,
                                 });
                             }
@@ -2023,16 +2188,44 @@ pub fn show_plan_2d(
     let hover_pos = response.hover_pos();
     let mut hovered_fixture: Option<&Fixture> = None;
 
+    // Live Spread-focus preview while moving mouse between click 1 and click 2
+    let spread_live_preview: Vec<(String, [f32; 3])> = if settings.tool == PlanTool::Focus
+        && state.focus_mode == FocusMode::Spread
+    {
+        if let (Some(anchor), Some(hp)) = (state.focus_spread_anchor, hover_pos) {
+            let selected_items: Vec<(String, [f32; 3])> = selected_fixtures
+                .iter()
+                .filter_map(|id| {
+                    patch
+                        .fixtures
+                        .iter()
+                        .find(|f| &f.id == id)
+                        .map(|f| (f.id.clone(), [f.position.x, f.position.y, f.position.z]))
+                })
+                .collect();
+            let raw = camera.screen_to_world(hp, rect);
+            let pt = snap_world_point(raw, settings.snap, alt_held);
+            let end = proj.unproject(pt, [0.0, 0.0, state.focus_height_z]);
+            compute_multi_focus_targets(&selected_items, FocusMode::Spread, anchor, Some(end))
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
     for (idx, f) in patch.fixtures.iter().enumerate() {
         let eff_pos = state
             .dragging_group
             .as_ref()
             .and_then(|g| g.position_of(&f.id))
             .unwrap_or([f.position.x, f.position.y, f.position.z]);
-        let eff_focus = match &state.focus_preview {
-            Some((id, t)) if f.id == *id => *t,
-            _ => [f.focus_point.x, f.focus_point.y, f.focus_point.z],
-        };
+        let eff_focus = spread_live_preview
+            .iter()
+            .chain(state.focus_preview.iter())
+            .find(|(id, _)| *id == f.id)
+            .map(|(_, t)| *t)
+            .unwrap_or([f.focus_point.x, f.focus_point.y, f.focus_point.z]);
         let pos = camera.world_to_screen(proj.project(eff_pos), rect);
         if !rect.expand(40.0).contains(pos) {
             continue;
@@ -2377,12 +2570,17 @@ pub fn show_plan_2d(
             egui::FontId::monospace(10.5),
             pal.guide,
         );
-    } else if let Some((_, t)) = &state.focus_preview {
+    } else if let Some((_, t)) = state.focus_preview.last() {
         let sp = camera.world_to_screen(proj.project(*t), rect);
+        let count_tag = if state.focus_preview.len() > 1 {
+            format!(" {}×", state.focus_preview.len())
+        } else {
+            String::new()
+        };
         painter.text(
             sp + egui::vec2(10.0, -10.0),
             egui::Align2::LEFT_BOTTOM,
-            format!("Focus ({:.2}, {:.2}, {:.2}) m", t[0], t[1], t[2]),
+            format!("Focus{count_tag} ({:.2}, {:.2}, {:.2}) m", t[0], t[1], t[2]),
             egui::FontId::monospace(10.5),
             pal.focus_line,
         );
@@ -2601,6 +2799,47 @@ pub fn show_plan_2d(
                         cyan,
                     );
                 }
+            }
+        }
+    } else if settings.tool == PlanTool::Focus
+        && state.focus_mode == FocusMode::Spread
+        && !selected_fixtures.is_empty()
+    {
+        if let Some(hp) = hover_pos {
+            let raw = camera.screen_to_world(hp, rect);
+            let pt = snap_world_point(raw, settings.snap, alt_held);
+            let end = proj.unproject(pt, [0.0, 0.0, state.focus_height_z]);
+            let sp = camera.world_to_screen(pt, rect);
+            if let Some(anchor) = state.focus_spread_anchor {
+                let anchor_sp = camera.world_to_screen(proj.project(anchor), rect);
+                let f_stroke = egui::Stroke::new(1.6, pal.focus_line);
+                draw_dashed_line(&painter, anchor_sp, sp, f_stroke, 6.0, 4.0);
+                painter.circle_filled(anchor_sp, 3.5, pal.focus_line);
+                painter.circle_filled(sp, 3.5, pal.focus_line);
+                let len = ((end[0] - anchor[0]).powi(2) + (end[1] - anchor[1]).powi(2)).sqrt();
+                painter.text(
+                    sp + egui::vec2(12.0, -12.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    format!(
+                        "Spread {}× · L={len:.2}m (Z={:.1}m)  [Esc]",
+                        selected_fixtures.len(),
+                        state.focus_height_z
+                    ),
+                    egui::FontId::monospace(10.0),
+                    pal.focus_line,
+                );
+            } else {
+                painter.circle_stroke(sp, 5.0, egui::Stroke::new(1.2, pal.focus_line));
+                painter.text(
+                    sp + egui::vec2(10.0, -10.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    format!(
+                        "Spread {}× (click 1/2: start)",
+                        selected_fixtures.len()
+                    ),
+                    egui::FontId::monospace(10.0),
+                    pal.focus_line,
+                );
             }
         }
     }
@@ -2871,5 +3110,49 @@ mod tests {
         assert_eq!(snap_to_detected_pipe([0.0, -1.4], &pipes, 0.22), Some((1, -1.5, 4.8)));
         assert_eq!(snap_to_detected_pipe([0.0, 0.0], &pipes, 0.22), None);
         assert_eq!(snap_to_detected_pipe([10.0, 2.0], &pipes, 0.22), None);
+    }
+
+    #[test]
+    fn compute_multi_focus_point_parallel_and_spread() {
+        let sel = vec![
+            ("f1".to_string(), [-3.0, 2.0, 5.0]),
+            ("f2".to_string(), [3.0, 2.0, 5.0]),
+            ("f3".to_string(), [0.0, 2.0, 5.0]),
+        ];
+
+        // Point: all converge on target_a
+        let pts = compute_multi_focus_targets(&sel, FocusMode::Point, [0.5, -1.0, 1.6], None);
+        assert_eq!(pts.len(), 3);
+        for (_, t) in &pts {
+            assert_eq!(*t, [0.5, -1.0, 1.6]);
+        }
+
+        // Parallel: centroid is (0.0, 2.0); aiming at (1.0, -2.0, 1.5) shifts each by (+1, -4)
+        let par = compute_multi_focus_targets(&sel, FocusMode::Parallel, [1.0, -2.0, 1.5], None);
+        assert_eq!(par[0], ("f1".into(), [-2.0, -2.0, 1.5]));
+        assert_eq!(par[1], ("f2".into(), [4.0, -2.0, 1.5]));
+        assert_eq!(par[2], ("f3".into(), [1.0, -2.0, 1.5]));
+
+        // Spread left->right: f1 (-3) -> -4, f3 (0) -> 0, f2 (+3) -> +4 (no crossing)
+        let spr = compute_multi_focus_targets(
+            &sel,
+            FocusMode::Spread,
+            [-4.0, -1.0, 0.0],
+            Some([4.0, -1.0, 0.0]),
+        );
+        assert_eq!(spr[0], ("f1".into(), [-4.0, -1.0, 0.0]));
+        assert_eq!(spr[1], ("f3".into(), [0.0, -1.0, 0.0]));
+        assert_eq!(spr[2], ("f2".into(), [4.0, -1.0, 0.0]));
+
+        // Spread right->left: f2 (+3) -> +4, f3 (0) -> 0, f1 (-3) -> -4 (still no crossing)
+        let spr_rev = compute_multi_focus_targets(
+            &sel,
+            FocusMode::Spread,
+            [4.0, -1.0, 0.0],
+            Some([-4.0, -1.0, 0.0]),
+        );
+        assert_eq!(spr_rev[0], ("f2".into(), [4.0, -1.0, 0.0]));
+        assert_eq!(spr_rev[1], ("f3".into(), [0.0, -1.0, 0.0]));
+        assert_eq!(spr_rev[2], ("f1".into(), [-4.0, -1.0, 0.0]));
     }
 }

@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use plan_view::{
-    align_positions, distribute_positions, mirror_x_transform, show_plan_2d, sort_for_numbering,
-    AlignAxis, AutoNumberOrder, DistributeAxis, InsertMode, PlanAction, PlanCamera,
-    PlanInteractionState, PlanProjection, PlanSettings, PlanTool, SnapStep,
+    align_positions, compute_multi_focus_targets, distribute_positions, mirror_x_transform,
+    show_plan_2d, sort_for_numbering, AlignAxis, AutoNumberOrder, DistributeAxis, FocusMode,
+    InsertMode, PlanAction, PlanCamera, PlanInteractionState, PlanProjection, PlanSettings,
+    PlanTool, SnapStep,
 };
 use symbol_picker::{show_active_symbol_button, show_symbol_picker_contents, SymbolPickerState};
 use viz_core::gels::{filter_gels as filter_gel_catalog, lookup_gel, GEL_MANUFACTURERS};
@@ -94,7 +95,7 @@ struct VizApp {
     last_patch_version: u64,
     last_cmd_sent: Instant,
     start_time: Instant,
-    focus_preview: Option<(String, [f32; 3])>,
+    focus_preview: Vec<(String, [f32; 3])>,
 }
 
 impl VizApp {
@@ -145,7 +146,7 @@ impl VizApp {
             last_patch_version: 0,
             last_cmd_sent: now - Duration::from_secs(1),
             start_time: now,
-            focus_preview: None,
+            focus_preview: Vec::new(),
         }
     }
 
@@ -164,7 +165,7 @@ impl VizApp {
             self.last_patch_version = patch.version;
             self.local_fog = patch.stage.fog_density;
             self.local_stage_enabled = patch.stage.enabled;
-            self.focus_preview = None;
+            self.focus_preview.clear();
             self.selected_fixtures
                 .retain(|sel| patch.fixtures.iter().any(|f| f.id == *sel));
         }
@@ -306,8 +307,28 @@ impl VizApp {
 
                 ui.separator();
                 ui.toggle_value(&mut self.focus_mode, "Focus 3D")
-                    .on_hover_text("Click/drag on stage to aim the selected fixture");
+                    .on_hover_text("Click/drag on stage to aim the selected fixture(s)");
                 if self.focus_mode {
+                    let cur_3d = match self.plan_state.focus_mode {
+                        FocusMode::Parallel => FocusMode::Parallel,
+                        _ => FocusMode::Point,
+                    };
+                    for mode in [FocusMode::Point, FocusMode::Parallel] {
+                        let tip = match mode {
+                            FocusMode::Point => "All selected fixtures converge on one point",
+                            FocusMode::Parallel => {
+                                "Selected fixtures stay parallel relative to their centroid"
+                            }
+                            FocusMode::Spread => "",
+                        };
+                        if ui
+                            .selectable_label(cur_3d == mode, mode.label())
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            self.plan_state.focus_mode = mode;
+                        }
+                    }
                     ui.label("Z:");
                     ui.add(
                         egui::DragValue::new(&mut self.focus_height_z)
@@ -488,6 +509,29 @@ impl VizApp {
                         ui.checkbox(&mut self.plan_state.number_skip_occupied, "Skip used");
                     }
                     PlanTool::Focus => {
+                        ui.label("Mode:");
+                        for mode in [FocusMode::Point, FocusMode::Parallel, FocusMode::Spread] {
+                            let tip = match mode {
+                                FocusMode::Point => {
+                                    "Click/drag: all selected fixtures converge on one point"
+                                }
+                                FocusMode::Parallel => {
+                                    "Click/drag: selected fixtures stay parallel (ideal for a pipe)"
+                                }
+                                FocusMode::Spread => {
+                                    "2 clicks (start -> end): spread focus points evenly along a line"
+                                }
+                            };
+                            if ui
+                                .selectable_label(self.plan_state.focus_mode == mode, mode.label())
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                self.plan_state.focus_mode = mode;
+                                self.plan_state.focus_spread_anchor = None;
+                            }
+                        }
+                        ui.separator();
                         ui.label("Focus Z:");
                         ui.add(
                             egui::DragValue::new(&mut self.plan_state.focus_height_z)
@@ -500,6 +544,17 @@ impl VizApp {
                         }
                         if ui.button("Face").clicked() {
                             self.plan_state.focus_height_z = 1.6;
+                        }
+                        if !self.selected_fixtures.is_empty() {
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} sel",
+                                    self.selected_fixtures.len()
+                                ))
+                                .small()
+                                .weak(),
+                            );
                         }
                     }
                     _ => {}
@@ -516,6 +571,50 @@ impl VizApp {
                     ui.selectable_value(&mut self.selected_universe, u, u.to_string());
                 }
             });
+        }
+    }
+
+    fn send_focus_batch(
+        &mut self,
+        patch: &viz_core::Patch,
+        updates: &[(String, [f32; 3])],
+        commit: bool,
+    ) {
+        if updates.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        if !commit && now.duration_since(self.last_cmd_sent) < Duration::from_millis(33) {
+            return;
+        }
+        self.last_cmd_sent = now;
+        for (fixture_id, target) in updates {
+            if let Some(f) = patch.fixtures.iter().find(|f| &f.id == fixture_id) {
+                if let Some(ch) = f.channel {
+                    self.source.send_command(VizCommand::SetFocus {
+                        device_id: ch,
+                        target: *target,
+                        commit,
+                    });
+                } else if let Some(uid) = f.plot_uid() {
+                    self.source.send_command(VizCommand::PlotUpdate {
+                        uid: uid.to_string(),
+                        position: None,
+                        focus_point: Some(*target),
+                        orientation: None,
+                        beam_angle: None,
+                        beam_ratio: None,
+                        beam_rotation: None,
+                        shutters: None,
+                        label: None,
+                        gel: None,
+                        manufacturer: None,
+                        model: None,
+                        mode: None,
+                        commit,
+                    });
+                }
+            }
         }
     }
 
@@ -1881,33 +1980,36 @@ impl VizApp {
         let aspect = (rect.width() / rect.height().max(1.0)).max(0.1);
         let vp = self.camera.view_proj(aspect);
 
-        // 3D interactions: Focus 3D when active with a selected fixture, otherwise camera / selection
-        let focus_target_fix = if self.focus_mode {
+        // 3D interactions: Focus 3D when active with selected fixture(s), otherwise camera / selection
+        let focus_selected: Vec<(String, [f32; 3])> = if self.focus_mode {
             self.selected_fixtures
-                .last()
-                .and_then(|sel| patch.fixtures.iter().find(|f| f.id == *sel))
-                .cloned()
+                .iter()
+                .filter_map(|sel| {
+                    patch
+                        .fixtures
+                        .iter()
+                        .find(|f| f.id == *sel)
+                        .map(|f| (f.id.clone(), [f.position.x, f.position.y, f.position.z]))
+                })
+                .collect()
         } else {
-            None
+            Vec::new()
         };
 
-        if let Some(target_fix) = focus_target_fix {
+        if !focus_selected.is_empty() {
+            let mode_3d = match self.plan_state.focus_mode {
+                FocusMode::Parallel => FocusMode::Parallel,
+                _ => FocusMode::Point,
+            };
             let pointer_pos = response.interact_pointer_pos();
             if response.dragged_by(egui::PointerButton::Primary) {
                 if let Some(pos) = pointer_pos {
                     if let Some((orig, dir)) = self.camera.screen_ray(pos, rect) {
                         if let Some(hit) = ray_plane_z(orig, dir, self.focus_height_z) {
-                            self.focus_preview = Some((target_fix.id.clone(), hit));
-                            self.send_fixture_transform(
-                                &target_fix,
-                                None,
-                                Some(hit),
-                                None,
-                                None,
-                                None,
-                                None,
-                                false,
-                            );
+                            let updates =
+                                compute_multi_focus_targets(&focus_selected, mode_3d, hit, None);
+                            self.focus_preview = updates.clone();
+                            self.send_focus_batch(&patch, &updates, false);
                         }
                     }
                 }
@@ -1917,17 +2019,10 @@ impl VizApp {
                 if let Some(pos) = pointer_pos {
                     if let Some((orig, dir)) = self.camera.screen_ray(pos, rect) {
                         if let Some(hit) = ray_plane_z(orig, dir, self.focus_height_z) {
-                            self.focus_preview = Some((target_fix.id.clone(), hit));
-                            self.send_fixture_transform(
-                                &target_fix,
-                                None,
-                                Some(hit),
-                                None,
-                                None,
-                                None,
-                                None,
-                                true,
-                            );
+                            let updates =
+                                compute_multi_focus_targets(&focus_selected, mode_3d, hit, None);
+                            self.focus_preview = updates.clone();
+                            self.send_focus_batch(&patch, &updates, true);
                         }
                     }
                 }
@@ -2042,27 +2137,32 @@ impl VizApp {
             }
         }
 
-        // Visual marker for the selected fixture's focus target
-        if let Some(sel_id) = self.selected_fixtures.last().map(String::as_str) {
-            if let Some(f) = resolved.iter().find(|f| f.id == sel_id) {
-                let target = match &self.focus_preview {
-                    Some((id, p)) if id == sel_id => *p,
-                    _ => f.focus_point,
-                };
+        // Visual markers for all selected fixtures' focus targets
+        let multi_sel = self.selected_fixtures.len() > 1;
+        for sel_id in &self.selected_fixtures {
+            if let Some(f) = resolved.iter().find(|f| f.id == *sel_id) {
+                let target = self
+                    .focus_preview
+                    .iter()
+                    .find(|(id, _)| id == sel_id)
+                    .map(|(_, p)| *p)
+                    .unwrap_or(f.focus_point);
                 if let (Some(p_src), Some(p_tgt)) = (
                     project_world_to_screen(vp, f.position, rect),
                     project_world_to_screen(vp, target, rect),
                 ) {
                     let accent = egui::Color32::from_rgb(255, 200, 80);
                     painter.line_segment([p_src, p_tgt], egui::Stroke::new(1.5, accent));
-                    painter.circle_stroke(p_tgt, 7.0, egui::Stroke::new(2.0, accent));
-                    painter.text(
-                        p_tgt + egui::vec2(10.0, -8.0),
-                        egui::Align2::LEFT_BOTTOM,
-                        format!("({:.2}, {:.2}, {:.2})", target[0], target[1], target[2]),
-                        egui::FontId::monospace(10.5),
-                        accent,
-                    );
+                    painter.circle_stroke(p_tgt, 6.0, egui::Stroke::new(1.8, accent));
+                    if !multi_sel || self.selected_fixtures.last() == Some(sel_id) {
+                        painter.text(
+                            p_tgt + egui::vec2(10.0, -8.0),
+                            egui::Align2::LEFT_BOTTOM,
+                            format!("({:.2}, {:.2}, {:.2})", target[0], target[1], target[2]),
+                            egui::FontId::monospace(10.5),
+                            accent,
+                        );
+                    }
                 }
             }
         }
@@ -2113,23 +2213,8 @@ impl VizApp {
                         }
                     }
                 }
-                PlanAction::SetFocus {
-                    fixture_id,
-                    target,
-                    commit,
-                } => {
-                    if let Some(f) = patch.fixtures.iter().find(|f| f.id == fixture_id).cloned() {
-                        self.send_fixture_transform(
-                            &f,
-                            None,
-                            Some(target),
-                            None,
-                            None,
-                            None,
-                            None,
-                            commit,
-                        );
-                    }
+                PlanAction::SetFocus { updates, commit } => {
+                    self.send_focus_batch(&patch, &updates, commit);
                 }
                 PlanAction::InsertFixture {
                     position,
