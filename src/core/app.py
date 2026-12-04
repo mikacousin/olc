@@ -625,11 +625,18 @@ class CoreApplication(EventDispatcher):
         if "z" in payload and payload["z"] is not None:
             pipe.z = max(0.0, float(payload["z"]))
 
+        old_len = old_x1 - old_x0
+        new_len = pipe.x_max - pipe.x_min
+        dx = (
+            ((pipe.x_min + pipe.x_max) - (old_x0 + old_x1)) * 0.5
+            if abs(new_len - old_len) <= 1e-3
+            else 0.0
+        )
         dy = pipe.y - old_y
         dz = pipe.z - old_z
         move_fixtures = bool(payload.get("move_fixtures", True))
         moved = 0
-        if move_fixtures and (abs(dy) > 1e-5 or abs(dz) > 1e-5):
+        if move_fixtures and (abs(dx) > 1e-5 or abs(dy) > 1e-5 or abs(dz) > 1e-5):
             for dev in self.lightshow.patch.devices.values():
                 px, py, pz = dev.position
                 if (
@@ -637,7 +644,7 @@ class CoreApplication(EventDispatcher):
                     and abs(py - old_y) <= 0.35
                     and abs(pz - old_z) <= 0.45
                 ):
-                    dev.position = (px, py + dy, max(0.0, pz + dz))
+                    dev.position = (px + dx, py + dy, max(0.0, pz + dz))
                     moved += 1
             for pf in self.lightshow.plot_fixtures:
                 px, py, pz = pf.position
@@ -646,7 +653,7 @@ class CoreApplication(EventDispatcher):
                     and abs(py - old_y) <= 0.35
                     and abs(pz - old_z) <= 0.45
                 ):
-                    pf.position = (px, py + dy, max(0.0, pz + dz))
+                    pf.position = (px + dx, py + dy, max(0.0, pz + dz))
                     moved += 1
 
         if bool(payload.get("commit", True)):

@@ -2618,6 +2618,29 @@ impl VizApp {
                     self.selected_pipe_uid = uid;
                     self.pipe_synced_uid = None;
                 }
+                PlanAction::MovePipe {
+                    uid,
+                    x_min,
+                    x_max,
+                    y,
+                    z,
+                    commit,
+                } => {
+                    self.selected_pipe_uid = Some(uid.clone());
+                    self.send_throttled(
+                        VizCommand::PipeUpdate {
+                            uid,
+                            name: None,
+                            x_min: Some(x_min),
+                            x_max: Some(x_max),
+                            y: Some(y),
+                            z: Some(z),
+                            move_fixtures: self.pipe_move_fixtures,
+                            commit,
+                        },
+                        commit,
+                    );
+                }
             }
         }
     }
