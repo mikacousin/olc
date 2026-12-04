@@ -95,6 +95,35 @@ pub enum VizCommand {
         #[serde(skip_serializing_if = "Option::is_none")]
         gel: Option<String>,
     },
+    /// Add an explicit overhead lighting pipe to the show.
+    PipeAdd {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        x_min: f32,
+        x_max: f32,
+        y: f32,
+        z: f32,
+    },
+    /// Update an explicit lighting pipe (and optionally move fixtures rigged on it).
+    PipeUpdate {
+        uid: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        x_min: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        x_max: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        y: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        z: Option<f32>,
+        move_fixtures: bool,
+        commit: bool,
+    },
+    /// Delete an explicit lighting pipe (keeps fixtures in place).
+    PipeDelete {
+        uid: String,
+    },
     /// Update properties of a plot-only fixture without touching OLC's patch.
     PlotUpdate {
         uid: String,
@@ -373,6 +402,7 @@ impl SharedState {
             stage: Stage::default(),
             scenery_count: 0,
             catalog: Vec::new(),
+            pipes: Vec::new(),
             fixtures: vec![
                 Fixture {
                     id: "demo:1".into(),
@@ -716,6 +746,8 @@ pub mod zmq {
         plot_fixtures: Vec<PlotFixtureWire>,
         #[serde(default)]
         catalog: Vec<viz_core::CatalogEntry>,
+        #[serde(default)]
+        lighting_pipes: Vec<viz_core::LightingPipe>,
     }
 
     #[derive(Debug, Deserialize)]
@@ -928,6 +960,7 @@ pub mod zmq {
             fixtures,
             scenery_count: wire.scenery_count,
             catalog: wire.catalog,
+            pipes: wire.lighting_pipes,
         })
     }
 

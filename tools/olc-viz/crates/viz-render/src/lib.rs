@@ -20,7 +20,7 @@ use crate::gobo::{
 };
 use crate::math::{cross3, normalize3, parse_hex_color};
 use crate::mesh::{
-    build_beams_mesh, build_fixture_instances, build_fixtures_mesh_subset,
+    append_pipes_mesh, build_beams_mesh, build_fixture_instances, build_fixtures_mesh_subset,
     resolve_beam_origin_and_radius, BeamVertex, FixtureInstance, FixtureVertex, StaticMeshVertex,
 };
 
@@ -39,6 +39,7 @@ pub struct RenderScene {
     pub show_scenery: bool,
     pub fixture_models: Arc<HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>>,
     pub model_quality: FixtureModelQuality,
+    pub pipes: Arc<Vec<viz_core::LightingPipe>>,
 }
 
 #[repr(C)]
@@ -1734,11 +1735,12 @@ impl egui_wgpu::CallbackTrait for StageCallback {
             }
         }
 
-        let verts = build_fixtures_mesh_subset(
+        let mut verts = build_fixtures_mesh_subset(
             &self.scene.fixtures,
             &proc_indices,
             self.scene.selected_channel,
         );
+        append_pipes_mesh(&mut verts, &self.scene.pipes);
         res.fixture_vcount = verts.len() as u32;
         if !verts.is_empty() {
             let bytes = bytemuck::cast_slice(&verts);

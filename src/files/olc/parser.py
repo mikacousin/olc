@@ -56,6 +56,7 @@ class OlcParser(ReadFile):
         self.data["show_metadata"] = contents.get("show_metadata") or {}
         self.data["stage"] = contents.get("stage") or {}
         self.data["plot_fixtures"] = contents.get("plot_fixtures") or []
+        self.data["lighting_pipes"] = contents.get("lighting_pipes") or []
         self.data["sequences"] = contents.get("sequences") or {}
         self.data["cues"] = contents.get("cues") or {}
         self.data["groups"] = contents.get("groups") or {}

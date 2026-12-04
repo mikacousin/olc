@@ -213,6 +213,46 @@ class PlotFixture:
         )
 
 
+@dataclass
+class LightingPipe:
+    """Explicit overhead lighting pipe / truss bar visible in 2D and 3D."""
+
+    uid: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+    name: str = "Pipe"
+    x_min: float = -4.0
+    x_max: float = 4.0
+    y: float = 0.0
+    z: float = 5.0
+    diameter: float = 0.05
+
+    def to_dict(self) -> dict[str, typing.Any]:
+        """Serialize lighting pipe to a JSON-compatible dictionary."""
+        return {
+            "uid": self.uid,
+            "name": self.name,
+            "x_min": float(self.x_min),
+            "x_max": float(self.x_max),
+            "y": float(self.y),
+            "z": float(self.z),
+            "diameter": float(self.diameter),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, typing.Any]) -> LightingPipe:
+        """Deserialize lighting pipe from a dictionary."""
+        x0 = float(data.get("x_min", -4.0))
+        x1 = float(data.get("x_max", 4.0))
+        return cls(
+            uid=str(data.get("uid") or uuid.uuid4().hex[:8]),
+            name=str(data.get("name") or "Pipe"),
+            x_min=min(x0, x1),
+            x_max=max(x0, x1),
+            y=float(data.get("y", 0.0)),
+            z=max(0.0, float(data.get("z", 5.0))),
+            diameter=max(0.02, min(0.4, float(data.get("diameter", 0.05)))),
+        )
+
+
 def default_workspace() -> dict[str, typing.Any]:
     """Return default workspace configuration dictionary."""
     return {
@@ -250,6 +290,7 @@ class LightShow(ShowFile):
     stage: StageConfig
     scenery: list[dict[str, typing.Any]]
     plot_fixtures: list[PlotFixture]
+    lighting_pipes: list[LightingPipe]
     title: str
     home_preset: float | None
 
@@ -260,6 +301,7 @@ class LightShow(ShowFile):
         self.stage = StageConfig()
         self.scenery = []
         self.plot_fixtures = []
+        self.lighting_pipes = []
         self.title = ""
         self.home_preset = None
         lightshow_type = typing.cast("olc.show.lightshow.LightShow", self)
@@ -359,6 +401,7 @@ class LightShow(ShowFile):
         self.stage = StageConfig()
         self.scenery = []
         self.plot_fixtures = []
+        self.lighting_pipes = []
         self.fixture_library = populate_builtin_library()
         self.gobo_library.clear()
         del self.main_playback.steps[1:]

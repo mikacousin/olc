@@ -290,6 +290,7 @@ def build_snapshot(
     scenery_count: int = 0,
     plot_fixtures: Iterable[Any] = (),
     catalog: Iterable[Any] = (),
+    lighting_pipes: Iterable[Any] = (),
 ) -> bytes:
     """Serialize patched and virtual-preview devices into snapshot JSON (UTF-8)."""
     dev_list = list(devices)
@@ -308,6 +309,11 @@ def build_snapshot(
     plot_rows = [_plot_fixture_row(pf) for pf in plot_fixtures]
     if plot_rows:
         payload["plot_fixtures"] = plot_rows
+    pipe_rows = [
+        p.to_dict() if hasattr(p, "to_dict") else dict(p) for p in lighting_pipes
+    ]
+    if pipe_rows:
+        payload["lighting_pipes"] = pipe_rows
     cat_rows = [_catalog_row(fdef) for fdef in catalog]
     if cat_rows:
         payload["catalog"] = cat_rows
@@ -364,6 +370,7 @@ class PatchSnapshotServer:
         scenery_count: int = 0,
         plot_fixtures: Iterable[Any] = (),
         catalog: Iterable[Any] = (),
+        lighting_pipes: Iterable[Any] = (),
     ) -> int:
         """Rebuild the snapshot from current devices and stage; return version."""
         dev_list = list(devices)
@@ -387,6 +394,7 @@ class PatchSnapshotServer:
                 scenery_count=scenery_count,
                 plot_fixtures=plot_fixtures,
                 catalog=catalog,
+                lighting_pipes=lighting_pipes,
             ),
         )
         return version

@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use plan_view::{
-    align_positions, compute_multi_focus_targets, distribute_positions, mirror_x_transform,
-    show_plan_2d, sort_for_numbering, AlignAxis, AutoNumberOrder, DistributeAxis, FocusMode,
-    InsertMode, PlanAction, PlanCamera, PlanInteractionState, PlanProjection, PlanSettings,
-    PlanTool, SnapStep,
+    align_positions, all_3d_pipes, compute_multi_focus_targets, distribute_positions,
+    mirror_x_transform, show_plan_2d, sort_for_numbering, AlignAxis, AutoNumberOrder,
+    DistributeAxis, FocusMode, InsertMode, PlanAction, PlanCamera, PlanInteractionState,
+    PlanProjection, PlanSettings, PlanTool, SnapStep,
 };
 use symbol_picker::{show_active_symbol_button, show_symbol_picker_contents, SymbolPickerState};
 use viz_core::gels::{filter_gels as filter_gel_catalog, lookup_gel, GEL_MANUFACTURERS};
@@ -82,9 +82,14 @@ struct VizApp {
     oip_channel_buf: String,
     oip_shutter_blade: usize,
     batch_z: f32,
+    batch_synced_key: Vec<String>,
     batch_gel_buf: String,
     batch_ratio: f32,
     batch_rot: f32,
+    selected_pipe_uid: Option<String>,
+    pipe_synced_uid: Option<String>,
+    pipe_name_buf: String,
+    pipe_move_fixtures: bool,
     show_labels: bool,
     show_scenery: bool,
     model_quality: FixtureModelQuality,
@@ -133,9 +138,14 @@ impl VizApp {
             oip_channel_buf: String::new(),
             oip_shutter_blade: 0,
             batch_z: 5.0,
+            batch_synced_key: Vec::new(),
             batch_gel_buf: String::new(),
             batch_ratio: 1.0,
             batch_rot: 0.0,
+            selected_pipe_uid: None,
+            pipe_synced_uid: None,
+            pipe_name_buf: String::new(),
+            pipe_move_fixtures: true,
             show_labels: true,
             show_scenery: true,
             model_quality: FixtureModelQuality::Standard,
@@ -370,6 +380,22 @@ impl VizApp {
                     self.plan_fit_requested = true;
                 }
                 ui.separator();
+                if ui
+                    .button("+ Pipe")
+                    .on_hover_text("Add a new explicit overhead lighting pipe")
+                    .clicked()
+                {
+                    let half_w = (patch.stage.width * 0.42).clamp(2.5, 8.0);
+                    let idx = patch.pipes.len() + 1;
+                    self.source.send_command(VizCommand::PipeAdd {
+                        name: Some(format!("Pipe {idx}")),
+                        x_min: -half_w,
+                        x_max: half_w,
+                        y: 0.0,
+                        z: self.plan_state.insert_height_z,
+                    });
+                    self.plan_settings.show_pipes = true;
+                }
                 ui.selectable_value(&mut self.plan_settings.tool, PlanTool::SelectMove, "Move")
                     .on_hover_text("Click to select · Shift+click / Shift+drag multi-select · Drag to move · Ctrl+D duplicate · Del remove plot-only");
                 ui.selectable_value(&mut self.plan_settings.tool, PlanTool::Insert, "+ Add")
@@ -409,7 +435,7 @@ impl VizApp {
                 ui.checkbox(&mut self.plan_settings.show_focus_lines, "Vec")
                     .on_hover_text("Show focus vector & target");
                 ui.checkbox(&mut self.plan_settings.show_pipes, "Pipes")
-                    .on_hover_text("Auto-detect horizontal hanging pipes / trusses");
+                    .on_hover_text("Show explicit & auto-detected hanging pipes / trusses");
                 ui.checkbox(&mut self.plan_settings.show_live_fill, "Live")
                     .on_hover_text("Tint symbols with live DMX intensity & color");
                 ui.checkbox(&mut self.plan_settings.show_scenery, "Scenery")
@@ -571,6 +597,51 @@ impl VizApp {
                     ui.selectable_value(&mut self.selected_universe, u, u.to_string());
                 }
             });
+        }
+    }
+
+    fn send_z_batch(&mut self, fixtures: &[viz_core::Fixture], z: f32, commit: bool) {
+        if fixtures.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        if !commit && now.duration_since(self.last_cmd_sent) < Duration::from_millis(33) {
+            return;
+        }
+        self.last_cmd_sent = now;
+        for f in fixtures {
+            let pos = [f.position.x, f.position.y, z];
+            if let Some(ch) = f.channel {
+                self.source.send_command(VizCommand::Set3D {
+                    device_id: ch,
+                    position: Some(pos),
+                    focus_point: None,
+                    orientation: None,
+                    beam_angle: None,
+                    beam_ratio: None,
+                    beam_rotation: None,
+                    shutters: None,
+                    gel: None,
+                    commit,
+                });
+            } else if let Some(uid) = f.plot_uid() {
+                self.source.send_command(VizCommand::PlotUpdate {
+                    uid: uid.to_string(),
+                    position: Some(pos),
+                    focus_point: None,
+                    orientation: None,
+                    beam_angle: None,
+                    beam_ratio: None,
+                    beam_rotation: None,
+                    shutters: None,
+                    label: None,
+                    gel: None,
+                    manufacturer: None,
+                    model: None,
+                    mode: None,
+                    commit,
+                });
+            }
         }
     }
 
@@ -941,7 +1012,153 @@ impl VizApp {
             });
 
         // Object Info Palette (OIP) in Plan 2D and 3D modes
+        if oip_active && selected_list.is_empty() && !patch.pipes.is_empty() {
+            ui.separator();
+            ui.strong(format!("Pipes ({})", patch.pipes.len()));
+            for p in &patch.pipes {
+                let is_sel = self.selected_pipe_uid.as_deref() == Some(p.uid.as_str());
+                let lbl = format!("{}  (Y={:.1}m, Z={:.2}m)", p.name, p.y, p.z);
+                if ui.selectable_label(is_sel, lbl).clicked() {
+                    self.selected_pipe_uid = Some(p.uid.clone());
+                    self.pipe_synced_uid = None;
+                }
+            }
+            if let Some(sel_uid) = self.selected_pipe_uid.clone() {
+                if let Some(pipe) = patch.pipes.iter().find(|p| p.uid == sel_uid).cloned() {
+                    if self.pipe_synced_uid.as_deref() != Some(pipe.uid.as_str()) {
+                        self.pipe_name_buf = pipe.name.clone();
+                        self.pipe_synced_uid = Some(pipe.uid.clone());
+                    }
+                    ui.separator();
+                    let mut z = pipe.z;
+                    let mut y = pipe.y;
+                    let mut x_min = pipe.x_min;
+                    let mut x_max = pipe.x_max;
+                    let mut changed = false;
+                    let mut commit = false;
+                    egui::Grid::new("pipe_oip_grid")
+                        .num_columns(2)
+                        .spacing([6.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label("Name:");
+                            let nr = ui.add(
+                                egui::TextEdit::singleline(&mut self.pipe_name_buf)
+                                    .desired_width(120.0),
+                            );
+                            if nr.lost_focus() && self.pipe_name_buf.trim() != pipe.name {
+                                commit = true;
+                                changed = true;
+                            }
+                            ui.end_row();
+
+                            ui.label("Z:");
+                            let zr = ui.add(
+                                egui::DragValue::new(&mut z)
+                                    .speed(0.05)
+                                    .range(0.0..=15.0)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                            if zr.changed() {
+                                changed = true;
+                            }
+                            if zr.drag_stopped() || zr.lost_focus() {
+                                commit = true;
+                            }
+                            ui.end_row();
+
+                            ui.label("Y:");
+                            let yr = ui.add(
+                                egui::DragValue::new(&mut y)
+                                    .speed(0.05)
+                                    .range(-25.0..=25.0)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                            if yr.changed() {
+                                changed = true;
+                            }
+                            if yr.drag_stopped() || yr.lost_focus() {
+                                commit = true;
+                            }
+                            ui.end_row();
+
+                            ui.label("X span:");
+                            ui.horizontal(|ui| {
+                                let r0 = ui.add(
+                                    egui::DragValue::new(&mut x_min)
+                                        .speed(0.1)
+                                        .range(-25.0..=25.0)
+                                        .fixed_decimals(1),
+                                );
+                                ui.label("..");
+                                let r1 = ui.add(
+                                    egui::DragValue::new(&mut x_max)
+                                        .speed(0.1)
+                                        .range(-25.0..=25.0)
+                                        .fixed_decimals(1)
+                                        .suffix(" m"),
+                                );
+                                if r0.changed() || r1.changed() {
+                                    changed = true;
+                                }
+                                if r0.drag_stopped()
+                                    || r0.lost_focus()
+                                    || r1.drag_stopped()
+                                    || r1.lost_focus()
+                                {
+                                    commit = true;
+                                }
+                            });
+                            ui.end_row();
+                        });
+                    ui.checkbox(&mut self.pipe_move_fixtures, "Move rigged fixtures");
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Select fixtures").clicked() {
+                            self.selected_fixtures = patch
+                                .fixtures
+                                .iter()
+                                .filter(|f| {
+                                    f.position.x >= pipe.x_min - 0.5
+                                        && f.position.x <= pipe.x_max + 0.5
+                                        && (f.position.y - pipe.y).abs() <= 0.35
+                                        && (f.position.z - pipe.z).abs() <= 0.45
+                                })
+                                .map(|f| f.id.clone())
+                                .collect();
+                        }
+                        if ui.small_button("Delete").clicked() {
+                            self.source
+                                .send_command(VizCommand::PipeDelete { uid: pipe.uid.clone() });
+                            self.selected_pipe_uid = None;
+                            self.pipe_synced_uid = None;
+                        }
+                    });
+                    if changed || commit {
+                        self.send_throttled(
+                            VizCommand::PipeUpdate {
+                                uid: pipe.uid,
+                                name: Some(self.pipe_name_buf.clone()),
+                                x_min: Some(x_min),
+                                x_max: Some(x_max),
+                                y: Some(y),
+                                z: Some(z),
+                                move_fixtures: self.pipe_move_fixtures,
+                                commit,
+                            },
+                            commit,
+                        );
+                    }
+                }
+            }
+        }
         if oip_active && selected_list.len() >= 2 {
+            if self.selected_fixtures != self.batch_synced_key {
+                let avg_z = selected_list.iter().map(|f| f.position.z).sum::<f32>()
+                    / selected_list.len() as f32;
+                self.batch_z = (avg_z * 100.0).round() / 100.0;
+                self.batch_synced_key = self.selected_fixtures.clone();
+            }
             let plot_items: Vec<(String, [f32; 3])> = selected_list
                 .iter()
                 .filter_map(|f| {
@@ -1039,26 +1256,21 @@ impl VizApp {
                 .spacing([4.0, 3.0])
                 .show(ui, |ui| {
                     ui.label("Z:");
-                    ui.add(
+                    let z_resp = ui.add(
                         egui::DragValue::new(&mut self.batch_z)
-                            .speed(0.1)
+                            .speed(0.05)
                             .range(0.0..=15.0)
                             .fixed_decimals(2)
                             .suffix(" m"),
                     );
-                    if ui.button("Set").clicked() {
-                        for f in &selected_list {
-                            self.send_fixture_transform(
-                                f,
-                                Some([f.position.x, f.position.y, self.batch_z]),
-                                None,
-                                None,
-                                None,
-                                None,
-                                None,
-                                true,
-                            );
-                        }
+                    if z_resp.changed() {
+                        self.send_z_batch(&selected_list, self.batch_z, false);
+                    }
+                    if z_resp.drag_stopped()
+                        || z_resp.lost_focus()
+                        || ui.button("Set").clicked()
+                    {
+                        self.send_z_batch(&selected_list, self.batch_z, true);
                     }
                     ui.end_row();
 
@@ -2187,6 +2399,7 @@ impl VizApp {
             show_scenery: self.show_scenery,
             fixture_models: self.source.fixture_models(),
             model_quality: self.model_quality,
+            pipes: Arc::new(all_3d_pipes(&patch)),
         };
         ui.painter().add(paint_callback(rect, scene));
 
@@ -2273,6 +2486,7 @@ impl VizApp {
             &fixture_models,
             self.model_quality,
             insert_entry,
+            self.selected_pipe_uid.as_deref(),
             &mut self.selected_fixtures,
             &mut self.plan_fit_requested,
         ) {
@@ -2399,6 +2613,10 @@ impl VizApp {
                     }
                     self.selected_fixtures
                         .retain(|id| !fixture_ids.iter().any(|del| del == id));
+                }
+                PlanAction::SelectPipe { uid } => {
+                    self.selected_pipe_uid = uid;
+                    self.pipe_synced_uid = None;
                 }
             }
         }

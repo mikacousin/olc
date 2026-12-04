@@ -332,6 +332,9 @@ pub enum PlanAction {
     DeleteSelected {
         fixture_ids: Vec<String>,
     },
+    SelectPipe {
+        uid: Option<String>,
+    },
 }
 
 /// Display options for the 2D lighting plan (Vectorworks Label Legend style).
@@ -606,6 +609,30 @@ pub fn detect_lighting_pipes(fixtures: &[Fixture]) -> Vec<DetectedPipe> {
         .collect();
     pipes.sort_by(|a, b| a.y.total_cmp(&b.y));
     pipes
+}
+
+/// Merge explicit `patch.pipes` with auto-detected pipes (skipping auto pipes already covered
+/// by an explicit pipe) so 3D rendering shows tubes for all overhead rigging positions.
+pub fn all_3d_pipes(patch: &Patch) -> Vec<viz_core::LightingPipe> {
+    let mut out: Vec<viz_core::LightingPipe> = patch.pipes.clone();
+    for dp in detect_lighting_pipes(&patch.fixtures) {
+        let covered = patch
+            .pipes
+            .iter()
+            .any(|p| (p.y - dp.y).abs() <= 0.35 && (p.z - dp.z).abs() <= 0.5);
+        if !covered {
+            out.push(viz_core::LightingPipe {
+                uid: String::new(),
+                name: String::new(),
+                x_min: dp.x_min,
+                x_max: dp.x_max,
+                y: dp.y,
+                z: dp.z,
+                diameter: 0.05,
+            });
+        }
+    }
+    out
 }
 
 /// Evenly distribute `count` 3D positions from `start` to `end` (inclusive).
@@ -1522,6 +1549,7 @@ pub fn show_plan_2d(
     fixture_models: &HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>,
     model_quality: FixtureModelQuality,
     insert_entry: Option<&CatalogEntry>,
+    selected_pipe: Option<&str>,
     selected_fixtures: &mut Vec<String>,
     fit_requested: &mut bool,
 ) -> Option<PlanAction> {
@@ -1551,14 +1579,34 @@ pub fn show_plan_2d(
     let multi_mod = shift_held || cmd_held;
     let mut action: Option<PlanAction> = None;
 
-    let detected_pipes = if !patch.fixtures.is_empty()
+    let detected_pipes = if (!patch.fixtures.is_empty() || !patch.pipes.is_empty())
         && (settings.show_pipes
             || matches!(
                 settings.tool,
                 PlanTool::Insert | PlanTool::SelectMove | PlanTool::Focus
             ))
     {
-        detect_lighting_pipes(&patch.fixtures)
+        let mut combined: Vec<DetectedPipe> = patch
+            .pipes
+            .iter()
+            .map(|p| DetectedPipe {
+                y: p.y,
+                z: p.z,
+                x_min: p.x_min.min(p.x_max),
+                x_max: p.x_min.max(p.x_max),
+                count: 0,
+            })
+            .collect();
+        for dp in detect_lighting_pipes(&patch.fixtures) {
+            let covered = patch
+                .pipes
+                .iter()
+                .any(|p| (p.y - dp.y).abs() <= 0.35 && (p.z - dp.z).abs() <= 0.5);
+            if !covered {
+                combined.push(dp);
+            }
+        }
+        combined
     } else {
         Vec::new()
     };
@@ -1750,6 +1798,23 @@ pub fn show_plan_2d(
                             None => {
                                 if !multi_mod {
                                     selected_fixtures.clear();
+                                    let raw = camera.screen_to_world(pos, rect);
+                                    let hit_explicit = if proj == PlanProjection::Top {
+                                        patch
+                                            .pipes
+                                            .iter()
+                                            .find(|p| {
+                                                let lo = p.x_min.min(p.x_max) - 0.3;
+                                                let hi = p.x_min.max(p.x_max) + 0.3;
+                                                raw[0] >= lo
+                                                    && raw[0] <= hi
+                                                    && (raw[1] - p.y).abs() <= 0.25
+                                            })
+                                            .map(|p| p.uid.clone())
+                                    } else {
+                                        None
+                                    };
+                                    action = Some(PlanAction::SelectPipe { uid: hit_explicit });
                                 }
                             }
                         }
@@ -2193,14 +2258,26 @@ pub fn show_plan_2d(
         }
     }
 
-    // 2b. Auto-detected horizontal lighting pipes / trusses
+    // 2b. Explicit + auto-detected horizontal lighting pipes / trusses
     if settings.show_pipes
         && !detected_pipes.is_empty()
         && matches!(proj, PlanProjection::Top | PlanProjection::Front)
     {
-        let bar_stroke = egui::Stroke::new(2.0, pal.pipe);
-        let cap_stroke = egui::Stroke::new(1.5, pal.pipe);
-        for pipe in &detected_pipes {
+        let explicit_len = patch.pipes.len();
+        let cyan = egui::Color32::from_rgb(50, 145, 165);
+        for (pidx, pipe) in detected_pipes.iter().enumerate() {
+            let explicit = patch.pipes.get(pidx);
+            let is_sel_pipe = explicit
+                .is_some_and(|ep| selected_pipe.is_some_and(|sel| sel == ep.uid));
+            let col = if is_sel_pipe {
+                cyan
+            } else if pidx < explicit_len {
+                pal.stage_border
+            } else {
+                pal.pipe
+            };
+            let bar_stroke = egui::Stroke::new(if is_sel_pipe { 2.6 } else { 2.0 }, col);
+            let cap_stroke = egui::Stroke::new(1.5, col);
             let v = if proj == PlanProjection::Top {
                 pipe.y
             } else {
@@ -2225,12 +2302,16 @@ pub fn show_plan_2d(
                 cap_stroke,
             );
             if camera.pixels_per_meter >= 14.0 {
+                let lbl = match explicit {
+                    Some(ep) if !ep.name.is_empty() => format!("{} · Z={:.1}m", ep.name, pipe.z),
+                    _ => format!("Z={:.1}m", pipe.z),
+                };
                 painter.text(
                     p1 + egui::vec2(6.0, 0.0),
                     egui::Align2::LEFT_CENTER,
-                    format!("Z={:.1}m", pipe.z),
+                    lbl,
                     egui::FontId::monospace(9.0),
-                    pal.text_muted,
+                    if is_sel_pipe { cyan } else { pal.text_muted },
                 );
             }
         }

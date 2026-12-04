@@ -359,6 +359,49 @@ pub fn build_fixtures_mesh(
 }
 
 /// Build procedural triangles only for the specified fixture indices (fallback path).
+/// Append 3D metallic aluminum tubes for overhead lighting pipes.
+pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::LightingPipe]) {
+    const SIDES: usize = 8;
+    let body_color = [0.60, 0.63, 0.68];
+    let cap_color = [0.34, 0.36, 0.40];
+    let ident = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    for pipe in pipes {
+        let x0 = pipe.x_min.min(pipe.x_max);
+        let x1 = pipe.x_min.max(pipe.x_max);
+        if (x1 - x0) < 0.05 {
+            continue;
+        }
+        let r = (pipe.diameter * 0.5).clamp(0.015, 0.20);
+        let cy = pipe.y;
+        let cz = pipe.z + 0.08;
+        let ring = |x: f32, i: usize| -> [f32; 3] {
+            let a = (i as f32 / SIDES as f32) * std::f32::consts::TAU;
+            [x, cy + r * a.cos(), cz + r * a.sin()]
+        };
+        for i in 0..SIDES {
+            let j = (i + 1) % SIDES;
+            let p00 = ring(x0, i);
+            let p01 = ring(x0, j);
+            let p11 = ring(x1, j);
+            let p10 = ring(x1, i);
+            push_quad(out, ident, p00, p10, p11, p01, body_color, 0.0);
+        }
+        // End caps
+        let c0 = [x0, cy, cz];
+        let c1 = [x1, cy, cz];
+        for i in 0..SIDES {
+            let j = (i + 1) % SIDES;
+            push_tri(out, ident, c0, ring(x0, j), ring(x0, i), cap_color, 0.0);
+            push_tri(out, ident, c1, ring(x1, i), ring(x1, j), cap_color, 0.0);
+        }
+    }
+}
+
 pub fn build_fixtures_mesh_subset(
     fixtures: &[ResolvedFixture],
     indices: &[usize],

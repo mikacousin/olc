@@ -616,6 +616,16 @@ class ParsedData:
                 PlotFixture.from_dict(item) for item in raw if isinstance(item, dict)
             ]
 
+    def import_lighting_pipes(self) -> None:
+        """Load explicit lighting pipes into lightshow."""
+        raw = self.data.get("lighting_pipes")
+        if isinstance(raw, list) and raw:
+            from olc.show.lightshow import LightingPipe  # pylint: disable=import-outside-toplevel
+
+            self.lightshow.lighting_pipes = [
+                LightingPipe.from_dict(item) for item in raw if isinstance(item, dict)
+            ]
+
     def import_gobo_library(self) -> None:
         """Load custom gobo image assets into lightshow.gobo_library."""
         raw = self.data.get("gobo_library")

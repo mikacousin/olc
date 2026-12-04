@@ -760,6 +760,24 @@ pub struct SceneryMesh {
     pub indices: Vec<u32>,
 }
 
+fn default_pipe_diameter() -> f32 {
+    0.05
+}
+
+/// Explicit overhead lighting pipe / truss bar stored in the show.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LightingPipe {
+    pub uid: String,
+    #[serde(default)]
+    pub name: String,
+    pub x_min: f32,
+    pub x_max: f32,
+    pub y: f32,
+    pub z: f32,
+    #[serde(default = "default_pipe_diameter")]
+    pub diameter: f32,
+}
+
 /// Complete versioned patch received from OLC (stage + fixtures).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Patch {
@@ -771,6 +789,8 @@ pub struct Patch {
     pub scenery_count: usize,
     #[serde(default)]
     pub catalog: Vec<CatalogEntry>,
+    #[serde(default)]
+    pub pipes: Vec<LightingPipe>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -414,6 +414,7 @@ class CoreApplication(EventDispatcher):
                 scenery_count=len(getattr(self.lightshow, "scenery", ())),
                 plot_fixtures=getattr(self.lightshow, "plot_fixtures", ()),
                 catalog=catalog,
+                lighting_pipes=getattr(self.lightshow, "lighting_pipes", ()),
             )
 
     def _run_viz_action(
@@ -562,7 +563,109 @@ class CoreApplication(EventDispatcher):
         if cmd == "plot_assign_batch":
             return self._run_viz_action(lambda: self._viz_plot_assign_batch(payload))
 
+        if cmd == "pipe_add":
+            return self._run_viz_action(lambda: self._viz_pipe_add(payload))
+
+        if cmd == "pipe_update":
+            return self._run_viz_action(lambda: self._viz_pipe_update(payload))
+
+        if cmd == "pipe_delete":
+            return self._run_viz_action(lambda: self._viz_pipe_delete(payload))
+
         return {"ok": False, "error": f"Unknown command: {cmd}"}
+
+    def _viz_pipe_add(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
+        """Add an explicit overhead lighting pipe to ``lightshow.lighting_pipes``."""
+        from olc.show.lightshow import (  # pylint: disable=import-outside-toplevel
+            LightingPipe,
+        )
+
+        x0 = float(payload.get("x_min", -4.0))
+        x1 = float(payload.get("x_max", 4.0))
+        if abs(x1 - x0) < 0.2:
+            x0, x1 = x0 - 2.0, x0 + 2.0
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            name = f"Pipe {len(self.lightshow.lighting_pipes) + 1}"
+        pipe = LightingPipe(
+            name=name,
+            x_min=min(x0, x1),
+            x_max=max(x0, x1),
+            y=float(payload.get("y", 0.0)),
+            z=max(0.0, float(payload.get("z", 5.0))),
+            diameter=max(0.02, min(0.4, float(payload.get("diameter", 0.05)))),
+        )
+        self.lightshow.lighting_pipes.append(pipe)
+        self.lightshow.set_modified()
+        self.publish_patch()
+        return {"ok": True, "uid": pipe.uid}
+
+    def _viz_pipe_update(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
+        """Update a lighting pipe and optionally move rigged fixtures with it."""
+        uid = str(payload.get("uid") or "")
+        pipe = next((p for p in self.lightshow.lighting_pipes if p.uid == uid), None)
+        if pipe is None:
+            return {"ok": False, "error": f"Unknown pipe: {uid}"}
+
+        old_y, old_z = pipe.y, pipe.z
+        old_x0, old_x1 = pipe.x_min, pipe.x_max
+
+        if "name" in payload and payload["name"] is not None:
+            new_name = str(payload["name"]).strip()
+            if new_name:
+                pipe.name = new_name
+        if "x_min" in payload and payload["x_min"] is not None:
+            pipe.x_min = float(payload["x_min"])
+        if "x_max" in payload and payload["x_max"] is not None:
+            pipe.x_max = float(payload["x_max"])
+        if pipe.x_min > pipe.x_max:
+            pipe.x_min, pipe.x_max = pipe.x_max, pipe.x_min
+        if "y" in payload and payload["y"] is not None:
+            pipe.y = float(payload["y"])
+        if "z" in payload and payload["z"] is not None:
+            pipe.z = max(0.0, float(payload["z"]))
+
+        dy = pipe.y - old_y
+        dz = pipe.z - old_z
+        move_fixtures = bool(payload.get("move_fixtures", True))
+        moved = 0
+        if move_fixtures and (abs(dy) > 1e-5 or abs(dz) > 1e-5):
+            for dev in self.lightshow.patch.devices.values():
+                px, py, pz = dev.position
+                if (
+                    old_x0 - 0.5 <= px <= old_x1 + 0.5
+                    and abs(py - old_y) <= 0.35
+                    and abs(pz - old_z) <= 0.45
+                ):
+                    dev.position = (px, py + dy, max(0.0, pz + dz))
+                    moved += 1
+            for pf in self.lightshow.plot_fixtures:
+                px, py, pz = pf.position
+                if (
+                    old_x0 - 0.5 <= px <= old_x1 + 0.5
+                    and abs(py - old_y) <= 0.35
+                    and abs(pz - old_z) <= 0.45
+                ):
+                    pf.position = (px, py + dy, max(0.0, pz + dz))
+                    moved += 1
+
+        if bool(payload.get("commit", True)):
+            self.lightshow.set_modified()
+        self.publish_patch()
+        return {"ok": True, "moved_fixtures": moved}
+
+    def _viz_pipe_delete(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
+        """Remove an explicit lighting pipe (leaves fixtures in place)."""
+        uid = str(payload.get("uid") or "")
+        before = len(self.lightshow.lighting_pipes)
+        self.lightshow.lighting_pipes = [
+            p for p in self.lightshow.lighting_pipes if p.uid != uid
+        ]
+        if len(self.lightshow.lighting_pipes) == before:
+            return {"ok": False, "error": f"Unknown pipe: {uid}"}
+        self.lightshow.set_modified()
+        self.publish_patch()
+        return {"ok": True}
 
     def _viz_plot_add(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
         """Add a plot-only fixture (no channel) to ``lightshow.plot_fixtures``."""

@@ -1087,3 +1087,61 @@ def test_viz_plot_add_batch() -> None:
         }
     )
     assert isinstance(err, dict) and err["ok"] is False
+
+
+def test_viz_lighting_pipes_add_update_move_fixtures_and_delete() -> None:
+    """Lighting pipes serialize in snapshots and move rigged fixtures on Z/Y."""
+    from olc.core.app import CoreApplication
+
+    app = CoreApplication(settings=None)
+    # Place 2 plot fixtures on Y=2.0, Z=5.0 and 1 fixture elsewhere (Y=-2.0, Z=5.0)
+    app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "plot_add_batch",
+            "manufacturer": "Generic",
+            "model": "PC 1kW",
+            "positions": [[-2.0, 2.0, 5.0], [2.0, 2.0, 5.0], [0.0, -2.0, 5.0]],
+        }
+    )
+
+    r_add = app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "pipe_add",
+            "name": "Perche 1",
+            "x_min": -4.0,
+            "x_max": 4.0,
+            "y": 2.0,
+            "z": 5.0,
+        }
+    )
+    assert isinstance(r_add, dict) and r_add["ok"] is True
+    uid = str(r_add["uid"])
+    assert len(app.lightshow.lighting_pipes) == 1
+
+    # Raise pipe Z from 5.0 -> 6.5 (move_fixtures=True): only the 2 rigged move
+    r_upd = app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "pipe_update",
+            "uid": uid,
+            "z": 6.5,
+            "move_fixtures": True,
+            "commit": True,
+        }
+    )
+    assert isinstance(r_upd, dict) and r_upd["ok"] is True
+    assert r_upd["moved_fixtures"] == 2
+    assert app.lightshow.lighting_pipes[0].z == pytest.approx(6.5)
+    assert app.lightshow.plot_fixtures[0].position == pytest.approx((-2.0, 2.0, 6.5))
+    assert app.lightshow.plot_fixtures[1].position == pytest.approx((2.0, 2.0, 6.5))
+    assert app.lightshow.plot_fixtures[2].position == pytest.approx((0.0, -2.0, 5.0))
+
+    snap = json.loads(
+        build_snapshot([], version=1, lighting_pipes=app.lightshow.lighting_pipes)
+    )
+    assert len(snap["lighting_pipes"]) == 1
+    assert snap["lighting_pipes"][0]["name"] == "Perche 1"
+    assert snap["lighting_pipes"][0]["z"] == pytest.approx(6.5)
+
+    r_del = app._handle_viz_command({"cmd": "pipe_delete", "uid": uid})  # noqa: SLF001
+    assert isinstance(r_del, dict) and r_del["ok"] is True
+    assert len(app.lightshow.lighting_pipes) == 0

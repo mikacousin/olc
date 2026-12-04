@@ -57,6 +57,7 @@ class OlcWriter(WriteFile):
         self._show_metadata()
         self._stage()
         self._plot_fixtures()
+        self._lighting_pipes()
         self._curves()
         self._fixture_definitions()
         self._gobo_library()
@@ -104,6 +105,11 @@ class OlcWriter(WriteFile):
         items = getattr(self.lightshow, "plot_fixtures", None)
         if items:
             self.data["plot_fixtures"] = [pf.to_dict() for pf in items]
+
+    def _lighting_pipes(self) -> None:
+        pipes = getattr(self.lightshow, "lighting_pipes", None)
+        if pipes:
+            self.data["lighting_pipes"] = [p.to_dict() for p in pipes]
 
     def _fixture_definitions(self) -> None:
         if not hasattr(self.lightshow, "fixture_library"):
