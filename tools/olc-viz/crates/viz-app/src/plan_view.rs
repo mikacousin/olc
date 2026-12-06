@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use eframe::egui;
 use viz_core::{
-    CatalogEntry, Fixture, FixtureModel3D, FixtureModelQuality, FixtureShape, Patch, SceneryMesh,
-    Stage, TiltConvention,
+    CatalogEntry, Fixture, FixtureModel3D, FixtureModelQuality, FixtureShape, Paper, Patch,
+    SceneryMesh, Stage, TiltConvention,
 };
 pub use viz_export::PlanProjection;
 use viz_export::{compute_model_footprint, ModelFootprint2D};
@@ -392,6 +392,9 @@ pub struct PlanSettings {
     pub show_scenery: bool,
     pub show_pipes: bool,
     pub show_summary: bool,
+    pub show_page_frame: bool,
+    pub page_paper: Paper,
+    pub page_scale_denom: Option<u32>,
     pub use_gdtf_symbols: bool,
 }
 
@@ -413,6 +416,9 @@ impl Default for PlanSettings {
             show_scenery: true,
             show_pipes: true,
             show_summary: true,
+            show_page_frame: true,
+            page_paper: Paper::A3,
+            page_scale_denom: None,
             use_gdtf_symbols: true,
         }
     }
@@ -1799,6 +1805,92 @@ fn draw_plan_rulers(
     );
 }
 
+fn paper_label(paper: Paper) -> &'static str {
+    match paper {
+        Paper::A4 => "A4",
+        Paper::A3 => "A3",
+        Paper::A2 => "A2",
+        Paper::A1 => "A1",
+        Paper::A0 => "A0",
+    }
+}
+
+/// Compute the 2D export Page Boundary `(center_2d, [sheet_w_m, sheet_h_m], resolved_denom)`
+/// matching `viz-export`'s landscape paper sheet and auto-scale rules.
+pub fn compute_page_frame_meters(
+    paper: Paper,
+    scale_denom: Option<u32>,
+    stage: &Stage,
+    fixtures: &[Fixture],
+    proj: PlanProjection,
+) -> ([f32; 2], [f32; 2], u32) {
+    let (w_mm, h_mm) = paper.size_mm();
+    let (mut u_min, mut u_max, mut v_min, mut v_max) = match proj {
+        PlanProjection::Top => (
+            -stage.width * 0.5,
+            stage.width * 0.5,
+            -stage.depth * 0.5,
+            stage.depth * 0.5,
+        ),
+        PlanProjection::Front => (-stage.width * 0.5, stage.width * 0.5, 0.0, 7.0),
+        PlanProjection::Side => (-stage.depth * 0.5, stage.depth * 0.5, 0.0, 7.0),
+    };
+    for f in fixtures {
+        let p = proj.project([f.position.x, f.position.y, f.position.z]);
+        u_min = u_min.min(p[0] - 0.8);
+        u_max = u_max.max(p[0] + 0.8);
+        v_min = v_min.min(p[1] - 0.8);
+        v_max = v_max.max(p[1] + 0.8);
+    }
+    let center = [(u_min + u_max) * 0.5, (v_min + v_max) * 0.5];
+    let denom = match scale_denom {
+        Some(d) => d.max(1),
+        None => {
+            let span_u = (u_max - u_min).max(2.0);
+            let span_v = (v_max - v_min).max(2.0);
+            let usable_w_mm = (w_mm - 24.0).max(50.0);
+            let usable_h_mm = (h_mm - 38.0).max(50.0);
+            let needed = (span_u * 1000.0 / usable_w_mm)
+                .max(span_v * 1000.0 / usable_h_mm)
+                .ceil() as u32;
+            let standards = [25u32, 50, 75, 100, 125, 150, 200, 250, 500];
+            standards
+                .iter()
+                .copied()
+                .find(|&s| s >= needed)
+                .unwrap_or(needed.max(50))
+        }
+    };
+    let sheet_w_m = (w_mm / 1000.0) * denom as f32;
+    let sheet_h_m = (h_mm / 1000.0) * denom as f32;
+    (center, [sheet_w_m, sheet_h_m], denom)
+}
+
+/// Paint a crisp CAD Floating Data Bar (rounded badge with subtle border) near a cursor anchor.
+fn draw_cursor_hud(
+    painter: &egui::Painter,
+    anchor: egui::Pos2,
+    text: String,
+    accent: egui::Color32,
+    pal: &PlanPalette,
+) {
+    let galley = painter.layout_no_wrap(text, egui::FontId::monospace(10.0), accent);
+    let pad = egui::vec2(6.0, 3.0);
+    let size = galley.size() + pad * 2.0;
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(anchor.x, anchor.y - size.y),
+        size,
+    );
+    painter.rect_filled(rect, 3.0, pal.badge_bg.gamma_multiply(0.95));
+    painter.rect_stroke(
+        rect,
+        3.0,
+        egui::Stroke::new(1.0, accent.gamma_multiply(0.85)),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(rect.min + pad, galley, accent);
+}
+
 /// Render the interactive 2D lighting plan view into `ui`.
 /// Returns an optional `PlanAction` when the user moves or focuses a fixture.
 #[allow(clippy::too_many_arguments)]
@@ -2611,6 +2703,50 @@ pub fn show_plan_2d(
         }
     }
 
+    // 2a. Export Page Boundary (dashed drafting sheet outline)
+    if settings.show_page_frame {
+        let (pc, [sw_m, sh_m], denom) = compute_page_frame_meters(
+            settings.page_paper,
+            settings.page_scale_denom,
+            &patch.stage,
+            &patch.fixtures,
+            proj,
+        );
+        let tl = camera.world_to_screen([pc[0] - sw_m * 0.5, pc[1] + sh_m * 0.5], rect);
+        let br = camera.world_to_screen([pc[0] + sw_m * 0.5, pc[1] - sh_m * 0.5], rect);
+        let sheet_rect = egui::Rect::from_two_pos(tl, br);
+        let frame_col = pal.stage_border.gamma_multiply(0.55);
+        let f_stroke = egui::Stroke::new(1.1, frame_col);
+        draw_dashed_line(&painter, sheet_rect.left_top(), sheet_rect.right_top(), f_stroke, 8.0, 5.0);
+        draw_dashed_line(&painter, sheet_rect.right_top(), sheet_rect.right_bottom(), f_stroke, 8.0, 5.0);
+        draw_dashed_line(&painter, sheet_rect.right_bottom(), sheet_rect.left_bottom(), f_stroke, 8.0, 5.0);
+        draw_dashed_line(&painter, sheet_rect.left_bottom(), sheet_rect.left_top(), f_stroke, 8.0, 5.0);
+        // Subtle printable inner margin
+        let margin_px = 0.012 * denom as f32 * camera.pixels_per_meter;
+        if sheet_rect.width() > margin_px * 3.0 && sheet_rect.height() > margin_px * 4.0 {
+            let inner = egui::Rect::from_min_max(
+                sheet_rect.min + egui::vec2(margin_px, margin_px),
+                sheet_rect.max - egui::vec2(margin_px, margin_px * 2.1),
+            );
+            painter.rect_stroke(
+                inner,
+                0.0,
+                egui::Stroke::new(0.7, pal.grid_minor.gamma_multiply(0.8)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        painter.text(
+            sheet_rect.left_top() + egui::vec2(5.0, 3.0),
+            egui::Align2::LEFT_TOP,
+            format!(
+                "{} · 1:{denom} · {sw_m:.1}×{sh_m:.1} m",
+                paper_label(settings.page_paper)
+            ),
+            egui::FontId::monospace(9.0),
+            frame_col,
+        );
+    }
+
     // 2b. Explicit + auto-detected horizontal lighting pipes / trusses
     if settings.show_pipes
         && !detected_pipes.is_empty()
@@ -3107,12 +3243,27 @@ pub fn show_plan_2d(
         } else {
             String::new()
         };
-        painter.text(
+        draw_cursor_hud(
+            &painter,
             sp + egui::vec2(14.0, -14.0),
-            egui::Align2::LEFT_BOTTOM,
             format!("({:.2}, {:.2}, {:.2}) m{suffix}", p[0], p[1], p[2]),
-            egui::FontId::monospace(10.5),
             pal.guide,
+            &pal,
+        );
+    } else if let Some(dp) = &state.dragging_pipe {
+        let p = [
+            (dp.cur_x_min + dp.cur_x_max) * 0.5,
+            dp.cur_y,
+            dp.cur_z,
+        ];
+        let sp = camera.world_to_screen(proj.project(p), rect);
+        let len = (dp.cur_x_max - dp.cur_x_min).abs();
+        draw_cursor_hud(
+            &painter,
+            sp + egui::vec2(12.0, -14.0),
+            format!("Pipe Y={:.2}m · Z={:.2}m · L={len:.1}m", dp.cur_y, dp.cur_z),
+            egui::Color32::from_rgb(50, 145, 165),
+            &pal,
         );
     } else if let Some((_, t)) = state.focus_preview.last() {
         let sp = camera.world_to_screen(proj.project(*t), rect);
@@ -3121,12 +3272,12 @@ pub fn show_plan_2d(
         } else {
             String::new()
         };
-        painter.text(
+        draw_cursor_hud(
+            &painter,
             sp + egui::vec2(10.0, -10.0),
-            egui::Align2::LEFT_BOTTOM,
             format!("Focus{count_tag} ({:.2}, {:.2}, {:.2}) m", t[0], t[1], t[2]),
-            egui::FontId::monospace(10.5),
             pal.focus_line,
+            &pal,
         );
     } else if settings.tool == PlanTool::Number {
         if let Some(hf) = hovered_fixture {
@@ -3262,17 +3413,17 @@ pub fn show_plan_2d(
                         4.0,
                     );
                     painter.circle_filled(sp, 3.5, cyan);
-                    painter.text(
+                    draw_cursor_hud(
+                        &painter,
                         sp + egui::vec2(10.0, -10.0),
-                        egui::Align2::LEFT_BOTTOM,
                         format!(
                             "Aim {:.0}° · ({:.2}, {:.2}) m  [Esc]",
                             aim_angle.to_degrees(),
                             world_pos[0],
                             world_pos[1]
                         ),
-                        egui::FontId::monospace(10.0),
                         cyan,
+                        &pal,
                     );
                 }
                 (InsertMode::Line, Some(anchor)) => {
@@ -3304,14 +3455,14 @@ pub fn show_plan_2d(
                         + (world_pos[1] - anchor[1]).powi(2))
                     .sqrt();
                     let spacing = total_len / (count - 1) as f32;
-                    painter.text(
+                    draw_cursor_hud(
+                        &painter,
                         sp + egui::vec2(12.0, -12.0),
-                        egui::Align2::LEFT_BOTTOM,
                         format!(
                             "{count}× · L={total_len:.2}m (Δ={spacing:.2}m){pipe_tag}  [Esc]"
                         ),
-                        egui::FontId::monospace(10.0),
                         cyan,
+                        &pal,
                     );
                 }
                 _ => {
@@ -3332,15 +3483,15 @@ pub fn show_plan_2d(
                             format!(" (click 1/2: start · {}×)", state.insert_line_count)
                         }
                     };
-                    painter.text(
+                    draw_cursor_hud(
+                        &painter,
                         sp + egui::vec2(12.0, -12.0),
-                        egui::Align2::LEFT_BOTTOM,
                         format!(
                             "+ ({:.2}, {:.2}, {:.2}) m{pipe_tag}{mode_hint}",
                             world_pos[0], world_pos[1], world_pos[2]
                         ),
-                        egui::FontId::monospace(10.0),
                         cyan,
+                        &pal,
                     );
                 }
             }
@@ -3361,28 +3512,28 @@ pub fn show_plan_2d(
                 painter.circle_filled(anchor_sp, 3.5, pal.focus_line);
                 painter.circle_filled(sp, 3.5, pal.focus_line);
                 let len = ((end[0] - anchor[0]).powi(2) + (end[1] - anchor[1]).powi(2)).sqrt();
-                painter.text(
+                draw_cursor_hud(
+                    &painter,
                     sp + egui::vec2(12.0, -12.0),
-                    egui::Align2::LEFT_BOTTOM,
                     format!(
                         "Spread {}× · L={len:.2}m (Z={:.1}m)  [Esc]",
                         selected_fixtures.len(),
                         state.focus_height_z
                     ),
-                    egui::FontId::monospace(10.0),
                     pal.focus_line,
+                    &pal,
                 );
             } else {
                 painter.circle_stroke(sp, 5.0, egui::Stroke::new(1.2, pal.focus_line));
-                painter.text(
+                draw_cursor_hud(
+                    &painter,
                     sp + egui::vec2(10.0, -10.0),
-                    egui::Align2::LEFT_BOTTOM,
                     format!(
                         "Spread {}× (click 1/2: start)",
                         selected_fixtures.len()
                     ),
-                    egui::FontId::monospace(10.0),
                     pal.focus_line,
+                    &pal,
                 );
             }
         }
@@ -3719,5 +3870,20 @@ mod tests {
         assert_eq!(ruler_step_meters(160.0), 0.5);
         assert_eq!(approx_scale_denominator(75.6), 50);
         assert_eq!(approx_scale_denominator(37.8), 100);
+    }
+
+    #[test]
+    fn page_frame_dimensions_and_auto_scale() {
+        let stage = Stage::default(); // 12m x 8m
+        let (ctr, size, denom) =
+            compute_page_frame_meters(Paper::A3, Some(50), &stage, &[], PlanProjection::Top);
+        assert_eq!(ctr, [0.0, 0.0]);
+        assert_eq!(denom, 50);
+        assert!((size[0] - 21.0).abs() < 0.05);
+        assert!((size[1] - 14.85).abs() < 0.05);
+
+        let (_, _, auto_denom) =
+            compute_page_frame_meters(Paper::A3, None, &stage, &[], PlanProjection::Top);
+        assert_eq!(auto_denom, 50);
     }
 }

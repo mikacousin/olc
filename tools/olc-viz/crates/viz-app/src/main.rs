@@ -424,6 +424,7 @@ impl VizApp {
                     ui.checkbox(&mut self.plan_settings.show_live_fill, "Live DMX Fill");
                     ui.checkbox(&mut self.plan_settings.show_scenery, "Scenery Wireframe");
                     ui.checkbox(&mut self.plan_settings.show_summary, "Instrument Summary");
+                    ui.checkbox(&mut self.plan_settings.show_page_frame, "Page Boundary");
                 });
                 ui.separator();
                 if ui
@@ -2526,6 +2527,11 @@ impl VizApp {
     }
 
     fn plan_2d(&mut self, ui: &mut egui::Ui) {
+        self.plan_settings.page_paper = self.export_paper;
+        self.plan_settings.page_scale_denom = match self.export_scale {
+            ExportScale::Auto => None,
+            ExportScale::Fixed(d) => Some(d),
+        };
         let patch = self.source.patch();
         let scenery = self.source.scenery();
         let fixture_models = self.source.fixture_models();
