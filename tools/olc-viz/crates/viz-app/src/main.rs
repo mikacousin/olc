@@ -90,6 +90,9 @@ struct VizApp {
     pipe_synced_uid: Option<String>,
     pipe_name_buf: String,
     pipe_move_fixtures: bool,
+    show_nav_panel: bool,
+    show_oip_panel: bool,
+    nav_filter: String,
     show_labels: bool,
     show_scenery: bool,
     model_quality: FixtureModelQuality,
@@ -146,6 +149,9 @@ impl VizApp {
             pipe_synced_uid: None,
             pipe_name_buf: String::new(),
             pipe_move_fixtures: true,
+            show_nav_panel: true,
+            show_oip_panel: true,
+            nav_filter: String::new(),
             show_labels: true,
             show_scenery: true,
             model_quality: FixtureModelQuality::Standard,
@@ -214,6 +220,13 @@ impl VizApp {
             ));
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if matches!(self.view_mode, ViewMode::Stage3D | ViewMode::Plan2D) {
+                    ui.toggle_value(&mut self.show_oip_panel, "OIP")
+                        .on_hover_text("Toggle Object Info Palette (right panel)");
+                    ui.toggle_value(&mut self.show_nav_panel, "Nav")
+                        .on_hover_text("Toggle Navigation panel (Fixtures & Pipes)");
+                    ui.separator();
+                }
                 ui.selectable_value(&mut self.view_mode, ViewMode::DmxGrid, "DMX");
                 ui.selectable_value(&mut self.view_mode, ViewMode::Plan2D, "Plan");
                 ui.selectable_value(&mut self.view_mode, ViewMode::Stage3D, "3D");
@@ -877,11 +890,18 @@ impl VizApp {
         });
     }
 
-    fn fixture_sidebar(&mut self, ui: &mut egui::Ui) {
+    fn navigation_sidebar(&mut self, ui: &mut egui::Ui) {
         let patch = self.source.patch();
         ui.horizontal(|ui| {
-            ui.heading("Fixtures");
+            ui.strong("Navigation");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Hide Navigation panel")
+                    .clicked()
+                {
+                    self.show_nav_panel = false;
+                }
                 if !self.selected_fixtures.is_empty()
                     && ui
                         .small_button("None")
@@ -899,9 +919,21 @@ impl VizApp {
                 {
                     self.selected_fixtures =
                         patch.fixtures.iter().map(|f| f.id.clone()).collect();
+                    self.selected_pipe_uid = None;
                     self.oip_synced_id = None;
                 }
             });
+        });
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 24.0).max(80.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.nav_filter)
+                    .hint_text("Filter fixtures…")
+                    .desired_width(w),
+            );
+            if !self.nav_filter.is_empty() && ui.small_button("×").clicked() {
+                self.nav_filter.clear();
+            }
         });
         ui.separator();
         if self.focus_mode && self.selected_fixtures.is_empty() {
@@ -911,39 +943,32 @@ impl VizApp {
             );
             ui.separator();
         }
-        let selected_list: Vec<viz_core::Fixture> = self
-            .selected_fixtures
-            .iter()
-            .filter_map(|sel| patch.fixtures.iter().find(|f| f.id == *sel).cloned())
-            .collect();
-        let oip_active = matches!(self.view_mode, ViewMode::Plan2D | ViewMode::Stage3D);
-        let show_oip = oip_active && !selected_list.is_empty();
-        let oip_reserve = if !show_oip {
+        let pipes_reserve = if patch.pipes.is_empty() {
             0.0
-        } else if selected_list.len() >= 2 {
-            355.0
         } else {
-            (ui.available_height() * 0.62).clamp(240.0, 440.0)
+            (patch.pipes.len() as f32 * 22.0 + 36.0).min(160.0)
         };
-        let list_height = if show_oip {
-            (ui.available_height() - oip_reserve).max(70.0)
-        } else {
-            ui.available_height()
-        };
+        let list_height = (ui.available_height() - pipes_reserve).max(80.0);
+        let q = self.nav_filter.trim().to_ascii_lowercase();
         let (shift_held, cmd_held) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
         egui::ScrollArea::vertical()
+            .id_salt("nav_fixtures_scroll")
             .max_height(list_height)
             .show(ui, |ui| {
                 if patch.fixtures.is_empty() {
                     ui.label("No fixtures");
                 }
                 for (row_idx, f) in patch.fixtures.iter().enumerate() {
-                    let selected = self.selected_fixtures.iter().any(|id| id == &f.id);
                     let text = match f.channel {
                         Some(ch) => format!("#{ch} {}", f.name),
                         None => format!("[Plan] {}", f.name),
                     };
+                    if !q.is_empty() && !text.to_ascii_lowercase().contains(&q) {
+                        continue;
+                    }
+                    let selected = self.selected_fixtures.iter().any(|id| id == &f.id);
                     if ui.selectable_label(selected, text).clicked() {
+                        self.selected_pipe_uid = None;
                         if shift_held {
                             let anchor_idx = self
                                 .selected_fixtures
@@ -981,25 +1006,85 @@ impl VizApp {
                 }
             });
 
-        // Object Info Palette (OIP) in Plan 2D and 3D modes
-        if oip_active && selected_list.is_empty() && !patch.pipes.is_empty() {
+        if !patch.pipes.is_empty() {
             ui.separator();
             ui.strong(format!("Pipes ({})", patch.pipes.len()));
-            for p in &patch.pipes {
-                let is_sel = self.selected_pipe_uid.as_deref() == Some(p.uid.as_str());
-                let lbl = format!("{}  (Y={:.1}m, Z={:.2}m)", p.name, p.y, p.z);
-                if ui.selectable_label(is_sel, lbl).clicked() {
-                    self.selected_pipe_uid = Some(p.uid.clone());
-                    self.pipe_synced_uid = None;
+            egui::ScrollArea::vertical()
+                .id_salt("nav_pipes_scroll")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for p in &patch.pipes {
+                        let is_sel = self.selected_pipe_uid.as_deref() == Some(p.uid.as_str());
+                        let lbl = format!("{}  (Y={:.1}m, Z={:.2}m)", p.name, p.y, p.z);
+                        if ui.selectable_label(is_sel, lbl).clicked() {
+                            self.selected_fixtures.clear();
+                            self.selected_pipe_uid = Some(p.uid.clone());
+                            self.pipe_synced_uid = None;
+                            self.oip_synced_id = None;
+                        }
+                    }
+                });
+        }
+    }
+
+    fn oip_sidebar(&mut self, ui: &mut egui::Ui) {
+        let patch = self.source.patch();
+        ui.horizontal(|ui| {
+            ui.strong("Object Info");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Hide Object Info Palette")
+                    .clicked()
+                {
+                    self.show_oip_panel = false;
                 }
-            }
+            });
+        });
+        ui.separator();
+
+        let selected_list: Vec<viz_core::Fixture> = self
+            .selected_fixtures
+            .iter()
+            .filter_map(|sel| patch.fixtures.iter().find(|f| f.id == *sel).cloned())
+            .collect();
+        let oip_active = matches!(self.view_mode, ViewMode::Plan2D | ViewMode::Stage3D);
+
+        if selected_list.is_empty() && self.selected_pipe_uid.is_none() {
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("No selection")
+                    .italics()
+                    .weak(),
+            );
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} fixtures · {} pipes",
+                    patch.fixtures.len(),
+                    patch.pipes.len()
+                ))
+                .small()
+                .weak(),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("Click a fixture or pipe to inspect its properties.")
+                    .small()
+                    .weak(),
+            );
+            return;
+        }
+
+        // Object Info Palette (OIP) in Plan 2D and 3D modes
+        if oip_active && selected_list.is_empty() && !patch.pipes.is_empty() {
             if let Some(sel_uid) = self.selected_pipe_uid.clone() {
                 if let Some(pipe) = patch.pipes.iter().find(|p| p.uid == sel_uid).cloned() {
                     if self.pipe_synced_uid.as_deref() != Some(pipe.uid.as_str()) {
                         self.pipe_name_buf = pipe.name.clone();
                         self.pipe_synced_uid = Some(pipe.uid.clone());
                     }
-                    ui.separator();
+                    ui.strong(format!("Pipe: {}", pipe.name));
+                    ui.add_space(4.0);
                     let mut z = pipe.z;
                     let mut y = pipe.y;
                     let mut x_min = pipe.x_min;
@@ -3360,15 +3445,23 @@ impl eframe::App for VizApp {
                 .show(ui, |ui| self.plan_status_bar(ui));
         }
         if matches!(self.view_mode, ViewMode::Stage3D | ViewMode::Plan2D) {
-            egui::Panel::left("fixtures")
-                .default_size(240.0)
-                .min_size(210.0)
-                .show(ui, |ui| self.fixture_sidebar(ui));
             if self.view_mode == ViewMode::Plan2D {
                 egui::Panel::left("plan_tools")
                     .resizable(false)
                     .exact_size(44.0)
                     .show(ui, |ui| self.plan_tool_palette(ui));
+            }
+            if self.show_nav_panel {
+                egui::Panel::left("fixtures")
+                    .default_size(220.0)
+                    .min_size(185.0)
+                    .show(ui, |ui| self.navigation_sidebar(ui));
+            }
+            if self.show_oip_panel {
+                egui::Panel::right("oip")
+                    .default_size(270.0)
+                    .min_size(235.0)
+                    .show(ui, |ui| self.oip_sidebar(ui));
             }
             if self.view_mode == ViewMode::Plan2D
                 && self.plan_settings.tool == PlanTool::Insert
