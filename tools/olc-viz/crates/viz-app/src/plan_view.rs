@@ -301,6 +301,8 @@ pub struct PlanInteractionState {
     pub number_step: u32,
     pub number_skip_occupied: bool,
     pub number_order: AutoNumberOrder,
+    /// Last hovered 2D world coordinates inside the plan canvas (for rulers & status bar).
+    pub hover_world: Option<[f32; 2]>,
     /// Cached 2D GDTF footprints keyed by `(gdtf_id, projection_idx)`.
     pub footprint_cache: HashMap<(String, u8), Option<ModelFootprint2D>>,
 }
@@ -325,6 +327,7 @@ impl Default for PlanInteractionState {
             number_step: 1,
             number_skip_occupied: true,
             number_order: AutoNumberOrder::LeftToRight,
+            hover_world: None,
             footprint_cache: HashMap::new(),
         }
     }
@@ -1613,6 +1616,189 @@ fn draw_ghost_fixture(
     );
 }
 
+const RULER_TOP_H: f32 = 22.0;
+const RULER_LEFT_W: f32 = 28.0;
+
+/// Choose a clean meter tick interval for CAD rulers based on current zoom (`pixels_per_meter`).
+pub fn ruler_step_meters(ppm: f32) -> f32 {
+    let target_m = 64.0 / ppm.max(1.0);
+    for &step in &[0.25f32, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0] {
+        if step >= target_m {
+            return step;
+        }
+    }
+    20.0
+}
+
+/// Approximate architectural scale denominator (`1:N`) for display in the CAD status bar.
+pub fn approx_scale_denominator(ppm: f32) -> u32 {
+    // At 96 DPI, 1 real meter = 3779.5 px -> scale = 3779.5 / ppm
+    let raw = (3779.5 / ppm.max(1.0)).round() as u32;
+    let standards = [10u32, 20, 25, 33, 50, 75, 100, 125, 150, 200, 250, 300, 500];
+    standards
+        .iter()
+        .copied()
+        .min_by_key(|&s| s.abs_diff(raw))
+        .unwrap_or(raw.max(1))
+}
+
+fn draw_plan_rulers(
+    painter: &egui::Painter,
+    outer_rect: egui::Rect,
+    canvas_rect: egui::Rect,
+    camera: &PlanCamera,
+    proj: PlanProjection,
+    hover_world: Option<[f32; 2]>,
+    pal: &PlanPalette,
+) {
+    let top_rect = egui::Rect::from_min_max(
+        egui::pos2(canvas_rect.left(), outer_rect.top()),
+        egui::pos2(outer_rect.right(), canvas_rect.top()),
+    );
+    let left_rect = egui::Rect::from_min_max(
+        egui::pos2(outer_rect.left(), canvas_rect.top()),
+        egui::pos2(canvas_rect.left(), outer_rect.bottom()),
+    );
+    let corner_rect = egui::Rect::from_min_max(outer_rect.min, canvas_rect.min);
+
+    let bg = pal.badge_bg;
+    let border = egui::Stroke::new(1.0, pal.grid_minor);
+    let tick_stroke = egui::Stroke::new(1.0, pal.text_muted);
+    let sub_stroke = egui::Stroke::new(0.8, pal.grid_minor);
+    let cyan = egui::Color32::from_rgb(50, 145, 165);
+
+    painter.rect_filled(top_rect, 0.0, bg);
+    painter.rect_filled(left_rect, 0.0, bg);
+    painter.rect_filled(corner_rect, 0.0, bg);
+
+    let step = ruler_step_meters(camera.pixels_per_meter);
+    let sub_step = step * 0.5;
+    let w_tl = camera.screen_to_world(canvas_rect.left_top(), canvas_rect);
+    let w_br = camera.screen_to_world(canvas_rect.right_bottom(), canvas_rect);
+
+    // Top horizontal ruler (U axis)
+    let top_p = painter.with_clip_rect(top_rect);
+    let u_start = (w_tl[0].min(w_br[0]) / sub_step).floor() as i32;
+    let u_end = (w_tl[0].max(w_br[0]) / sub_step).ceil() as i32;
+    for k in u_start..=u_end {
+        let u = k as f32 * sub_step;
+        let sx = camera.world_to_screen([u, 0.0], canvas_rect).x;
+        let is_major = k % 2 == 0;
+        let is_zero = k == 0;
+        let tick_h = if is_major { 8.0 } else { 4.5 };
+        let st = if is_zero {
+            egui::Stroke::new(1.4, pal.axis_x)
+        } else if is_major {
+            tick_stroke
+        } else {
+            sub_stroke
+        };
+        top_p.line_segment(
+            [
+                egui::pos2(sx, top_rect.bottom() - tick_h),
+                egui::pos2(sx, top_rect.bottom()),
+            ],
+            st,
+        );
+        if is_major {
+            let lbl = if (u.fract()).abs() < 1e-3 {
+                format!("{u:.0}")
+            } else {
+                format!("{u:.1}")
+            };
+            top_p.text(
+                egui::pos2(sx + 2.0, top_rect.top() + 2.0),
+                egui::Align2::LEFT_TOP,
+                lbl,
+                egui::FontId::monospace(8.5),
+                if is_zero { pal.axis_x } else { pal.text_muted },
+            );
+        }
+    }
+    if let Some(hw) = hover_world {
+        let sx = camera.world_to_screen([hw[0], 0.0], canvas_rect).x;
+        top_p.line_segment(
+            [egui::pos2(sx, top_rect.top()), egui::pos2(sx, top_rect.bottom())],
+            egui::Stroke::new(1.5, cyan),
+        );
+    }
+
+    // Left vertical ruler (V axis)
+    let left_p = painter.with_clip_rect(left_rect);
+    let v_start = (w_tl[1].min(w_br[1]) / sub_step).floor() as i32;
+    let v_end = (w_tl[1].max(w_br[1]) / sub_step).ceil() as i32;
+    for k in v_start..=v_end {
+        let v = k as f32 * sub_step;
+        let sy = camera.world_to_screen([0.0, v], canvas_rect).y;
+        let is_major = k % 2 == 0;
+        let is_zero = k == 0;
+        let tick_w = if is_major { 7.0 } else { 4.0 };
+        let st = if is_zero {
+            egui::Stroke::new(1.4, pal.axis_y)
+        } else if is_major {
+            tick_stroke
+        } else {
+            sub_stroke
+        };
+        left_p.line_segment(
+            [
+                egui::pos2(left_rect.right() - tick_w, sy),
+                egui::pos2(left_rect.right(), sy),
+            ],
+            st,
+        );
+        if is_major {
+            let lbl = if (v.fract()).abs() < 1e-3 {
+                format!("{v:.0}")
+            } else {
+                format!("{v:.1}")
+            };
+            left_p.text(
+                egui::pos2(left_rect.left() + 2.0, sy - 1.0),
+                egui::Align2::LEFT_BOTTOM,
+                lbl,
+                egui::FontId::monospace(8.0),
+                if is_zero { pal.axis_y } else { pal.text_muted },
+            );
+        }
+    }
+    if let Some(hw) = hover_world {
+        let sy = camera.world_to_screen([0.0, hw[1]], canvas_rect).y;
+        left_p.line_segment(
+            [egui::pos2(left_rect.left(), sy), egui::pos2(left_rect.right(), sy)],
+            egui::Stroke::new(1.5, cyan),
+        );
+    }
+
+    // Corner axis badge & ruler separator borders
+    let axes_lbl = match proj {
+        PlanProjection::Top => "X/Y",
+        PlanProjection::Front => "X/Z",
+        PlanProjection::Side => "Y/Z",
+    };
+    painter.text(
+        corner_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        axes_lbl,
+        egui::FontId::monospace(8.5),
+        pal.text_muted,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(outer_rect.left(), canvas_rect.top()),
+            egui::pos2(outer_rect.right(), canvas_rect.top()),
+        ],
+        border,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(canvas_rect.left(), outer_rect.top()),
+            egui::pos2(canvas_rect.left(), outer_rect.bottom()),
+        ],
+        border,
+    );
+}
+
 /// Render the interactive 2D lighting plan view into `ui`.
 /// Returns an optional `PlanAction` when the user moves or focuses a fixture.
 #[allow(clippy::too_many_arguments)]
@@ -1633,7 +1819,18 @@ pub fn show_plan_2d(
 ) -> Option<PlanAction> {
     let proj = settings.projection;
     let avail = ui.available_size();
-    let (rect, response) = ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
+    let (outer_rect, response) = ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(
+            (outer_rect.left() + RULER_LEFT_W).min(outer_rect.right()),
+            (outer_rect.top() + RULER_TOP_H).min(outer_rect.bottom()),
+        ),
+        outer_rect.max,
+    );
+    state.hover_world = response
+        .hover_pos()
+        .filter(|p| rect.contains(*p))
+        .map(|p| camera.screen_to_world(p, rect));
     if *fit_requested {
         camera.fit_scene(&patch.stage, &patch.fixtures, proj, rect);
         *fit_requested = false;
@@ -3226,6 +3423,17 @@ pub fn show_plan_2d(
         );
     }
 
+    // 8. CAD Rulers (top + left with live cursor tracking)
+    draw_plan_rulers(
+        &ui.painter_at(outer_rect),
+        outer_rect,
+        rect,
+        camera,
+        proj,
+        state.hover_world,
+        &pal,
+    );
+
     action
 }
 
@@ -3501,5 +3709,15 @@ mod tests {
         assert_eq!(spr_rev[0], ("f2".into(), [4.0, -1.0, 0.0]));
         assert_eq!(spr_rev[1], ("f3".into(), [0.0, -1.0, 0.0]));
         assert_eq!(spr_rev[2], ("f1".into(), [-4.0, -1.0, 0.0]));
+    }
+
+    #[test]
+    fn ruler_step_and_approx_scale() {
+        assert_eq!(ruler_step_meters(10.0), 10.0);
+        assert_eq!(ruler_step_meters(45.0), 2.0);
+        assert_eq!(ruler_step_meters(80.0), 1.0);
+        assert_eq!(ruler_step_meters(160.0), 0.5);
+        assert_eq!(approx_scale_denominator(75.6), 50);
+        assert_eq!(approx_scale_denominator(37.8), 100);
     }
 }

@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use plan_view::{
-    align_positions, all_3d_pipes, compute_multi_focus_targets, distribute_positions,
-    mirror_x_transform, show_plan_2d, sort_for_numbering, AlignAxis, AutoNumberOrder,
-    DistributeAxis, FocusMode, InsertMode, PlanAction, PlanCamera, PlanInteractionState,
-    PlanProjection, PlanSettings, PlanTool, SnapStep,
+    align_positions, all_3d_pipes, approx_scale_denominator, compute_multi_focus_targets,
+    distribute_positions, mirror_x_transform, show_plan_2d, sort_for_numbering, AlignAxis,
+    AutoNumberOrder, DistributeAxis, FocusMode, InsertMode, PlanAction, PlanCamera,
+    PlanInteractionState, PlanProjection, PlanSettings, PlanTool, SnapStep,
 };
 use symbol_picker::{show_active_symbol_button, show_symbol_picker_contents, SymbolPickerState};
 use viz_core::gels::{filter_gels as filter_gel_catalog, lookup_gel, GEL_MANUFACTURERS};
@@ -380,68 +380,38 @@ impl VizApp {
                     self.plan_fit_requested = true;
                 }
                 ui.separator();
-                if ui
-                    .button("+ Pipe")
-                    .on_hover_text("Add a new explicit overhead lighting pipe")
-                    .clicked()
-                {
-                    let half_w = (patch.stage.width * 0.42).clamp(2.5, 8.0);
-                    let idx = patch.pipes.len() + 1;
-                    self.source.send_command(VizCommand::PipeAdd {
-                        name: Some(format!("Pipe {idx}")),
-                        x_min: -half_w,
-                        x_max: half_w,
-                        y: 0.0,
-                        z: self.plan_state.insert_height_z,
-                    });
-                    self.plan_settings.show_pipes = true;
-                }
-                ui.selectable_value(&mut self.plan_settings.tool, PlanTool::SelectMove, "Move")
-                    .on_hover_text("Click to select · Shift+click / Shift+drag multi-select · Drag to move · Ctrl+D duplicate · Del remove plot-only");
-                ui.selectable_value(&mut self.plan_settings.tool, PlanTool::Insert, "+ Add")
-                    .on_hover_text("Click on the plan to add a plot-only fixture (no console channel)");
-                ui.selectable_value(&mut self.plan_settings.tool, PlanTool::Focus, "Focus")
-                    .on_hover_text("Click or drag on plan to aim selected fixture");
-                ui.selectable_value(&mut self.plan_settings.tool, PlanTool::Number, "# Num")
-                    .on_hover_text("Auto-Numbering: click plot-only fixtures to assign sequential OLC channels");
-                ui.selectable_value(&mut self.plan_settings.tool, PlanTool::Ruler, "Ruler")
-                    .on_hover_text("Drag between two points to measure distance & angle");
-                ui.separator();
-                ui.label("Snap:");
-                for step in [SnapStep::Off, SnapStep::Q25, SnapStep::Half, SnapStep::One] {
-                    ui.selectable_value(&mut self.plan_settings.snap, step, step.label());
-                }
-                ui.separator();
                 ui.selectable_value(&mut self.plan_settings.paper_theme, true, "Paper")
                     .on_hover_text("Drafting sheet theme");
                 ui.selectable_value(&mut self.plan_settings.paper_theme, false, "Dark")
                     .on_hover_text("Dark technical theme");
                 ui.separator();
-                ui.selectable_value(&mut self.plan_settings.use_gdtf_symbols, false, "Schem")
-                    .on_hover_text("Normalized schematic symbols");
-                ui.selectable_value(&mut self.plan_settings.use_gdtf_symbols, true, "GDTF")
-                    .on_hover_text("Real-scale 2D footprints projected from GDTF 3D models");
-                ui.separator();
-                ui.checkbox(&mut self.plan_settings.show_channel, "Ch")
-                    .on_hover_text("Show channel number badge (#id)");
-                ui.checkbox(&mut self.plan_settings.show_address, "DMX")
-                    .on_hover_text("Show universe.address label");
-                ui.checkbox(&mut self.plan_settings.show_gel, "Gel")
-                    .on_hover_text("Show gel / color swatch");
-                ui.checkbox(&mut self.plan_settings.show_z_height, "Z")
-                    .on_hover_text("Show trim height (Z)");
-                ui.checkbox(&mut self.plan_settings.show_angles, "Ang")
-                    .on_hover_text("Show rigging tilt angle next to conventional fixtures");
-                ui.checkbox(&mut self.plan_settings.show_focus_lines, "Vec")
-                    .on_hover_text("Show focus vector & target");
-                ui.checkbox(&mut self.plan_settings.show_pipes, "Pipes")
-                    .on_hover_text("Show explicit & auto-detected hanging pipes / trusses");
-                ui.checkbox(&mut self.plan_settings.show_live_fill, "Live")
-                    .on_hover_text("Tint symbols with live DMX intensity & color");
-                ui.checkbox(&mut self.plan_settings.show_scenery, "Scenery")
-                    .on_hover_text("Show 2D scenery wireframe");
-                ui.checkbox(&mut self.plan_settings.show_summary, "Summary")
-                    .on_hover_text("Show Instrument Summary legend");
+                ui.menu_button("Display ▾", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Symbols:");
+                        ui.selectable_value(
+                            &mut self.plan_settings.use_gdtf_symbols,
+                            false,
+                            "Schem",
+                        )
+                        .on_hover_text("Normalized schematic symbols");
+                        ui.selectable_value(&mut self.plan_settings.use_gdtf_symbols, true, "GDTF")
+                            .on_hover_text("Real-scale 2D footprints projected from GDTF 3D models");
+                    });
+                    ui.separator();
+                    ui.strong("Labels");
+                    ui.checkbox(&mut self.plan_settings.show_channel, "Channel (#id)");
+                    ui.checkbox(&mut self.plan_settings.show_address, "DMX Address");
+                    ui.checkbox(&mut self.plan_settings.show_gel, "Gel / Color");
+                    ui.checkbox(&mut self.plan_settings.show_z_height, "Trim Height (Z)");
+                    ui.checkbox(&mut self.plan_settings.show_angles, "Rigging Tilt Angle");
+                    ui.separator();
+                    ui.strong("Overlays");
+                    ui.checkbox(&mut self.plan_settings.show_focus_lines, "Focus Vectors");
+                    ui.checkbox(&mut self.plan_settings.show_pipes, "Lighting Pipes");
+                    ui.checkbox(&mut self.plan_settings.show_live_fill, "Live DMX Fill");
+                    ui.checkbox(&mut self.plan_settings.show_scenery, "Scenery Wireframe");
+                    ui.checkbox(&mut self.plan_settings.show_summary, "Instrument Summary");
+                });
                 ui.separator();
                 if ui
                     .button("Export…")
@@ -3055,6 +3025,291 @@ impl VizApp {
         self.symbol_picker.open = open;
     }
 
+    fn add_default_pipe(&mut self) {
+        let patch = self.source.patch();
+        let half_w = (patch.stage.width * 0.42).clamp(2.5, 8.0);
+        let idx = patch.pipes.len() + 1;
+        self.source.send_command(VizCommand::PipeAdd {
+            name: Some(format!("Pipe {idx}")),
+            x_min: -half_w,
+            x_max: half_w,
+            y: 0.0,
+            z: self.plan_state.insert_height_z,
+        });
+        self.plan_settings.show_pipes = true;
+    }
+
+    fn handle_plan_tool_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.view_mode != ViewMode::Plan2D || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let key = ctx.input(|i| {
+            if i.modifiers.command || i.modifiers.alt || i.modifiers.ctrl {
+                return None;
+            }
+            if i.key_pressed(egui::Key::V) {
+                Some('v')
+            } else if i.key_pressed(egui::Key::I) {
+                Some('i')
+            } else if i.key_pressed(egui::Key::F) {
+                Some('f')
+            } else if i.key_pressed(egui::Key::N) {
+                Some('n')
+            } else if i.key_pressed(egui::Key::M) {
+                Some('m')
+            } else if i.key_pressed(egui::Key::P) {
+                Some('p')
+            } else {
+                None
+            }
+        });
+        match key {
+            Some('v') => self.plan_settings.tool = PlanTool::SelectMove,
+            Some('i') => self.plan_settings.tool = PlanTool::Insert,
+            Some('f') => self.plan_settings.tool = PlanTool::Focus,
+            Some('n') => self.plan_settings.tool = PlanTool::Number,
+            Some('m') => self.plan_settings.tool = PlanTool::Ruler,
+            Some('p') => self.add_default_pipe(),
+            _ => {}
+        }
+    }
+
+    fn plan_tool_palette(&mut self, ui: &mut egui::Ui) {
+        let accent = egui::Color32::from_rgb(50, 145, 165);
+        ui.vertical_centered(|ui| {
+            ui.add_space(4.0);
+            let draw_btn = |ui: &mut egui::Ui,
+                            active: bool,
+                            shortcut: &str,
+                            tip: &str,
+                            draw_icon: &dyn Fn(&egui::Painter, egui::Rect, egui::Color32)|
+             -> bool {
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::click());
+                let visuals = ui.style().interact(&resp);
+                let bg = if active {
+                    egui::Color32::from_rgba_unmultiplied(50, 145, 165, 55)
+                } else if resp.hovered() {
+                    visuals.bg_fill
+                } else {
+                    egui::Color32::TRANSPARENT
+                };
+                let border = if active {
+                    egui::Stroke::new(1.5, accent)
+                } else if resp.hovered() {
+                    egui::Stroke::new(1.0, accent.gamma_multiply(0.75))
+                } else {
+                    egui::Stroke::NONE
+                };
+                let painter = ui.painter();
+                painter.rect(rect, 5.0, bg, border, egui::StrokeKind::Inside);
+                let fg = if active {
+                    accent
+                } else {
+                    ui.visuals().text_color()
+                };
+                draw_icon(painter, rect.shrink(6.0), fg);
+                painter.text(
+                    rect.right_bottom() + egui::vec2(-2.5, -1.5),
+                    egui::Align2::RIGHT_BOTTOM,
+                    shortcut,
+                    egui::FontId::monospace(8.0),
+                    ui.visuals().weak_text_color(),
+                );
+                resp.on_hover_text(tip).clicked()
+            };
+
+            // Select / Move (V)
+            if draw_btn(
+                ui,
+                self.plan_settings.tool == PlanTool::SelectMove,
+                "V",
+                "Select / Move (V)\nClick/drag fixtures or pipes · Shift/Ctrl multi-select · Double-click pipe",
+                &|p, r, c| {
+                    let s = egui::Stroke::new(1.5, c);
+                    let tip = r.left_top() + egui::vec2(3.0, 1.0);
+                    let pts = vec![
+                        tip,
+                        tip + egui::vec2(0.0, 14.0),
+                        tip + egui::vec2(4.0, 10.5),
+                        tip + egui::vec2(7.0, 16.0),
+                        tip + egui::vec2(9.0, 15.0),
+                        tip + egui::vec2(6.0, 9.5),
+                        tip + egui::vec2(11.0, 9.5),
+                    ];
+                    p.add(egui::Shape::closed_line(pts, s));
+                },
+            ) {
+                self.plan_settings.tool = PlanTool::SelectMove;
+            }
+            ui.add_space(3.0);
+
+            // Insert Fixture (I)
+            if draw_btn(
+                ui,
+                self.plan_settings.tool == PlanTool::Insert,
+                "I",
+                "Insert Lighting Device (I)\n1× / Orient / Line N× · Auto-snaps to pipes",
+                &|p, r, c| {
+                    let s = egui::Stroke::new(1.5, c);
+                    let ctr = r.center() + egui::vec2(-2.0, 1.0);
+                    p.circle_stroke(ctr, 6.5, s);
+                    let plus = r.right_top() + egui::vec2(-3.0, 3.0);
+                    p.line_segment([plus + egui::vec2(-3.5, 0.0), plus + egui::vec2(3.5, 0.0)], s);
+                    p.line_segment([plus + egui::vec2(0.0, -3.5), plus + egui::vec2(0.0, 3.5)], s);
+                },
+            ) {
+                self.plan_settings.tool = PlanTool::Insert;
+            }
+            ui.add_space(3.0);
+
+            // Add Pipe (P)
+            if draw_btn(
+                ui,
+                false,
+                "P",
+                "Add Lighting Pipe (P)\nCreates a new overhead lighting pipe at active Z height",
+                &|p, r, c| {
+                    let s = egui::Stroke::new(1.6, c);
+                    let y = r.center().y + 2.0;
+                    p.line_segment([egui::pos2(r.left() + 1.0, y - 1.5), egui::pos2(r.right() - 1.0, y - 1.5)], s);
+                    p.line_segment([egui::pos2(r.left() + 1.0, y + 1.5), egui::pos2(r.right() - 1.0, y + 1.5)], s);
+                    p.line_segment([egui::pos2(r.left() + 1.0, y - 4.0), egui::pos2(r.left() + 1.0, y + 4.0)], s);
+                    p.line_segment([egui::pos2(r.right() - 1.0, y - 4.0), egui::pos2(r.right() - 1.0, y + 4.0)], s);
+                    let plus = r.right_top() + egui::vec2(-3.0, 2.5);
+                    p.line_segment([plus + egui::vec2(-3.0, 0.0), plus + egui::vec2(3.0, 0.0)], s);
+                    p.line_segment([plus + egui::vec2(0.0, -3.0), plus + egui::vec2(0.0, 3.0)], s);
+                },
+            ) {
+                self.add_default_pipe();
+            }
+            ui.add_space(3.0);
+
+            // Focus (F)
+            if draw_btn(
+                ui,
+                self.plan_settings.tool == PlanTool::Focus,
+                "F",
+                "Focus Instruments (F)\nPoint / Parallel / Spread multi-selection focus",
+                &|p, r, c| {
+                    let s = egui::Stroke::new(1.5, c);
+                    let ctr = r.center();
+                    p.circle_stroke(ctr, 6.5, s);
+                    p.line_segment([ctr + egui::vec2(-9.5, 0.0), ctr + egui::vec2(-3.5, 0.0)], s);
+                    p.line_segment([ctr + egui::vec2(3.5, 0.0), ctr + egui::vec2(9.5, 0.0)], s);
+                    p.line_segment([ctr + egui::vec2(0.0, -9.5), ctr + egui::vec2(0.0, -3.5)], s);
+                    p.line_segment([ctr + egui::vec2(0.0, 3.5), ctr + egui::vec2(0.0, 9.5)], s);
+                },
+            ) {
+                self.plan_settings.tool = PlanTool::Focus;
+            }
+            ui.add_space(3.0);
+
+            // Auto-Number (N)
+            if draw_btn(
+                ui,
+                self.plan_settings.tool == PlanTool::Number,
+                "N",
+                "Auto-Numbering (N)\nClick plot-only fixtures to assign sequential OLC channels",
+                &|p, r, c| {
+                    p.text(
+                        r.center() + egui::vec2(-1.0, -1.0),
+                        egui::Align2::CENTER_CENTER,
+                        "#",
+                        egui::FontId::monospace(17.0),
+                        c,
+                    );
+                },
+            ) {
+                self.plan_settings.tool = PlanTool::Number;
+            }
+            ui.add_space(3.0);
+
+            // Ruler / Measure (M)
+            if draw_btn(
+                ui,
+                self.plan_settings.tool == PlanTool::Ruler,
+                "M",
+                "Measure / Ruler (M)\nDrag between two points to measure distance & angle",
+                &|p, r, c| {
+                    let s = egui::Stroke::new(1.5, c);
+                    let a = r.left_bottom() + egui::vec2(2.0, -2.0);
+                    let b = r.right_top() + egui::vec2(-2.0, 2.0);
+                    p.line_segment([a, b], s);
+                    p.circle_filled(a, 2.2, c);
+                    p.circle_filled(b, 2.2, c);
+                },
+            ) {
+                self.plan_settings.tool = PlanTool::Ruler;
+            }
+        });
+    }
+
+    fn plan_status_bar(&mut self, ui: &mut egui::Ui) {
+        let patch = self.source.patch();
+        ui.horizontal_centered(|ui| {
+            // Live cursor world coordinates
+            let (ax_u, ax_v) = match self.plan_settings.projection {
+                PlanProjection::Top => ("X", "Y"),
+                PlanProjection::Front => ("X", "Z"),
+                PlanProjection::Side => ("Y", "Z"),
+            };
+            let coord_str = match self.plan_state.hover_world {
+                Some([u, v]) => format!("{ax_u}: {u:+6.2} m   {ax_v}: {v:+6.2} m"),
+                None => format!("{ax_u}:   --- m   {ax_v}:   --- m"),
+            };
+            ui.label(egui::RichText::new(coord_str).monospace().small());
+            ui.separator();
+
+            // Approximate drafting scale (click = Fit)
+            let scale_den = approx_scale_denominator(self.plan_camera.pixels_per_meter);
+            if ui
+                .small_button(format!("~1:{scale_den}"))
+                .on_hover_text("Approximate scale · Click to Fit scene")
+                .clicked()
+            {
+                self.plan_fit_requested = true;
+            }
+            ui.separator();
+
+            // Compact Snap selector
+            ui.label(egui::RichText::new("Snap:").small().weak());
+            for step in [SnapStep::Off, SnapStep::Q25, SnapStep::Half, SnapStep::One] {
+                ui.selectable_value(&mut self.plan_settings.snap, step, step.label());
+            }
+            ui.separator();
+
+            // Selection status
+            let sel_txt = if !self.selected_fixtures.is_empty() {
+                format!("{} fixture(s) selected", self.selected_fixtures.len())
+            } else if let Some(puid) = &self.selected_pipe_uid {
+                patch
+                    .pipes
+                    .iter()
+                    .find(|p| &p.uid == puid)
+                    .map(|p| format!("Pipe: {} (Z={:.2}m)", p.name, p.z))
+                    .unwrap_or_else(|| "Ready".to_string())
+            } else {
+                "Ready".to_string()
+            };
+            ui.label(egui::RichText::new(sel_txt).small());
+
+            // Contextual hint on the right
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let hint = match self.plan_settings.tool {
+                    PlanTool::SelectMove => {
+                        "Alt: free · Shift/Ctrl: multi · Dbl-click pipe: select row"
+                    }
+                    PlanTool::Insert => "Alt: disable snap · Esc / Right-click: cancel anchor",
+                    PlanTool::Focus => "Shift/Ctrl+click: multi · Esc: cancel spread",
+                    PlanTool::Number => "Click plot-only fixtures to assign sequential channels",
+                    PlanTool::Ruler => "Drag between two points · Alt: free",
+                };
+                ui.label(egui::RichText::new(hint).small().weak());
+            });
+        });
+    }
+
     fn levels(&self, ui: &mut egui::Ui) {
         let Some(frame) = self.source.universe(self.selected_universe) else {
             ui.label("Waiting for data…");
@@ -3096,12 +3351,25 @@ impl VizApp {
 impl eframe::App for VizApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.sync_from_source();
+        self.handle_plan_tool_shortcuts(ui.ctx());
         egui::Panel::top("header").show(ui, |ui| self.header(ui));
+        if self.view_mode == ViewMode::Plan2D {
+            egui::Panel::bottom("plan_status")
+                .resizable(false)
+                .exact_size(24.0)
+                .show(ui, |ui| self.plan_status_bar(ui));
+        }
         if matches!(self.view_mode, ViewMode::Stage3D | ViewMode::Plan2D) {
             egui::Panel::left("fixtures")
                 .default_size(240.0)
                 .min_size(210.0)
                 .show(ui, |ui| self.fixture_sidebar(ui));
+            if self.view_mode == ViewMode::Plan2D {
+                egui::Panel::left("plan_tools")
+                    .resizable(false)
+                    .exact_size(44.0)
+                    .show(ui, |ui| self.plan_tool_palette(ui));
+            }
             if self.view_mode == ViewMode::Plan2D
                 && self.plan_settings.tool == PlanTool::Insert
                 && self.symbol_picker.open
