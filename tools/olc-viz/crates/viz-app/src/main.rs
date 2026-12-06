@@ -1135,6 +1135,14 @@ impl VizApp {
                         }
                     });
                     if changed || commit {
+                        self.source.apply_pipe_local(
+                            &pipe.uid,
+                            x_min,
+                            x_max,
+                            y,
+                            z,
+                            self.pipe_move_fixtures,
+                        );
                         self.send_throttled(
                             VizCommand::PipeUpdate {
                                 uid: pipe.uid,
@@ -2627,6 +2635,14 @@ impl VizApp {
                     commit,
                 } => {
                     self.selected_pipe_uid = Some(uid.clone());
+                    self.source.apply_pipe_local(
+                        &uid,
+                        x_min,
+                        x_max,
+                        y,
+                        z,
+                        self.pipe_move_fixtures,
+                    );
                     self.send_throttled(
                         VizCommand::PipeUpdate {
                             uid,

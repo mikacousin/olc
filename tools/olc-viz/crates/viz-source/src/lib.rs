@@ -266,6 +266,55 @@ impl SharedState {
         }
     }
 
+    /// Optimistically update an explicit lighting pipe (and optionally rigged fixtures)
+    /// in the local cached `Patch` so 2D/3D UI never snaps back while waiting for ZMQ.
+    pub fn apply_pipe_local(
+        &self,
+        uid: &str,
+        x_min: f32,
+        x_max: f32,
+        y: f32,
+        z: f32,
+        move_fixtures: bool,
+    ) {
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            let Some(pipe) = next.pipes.iter_mut().find(|p| p.uid == uid) else {
+                return;
+            };
+            let (old_x0, old_x1) = (pipe.x_min.min(pipe.x_max), pipe.x_min.max(pipe.x_max));
+            let (old_y, old_z) = (pipe.y, pipe.z);
+            let (nx0, nx1) = (x_min.min(x_max), x_min.max(x_max));
+            let nz = z.max(0.0);
+            pipe.x_min = nx0;
+            pipe.x_max = nx1;
+            pipe.y = y;
+            pipe.z = nz;
+
+            let dx = if ((nx1 - nx0) - (old_x1 - old_x0)).abs() <= 1e-3 {
+                ((nx0 + nx1) - (old_x0 + old_x1)) * 0.5
+            } else {
+                0.0
+            };
+            let dy = y - old_y;
+            let dz = nz - old_z;
+            if move_fixtures && (dx.abs() > 1e-5 || dy.abs() > 1e-5 || dz.abs() > 1e-5) {
+                for f in &mut next.fixtures {
+                    if f.position.x >= old_x0 - 0.5
+                        && f.position.x <= old_x1 + 0.5
+                        && (f.position.y - old_y).abs() <= 0.35
+                        && (f.position.z - old_z).abs() <= 0.45
+                    {
+                        f.position.x += dx;
+                        f.position.y += dy;
+                        f.position.z = (f.position.z + dz).max(0.0);
+                    }
+                }
+            }
+            s.patch = Arc::new(next);
+        }
+    }
+
     pub fn set_connected(&self, connected: bool) {
         if let Ok(mut s) = self.0.write() {
             s.status.connected = connected;
@@ -1215,10 +1264,14 @@ pub mod zmq {
                                 let is_plot_cmd = matches!(
                                     other,
                                     VizCommand::PlotAdd { .. }
+                                        | VizCommand::PlotAddBatch { .. }
                                         | VizCommand::PlotUpdate { .. }
                                         | VizCommand::PlotDelete { .. }
                                         | VizCommand::PlotAssignChannel { .. }
                                         | VizCommand::PlotAssignBatch { .. }
+                                        | VizCommand::PipeAdd { .. }
+                                        | VizCommand::PipeUpdate { .. }
+                                        | VizCommand::PipeDelete { .. }
                                 );
                                 if let Some(reply) = send_viz_command(endpoint, &other).await {
                                     if !reply.ok {
