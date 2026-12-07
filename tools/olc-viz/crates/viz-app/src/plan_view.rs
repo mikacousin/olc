@@ -1934,6 +1934,7 @@ pub fn show_plan_2d(
     insert_entry: Option<&CatalogEntry>,
     selected_pipe: Option<&str>,
     underlay_tex: Option<(egui::TextureId, [u32; 2])>,
+    underlay_dxf: Option<&crate::dxf_loader::LoadedDxfPlan>,
     selected_fixtures: &mut Vec<String>,
     fit_requested: &mut bool,
 ) -> Option<PlanAction> {
@@ -2727,34 +2728,70 @@ pub fn show_plan_2d(
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, pal.bg);
 
-    // 0. Calibrated background underlay (PDF / PNG / JPG) on the `underlay` layer
+    // 0. Calibrated background underlay (PDF / PNG / JPG or DXF / DWG vector) on the `underlay` layer
     if proj == PlanProjection::Top && underlay_st.visible {
-        if let (Some(ul), Some((tex_id, [pw, ph]))) = (patch.underlay.as_ref(), underlay_tex) {
-            let corners = crate::underlay::underlay_corners_world(ul, pw, ph);
-            let sc: [egui::Pos2; 4] = [
-                camera.world_to_screen(corners[0], rect),
-                camera.world_to_screen(corners[1], rect),
-                camera.world_to_screen(corners[2], rect),
-                camera.world_to_screen(corners[3], rect),
-            ];
-            let alpha = (underlay_st.alpha * 255.0).round().clamp(0.0, 255.0) as u8;
-            let tint = egui::Color32::from_white_alpha(alpha);
-            let uvs = [
-                egui::pos2(0.0, 0.0),
-                egui::pos2(1.0, 0.0),
-                egui::pos2(1.0, 1.0),
-                egui::pos2(0.0, 1.0),
-            ];
-            let mut mesh = egui::Mesh::with_texture(tex_id);
-            for i in 0..4 {
-                mesh.vertices.push(egui::epaint::Vertex {
-                    pos: sc[i],
-                    uv: uvs[i],
-                    color: tint,
-                });
+        if let Some(ul) = patch.underlay.as_ref() {
+            if let Some((tex_id, [pw, ph])) = underlay_tex {
+                let corners = crate::underlay::underlay_corners_world(ul, pw, ph);
+                let sc: [egui::Pos2; 4] = [
+                    camera.world_to_screen(corners[0], rect),
+                    camera.world_to_screen(corners[1], rect),
+                    camera.world_to_screen(corners[2], rect),
+                    camera.world_to_screen(corners[3], rect),
+                ];
+                let alpha = (underlay_st.alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+                let tint = egui::Color32::from_white_alpha(alpha);
+                let uvs = [
+                    egui::pos2(0.0, 0.0),
+                    egui::pos2(1.0, 0.0),
+                    egui::pos2(1.0, 1.0),
+                    egui::pos2(0.0, 1.0),
+                ];
+                let mut mesh = egui::Mesh::with_texture(tex_id);
+                for i in 0..4 {
+                    mesh.vertices.push(egui::epaint::Vertex {
+                        pos: sc[i],
+                        uv: uvs[i],
+                        color: tint,
+                    });
+                }
+                mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+                painter.add(egui::Shape::mesh(mesh));
+            } else if let Some(dxf) = underlay_dxf {
+                let clip_rect = rect.expand(4.0);
+                let base_ink = if ul.invert {
+                    if settings.paper_theme {
+                        egui::Color32::from_rgb(195, 200, 210)
+                    } else {
+                        egui::Color32::from_rgb(45, 50, 58)
+                    }
+                } else {
+                    pal.stage_border
+                };
+                for grp in &dxf.layers {
+                    if ul.hidden_dxf_layers.iter().any(|h| h == &grp.name) {
+                        continue;
+                    }
+                    let col = if ul.grayscale {
+                        base_ink
+                    } else if let Some([r, g, b]) = grp.color_rgb {
+                        egui::Color32::from_rgb(r, g, b)
+                    } else {
+                        base_ink
+                    };
+                    let stroke = egui::Stroke::new(1.0, col.gamma_multiply(underlay_st.alpha));
+                    for &(a, b) in &grp.segments {
+                        let wa = crate::dxf_loader::dxf_point_to_world(a, ul);
+                        let wb = crate::dxf_loader::dxf_point_to_world(b, ul);
+                        let sa = camera.world_to_screen(wa, rect);
+                        let sb = camera.world_to_screen(wb, rect);
+                        let seg_bb = egui::Rect::from_two_pos(sa, sb);
+                        if seg_bb.intersects(clip_rect) {
+                            painter.line_segment([sa, sb], stroke);
+                        }
+                    }
+                }
             }
-            mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
-            painter.add(egui::Shape::mesh(mesh));
         }
     }
 

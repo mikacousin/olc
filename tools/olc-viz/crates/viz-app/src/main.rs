@@ -1,3 +1,4 @@
+mod dxf_loader;
 mod plan_view;
 mod symbol_picker;
 mod underlay;
@@ -16,7 +17,8 @@ use plan_view::{
 use symbol_picker::{show_active_symbol_button, show_symbol_picker_contents, SymbolPickerState};
 use underlay::{
     align_horizontal_from_two_points, calibrate_scale_from_two_points, initial_scale_for_stage,
-    shift_origin_to_world_zero, wrap_deg_180, CalibrateAxis, UnderlayRuntime,
+    is_cad_vector_path, shift_origin_to_world_zero, wrap_deg_180, CalibrateAxis, UnderlayLoadInfo,
+    UnderlayRuntime,
 };
 use viz_core::gels::{filter_gels as filter_gel_catalog, lookup_gel, GEL_MANUFACTURERS};
 use viz_core::{
@@ -120,6 +122,7 @@ struct VizApp {
     underlay_calib_dialog: Option<([f32; 2], [f32; 2])>,
     underlay_calib_dist_m: f32,
     underlay_calib_axis: CalibrateAxis,
+    dxf_layer_filter: String,
     show_labels: bool,
     show_scenery: bool,
     model_quality: FixtureModelQuality,
@@ -194,6 +197,7 @@ impl VizApp {
             underlay_calib_dialog: None,
             underlay_calib_dist_m: 10.0,
             underlay_calib_axis: CalibrateAxis::Uniform,
+            dxf_layer_filter: String::new(),
             show_labels: true,
             show_scenery: true,
             model_quality: FixtureModelQuality::Standard,
@@ -981,8 +985,8 @@ impl VizApp {
         self.underlay_pick_rx = Some(rx);
         std::thread::spawn(move || {
             let mut dialog = rfd::FileDialog::new()
-                .set_title("Import Floorplan Underlay (PDF / PNG / JPG)")
-                .add_filter("Floorplans", &["pdf", "png", "jpg", "jpeg"]);
+                .set_title("Import Floorplan Underlay (PDF / DXF / DWG / PNG / JPG)")
+                .add_filter("Floorplans", &["pdf", "dxf", "dwg", "png", "jpg", "jpeg"]);
             if let Some(dir) = initial_dir {
                 dialog = dialog.set_directory(dir);
             }
@@ -1490,8 +1494,8 @@ impl VizApp {
                         ui.strong("Floorplan Underlay");
                         ui.horizontal(|ui| {
                             if ui
-                                .button("Import PDF / Img…")
-                                .on_hover_text("Load a theatre floorplan (PDF, PNG or JPEG)")
+                                .button("Import Plan…")
+                                .on_hover_text("Load a theatre floorplan (PDF, DXF, DWG, PNG or JPEG)")
                                 .clicked()
                             {
                                 self.open_underlay_file_picker();
@@ -1659,6 +1663,75 @@ impl VizApp {
                                     ul_changed = true;
                                 }
                             });
+
+                            // Collapsible DXF/DWG sub-layers panel (toggle individual CAD layers)
+                            if let Some(dxf) = self.underlay_rt.dxf_plan().cloned() {
+                                ui.add_space(3.0);
+                                let vis_cnt = dxf
+                                    .layers
+                                    .iter()
+                                    .filter(|g| !ul.hidden_dxf_layers.contains(&g.name))
+                                    .count();
+                                egui::CollapsingHeader::new(format!(
+                                    "DXF Layers ({vis_cnt}/{}) · {} seg · {}",
+                                    dxf.layers.len(),
+                                    dxf.total_segments,
+                                    dxf.units_label
+                                ))
+                                .id_salt("underlay_dxf_layers_hdr")
+                                .default_open(true)
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.dxf_layer_filter)
+                                                .hint_text("Filter…")
+                                                .desired_width(82.0),
+                                        );
+                                        if ui.small_button("All").clicked() {
+                                            ul.hidden_dxf_layers.clear();
+                                            ul_changed = true;
+                                        }
+                                        if ui.small_button("None").clicked() {
+                                            ul.hidden_dxf_layers =
+                                                dxf.layers.iter().map(|g| g.name.clone()).collect();
+                                            ul_changed = true;
+                                        }
+                                    });
+                                    let q = self.dxf_layer_filter.trim().to_ascii_lowercase();
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("underlay_dxf_layers_scroll")
+                                        .max_height(130.0)
+                                        .show(ui, |ui| {
+                                            for grp in &dxf.layers {
+                                                if !q.is_empty()
+                                                    && !grp.name.to_ascii_lowercase().contains(&q)
+                                                {
+                                                    continue;
+                                                }
+                                                let mut shown =
+                                                    !ul.hidden_dxf_layers.contains(&grp.name);
+                                                let lbl = format!(
+                                                    "{} ({})",
+                                                    grp.name,
+                                                    grp.segments.len()
+                                                );
+                                                if ui.checkbox(&mut shown, lbl).changed() {
+                                                    if shown {
+                                                        ul.hidden_dxf_layers
+                                                            .retain(|h| h != &grp.name);
+                                                    } else if !ul
+                                                        .hidden_dxf_layers
+                                                        .contains(&grp.name)
+                                                    {
+                                                        ul.hidden_dxf_layers
+                                                            .push(grp.name.clone());
+                                                    }
+                                                    ul_changed = true;
+                                                }
+                                            }
+                                        });
+                                });
+                            }
 
                             if ul_changed {
                                 self.set_underlay(Some(ul));
@@ -3973,28 +4046,36 @@ impl VizApp {
                     if let Some(parent) = path.parent() {
                         self.export_last_dir = Some(parent.to_path_buf());
                     }
+                    let path_str = path.to_string_lossy().into_owned();
+                    let is_vec = is_cad_vector_path(&path_str);
                     let ul = viz_core::PlanUnderlay {
-                        path: path.to_string_lossy().into_owned(),
+                        path: path_str,
                         page: 1,
                         dpi: 200,
                         origin: [0.0, 0.0],
-                        scale_x: 0.01,
-                        scale_y: 0.01,
+                        scale_x: if is_vec { 1.0 } else { 0.01 },
+                        scale_y: if is_vec { 1.0 } else { 0.01 },
                         rotation_deg: 0.0,
-                        invert: !self.plan_settings.paper_theme,
-                        grayscale: true,
+                        invert: !is_vec && !self.plan_settings.paper_theme,
+                        grayscale: !is_vec,
+                        hidden_dxf_layers: Vec::new(),
                     };
                     self.underlay_auto_fit_pending = true;
                     self.set_underlay(Some(ul));
                 }
             }
         }
-        // Sync underlay texture with current patch config
-        if let Some((pw, _ph)) = self.underlay_rt.sync(ui.ctx(), patch.underlay.as_ref()) {
+        // Sync underlay texture / vector cache with current patch config
+        if let Some(info) = self.underlay_rt.sync(ui.ctx(), patch.underlay.as_ref()) {
             if self.underlay_auto_fit_pending {
                 self.underlay_auto_fit_pending = false;
                 if let Some(mut ul) = patch.underlay.clone() {
-                    let s = initial_scale_for_stage(pw, patch.stage.width);
+                    let s = match info {
+                        UnderlayLoadInfo::Raster { width, .. } => {
+                            initial_scale_for_stage(width, patch.stage.width)
+                        }
+                        UnderlayLoadInfo::Vector { meters_per_unit } => meters_per_unit,
+                    };
                     ul.scale_x = s;
                     ul.scale_y = s;
                     self.set_underlay(Some(ul));
@@ -4006,6 +4087,7 @@ impl VizApp {
                 .image_size()
                 .map(|(w, h)| (t.id(), [w, h]))
         });
+        let underlay_dxf = self.underlay_rt.dxf_plan();
         let patch = self.source.patch();
         let scenery = self.source.scenery();
         let fixture_models = self.source.fixture_models();
@@ -4031,6 +4113,7 @@ impl VizApp {
             insert_entry,
             self.selected_pipe_uid.as_deref(),
             underlay_tex,
+            underlay_dxf,
             &mut self.selected_fixtures,
             &mut self.plan_fit_requested,
         ) {

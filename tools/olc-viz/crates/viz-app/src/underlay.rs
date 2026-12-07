@@ -8,6 +8,8 @@ use std::sync::mpsc;
 use eframe::egui;
 use viz_core::PlanUnderlay;
 
+use crate::dxf_loader::{load_dxf_or_dwg, LoadedDxfPlan};
+
 /// Maximum texture dimension on either side to stay within GPU limits across drivers.
 const MAX_TEXTURE_DIM: u32 = 4096;
 
@@ -41,15 +43,29 @@ pub struct LoadedUnderlayImage {
     pub rgba: Vec<u8>,
 }
 
-/// Runtime GPU texture and async loading state for the active `PlanUnderlay`.
+/// Decoded underlay payload returned by the background loader thread.
+pub enum LoadedUnderlayPayload {
+    Raster(LoadedUnderlayImage),
+    Vector(LoadedDxfPlan),
+}
+
+/// Summary returned once when a freshly loaded underlay completes.
+#[derive(Debug, Clone, Copy)]
+pub enum UnderlayLoadInfo {
+    Raster { width: u32 },
+    Vector { meters_per_unit: f32 },
+}
+
+/// Runtime GPU texture / vector cache and async loading state for the active `PlanUnderlay`.
 #[derive(Default)]
 pub struct UnderlayRuntime {
     pub loaded_key: Option<(String, u32, u32)>,
     pub loaded_raw: Option<LoadedUnderlayImage>,
+    pub loaded_dxf: Option<LoadedDxfPlan>,
     pub filtered_flags: Option<(bool, bool)>,
     pub texture: Option<egui::TextureHandle>,
     pub loading_key: Option<(String, u32, u32)>,
-    pub rx: Option<mpsc::Receiver<Result<LoadedUnderlayImage, String>>>,
+    pub rx: Option<mpsc::Receiver<Result<LoadedUnderlayPayload, String>>>,
     pub last_error: Option<String>,
     pub page_count: u32,
 }
@@ -58,6 +74,7 @@ impl UnderlayRuntime {
     pub fn clear(&mut self) {
         self.loaded_key = None;
         self.loaded_raw = None;
+        self.loaded_dxf = None;
         self.filtered_flags = None;
         self.texture = None;
         self.loading_key = None;
@@ -66,15 +83,14 @@ impl UnderlayRuntime {
         self.page_count = 0;
     }
 
-    /// Synchronize GPU texture with `underlay` config; spawns background decode when needed.
-    /// Returns `Some((width, height))` once a fresh image finishes loading so callers can
-    /// auto-fit initial scale if desired.
+    /// Synchronize GPU texture or vector cache with `underlay` config; spawns background decode when needed.
+    /// Returns `Some(UnderlayLoadInfo)` once when a fresh file finishes loading.
     pub fn sync(
         &mut self,
         ctx: &egui::Context,
         underlay: Option<&PlanUnderlay>,
-    ) -> Option<(u32, u32)> {
-        let mut just_loaded_dims = None;
+    ) -> Option<UnderlayLoadInfo> {
+        let mut just_loaded = None;
 
         // Poll background decode channel
         if let Some(rx) = &self.rx {
@@ -82,13 +98,27 @@ impl UnderlayRuntime {
                 self.rx = None;
                 self.loading_key = None;
                 match res {
-                    Ok(img) => {
+                    Ok(LoadedUnderlayPayload::Raster(img)) => {
                         let key = (img.path.clone(), img.page, img.dpi);
                         self.page_count = img.page_count;
-                        just_loaded_dims = Some((img.width, img.height));
+                        just_loaded = Some(UnderlayLoadInfo::Raster { width: img.width });
                         self.loaded_key = Some(key);
+                        self.loaded_dxf = None;
                         self.loaded_raw = Some(img);
                         self.filtered_flags = None;
+                        self.last_error = None;
+                    }
+                    Ok(LoadedUnderlayPayload::Vector(dxf)) => {
+                        let key = (dxf.path.clone(), 1, 200);
+                        self.page_count = 1;
+                        just_loaded = Some(UnderlayLoadInfo::Vector {
+                            meters_per_unit: dxf.meters_per_unit,
+                        });
+                        self.loaded_key = Some(key);
+                        self.loaded_raw = None;
+                        self.texture = None;
+                        self.filtered_flags = None;
+                        self.loaded_dxf = Some(dxf);
                         self.last_error = None;
                     }
                     Err(err) => {
@@ -101,20 +131,25 @@ impl UnderlayRuntime {
         }
 
         let Some(ul) = underlay.filter(|u| !u.path.trim().is_empty()) else {
-            if self.loaded_raw.is_some() || self.texture.is_some() {
+            if self.loaded_raw.is_some() || self.loaded_dxf.is_some() || self.texture.is_some() {
                 self.clear();
             }
             return None;
         };
 
-        let want_key = (ul.path.clone(), ul.page.max(1), ul.dpi.clamp(72, 600));
+        let is_vec = is_cad_vector_path(&ul.path);
+        let want_key = if is_vec {
+            (ul.path.clone(), 1, 200)
+        } else {
+            (ul.path.clone(), ul.page.max(1), ul.dpi.clamp(72, 600))
+        };
         if self.loaded_key.as_ref() != Some(&want_key)
             && self.loading_key.as_ref() != Some(&want_key)
         {
             self.start_load(want_key);
         }
 
-        // Rebuild GPU texture if raw image is ready and invert/grayscale flags changed
+        // Rebuild GPU texture if raw raster image is ready and invert/grayscale flags changed
         let want_flags = (ul.invert, ul.grayscale);
         if self.filtered_flags != Some(want_flags) {
             if let Some(raw) = &self.loaded_raw {
@@ -128,11 +163,15 @@ impl UnderlayRuntime {
             }
         }
 
-        just_loaded_dims
+        just_loaded
     }
 
     pub fn image_size(&self) -> Option<(u32, u32)> {
         self.loaded_raw.as_ref().map(|r| (r.width, r.height))
+    }
+
+    pub fn dxf_plan(&self) -> Option<&LoadedDxfPlan> {
+        self.loaded_dxf.as_ref()
     }
 
     pub fn is_loading(&self) -> bool {
@@ -146,10 +185,19 @@ impl UnderlayRuntime {
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         std::thread::spawn(move || {
-            let res = load_underlay_blocking(&path, page, dpi);
+            let res = if is_cad_vector_path(&path) {
+                load_dxf_or_dwg(Path::new(&path)).map(LoadedUnderlayPayload::Vector)
+            } else {
+                load_underlay_blocking(&path, page, dpi).map(LoadedUnderlayPayload::Raster)
+            };
             let _ = tx.send(res);
         });
     }
+}
+
+pub fn is_cad_vector_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".dxf") || lower.ends_with(".dwg")
 }
 
 fn build_filtered_color_image(

@@ -1068,6 +1068,8 @@ pub struct PlanUnderlay {
     pub invert: bool,
     #[serde(default)]
     pub grayscale: bool,
+    #[serde(default)]
+    pub hidden_dxf_layers: Vec<String>,
 }
 
 impl Default for PlanUnderlay {
@@ -1082,6 +1084,7 @@ impl Default for PlanUnderlay {
             rotation_deg: 0.0,
             invert: false,
             grayscale: false,
+            hidden_dxf_layers: Vec::new(),
         }
     }
 }

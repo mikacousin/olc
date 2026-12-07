@@ -346,10 +346,11 @@ class PlanUnderlay:
     rotation_deg: float = 0.0
     invert: bool = False
     grayscale: bool = False
+    hidden_dxf_layers: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, typing.Any]:
         """Serialize plan underlay to a JSON-compatible dictionary."""
-        return {
+        out: dict[str, typing.Any] = {
             "path": str(self.path),
             "page": max(1, int(self.page)),
             "dpi": max(72, min(600, int(self.dpi))),
@@ -360,6 +361,9 @@ class PlanUnderlay:
             "invert": bool(self.invert),
             "grayscale": bool(self.grayscale),
         }
+        if self.hidden_dxf_layers:
+            out["hidden_dxf_layers"] = [str(name) for name in self.hidden_dxf_layers]
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, typing.Any]) -> PlanUnderlay:
@@ -369,6 +373,12 @@ class PlanUnderlay:
             origin = (float(raw_origin[0]), float(raw_origin[1]))
         else:
             origin = (0.0, 0.0)
+        raw_hidden = data.get("hidden_dxf_layers")
+        hidden = (
+            [str(item) for item in raw_hidden if item]
+            if isinstance(raw_hidden, list)
+            else []
+        )
         return cls(
             path=str(data.get("path", "")),
             page=max(1, int(data.get("page", 1))),
@@ -379,6 +389,7 @@ class PlanUnderlay:
             rotation_deg=max(-180.0, min(180.0, float(data.get("rotation_deg", 0.0)))),
             invert=bool(data.get("invert", False)),
             grayscale=bool(data.get("grayscale", False)),
+            hidden_dxf_layers=hidden,
         )
 
 

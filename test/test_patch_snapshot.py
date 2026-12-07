@@ -1257,6 +1257,7 @@ def test_viz_plan_underlay_set_snapshot_and_olc_roundtrip() -> None:
                 "rotation_deg": -1.5,
                 "invert": True,
                 "grayscale": True,
+                "hidden_dxf_layers": ["COTES", "CARTOUCHE"],
             },
         }
     )
@@ -1264,6 +1265,7 @@ def test_viz_plan_underlay_set_snapshot_and_olc_roundtrip() -> None:
     assert app.lightshow.plan_underlay is not None
     assert app.lightshow.plan_underlay.page == 2
     assert app.lightshow.plan_underlay.rotation_deg == pytest.approx(-1.5)
+    assert app.lightshow.plan_underlay.hidden_dxf_layers == ["COTES", "CARTOUCHE"]
 
     snap = json.loads(
         build_snapshot(
@@ -1274,6 +1276,7 @@ def test_viz_plan_underlay_set_snapshot_and_olc_roundtrip() -> None:
     )
     assert snap["underlay"]["path"] == "/tmp/theatre_plan.pdf"
     assert snap["underlay"]["dpi"] == 300
+    assert snap["underlay"]["hidden_dxf_layers"] == ["COTES", "CARTOUCHE"]
 
     writer = OlcWriter(None, app.lightshow)
     writer.export()
@@ -1286,6 +1289,7 @@ def test_viz_plan_underlay_set_snapshot_and_olc_roundtrip() -> None:
     pd.import_plan_underlay()
     assert app2.lightshow.plan_underlay is not None
     assert app2.lightshow.plan_underlay.scale_y == pytest.approx(0.0085)
+    assert app2.lightshow.plan_underlay.hidden_dxf_layers == ["COTES", "CARTOUCHE"]
 
     r_clr = app._handle_viz_command({"cmd": "underlay_set", "underlay": None})  # noqa: SLF001
     assert isinstance(r_clr, dict) and r_clr["ok"] is True

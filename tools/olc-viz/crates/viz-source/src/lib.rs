@@ -1766,11 +1766,13 @@ pub mod zmq {
                     rotation_deg: -1.5,
                     invert: true,
                     grayscale: true,
+                    hidden_dxf_layers: vec!["COTES".into()],
                 }),
             })
             .expect("serialize UnderlaySet");
             assert!(ul.contains("\"cmd\":\"underlay_set\""));
             assert!(ul.contains("\"page\":2"));
+            assert!(ul.contains("\"COTES\""));
         }
     }
 }
