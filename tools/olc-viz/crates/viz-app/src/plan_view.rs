@@ -106,6 +106,7 @@ pub enum PlanTool {
     #[default]
     SelectMove,
     Insert,
+    InsertPipe,
     Focus,
     Number,
     Ruler,
@@ -235,6 +236,48 @@ impl InsertMode {
     }
 }
 
+/// Insertion workflow mode for the `+ Pipe` tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PipeInsertMode {
+    /// 1 click places a horizontal pipe of fixed length centered on the cursor.
+    #[default]
+    Fixed,
+    /// 2 clicks: 1st fixes one end `(x1, y)`, 2nd fixes the opposite end `x2`.
+    Span,
+}
+
+impl PipeInsertMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fixed => "1× Fixed",
+            Self::Span => "2-Click Span",
+        }
+    }
+}
+
+/// Compute `(x_min, x_max, y, z)` for a fixed-length pipe centered on `world_pos`.
+pub fn compute_pipe_fixed(world_pos: [f32; 3], length: f32) -> (f32, f32, f32, f32) {
+    let half = (length.clamp(0.5, 60.0) * 0.5).max(0.25);
+    (
+        world_pos[0] - half,
+        world_pos[0] + half,
+        world_pos[1],
+        world_pos[2].max(0.0),
+    )
+}
+
+/// Compute `(x_min, x_max, y, z)` for a 2-click pipe between `anchor` and `cursor_world`.
+pub fn compute_pipe_span(anchor: [f32; 3], cursor_world: [f32; 3]) -> (f32, f32, f32, f32) {
+    let mut x_min = anchor[0].min(cursor_world[0]);
+    let mut x_max = anchor[0].max(cursor_world[0]);
+    if x_max - x_min < 0.5 {
+        let mid = 0.5 * (x_min + x_max);
+        x_min = mid - 0.25;
+        x_max = mid + 0.25;
+    }
+    (x_min, x_max, anchor[1], anchor[2].max(0.0))
+}
+
 /// Focus workflow mode for single or multi-selected fixtures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FocusMode {
@@ -305,6 +348,9 @@ pub struct PlanInteractionState {
     pub insert_mode: InsertMode,
     pub insert_line_count: usize,
     pub insert_anchor: Option<[f32; 3]>,
+    pub pipe_insert_mode: PipeInsertMode,
+    pub pipe_insert_length: f32,
+    pub pipe_insert_anchor: Option<[f32; 3]>,
     pub number_next: u32,
     pub number_step: u32,
     pub number_skip_occupied: bool,
@@ -333,6 +379,9 @@ impl Default for PlanInteractionState {
             insert_mode: InsertMode::Single,
             insert_line_count: 4,
             insert_anchor: None,
+            pipe_insert_mode: PipeInsertMode::Fixed,
+            pipe_insert_length: 10.0,
+            pipe_insert_anchor: None,
             number_next: 1,
             number_step: 1,
             number_skip_occupied: true,
@@ -362,6 +411,12 @@ pub enum PlanAction {
     },
     InsertFixturesBatch {
         positions: Vec<[f32; 3]>,
+    },
+    InsertPipe {
+        x_min: f32,
+        x_max: f32,
+        y: f32,
+        z: f32,
     },
     NumberFixture {
         fixture_id: String,
@@ -1960,6 +2015,9 @@ pub fn show_plan_2d(
     if settings.tool != PlanTool::Insert {
         state.insert_anchor = None;
     }
+    if settings.tool != PlanTool::InsertPipe {
+        state.pipe_insert_anchor = None;
+    }
     if settings.tool != PlanTool::Focus {
         state.focus_spread_anchor = None;
     }
@@ -2084,6 +2142,8 @@ pub fn show_plan_2d(
                 state.underlay_calib = None;
             } else if state.insert_anchor.is_some() {
                 state.insert_anchor = None;
+            } else if state.pipe_insert_anchor.is_some() {
+                state.pipe_insert_anchor = None;
             } else if state.focus_spread_anchor.is_some() {
                 state.focus_spread_anchor = None;
                 state.focus_preview.clear();
@@ -2453,6 +2513,29 @@ pub fn show_plan_2d(
                                     state.insert_anchor = Some(world_pos);
                                 }
                             }
+                        }
+                    }
+                }
+            }
+            PlanTool::InsertPipe => {
+                if response.clicked_by(egui::PointerButton::Secondary) {
+                    state.pipe_insert_anchor = None;
+                } else if response.clicked_by(egui::PointerButton::Primary) {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let raw = camera.screen_to_world(pos, rect);
+                        let snapped = snap_world_point(raw, settings.snap, alt_held);
+                        let world_pos = proj.unproject(snapped, [0.0, 0.0, state.insert_height_z]);
+                        let use_fixed = state.pipe_insert_mode == PipeInsertMode::Fixed
+                            || proj == PlanProjection::Side;
+                        if use_fixed {
+                            let (x_min, x_max, y, z) =
+                                compute_pipe_fixed(world_pos, state.pipe_insert_length);
+                            action = Some(PlanAction::InsertPipe { x_min, x_max, y, z });
+                        } else if let Some(anchor) = state.pipe_insert_anchor.take() {
+                            let (x_min, x_max, y, z) = compute_pipe_span(anchor, world_pos);
+                            action = Some(PlanAction::InsertPipe { x_min, x_max, y, z });
+                        } else {
+                            state.pipe_insert_anchor = Some(world_pos);
                         }
                     }
                 }
@@ -3776,6 +3859,102 @@ pub fn show_plan_2d(
                 }
             }
         }
+    } else if settings.tool == PlanTool::InsertPipe {
+        let cyan = egui::Color32::from_rgb(50, 145, 165);
+        let cyan_soft = egui::Color32::from_rgba_unmultiplied(50, 145, 165, 175);
+        if let Some(hp) = hover_pos {
+            let raw = camera.screen_to_world(hp, rect);
+            let snapped = snap_world_point(raw, settings.snap, alt_held);
+            let world_pos = proj.unproject(snapped, [0.0, 0.0, state.insert_height_z]);
+            let sp = camera.world_to_screen(snapped, rect);
+            let use_fixed =
+                state.pipe_insert_mode == PipeInsertMode::Fixed || proj == PlanProjection::Side;
+            let draw_ghost_pipe = |x_min: f32, x_max: f32, y: f32, z: f32| {
+                let p0 = camera.world_to_screen(proj.project([x_min, y, z]), rect);
+                let p1 = camera.world_to_screen(proj.project([x_max, y, z]), rect);
+                if (p1 - p0).length() < 2.0 {
+                    // Side projection: pipe seen end-on as a circle
+                    painter.circle_stroke(p0, 5.5, egui::Stroke::new(2.0, cyan));
+                    painter.circle_filled(p0, 2.5, cyan_soft);
+                } else {
+                    let bar_stroke = egui::Stroke::new(2.2, cyan_soft);
+                    draw_dashed_line(
+                        &painter,
+                        p0 + egui::vec2(0.0, -2.0),
+                        p1 + egui::vec2(0.0, -2.0),
+                        bar_stroke,
+                        8.0,
+                        4.0,
+                    );
+                    draw_dashed_line(
+                        &painter,
+                        p0 + egui::vec2(0.0, 2.0),
+                        p1 + egui::vec2(0.0, 2.0),
+                        bar_stroke,
+                        8.0,
+                        4.0,
+                    );
+                    let cap = egui::Stroke::new(2.0, cyan);
+                    painter.line_segment(
+                        [p0 + egui::vec2(0.0, -6.0), p0 + egui::vec2(0.0, 6.0)],
+                        cap,
+                    );
+                    painter.line_segment(
+                        [p1 + egui::vec2(0.0, -6.0), p1 + egui::vec2(0.0, 6.0)],
+                        cap,
+                    );
+                }
+            };
+            if use_fixed {
+                let (x_min, x_max, y, z) =
+                    compute_pipe_fixed(world_pos, state.pipe_insert_length);
+                draw_ghost_pipe(x_min, x_max, y, z);
+                painter.circle_filled(sp, 3.0, cyan);
+                draw_cursor_hud(
+                    &painter,
+                    sp + egui::vec2(12.0, -14.0),
+                    format!(
+                        "+ Pipe L={:.2}m · Y={y:.2}m · Z={z:.2}m",
+                        x_max - x_min
+                    ),
+                    cyan,
+                    &pal,
+                );
+            } else if let Some(anchor) = state.pipe_insert_anchor {
+                let (x_min, x_max, y, z) = compute_pipe_span(anchor, world_pos);
+                draw_ghost_pipe(x_min, x_max, y, z);
+                draw_cursor_hud(
+                    &painter,
+                    sp + egui::vec2(12.0, -14.0),
+                    format!(
+                        "+ Pipe L={:.2}m · Y={y:.2}m · Z={z:.2}m  [Esc]",
+                        x_max - x_min
+                    ),
+                    cyan,
+                    &pal,
+                );
+            } else {
+                let cap = egui::Stroke::new(2.0, cyan);
+                painter.line_segment(
+                    [sp + egui::vec2(0.0, -7.0), sp + egui::vec2(0.0, 7.0)],
+                    cap,
+                );
+                painter.line_segment(
+                    [sp + egui::vec2(-7.0, 0.0), sp + egui::vec2(7.0, 0.0)],
+                    cap,
+                );
+                draw_cursor_hud(
+                    &painter,
+                    sp + egui::vec2(12.0, -14.0),
+                    format!(
+                        "+ Pipe (click 1/2: start · X={:.2}, Y={:.2}, Z={:.2}m)",
+                        world_pos[0], world_pos[1], world_pos[2]
+                    ),
+                    cyan,
+                    &pal,
+                );
+            }
+        }
     } else if settings.tool == PlanTool::Focus
         && state.focus_mode == FocusMode::Spread
         && !selected_fixtures.is_empty()
@@ -4212,5 +4391,19 @@ mod tests {
         let (_, _, auto_denom) =
             compute_page_frame_meters(Paper::A3, None, &stage, &[], PlanProjection::Top);
         assert_eq!(auto_denom, 50);
+    }
+
+    #[test]
+    fn pipe_insert_fixed_and_span() {
+        let (x_min, x_max, y, z) = compute_pipe_fixed([1.5, 2.0, 6.5], 10.0);
+        assert_eq!((x_min, x_max, y, z), (-3.5, 6.5, 2.0, 6.5));
+
+        // Reversed 2-click order normalizes x_min < x_max and keeps anchor Y/Z
+        let (sx0, sx1, sy, sz) = compute_pipe_span([4.0, -1.5, 7.0], [-2.0, 3.0, 5.0]);
+        assert_eq!((sx0, sx1, sy, sz), (-2.0, 4.0, -1.5, 7.0));
+
+        // Degenerate click enforces minimum 0.5m span
+        let (mx0, mx1, _, _) = compute_pipe_span([1.0, 0.0, 5.0], [1.1, 0.0, 5.0]);
+        assert!((mx1 - mx0 - 0.5).abs() < 1e-5);
     }
 }

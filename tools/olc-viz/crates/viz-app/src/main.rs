@@ -11,7 +11,7 @@ use eframe::egui;
 use plan_view::{
     align_positions, all_3d_pipes, approx_scale_denominator, compute_multi_focus_targets,
     distribute_positions, mirror_x_transform, show_plan_2d, sort_for_numbering, AlignAxis,
-    AutoNumberOrder, DistributeAxis, FocusMode, InsertMode, PlanAction, PlanCamera,
+    AutoNumberOrder, DistributeAxis, FocusMode, InsertMode, PipeInsertMode, PlanAction, PlanCamera,
     PlanInteractionState, PlanProjection, PlanSettings, PlanTool, SnapStep, UnderlayCalibMode,
 };
 use symbol_picker::{show_active_symbol_button, show_symbol_picker_contents, SymbolPickerState};
@@ -514,10 +514,10 @@ impl VizApp {
                 }
             });
 
-            // Dedicated contextual sub-bar for Insert / Number / Focus (never clipped)
+            // Dedicated contextual sub-bar for Insert / InsertPipe / Number / Focus (never clipped)
             if matches!(
                 self.plan_settings.tool,
-                PlanTool::Insert | PlanTool::Number | PlanTool::Focus
+                PlanTool::Insert | PlanTool::InsertPipe | PlanTool::Number | PlanTool::Focus
             ) {
                 ui.horizontal(|ui| match self.plan_settings.tool {
                     PlanTool::Insert => {
@@ -576,6 +576,50 @@ impl VizApp {
                             egui::DragValue::new(&mut self.plan_state.insert_height_z)
                                 .speed(0.1)
                                 .range(0.0..=15.0)
+                                .fixed_decimals(1)
+                                .suffix(" m"),
+                        );
+                    }
+                    PlanTool::InsertPipe => {
+                        ui.label("Pipe Mode:");
+                        for mode in [PipeInsertMode::Fixed, PipeInsertMode::Span] {
+                            let tip = match mode {
+                                PipeInsertMode::Fixed => {
+                                    "1 click places a horizontal pipe of fixed length centered on cursor"
+                                }
+                                PipeInsertMode::Span => {
+                                    "2 clicks: 1st fixes one end, 2nd fixes the opposite end"
+                                }
+                            };
+                            if ui
+                                .selectable_label(
+                                    self.plan_state.pipe_insert_mode == mode,
+                                    mode.label(),
+                                )
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                self.plan_state.pipe_insert_mode = mode;
+                                self.plan_state.pipe_insert_anchor = None;
+                            }
+                        }
+                        if self.plan_state.pipe_insert_mode == PipeInsertMode::Fixed {
+                            ui.separator();
+                            ui.label("Length:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.plan_state.pipe_insert_length)
+                                    .speed(0.25)
+                                    .range(1.0..=40.0)
+                                    .fixed_decimals(1)
+                                    .suffix(" m"),
+                            );
+                        }
+                        ui.separator();
+                        ui.label("Z:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.insert_height_z)
+                                .speed(0.1)
+                                .range(0.0..=25.0)
                                 .fixed_decimals(1)
                                 .suffix(" m"),
                         );
@@ -1273,10 +1317,11 @@ impl VizApp {
                 ui.horizontal(|ui| {
                     if ui
                         .small_button("+ Add Pipe")
-                        .on_hover_text("Add a new overhead lighting pipe")
+                        .on_hover_text("Activate interactive pipe placement tool (P)")
                         .clicked()
                     {
-                        self.add_default_pipe();
+                        self.view_mode = ViewMode::Plan2D;
+                        self.activate_insert_pipe_tool();
                     }
                 });
                 ui.add_space(2.0);
@@ -4268,6 +4313,18 @@ impl VizApp {
                         });
                     }
                 }
+                PlanAction::InsertPipe { x_min, x_max, y, z } => {
+                    let idx = patch.pipes.len() + 1;
+                    self.source.send_command(VizCommand::PipeAdd {
+                        name: Some(format!("Pipe {idx}")),
+                        x_min,
+                        x_max,
+                        y,
+                        z,
+                        layer: self.active_layer_for_new_fixture(),
+                    });
+                    self.plan_settings.show_pipes = true;
+                }
                 PlanAction::NumberFixture { fixture_id } => {
                     if let Some(uid) = fixture_id.strip_prefix("plot:") {
                         let ch = self.plan_state.number_next.max(1);
@@ -4822,19 +4879,10 @@ impl VizApp {
         self.symbol_picker.open = open;
     }
 
-    fn add_default_pipe(&mut self) {
-        let patch = self.source.patch();
-        let half_w = (patch.stage.width * 0.42).clamp(2.5, 8.0);
-        let idx = patch.pipes.len() + 1;
-        self.source.send_command(VizCommand::PipeAdd {
-            name: Some(format!("Pipe {idx}")),
-            x_min: -half_w,
-            x_max: half_w,
-            y: 0.0,
-            z: self.plan_state.insert_height_z,
-            layer: self.active_layer_for_new_fixture(),
-        });
+    fn activate_insert_pipe_tool(&mut self) {
+        self.plan_settings.tool = PlanTool::InsertPipe;
         self.plan_settings.show_pipes = true;
+        self.plan_state.pipe_insert_anchor = None;
     }
 
     fn handle_plan_tool_shortcuts(&mut self, ctx: &egui::Context) {
@@ -4867,7 +4915,7 @@ impl VizApp {
             Some('f') => self.plan_settings.tool = PlanTool::Focus,
             Some('n') => self.plan_settings.tool = PlanTool::Number,
             Some('m') => self.plan_settings.tool = PlanTool::Ruler,
-            Some('p') => self.add_default_pipe(),
+            Some('p') => self.activate_insert_pipe_tool(),
             _ => {}
         }
     }
@@ -4964,9 +5012,9 @@ impl VizApp {
             // Add Pipe (P)
             if draw_btn(
                 ui,
-                false,
+                self.plan_settings.tool == PlanTool::InsertPipe,
                 "P",
-                "Add Lighting Pipe (P)\nCreates a new overhead lighting pipe at active Z height",
+                "Insert Lighting Pipe (P)\nClick on the 2D plan to position a pipe (1× Fixed or 2-Click Span)",
                 &|p, r, c| {
                     let s = egui::Stroke::new(1.6, c);
                     let y = r.center().y + 2.0;
@@ -4979,7 +5027,7 @@ impl VizApp {
                     p.line_segment([plus + egui::vec2(0.0, -3.0), plus + egui::vec2(0.0, 3.0)], s);
                 },
             ) {
-                self.add_default_pipe();
+                self.activate_insert_pipe_tool();
             }
             ui.add_space(3.0);
 
@@ -5099,6 +5147,9 @@ impl VizApp {
                         "Alt: free · Shift/Ctrl: multi · Dbl-click pipe: select row"
                     }
                     PlanTool::Insert => "Alt: disable snap · Esc / Right-click: cancel anchor",
+                    PlanTool::InsertPipe => {
+                        "Click to place pipe · Alt: disable snap · Esc / Right-click: cancel"
+                    }
                     PlanTool::Focus => "Shift/Ctrl+click: multi · Esc: cancel spread",
                     PlanTool::Number => "Click plot-only fixtures to assign sequential channels",
                     PlanTool::Ruler => "Drag between two points · Alt: free",
