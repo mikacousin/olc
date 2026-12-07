@@ -146,10 +146,11 @@ pub enum VizCommand {
     UnderlaySet {
         underlay: Option<viz_core::PlanUnderlay>,
     },
-    /// Import an MVR archive (fixtures, GDTF, layers, focus points) into OLC.
+    /// Import an MVR archive (fixtures, GDTF, layers, focus points, scenery) into OLC.
     ImportMvr {
         path: String,
         recenter_xy: bool,
+        include_scenery: bool,
     },
     /// Update properties of a plot-only fixture without touching OLC's patch.
     PlotUpdate {
@@ -1408,6 +1409,15 @@ pub mod zmq {
                                                 patch_seen = Some(patch.version);
                                                 let quality = state.model_quality();
                                                 fetch_missing_gdtf_models(state, endpoint, &patch, quality).await;
+                                                if matches!(other, VizCommand::ImportMvr { .. }) {
+                                                    if patch.scenery_count > 0 {
+                                                        if let Some(meshes) = fetch_scenery(endpoint).await {
+                                                            state.set_scenery(meshes);
+                                                        }
+                                                    } else {
+                                                        state.set_scenery(Vec::new());
+                                                    }
+                                                }
                                                 state.set_patch(patch);
                                             }
                                         }

@@ -151,3 +151,131 @@ def test_mvr_import_via_import_file_and_zmq_command(tmp_path: pathlib.Path) -> N
     assert res["summary"]["total_fixtures"] == 3
     assert res["summary"]["patched_devices"] == 2
     assert res["summary"]["plot_fixtures"] == 1
+
+
+def _make_minimal_glb(color_rgb: tuple[float, float, float]) -> bytes:
+    """Build a valid binary glTF 2.0 (.glb) containing one triangle."""
+    import json
+    import struct
+
+    # 3 vertices in Y-up meters -> Z-up: (0,0,1), (2,0,1), (1,0,3)
+    pos_bytes = struct.pack("<9f", 0.0, 1.0, 0.0, 2.0, 1.0, 0.0, 1.0, 3.0, 0.0)
+    idx_bytes = struct.pack("<3H", 0, 1, 2)
+    # Pad BIN to 4-byte boundary
+    bin_raw = pos_bytes + idx_bytes
+    while len(bin_raw) % 4 != 0:
+        bin_raw += b"\x00"
+
+    gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "materials": [
+            {
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [color_rgb[0], color_rgb[1], color_rgb[2], 1.0]
+                }
+            }
+        ],
+        "buffers": [{"byteLength": len(bin_raw)}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": len(pos_bytes)},
+            {"buffer": 0, "byteOffset": len(pos_bytes), "byteLength": len(idx_bytes)},
+        ],
+        "accessors": [
+            {
+                "bufferView": 0,
+                "componentType": 5126,
+                "count": 3,
+                "type": "VEC3",
+            },
+            {
+                "bufferView": 1,
+                "componentType": 5123,
+                "count": 3,
+                "type": "SCALAR",
+            },
+        ],
+        "meshes": [
+            {
+                "primitives": [
+                    {"attributes": {"POSITION": 0}, "indices": 1, "material": 0}
+                ]
+            }
+        ],
+    }
+    json_bytes = json.dumps(gltf).encode("utf-8")
+    while len(json_bytes) % 4 != 0:
+        json_bytes += b" "
+
+    total_len = 12 + 8 + len(json_bytes) + 8 + len(bin_raw)
+    header = struct.pack("<4sII", b"glTF", 2, total_len)
+    c_json = struct.pack("<II", len(json_bytes), 0x4E4F534A) + json_bytes
+    c_bin = struct.pack("<II", len(bin_raw), 0x004E4942) + bin_raw
+    return header + c_json + c_bin
+
+
+def test_mvr_glb_scenery_merging_budget_and_truss_pipes(
+    tmp_path: pathlib.Path,
+) -> None:
+    """GLB SceneObjects merge by layer/color under budget and Trusses become pipes."""
+    from olc.files.mvr.glb import decode_glb
+    from olc.files.mvr.parser import import_mvr_into_lightshow
+
+    glb_bytes = _make_minimal_glb((0.8, 0.2, 0.2))
+    prims = decode_glb(glb_bytes)
+    assert len(prims) == 1
+    # Y-up (0, 1, 0) -> Z-up (0, 0, 1)
+    assert prims[0].vertices[0] == pytest.approx((0.0, 0.0, 1.0))
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="5">
+  <Scene>
+    <Layers>
+      <Layer name="Decor">
+        <ChildList>
+          <SceneObject name="Wall A">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,0}</Matrix>
+            <Geometries><Geometry3D fileName="wall.glb"/></Geometries>
+          </SceneObject>
+          <SceneObject name="Wall B">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{3000,0,0}</Matrix>
+            <Geometries><Geometry3D fileName="wall.glb"/></Geometries>
+          </SceneObject>
+        </ChildList>
+      </Layer>
+      <Layer name="Rigging">
+        <ChildList>
+          <Truss name="Pont 1">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,-2000,6500}</Matrix>
+          </Truss>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "scenery_truss.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+        mz.writestr("wall.glb", glb_bytes)
+
+    app = CoreApplication(settings=None)
+    summary = import_mvr_into_lightshow(app.lightshow, mvr_path, include_scenery=True)
+    # Two identical-color SceneObjects on "Decor" merge into 1 SceneryMesh (2 triangles)
+    assert summary["scenery_meshes"] == 1
+    assert summary["scenery_triangles"] == 2
+    assert len(app.lightshow.scenery) == 1
+    assert len(app.lightshow.scenery[0]["indices"]) == 6
+    # Truss became a LightingPipe at Y=-2.0, Z=6.5
+    assert summary["lighting_pipes"] == 1
+    assert len(app.lightshow.lighting_pipes) == 1
+    assert app.lightshow.lighting_pipes[0].name == "Pont 1"
+    assert app.lightshow.lighting_pipes[0].z == pytest.approx(6.5)
+
+    # include_scenery=False skips scenery cleanly
+    app_no_sc = CoreApplication(settings=None)
+    s2 = import_mvr_into_lightshow(app_no_sc.lightshow, mvr_path, include_scenery=False)
+    assert s2["scenery_meshes"] == 0
+    assert len(app_no_sc.lightshow.scenery) == 0

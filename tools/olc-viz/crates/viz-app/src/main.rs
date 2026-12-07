@@ -119,6 +119,8 @@ struct VizApp {
     underlay_rt: UnderlayRuntime,
     underlay_pick_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
     mvr_pick_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
+    mvr_include_scenery: bool,
+    mvr_recenter_xy: bool,
     underlay_auto_fit_pending: bool,
     underlay_calib_dialog: Option<([f32; 2], [f32; 2])>,
     underlay_calib_dist_m: f32,
@@ -195,6 +197,8 @@ impl VizApp {
             underlay_rt: UnderlayRuntime::default(),
             underlay_pick_rx: None,
             mvr_pick_rx: None,
+            mvr_include_scenery: true,
+            mvr_recenter_xy: true,
             underlay_auto_fit_pending: false,
             underlay_calib_dialog: None,
             underlay_calib_dist_m: 10.0,
@@ -485,13 +489,21 @@ impl VizApp {
                     self.selected_layer_id = viz_core::LAYER_UNDERLAY.to_string();
                     self.layer_synced_id = None;
                 }
-                if ui
-                    .button("Import MVR…")
-                    .on_hover_text("Import fixtures, GDTF, layers & focus points from an .mvr file")
-                    .clicked()
-                {
-                    self.open_mvr_file_picker();
-                }
+                ui.menu_button("Import MVR ▾", |ui| {
+                    ui.checkbox(&mut self.mvr_include_scenery, "Include 3D Scenery");
+                    ui.checkbox(&mut self.mvr_recenter_xy, "Recenter XY on stage");
+                    ui.separator();
+                    if ui
+                        .button("Choose .mvr file…")
+                        .on_hover_text(
+                            "Import fixtures, GDTF, layers, trusses & optional 3D scenery",
+                        )
+                        .clicked()
+                    {
+                        ui.close();
+                        self.open_mvr_file_picker();
+                    }
+                });
                 if ui
                     .button("Export…")
                     .on_hover_text("Export scaled PDF or SVG lighting plot with title block")
@@ -4102,7 +4114,8 @@ impl VizApp {
                     }
                     self.source.send_command(VizCommand::ImportMvr {
                         path: path.to_string_lossy().into_owned(),
-                        recenter_xy: true,
+                        recenter_xy: self.mvr_recenter_xy,
+                        include_scenery: self.mvr_include_scenery,
                     });
                     self.plan_fit_requested = true;
                 }

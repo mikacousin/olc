@@ -801,9 +801,13 @@ class CoreApplication(EventDispatcher):
         if not mvr_path:
             return {"ok": False, "error": "Missing MVR file path"}
         recenter_xy = bool(payload.get("recenter_xy", True))
+        include_scenery = bool(payload.get("include_scenery", True))
         try:
             summary = import_mvr_into_lightshow(
-                self.lightshow, mvr_path, recenter_xy=recenter_xy
+                self.lightshow,
+                mvr_path,
+                recenter_xy=recenter_xy,
+                include_scenery=include_scenery,
             )
         except Exception as err:  # pylint: disable=broad-exception-caught
             return {"ok": False, "error": str(err)}
