@@ -211,6 +211,8 @@ def _detect_file_type(path: str) -> FileType:
         return FileType.ASCII
     if ext in (".esf3d", ".esf2"):
         return FileType.ESF3D
+    if ext == ".mvr":
+        return FileType.MVR
     return FileType.OLC
 
 

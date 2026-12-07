@@ -142,9 +142,14 @@ pub enum VizCommand {
     LayerDelete {
         id: String,
     },
-    /// Set or clear the calibrated 2D background underlay (PDF/PNG/JPG).
+    /// Set or clear the calibrated 2D background underlay (PDF/PNG/JPG/DXF/DWG).
     UnderlaySet {
         underlay: Option<viz_core::PlanUnderlay>,
+    },
+    /// Import an MVR archive (fixtures, GDTF, layers, focus points) into OLC.
+    ImportMvr {
+        path: String,
+        recenter_xy: bool,
     },
     /// Update properties of a plot-only fixture without touching OLC's patch.
     PlotUpdate {
@@ -1384,6 +1389,7 @@ pub mod zmq {
                                         | VizCommand::LayerUpsert { .. }
                                         | VizCommand::LayerDelete { .. }
                                         | VizCommand::UnderlaySet { .. }
+                                        | VizCommand::ImportMvr { .. }
                                 );
                                 if let Some(reply) = send_viz_command(endpoint, &other).await {
                                     if !reply.ok {

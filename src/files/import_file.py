@@ -22,6 +22,7 @@ from olc.files.ascii.parser import AsciiParser
 from olc.files.eos.parser import Esf3dParser
 from olc.files.file_type import FileType
 from olc.files.import_types import Action
+from olc.files.mvr.parser import MvrParser
 from olc.files.olc.parser import OlcParser
 from olc.files.parsed_data import ParsedData
 from olc.show.cue import Cue
@@ -75,7 +76,7 @@ class ImportFile:
     file_type: FileType
     data: ParsedData
     actions: dict
-    parser: AsciiParser | OlcParser | Esf3dParser
+    parser: AsciiParser | OlcParser | Esf3dParser | MvrParser
     window: typing.Any | None
     midi: Midi | None
     settings: typing.Any | None
@@ -135,6 +136,11 @@ class ImportFile:
             self.parser = Esf3dParser(
                 typing.cast("olc.files.import_file.ImportFile", self),
                 default_time,
+                importation=importation,
+            )
+        elif self.file_type is FileType.MVR:
+            self.parser = MvrParser(
+                typing.cast("olc.files.import_file.ImportFile", self),
                 importation=importation,
             )
         else:

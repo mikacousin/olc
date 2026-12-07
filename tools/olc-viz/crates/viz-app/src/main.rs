@@ -118,6 +118,7 @@ struct VizApp {
     new_layer_name_buf: String,
     underlay_rt: UnderlayRuntime,
     underlay_pick_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
+    mvr_pick_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
     underlay_auto_fit_pending: bool,
     underlay_calib_dialog: Option<([f32; 2], [f32; 2])>,
     underlay_calib_dist_m: f32,
@@ -193,6 +194,7 @@ impl VizApp {
             new_layer_name_buf: String::new(),
             underlay_rt: UnderlayRuntime::default(),
             underlay_pick_rx: None,
+            mvr_pick_rx: None,
             underlay_auto_fit_pending: false,
             underlay_calib_dialog: None,
             underlay_calib_dist_m: 10.0,
@@ -475,13 +477,20 @@ impl VizApp {
                 ui.separator();
                 if ui
                     .button("Underlay…")
-                    .on_hover_text("Import & calibrate PDF / PNG / JPG theatre floorplan")
+                    .on_hover_text("Import & calibrate PDF / DXF / DWG / PNG / JPG floorplan")
                     .clicked()
                 {
                     self.show_nav_panel = true;
                     self.nav_tab = NavTab::Layers;
                     self.selected_layer_id = viz_core::LAYER_UNDERLAY.to_string();
                     self.layer_synced_id = None;
+                }
+                if ui
+                    .button("Import MVR…")
+                    .on_hover_text("Import fixtures, GDTF, layers & focus points from an .mvr file")
+                    .clicked()
+                {
+                    self.open_mvr_file_picker();
                 }
                 if ui
                     .button("Export…")
@@ -987,6 +996,24 @@ impl VizApp {
             let mut dialog = rfd::FileDialog::new()
                 .set_title("Import Floorplan Underlay (PDF / DXF / DWG / PNG / JPG)")
                 .add_filter("Floorplans", &["pdf", "dxf", "dwg", "png", "jpg", "jpeg"]);
+            if let Some(dir) = initial_dir {
+                dialog = dialog.set_directory(dir);
+            }
+            let _ = tx.send(dialog.pick_file());
+        });
+    }
+
+    fn open_mvr_file_picker(&mut self) {
+        if self.mvr_pick_rx.is_some() {
+            return;
+        }
+        let initial_dir = self.export_last_dir.clone();
+        let (tx, rx) = mpsc::channel();
+        self.mvr_pick_rx = Some(rx);
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new()
+                .set_title("Import MVR (My Virtual Rig)")
+                .add_filter("MVR Archive", &["mvr"]);
             if let Some(dir) = initial_dir {
                 dialog = dialog.set_directory(dir);
             }
@@ -4062,6 +4089,22 @@ impl VizApp {
                     };
                     self.underlay_auto_fit_pending = true;
                     self.set_underlay(Some(ul));
+                }
+            }
+        }
+        // Poll async file picker for MVR import
+        if let Some(rx) = &self.mvr_pick_rx {
+            if let Ok(picked) = rx.try_recv() {
+                self.mvr_pick_rx = None;
+                if let Some(path) = picked {
+                    if let Some(parent) = path.parent() {
+                        self.export_last_dir = Some(parent.to_path_buf());
+                    }
+                    self.source.send_command(VizCommand::ImportMvr {
+                        path: path.to_string_lossy().into_owned(),
+                        recenter_xy: true,
+                    });
+                    self.plan_fit_requested = true;
                 }
             }
         }

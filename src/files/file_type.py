@@ -21,3 +21,4 @@ class FileType(Enum):
     ASCII = auto()
     OLC = auto()
     ESF3D = auto()
+    MVR = auto()

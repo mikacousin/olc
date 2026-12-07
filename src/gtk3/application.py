@@ -478,6 +478,8 @@ class Application(Gtk.Application):
                 file_type = FileType.ASCII
             elif extension in (".esf3d", ".esf2"):
                 file_type = FileType.ESF3D
+            elif extension == ".mvr":
+                file_type = FileType.MVR
             elif extension == ".olc":
                 file_type = FileType.OLC
             else:

@@ -592,6 +592,9 @@ class CoreApplication(EventDispatcher):
         if cmd == "underlay_set":
             return self._run_viz_action(lambda: self._viz_underlay_set(payload))
 
+        if cmd == "import_mvr":
+            return self._run_viz_action(lambda: self._viz_import_mvr(payload))
+
         return {"ok": False, "error": f"Unknown command: {cmd}"}
 
     def _viz_pipe_add(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
@@ -787,6 +790,27 @@ class CoreApplication(EventDispatcher):
                 else None
             ),
         }
+
+    def _viz_import_mvr(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
+        """Import an `.mvr` archive (fixtures, GDTF, layers, focus) into the show."""
+        from olc.files.mvr.parser import (  # pylint: disable=import-outside-toplevel
+            import_mvr_into_lightshow,
+        )
+
+        mvr_path = str(payload.get("path") or "").strip()
+        if not mvr_path:
+            return {"ok": False, "error": "Missing MVR file path"}
+        recenter_xy = bool(payload.get("recenter_xy", True))
+        try:
+            summary = import_mvr_into_lightshow(
+                self.lightshow, mvr_path, recenter_xy=recenter_xy
+            )
+        except Exception as err:  # pylint: disable=broad-exception-caught
+            return {"ok": False, "error": str(err)}
+        self.lightshow.set_modified()
+        self.publish_patch()
+        self.emit("patch.changed")
+        return {"ok": True, "summary": summary}
 
     def _viz_plot_add(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
         """Add a plot-only fixture (no channel) to ``lightshow.plot_fixtures``."""
