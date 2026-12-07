@@ -138,6 +138,7 @@ class PlotFixture:
     gel_color: str = ""
     static_gobo: str = ""
     layer: str = ""
+    mvr_uuid: str = ""
 
     def to_dict(self) -> dict[str, typing.Any]:
         """Serialize plot-only fixture to a JSON-safe dictionary."""
@@ -167,6 +168,8 @@ class PlotFixture:
             out["shutters"] = self.shutters
         if self.layer:
             out["layer"] = str(self.layer)
+        if self.mvr_uuid:
+            out["mvr_uuid"] = str(self.mvr_uuid)
         return out
 
     @classmethod
@@ -214,6 +217,7 @@ class PlotFixture:
             gel_color=str(data.get("gel_color", "")),
             static_gobo=str(data.get("static_gobo", "")),
             layer=str(data.get("layer", "")),
+            mvr_uuid=str(data.get("mvr_uuid", "")),
         )
 
 
@@ -229,6 +233,7 @@ class LightingPipe:
     z: float = 5.0
     diameter: float = 0.05
     layer: str = ""
+    mvr_uuid: str = ""
 
     def to_dict(self) -> dict[str, typing.Any]:
         """Serialize lighting pipe to a JSON-compatible dictionary."""
@@ -243,6 +248,8 @@ class LightingPipe:
         }
         if self.layer:
             out["layer"] = str(self.layer)
+        if self.mvr_uuid:
+            out["mvr_uuid"] = str(self.mvr_uuid)
         return out
 
     @classmethod
@@ -259,6 +266,7 @@ class LightingPipe:
             z=max(0.0, float(data.get("z", 5.0))),
             diameter=max(0.02, min(0.4, float(data.get("diameter", 0.05)))),
             layer=str(data.get("layer", "")),
+            mvr_uuid=str(data.get("mvr_uuid", "")),
         )
 
 
@@ -275,6 +283,7 @@ class PlanLayer:
     default_z: float | None = None
     order: int = 40
     builtin: bool = False
+    mvr_uuid: str = ""
 
     def to_dict(self) -> dict[str, typing.Any]:
         """Serialize plan layer to a JSON-compatible dictionary."""
@@ -295,6 +304,8 @@ class PlanLayer:
         }
         if self.default_z is not None:
             out["default_z"] = max(0.0, float(self.default_z))
+        if self.mvr_uuid:
+            out["mvr_uuid"] = str(self.mvr_uuid)
         return out
 
     @classmethod
@@ -314,6 +325,7 @@ class PlanLayer:
             default_z=max(0.0, float(dz)) if dz is not None else None,
             order=int(data.get("order", 40)),
             builtin=bool(data.get("builtin", False)),
+            mvr_uuid=str(data.get("mvr_uuid", "")),
         )
 
 

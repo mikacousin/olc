@@ -171,6 +171,8 @@ def _resolve_file_path(file_obj: typing.Any) -> pathlib.Path:  # noqa: ANN401
 
 @dataclass
 class _RawMvrFixture:
+    uuid: str
+    multipatch_uuid: str
     name: str
     fixture_id: int
     gdtf_spec: str
@@ -179,10 +181,76 @@ class _RawMvrFixture:
     address: int
     pos: tuple[float, float, float]
     ori: tuple[float, float, float]
+    world_mat: Mat4x3
     focus_uuid: str
+    align_dir: tuple[float, float, float] | None
     gel_color: str
+    static_gobo: str
+    position_name: str
     layer_id: str
     layer_name: str
+
+
+_DIGITS_RE = re.compile(r"\d+")
+
+
+def _parse_fixture_id(fx_el: ET.Element) -> int:
+    """Parse MVR 1.6 `FixtureIDNumeric` first, falling back to `FixtureID` digits."""
+    for tag in ("FixtureIDNumeric", "FixtureID"):
+        raw = (fx_el.findtext(tag) or "").strip()
+        if not raw:
+            continue
+        try:
+            val = int(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            match = _DIGITS_RE.search(raw)
+            if match:
+                val = int(match.group(0))
+                if val > 0:
+                    return val
+    return 0
+
+
+def _parse_alignment_dir(fx_el: ET.Element) -> tuple[float, float, float] | None:
+    """Read first `<Alignments><Alignment direction='x,y,z'/>` vector if present."""
+    align_el = fx_el.find(".//Alignments/Alignment")
+    if align_el is None:
+        return None
+    raw = (align_el.attrib.get("direction") or "").strip()
+    parts = [p.strip() for p in raw.split(",")]
+    if len(parts) != 3:
+        return None
+    try:
+        dx, dy, dz = float(parts[0]), float(parts[1]), float(parts[2])
+    except ValueError:
+        return None
+    mag = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if mag < 1e-5:
+        return None
+    return (dx / mag, dy / mag, dz / mag)
+
+
+def _focus_from_alignment(
+    pos: tuple[float, float, float],
+    world_mat: Mat4x3,
+    local_dir: tuple[float, float, float],
+) -> tuple[float, float, float]:
+    """Transform local alignment direction by `world_mat` and intersect `z = 0`."""
+    u, v, w, _ = world_mat
+    wx = u[0] * local_dir[0] + v[0] * local_dir[1] + w[0] * local_dir[2]
+    wy = u[1] * local_dir[0] + v[1] * local_dir[1] + w[1] * local_dir[2]
+    wz = u[2] * local_dir[0] + v[2] * local_dir[1] + w[2] * local_dir[2]
+    mag = math.sqrt(wx * wx + wy * wy + wz * wz)
+    if mag < 1e-5:
+        return (pos[0], pos[1], 0.0)
+    wx, wy, wz = wx / mag, wy / mag, wz / mag
+    if wz < -0.05 and pos[2] > 0.05:
+        t = -pos[2] / wz
+        t = min(t, 40.0)
+        return (pos[0] + wx * t, pos[1] + wy * t, 0.0)
+    return (pos[0] + wx * 5.0, pos[1] + wy * 5.0, max(0.0, pos[2] + wz * 5.0))
 
 
 def _parse_dmx_address(fx_el: ET.Element) -> tuple[int, int]:
@@ -285,16 +353,16 @@ def _build_device_channels(
 class _RawMvrSceneObj:
     name: str
     layer_name: str
-    mat: Mat4x3
-    files: list[str]
+    geoms: list[tuple[Mat4x3, str]]
 
 
 @dataclass
 class _RawMvrTruss:
+    uuid: str
     name: str
     layer_id: str
     mat: Mat4x3
-    files: list[str]
+    geoms: list[tuple[Mat4x3, str]]
 
 
 _SKIP_SCENERY_LAYERS = frozenset(
@@ -342,13 +410,35 @@ def _apply_mvr_mat_to_normal(
     return [0.0, 0.0, 1.0]
 
 
-def _extract_geo_files(el: ET.Element) -> list[str]:
-    files: list[str] = []
-    for g in el.findall(".//Geometry3D"):
-        fn = (g.attrib.get("fileName") or "").strip()
-        if fn:
-            files.append(fn)
-    return files
+def _resolve_geometries(
+    container_el: ET.Element,
+    parent_mat: Mat4x3,
+    symdefs: dict[str, ET.Element],
+    depth: int = 0,
+) -> list[tuple[Mat4x3, str]]:
+    """Resolve `<Geometries>` (`Geometry3D/Matrix` and `Symbol` -> `Symdef`)."""
+    if depth > 6:
+        return []
+    out: list[tuple[Mat4x3, str]] = []
+    geoms_el = container_el.find("Geometries")
+    if geoms_el is None:
+        geoms_el = container_el.find("ChildList") if depth > 0 else None
+    if geoms_el is None:
+        return out
+    for child in geoms_el:
+        tag = child.tag.split("}")[-1]
+        local_mat = parse_mvr_matrix(child.findtext("Matrix"))
+        cur_mat = mul_mvr_matrix(parent_mat, local_mat)
+        if tag == "Geometry3D":
+            fn = (child.attrib.get("fileName") or "").strip()
+            if fn:
+                out.append((cur_mat, fn))
+        elif tag == "Symbol":
+            sym_uid = (child.attrib.get("symdef") or "").strip().lower()
+            sym_el = symdefs.get(sym_uid)
+            if sym_el is not None:
+                out.extend(_resolve_geometries(sym_el, cur_mat, symdefs, depth + 1))
+    return out
 
 
 @dataclass
@@ -396,7 +486,7 @@ def _build_merged_scenery(
             break
         if _is_annotation_layer(ob.layer_name):
             continue
-        for fn in ob.files:
+        for geom_mat, fn in ob.geoms:
             if not fn.lower().endswith(".glb"):
                 continue
             zip_key = zip_lookup.get(fn.lower()) or zip_lookup.get(
@@ -439,10 +529,10 @@ def _build_merged_scenery(
                     buckets[bkey] = bucket
                 base_idx = len(bucket.vertices)
                 bucket.vertices.extend(
-                    _apply_mvr_mat_to_point(ob.mat, v, dx, dy) for v in prim.vertices
+                    _apply_mvr_mat_to_point(geom_mat, v, dx, dy) for v in prim.vertices
                 )
                 bucket.normals.extend(
-                    _apply_mvr_mat_to_normal(ob.mat, n) for n in prim.normals
+                    _apply_mvr_mat_to_normal(geom_mat, n) for n in prim.normals
                 )
                 bucket.indices.extend(base_idx + idx for idx in prim.indices)
                 total_tris += tri_cnt
@@ -466,7 +556,7 @@ def _build_truss_pipes(
         cz = max(0.0, pos[2])
         min_x = float("inf")
         max_x = float("-inf")
-        for fn in tr.files:
+        for geom_mat, fn in tr.geoms:
             if not fn.lower().endswith(".glb"):
                 continue
             zip_key = zip_lookup.get(fn.lower()) or zip_lookup.get(
@@ -476,7 +566,7 @@ def _build_truss_pipes(
                 continue
             for prim in decode_glb(zf.read(zip_key)):
                 for v in prim.vertices:
-                    wp = _apply_mvr_mat_to_point(tr.mat, v, dx, dy)
+                    wp = _apply_mvr_mat_to_point(geom_mat, v, dx, dy)
                     min_x = min(min_x, wp[0])
                     max_x = max(max_x, wp[0])
         if not math.isfinite(min_x) or (max_x - min_x) < 0.3:
@@ -488,6 +578,7 @@ def _build_truss_pipes(
             y=round(cy, 3),
             z=round(cz, 3),
             layer=tr.layer_id if tr.layer_id != "rigging" else "",
+            mvr_uuid=tr.uuid,
         )
         out.append(pipe.to_dict())
     return out
@@ -512,17 +603,33 @@ def parse_mvr_archive(
         root = ET.fromstring(zf.read(xml_name))
         gdtf_map = _extract_embedded_gdtfs(zf)
 
+        # Index AUXData: Symdefs (reusable geometry) and Positions (rigging groups)
+        symdefs: dict[str, ET.Element] = {}
+        positions_by_uuid: dict[str, str] = {}
+        aux_el = root.find(".//AUXData")
+        if aux_el is not None:
+            for sd in aux_el.findall("Symdef"):
+                uid = (sd.attrib.get("uuid") or "").strip().lower()
+                if uid:
+                    symdefs[uid] = sd
+            for pos_el in aux_el.findall("Position"):
+                uid = (pos_el.attrib.get("uuid") or "").strip().lower()
+                pname = (pos_el.attrib.get("name") or "").strip()
+                if uid and pname:
+                    positions_by_uuid[uid] = pname
+
         focus_points: dict[str, tuple[float, float, float]] = {}
         raw_fixtures: list[_RawMvrFixture] = []
         raw_scene_objs: list[_RawMvrSceneObj] = []
         raw_trusses: list[_RawMvrTruss] = []
-        used_layers: dict[str, str] = {}
+        used_layers: dict[str, tuple[str, str]] = {}
 
         def _walk(
             el: ET.Element,
             parent_mat: Mat4x3,
             layer_id: str,
             layer_name: str,
+            layer_uuid: str,
         ) -> None:
             tag = el.tag.split("}")[-1]
             local_mat = parse_mvr_matrix(el.findtext("Matrix"))
@@ -530,11 +637,12 @@ def parse_mvr_archive(
 
             if tag == "Layer":
                 lname = (el.attrib.get("name") or "MVR").strip()
+                luuid = (el.attrib.get("uuid") or "").strip()
                 lid = _slugify_layer(lname)
                 child_list = el.find("ChildList")
                 if child_list is not None:
                     for child in child_list:
-                        _walk(child, world_mat, lid, lname)
+                        _walk(child, world_mat, lid, lname, luuid)
                 return
 
             if tag == "FocusPoint":
@@ -544,54 +652,58 @@ def parse_mvr_archive(
                     focus_points[uid] = pos
                 return
 
-            if tag == "SceneObject":
-                files = _extract_geo_files(el)
-                if files:
+            if tag in ("SceneObject", "VideoScreen", "Projector"):
+                geoms = _resolve_geometries(el, world_mat, symdefs)
+                if geoms:
                     raw_scene_objs.append(
                         _RawMvrSceneObj(
                             name=(el.attrib.get("name") or layer_name).strip(),
                             layer_name=layer_name,
-                            mat=world_mat,
-                            files=files,
+                            geoms=geoms,
                         )
                     )
                 child_list = el.find("ChildList")
                 if child_list is not None:
                     for child in child_list:
-                        _walk(child, world_mat, layer_id, layer_name)
+                        _walk(child, world_mat, layer_id, layer_name, layer_uuid)
                 return
 
             if tag in ("Truss", "Support"):
                 raw_trusses.append(
                     _RawMvrTruss(
+                        uuid=(el.attrib.get("uuid") or "").strip(),
                         name=(el.attrib.get("name") or tag).strip(),
                         layer_id=layer_id,
                         mat=world_mat,
-                        files=_extract_geo_files(el),
+                        geoms=_resolve_geometries(el, world_mat, symdefs),
                     )
                 )
                 child_list = el.find("ChildList")
                 if child_list is not None:
                     for child in child_list:
-                        _walk(child, world_mat, layer_id, layer_name)
+                        _walk(child, world_mat, layer_id, layer_name, layer_uuid)
                 return
 
             if tag == "Fixture":
+                fx_uuid = (el.attrib.get("uuid") or "").strip()
+                mp_uuid = (el.attrib.get("multipatch") or "").strip().lower()
                 name = (el.attrib.get("name") or "Fixture").strip()
-                fid_raw = (el.findtext("FixtureID") or "").strip()
-                try:
-                    fid = int(fid_raw)
-                except ValueError:
-                    fid = 0
+                fid = _parse_fixture_id(el)
                 spec = (el.findtext("GDTFSpec") or "").strip()
                 mode = (el.findtext("GDTFMode") or "").strip()
                 focus_uid = (el.findtext("Focus") or "").strip().lower()
+                pos_uid = (el.findtext("Position") or "").strip().lower()
+                pos_name = positions_by_uuid.get(pos_uid, "")
                 gel_hex = cie_xyy_to_hex(el.findtext("Color"))
+                gobo_val = (el.findtext("Gobo") or "").strip()
+                align_dir = _parse_alignment_dir(el)
                 universe, address = _parse_dmx_address(el)
                 pos, ori = matrix_to_pos_ori(world_mat)
-                used_layers[layer_id] = layer_name
+                used_layers[layer_id] = (layer_name, layer_uuid)
                 raw_fixtures.append(
                     _RawMvrFixture(
+                        uuid=fx_uuid,
+                        multipatch_uuid=mp_uuid,
                         name=name,
                         fixture_id=fid,
                         gdtf_spec=spec,
@@ -600,23 +712,32 @@ def parse_mvr_archive(
                         address=address,
                         pos=pos,
                         ori=ori,
+                        world_mat=world_mat,
                         focus_uuid=focus_uid,
+                        align_dir=align_dir,
                         gel_color=gel_hex,
+                        static_gobo=gobo_val,
+                        position_name=pos_name,
                         layer_id=layer_id,
                         layer_name=layer_name,
                     )
                 )
+                # Also traverse Fixture/ChildList (attached sub-fixtures / accessories)
+                child_list = el.find("ChildList")
+                if child_list is not None:
+                    for child in child_list:
+                        _walk(child, world_mat, layer_id, layer_name, layer_uuid)
                 return
 
             child_list = el.find("ChildList")
             if child_list is not None:
                 for child in child_list:
-                    _walk(child, world_mat, layer_id, layer_name)
+                    _walk(child, world_mat, layer_id, layer_name, layer_uuid)
 
         layers_el = root.find(".//Layers")
         if layers_el is not None:
             for layer_el in layers_el.findall("Layer"):
-                _walk(layer_el, _IDENTITY, "lighting", "Lighting")
+                _walk(layer_el, _IDENTITY, "lighting", "Lighting", "")
 
         # Optional XY recentering when the MVR origin is far from (0, 0)
         dx, dy = 0.0, 0.0
@@ -638,7 +759,7 @@ def parse_mvr_archive(
     layers_out: list[PlanLayer] = default_plan_layers()
     existing_ids = {layer.id for layer in layers_out}
     next_order = 42
-    for lid, lname in used_layers.items():
+    for lid, (lname, luuid) in used_layers.items():
         if lid not in existing_ids:
             layers_out.append(
                 PlanLayer(
@@ -651,10 +772,18 @@ def parse_mvr_archive(
                     default_z=None,
                     order=next_order,
                     builtin=False,
+                    mvr_uuid=luuid,
                 )
             )
             existing_ids.add(lid)
             next_order += 2
+
+    # Resolve multipatch FixtureIDs from parent UUIDs
+    fid_by_uuid: dict[str, int] = {
+        rf.uuid.lower(): rf.fixture_id
+        for rf in raw_fixtures
+        if rf.uuid and rf.fixture_id > 0
+    }
 
     # Deduplicate FixtureDefinitions
     unique_fdefs: dict[tuple[str, str], FixtureDefinition] = {}
@@ -671,8 +800,15 @@ def parse_mvr_archive(
         if rf.focus_uuid and rf.focus_uuid in focus_points:
             fp_raw = focus_points[rf.focus_uuid]
             focus_pt = (fp_raw[0] + dx, fp_raw[1] + dy, fp_raw[2])
+        elif rf.align_dir is not None:
+            focus_pt = _focus_from_alignment(pos, rf.world_mat, rf.align_dir)
         else:
             focus_pt = compute_focus_point_from_orientation(pos, rf.ori)
+
+        eff_fid = rf.fixture_id
+        is_multipatch = bool(rf.multipatch_uuid)
+        if is_multipatch and eff_fid == 0:
+            eff_fid = fid_by_uuid.get(rf.multipatch_uuid, 0)
 
         fdef = (
             gdtf_map.get(rf.gdtf_spec)
@@ -690,16 +826,17 @@ def parse_mvr_archive(
         flux = getattr(fdef, "luminous_flux", None)
         gdtf_id = str(getattr(fdef, "gdtf_id", "") or "")
 
-        if rf.fixture_id > 0 and rf.fixture_id not in seen_ids:
-            seen_ids.add(rf.fixture_id)
+        if not is_multipatch and eff_fid > 0 and eff_fid not in seen_ids:
+            seen_ids.add(eff_fid)
             channels, mode_name = _build_device_channels(
                 fdef, rf.gdtf_mode, rf.universe, rf.address
             )
             dev = LightingDevice(
-                fixture_id=rf.fixture_id,
+                fixture_id=eff_fid,
                 label=rf.name,
                 fixture_type=ftype,
                 channels=channels,
+                group=rf.position_name,
                 manufacturer=mfr,
                 model=model,
                 mode_name=mode_name,
@@ -712,12 +849,14 @@ def parse_mvr_archive(
                 beam_angle_max=beam_max,
                 luminous_flux=flux,
                 beam_ratio=beam_ratio,
+                static_gobo=rf.static_gobo,
                 gel_color=rf.gel_color,
                 layer=rf.layer_id,
+                mvr_uuid=rf.uuid,
             )
-            devices_dict[rf.fixture_id] = dev.to_dict()
+            devices_dict[eff_fid] = dev.to_dict()
         else:
-            lbl = f"#{rf.fixture_id} {rf.name}" if rf.fixture_id > 0 else rf.name
+            lbl = f"#{eff_fid} {rf.name}" if eff_fid > 0 else rf.name
             pf = PlotFixture(
                 label=lbl,
                 manufacturer=mfr,
@@ -732,8 +871,10 @@ def parse_mvr_archive(
                 beam_angle_min=beam_min,
                 beam_angle_max=beam_max,
                 beam_ratio=beam_ratio,
+                static_gobo=rf.static_gobo,
                 gel_color=rf.gel_color,
                 layer=rf.layer_id,
+                mvr_uuid=rf.uuid,
             )
             plot_fixtures_list.append(pf.to_dict())
 

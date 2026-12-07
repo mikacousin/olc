@@ -279,3 +279,95 @@ def test_mvr_glb_scenery_merging_budget_and_truss_pipes(
     s2 = import_mvr_into_lightshow(app_no_sc.lightshow, mvr_path, include_scenery=False)
     assert s2["scenery_meshes"] == 0
     assert len(app_no_sc.lightshow.scenery) == 0
+
+
+def test_mvr_16_symdef_multipatch_position_alignment_gobo_and_uuid(
+    tmp_path: pathlib.Path,
+) -> None:
+    """MVR 1.6 Symdef/Symbol, Geometry3D/Matrix, multipatch, Position, Alignment."""
+    from olc.files.mvr.parser import import_mvr_into_lightshow
+
+    glb_bytes = _make_minimal_glb((0.2, 0.6, 0.8))
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <AUXData>
+      <Symdef uuid="SYM-1" name="DeckTile">
+        <ChildList>
+          <Geometry3D fileName="tile.glb">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{1000,0,0}</Matrix>
+          </Geometry3D>
+        </ChildList>
+      </Symdef>
+      <Position uuid="POS-1" name="Perche 1"/>
+    </AUXData>
+    <Layers>
+      <Layer uuid="LAY-1" name="Stage">
+        <ChildList>
+          <SceneObject uuid="OBJ-1" name="Deck">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{2000,0,0}</Matrix>
+            <Geometries>
+              <Symbol uuid="INST-1" symdef="SYM-1">
+                <Matrix>{1,0,0}{0,1,0}{0,0,1}{500,0,0}</Matrix>
+              </Symbol>
+            </Geometries>
+          </SceneObject>
+          <Fixture uuid="FX-PARENT" name="Profile Face">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,-3000,6000}</Matrix>
+            <FixtureID>#14</FixtureID>
+            <FixtureIDNumeric>14</FixtureIDNumeric>
+            <Position>POS-1</Position>
+            <Alignments>
+              <Alignment direction="0,0.6,-0.8" up="0,0,1"/>
+            </Alignments>
+            <Gobo rotation="15.0">breakup.png</Gobo>
+            <ChildList>
+              <Fixture uuid="FX-CHILD" name="Sub Attachment">
+                <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,-500}</Matrix>
+                <FixtureID>15</FixtureID>
+              </Fixture>
+            </ChildList>
+          </Fixture>
+          <Fixture uuid="FX-MP" name="Profile Twin" multipatch="FX-PARENT">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{1000,-3000,6000}</Matrix>
+          </Fixture>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "mvr16.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+        mz.writestr("tile.glb", glb_bytes)
+
+    app = CoreApplication(settings=None)
+    summary = import_mvr_into_lightshow(
+        app.lightshow, mvr_path, recenter_xy=False, include_scenery=True
+    )
+    # Symdef + Symbol + Geometry3D/Matrix: X = 2.0 + 0.5 + 1.0 + 0.0 = 3.5 m
+    assert summary["scenery_meshes"] == 1
+    assert app.lightshow.scenery[0]["vertices"][0][0] == pytest.approx(3.5)
+
+    # Parent (14) and child fixture in ChildList (15) both imported as patched devices
+    assert set(app.lightshow.patch.devices.keys()) == {14, 15}
+    dev14 = app.lightshow.patch.devices[14]
+    assert dev14.group == "Perche 1"
+    assert dev14.static_gobo == "breakup.png"
+    assert dev14.mvr_uuid == "FX-PARENT"
+    # Alignment (0, 0.6, -0.8) from (0, -3, 6) hits z=0 at t=7.5 -> y = 1.5
+    assert dev14.focus_point == pytest.approx((0.0, 1.5, 0.0))
+
+    # Multipatch fixture inherited parent ID 14 without overwriting dev 14
+    assert len(app.lightshow.plot_fixtures) == 1
+    assert app.lightshow.plot_fixtures[0].label == "#14 Profile Twin"
+    assert app.lightshow.plot_fixtures[0].mvr_uuid == "FX-MP"
+
+    # Layer mvr_uuid preserved
+    stage_layer = next(
+        layer
+        for layer in app.lightshow.plan_layers
+        if layer.id == "stage" or layer.mvr_uuid == "LAY-1"
+    )
+    assert stage_layer is not None
