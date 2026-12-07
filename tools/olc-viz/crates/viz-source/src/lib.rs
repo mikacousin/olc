@@ -142,6 +142,10 @@ pub enum VizCommand {
     LayerDelete {
         id: String,
     },
+    /// Set or clear the calibrated 2D background underlay (PDF/PNG/JPG).
+    UnderlaySet {
+        underlay: Option<viz_core::PlanUnderlay>,
+    },
     /// Update properties of a plot-only fixture without touching OLC's patch.
     PlotUpdate {
         uid: String,
@@ -283,6 +287,15 @@ impl SharedState {
     pub fn set_patch(&self, patch: Patch) {
         if let Ok(mut s) = self.0.write() {
             s.patch = Arc::new(patch);
+        }
+    }
+
+    /// Optimistically update or clear the 2D background underlay locally.
+    pub fn apply_underlay_local(&self, underlay: Option<viz_core::PlanUnderlay>) {
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            next.underlay = underlay;
+            s.patch = Arc::new(next);
         }
     }
 
@@ -531,6 +544,7 @@ impl SharedState {
             catalog: Vec::new(),
             pipes: Vec::new(),
             layers: Vec::new(),
+            underlay: None,
             fixtures: vec![
                 Fixture {
                     id: "demo:1".into(),
@@ -882,6 +896,8 @@ pub mod zmq {
         lighting_pipes: Vec<viz_core::LightingPipe>,
         #[serde(default)]
         layers: Vec<viz_core::PlanLayer>,
+        #[serde(default)]
+        underlay: Option<viz_core::PlanUnderlay>,
     }
 
     #[derive(Debug, Deserialize)]
@@ -1102,6 +1118,7 @@ pub mod zmq {
             catalog: wire.catalog,
             pipes: wire.lighting_pipes,
             layers: wire.layers,
+            underlay: wire.underlay,
         })
     }
 
@@ -1366,6 +1383,7 @@ pub mod zmq {
                                         | VizCommand::PipeDelete { .. }
                                         | VizCommand::LayerUpsert { .. }
                                         | VizCommand::LayerDelete { .. }
+                                        | VizCommand::UnderlaySet { .. }
                                 );
                                 if let Some(reply) = send_viz_command(endpoint, &other).await {
                                     if !reply.ok {
@@ -1736,6 +1754,23 @@ pub mod zmq {
             .expect("serialize LayerUpsert");
             assert!(upsert.contains("\"cmd\":\"layer_upsert\""));
             assert!(upsert.contains("\"visibility\":\"gray\""));
+
+            let ul = serde_json::to_string(&VizCommand::UnderlaySet {
+                underlay: Some(viz_core::PlanUnderlay {
+                    path: "/tmp/theatre.pdf".into(),
+                    page: 2,
+                    dpi: 200,
+                    origin: [1.5, -0.5],
+                    scale_x: 0.008,
+                    scale_y: 0.008,
+                    rotation_deg: -1.5,
+                    invert: true,
+                    grayscale: true,
+                }),
+            })
+            .expect("serialize UnderlaySet");
+            assert!(ul.contains("\"cmd\":\"underlay_set\""));
+            assert!(ul.contains("\"page\":2"));
         }
     }
 }

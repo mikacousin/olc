@@ -1235,3 +1235,58 @@ def test_viz_plan_layers_upsert_delete_snapshot_and_olc_roundtrip() -> None:
     assert isinstance(r_del, dict) and r_del["ok"] is True
     assert not any(layer.id == "floor" for layer in app.lightshow.plan_layers)
     assert app.lightshow.plot_fixtures[0].layer == ""
+
+
+def test_viz_plan_underlay_set_snapshot_and_olc_roundtrip() -> None:
+    """Plan underlay sets/clears via ZMQ, serializes in snapshot, and round-trips."""
+    from olc.core.app import CoreApplication
+    from olc.files.olc.writer import OlcWriter
+    from olc.files.parsed_data import ParsedData
+
+    app = CoreApplication(settings=None)
+    res = app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "underlay_set",
+            "underlay": {
+                "path": "/tmp/theatre_plan.pdf",
+                "page": 2,
+                "dpi": 300,
+                "origin": [1.25, -0.75],
+                "scale_x": 0.008,
+                "scale_y": 0.0085,
+                "rotation_deg": -1.5,
+                "invert": True,
+                "grayscale": True,
+            },
+        }
+    )
+    assert isinstance(res, dict) and res["ok"] is True
+    assert app.lightshow.plan_underlay is not None
+    assert app.lightshow.plan_underlay.page == 2
+    assert app.lightshow.plan_underlay.rotation_deg == pytest.approx(-1.5)
+
+    snap = json.loads(
+        build_snapshot(
+            [],
+            version=3,
+            plan_underlay=app.lightshow.plan_underlay,
+        )
+    )
+    assert snap["underlay"]["path"] == "/tmp/theatre_plan.pdf"
+    assert snap["underlay"]["dpi"] == 300
+
+    writer = OlcWriter(None, app.lightshow)
+    writer.export()
+    raw = writer.data
+    assert raw["plan_underlay"]["path"] == "/tmp/theatre_plan.pdf"
+
+    app2 = CoreApplication(settings=None)
+    pd = ParsedData(app2.lightshow)
+    pd.data["plan_underlay"] = raw["plan_underlay"]
+    pd.import_plan_underlay()
+    assert app2.lightshow.plan_underlay is not None
+    assert app2.lightshow.plan_underlay.scale_y == pytest.approx(0.0085)
+
+    r_clr = app._handle_viz_command({"cmd": "underlay_set", "underlay": None})  # noqa: SLF001
+    assert isinstance(r_clr, dict) and r_clr["ok"] is True
+    assert app.lightshow.plan_underlay is None

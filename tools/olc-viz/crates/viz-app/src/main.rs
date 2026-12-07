@@ -1,5 +1,6 @@
 mod plan_view;
 mod symbol_picker;
+mod underlay;
 
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
@@ -10,9 +11,13 @@ use plan_view::{
     align_positions, all_3d_pipes, approx_scale_denominator, compute_multi_focus_targets,
     distribute_positions, mirror_x_transform, show_plan_2d, sort_for_numbering, AlignAxis,
     AutoNumberOrder, DistributeAxis, FocusMode, InsertMode, PlanAction, PlanCamera,
-    PlanInteractionState, PlanProjection, PlanSettings, PlanTool, SnapStep,
+    PlanInteractionState, PlanProjection, PlanSettings, PlanTool, SnapStep, UnderlayCalibMode,
 };
 use symbol_picker::{show_active_symbol_button, show_symbol_picker_contents, SymbolPickerState};
+use underlay::{
+    align_horizontal_from_two_points, calibrate_scale_from_two_points, initial_scale_for_stage,
+    shift_origin_to_world_zero, wrap_deg_180, CalibrateAxis, UnderlayRuntime,
+};
 use viz_core::gels::{filter_gels as filter_gel_catalog, lookup_gel, GEL_MANUFACTURERS};
 use viz_core::{
     focus_point_from_rigging_angles, FixtureModelQuality, FixtureShape, Paper, Shutters,
@@ -109,6 +114,12 @@ struct VizApp {
     layer_synced_id: Option<String>,
     layer_name_buf: String,
     new_layer_name_buf: String,
+    underlay_rt: UnderlayRuntime,
+    underlay_pick_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
+    underlay_auto_fit_pending: bool,
+    underlay_calib_dialog: Option<([f32; 2], [f32; 2])>,
+    underlay_calib_dist_m: f32,
+    underlay_calib_axis: CalibrateAxis,
     show_labels: bool,
     show_scenery: bool,
     model_quality: FixtureModelQuality,
@@ -177,6 +188,12 @@ impl VizApp {
             layer_synced_id: None,
             layer_name_buf: String::new(),
             new_layer_name_buf: String::new(),
+            underlay_rt: UnderlayRuntime::default(),
+            underlay_pick_rx: None,
+            underlay_auto_fit_pending: false,
+            underlay_calib_dialog: None,
+            underlay_calib_dist_m: 10.0,
+            underlay_calib_axis: CalibrateAxis::Uniform,
             show_labels: true,
             show_scenery: true,
             model_quality: FixtureModelQuality::Standard,
@@ -452,6 +469,16 @@ impl VizApp {
                     ui.checkbox(&mut self.plan_settings.show_page_frame, "Page Boundary");
                 });
                 ui.separator();
+                if ui
+                    .button("Underlay…")
+                    .on_hover_text("Import & calibrate PDF / PNG / JPG theatre floorplan")
+                    .clicked()
+                {
+                    self.show_nav_panel = true;
+                    self.nav_tab = NavTab::Layers;
+                    self.selected_layer_id = viz_core::LAYER_UNDERLAY.to_string();
+                    self.layer_synced_id = None;
+                }
                 if ui
                     .button("Export…")
                     .on_hover_text("Export scaled PDF or SVG lighting plot with title block")
@@ -938,6 +965,29 @@ impl VizApp {
             self.selected_layer_id = viz_core::LAYER_LIGHTING.to_string();
             self.layer_synced_id = None;
         }
+    }
+
+    fn set_underlay(&self, underlay: Option<viz_core::PlanUnderlay>) {
+        self.source.apply_underlay_local(underlay.clone());
+        self.source.send_command(VizCommand::UnderlaySet { underlay });
+    }
+
+    fn open_underlay_file_picker(&mut self) {
+        if self.underlay_pick_rx.is_some() {
+            return;
+        }
+        let initial_dir = self.export_last_dir.clone();
+        let (tx, rx) = mpsc::channel();
+        self.underlay_pick_rx = Some(rx);
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new()
+                .set_title("Import Floorplan Underlay (PDF / PNG / JPG)")
+                .add_filter("Floorplans", &["pdf", "png", "jpg", "jpeg"]);
+            if let Some(dir) = initial_dir {
+                dialog = dialog.set_directory(dir);
+            }
+            let _ = tx.send(dialog.pick_file());
+        });
     }
 
     fn active_layer_for_new_fixture(&self) -> Option<String> {
@@ -1433,6 +1483,188 @@ impl VizApp {
                             }
                         }
                     });
+
+                    // Dedicated Underlay controls when the Underlay layer is selected
+                    if sel.id == viz_core::LAYER_UNDERLAY {
+                        ui.separator();
+                        ui.strong("Floorplan Underlay");
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button("Import PDF / Img…")
+                                .on_hover_text("Load a theatre floorplan (PDF, PNG or JPEG)")
+                                .clicked()
+                            {
+                                self.open_underlay_file_picker();
+                            }
+                            if patch.underlay.is_some()
+                                && ui
+                                    .small_button("Clear")
+                                    .on_hover_text("Remove background underlay")
+                                    .clicked()
+                            {
+                                self.plan_state.underlay_calib = None;
+                                self.underlay_calib_dialog = None;
+                                self.underlay_rt.clear();
+                                self.set_underlay(None);
+                            }
+                        });
+                        if self.underlay_rt.is_loading() {
+                            ui.label(egui::RichText::new("Loading floorplan…").small().weak());
+                        }
+                        if let Some(err) = &self.underlay_rt.last_error {
+                            ui.colored_label(egui::Color32::from_rgb(230, 95, 95), err);
+                        }
+                        if let Some(mut ul) = patch.underlay.clone() {
+                            let fname = std::path::Path::new(&ul.path)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or(&ul.path);
+                            ui.label(egui::RichText::new(fname).small().weak());
+                            let mut ul_changed = false;
+
+                            // PDF page & DPI selectors
+                            if ul.path.to_ascii_lowercase().ends_with(".pdf") {
+                                ui.horizontal(|ui| {
+                                    let max_p = self.underlay_rt.page_count.max(1);
+                                    if max_p > 1 {
+                                        ui.label("Page:");
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut ul.page)
+                                                    .speed(0.1)
+                                                    .range(1..=max_p),
+                                            )
+                                            .changed()
+                                        {
+                                            ul_changed = true;
+                                        }
+                                        ui.weak(format!("/ {max_p}"));
+                                    }
+                                    ui.label("DPI:");
+                                    for d in [150u32, 200, 300] {
+                                        if ui.selectable_label(ul.dpi == d, format!("{d}")).clicked()
+                                            && ul.dpi != d
+                                        {
+                                            ul.dpi = d;
+                                            ul_changed = true;
+                                        }
+                                    }
+                                });
+                            }
+
+                            // Interactive calibration buttons
+                            ui.horizontal(|ui| {
+                                let cal_active = matches!(
+                                    self.plan_state.underlay_calib,
+                                    Some(UnderlayCalibMode::CalibrateScale { .. })
+                                );
+                                if ui
+                                    .selectable_label(cal_active, "Calibrate 2 pts")
+                                    .on_hover_text(
+                                        "Click 2 points of a known dimension to set exact scale",
+                                    )
+                                    .clicked()
+                                {
+                                    self.plan_settings.projection = PlanProjection::Top;
+                                    self.plan_state.underlay_calib = (!cal_active).then_some(
+                                        UnderlayCalibMode::CalibrateScale { p1: None },
+                                    );
+                                }
+                                let ah_active = matches!(
+                                    self.plan_state.underlay_calib,
+                                    Some(UnderlayCalibMode::AlignHorizontal { .. })
+                                );
+                                if ui
+                                    .selectable_label(ah_active, "Align Horiz")
+                                    .on_hover_text(
+                                        "Click 2 points along stage edge/pipe to level a skewed scan",
+                                    )
+                                    .clicked()
+                                {
+                                    self.plan_settings.projection = PlanProjection::Top;
+                                    self.plan_state.underlay_calib = (!ah_active).then_some(
+                                        UnderlayCalibMode::AlignHorizontal { p1: None },
+                                    );
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                let orig_active = matches!(
+                                    self.plan_state.underlay_calib,
+                                    Some(UnderlayCalibMode::SetOrigin)
+                                );
+                                if ui
+                                    .selectable_label(orig_active, "Set Origin (0,0)")
+                                    .on_hover_text("Click stage center point to align with (0, 0)")
+                                    .clicked()
+                                {
+                                    self.plan_settings.projection = PlanProjection::Top;
+                                    self.plan_state.underlay_calib =
+                                        (!orig_active).then_some(UnderlayCalibMode::SetOrigin);
+                                }
+                                if ui.small_button("-90°").clicked() {
+                                    ul.rotation_deg = wrap_deg_180(ul.rotation_deg - 90.0);
+                                    ul_changed = true;
+                                }
+                                if ui.small_button("+90°").clicked() {
+                                    ul.rotation_deg = wrap_deg_180(ul.rotation_deg + 90.0);
+                                    ul_changed = true;
+                                }
+                            });
+
+                            // Fine transform & visual filters
+                            ui.horizontal(|ui| {
+                                ui.label("X:");
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut ul.origin[0])
+                                            .speed(0.05)
+                                            .fixed_decimals(2)
+                                            .suffix("m"),
+                                    )
+                                    .changed()
+                                {
+                                    ul_changed = true;
+                                }
+                                ui.label("Y:");
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut ul.origin[1])
+                                            .speed(0.05)
+                                            .fixed_decimals(2)
+                                            .suffix("m"),
+                                    )
+                                    .changed()
+                                {
+                                    ul_changed = true;
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Rot:");
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut ul.rotation_deg)
+                                            .speed(0.2)
+                                            .range(-180.0..=180.0)
+                                            .fixed_decimals(1)
+                                            .suffix("°"),
+                                    )
+                                    .changed()
+                                {
+                                    ul_changed = true;
+                                }
+                                if ui.checkbox(&mut ul.invert, "Invert").changed() {
+                                    ul_changed = true;
+                                }
+                                if ui.checkbox(&mut ul.grayscale, "Gray").changed() {
+                                    ul_changed = true;
+                                }
+                            });
+
+                            if ul_changed {
+                                self.set_underlay(Some(ul));
+                            }
+                        }
+                    }
                 }
 
                 if let Some(updated) = layer_to_upsert {
@@ -3733,6 +3965,48 @@ impl VizApp {
             ExportScale::Fixed(d) => Some(d),
         };
         let patch = self.source.patch();
+        // Poll async file picker for underlay import
+        if let Some(rx) = &self.underlay_pick_rx {
+            if let Ok(picked) = rx.try_recv() {
+                self.underlay_pick_rx = None;
+                if let Some(path) = picked {
+                    if let Some(parent) = path.parent() {
+                        self.export_last_dir = Some(parent.to_path_buf());
+                    }
+                    let ul = viz_core::PlanUnderlay {
+                        path: path.to_string_lossy().into_owned(),
+                        page: 1,
+                        dpi: 200,
+                        origin: [0.0, 0.0],
+                        scale_x: 0.01,
+                        scale_y: 0.01,
+                        rotation_deg: 0.0,
+                        invert: !self.plan_settings.paper_theme,
+                        grayscale: true,
+                    };
+                    self.underlay_auto_fit_pending = true;
+                    self.set_underlay(Some(ul));
+                }
+            }
+        }
+        // Sync underlay texture with current patch config
+        if let Some((pw, _ph)) = self.underlay_rt.sync(ui.ctx(), patch.underlay.as_ref()) {
+            if self.underlay_auto_fit_pending {
+                self.underlay_auto_fit_pending = false;
+                if let Some(mut ul) = patch.underlay.clone() {
+                    let s = initial_scale_for_stage(pw, patch.stage.width);
+                    ul.scale_x = s;
+                    ul.scale_y = s;
+                    self.set_underlay(Some(ul));
+                }
+            }
+        }
+        let underlay_tex = self.underlay_rt.texture.as_ref().and_then(|t| {
+            self.underlay_rt
+                .image_size()
+                .map(|(w, h)| (t.id(), [w, h]))
+        });
+        let patch = self.source.patch();
         let scenery = self.source.scenery();
         let fixture_models = self.source.fixture_models();
         let resolved = evaluate_fixtures(
@@ -3756,6 +4030,7 @@ impl VizApp {
             self.model_quality,
             insert_entry,
             self.selected_pipe_uid.as_deref(),
+            underlay_tex,
             &mut self.selected_fixtures,
             &mut self.plan_fit_requested,
         ) {
@@ -3921,7 +4196,96 @@ impl VizApp {
                         commit,
                     );
                 }
+                PlanAction::UnderlayCalibratePoints { p1, p2 } => {
+                    let measured = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
+                    self.underlay_calib_dist_m = (measured * 100.0).round() / 100.0;
+                    if self.underlay_calib_dist_m < 0.05 {
+                        self.underlay_calib_dist_m = 10.0;
+                    }
+                    self.underlay_calib_dialog = Some((p1, p2));
+                }
+                PlanAction::UnderlayAlignHorizontal { p1, p2 } => {
+                    if let Some(mut ul) = patch.underlay.clone() {
+                        ul.rotation_deg = align_horizontal_from_two_points(&ul, p1, p2);
+                        self.set_underlay(Some(ul));
+                    }
+                }
+                PlanAction::UnderlaySetOrigin { point } => {
+                    if let Some(mut ul) = patch.underlay.clone() {
+                        ul.origin = shift_origin_to_world_zero(&ul, point);
+                        self.set_underlay(Some(ul));
+                    }
+                }
             }
+        }
+    }
+
+    fn underlay_calibrate_dialog(&mut self, ctx: &egui::Context) {
+        let Some((p1, p2)) = self.underlay_calib_dialog else {
+            return;
+        };
+        let measured = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
+        let mut open = true;
+        let mut apply = false;
+        let mut cancel = false;
+        egui::Window::new("Calibrate Underlay Scale")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(format!("Measured on plan: {measured:.2} m"));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Real distance:");
+                    let r = ui.add(
+                        egui::DragValue::new(&mut self.underlay_calib_dist_m)
+                            .speed(0.05)
+                            .range(0.05..=500.0)
+                            .fixed_decimals(2)
+                            .suffix(" m"),
+                    );
+                    if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        apply = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Axis:");
+                    for ax in [
+                        CalibrateAxis::Uniform,
+                        CalibrateAxis::XOnly,
+                        CalibrateAxis::YOnly,
+                    ] {
+                        ui.selectable_value(&mut self.underlay_calib_axis, ax, ax.label());
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Apply").clicked() {
+                        apply = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if apply {
+            let patch = self.source.patch();
+            if let Some(mut ul) = patch.underlay.clone() {
+                let (sx, sy) = calibrate_scale_from_two_points(
+                    &ul,
+                    p1,
+                    p2,
+                    self.underlay_calib_dist_m,
+                    self.underlay_calib_axis,
+                );
+                ul.scale_x = sx;
+                ul.scale_y = sy;
+                self.set_underlay(Some(ul));
+            }
+            self.underlay_calib_dialog = None;
+        } else if cancel || !open {
+            self.underlay_calib_dialog = None;
         }
     }
 
@@ -4728,6 +5092,7 @@ impl eframe::App for VizApp {
         self.export_svg_dialog(ui.ctx());
         self.gel_picker_dialog(ui.ctx());
         self.symbol_picker_dialog(ui.ctx());
+        self.underlay_calibrate_dialog(ui.ctx());
         // Levels and fast strobes/effects arrive continuously: repaint at ~60 Hz.
         ui.ctx().request_repaint_after(Duration::from_millis(16));
     }

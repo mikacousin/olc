@@ -416,6 +416,7 @@ class CoreApplication(EventDispatcher):
                 catalog=catalog,
                 lighting_pipes=getattr(self.lightshow, "lighting_pipes", ()),
                 plan_layers=getattr(self.lightshow, "plan_layers", ()),
+                plan_underlay=getattr(self.lightshow, "plan_underlay", None),
             )
 
     def _run_viz_action(
@@ -588,6 +589,9 @@ class CoreApplication(EventDispatcher):
         if cmd == "layer_delete":
             return self._run_viz_action(lambda: self._viz_layer_delete(payload))
 
+        if cmd == "underlay_set":
+            return self._run_viz_action(lambda: self._viz_underlay_set(payload))
+
         return {"ok": False, "error": f"Unknown command: {cmd}"}
 
     def _viz_pipe_add(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
@@ -757,6 +761,32 @@ class CoreApplication(EventDispatcher):
         self.lightshow.set_modified()
         self.publish_patch()
         return {"ok": True}
+
+    def _viz_underlay_set(
+        self, payload: dict[str, typing.Any]
+    ) -> dict[str, typing.Any]:
+        """Set or clear the calibrated 2D background underlay."""
+        from olc.show.lightshow import (  # pylint: disable=import-outside-toplevel
+            PlanUnderlay,
+        )
+
+        raw = payload.get("underlay")
+        if raw is None:
+            self.lightshow.plan_underlay = None
+        elif isinstance(raw, dict) and str(raw.get("path") or "").strip():
+            self.lightshow.plan_underlay = PlanUnderlay.from_dict(raw)
+        else:
+            self.lightshow.plan_underlay = None
+        self.lightshow.set_modified()
+        self.publish_patch()
+        return {
+            "ok": True,
+            "underlay": (
+                self.lightshow.plan_underlay.to_dict()
+                if self.lightshow.plan_underlay is not None
+                else None
+            ),
+        }
 
     def _viz_plot_add(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
         """Add a plot-only fixture (no channel) to ``lightshow.plot_fixtures``."""

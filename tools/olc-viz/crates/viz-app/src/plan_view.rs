@@ -281,6 +281,14 @@ pub struct DragPipeState {
     pub cur_z: f32,
 }
 
+/// Interactive calibration workflow for the 2D background underlay.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UnderlayCalibMode {
+    CalibrateScale { p1: Option<[f32; 2]> },
+    AlignHorizontal { p1: Option<[f32; 2]> },
+    SetOrigin,
+}
+
 /// Ephemeral interaction state for dragging, focusing, inserting, numbering, and measuring in 2D.
 #[derive(Debug, Clone)]
 pub struct PlanInteractionState {
@@ -303,6 +311,8 @@ pub struct PlanInteractionState {
     pub number_order: AutoNumberOrder,
     /// Last hovered 2D world coordinates inside the plan canvas (for rulers & status bar).
     pub hover_world: Option<[f32; 2]>,
+    /// Active interactive underlay calibration step (overrides normal tool clicks).
+    pub underlay_calib: Option<UnderlayCalibMode>,
     /// Cached 2D GDTF footprints keyed by `(gdtf_id, projection_idx)`.
     pub footprint_cache: HashMap<(String, u8), Option<ModelFootprint2D>>,
 }
@@ -328,6 +338,7 @@ impl Default for PlanInteractionState {
             number_skip_occupied: true,
             number_order: AutoNumberOrder::LeftToRight,
             hover_world: None,
+            underlay_calib: None,
             footprint_cache: HashMap::new(),
         }
     }
@@ -371,6 +382,17 @@ pub enum PlanAction {
         y: f32,
         z: f32,
         commit: bool,
+    },
+    UnderlayCalibratePoints {
+        p1: [f32; 2],
+        p2: [f32; 2],
+    },
+    UnderlayAlignHorizontal {
+        p1: [f32; 2],
+        p2: [f32; 2],
+    },
+    UnderlaySetOrigin {
+        point: [f32; 2],
     },
 }
 
@@ -1911,6 +1933,7 @@ pub fn show_plan_2d(
     model_quality: FixtureModelQuality,
     insert_entry: Option<&CatalogEntry>,
     selected_pipe: Option<&str>,
+    underlay_tex: Option<(egui::TextureId, [u32; 2])>,
     selected_fixtures: &mut Vec<String>,
     fit_requested: &mut bool,
 ) -> Option<PlanAction> {
@@ -1980,6 +2003,7 @@ pub fn show_plan_2d(
             .or_else(|| layer_states.get(viz_core::LAYER_LIGHTING).copied())
             .unwrap_or(default_layer_st)
     };
+    let underlay_st = get_layer_state(viz_core::LAYER_UNDERLAY);
     let stage_st = get_layer_state(viz_core::LAYER_STAGE);
     let scenery_st = get_layer_state(viz_core::LAYER_SCENERY);
     let rigging_st = get_layer_state(viz_core::LAYER_RIGGING);
@@ -2055,7 +2079,9 @@ pub fn show_plan_2d(
             )
         });
         if esc_pressed {
-            if state.insert_anchor.is_some() {
+            if state.underlay_calib.is_some() {
+                state.underlay_calib = None;
+            } else if state.insert_anchor.is_some() {
                 state.insert_anchor = None;
             } else if state.focus_spread_anchor.is_some() {
                 state.focus_spread_anchor = None;
@@ -2094,6 +2120,36 @@ pub fn show_plan_2d(
         || (space_held && response.dragged_by(egui::PointerButton::Primary))
     {
         camera.pan_px(response.drag_delta());
+    } else if let Some(calib) = state.underlay_calib {
+        if response.clicked_by(egui::PointerButton::Secondary) {
+            state.underlay_calib = None;
+        } else if response.clicked_by(egui::PointerButton::Primary) {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let pt = camera.screen_to_world(pos, rect);
+                match calib {
+                    UnderlayCalibMode::SetOrigin => {
+                        state.underlay_calib = None;
+                        action = Some(PlanAction::UnderlaySetOrigin { point: pt });
+                    }
+                    UnderlayCalibMode::CalibrateScale { p1: None } => {
+                        state.underlay_calib =
+                            Some(UnderlayCalibMode::CalibrateScale { p1: Some(pt) });
+                    }
+                    UnderlayCalibMode::CalibrateScale { p1: Some(p1) } => {
+                        state.underlay_calib = None;
+                        action = Some(PlanAction::UnderlayCalibratePoints { p1, p2: pt });
+                    }
+                    UnderlayCalibMode::AlignHorizontal { p1: None } => {
+                        state.underlay_calib =
+                            Some(UnderlayCalibMode::AlignHorizontal { p1: Some(pt) });
+                    }
+                    UnderlayCalibMode::AlignHorizontal { p1: Some(p1) } => {
+                        state.underlay_calib = None;
+                        action = Some(PlanAction::UnderlayAlignHorizontal { p1, p2: pt });
+                    }
+                }
+            }
+        }
     } else {
         match settings.tool {
             PlanTool::SelectMove => {
@@ -2670,6 +2726,37 @@ pub fn show_plan_2d(
     let pal = PlanPalette::for_theme(settings.paper_theme);
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, pal.bg);
+
+    // 0. Calibrated background underlay (PDF / PNG / JPG) on the `underlay` layer
+    if proj == PlanProjection::Top && underlay_st.visible {
+        if let (Some(ul), Some((tex_id, [pw, ph]))) = (patch.underlay.as_ref(), underlay_tex) {
+            let corners = crate::underlay::underlay_corners_world(ul, pw, ph);
+            let sc: [egui::Pos2; 4] = [
+                camera.world_to_screen(corners[0], rect),
+                camera.world_to_screen(corners[1], rect),
+                camera.world_to_screen(corners[2], rect),
+                camera.world_to_screen(corners[3], rect),
+            ];
+            let alpha = (underlay_st.alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+            let tint = egui::Color32::from_white_alpha(alpha);
+            let uvs = [
+                egui::pos2(0.0, 0.0),
+                egui::pos2(1.0, 0.0),
+                egui::pos2(1.0, 1.0),
+                egui::pos2(0.0, 1.0),
+            ];
+            let mut mesh = egui::Mesh::with_texture(tex_id);
+            for i in 0..4 {
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: sc[i],
+                    uv: uvs[i],
+                    color: tint,
+                });
+            }
+            mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+            painter.add(egui::Shape::mesh(mesh));
+        }
+    }
 
     // 1. Stage outline & metric grid (respects Stage & Grid layer visibility & opacity)
     if stage_st.visible {
@@ -3692,6 +3779,52 @@ pub fn show_plan_2d(
                     &pal,
                 );
             }
+        }
+    }
+
+    // 6b. Underlay calibration interactive guide & HUD
+    if let Some(calib) = state.underlay_calib {
+        let accent = egui::Color32::from_rgb(55, 200, 225);
+        if let Some(hp) = hover_pos.filter(|p| rect.contains(*p)) {
+            let cur_w = camera.screen_to_world(hp, rect);
+            let ch_stroke = egui::Stroke::new(1.2, accent);
+            painter.line_segment(
+                [hp + egui::vec2(-10.0, 0.0), hp + egui::vec2(10.0, 0.0)],
+                ch_stroke,
+            );
+            painter.line_segment(
+                [hp + egui::vec2(0.0, -10.0), hp + egui::vec2(0.0, 10.0)],
+                ch_stroke,
+            );
+            let hud_text = match calib {
+                UnderlayCalibMode::SetOrigin => {
+                    format!(
+                        "Click stage origin (0,0) · ({:.2}, {:.2})  [Esc]",
+                        cur_w[0], cur_w[1]
+                    )
+                }
+                UnderlayCalibMode::CalibrateScale { p1: None } => {
+                    "Calibrate 1/2: click start of known dimension  [Esc]".to_string()
+                }
+                UnderlayCalibMode::CalibrateScale { p1: Some(p1) } => {
+                    let s1 = camera.world_to_screen(p1, rect);
+                    draw_dashed_line(&painter, s1, hp, egui::Stroke::new(1.8, accent), 6.0, 4.0);
+                    painter.circle_filled(s1, 4.0, accent);
+                    let d = (cur_w[0] - p1[0]).hypot(cur_w[1] - p1[1]);
+                    format!("Calibrate 2/2: {d:.2} m measured  [Esc]")
+                }
+                UnderlayCalibMode::AlignHorizontal { p1: None } => {
+                    "Align Horiz 1/2: click 1st point on horizontal line  [Esc]".to_string()
+                }
+                UnderlayCalibMode::AlignHorizontal { p1: Some(p1) } => {
+                    let s1 = camera.world_to_screen(p1, rect);
+                    draw_dashed_line(&painter, s1, hp, egui::Stroke::new(1.8, accent), 6.0, 4.0);
+                    painter.circle_filled(s1, 4.0, accent);
+                    let ang = (cur_w[1] - p1[1]).atan2(cur_w[0] - p1[0]).to_degrees();
+                    format!("Align Horiz 2/2: {ang:+.1}°  [Esc]")
+                }
+            };
+            draw_cursor_hud(&painter, hp + egui::vec2(14.0, -14.0), hud_text, accent, &pal);
         }
     }
 

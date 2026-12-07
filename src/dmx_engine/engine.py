@@ -261,6 +261,7 @@ class CoreEngine:  # pylint: disable=too-many-instance-attributes,too-many-branc
         catalog: Iterable[Any] = (),
         lighting_pipes: Iterable[Any] = (),
         plan_layers: Iterable[Any] = (),
+        plan_underlay: object = None,
     ) -> None:
         """Publish a new patch snapshot for external viewers.
 
@@ -276,6 +277,7 @@ class CoreEngine:  # pylint: disable=too-many-instance-attributes,too-many-branc
                 catalog=catalog,
                 lighting_pipes=lighting_pipes,
                 plan_layers=plan_layers,
+                plan_underlay=plan_underlay,
             )
 
     def get_virtual_viz_routes(

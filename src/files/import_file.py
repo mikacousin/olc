@@ -203,6 +203,7 @@ class ImportFile:
         self.data.import_plot_fixtures()
         self.data.import_lighting_pipes()
         self.data.import_plan_layers()
+        self.data.import_plan_underlay()
         self.data.import_gobo_library()
         self._do_import_curves()
         if self.file_type is FileType.OLC:

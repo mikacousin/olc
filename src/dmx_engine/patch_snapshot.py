@@ -295,6 +295,7 @@ def build_snapshot(
     catalog: Iterable[Any] = (),
     lighting_pipes: Iterable[Any] = (),
     plan_layers: Iterable[Any] = (),
+    plan_underlay: object = None,
 ) -> bytes:
     """Serialize patched and virtual-preview devices into snapshot JSON (UTF-8)."""
     dev_list = list(devices)
@@ -324,6 +325,17 @@ def build_snapshot(
     ]
     if layer_rows:
         payload["layers"] = layer_rows
+    if plan_underlay is not None:
+        to_dict = getattr(plan_underlay, "to_dict", None)
+        underlay_dict: dict[str, Any] | None = None
+        if callable(to_dict):
+            raw_ul = to_dict()
+            if isinstance(raw_ul, dict):
+                underlay_dict = dict(raw_ul)
+        elif isinstance(plan_underlay, dict):
+            underlay_dict = dict(plan_underlay)
+        if underlay_dict and underlay_dict.get("path"):
+            payload["underlay"] = underlay_dict
     cat_rows = [_catalog_row(fdef) for fdef in catalog]
     if cat_rows:
         payload["catalog"] = cat_rows
@@ -382,6 +394,7 @@ class PatchSnapshotServer:
         catalog: Iterable[Any] = (),
         lighting_pipes: Iterable[Any] = (),
         plan_layers: Iterable[Any] = (),
+        plan_underlay: object = None,
     ) -> int:
         """Rebuild the snapshot from current devices and stage; return version."""
         dev_list = list(devices)
@@ -407,6 +420,7 @@ class PatchSnapshotServer:
                 catalog=catalog,
                 lighting_pipes=lighting_pipes,
                 plan_layers=plan_layers,
+                plan_underlay=plan_underlay,
             ),
         )
         return version

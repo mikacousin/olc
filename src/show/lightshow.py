@@ -333,6 +333,55 @@ def default_plan_layers() -> list[PlanLayer]:
     ]
 
 
+@dataclass
+class PlanUnderlay:
+    """Calibrated 2D background underlay (PDF, PNG or JPEG)."""
+
+    path: str = ""
+    page: int = 1
+    dpi: int = 200
+    origin: tuple[float, float] = (0.0, 0.0)
+    scale_x: float = 0.01
+    scale_y: float = 0.01
+    rotation_deg: float = 0.0
+    invert: bool = False
+    grayscale: bool = False
+
+    def to_dict(self) -> dict[str, typing.Any]:
+        """Serialize plan underlay to a JSON-compatible dictionary."""
+        return {
+            "path": str(self.path),
+            "page": max(1, int(self.page)),
+            "dpi": max(72, min(600, int(self.dpi))),
+            "origin": [float(self.origin[0]), float(self.origin[1])],
+            "scale_x": max(1e-6, float(self.scale_x)),
+            "scale_y": max(1e-6, float(self.scale_y)),
+            "rotation_deg": max(-180.0, min(180.0, float(self.rotation_deg))),
+            "invert": bool(self.invert),
+            "grayscale": bool(self.grayscale),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, typing.Any]) -> PlanUnderlay:
+        """Deserialize plan underlay from a dictionary."""
+        raw_origin = data.get("origin")
+        if isinstance(raw_origin, (list, tuple)) and len(raw_origin) == 2:
+            origin = (float(raw_origin[0]), float(raw_origin[1]))
+        else:
+            origin = (0.0, 0.0)
+        return cls(
+            path=str(data.get("path", "")),
+            page=max(1, int(data.get("page", 1))),
+            dpi=max(72, min(600, int(data.get("dpi", 200)))),
+            origin=origin,
+            scale_x=max(1e-6, float(data.get("scale_x", 0.01))),
+            scale_y=max(1e-6, float(data.get("scale_y", 0.01))),
+            rotation_deg=max(-180.0, min(180.0, float(data.get("rotation_deg", 0.0)))),
+            invert=bool(data.get("invert", False)),
+            grayscale=bool(data.get("grayscale", False)),
+        )
+
+
 def default_workspace() -> dict[str, typing.Any]:
     """Return default workspace configuration dictionary."""
     return {
@@ -372,6 +421,7 @@ class LightShow(ShowFile):
     plot_fixtures: list[PlotFixture]
     lighting_pipes: list[LightingPipe]
     plan_layers: list[PlanLayer]
+    plan_underlay: PlanUnderlay | None
     title: str
     home_preset: float | None
 
@@ -384,6 +434,7 @@ class LightShow(ShowFile):
         self.plot_fixtures = []
         self.lighting_pipes = []
         self.plan_layers = []
+        self.plan_underlay = None
         self.title = ""
         self.home_preset = None
         lightshow_type = typing.cast("olc.show.lightshow.LightShow", self)
@@ -485,6 +536,7 @@ class LightShow(ShowFile):
         self.plot_fixtures = []
         self.lighting_pipes = []
         self.plan_layers = []
+        self.plan_underlay = None
         self.fixture_library = populate_builtin_library()
         self.gobo_library.clear()
         del self.main_playback.steps[1:]

@@ -1718,6 +1718,7 @@ mod tests {
             catalog: Vec::new(),
             pipes: Vec::new(),
             layers: Vec::new(),
+            underlay: None,
             fixtures: vec![
                 Fixture {
                     id: "1".into(),

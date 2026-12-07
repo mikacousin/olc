@@ -1036,6 +1036,56 @@ impl LightingPipe {
     }
 }
 
+fn default_underlay_page() -> u32 {
+    1
+}
+
+fn default_underlay_dpi() -> u32 {
+    200
+}
+
+fn default_underlay_scale() -> f32 {
+    0.01
+}
+
+/// Calibrated 2D background underlay (PDF page, PNG or JPEG) rendered on the `underlay` layer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanUnderlay {
+    pub path: String,
+    #[serde(default = "default_underlay_page")]
+    pub page: u32,
+    #[serde(default = "default_underlay_dpi")]
+    pub dpi: u32,
+    #[serde(default)]
+    pub origin: [f32; 2],
+    #[serde(default = "default_underlay_scale")]
+    pub scale_x: f32,
+    #[serde(default = "default_underlay_scale")]
+    pub scale_y: f32,
+    #[serde(default)]
+    pub rotation_deg: f32,
+    #[serde(default)]
+    pub invert: bool,
+    #[serde(default)]
+    pub grayscale: bool,
+}
+
+impl Default for PlanUnderlay {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            page: 1,
+            dpi: 200,
+            origin: [0.0, 0.0],
+            scale_x: 0.01,
+            scale_y: 0.01,
+            rotation_deg: 0.0,
+            invert: false,
+            grayscale: false,
+        }
+    }
+}
+
 /// Complete versioned patch received from OLC (stage + fixtures).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Patch {
@@ -1051,6 +1101,8 @@ pub struct Patch {
     pub pipes: Vec<LightingPipe>,
     #[serde(default)]
     pub layers: Vec<PlanLayer>,
+    #[serde(default)]
+    pub underlay: Option<PlanUnderlay>,
 }
 
 impl Patch {
