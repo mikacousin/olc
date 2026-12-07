@@ -403,8 +403,19 @@ class Application(Gtk.Application):
         )
 
         filter_text = Gtk.FileFilter()
+        filter_text.set_name(_("Supported Files"))
+        filter_text.add_pattern("*.[Oo][Ll][Cc]")
+        filter_text.add_pattern("*.[Mm][Vv][Rr]")
+        filter_text.add_pattern("*.[Ee][Ss][Ff]3[Dd]")
+        filter_text.add_pattern("*.[Ee][Ss][Ff]2")
+        open_dialog.add_filter(filter_text)
+        filter_text = Gtk.FileFilter()
         filter_text.set_name(_("OLC Files"))
         filter_text.add_pattern("*.[Oo][Ll][Cc]")
+        open_dialog.add_filter(filter_text)
+        filter_text = Gtk.FileFilter()
+        filter_text.set_name(_("MVR Files"))
+        filter_text.add_pattern("*.[Mm][Vv][Rr]")
         open_dialog.add_filter(filter_text)
         filter_text = Gtk.FileFilter()
         filter_text.set_name(_("ETC Eos Files"))
@@ -441,6 +452,18 @@ class Application(Gtk.Application):
             _("Cancel"),
         )
         filter_text = Gtk.FileFilter()
+        filter_text.set_name(_("Supported Files"))
+        filter_text.add_pattern("*.[Mm][Vv][Rr]")
+        filter_text.add_pattern("*.[Oo][Ll][Cc]")
+        filter_text.add_pattern("*.[Aa][Ss][Cc]")
+        filter_text.add_pattern("*.[Ee][Ss][Ff]3[Dd]")
+        filter_text.add_pattern("*.[Ee][Ss][Ff]2")
+        open_dialog.add_filter(filter_text)
+        filter_text = Gtk.FileFilter()
+        filter_text.set_name(_("MVR Files"))
+        filter_text.add_pattern("*.[Mm][Vv][Rr]")
+        open_dialog.add_filter(filter_text)
+        filter_text = Gtk.FileFilter()
         filter_text.set_name(_("ASCII Files"))
         filter_text.add_pattern("*.[Aa][Ss][Cc]")
         open_dialog.add_filter(filter_text)
@@ -452,11 +475,6 @@ class Application(Gtk.Application):
         filter_text = Gtk.FileFilter()
         filter_text.set_name(_("OLC Files"))
         filter_text.add_pattern("*.[Oo][Ll][Cc]")
-        open_dialog.add_filter(filter_text)
-        filter_text = Gtk.FileFilter()
-        filter_text.set_name(_("ETC Eos Files"))
-        filter_text.add_pattern("*.[Ee][Ss][Ff]3[Dd]")
-        filter_text.add_pattern("*.[Ee][Ss][Ff]2")
         open_dialog.add_filter(filter_text)
         filter_text = Gtk.FileFilter()
         filter_text.set_name(_("All Files"))
@@ -471,9 +489,7 @@ class Application(Gtk.Application):
             if filename is None:
                 open_dialog.destroy()
                 return
-            extension = "".join(
-                [s for s in pathlib.Path(filename).suffixes if " " not in s]
-            ).lower()
+            extension = pathlib.Path(filename).suffix.lower()
             if extension == ".asc":
                 file_type = FileType.ASCII
             elif extension in (".esf3d", ".esf2"):
