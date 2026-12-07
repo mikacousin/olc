@@ -613,6 +613,35 @@ impl VizApp {
                                     .fixed_decimals(1)
                                     .suffix(" m"),
                             );
+                            ui.label("Angle:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.plan_state.pipe_insert_angle_deg)
+                                    .speed(1.0)
+                                    .range(-180.0..=180.0)
+                                    .fixed_decimals(0)
+                                    .suffix("°"),
+                            );
+                            if ui
+                                .selectable_label(
+                                    self.plan_state.pipe_insert_angle_deg.abs() < 0.5,
+                                    "0°",
+                                )
+                                .on_hover_text("Cour-Jardin (X)")
+                                .clicked()
+                            {
+                                self.plan_state.pipe_insert_angle_deg = 0.0;
+                            }
+                            if ui
+                                .selectable_label(
+                                    (self.plan_state.pipe_insert_angle_deg.abs() - 90.0).abs()
+                                        < 0.5,
+                                    "90°",
+                                )
+                                .on_hover_text("Face-Lointain (Y)")
+                                .clicked()
+                            {
+                                self.plan_state.pipe_insert_angle_deg = 90.0;
+                            }
                         }
                         ui.separator();
                         ui.label("Z:");
@@ -1943,10 +1972,17 @@ impl VizApp {
                     }
                     ui.strong(format!("Pipe: {}", pipe.name));
                     ui.add_space(4.0);
-                    let mut z = pipe.z;
-                    let mut y = pipe.y;
-                    let mut x_min = pipe.x_min;
-                    let mut x_max = pipe.x_max;
+                    let mut p0 = pipe.p0();
+                    let mut p1 = pipe.p1();
+                    let orig_center = pipe.center();
+                    let mut cx = orig_center[0];
+                    let mut cy = orig_center[1];
+                    let mut len_2d = pipe.length_2d().max(0.1);
+                    let mut ang_deg = pipe.angle_deg();
+                    let mut z1 = p0[2];
+                    let mut z2 = p1[2];
+                    let z_was_flat = (z2 - z1).abs() <= 1e-3;
+                    let mut geom_changed = false;
                     let mut changed = false;
                     let mut commit = false;
                     egui::Grid::new("pipe_oip_grid")
@@ -1964,61 +2000,110 @@ impl VizApp {
                             }
                             ui.end_row();
 
-                            ui.label("Z:");
-                            let zr = ui.add(
-                                egui::DragValue::new(&mut z)
-                                    .speed(0.05)
-                                    .range(0.0..=15.0)
-                                    .fixed_decimals(2)
-                                    .suffix(" m"),
-                            );
-                            if zr.changed() {
-                                changed = true;
-                            }
-                            if zr.drag_stopped() || zr.lost_focus() {
-                                commit = true;
-                            }
-                            ui.end_row();
-
-                            ui.label("Y:");
-                            let yr = ui.add(
-                                egui::DragValue::new(&mut y)
-                                    .speed(0.05)
-                                    .range(-25.0..=25.0)
-                                    .fixed_decimals(2)
-                                    .suffix(" m"),
-                            );
-                            if yr.changed() {
-                                changed = true;
-                            }
-                            if yr.drag_stopped() || yr.lost_focus() {
-                                commit = true;
-                            }
-                            ui.end_row();
-
-                            ui.label("X span:");
+                            ui.label("Center:");
                             ui.horizontal(|ui| {
-                                let r0 = ui.add(
-                                    egui::DragValue::new(&mut x_min)
-                                        .speed(0.1)
-                                        .range(-25.0..=25.0)
-                                        .fixed_decimals(1),
+                                let rx = ui.add(
+                                    egui::DragValue::new(&mut cx)
+                                        .speed(0.05)
+                                        .range(-40.0..=40.0)
+                                        .fixed_decimals(2)
+                                        .prefix("X:"),
                                 );
-                                ui.label("..");
-                                let r1 = ui.add(
-                                    egui::DragValue::new(&mut x_max)
-                                        .speed(0.1)
-                                        .range(-25.0..=25.0)
-                                        .fixed_decimals(1)
-                                        .suffix(" m"),
+                                let ry = ui.add(
+                                    egui::DragValue::new(&mut cy)
+                                        .speed(0.05)
+                                        .range(-40.0..=40.0)
+                                        .fixed_decimals(2)
+                                        .prefix("Y:"),
                                 );
-                                if r0.changed() || r1.changed() {
+                                if rx.changed() || ry.changed() {
+                                    geom_changed = true;
                                     changed = true;
                                 }
-                                if r0.drag_stopped()
-                                    || r0.lost_focus()
-                                    || r1.drag_stopped()
-                                    || r1.lost_focus()
+                                if rx.drag_stopped()
+                                    || rx.lost_focus()
+                                    || ry.drag_stopped()
+                                    || ry.lost_focus()
+                                {
+                                    commit = true;
+                                }
+                            });
+                            ui.end_row();
+
+                            ui.label("Length:");
+                            let lr = ui.add(
+                                egui::DragValue::new(&mut len_2d)
+                                    .speed(0.1)
+                                    .range(0.3..=60.0)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                            if lr.changed() {
+                                geom_changed = true;
+                                changed = true;
+                            }
+                            if lr.drag_stopped() || lr.lost_focus() {
+                                commit = true;
+                            }
+                            ui.end_row();
+
+                            ui.label("Angle:");
+                            ui.horizontal(|ui| {
+                                let ar = ui.add(
+                                    egui::DragValue::new(&mut ang_deg)
+                                        .speed(1.0)
+                                        .range(-180.0..=180.0)
+                                        .fixed_decimals(1)
+                                        .suffix("°"),
+                                );
+                                if ar.changed() {
+                                    geom_changed = true;
+                                    changed = true;
+                                }
+                                if ar.drag_stopped() || ar.lost_focus() {
+                                    commit = true;
+                                }
+                                for (lbl, preset) in [("0°", 0.0_f32), ("90°", 90.0), ("45°", 45.0)]
+                                {
+                                    if ui.small_button(lbl).clicked() {
+                                        ang_deg = preset;
+                                        geom_changed = true;
+                                        changed = true;
+                                        commit = true;
+                                    }
+                                }
+                            });
+                            ui.end_row();
+
+                            ui.label("Z / Z2:");
+                            ui.horizontal(|ui| {
+                                let zr1 = ui.add(
+                                    egui::DragValue::new(&mut z1)
+                                        .speed(0.05)
+                                        .range(0.0..=25.0)
+                                        .fixed_decimals(2)
+                                        .suffix(" m"),
+                                );
+                                if zr1.changed() {
+                                    if z_was_flat {
+                                        z2 = z1;
+                                    }
+                                    changed = true;
+                                }
+                                let zr2 = ui.add(
+                                    egui::DragValue::new(&mut z2)
+                                        .speed(0.05)
+                                        .range(0.0..=25.0)
+                                        .fixed_decimals(2)
+                                        .suffix(" m"),
+                                );
+                                if zr2.changed() {
+                                    changed = true;
+                                }
+                                if zr1.drag_stopped()
+                                    || zr1.lost_focus()
+                                    || zr2.drag_stopped()
+                                    || zr2.lost_focus()
                                 {
                                     commit = true;
                                 }
@@ -2063,6 +2148,8 @@ impl VizApp {
                                     x_max: None,
                                     y: None,
                                     z: None,
+                                    y2: None,
+                                    z2: None,
                                     layer: Some(stored),
                                     move_fixtures: false,
                                     commit: true,
@@ -2077,10 +2164,9 @@ impl VizApp {
                                 .fixtures
                                 .iter()
                                 .filter(|f| {
-                                    f.position.x >= pipe.x_min - 0.5
-                                        && f.position.x <= pipe.x_max + 0.5
-                                        && (f.position.y - pipe.y).abs() <= 0.35
-                                        && (f.position.z - pipe.z).abs() <= 0.45
+                                    let (_, cz, dist_xy, _) =
+                                        pipe.project_point_2d([f.position.x, f.position.y]);
+                                    dist_xy <= 0.40 && (f.position.z - cz).abs() <= 0.45
                                 })
                                 .map(|f| f.id.clone())
                                 .collect();
@@ -2092,23 +2178,30 @@ impl VizApp {
                             self.pipe_synced_uid = None;
                         }
                     });
+                    if geom_changed {
+                        let rad = ang_deg.to_radians();
+                        let half = len_2d * 0.5;
+                        let dx = half * rad.cos();
+                        let dy = half * rad.sin();
+                        p0 = [cx - dx, cy - dy, z1];
+                        p1 = [cx + dx, cy + dy, z2];
+                    } else {
+                        p0[2] = z1;
+                        p1[2] = z2;
+                    }
                     if changed || commit {
-                        self.source.apply_pipe_local(
-                            &pipe.uid,
-                            x_min,
-                            x_max,
-                            y,
-                            z,
-                            self.pipe_move_fixtures,
-                        );
+                        self.source
+                            .apply_pipe_local(&pipe.uid, p0, p1, self.pipe_move_fixtures);
                         self.send_throttled(
                             VizCommand::PipeUpdate {
                                 uid: pipe.uid,
                                 name: Some(self.pipe_name_buf.clone()),
-                                x_min: Some(x_min),
-                                x_max: Some(x_max),
-                                y: Some(y),
-                                z: Some(z),
+                                x_min: Some(p0[0]),
+                                x_max: Some(p1[0]),
+                                y: Some(p0[1]),
+                                z: Some(p0[2]),
+                                y2: Some(p1[1]),
+                                z2: Some(p1[2]),
                                 layer: None,
                                 move_fixtures: self.pipe_move_fixtures,
                                 commit,
@@ -4313,14 +4406,16 @@ impl VizApp {
                         });
                     }
                 }
-                PlanAction::InsertPipe { x_min, x_max, y, z } => {
+                PlanAction::InsertPipe { p0, p1 } => {
                     let idx = patch.pipes.len() + 1;
                     self.source.send_command(VizCommand::PipeAdd {
                         name: Some(format!("Pipe {idx}")),
-                        x_min,
-                        x_max,
-                        y,
-                        z,
+                        x_min: p0[0],
+                        x_max: p1[0],
+                        y: p0[1],
+                        z: p0[2],
+                        y2: ((p1[1] - p0[1]).abs() > 1e-4).then_some(p1[1]),
+                        z2: ((p1[2] - p0[2]).abs() > 1e-4).then_some(p1[2]),
                         layer: self.active_layer_for_new_fixture(),
                     });
                     self.plan_settings.show_pipes = true;
@@ -4362,29 +4457,23 @@ impl VizApp {
                 }
                 PlanAction::MovePipe {
                     uid,
-                    x_min,
-                    x_max,
-                    y,
-                    z,
+                    p0,
+                    p1,
                     commit,
                 } => {
                     self.selected_pipe_uid = Some(uid.clone());
-                    self.source.apply_pipe_local(
-                        &uid,
-                        x_min,
-                        x_max,
-                        y,
-                        z,
-                        self.pipe_move_fixtures,
-                    );
+                    self.source
+                        .apply_pipe_local(&uid, p0, p1, self.pipe_move_fixtures);
                     self.send_throttled(
                         VizCommand::PipeUpdate {
                             uid,
                             name: None,
-                            x_min: Some(x_min),
-                            x_max: Some(x_max),
-                            y: Some(y),
-                            z: Some(z),
+                            x_min: Some(p0[0]),
+                            x_max: Some(p1[0]),
+                            y: Some(p0[1]),
+                            z: Some(p0[2]),
+                            y2: Some(p1[1]),
+                            z2: Some(p1[2]),
                             layer: None,
                             move_fixtures: self.pipe_move_fixtures,
                             commit,

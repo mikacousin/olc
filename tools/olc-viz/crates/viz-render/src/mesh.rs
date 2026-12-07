@@ -359,7 +359,7 @@ pub fn build_fixtures_mesh(
 }
 
 /// Build procedural triangles only for the specified fixture indices (fallback path).
-/// Append 3D metallic aluminum tubes for overhead lighting pipes.
+/// Append 3D metallic aluminum tubes for lighting pipes / trusses at any 2D or 3D angle.
 pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::LightingPipe]) {
     const SIDES: usize = 8;
     let body_color = [0.60, 0.63, 0.68];
@@ -371,33 +371,59 @@ pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::Lighti
         [0.0, 0.0, 0.0, 1.0],
     ];
     for pipe in pipes {
-        let x0 = pipe.x_min.min(pipe.x_max);
-        let x1 = pipe.x_min.max(pipe.x_max);
-        if (x1 - x0) < 0.05 {
+        let mut c0 = pipe.p0();
+        let mut c1 = pipe.p1();
+        let dir = [c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]];
+        let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+        if len < 0.05 {
             continue;
         }
+        let d = [dir[0] / len, dir[1] / len, dir[2] / len];
+        // Slight vertical offset (+0.08m) for horizontal overhead pipes so clamps sit cleanly on bar
+        if d[2].abs() < 0.85 {
+            c0[2] += 0.08;
+            c1[2] += 0.08;
+        }
+        let up_ref = if d[2].abs() < 0.9 {
+            [0.0, 0.0, 1.0]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        // u = normalize(cross(d, up_ref))
+        let ux = d[1] * up_ref[2] - d[2] * up_ref[1];
+        let uy = d[2] * up_ref[0] - d[0] * up_ref[2];
+        let uz = d[0] * up_ref[1] - d[1] * up_ref[0];
+        let ulen = (ux * ux + uy * uy + uz * uz).sqrt().max(1e-6);
+        let u = [ux / ulen, uy / ulen, uz / ulen];
+        // v = cross(u, d)
+        let v = [
+            u[1] * d[2] - u[2] * d[1],
+            u[2] * d[0] - u[0] * d[2],
+            u[0] * d[1] - u[1] * d[0],
+        ];
         let r = (pipe.diameter * 0.5).clamp(0.015, 0.20);
-        let cy = pipe.y;
-        let cz = pipe.z + 0.08;
-        let ring = |x: f32, i: usize| -> [f32; 3] {
+        let ring = |center: [f32; 3], i: usize| -> [f32; 3] {
             let a = (i as f32 / SIDES as f32) * std::f32::consts::TAU;
-            [x, cy + r * a.cos(), cz + r * a.sin()]
+            let ca = a.cos() * r;
+            let sa = a.sin() * r;
+            [
+                center[0] + u[0] * ca + v[0] * sa,
+                center[1] + u[1] * ca + v[1] * sa,
+                center[2] + u[2] * ca + v[2] * sa,
+            ]
         };
         for i in 0..SIDES {
             let j = (i + 1) % SIDES;
-            let p00 = ring(x0, i);
-            let p01 = ring(x0, j);
-            let p11 = ring(x1, j);
-            let p10 = ring(x1, i);
+            let p00 = ring(c0, i);
+            let p01 = ring(c0, j);
+            let p11 = ring(c1, j);
+            let p10 = ring(c1, i);
             push_quad(out, ident, p00, p10, p11, p01, body_color, 0.0);
         }
-        // End caps
-        let c0 = [x0, cy, cz];
-        let c1 = [x1, cy, cz];
         for i in 0..SIDES {
             let j = (i + 1) % SIDES;
-            push_tri(out, ident, c0, ring(x0, j), ring(x0, i), cap_color, 0.0);
-            push_tri(out, ident, c1, ring(x1, i), ring(x1, j), cap_color, 0.0);
+            push_tri(out, ident, c0, ring(c0, j), ring(c0, i), cap_color, 0.0);
+            push_tri(out, ident, c1, ring(c1, i), ring(c1, j), cap_color, 0.0);
         }
     }
 }

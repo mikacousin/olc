@@ -546,7 +546,7 @@ def _build_truss_pipes(
     dx: float,
     dy: float,
 ) -> list[dict[str, typing.Any]]:
-    """Convert MVR `<Truss>` / `<Support>` elements into `LightingPipe` dicts."""
+    """Convert MVR `<Truss>` / `<Support>` nodes into oriented `LightingPipe` dicts."""
     zip_lookup = {name.lower(): name for name in zf.namelist()}
     out: list[dict[str, typing.Any]] = []
     for idx, tr in enumerate(trusses, start=1):
@@ -554,8 +554,8 @@ def _build_truss_pipes(
         cx = pos[0] + dx
         cy = pos[1] + dy
         cz = max(0.0, pos[2])
-        min_x = float("inf")
-        max_x = float("-inf")
+        # Collect world vertices to find principal axis along the truss's local u/v/w
+        pts: list[list[float]] = []
         for geom_mat, fn in tr.geoms:
             if not fn.lower().endswith(".glb"):
                 continue
@@ -566,17 +566,61 @@ def _build_truss_pipes(
                 continue
             for prim in decode_glb(zf.read(zip_key)):
                 for v in prim.vertices:
-                    wp = _apply_mvr_mat_to_point(geom_mat, v, dx, dy)
-                    min_x = min(min_x, wp[0])
-                    max_x = max(max_x, wp[0])
-        if not math.isfinite(min_x) or (max_x - min_x) < 0.3:
-            min_x, max_x = cx - 4.0, cx + 4.0
+                    pts.append(_apply_mvr_mat_to_point(geom_mat, v, dx, dy))
+
+        u_col, v_col, w_col, _ = tr.mat
+        axes = []
+        for ax in (u_col, v_col, w_col):
+            mag = math.sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2])
+            if mag > 1e-5:
+                axes.append((ax[0] / mag, ax[1] / mag, ax[2] / mag))
+        if not axes:
+            axes = [(1.0, 0.0, 0.0)]
+
+        if pts:
+            mx = sum(p[0] for p in pts) / len(pts)
+            my = sum(p[1] for p in pts) / len(pts)
+            mz = max(0.0, sum(p[2] for p in pts) / len(pts))
+            best_axis = axes[0]
+            best_span = -1.0
+            best_lo, best_hi = -4.0, 4.0
+            for ax in axes:
+                projs = [
+                    (p[0] - mx) * ax[0] + (p[1] - my) * ax[1] + (p[2] - mz) * ax[2]
+                    for p in pts
+                ]
+                lo, hi = min(projs), max(projs)
+                if hi - lo > best_span:
+                    best_span = hi - lo
+                    best_axis = ax
+                    best_lo, best_hi = lo, hi
+            if best_span < 0.3:
+                best_lo, best_hi = -4.0, 4.0
+            p0 = (
+                mx + best_axis[0] * best_lo,
+                my + best_axis[1] * best_lo,
+                max(0.0, mz + best_axis[2] * best_lo),
+            )
+            p1 = (
+                mx + best_axis[0] * best_hi,
+                my + best_axis[1] * best_hi,
+                max(0.0, mz + best_axis[2] * best_hi),
+            )
+        else:
+            ax = axes[0]
+            p0 = (cx - ax[0] * 4.0, cy - ax[1] * 4.0, max(0.0, cz - ax[2] * 4.0))
+            p1 = (cx + ax[0] * 4.0, cy + ax[1] * 4.0, max(0.0, cz + ax[2] * 4.0))
+
+        y0_r, y1_r = round(p0[1], 3), round(p1[1], 3)
+        z0_r, z1_r = round(p0[2], 3), round(p1[2], 3)
         pipe = LightingPipe(
             name=tr.name or f"Truss {idx}",
-            x_min=round(min_x, 3),
-            x_max=round(max_x, 3),
-            y=round(cy, 3),
-            z=round(cz, 3),
+            x_min=round(p0[0], 3),
+            x_max=round(p1[0], 3),
+            y=y0_r,
+            z=z0_r,
+            y2=y1_r if abs(y1_r - y0_r) > 1e-3 else None,
+            z2=z1_r if abs(z1_r - z0_r) > 1e-3 else None,
             layer=tr.layer_id if tr.layer_id != "rigging" else "",
             mvr_uuid=tr.uuid,
         )

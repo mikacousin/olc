@@ -223,7 +223,11 @@ class PlotFixture:
 
 @dataclass
 class LightingPipe:
-    """Explicit overhead lighting pipe / truss bar visible in 2D and 3D."""
+    """Explicit lighting pipe / truss segment visible in 2D and 3D.
+
+    Endpoints are `(x_min, y, z)` and `(x_max, y2 or y, z2 or z)`.
+    Leaving `y2`/`z2` as `None` keeps legacy horizontal X-axis pipes compact.
+    """
 
     uid: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     name: str = "Pipe"
@@ -231,9 +235,21 @@ class LightingPipe:
     x_max: float = 4.0
     y: float = 0.0
     z: float = 5.0
+    y2: float | None = None
+    z2: float | None = None
     diameter: float = 0.05
     layer: str = ""
     mvr_uuid: str = ""
+
+    @property
+    def effective_y2(self) -> float:
+        """Return second endpoint Y coordinate (defaults to `y`)."""
+        return float(self.y if self.y2 is None else self.y2)
+
+    @property
+    def effective_z2(self) -> float:
+        """Return second endpoint Z coordinate (defaults to `z`)."""
+        return float(self.z if self.z2 is None else self.z2)
 
     def to_dict(self) -> dict[str, typing.Any]:
         """Serialize lighting pipe to a JSON-compatible dictionary."""
@@ -246,6 +262,10 @@ class LightingPipe:
             "z": float(self.z),
             "diameter": float(self.diameter),
         }
+        if self.y2 is not None and abs(float(self.y2) - float(self.y)) > 1e-4:
+            out["y2"] = float(self.y2)
+        if self.z2 is not None and abs(float(self.z2) - float(self.z)) > 1e-4:
+            out["z2"] = max(0.0, float(self.z2))
         if self.layer:
             out["layer"] = str(self.layer)
         if self.mvr_uuid:
@@ -257,13 +277,26 @@ class LightingPipe:
         """Deserialize lighting pipe from a dictionary."""
         x0 = float(data.get("x_min", -4.0))
         x1 = float(data.get("x_max", 4.0))
+        y0 = float(data.get("y", 0.0))
+        z0 = max(0.0, float(data.get("z", 5.0)))
+        raw_y2 = data.get("y2")
+        raw_z2 = data.get("z2")
+        y2 = float(raw_y2) if raw_y2 is not None else None
+        z2 = max(0.0, float(raw_z2)) if raw_z2 is not None else None
+        is_x_aligned = (y2 is None or abs(y2 - y0) <= 1e-4) and (
+            z2 is None or abs(z2 - z0) <= 1e-4
+        )
+        if is_x_aligned and x0 > x1:
+            x0, x1 = x1, x0
         return cls(
             uid=str(data.get("uid") or uuid.uuid4().hex[:8]),
             name=str(data.get("name") or "Pipe"),
-            x_min=min(x0, x1),
-            x_max=max(x0, x1),
-            y=float(data.get("y", 0.0)),
-            z=max(0.0, float(data.get("z", 5.0))),
+            x_min=x0,
+            x_max=x1,
+            y=y0,
+            z=z0,
+            y2=y2 if (y2 is not None and abs(y2 - y0) > 1e-4) else None,
+            z2=z2 if (z2 is not None and abs(z2 - z0) > 1e-4) else None,
             diameter=max(0.02, min(0.4, float(data.get("diameter", 0.05)))),
             layer=str(data.get("layer", "")),
             mvr_uuid=str(data.get("mvr_uuid", "")),

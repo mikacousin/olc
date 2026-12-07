@@ -1009,7 +1009,11 @@ fn default_pipe_diameter() -> f32 {
     0.05
 }
 
-/// Explicit overhead lighting pipe / truss bar stored in the show.
+/// Explicit lighting pipe / truss segment stored in the show.
+///
+/// Endpoints are `(x_min, y, z)` and `(x_max, y2.unwrap_or(y), z2.unwrap_or(z))`,
+/// supporting horizontal X-axis pipes, front-to-back pipes, diagonal pipes,
+/// sloped trusses, and vertical totems with full backward compatibility.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LightingPipe {
     pub uid: String,
@@ -1019,6 +1023,10 @@ pub struct LightingPipe {
     pub x_max: f32,
     pub y: f32,
     pub z: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y2: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z2: Option<f32>,
     #[serde(default = "default_pipe_diameter")]
     pub diameter: f32,
     #[serde(default)]
@@ -1033,6 +1041,83 @@ impl LightingPipe {
         } else {
             self.layer.as_str()
         }
+    }
+
+    /// Second endpoint Y coordinate (defaults to `self.y`).
+    pub fn effective_y2(&self) -> f32 {
+        self.y2.unwrap_or(self.y)
+    }
+
+    /// Second endpoint Z coordinate (defaults to `self.z`).
+    pub fn effective_z2(&self) -> f32 {
+        self.z2.unwrap_or(self.z)
+    }
+
+    /// First 3D endpoint `[x0, y0, z0]`.
+    pub fn p0(&self) -> [f32; 3] {
+        [self.x_min, self.y, self.z]
+    }
+
+    /// Second 3D endpoint `[x1, y1, z1]`.
+    pub fn p1(&self) -> [f32; 3] {
+        [self.x_max, self.effective_y2(), self.effective_z2()]
+    }
+
+    /// 3D midpoint of the pipe.
+    pub fn center(&self) -> [f32; 3] {
+        let p0 = self.p0();
+        let p1 = self.p1();
+        [
+            0.5 * (p0[0] + p1[0]),
+            0.5 * (p0[1] + p1[1]),
+            0.5 * (p0[2] + p1[2]),
+        ]
+    }
+
+    /// 2D horizontal plan length in meters.
+    pub fn length_2d(&self) -> f32 {
+        let dx = self.x_max - self.x_min;
+        let dy = self.effective_y2() - self.y;
+        dx.hypot(dy)
+    }
+
+    /// Full 3D segment length in meters.
+    pub fn length_3d(&self) -> f32 {
+        let dx = self.x_max - self.x_min;
+        let dy = self.effective_y2() - self.y;
+        let dz = self.effective_z2() - self.z;
+        (dx * dx + dy * dy + dz * dz).sqrt()
+    }
+
+    /// Plan-view orientation angle in degrees (`0°` = left-to-right X+, `90°` = front-to-back Y+).
+    pub fn angle_deg(&self) -> f32 {
+        let dx = self.x_max - self.x_min;
+        let dy = self.effective_y2() - self.y;
+        if dx.hypot(dy) < 1e-5 {
+            0.0
+        } else {
+            dy.atan2(dx).to_degrees()
+        }
+    }
+
+    /// Project a 2D plan point `[x, y]` onto this pipe's XY segment.
+    /// Returns `(closest_xy, z_at_t, dist_2d, t_clamped)`.
+    pub fn project_point_2d(&self, pt: [f32; 2]) -> ([f32; 2], f32, f32, f32) {
+        let p0 = self.p0();
+        let p1 = self.p1();
+        let dx = p1[0] - p0[0];
+        let dy = p1[1] - p0[1];
+        let len_sq = dx * dx + dy * dy;
+        let t = if len_sq < 1e-6 {
+            0.0
+        } else {
+            (((pt[0] - p0[0]) * dx + (pt[1] - p0[1]) * dy) / len_sq).clamp(0.0, 1.0)
+        };
+        let cx = p0[0] + dx * t;
+        let cy = p0[1] + dy * t;
+        let cz = p0[2] + (p1[2] - p0[2]) * t;
+        let dist = (pt[0] - cx).hypot(pt[1] - cy);
+        ([cx, cy], cz, dist, t)
     }
 }
 

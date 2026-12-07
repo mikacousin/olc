@@ -255,27 +255,54 @@ impl PipeInsertMode {
     }
 }
 
-/// Compute `(x_min, x_max, y, z)` for a fixed-length pipe centered on `world_pos`.
-pub fn compute_pipe_fixed(world_pos: [f32; 3], length: f32) -> (f32, f32, f32, f32) {
+/// Compute `(p0, p1)` for a fixed-length horizontal pipe centered on `world_pos` at `angle_deg`.
+/// `0°` = left-to-right (X+), `90°` = front-to-back (Y+).
+pub fn compute_pipe_fixed(
+    world_pos: [f32; 3],
+    length: f32,
+    angle_deg: f32,
+) -> ([f32; 3], [f32; 3]) {
     let half = (length.clamp(0.5, 60.0) * 0.5).max(0.25);
+    let rad = angle_deg.to_radians();
+    let dx = half * rad.cos();
+    let dy = half * rad.sin();
+    let z = world_pos[2].max(0.0);
     (
-        world_pos[0] - half,
-        world_pos[0] + half,
-        world_pos[1],
-        world_pos[2].max(0.0),
+        [world_pos[0] - dx, world_pos[1] - dy, z],
+        [world_pos[0] + dx, world_pos[1] + dy, z],
     )
 }
 
-/// Compute `(x_min, x_max, y, z)` for a 2-click pipe between `anchor` and `cursor_world`.
-pub fn compute_pipe_span(anchor: [f32; 3], cursor_world: [f32; 3]) -> (f32, f32, f32, f32) {
-    let mut x_min = anchor[0].min(cursor_world[0]);
-    let mut x_max = anchor[0].max(cursor_world[0]);
-    if x_max - x_min < 0.5 {
-        let mid = 0.5 * (x_min + x_max);
-        x_min = mid - 0.25;
-        x_max = mid + 0.25;
+/// Snap a 2D vector `(dx, dy)` to the nearest 45° increment (`0°, 45°, 90°, ...`).
+pub fn snap_angle_45(dx: f32, dy: f32) -> (f32, f32) {
+    let len = dx.hypot(dy);
+    if len < 1e-5 {
+        return (0.0, 0.0);
     }
-    (x_min, x_max, anchor[1], anchor[2].max(0.0))
+    let step = std::f32::consts::FRAC_PI_4;
+    let snapped_ang = (dy.atan2(dx) / step).round() * step;
+    (len * snapped_ang.cos(), len * snapped_ang.sin())
+}
+
+/// Compute `(p0, p1)` for a 2-click pipe between `anchor` and `cursor_world`.
+/// When `constrain_45` is true, snaps XY angle to 45° increments (0° cour-jardin, 90° face-lointain, 45°).
+pub fn compute_pipe_span(
+    anchor: [f32; 3],
+    cursor_world: [f32; 3],
+    constrain_45: bool,
+) -> ([f32; 3], [f32; 3]) {
+    let p0 = [anchor[0], anchor[1], anchor[2].max(0.0)];
+    let mut dx = cursor_world[0] - p0[0];
+    let mut dy = cursor_world[1] - p0[1];
+    let dz = cursor_world[2].max(0.0) - p0[2];
+    if constrain_45 {
+        (dx, dy) = snap_angle_45(dx, dy);
+    }
+    let len3 = (dx * dx + dy * dy + dz * dz).sqrt();
+    if len3 < 0.5 {
+        return ([p0[0] - 0.25, p0[1], p0[2]], [p0[0] + 0.25, p0[1], p0[2]]);
+    }
+    (p0, [p0[0] + dx, p0[1] + dy, (p0[2] + dz).max(0.0)])
 }
 
 /// Focus workflow mode for single or multi-selected fixtures.
@@ -314,14 +341,10 @@ pub struct DragPipeState {
     pub uid: String,
     pub handle: PipeDragHandle,
     pub grab_world: [f32; 2],
-    pub start_x_min: f32,
-    pub start_x_max: f32,
-    pub start_y: f32,
-    pub start_z: f32,
-    pub cur_x_min: f32,
-    pub cur_x_max: f32,
-    pub cur_y: f32,
-    pub cur_z: f32,
+    pub start_p0: [f32; 3],
+    pub start_p1: [f32; 3],
+    pub cur_p0: [f32; 3],
+    pub cur_p1: [f32; 3],
 }
 
 /// Interactive calibration workflow for the 2D background underlay.
@@ -350,6 +373,7 @@ pub struct PlanInteractionState {
     pub insert_anchor: Option<[f32; 3]>,
     pub pipe_insert_mode: PipeInsertMode,
     pub pipe_insert_length: f32,
+    pub pipe_insert_angle_deg: f32,
     pub pipe_insert_anchor: Option<[f32; 3]>,
     pub number_next: u32,
     pub number_step: u32,
@@ -381,6 +405,7 @@ impl Default for PlanInteractionState {
             insert_anchor: None,
             pipe_insert_mode: PipeInsertMode::Fixed,
             pipe_insert_length: 10.0,
+            pipe_insert_angle_deg: 0.0,
             pipe_insert_anchor: None,
             number_next: 1,
             number_step: 1,
@@ -413,10 +438,8 @@ pub enum PlanAction {
         positions: Vec<[f32; 3]>,
     },
     InsertPipe {
-        x_min: f32,
-        x_max: f32,
-        y: f32,
-        z: f32,
+        p0: [f32; 3],
+        p1: [f32; 3],
     },
     NumberFixture {
         fixture_id: String,
@@ -432,10 +455,8 @@ pub enum PlanAction {
     },
     MovePipe {
         uid: String,
-        x_min: f32,
-        x_max: f32,
-        y: f32,
-        z: f32,
+        p0: [f32; 3],
+        p1: [f32; 3],
         commit: bool,
     },
     UnderlayCalibratePoints {
@@ -752,6 +773,8 @@ pub fn all_3d_pipes(patch: &Patch) -> Vec<viz_core::LightingPipe> {
                 x_max: dp.x_max,
                 y: dp.y,
                 z: dp.z,
+                y2: None,
+                z2: None,
                 diameter: 0.05,
                 layer: String::new(),
             });
@@ -760,7 +783,18 @@ pub fn all_3d_pipes(patch: &Patch) -> Vec<viz_core::LightingPipe> {
     out
 }
 
-/// Hit-test explicit lighting pipes in screen space (supports Top, Front, and Side projections).
+/// Point-to-segment distance in screen space.
+fn dist_point_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+    let ab = b - a;
+    let len_sq = ab.length_sq();
+    if len_sq < 1e-4 {
+        return p.distance(a);
+    }
+    let t = ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
+}
+
+/// Hit-test explicit lighting pipes in screen space (supports any angle & Top/Front/Side).
 fn pick_explicit_pipe_at(
     pos: egui::Pos2,
     camera: &PlanCamera,
@@ -769,39 +803,43 @@ fn pick_explicit_pipe_at(
     proj: PlanProjection,
 ) -> Option<(usize, PipeDragHandle)> {
     for (idx, pipe) in pipes.iter().enumerate() {
-        let x0 = pipe.x_min.min(pipe.x_max);
-        let x1 = pipe.x_min.max(pipe.x_max);
-        match proj {
-            PlanProjection::Top | PlanProjection::Front => {
-                let v = if proj == PlanProjection::Top {
-                    pipe.y
-                } else {
-                    pipe.z
-                };
-                let p0 = camera.world_to_screen([x0, v], rect);
-                let p1 = camera.world_to_screen([x1, v], rect);
-                if pos.distance(p0) <= 12.0 {
-                    return Some((idx, PipeDragHandle::LeftEnd));
-                }
-                if pos.distance(p1) <= 12.0 {
-                    return Some((idx, PipeDragHandle::RightEnd));
-                }
-                if pos.x >= p0.x.min(p1.x) - 6.0
-                    && pos.x <= p0.x.max(p1.x) + 6.0
-                    && (pos.y - p0.y).abs() <= 11.0
-                {
-                    return Some((idx, PipeDragHandle::Body));
-                }
+        let p0 = camera.world_to_screen(proj.project(pipe.p0()), rect);
+        let p1 = camera.world_to_screen(proj.project(pipe.p1()), rect);
+        let seg_px = p0.distance(p1);
+        if seg_px < 4.0 {
+            if pos.distance(p0) <= 14.0 {
+                return Some((idx, PipeDragHandle::Body));
             }
-            PlanProjection::Side => {
-                let ps = camera.world_to_screen([pipe.y, pipe.z], rect);
-                if pos.distance(ps) <= 14.0 {
-                    return Some((idx, PipeDragHandle::Body));
-                }
-            }
+            continue;
+        }
+        if pos.distance(p0) <= 12.0 {
+            return Some((idx, PipeDragHandle::LeftEnd));
+        }
+        if pos.distance(p1) <= 12.0 {
+            return Some((idx, PipeDragHandle::RightEnd));
+        }
+        if dist_point_to_segment(pos, p0, p1) <= 11.0 {
+            return Some((idx, PipeDragHandle::Body));
         }
     }
     None
+}
+
+/// Snap a 2D Top-view point `[x, y]` onto the nearest explicit lighting pipe within `tol_m`.
+/// Returns `(pipe_idx, snapped_xy, z_at_t)`.
+pub fn snap_to_explicit_pipe(
+    pt: [f32; 2],
+    pipes: &[viz_core::LightingPipe],
+    tol_m: f32,
+) -> Option<(usize, [f32; 2], f32)> {
+    let mut best: Option<(usize, [f32; 2], f32, f32)> = None;
+    for (idx, pipe) in pipes.iter().enumerate() {
+        let (closest, z, dist, _) = pipe.project_point_2d(pt);
+        if dist <= tol_m && best.is_none_or(|b| dist < b.3) {
+            best = Some((idx, closest, z, dist));
+        }
+    }
+    best.map(|(idx, xy, z, _)| (idx, xy, z))
 }
 
 /// Evenly distribute `count` 3D positions from `start` to `end` (inclusive).
@@ -2086,6 +2124,12 @@ pub fn show_plan_2d(
         .filter(|p| get_layer_state(p.effective_layer()).interactive)
         .cloned()
         .collect();
+    let snappable_pipes: Vec<viz_core::LightingPipe> = patch
+        .pipes
+        .iter()
+        .filter(|p| get_layer_state(p.effective_layer()).snappable)
+        .cloned()
+        .collect();
 
     let detected_pipes = if (!patch.fixtures.is_empty() || !patch.pipes.is_empty())
         && (settings.show_pipes
@@ -2246,22 +2290,18 @@ pub fn show_plan_2d(
                             pick_explicit_pipe_at(pos, camera, rect, &interactive_pipes, proj)
                         {
                             let p = &interactive_pipes[pidx];
-                            let x0 = p.x_min.min(p.x_max);
-                            let x1 = p.x_min.max(p.x_max);
+                            let p0 = p.p0();
+                            let p1 = p.p1();
                             let grab_world = camera.screen_to_world(pos, rect);
                             selected_fixtures.clear();
                             state.dragging_pipe = Some(DragPipeState {
                                 uid: p.uid.clone(),
                                 handle,
                                 grab_world,
-                                start_x_min: x0,
-                                start_x_max: x1,
-                                start_y: p.y,
-                                start_z: p.z,
-                                cur_x_min: x0,
-                                cur_x_max: x1,
-                                cur_y: p.y,
-                                cur_z: p.z,
+                                start_p0: p0,
+                                start_p1: p1,
+                                cur_p0: p0,
+                                cur_p1: p1,
                             });
                             action = Some(PlanAction::SelectPipe {
                                 uid: Some(p.uid.clone()),
@@ -2310,44 +2350,102 @@ pub fn show_plan_2d(
                             };
                             match (proj, dp.handle) {
                                 (PlanProjection::Top, PipeDragHandle::Body) => {
-                                    let new_x0 = snap_coord(dp.start_x_min + delta[0], eff_snap);
-                                    let dx = new_x0 - dp.start_x_min;
-                                    dp.cur_x_min = dp.start_x_min + dx;
-                                    dp.cur_x_max = dp.start_x_max + dx;
-                                    dp.cur_y = snap_coord(dp.start_y + delta[1], eff_snap);
+                                    let nx0 = snap_coord(dp.start_p0[0] + delta[0], eff_snap);
+                                    let ny0 = snap_coord(dp.start_p0[1] + delta[1], eff_snap);
+                                    let dx = nx0 - dp.start_p0[0];
+                                    let dy = ny0 - dp.start_p0[1];
+                                    dp.cur_p0 = [dp.start_p0[0] + dx, dp.start_p0[1] + dy, dp.start_p0[2]];
+                                    dp.cur_p1 = [dp.start_p1[0] + dx, dp.start_p1[1] + dy, dp.start_p1[2]];
                                 }
                                 (PlanProjection::Front, PipeDragHandle::Body) => {
-                                    let new_x0 = snap_coord(dp.start_x_min + delta[0], eff_snap);
-                                    let dx = new_x0 - dp.start_x_min;
-                                    dp.cur_x_min = dp.start_x_min + dx;
-                                    dp.cur_x_max = dp.start_x_max + dx;
-                                    dp.cur_z = snap_coord(dp.start_z + delta[1], eff_snap).max(0.0);
+                                    let nx0 = snap_coord(dp.start_p0[0] + delta[0], eff_snap);
+                                    let nz0 = snap_coord(dp.start_p0[2] + delta[1], eff_snap).max(0.0);
+                                    let dx = nx0 - dp.start_p0[0];
+                                    let dz = nz0 - dp.start_p0[2];
+                                    dp.cur_p0 = [dp.start_p0[0] + dx, dp.start_p0[1], (dp.start_p0[2] + dz).max(0.0)];
+                                    dp.cur_p1 = [dp.start_p1[0] + dx, dp.start_p1[1], (dp.start_p1[2] + dz).max(0.0)];
                                 }
-                                (
-                                    PlanProjection::Top | PlanProjection::Front,
-                                    PipeDragHandle::LeftEnd,
-                                ) => {
-                                    dp.cur_x_min = snap_coord(dp.start_x_min + delta[0], eff_snap)
-                                        .min(dp.start_x_max - 0.5);
+                                (PlanProjection::Side, PipeDragHandle::Body) => {
+                                    let ny0 = snap_coord(dp.start_p0[1] + delta[0], eff_snap);
+                                    let nz0 = snap_coord(dp.start_p0[2] + delta[1], eff_snap).max(0.0);
+                                    let dy = ny0 - dp.start_p0[1];
+                                    let dz = nz0 - dp.start_p0[2];
+                                    dp.cur_p0 = [dp.start_p0[0], dp.start_p0[1] + dy, (dp.start_p0[2] + dz).max(0.0)];
+                                    dp.cur_p1 = [dp.start_p1[0], dp.start_p1[1] + dy, (dp.start_p1[2] + dz).max(0.0)];
                                 }
-                                (
-                                    PlanProjection::Top | PlanProjection::Front,
-                                    PipeDragHandle::RightEnd,
-                                ) => {
-                                    dp.cur_x_max = snap_coord(dp.start_x_max + delta[0], eff_snap)
-                                        .max(dp.start_x_min + 0.5);
+                                (_, PipeDragHandle::LeftEnd) => {
+                                    let mut np0 = match proj {
+                                        PlanProjection::Top => [
+                                            snap_coord(dp.start_p0[0] + delta[0], eff_snap),
+                                            snap_coord(dp.start_p0[1] + delta[1], eff_snap),
+                                            dp.start_p0[2],
+                                        ],
+                                        PlanProjection::Front => [
+                                            snap_coord(dp.start_p0[0] + delta[0], eff_snap),
+                                            dp.start_p0[1],
+                                            snap_coord(dp.start_p0[2] + delta[1], eff_snap).max(0.0),
+                                        ],
+                                        PlanProjection::Side => [
+                                            dp.start_p0[0],
+                                            snap_coord(dp.start_p0[1] + delta[0], eff_snap),
+                                            snap_coord(dp.start_p0[2] + delta[1], eff_snap).max(0.0),
+                                        ],
+                                    };
+                                    if shift_held && proj == PlanProjection::Top {
+                                        let (sdx, sdy) = snap_angle_45(
+                                            np0[0] - dp.start_p1[0],
+                                            np0[1] - dp.start_p1[1],
+                                        );
+                                        np0[0] = dp.start_p1[0] + sdx;
+                                        np0[1] = dp.start_p1[1] + sdy;
+                                    }
+                                    let len3 = ((np0[0] - dp.start_p1[0]).powi(2)
+                                        + (np0[1] - dp.start_p1[1]).powi(2)
+                                        + (np0[2] - dp.start_p1[2]).powi(2))
+                                    .sqrt();
+                                    if len3 >= 0.3 {
+                                        dp.cur_p0 = np0;
+                                    }
                                 }
-                                (PlanProjection::Side, _) => {
-                                    dp.cur_y = snap_coord(dp.start_y + delta[0], eff_snap);
-                                    dp.cur_z = snap_coord(dp.start_z + delta[1], eff_snap).max(0.0);
+                                (_, PipeDragHandle::RightEnd) => {
+                                    let mut np1 = match proj {
+                                        PlanProjection::Top => [
+                                            snap_coord(dp.start_p1[0] + delta[0], eff_snap),
+                                            snap_coord(dp.start_p1[1] + delta[1], eff_snap),
+                                            dp.start_p1[2],
+                                        ],
+                                        PlanProjection::Front => [
+                                            snap_coord(dp.start_p1[0] + delta[0], eff_snap),
+                                            dp.start_p1[1],
+                                            snap_coord(dp.start_p1[2] + delta[1], eff_snap).max(0.0),
+                                        ],
+                                        PlanProjection::Side => [
+                                            dp.start_p1[0],
+                                            snap_coord(dp.start_p1[1] + delta[0], eff_snap),
+                                            snap_coord(dp.start_p1[2] + delta[1], eff_snap).max(0.0),
+                                        ],
+                                    };
+                                    if shift_held && proj == PlanProjection::Top {
+                                        let (sdx, sdy) = snap_angle_45(
+                                            np1[0] - dp.start_p0[0],
+                                            np1[1] - dp.start_p0[1],
+                                        );
+                                        np1[0] = dp.start_p0[0] + sdx;
+                                        np1[1] = dp.start_p0[1] + sdy;
+                                    }
+                                    let len3 = ((np1[0] - dp.start_p0[0]).powi(2)
+                                        + (np1[1] - dp.start_p0[1]).powi(2)
+                                        + (np1[2] - dp.start_p0[2]).powi(2))
+                                    .sqrt();
+                                    if len3 >= 0.3 {
+                                        dp.cur_p1 = np1;
+                                    }
                                 }
                             }
                             action = Some(PlanAction::MovePipe {
                                 uid: dp.uid.clone(),
-                                x_min: dp.cur_x_min,
-                                x_max: dp.cur_x_max,
-                                y: dp.cur_y,
-                                z: dp.cur_z,
+                                p0: dp.cur_p0,
+                                p1: dp.cur_p1,
                                 commit: false,
                             });
                             state.dragging_pipe = Some(dp);
@@ -2370,10 +2468,8 @@ pub fn show_plan_2d(
                     } else if let Some(dp) = state.dragging_pipe.take() {
                         action = Some(PlanAction::MovePipe {
                             uid: dp.uid,
-                            x_min: dp.cur_x_min,
-                            x_max: dp.cur_x_max,
-                            y: dp.cur_y,
-                            z: dp.cur_z,
+                            p0: dp.cur_p0,
+                            p1: dp.cur_p1,
                             commit: true,
                         });
                     } else if let Some((a, b)) = state.marquee.take() {
@@ -2458,7 +2554,12 @@ pub fn show_plan_2d(
                         };
                         let mut insert_z = state.insert_height_z;
                         if !alt_held && proj == PlanProjection::Top {
-                            if let Some((_, py, pz)) =
+                            if let Some((_, snapped_xy, pz)) =
+                                snap_to_explicit_pipe(aligned, &snappable_pipes, 0.25)
+                            {
+                                aligned = snapped_xy;
+                                insert_z = pz;
+                            } else if let Some((_, py, pz)) =
                                 snap_to_detected_pipe(aligned, &detected_pipes, 0.22)
                             {
                                 aligned[1] = py;
@@ -2525,15 +2626,21 @@ pub fn show_plan_2d(
                         let raw = camera.screen_to_world(pos, rect);
                         let snapped = snap_world_point(raw, settings.snap, alt_held);
                         let world_pos = proj.unproject(snapped, [0.0, 0.0, state.insert_height_z]);
-                        let use_fixed = state.pipe_insert_mode == PipeInsertMode::Fixed
-                            || proj == PlanProjection::Side;
+                        let use_fixed = state.pipe_insert_mode == PipeInsertMode::Fixed;
                         if use_fixed {
-                            let (x_min, x_max, y, z) =
-                                compute_pipe_fixed(world_pos, state.pipe_insert_length);
-                            action = Some(PlanAction::InsertPipe { x_min, x_max, y, z });
+                            let (p0, p1) = compute_pipe_fixed(
+                                world_pos,
+                                state.pipe_insert_length,
+                                state.pipe_insert_angle_deg,
+                            );
+                            action = Some(PlanAction::InsertPipe { p0, p1 });
                         } else if let Some(anchor) = state.pipe_insert_anchor.take() {
-                            let (x_min, x_max, y, z) = compute_pipe_span(anchor, world_pos);
-                            action = Some(PlanAction::InsertPipe { x_min, x_max, y, z });
+                            let (p0, p1) = compute_pipe_span(
+                                anchor,
+                                world_pos,
+                                shift_held && proj == PlanProjection::Top,
+                            );
+                            action = Some(PlanAction::InsertPipe { p0, p1 });
                         } else {
                             state.pipe_insert_anchor = Some(world_pos);
                         }
@@ -3031,11 +3138,8 @@ pub fn show_plan_2d(
         );
     }
 
-    // 2b. Explicit + auto-detected horizontal lighting pipes / trusses
-    if settings.show_pipes
-        && !detected_pipes.is_empty()
-        && matches!(proj, PlanProjection::Top | PlanProjection::Front)
-    {
+    // 2b. Explicit (any orientation / projection) + auto-detected horizontal lighting pipes
+    if settings.show_pipes && (!patch.pipes.is_empty() || !detected_pipes.is_empty()) {
         let cyan = egui::Color32::from_rgb(50, 145, 165);
         // Render explicit pipes (respecting each pipe's own layer visibility & alpha)
         for ep in &patch.pipes {
@@ -3044,9 +3148,9 @@ pub fn show_plan_2d(
                 continue;
             }
             let drag_ov = state.dragging_pipe.as_ref().filter(|dp| dp.uid == ep.uid);
-            let (px0, px1, py, pz) = match drag_ov {
-                Some(dp) => (dp.cur_x_min, dp.cur_x_max, dp.cur_y, dp.cur_z),
-                None => (ep.x_min.min(ep.x_max), ep.x_min.max(ep.x_max), ep.y, ep.z),
+            let (ep0, ep1) = match drag_ov {
+                Some(dp) => (dp.cur_p0, dp.cur_p1),
+                None => (ep.p0(), ep.p1()),
             };
             let is_sel_pipe = selected_pipe.is_some_and(|sel| sel == ep.uid);
             let col = if is_sel_pipe || drag_ov.is_some() {
@@ -3056,34 +3160,37 @@ pub fn show_plan_2d(
             };
             let bar_stroke = egui::Stroke::new(if is_sel_pipe { 2.6 } else { 2.0 }, col);
             let cap_stroke = egui::Stroke::new(1.5, col);
-            let v = if proj == PlanProjection::Top { py } else { pz };
-            let p0 = camera.world_to_screen([px0, v], rect);
-            let p1 = camera.world_to_screen([px1, v], rect);
-            painter.line_segment(
-                [p0 + egui::vec2(0.0, -1.5), p1 + egui::vec2(0.0, -1.5)],
-                bar_stroke,
-            );
-            painter.line_segment(
-                [p0 + egui::vec2(0.0, 1.5), p1 + egui::vec2(0.0, 1.5)],
-                bar_stroke,
-            );
-            painter.line_segment(
-                [p0 + egui::vec2(0.0, -4.5), p0 + egui::vec2(0.0, 4.5)],
-                cap_stroke,
-            );
-            painter.line_segment(
-                [p1 + egui::vec2(0.0, -4.5), p1 + egui::vec2(0.0, 4.5)],
-                cap_stroke,
-            );
-            if is_sel_pipe {
-                painter.circle_filled(p0, 3.5, cyan);
-                painter.circle_filled(p1, 3.5, cyan);
+            let p0 = camera.world_to_screen(proj.project(ep0), rect);
+            let p1 = camera.world_to_screen(proj.project(ep1), rect);
+            let seg = p1 - p0;
+            let seg_len = seg.length();
+            if seg_len < 2.0 {
+                // Viewed end-on (e.g. X-pipe in Side view or Y-pipe in Front view)
+                painter.circle_stroke(p0, 4.5, bar_stroke);
+                if is_sel_pipe {
+                    painter.circle_filled(p0, 3.0, cyan);
+                }
+            } else {
+                let perp = egui::vec2(-seg.y / seg_len, seg.x / seg_len);
+                painter.line_segment([p0 - perp * 1.5, p1 - perp * 1.5], bar_stroke);
+                painter.line_segment([p0 + perp * 1.5, p1 + perp * 1.5], bar_stroke);
+                painter.line_segment([p0 - perp * 4.5, p0 + perp * 4.5], cap_stroke);
+                painter.line_segment([p1 - perp * 4.5, p1 + perp * 4.5], cap_stroke);
+                if is_sel_pipe {
+                    painter.circle_filled(p0, 3.5, cyan);
+                    painter.circle_filled(p1, 3.5, cyan);
+                }
             }
             if camera.pixels_per_meter >= 14.0 {
-                let lbl = if !ep.name.is_empty() {
-                    format!("{} · Z={:.2}m", ep.name, pz)
+                let z_lbl = if (ep1[2] - ep0[2]).abs() > 0.05 {
+                    format!("Z={:.1}..{:.1}m", ep0[2], ep1[2])
                 } else {
-                    format!("Z={:.1}m", pz)
+                    format!("Z={:.2}m", ep0[2])
+                };
+                let lbl = if !ep.name.is_empty() {
+                    format!("{} · {z_lbl}", ep.name)
+                } else {
+                    z_lbl
                 };
                 painter.text(
                     p1 + egui::vec2(6.0, 0.0),
@@ -3099,7 +3206,7 @@ pub fn show_plan_2d(
             }
         }
         // Render auto-detected pipes (under the built-in Rigging layer)
-        if rigging_st.visible {
+        if rigging_st.visible && matches!(proj, PlanProjection::Top | PlanProjection::Front) {
             let col = pal.pipe.gamma_multiply(rigging_st.alpha);
             let bar_stroke = egui::Stroke::new(2.0, col);
             let cap_stroke = egui::Stroke::new(1.5, col);
@@ -3144,34 +3251,6 @@ pub fn show_plan_2d(
                     );
                 }
             }
-        }
-    } else if settings.show_pipes && !patch.pipes.is_empty() && proj == PlanProjection::Side {
-        let cyan = egui::Color32::from_rgb(50, 145, 165);
-        for ep in &patch.pipes {
-            let p_st = get_layer_state(ep.effective_layer());
-            if !p_st.visible {
-                continue;
-            }
-            let drag_ov = state.dragging_pipe.as_ref().filter(|dp| dp.uid == ep.uid);
-            let (py, pz) = match drag_ov {
-                Some(dp) => (dp.cur_y, dp.cur_z),
-                None => (ep.y, ep.z),
-            };
-            let is_sel = selected_pipe == Some(ep.uid.as_str()) || drag_ov.is_some();
-            let col = if is_sel {
-                cyan
-            } else {
-                pal.stage_border.gamma_multiply(p_st.alpha)
-            };
-            let ps = camera.world_to_screen([py, pz], rect);
-            painter.circle_stroke(ps, 5.5, egui::Stroke::new(2.0, col));
-            painter.text(
-                ps + egui::vec2(8.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                format!("{} · Z={:.2}m", ep.name, pz),
-                egui::FontId::monospace(9.0),
-                col,
-            );
         }
     }
 
@@ -3615,16 +3694,20 @@ pub fn show_plan_2d(
         );
     } else if let Some(dp) = &state.dragging_pipe {
         let p = [
-            (dp.cur_x_min + dp.cur_x_max) * 0.5,
-            dp.cur_y,
-            dp.cur_z,
+            0.5 * (dp.cur_p0[0] + dp.cur_p1[0]),
+            0.5 * (dp.cur_p0[1] + dp.cur_p1[1]),
+            0.5 * (dp.cur_p0[2] + dp.cur_p1[2]),
         ];
         let sp = camera.world_to_screen(proj.project(p), rect);
-        let len = (dp.cur_x_max - dp.cur_x_min).abs();
+        let dx = dp.cur_p1[0] - dp.cur_p0[0];
+        let dy = dp.cur_p1[1] - dp.cur_p0[1];
+        let dz = dp.cur_p1[2] - dp.cur_p0[2];
+        let len = (dx * dx + dy * dy + dz * dz).sqrt();
+        let ang = dy.atan2(dx).to_degrees();
         draw_cursor_hud(
             &painter,
             sp + egui::vec2(12.0, -14.0),
-            format!("Pipe Y={:.2}m · Z={:.2}m · L={len:.1}m", dp.cur_y, dp.cur_z),
+            format!("Pipe L={len:.2}m · {ang:.0}° · Z={:.2}m", p[2]),
             egui::Color32::from_rgb(50, 145, 165),
             &pal,
         );
@@ -3700,15 +3783,27 @@ pub fn show_plan_2d(
                 find_alignment_guides("", snapped, &patch.fixtures, proj, 0.12)
             };
             let mut insert_z = state.insert_height_z;
-            let mut snapped_pipe: Option<&DetectedPipe> = None;
+            let mut snapped_pipe_seg: Option<([f32; 2], [f32; 2], f32)> = None;
             if !alt_held && proj == PlanProjection::Top {
-                if let Some((pidx, py, pz)) =
+                if let Some((pidx, snapped_xy, pz)) =
+                    snap_to_explicit_pipe(aligned, &snappable_pipes, 0.25)
+                {
+                    aligned = snapped_xy;
+                    insert_z = pz;
+                    if let Some(ep) = snappable_pipes.get(pidx) {
+                        let ep0 = ep.p0();
+                        let ep1 = ep.p1();
+                        snapped_pipe_seg = Some(([ep0[0], ep0[1]], [ep1[0], ep1[1]], pz));
+                    }
+                } else if let Some((pidx, py, pz)) =
                     snap_to_detected_pipe(aligned, &detected_pipes, 0.22)
                 {
                     aligned[1] = py;
                     gy = Some(py);
                     insert_z = pz;
-                    snapped_pipe = detected_pipes.get(pidx);
+                    if let Some(dp) = detected_pipes.get(pidx) {
+                        snapped_pipe_seg = Some(([dp.x_min, dp.y], [dp.x_max, dp.y], dp.z));
+                    }
                 }
             }
 
@@ -3735,16 +3830,16 @@ pub fn show_plan_2d(
                     4.0,
                 );
             }
-            if let Some(pipe) = snapped_pipe {
-                let p0 = camera.world_to_screen([pipe.x_min, pipe.y], rect);
-                let p1 = camera.world_to_screen([pipe.x_max, pipe.y], rect);
+            if let Some((sp0, sp1, _)) = snapped_pipe_seg {
+                let p0 = camera.world_to_screen(sp0, rect);
+                let p1 = camera.world_to_screen(sp1, rect);
                 painter.line_segment([p0, p1], egui::Stroke::new(3.0, cyan));
             }
 
             let sp = camera.world_to_screen(aligned, rect);
             let world_pos = proj.unproject(aligned, [0.0, 0.0, insert_z]);
-            let pipe_tag = snapped_pipe
-                .map(|p| format!(" [Pipe Z={:.1}m]", p.z))
+            let pipe_tag = snapped_pipe_seg
+                .map(|(_, _, pz)| format!(" [Pipe Z={pz:.1}m]"))
                 .unwrap_or_default();
 
             match (state.insert_mode, state.insert_anchor) {
@@ -3867,68 +3962,79 @@ pub fn show_plan_2d(
             let snapped = snap_world_point(raw, settings.snap, alt_held);
             let world_pos = proj.unproject(snapped, [0.0, 0.0, state.insert_height_z]);
             let sp = camera.world_to_screen(snapped, rect);
-            let use_fixed =
-                state.pipe_insert_mode == PipeInsertMode::Fixed || proj == PlanProjection::Side;
-            let draw_ghost_pipe = |x_min: f32, x_max: f32, y: f32, z: f32| {
-                let p0 = camera.world_to_screen(proj.project([x_min, y, z]), rect);
-                let p1 = camera.world_to_screen(proj.project([x_max, y, z]), rect);
-                if (p1 - p0).length() < 2.0 {
-                    // Side projection: pipe seen end-on as a circle
+            let use_fixed = state.pipe_insert_mode == PipeInsertMode::Fixed;
+            let draw_ghost_pipe = |ep0: [f32; 3], ep1: [f32; 3]| {
+                let p0 = camera.world_to_screen(proj.project(ep0), rect);
+                let p1 = camera.world_to_screen(proj.project(ep1), rect);
+                let seg = p1 - p0;
+                let seg_len = seg.length();
+                if seg_len < 2.0 {
                     painter.circle_stroke(p0, 5.5, egui::Stroke::new(2.0, cyan));
                     painter.circle_filled(p0, 2.5, cyan_soft);
                 } else {
+                    let perp = egui::vec2(-seg.y / seg_len, seg.x / seg_len);
                     let bar_stroke = egui::Stroke::new(2.2, cyan_soft);
                     draw_dashed_line(
                         &painter,
-                        p0 + egui::vec2(0.0, -2.0),
-                        p1 + egui::vec2(0.0, -2.0),
+                        p0 - perp * 2.0,
+                        p1 - perp * 2.0,
                         bar_stroke,
                         8.0,
                         4.0,
                     );
                     draw_dashed_line(
                         &painter,
-                        p0 + egui::vec2(0.0, 2.0),
-                        p1 + egui::vec2(0.0, 2.0),
+                        p0 + perp * 2.0,
+                        p1 + perp * 2.0,
                         bar_stroke,
                         8.0,
                         4.0,
                     );
                     let cap = egui::Stroke::new(2.0, cyan);
-                    painter.line_segment(
-                        [p0 + egui::vec2(0.0, -6.0), p0 + egui::vec2(0.0, 6.0)],
-                        cap,
-                    );
-                    painter.line_segment(
-                        [p1 + egui::vec2(0.0, -6.0), p1 + egui::vec2(0.0, 6.0)],
-                        cap,
-                    );
+                    painter.line_segment([p0 - perp * 6.0, p0 + perp * 6.0], cap);
+                    painter.line_segment([p1 - perp * 6.0, p1 + perp * 6.0], cap);
                 }
             };
             if use_fixed {
-                let (x_min, x_max, y, z) =
-                    compute_pipe_fixed(world_pos, state.pipe_insert_length);
-                draw_ghost_pipe(x_min, x_max, y, z);
+                let (p0, p1) = compute_pipe_fixed(
+                    world_pos,
+                    state.pipe_insert_length,
+                    state.pipe_insert_angle_deg,
+                );
+                draw_ghost_pipe(p0, p1);
                 painter.circle_filled(sp, 3.0, cyan);
+                let len = ((p1[0] - p0[0]).powi(2)
+                    + (p1[1] - p0[1]).powi(2)
+                    + (p1[2] - p0[2]).powi(2))
+                .sqrt();
                 draw_cursor_hud(
                     &painter,
                     sp + egui::vec2(12.0, -14.0),
                     format!(
-                        "+ Pipe L={:.2}m · Y={y:.2}m · Z={z:.2}m",
-                        x_max - x_min
+                        "+ Pipe L={len:.2}m · {:.0}° · Z={:.2}m",
+                        state.pipe_insert_angle_deg, p0[2]
                     ),
                     cyan,
                     &pal,
                 );
             } else if let Some(anchor) = state.pipe_insert_anchor {
-                let (x_min, x_max, y, z) = compute_pipe_span(anchor, world_pos);
-                draw_ghost_pipe(x_min, x_max, y, z);
+                let (p0, p1) = compute_pipe_span(
+                    anchor,
+                    world_pos,
+                    shift_held && proj == PlanProjection::Top,
+                );
+                draw_ghost_pipe(p0, p1);
+                let dx = p1[0] - p0[0];
+                let dy = p1[1] - p0[1];
+                let dz = p1[2] - p0[2];
+                let len = (dx * dx + dy * dy + dz * dz).sqrt();
+                let ang = dy.atan2(dx).to_degrees();
                 draw_cursor_hud(
                     &painter,
                     sp + egui::vec2(12.0, -14.0),
                     format!(
-                        "+ Pipe L={:.2}m · Y={y:.2}m · Z={z:.2}m  [Esc]",
-                        x_max - x_min
+                        "+ Pipe L={len:.2}m · {ang:.0}° · Z={:.2}m  [Shift: 45° · Esc]",
+                        p0[2]
                     ),
                     cyan,
                     &pal,
@@ -4395,15 +4501,27 @@ mod tests {
 
     #[test]
     fn pipe_insert_fixed_and_span() {
-        let (x_min, x_max, y, z) = compute_pipe_fixed([1.5, 2.0, 6.5], 10.0);
-        assert_eq!((x_min, x_max, y, z), (-3.5, 6.5, 2.0, 6.5));
+        // Horizontal 0°
+        let (p0, p1) = compute_pipe_fixed([1.5, 2.0, 6.5], 10.0, 0.0);
+        assert!((p0[0] - (-3.5)).abs() < 1e-4 && (p1[0] - 6.5).abs() < 1e-4);
+        assert!((p0[1] - 2.0).abs() < 1e-4 && (p1[1] - 2.0).abs() < 1e-4);
 
-        // Reversed 2-click order normalizes x_min < x_max and keeps anchor Y/Z
-        let (sx0, sx1, sy, sz) = compute_pipe_span([4.0, -1.5, 7.0], [-2.0, 3.0, 5.0]);
-        assert_eq!((sx0, sx1, sy, sz), (-2.0, 4.0, -1.5, 7.0));
+        // Front-to-back 90°
+        let (fp0, fp1) = compute_pipe_fixed([2.0, 1.0, 5.0], 8.0, 90.0);
+        assert!((fp0[0] - 2.0).abs() < 1e-4 && (fp1[0] - 2.0).abs() < 1e-4);
+        assert!((fp0[1] - (-3.0)).abs() < 1e-4 && (fp1[1] - 5.0).abs() < 1e-4);
+
+        // Diagonal free 2-click span
+        let (dp0, dp1) = compute_pipe_span([0.0, 0.0, 6.0], [3.0, 4.0, 7.0], false);
+        assert_eq!(dp0, [0.0, 0.0, 6.0]);
+        assert_eq!(dp1, [3.0, 4.0, 7.0]);
+
+        // Shift-constrained 45° snap
+        let (sp0, sp1) = compute_pipe_span([0.0, 0.0, 6.0], [3.0, 0.2, 6.0], true);
+        assert!((sp1[1] - sp0[1]).abs() < 1e-4);
 
         // Degenerate click enforces minimum 0.5m span
-        let (mx0, mx1, _, _) = compute_pipe_span([1.0, 0.0, 5.0], [1.1, 0.0, 5.0]);
-        assert!((mx1 - mx0 - 0.5).abs() < 1e-5);
+        let (mp0, mp1) = compute_pipe_span([1.0, 0.0, 5.0], [1.1, 0.0, 5.0], false);
+        assert!((mp1[0] - mp0[0] - 0.5).abs() < 1e-5);
     }
 }

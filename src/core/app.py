@@ -598,24 +598,33 @@ class CoreApplication(EventDispatcher):
         return {"ok": False, "error": f"Unknown command: {cmd}"}
 
     def _viz_pipe_add(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
-        """Add an explicit overhead lighting pipe to ``lightshow.lighting_pipes``."""
+        """Add an explicit lighting pipe segment to ``lightshow.lighting_pipes``."""
         from olc.show.lightshow import (  # pylint: disable=import-outside-toplevel
             LightingPipe,
         )
 
         x0 = float(payload.get("x_min", -4.0))
         x1 = float(payload.get("x_max", 4.0))
-        if abs(x1 - x0) < 0.2:
+        y0 = float(payload.get("y", 0.0))
+        z0 = max(0.0, float(payload.get("z", 5.0)))
+        raw_y2 = payload.get("y2")
+        raw_z2 = payload.get("z2")
+        y1 = float(raw_y2) if raw_y2 is not None else y0
+        z1 = max(0.0, float(raw_z2)) if raw_z2 is not None else z0
+        seg_len = ((x1 - x0) ** 2 + (y1 - y0) ** 2 + (z1 - z0) ** 2) ** 0.5
+        if seg_len < 0.2:
             x0, x1 = x0 - 2.0, x0 + 2.0
         name = str(payload.get("name") or "").strip()
         if not name:
             name = f"Pipe {len(self.lightshow.lighting_pipes) + 1}"
         pipe = LightingPipe(
             name=name,
-            x_min=min(x0, x1),
-            x_max=max(x0, x1),
-            y=float(payload.get("y", 0.0)),
-            z=max(0.0, float(payload.get("z", 5.0))),
+            x_min=x0,
+            x_max=x1,
+            y=y0,
+            z=z0,
+            y2=y1 if abs(y1 - y0) > 1e-4 else None,
+            z2=z1 if abs(z1 - z0) > 1e-4 else None,
             diameter=max(0.02, min(0.4, float(payload.get("diameter", 0.05)))),
             layer=str(payload.get("layer") or ""),
         )
@@ -631,8 +640,8 @@ class CoreApplication(EventDispatcher):
         if pipe is None:
             return {"ok": False, "error": f"Unknown pipe: {uid}"}
 
-        old_y, old_z = pipe.y, pipe.z
-        old_x0, old_x1 = pipe.x_min, pipe.x_max
+        old_x0, old_y0, old_z0 = pipe.x_min, pipe.y, pipe.z
+        old_x1, old_y1, old_z1 = pipe.x_max, pipe.effective_y2, pipe.effective_z2
 
         if "name" in payload and payload["name"] is not None:
             new_name = str(payload["name"]).strip()
@@ -642,43 +651,67 @@ class CoreApplication(EventDispatcher):
             pipe.x_min = float(payload["x_min"])
         if "x_max" in payload and payload["x_max"] is not None:
             pipe.x_max = float(payload["x_max"])
-        if pipe.x_min > pipe.x_max:
-            pipe.x_min, pipe.x_max = pipe.x_max, pipe.x_min
         if "y" in payload and payload["y"] is not None:
-            pipe.y = float(payload["y"])
+            new_y = float(payload["y"])
+            if "y2" not in payload and pipe.y2 is not None:
+                pipe.y2 = pipe.y2 + (new_y - pipe.y)
+            pipe.y = new_y
+        if "y2" in payload:
+            raw_y2 = payload["y2"]
+            if raw_y2 is None or abs(float(raw_y2) - pipe.y) <= 1e-4:
+                pipe.y2 = None
+            else:
+                pipe.y2 = float(raw_y2)
         if "z" in payload and payload["z"] is not None:
-            pipe.z = max(0.0, float(payload["z"]))
+            new_z = max(0.0, float(payload["z"]))
+            if "z2" not in payload and pipe.z2 is not None:
+                pipe.z2 = max(0.0, pipe.z2 + (new_z - pipe.z))
+            pipe.z = new_z
+        if "z2" in payload:
+            raw_z2 = payload["z2"]
+            if raw_z2 is None or abs(max(0.0, float(raw_z2)) - pipe.z) <= 1e-4:
+                pipe.z2 = None
+            else:
+                pipe.z2 = max(0.0, float(raw_z2))
+        if "diameter" in payload and payload["diameter"] is not None:
+            pipe.diameter = max(0.02, min(0.4, float(payload["diameter"])))
         if "layer" in payload and payload["layer"] is not None:
             pipe.layer = str(payload["layer"]).strip()
 
-        old_len = old_x1 - old_x0
-        new_len = pipe.x_max - pipe.x_min
-        dx = (
-            ((pipe.x_min + pipe.x_max) - (old_x0 + old_x1)) * 0.5
-            if abs(new_len - old_len) <= 1e-3
-            else 0.0
+        new_x0, new_y0, new_z0 = pipe.x_min, pipe.y, pipe.z
+        new_x1, new_y1, new_z1 = pipe.x_max, pipe.effective_y2, pipe.effective_z2
+        dx0, dy0, dz0 = new_x0 - old_x0, new_y0 - old_y0, new_z0 - old_z0
+        dx1, dy1, dz1 = new_x1 - old_x1, new_y1 - old_y1, new_z1 - old_z1
+        is_pure_translation = (
+            abs(dx0 - dx1) <= 1e-3 and abs(dy0 - dy1) <= 1e-3 and abs(dz0 - dz1) <= 1e-3
         )
-        dy = pipe.y - old_y
-        dz = pipe.z - old_z
+        dx, dy, dz = (dx0, dy0, dz0) if is_pure_translation else (0.0, 0.0, 0.0)
         move_fixtures = bool(payload.get("move_fixtures", True))
         moved = 0
+
+        def _on_old_pipe(px: float, py: float, pz: float) -> bool:
+            sdx, sdy = old_x1 - old_x0, old_y1 - old_y0
+            len_sq = sdx * sdx + sdy * sdy
+            t = (
+                max(0.0, min(1.0, ((px - old_x0) * sdx + (py - old_y0) * sdy) / len_sq))
+                if len_sq > 1e-6
+                else 0.0
+            )
+            cx = old_x0 + sdx * t
+            cy = old_y0 + sdy * t
+            cz = old_z0 + (old_z1 - old_z0) * t
+            dist_xy = ((px - cx) ** 2 + (py - cy) ** 2) ** 0.5
+            return dist_xy <= 0.40 and abs(pz - cz) <= 0.45
+
         if move_fixtures and (abs(dx) > 1e-5 or abs(dy) > 1e-5 or abs(dz) > 1e-5):
             for dev in self.lightshow.patch.devices.values():
                 px, py, pz = dev.position
-                if (
-                    old_x0 - 0.5 <= px <= old_x1 + 0.5
-                    and abs(py - old_y) <= 0.35
-                    and abs(pz - old_z) <= 0.45
-                ):
+                if _on_old_pipe(px, py, pz):
                     dev.position = (px + dx, py + dy, max(0.0, pz + dz))
                     moved += 1
             for pf in self.lightshow.plot_fixtures:
                 px, py, pz = pf.position
-                if (
-                    old_x0 - 0.5 <= px <= old_x1 + 0.5
-                    and abs(py - old_y) <= 0.35
-                    and abs(pz - old_z) <= 0.45
-                ):
+                if _on_old_pipe(px, py, pz):
                     pf.position = (px + dx, py + dy, max(0.0, pz + dz))
                     moved += 1
 

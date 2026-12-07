@@ -101,7 +101,7 @@ pub enum VizCommand {
         #[serde(skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
     },
-    /// Add an explicit overhead lighting pipe to the show.
+    /// Add an explicit lighting pipe segment to the show.
     PipeAdd {
         #[serde(skip_serializing_if = "Option::is_none")]
         name: Option<String>,
@@ -109,6 +109,10 @@ pub enum VizCommand {
         x_max: f32,
         y: f32,
         z: f32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        y2: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        z2: Option<f32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
     },
@@ -125,6 +129,10 @@ pub enum VizCommand {
         y: Option<f32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         z: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        y2: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        z2: Option<f32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
         move_fixtures: bool,
@@ -368,10 +376,8 @@ impl SharedState {
     pub fn apply_pipe_local(
         &self,
         uid: &str,
-        x_min: f32,
-        x_max: f32,
-        y: f32,
-        z: f32,
+        p0: [f32; 3],
+        p1: [f32; 3],
         move_fixtures: bool,
     ) {
         if let Ok(mut s) = self.0.write() {
@@ -379,29 +385,33 @@ impl SharedState {
             let Some(pipe) = next.pipes.iter_mut().find(|p| p.uid == uid) else {
                 return;
             };
-            let (old_x0, old_x1) = (pipe.x_min.min(pipe.x_max), pipe.x_min.max(pipe.x_max));
-            let (old_y, old_z) = (pipe.y, pipe.z);
-            let (nx0, nx1) = (x_min.min(x_max), x_min.max(x_max));
-            let nz = z.max(0.0);
-            pipe.x_min = nx0;
-            pipe.x_max = nx1;
-            pipe.y = y;
-            pipe.z = nz;
+            let old_pipe = pipe.clone();
+            let old_p0 = old_pipe.p0();
+            let old_p1 = old_pipe.p1();
 
-            let dx = if ((nx1 - nx0) - (old_x1 - old_x0)).abs() <= 1e-3 {
-                ((nx0 + nx1) - (old_x0 + old_x1)) * 0.5
+            let np0 = [p0[0], p0[1], p0[2].max(0.0)];
+            let np1 = [p1[0], p1[1], p1[2].max(0.0)];
+            pipe.x_min = np0[0];
+            pipe.x_max = np1[0];
+            pipe.y = np0[1];
+            pipe.z = np0[2];
+            pipe.y2 = ((np1[1] - np0[1]).abs() > 1e-4).then_some(np1[1]);
+            pipe.z2 = ((np1[2] - np0[2]).abs() > 1e-4).then_some(np1[2]);
+
+            let d0 = [np0[0] - old_p0[0], np0[1] - old_p0[1], np0[2] - old_p0[2]];
+            let d1 = [np1[0] - old_p1[0], np1[1] - old_p1[1], np1[2] - old_p1[2]];
+            let is_pure_translation = (d0[0] - d1[0]).abs() <= 1e-3
+                && (d0[1] - d1[1]).abs() <= 1e-3
+                && (d0[2] - d1[2]).abs() <= 1e-3;
+            let [dx, dy, dz] = if is_pure_translation {
+                d0
             } else {
-                0.0
+                [0.0, 0.0, 0.0]
             };
-            let dy = y - old_y;
-            let dz = nz - old_z;
             if move_fixtures && (dx.abs() > 1e-5 || dy.abs() > 1e-5 || dz.abs() > 1e-5) {
                 for f in &mut next.fixtures {
-                    if f.position.x >= old_x0 - 0.5
-                        && f.position.x <= old_x1 + 0.5
-                        && (f.position.y - old_y).abs() <= 0.35
-                        && (f.position.z - old_z).abs() <= 0.45
-                    {
+                    let (_, cz, dist_xy, _) = old_pipe.project_point_2d([f.position.x, f.position.y]);
+                    if dist_xy <= 0.40 && (f.position.z - cz).abs() <= 0.45 {
                         f.position.x += dx;
                         f.position.y += dy;
                         f.position.z = (f.position.z + dz).max(0.0);

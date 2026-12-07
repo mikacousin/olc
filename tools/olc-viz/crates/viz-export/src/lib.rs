@@ -1220,43 +1220,53 @@ fn draw_plan_sheet<C: VectorCanvas>(
     }
     canvas.end_layer();
 
-    // 5. Explicit + auto-detected horizontal pipes
+    // 5. Explicit (any orientation) + auto-detected horizontal pipes
     canvas.begin_layer("layer-pipes");
-    if opts.show_pipes && matches!(opts.projection, PlanProjection::Top | PlanProjection::Front) {
+    if opts.show_pipes {
         for ep in &patch.pipes {
             if !layer_is_printable(ep.effective_layer()) {
                 continue;
             }
-            let v = if opts.projection == PlanProjection::Top {
-                ep.y
+            let p0 = ep.p0();
+            let p1 = ep.p1();
+            let (x0, y0) = to_mm(opts.projection.project(p0));
+            let (x1, y1) = to_mm(opts.projection.project(p1));
+            let dx = x1 - x0;
+            let dy = y1 - y0;
+            let seg_len = dx.hypot(dy);
+            if seg_len < 0.8 {
+                // Pipe viewed end-on: draw small circle
+                canvas.circle(x0, y0, 1.0, None, Some(("#3c424e", 0.45)), false);
             } else {
-                ep.z
-            };
-            let (x0, y) = to_mm([ep.x_min.min(ep.x_max), v]);
-            let (x1, _) = to_mm([ep.x_min.max(ep.x_max), v]);
-            canvas.line(x0, y - 0.5, x1, y - 0.5, "#3c424e", 0.45, false);
-            canvas.line(x0, y + 0.5, x1, y + 0.5, "#3c424e", 0.45, false);
-            let lbl = if ep.name.is_empty() {
-                format!("Z={:.1}m", ep.z)
-            } else {
-                format!("{} · Z={:.1}m", ep.name, ep.z)
-            };
-            canvas.text(
-                x1 + 1.5,
-                y + 0.8,
-                &lbl,
-                FontKind::Mono,
-                2.4,
-                TextAlign::Start,
-                "#5a5f69",
-            );
+                let nx = -dy / seg_len * 0.5;
+                let ny = dx / seg_len * 0.5;
+                canvas.line(x0 + nx, y0 + ny, x1 + nx, y1 + ny, "#3c424e", 0.45, false);
+                canvas.line(x0 - nx, y0 - ny, x1 - nx, y1 - ny, "#3c424e", 0.45, false);
+                let lbl = if ep.name.is_empty() {
+                    format!("Z={:.1}m", ep.z)
+                } else {
+                    format!("{} · Z={:.1}m", ep.name, ep.z)
+                };
+                canvas.text(
+                    x1 + 1.5,
+                    y1 + 0.8,
+                    &lbl,
+                    FontKind::Mono,
+                    2.4,
+                    TextAlign::Start,
+                    "#5a5f69",
+                );
+            }
         }
-        if layer_is_printable(viz_core::LAYER_RIGGING) {
+        if matches!(opts.projection, PlanProjection::Top | PlanProjection::Front)
+            && layer_is_printable(viz_core::LAYER_RIGGING)
+        {
             for pipe in detect_pipes(&patch.fixtures) {
-                let covered = patch
-                    .pipes
-                    .iter()
-                    .any(|p| (p.y - pipe.y).abs() <= 0.35 && (p.z - pipe.z).abs() <= 0.5);
+                let covered = patch.pipes.iter().any(|p| {
+                    (p.y - pipe.y).abs() <= 0.35
+                        && (p.effective_y2() - pipe.y).abs() <= 0.35
+                        && (p.z - pipe.z).abs() <= 0.5
+                });
                 if covered {
                     continue;
                 }
