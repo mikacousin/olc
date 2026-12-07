@@ -598,6 +598,7 @@ mod tests {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            layers: Vec::new(),
             fixtures: vec![Fixture {
                 id: "olc:1".into(),
                 channel: Some(1),
@@ -678,6 +679,7 @@ mod tests {
                     },
                 ],
                 virtual_patch: false,
+                layer: String::new(),
             }],
         };
 
@@ -729,6 +731,7 @@ mod tests {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            layers: Vec::new(),
             fixtures: vec![Fixture {
                 id: "olc:2".into(),
                 channel: Some(2),
@@ -761,6 +764,7 @@ mod tests {
                     ch_simple("gobo_wheel", "Gobo2WheelIndex", 5, vec![]),
                 ],
                 virtual_patch: false,
+                layer: String::new(),
             }],
         };
 
@@ -804,6 +808,7 @@ mod tests {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            layers: Vec::new(),
             fixtures: vec![Fixture {
                 id: "olc:3".into(),
                 channel: Some(3),
@@ -837,6 +842,7 @@ mod tests {
                     ch_simple("generic", "beam_fx_index/speed", 6, vec![]),
                 ],
                 virtual_patch: false,
+                layer: String::new(),
             }],
         };
 
@@ -881,6 +887,7 @@ mod tests {
             gel_color: gel_color.into(),
             channels: vec![ch_simple("intensity", "intens", ch as u16, vec![])],
             virtual_patch: false,
+            layer: String::new(),
         };
         let patch = Patch {
             version: 1,
@@ -888,6 +895,7 @@ mod tests {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            layers: Vec::new(),
             fixtures: vec![
                 mk_dimmer("gelled", 1, "#ff6600"),
                 mk_dimmer("open", 2, ""),
@@ -933,6 +941,7 @@ mod tests {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            layers: Vec::new(),
             fixtures: vec![Fixture {
                 id: "olc:4".into(),
                 channel: Some(4),
@@ -964,6 +973,7 @@ mod tests {
                     pos_fine,
                 ],
                 virtual_patch: false,
+                layer: String::new(),
             }],
         };
 
@@ -1059,6 +1069,7 @@ mod tests {
                 ch_simple("strobe", "Shutter", 2, strobe_ranges.clone()),
             ],
             virtual_patch: false,
+            layer: String::new(),
         };
 
         let patch = Patch {
@@ -1067,6 +1078,7 @@ mod tests {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            layers: Vec::new(),
             fixtures: vec![make_fixture(10), make_fixture(11)],
         };
 
@@ -1126,6 +1138,7 @@ mod tests {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            layers: Vec::new(),
             fixtures: vec![Fixture {
                 id: "olc:12".into(),
                 channel: Some(12),
@@ -1163,6 +1176,7 @@ mod tests {
                     },
                 ],
                 virtual_patch: false,
+                layer: String::new(),
             }],
         };
 
@@ -1192,6 +1206,7 @@ mod tests {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            layers: Vec::new(),
             fixtures: vec![
                 Fixture {
                     id: "olc:20".into(),
@@ -1229,6 +1244,7 @@ mod tests {
                         },
                     ],
                     virtual_patch: false,
+                layer: String::new(),
                 },
                 Fixture {
                     id: "olc:21".into(),
@@ -1273,6 +1289,7 @@ mod tests {
                         },
                     ],
                     virtual_patch: false,
+                layer: String::new(),
                 },
             ],
         };

@@ -396,6 +396,8 @@ pub struct PlanSettings {
     pub page_paper: Paper,
     pub page_scale_denom: Option<u32>,
     pub use_gdtf_symbols: bool,
+    pub active_layer: String,
+    pub layer_options: viz_core::LayerOptions,
 }
 
 impl Default for PlanSettings {
@@ -420,6 +422,8 @@ impl Default for PlanSettings {
             page_paper: Paper::A3,
             page_scale_denom: None,
             use_gdtf_symbols: true,
+            active_layer: viz_core::LAYER_LIGHTING.to_string(),
+            layer_options: viz_core::LayerOptions::ShowSnapModifyOthers,
         }
     }
 }
@@ -672,6 +676,7 @@ pub fn all_3d_pipes(patch: &Patch) -> Vec<viz_core::LightingPipe> {
                 y: dp.y,
                 z: dp.z,
                 diameter: 0.05,
+                layer: String::new(),
             });
         }
     }
@@ -1946,6 +1951,59 @@ pub fn show_plan_2d(
     let multi_mod = shift_held || cmd_held;
     let mut action: Option<PlanAction> = None;
 
+    // Resolve all design layers once per frame (stacking order, visibility, gray/opacity, lock, snap)
+    let eff_layers = patch.effective_layers();
+    let layer_states: HashMap<String, viz_core::EffectiveLayerState> = eff_layers
+        .iter()
+        .map(|l| {
+            (
+                l.id.clone(),
+                l.resolve(&settings.active_layer, settings.layer_options),
+            )
+        })
+        .collect();
+    let layer_order: HashMap<String, i32> = eff_layers
+        .iter()
+        .map(|l| (l.id.clone(), l.order))
+        .collect();
+    let default_layer_st = viz_core::EffectiveLayerState {
+        visible: true,
+        gray: false,
+        interactive: true,
+        snappable: true,
+        alpha: 1.0,
+    };
+    let get_layer_state = |id: &str| -> viz_core::EffectiveLayerState {
+        layer_states
+            .get(id)
+            .copied()
+            .or_else(|| layer_states.get(viz_core::LAYER_LIGHTING).copied())
+            .unwrap_or(default_layer_st)
+    };
+    let stage_st = get_layer_state(viz_core::LAYER_STAGE);
+    let scenery_st = get_layer_state(viz_core::LAYER_SCENERY);
+    let rigging_st = get_layer_state(viz_core::LAYER_RIGGING);
+    let ann_st = get_layer_state(viz_core::LAYER_ANNOTATIONS);
+
+    let interactive_fixtures: Vec<Fixture> = patch
+        .fixtures
+        .iter()
+        .filter(|f| get_layer_state(f.effective_layer()).interactive)
+        .cloned()
+        .collect();
+    let snappable_fixtures: Vec<Fixture> = patch
+        .fixtures
+        .iter()
+        .filter(|f| get_layer_state(f.effective_layer()).snappable)
+        .cloned()
+        .collect();
+    let interactive_pipes: Vec<viz_core::LightingPipe> = patch
+        .pipes
+        .iter()
+        .filter(|p| get_layer_state(p.effective_layer()).interactive)
+        .cloned()
+        .collect();
+
     let detected_pipes = if (!patch.fixtures.is_empty() || !patch.pipes.is_empty())
         && (settings.show_pipes
             || matches!(
@@ -1956,6 +2014,7 @@ pub fn show_plan_2d(
         let mut combined: Vec<DetectedPipe> = patch
             .pipes
             .iter()
+            .filter(|p| get_layer_state(p.effective_layer()).snappable)
             .map(|p| DetectedPipe {
                 y: p.y,
                 z: p.z,
@@ -1964,13 +2023,15 @@ pub fn show_plan_2d(
                 count: 0,
             })
             .collect();
-        for dp in detect_lighting_pipes(&patch.fixtures) {
-            let covered = patch
-                .pipes
-                .iter()
-                .any(|p| (p.y - dp.y).abs() <= 0.35 && (p.z - dp.z).abs() <= 0.5);
-            if !covered {
-                combined.push(dp);
+        if rigging_st.snappable {
+            for dp in detect_lighting_pipes(&snappable_fixtures) {
+                let covered = patch
+                    .pipes
+                    .iter()
+                    .any(|p| (p.y - dp.y).abs() <= 0.35 && (p.z - dp.z).abs() <= 0.5);
+                if !covered {
+                    combined.push(dp);
+                }
             }
         }
         combined
@@ -2005,7 +2066,7 @@ pub fn show_plan_2d(
                 state.focus_preview.clear();
             }
         } else if select_all {
-            *selected_fixtures = patch.fixtures.iter().map(|f| f.id.clone()).collect();
+            *selected_fixtures = interactive_fixtures.iter().map(|f| f.id.clone()).collect();
             state.focus_spread_anchor = None;
         } else if !selected_fixtures.is_empty() {
             if dup_pressed {
@@ -2039,7 +2100,7 @@ pub fn show_plan_2d(
                 if response.drag_started_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
                         if let Some((fid, orig_pos)) =
-                            pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0)
+                            pick_fixture_at(pos, camera, rect, &interactive_fixtures, proj, 22.0)
                         {
                             if !selected_fixtures.contains(&fid) {
                                 if !multi_mod {
@@ -2050,8 +2111,7 @@ pub fn show_plan_2d(
                             let initial_positions: Vec<(String, [f32; 3])> = selected_fixtures
                                 .iter()
                                 .filter_map(|id| {
-                                    patch
-                                        .fixtures
+                                    interactive_fixtures
                                         .iter()
                                         .find(|f| f.id == *id)
                                         .map(|f| (f.id.clone(), [f.position.x, f.position.y, f.position.z]))
@@ -2066,9 +2126,9 @@ pub fn show_plan_2d(
                         } else if multi_mod {
                             state.marquee = Some((pos, pos));
                         } else if let Some((pidx, handle)) =
-                            pick_explicit_pipe_at(pos, camera, rect, &patch.pipes, proj)
+                            pick_explicit_pipe_at(pos, camera, rect, &interactive_pipes, proj)
                         {
-                            let p = &patch.pipes[pidx];
+                            let p = &interactive_pipes[pidx];
                             let x0 = p.x_min.min(p.x_max);
                             let x1 = p.x_min.max(p.x_max);
                             let grab_world = camera.screen_to_world(pos, rect);
@@ -2103,7 +2163,7 @@ pub fn show_plan_2d(
                                 find_alignment_guides(
                                     &grp.anchor_id,
                                     snapped,
-                                    &patch.fixtures,
+                                    &snappable_fixtures,
                                     proj,
                                     0.12,
                                 )
@@ -2201,7 +2261,8 @@ pub fn show_plan_2d(
                         });
                     } else if let Some((a, b)) = state.marquee.take() {
                         let mrect = egui::Rect::from_two_pos(a, b);
-                        let picked = pick_fixtures_in_rect(mrect, camera, rect, &patch.fixtures, proj);
+                        let picked =
+                            pick_fixtures_in_rect(mrect, camera, rect, &interactive_fixtures, proj);
                         for id in picked {
                             if !selected_fixtures.contains(&id) {
                                 selected_fixtures.push(id);
@@ -2221,7 +2282,7 @@ pub fn show_plan_2d(
                             if !multi_mod {
                                 selected_fixtures.clear();
                             }
-                            for f in &patch.fixtures {
+                            for f in &interactive_fixtures {
                                 if (f.position.y - pipe.y).abs() <= 0.35
                                     && (f.position.z - pipe.z).abs() <= 0.6
                                     && !selected_fixtures.contains(&f.id)
@@ -2233,7 +2294,7 @@ pub fn show_plan_2d(
                     }
                 } else if response.clicked_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
-                        match pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0) {
+                        match pick_fixture_at(pos, camera, rect, &interactive_fixtures, proj, 22.0) {
                             Some((fid, _)) => {
                                 if multi_mod {
                                     if let Some(idx) =
@@ -2255,10 +2316,10 @@ pub fn show_plan_2d(
                                         pos,
                                         camera,
                                         rect,
-                                        &patch.pipes,
+                                        &interactive_pipes,
                                         proj,
                                     )
-                                    .map(|(pidx, _)| patch.pipes[pidx].uid.clone());
+                                    .map(|(pidx, _)| interactive_pipes[pidx].uid.clone());
                                     action = Some(PlanAction::SelectPipe { uid: hit_explicit });
                                 }
                             }
@@ -2343,7 +2404,7 @@ pub fn show_plan_2d(
                 if response.clicked_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
                         if let Some((fid, _)) =
-                            pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0)
+                            pick_fixture_at(pos, camera, rect, &interactive_fixtures, proj, 22.0)
                         {
                             if fid.starts_with("plot:") {
                                 action = Some(PlanAction::NumberFixture { fixture_id: fid });
@@ -2386,7 +2447,7 @@ pub fn show_plan_2d(
                             if !multi_mod {
                                 selected_fixtures.clear();
                             }
-                            for f in &patch.fixtures {
+                            for f in &interactive_fixtures {
                                 if (f.position.y - pipe.y).abs() <= 0.35
                                     && (f.position.z - pipe.z).abs() <= 0.6
                                     && !selected_fixtures.contains(&f.id)
@@ -2407,7 +2468,7 @@ pub fn show_plan_2d(
                                         pos,
                                         camera,
                                         rect,
-                                        &patch.fixtures,
+                                        &interactive_fixtures,
                                         proj,
                                         18.0,
                                     ) {
@@ -2476,7 +2537,7 @@ pub fn show_plan_2d(
                     } else if response.clicked_by(egui::PointerButton::Primary) {
                         if let Some(pos) = response.interact_pointer_pos() {
                             if let Some((picked, _)) =
-                                pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 18.0)
+                                pick_fixture_at(pos, camera, rect, &interactive_fixtures, proj, 18.0)
                             {
                                 if multi_mod {
                                     if let Some(i) =
@@ -2524,8 +2585,13 @@ pub fn show_plan_2d(
                     } else if response.drag_stopped_by(egui::PointerButton::Primary) {
                         if let Some((a, b)) = state.marquee.take() {
                             let mrect = egui::Rect::from_two_pos(a, b);
-                            let picked =
-                                pick_fixtures_in_rect(mrect, camera, rect, &patch.fixtures, proj);
+                            let picked = pick_fixtures_in_rect(
+                                mrect,
+                                camera,
+                                rect,
+                                &interactive_fixtures,
+                                proj,
+                            );
                             for id in picked {
                                 if !selected_fixtures.contains(&id) {
                                     selected_fixtures.push(id);
@@ -2534,9 +2600,14 @@ pub fn show_plan_2d(
                         }
                     } else if response.clicked_by(egui::PointerButton::Primary) {
                         if let Some(pos) = response.interact_pointer_pos() {
-                            if let Some((fid, _)) =
-                                pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 22.0)
-                            {
+                            if let Some((fid, _)) = pick_fixture_at(
+                                pos,
+                                camera,
+                                rect,
+                                &interactive_fixtures,
+                                proj,
+                                22.0,
+                            ) {
                                 selected_fixtures.clear();
                                 selected_fixtures.push(fid);
                             }
@@ -2548,7 +2619,7 @@ pub fn show_plan_2d(
                 let sample_pt = |pos: egui::Pos2| -> [f32; 2] {
                     if !alt_held {
                         if let Some((_, fp)) =
-                            pick_fixture_at(pos, camera, rect, &patch.fixtures, proj, 16.0)
+                            pick_fixture_at(pos, camera, rect, &snappable_fixtures, proj, 16.0)
                         {
                             return proj.project(fp);
                         }
@@ -2600,90 +2671,96 @@ pub fn show_plan_2d(
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, pal.bg);
 
-    // 1. Stage outline & metric grid (adapts to Top / Front / Side projection)
-    let half_w = patch.stage.width * 0.5;
-    let half_d = patch.stage.depth * 0.5;
-    let max_h = patch
-        .fixtures
-        .iter()
-        .map(|f| f.position.z + 1.0)
-        .fold(8.0f32, f32::max);
-    let (u_min, u_max, v_min, v_max) = match proj {
-        PlanProjection::Top => (-half_w, half_w, -half_d, half_d),
-        PlanProjection::Front => (-half_w, half_w, 0.0, max_h),
-        PlanProjection::Side => (-half_d, half_d, 0.0, max_h),
-    };
-    let tl = camera.world_to_screen([u_min, v_max], rect);
-    let br = camera.world_to_screen([u_max, v_min], rect);
-    let stage_rect = egui::Rect::from_two_pos(tl, br);
-    if patch.stage.enabled && proj == PlanProjection::Top {
-        painter.rect_filled(stage_rect, 0.0, pal.stage_fill);
-    }
+    // 1. Stage outline & metric grid (respects Stage & Grid layer visibility & opacity)
+    if stage_st.visible {
+        let half_w = patch.stage.width * 0.5;
+        let half_d = patch.stage.depth * 0.5;
+        let max_h = patch
+            .fixtures
+            .iter()
+            .map(|f| f.position.z + 1.0)
+            .fold(8.0f32, f32::max);
+        let (u_min, u_max, v_min, v_max) = match proj {
+            PlanProjection::Top => (-half_w, half_w, -half_d, half_d),
+            PlanProjection::Front => (-half_w, half_w, 0.0, max_h),
+            PlanProjection::Side => (-half_d, half_d, 0.0, max_h),
+        };
+        let tl = camera.world_to_screen([u_min, v_max], rect);
+        let br = camera.world_to_screen([u_max, v_min], rect);
+        let stage_rect = egui::Rect::from_two_pos(tl, br);
+        let sa = stage_st.alpha;
+        if patch.stage.enabled && proj == PlanProjection::Top {
+            painter.rect_filled(stage_rect, 0.0, pal.stage_fill.gamma_multiply(sa));
+        }
 
-    let spacing = patch.stage.grid_spacing.max(0.25);
-    let grid_stroke = egui::Stroke::new(1.0, pal.grid_minor);
-    let u0 = (u_min / spacing).floor() as i32;
-    let u1 = (u_max / spacing).ceil() as i32;
-    for iu in u0..=u1 {
-        let u = iu as f32 * spacing;
-        let p0 = camera.world_to_screen([u, v_min], rect);
-        let p1 = camera.world_to_screen([u, v_max], rect);
-        let stroke = if iu == 0 {
-            egui::Stroke::new(1.3, pal.axis_y)
-        } else {
-            grid_stroke
-        };
-        painter.line_segment([p0, p1], stroke);
-        if camera.pixels_per_meter * spacing >= 26.0 {
-            painter.text(
-                egui::pos2(p0.x, stage_rect.bottom() + 4.0),
-                egui::Align2::CENTER_TOP,
-                format!("{u:.0}m"),
-                egui::FontId::monospace(9.5),
-                pal.text_muted,
-            );
+        let spacing = patch.stage.grid_spacing.max(0.25);
+        let grid_stroke = egui::Stroke::new(1.0, pal.grid_minor.gamma_multiply(sa));
+        let u0 = (u_min / spacing).floor() as i32;
+        let u1 = (u_max / spacing).ceil() as i32;
+        for iu in u0..=u1 {
+            let u = iu as f32 * spacing;
+            let p0 = camera.world_to_screen([u, v_min], rect);
+            let p1 = camera.world_to_screen([u, v_max], rect);
+            let stroke = if iu == 0 {
+                egui::Stroke::new(1.3, pal.axis_y.gamma_multiply(sa))
+            } else {
+                grid_stroke
+            };
+            painter.line_segment([p0, p1], stroke);
+            if camera.pixels_per_meter * spacing >= 26.0 {
+                painter.text(
+                    egui::pos2(p0.x, stage_rect.bottom() + 4.0),
+                    egui::Align2::CENTER_TOP,
+                    format!("{u:.0}m"),
+                    egui::FontId::monospace(9.5),
+                    pal.text_muted.gamma_multiply(sa),
+                );
+            }
         }
-    }
-    let v0 = (v_min / spacing).floor() as i32;
-    let v1 = (v_max / spacing).ceil() as i32;
-    for iv in v0..=v1 {
-        let v = iv as f32 * spacing;
-        let p0 = camera.world_to_screen([u_min, v], rect);
-        let p1 = camera.world_to_screen([u_max, v], rect);
-        let stroke = if iv == 0 {
-            egui::Stroke::new(1.3, pal.axis_x)
-        } else {
-            grid_stroke
-        };
-        painter.line_segment([p0, p1], stroke);
-        if camera.pixels_per_meter * spacing >= 26.0 {
-            painter.text(
-                egui::pos2(stage_rect.left() - 4.0, p0.y),
-                egui::Align2::RIGHT_CENTER,
-                format!("{v:.0}m"),
-                egui::FontId::monospace(9.5),
-                pal.text_muted,
-            );
+        let v0 = (v_min / spacing).floor() as i32;
+        let v1 = (v_max / spacing).ceil() as i32;
+        for iv in v0..=v1 {
+            let v = iv as f32 * spacing;
+            let p0 = camera.world_to_screen([u_min, v], rect);
+            let p1 = camera.world_to_screen([u_max, v], rect);
+            let stroke = if iv == 0 {
+                egui::Stroke::new(1.3, pal.axis_x.gamma_multiply(sa))
+            } else {
+                grid_stroke
+            };
+            painter.line_segment([p0, p1], stroke);
+            if camera.pixels_per_meter * spacing >= 26.0 {
+                painter.text(
+                    egui::pos2(stage_rect.left() - 4.0, p0.y),
+                    egui::Align2::RIGHT_CENTER,
+                    format!("{v:.0}m"),
+                    egui::FontId::monospace(9.5),
+                    pal.text_muted.gamma_multiply(sa),
+                );
+            }
         }
-    }
-    if patch.stage.enabled {
-        if proj == PlanProjection::Top {
-            painter.rect_stroke(
-                stage_rect,
-                0.0,
-                egui::Stroke::new(1.5, pal.stage_border),
-                egui::StrokeKind::Middle,
-            );
-        } else {
-            let fl0 = camera.world_to_screen([u_min, 0.0], rect);
-            let fl1 = camera.world_to_screen([u_max, 0.0], rect);
-            painter.line_segment([fl0, fl1], egui::Stroke::new(2.0, pal.stage_border));
+        if patch.stage.enabled {
+            if proj == PlanProjection::Top {
+                painter.rect_stroke(
+                    stage_rect,
+                    0.0,
+                    egui::Stroke::new(1.5, pal.stage_border.gamma_multiply(sa)),
+                    egui::StrokeKind::Middle,
+                );
+            } else {
+                let fl0 = camera.world_to_screen([u_min, 0.0], rect);
+                let fl1 = camera.world_to_screen([u_max, 0.0], rect);
+                painter.line_segment(
+                    [fl0, fl1],
+                    egui::Stroke::new(2.0, pal.stage_border.gamma_multiply(sa)),
+                );
+            }
         }
     }
 
     // 2. Scenery 2D wireframe projection
-    if settings.show_scenery && !scenery.is_empty() {
-        let sc_stroke = egui::Stroke::new(1.0, pal.scenery);
+    if settings.show_scenery && scenery_st.visible && !scenery.is_empty() {
+        let sc_stroke = egui::Stroke::new(1.0, pal.scenery.gamma_multiply(scenery_st.alpha));
         for mesh in scenery {
             for tri in mesh.indices.chunks_exact(3) {
                 let (Some(&a), Some(&b), Some(&c)) = (
@@ -2704,7 +2781,7 @@ pub fn show_plan_2d(
     }
 
     // 2a. Export Page Boundary (dashed drafting sheet outline)
-    if settings.show_page_frame {
+    if settings.show_page_frame && ann_st.visible {
         let (pc, [sw_m, sh_m], denom) = compute_page_frame_meters(
             settings.page_paper,
             settings.page_scale_denom,
@@ -2752,28 +2829,23 @@ pub fn show_plan_2d(
         && !detected_pipes.is_empty()
         && matches!(proj, PlanProjection::Top | PlanProjection::Front)
     {
-        let explicit_len = patch.pipes.len();
         let cyan = egui::Color32::from_rgb(50, 145, 165);
-        for (pidx, pipe) in detected_pipes.iter().enumerate() {
-            let explicit = patch.pipes.get(pidx);
-            let drag_ov = explicit.and_then(|ep| {
-                state
-                    .dragging_pipe
-                    .as_ref()
-                    .filter(|dp| dp.uid == ep.uid)
-            });
+        // Render explicit pipes (respecting each pipe's own layer visibility & alpha)
+        for ep in &patch.pipes {
+            let p_st = get_layer_state(ep.effective_layer());
+            if !p_st.visible {
+                continue;
+            }
+            let drag_ov = state.dragging_pipe.as_ref().filter(|dp| dp.uid == ep.uid);
             let (px0, px1, py, pz) = match drag_ov {
                 Some(dp) => (dp.cur_x_min, dp.cur_x_max, dp.cur_y, dp.cur_z),
-                None => (pipe.x_min, pipe.x_max, pipe.y, pipe.z),
+                None => (ep.x_min.min(ep.x_max), ep.x_min.max(ep.x_max), ep.y, ep.z),
             };
-            let is_sel_pipe = explicit
-                .is_some_and(|ep| selected_pipe.is_some_and(|sel| sel == ep.uid));
+            let is_sel_pipe = selected_pipe.is_some_and(|sel| sel == ep.uid);
             let col = if is_sel_pipe || drag_ov.is_some() {
                 cyan
-            } else if pidx < explicit_len {
-                pal.stage_border
             } else {
-                pal.pipe
+                pal.stage_border.gamma_multiply(p_st.alpha)
             };
             let bar_stroke = egui::Stroke::new(if is_sel_pipe { 2.6 } else { 2.0 }, col);
             let cap_stroke = egui::Stroke::new(1.5, col);
@@ -2801,29 +2873,89 @@ pub fn show_plan_2d(
                 painter.circle_filled(p1, 3.5, cyan);
             }
             if camera.pixels_per_meter >= 14.0 {
-                let lbl = match explicit {
-                    Some(ep) if !ep.name.is_empty() => format!("{} · Z={:.2}m", ep.name, pz),
-                    _ => format!("Z={:.1}m", pz),
+                let lbl = if !ep.name.is_empty() {
+                    format!("{} · Z={:.2}m", ep.name, pz)
+                } else {
+                    format!("Z={:.1}m", pz)
                 };
                 painter.text(
                     p1 + egui::vec2(6.0, 0.0),
                     egui::Align2::LEFT_CENTER,
                     lbl,
                     egui::FontId::monospace(9.0),
-                    if is_sel_pipe { cyan } else { pal.text_muted },
+                    if is_sel_pipe {
+                        cyan
+                    } else {
+                        pal.text_muted.gamma_multiply(p_st.alpha)
+                    },
                 );
+            }
+        }
+        // Render auto-detected pipes (under the built-in Rigging layer)
+        if rigging_st.visible {
+            let col = pal.pipe.gamma_multiply(rigging_st.alpha);
+            let bar_stroke = egui::Stroke::new(2.0, col);
+            let cap_stroke = egui::Stroke::new(1.5, col);
+            for pipe in detect_lighting_pipes(&patch.fixtures) {
+                let covered = patch
+                    .pipes
+                    .iter()
+                    .any(|p| (p.y - pipe.y).abs() <= 0.35 && (p.z - pipe.z).abs() <= 0.5);
+                if covered {
+                    continue;
+                }
+                let v = if proj == PlanProjection::Top {
+                    pipe.y
+                } else {
+                    pipe.z
+                };
+                let p0 = camera.world_to_screen([pipe.x_min, v], rect);
+                let p1 = camera.world_to_screen([pipe.x_max, v], rect);
+                painter.line_segment(
+                    [p0 + egui::vec2(0.0, -1.5), p1 + egui::vec2(0.0, -1.5)],
+                    bar_stroke,
+                );
+                painter.line_segment(
+                    [p0 + egui::vec2(0.0, 1.5), p1 + egui::vec2(0.0, 1.5)],
+                    bar_stroke,
+                );
+                painter.line_segment(
+                    [p0 + egui::vec2(0.0, -4.5), p0 + egui::vec2(0.0, 4.5)],
+                    cap_stroke,
+                );
+                painter.line_segment(
+                    [p1 + egui::vec2(0.0, -4.5), p1 + egui::vec2(0.0, 4.5)],
+                    cap_stroke,
+                );
+                if camera.pixels_per_meter >= 14.0 {
+                    painter.text(
+                        p1 + egui::vec2(6.0, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        format!("Z={:.1}m", pipe.z),
+                        egui::FontId::monospace(9.0),
+                        pal.text_muted.gamma_multiply(rigging_st.alpha),
+                    );
+                }
             }
         }
     } else if settings.show_pipes && !patch.pipes.is_empty() && proj == PlanProjection::Side {
         let cyan = egui::Color32::from_rgb(50, 145, 165);
         for ep in &patch.pipes {
+            let p_st = get_layer_state(ep.effective_layer());
+            if !p_st.visible {
+                continue;
+            }
             let drag_ov = state.dragging_pipe.as_ref().filter(|dp| dp.uid == ep.uid);
             let (py, pz) = match drag_ov {
                 Some(dp) => (dp.cur_y, dp.cur_z),
                 None => (ep.y, ep.z),
             };
             let is_sel = selected_pipe == Some(ep.uid.as_str()) || drag_ov.is_some();
-            let col = if is_sel { cyan } else { pal.stage_border };
+            let col = if is_sel {
+                cyan
+            } else {
+                pal.stage_border.gamma_multiply(p_st.alpha)
+            };
             let ps = camera.world_to_screen([py, pz], rect);
             painter.circle_stroke(ps, 5.5, egui::Stroke::new(2.0, col));
             painter.text(
@@ -2894,7 +3026,20 @@ pub fn show_plan_2d(
         Vec::new()
     };
 
-    for (idx, f) in patch.fixtures.iter().enumerate() {
+    let mut fixture_draw_order: Vec<usize> = (0..patch.fixtures.len()).collect();
+    fixture_draw_order.sort_by_key(|&i| {
+        layer_order
+            .get(patch.fixtures[i].effective_layer())
+            .copied()
+            .unwrap_or(40)
+    });
+
+    for idx in fixture_draw_order {
+        let f = &patch.fixtures[idx];
+        let fix_st = get_layer_state(f.effective_layer());
+        if !fix_st.visible {
+            continue;
+        }
         let eff_pos = state
             .dragging_group
             .as_ref()
@@ -2911,17 +3056,22 @@ pub fn show_plan_2d(
             continue;
         }
         let is_sel = selected_fixtures.iter().any(|id| id == &f.id);
-        if let Some(hp) = hover_pos {
-            if pos.distance(hp) < (sym_size + 6.0) {
-                hovered_fixture = Some(f);
+        if fix_st.interactive {
+            if let Some(hp) = hover_pos {
+                if pos.distance(hp) < (sym_size + 6.0) {
+                    hovered_fixture = Some(f);
+                }
             }
         }
 
         // Focus vector line
-        if settings.show_focus_lines || is_sel {
+        if (settings.show_focus_lines && ann_st.visible) || is_sel {
             let f_pos = camera.world_to_screen(proj.project(eff_focus), rect);
             if pos.distance(f_pos) > 4.0 {
-                let f_stroke = egui::Stroke::new(if is_sel { 1.6 } else { 0.9 }, pal.focus_line);
+                let f_stroke = egui::Stroke::new(
+                    if is_sel { 1.6 } else { 0.9 },
+                    pal.focus_line.gamma_multiply(fix_st.alpha * ann_st.alpha),
+                );
                 painter.line_segment([pos, f_pos], f_stroke);
                 let cr = 4.0;
                 painter.line_segment(
@@ -2954,14 +3104,20 @@ pub fn show_plan_2d(
                 (rgb[2] * 255.0) as u8,
             );
         }
+        if fix_st.alpha < 0.99 {
+            fill = fill.gamma_multiply(fix_st.alpha);
+        }
 
-        let stroke = if is_sel {
+        let mut stroke = if is_sel {
             egui::Stroke::new(2.2, pal.selected_stroke)
         } else if f.channel.is_none() {
             egui::Stroke::new(1.3, egui::Color32::from_rgb(50, 145, 165))
         } else {
             egui::Stroke::new(1.2, pal.symbol_stroke)
         };
+        if !is_sel && fix_st.alpha < 0.99 {
+            stroke.color = stroke.color.gamma_multiply(fix_st.alpha);
+        }
         let angle = fixture_plan_angle(f, proj);
         let clearance;
         let gdtf_fp = if settings.use_gdtf_symbols {
@@ -3620,6 +3776,7 @@ mod tests {
             gel_color: String::new(),
             channels: Vec::new(),
             virtual_patch: false,
+            layer: String::new(),
         }
     }
 

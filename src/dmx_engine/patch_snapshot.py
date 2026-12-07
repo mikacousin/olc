@@ -237,6 +237,9 @@ def _device_row(
     shutters = getattr(device, "shutters", None)
     if shutters is not None:
         row["shutters"] = shutters
+    layer = str(getattr(device, "layer", "") or "")
+    if layer:
+        row["layer"] = layer
     return row
 
 
@@ -291,6 +294,7 @@ def build_snapshot(
     plot_fixtures: Iterable[Any] = (),
     catalog: Iterable[Any] = (),
     lighting_pipes: Iterable[Any] = (),
+    plan_layers: Iterable[Any] = (),
 ) -> bytes:
     """Serialize patched and virtual-preview devices into snapshot JSON (UTF-8)."""
     dev_list = list(devices)
@@ -314,6 +318,12 @@ def build_snapshot(
     ]
     if pipe_rows:
         payload["lighting_pipes"] = pipe_rows
+    layer_rows = [
+        layer.to_dict() if hasattr(layer, "to_dict") else dict(layer)
+        for layer in plan_layers
+    ]
+    if layer_rows:
+        payload["layers"] = layer_rows
     cat_rows = [_catalog_row(fdef) for fdef in catalog]
     if cat_rows:
         payload["catalog"] = cat_rows
@@ -371,6 +381,7 @@ class PatchSnapshotServer:
         plot_fixtures: Iterable[Any] = (),
         catalog: Iterable[Any] = (),
         lighting_pipes: Iterable[Any] = (),
+        plan_layers: Iterable[Any] = (),
     ) -> int:
         """Rebuild the snapshot from current devices and stage; return version."""
         dev_list = list(devices)
@@ -395,6 +406,7 @@ class PatchSnapshotServer:
                 plot_fixtures=plot_fixtures,
                 catalog=catalog,
                 lighting_pipes=lighting_pipes,
+                plan_layers=plan_layers,
             ),
         )
         return version

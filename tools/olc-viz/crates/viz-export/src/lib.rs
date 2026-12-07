@@ -1105,6 +1105,29 @@ fn draw_plan_sheet<C: VectorCanvas>(
         )
     };
 
+    let eff_layers = patch.effective_layers();
+    let layer_is_printable = |id: &str| -> bool {
+        eff_layers
+            .iter()
+            .find(|l| l.id == id)
+            .or_else(|| eff_layers.iter().find(|l| l.id == viz_core::LAYER_LIGHTING))
+            .map(|l| l.printable && l.visibility != viz_core::LayerVisibility::Hidden)
+            .unwrap_or(true)
+    };
+    let layer_order_of = |id: &str| -> i32 {
+        eff_layers
+            .iter()
+            .find(|l| l.id == id)
+            .map(|l| l.order)
+            .unwrap_or(40)
+    };
+    let mut printable_fixtures: Vec<&Fixture> = patch
+        .fixtures
+        .iter()
+        .filter(|f| layer_is_printable(f.effective_layer()))
+        .collect();
+    printable_fixtures.sort_by_key(|f| layer_order_of(f.effective_layer()));
+
     // 1. Sheet background and technical border
     canvas.begin_layer("layer-sheet");
     canvas.rect(0.0, 0.0, pw, ph, Some("#ffffff"), None);
@@ -1123,30 +1146,32 @@ fn draw_plan_sheet<C: VectorCanvas>(
 
     // 2. Metric grid
     canvas.begin_layer("layer-grid");
-    let spacing = patch.stage.grid_spacing.max(0.5);
-    let u0 = (min_u / spacing).floor() as i32;
-    let u1 = (max_u / spacing).ceil() as i32;
-    for iu in u0..=u1 {
-        let u = iu as f32 * spacing;
-        let (x, y_top) = to_mm([u, max_v]);
-        let (_, y_bot) = to_mm([u, min_v]);
-        let (stroke, sw) = if iu == 0 { ("#37914b", 0.35) } else { ("#dcdee2", 0.2) };
-        canvas.line(x, y_top, x, y_bot, stroke, sw, false);
-    }
-    let v0 = (min_v / spacing).floor() as i32;
-    let v1 = (max_v / spacing).ceil() as i32;
-    for iv in v0..=v1 {
-        let v = iv as f32 * spacing;
-        let (x_l, y) = to_mm([min_u, v]);
-        let (x_r, _) = to_mm([max_u, v]);
-        let (stroke, sw) = if iv == 0 { ("#be4141", 0.35) } else { ("#dcdee2", 0.2) };
-        canvas.line(x_l, y, x_r, y, stroke, sw, false);
+    if layer_is_printable(viz_core::LAYER_STAGE) {
+        let spacing = patch.stage.grid_spacing.max(0.5);
+        let u0 = (min_u / spacing).floor() as i32;
+        let u1 = (max_u / spacing).ceil() as i32;
+        for iu in u0..=u1 {
+            let u = iu as f32 * spacing;
+            let (x, y_top) = to_mm([u, max_v]);
+            let (_, y_bot) = to_mm([u, min_v]);
+            let (stroke, sw) = if iu == 0 { ("#37914b", 0.35) } else { ("#dcdee2", 0.2) };
+            canvas.line(x, y_top, x, y_bot, stroke, sw, false);
+        }
+        let v0 = (min_v / spacing).floor() as i32;
+        let v1 = (max_v / spacing).ceil() as i32;
+        for iv in v0..=v1 {
+            let v = iv as f32 * spacing;
+            let (x_l, y) = to_mm([min_u, v]);
+            let (x_r, _) = to_mm([max_u, v]);
+            let (stroke, sw) = if iv == 0 { ("#be4141", 0.35) } else { ("#dcdee2", 0.2) };
+            canvas.line(x_l, y, x_r, y, stroke, sw, false);
+        }
     }
     canvas.end_layer();
 
     // 3. Stage outline
     canvas.begin_layer("layer-stage");
-    if patch.stage.enabled {
+    if patch.stage.enabled && layer_is_printable(viz_core::LAYER_STAGE) {
         match opts.projection {
             PlanProjection::Top => {
                 let (x0, y0) = to_mm([-half_w, half_d]);
@@ -1176,7 +1201,7 @@ fn draw_plan_sheet<C: VectorCanvas>(
 
     // 4. Scenery wireframe
     canvas.begin_layer("layer-scenery");
-    if opts.show_scenery {
+    if opts.show_scenery && layer_is_printable(viz_core::LAYER_SCENERY) {
         for mesh in scenery {
             for tri in mesh.indices.chunks_exact(3) {
                 let (Some(&a), Some(&b), Some(&c)) = (
@@ -1195,36 +1220,73 @@ fn draw_plan_sheet<C: VectorCanvas>(
     }
     canvas.end_layer();
 
-    // 5. Auto-detected horizontal pipes
+    // 5. Explicit + auto-detected horizontal pipes
     canvas.begin_layer("layer-pipes");
     if opts.show_pipes && matches!(opts.projection, PlanProjection::Top | PlanProjection::Front) {
-        for pipe in detect_pipes(&patch.fixtures) {
+        for ep in &patch.pipes {
+            if !layer_is_printable(ep.effective_layer()) {
+                continue;
+            }
             let v = if opts.projection == PlanProjection::Top {
-                pipe.y
+                ep.y
             } else {
-                pipe.z
+                ep.z
             };
-            let (x0, y) = to_mm([pipe.x_min, v]);
-            let (x1, _) = to_mm([pipe.x_max, v]);
-            canvas.line(x0, y - 0.5, x1, y - 0.5, "#505662", 0.4, false);
-            canvas.line(x0, y + 0.5, x1, y + 0.5, "#505662", 0.4, false);
+            let (x0, y) = to_mm([ep.x_min.min(ep.x_max), v]);
+            let (x1, _) = to_mm([ep.x_min.max(ep.x_max), v]);
+            canvas.line(x0, y - 0.5, x1, y - 0.5, "#3c424e", 0.45, false);
+            canvas.line(x0, y + 0.5, x1, y + 0.5, "#3c424e", 0.45, false);
+            let lbl = if ep.name.is_empty() {
+                format!("Z={:.1}m", ep.z)
+            } else {
+                format!("{} · Z={:.1}m", ep.name, ep.z)
+            };
             canvas.text(
                 x1 + 1.5,
                 y + 0.8,
-                &format!("Z={:.1}m", pipe.z),
+                &lbl,
                 FontKind::Mono,
                 2.4,
                 TextAlign::Start,
                 "#5a5f69",
             );
         }
+        if layer_is_printable(viz_core::LAYER_RIGGING) {
+            for pipe in detect_pipes(&patch.fixtures) {
+                let covered = patch
+                    .pipes
+                    .iter()
+                    .any(|p| (p.y - pipe.y).abs() <= 0.35 && (p.z - pipe.z).abs() <= 0.5);
+                if covered {
+                    continue;
+                }
+                let v = if opts.projection == PlanProjection::Top {
+                    pipe.y
+                } else {
+                    pipe.z
+                };
+                let (x0, y) = to_mm([pipe.x_min, v]);
+                let (x1, _) = to_mm([pipe.x_max, v]);
+                canvas.line(x0, y - 0.5, x1, y - 0.5, "#505662", 0.4, false);
+                canvas.line(x0, y + 0.5, x1, y + 0.5, "#505662", 0.4, false);
+                canvas.text(
+                    x1 + 1.5,
+                    y + 0.8,
+                    &format!("Z={:.1}m", pipe.z),
+                    FontKind::Mono,
+                    2.4,
+                    TextAlign::Start,
+                    "#5a5f69",
+                );
+            }
+        }
     }
     canvas.end_layer();
 
     // 6. Focus vectors
     canvas.begin_layer("layer-focus");
-    if opts.show_focus_lines {
-        for f in &patch.fixtures {
+    if opts.show_focus_lines && layer_is_printable(viz_core::LAYER_ANNOTATIONS) {
+        for f in &printable_fixtures {
             let (x0, y0) =
                 to_mm(opts.projection.project([f.position.x, f.position.y, f.position.z]));
             let (x1, y1) = to_mm(opts.projection.project([
@@ -1250,7 +1312,7 @@ fn draw_plan_sheet<C: VectorCanvas>(
 
     let sym_r = (0.24 * mm_per_m).clamp(2.2, 6.0);
     canvas.begin_layer("layer-fixtures");
-    for f in &patch.fixtures {
+    for f in &printable_fixtures {
         let (cx, cy) = to_mm(opts.projection.project([f.position.x, f.position.y, f.position.z]));
         let fill = if !f.gel_color.is_empty() && f.gel_color.starts_with('#') {
             f.gel_color.as_str()
@@ -1295,7 +1357,7 @@ fn draw_plan_sheet<C: VectorCanvas>(
     canvas.end_layer();
 
     canvas.begin_layer("layer-labels");
-    for f in &patch.fixtures {
+    for f in &printable_fixtures {
         let (cx, cy) = to_mm(opts.projection.project([f.position.x, f.position.y, f.position.z]));
         let clearance = f
             .gdtf
@@ -1427,7 +1489,7 @@ fn draw_plan_sheet<C: VectorCanvas>(
     // 9. Instrument Summary (above Title Block)
     let tb_x = pw - margin - tb_w;
     let tb_y = ph - margin - tb_h;
-    if opts.show_summary && !patch.fixtures.is_empty() {
+    if opts.show_summary && !printable_fixtures.is_empty() {
         struct SummaryAcc {
             shape: FixtureShape,
             fp: Option<u16>,
@@ -1435,7 +1497,7 @@ fn draw_plan_sheet<C: VectorCanvas>(
             count: usize,
         }
         let mut grouped: BTreeMap<(String, u16), SummaryAcc> = BTreeMap::new();
-        for f in &patch.fixtures {
+        for f in &printable_fixtures {
             let label = if !f.name.trim().is_empty() {
                 f.name.trim().to_string()
             } else {
@@ -1468,7 +1530,7 @@ fn draw_plan_sheet<C: VectorCanvas>(
         canvas.text(
             tb_x + 2.5,
             sum_y + 4.5,
-            &format!("Instrument Summary ({})", patch.fixtures.len()),
+            &format!("Instrument Summary ({})", printable_fixtures.len()),
             FontKind::SansBold,
             2.8,
             TextAlign::Start,
@@ -1655,6 +1717,7 @@ mod tests {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            layers: Vec::new(),
             fixtures: vec![
                 Fixture {
                     id: "1".into(),
@@ -1682,6 +1745,7 @@ mod tests {
                     gel_color: "#88bbff".into(),
                     channels: Vec::new(),
                     virtual_patch: false,
+                    layer: String::new(),
                 },
                 Fixture {
                     id: "2".into(),
@@ -1709,6 +1773,7 @@ mod tests {
                     gel_color: String::new(),
                     channels: Vec::new(),
                     virtual_patch: false,
+                    layer: String::new(),
                 },
             ],
         }
@@ -1969,5 +2034,31 @@ mod tests {
         };
         let svg_v = render_plan_svg(&patch, &[], &opts_v);
         assert!(svg_v.contains("27°V"));
+    }
+
+    #[test]
+    fn render_plan_filters_non_printable_and_hidden_layers() {
+        let mut patch = sample_patch();
+        patch.layers = viz_core::default_plan_layers();
+        patch.layers.push(viz_core::PlanLayer {
+            id: "floor_no_print".into(),
+            name: "Floor No Print".into(),
+            visibility: viz_core::LayerVisibility::Visible,
+            locked: false,
+            printable: false,
+            opacity: 1.0,
+            default_z: Some(0.0),
+            order: 45,
+            builtin: false,
+        });
+        patch.fixtures[0].name = "KeepFixture".into();
+        patch.fixtures[0].layer = String::new();
+        patch.fixtures[1].name = "ExcludedFixture".into();
+        patch.fixtures[1].layer = "floor_no_print".into();
+
+        let svg = render_plan_svg(&patch, &[], &ExportOptions::default());
+        assert!(svg.contains("KeepFixture"));
+        assert!(!svg.contains("ExcludedFixture"));
+        assert!(svg.contains("Instrument Summary (1)"));
     }
 }

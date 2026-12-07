@@ -212,6 +212,7 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
         gel: str = "",
         gel_color: str = "",
         swap_pan_tilt: bool = False,
+        layer: str = "",
     ) -> None:
         self.fixture_id = fixture_id
         self.label = label
@@ -260,6 +261,7 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
         self.gel: str = str(gel)
         self.gel_color: str = str(gel_color)
         self.swap_pan_tilt: bool = bool(swap_pan_tilt)
+        self.layer: str = str(layer)
         self._enabled = True
         self._locked = False
         self._created_at = time.time()
@@ -1821,6 +1823,8 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             result["beam_angle_max"] = self.beam_angle_max
         if self.shutters is not None:
             result["shutters"] = self.shutters
+        if self.layer:
+            result["layer"] = self.layer
         return result
 
     @classmethod
@@ -1891,6 +1895,7 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             gel=str(data.get("gel", "")),
             gel_color=str(data.get("gel_color", "")),
             swap_pan_tilt=bool(data.get("swap_pan_tilt", False)),
+            layer=str(data.get("layer", "")),
         )
         device._enabled = bool(data.get("enabled", True))
         device._locked = bool(data.get("locked", False))

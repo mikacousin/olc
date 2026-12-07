@@ -208,6 +208,8 @@ pub struct Fixture {
     pub channels: Vec<DmxChannel>,
     #[serde(default)]
     pub virtual_patch: bool,
+    #[serde(default)]
+    pub layer: String,
 }
 
 /// Detailed procedural 3D/2D fixture silhouette resolved from model name or type.
@@ -233,6 +235,14 @@ pub enum FixtureShape {
 }
 
 impl Fixture {
+    /// Effective plan layer id for this fixture (defaults to `"lighting"`).
+    pub fn effective_layer(&self) -> &str {
+        if self.layer.is_empty() {
+            LAYER_LIGHTING
+        } else {
+            self.layer.as_str()
+        }
+    }
     /// Resolve the detailed 3D/2D shape for this fixture from its type, model, and name.
     pub fn shape(&self) -> FixtureShape {
         // Motorized moving heads and lasers always keep their dedicated shape
@@ -689,6 +699,7 @@ impl CatalogEntry {
             gel_color: String::new(),
             channels: Vec::new(),
             virtual_patch: false,
+            layer: String::new(),
         }
     }
 }
@@ -760,6 +771,240 @@ pub struct SceneryMesh {
     pub indices: Vec<u32>,
 }
 
+pub const LAYER_UNDERLAY: &str = "underlay";
+pub const LAYER_STAGE: &str = "stage";
+pub const LAYER_SCENERY: &str = "scenery";
+pub const LAYER_RIGGING: &str = "rigging";
+pub const LAYER_LIGHTING: &str = "lighting";
+pub const LAYER_ANNOTATIONS: &str = "annotations";
+
+/// Three-state visibility for a plan layer (inspired by theatrical CAD design layers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerVisibility {
+    #[default]
+    Visible,
+    Gray,
+    Hidden,
+}
+
+impl LayerVisibility {
+    pub fn cycle(self) -> Self {
+        match self {
+            Self::Visible => Self::Gray,
+            Self::Gray => Self::Hidden,
+            Self::Hidden => Self::Visible,
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Visible => "V",
+            Self::Gray => "G",
+            Self::Hidden => "H",
+        }
+    }
+}
+
+/// Global cross-layer interaction mode (determines how non-active layers behave).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerOptions {
+    ActiveOnly,
+    GraySnapOthers,
+    ShowSnapOthers,
+    #[default]
+    ShowSnapModifyOthers,
+}
+
+impl LayerOptions {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ActiveOnly => "Active Only",
+            Self::GraySnapOthers => "Gray / Snap Others",
+            Self::ShowSnapOthers => "Show / Snap Others",
+            Self::ShowSnapModifyOthers => "Show / Snap / Modify",
+        }
+    }
+}
+
+/// Resolved rendering and interaction permissions for one layer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EffectiveLayerState {
+    pub visible: bool,
+    pub gray: bool,
+    pub interactive: bool,
+    pub snappable: bool,
+    pub alpha: f32,
+}
+
+fn default_layer_printable() -> bool {
+    true
+}
+
+fn default_layer_opacity() -> f32 {
+    1.0
+}
+
+/// Design layer for organizing 2D plan elements (underlays, stage, scenery, rigging, lighting, annotations).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanLayer {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub visibility: LayerVisibility,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default = "default_layer_printable")]
+    pub printable: bool,
+    #[serde(default = "default_layer_opacity")]
+    pub opacity: f32,
+    #[serde(default)]
+    pub default_z: Option<f32>,
+    #[serde(default)]
+    pub order: i32,
+    #[serde(default)]
+    pub builtin: bool,
+}
+
+impl PlanLayer {
+    /// Resolve effective rendering & interaction state given the active layer and global LayerOptions.
+    pub fn resolve(&self, active_layer_id: &str, options: LayerOptions) -> EffectiveLayerState {
+        let is_active = self.id == active_layer_id;
+        let opacity = self.opacity.clamp(0.05, 1.0);
+
+        if self.visibility == LayerVisibility::Hidden {
+            return EffectiveLayerState {
+                visible: false,
+                gray: false,
+                interactive: false,
+                snappable: false,
+                alpha: 0.0,
+            };
+        }
+
+        if is_active {
+            let gray = self.visibility == LayerVisibility::Gray;
+            return EffectiveLayerState {
+                visible: true,
+                gray,
+                interactive: !gray && !self.locked,
+                snappable: true,
+                alpha: if gray { opacity * 0.28 } else { opacity },
+            };
+        }
+
+        match options {
+            LayerOptions::ActiveOnly => EffectiveLayerState {
+                visible: false,
+                gray: false,
+                interactive: false,
+                snappable: false,
+                alpha: 0.0,
+            },
+            LayerOptions::GraySnapOthers => EffectiveLayerState {
+                visible: true,
+                gray: true,
+                interactive: false,
+                snappable: true,
+                alpha: opacity * 0.28,
+            },
+            LayerOptions::ShowSnapOthers => {
+                let gray = self.visibility == LayerVisibility::Gray;
+                EffectiveLayerState {
+                    visible: true,
+                    gray,
+                    interactive: false,
+                    snappable: true,
+                    alpha: if gray { opacity * 0.28 } else { opacity },
+                }
+            }
+            LayerOptions::ShowSnapModifyOthers => {
+                let gray = self.visibility == LayerVisibility::Gray;
+                EffectiveLayerState {
+                    visible: true,
+                    gray,
+                    interactive: !gray && !self.locked,
+                    snappable: true,
+                    alpha: if gray { opacity * 0.28 } else { opacity },
+                }
+            }
+        }
+    }
+}
+
+/// Built-in default plan layers (used when a show file does not define custom layers yet).
+pub fn default_plan_layers() -> Vec<PlanLayer> {
+    vec![
+        PlanLayer {
+            id: LAYER_UNDERLAY.to_string(),
+            name: "Underlay".to_string(),
+            visibility: LayerVisibility::Visible,
+            locked: true,
+            printable: true,
+            opacity: 0.7,
+            default_z: Some(0.0),
+            order: 0,
+            builtin: true,
+        },
+        PlanLayer {
+            id: LAYER_STAGE.to_string(),
+            name: "Stage & Grid".to_string(),
+            visibility: LayerVisibility::Visible,
+            locked: true,
+            printable: true,
+            opacity: 1.0,
+            default_z: Some(0.0),
+            order: 10,
+            builtin: true,
+        },
+        PlanLayer {
+            id: LAYER_SCENERY.to_string(),
+            name: "Scenery".to_string(),
+            visibility: LayerVisibility::Visible,
+            locked: true,
+            printable: true,
+            opacity: 1.0,
+            default_z: Some(0.0),
+            order: 20,
+            builtin: true,
+        },
+        PlanLayer {
+            id: LAYER_RIGGING.to_string(),
+            name: "Rigging / Pipes".to_string(),
+            visibility: LayerVisibility::Visible,
+            locked: false,
+            printable: true,
+            opacity: 1.0,
+            default_z: Some(6.0),
+            order: 30,
+            builtin: true,
+        },
+        PlanLayer {
+            id: LAYER_LIGHTING.to_string(),
+            name: "Lighting".to_string(),
+            visibility: LayerVisibility::Visible,
+            locked: false,
+            printable: true,
+            opacity: 1.0,
+            default_z: None,
+            order: 40,
+            builtin: true,
+        },
+        PlanLayer {
+            id: LAYER_ANNOTATIONS.to_string(),
+            name: "Annotations".to_string(),
+            visibility: LayerVisibility::Visible,
+            locked: false,
+            printable: true,
+            opacity: 1.0,
+            default_z: None,
+            order: 50,
+            builtin: true,
+        },
+    ]
+}
+
 fn default_pipe_diameter() -> f32 {
     0.05
 }
@@ -776,6 +1021,19 @@ pub struct LightingPipe {
     pub z: f32,
     #[serde(default = "default_pipe_diameter")]
     pub diameter: f32,
+    #[serde(default)]
+    pub layer: String,
+}
+
+impl LightingPipe {
+    /// Effective plan layer id for this pipe (defaults to `"rigging"`).
+    pub fn effective_layer(&self) -> &str {
+        if self.layer.is_empty() {
+            LAYER_RIGGING
+        } else {
+            self.layer.as_str()
+        }
+    }
 }
 
 /// Complete versioned patch received from OLC (stage + fixtures).
@@ -791,6 +1049,52 @@ pub struct Patch {
     pub catalog: Vec<CatalogEntry>,
     #[serde(default)]
     pub pipes: Vec<LightingPipe>,
+    #[serde(default)]
+    pub layers: Vec<PlanLayer>,
+}
+
+impl Patch {
+    /// Return layers sorted by stacking `order` (ascending = bottom to top),
+    /// ensuring all built-in default layers are present.
+    pub fn effective_layers(&self) -> Vec<PlanLayer> {
+        let mut out = if self.layers.is_empty() {
+            default_plan_layers()
+        } else {
+            let mut list = self.layers.clone();
+            for def in default_plan_layers() {
+                if !list.iter().any(|l| l.id == def.id) {
+                    list.push(def);
+                }
+            }
+            list
+        };
+        out.sort_by_key(|l| l.order);
+        out
+    }
+
+    /// Resolve the effective state of a layer id (falling back to `"lighting"` if unknown).
+    pub fn resolve_layer(
+        &self,
+        layer_id: &str,
+        active_layer_id: &str,
+        options: LayerOptions,
+    ) -> EffectiveLayerState {
+        let layers = self.effective_layers();
+        let target = layers
+            .iter()
+            .find(|l| l.id == layer_id)
+            .or_else(|| layers.iter().find(|l| l.id == LAYER_LIGHTING));
+        match target {
+            Some(l) => l.resolve(active_layer_id, options),
+            None => EffectiveLayerState {
+                visible: true,
+                gray: false,
+                interactive: true,
+                snappable: true,
+                alpha: 1.0,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1012,6 +1316,7 @@ mod tests {
             gel_color: String::new(),
             channels: Vec::new(),
             virtual_patch: false,
+            layer: String::new(),
         };
 
         assert_eq!(
@@ -1083,5 +1388,90 @@ mod tests {
         let lx_2k = estimate_lux(28000.0, 25.0, 6.0, None);
         assert!(lx_2k > lx_1k * 2.0);
         assert!(estimate_lux(12500.0, 25.0, 12.0, None) < lx_1k * 0.3);
+    }
+
+    #[test]
+    fn plan_layer_resolve_matrix_covers_all_options_and_states() {
+        let mut layer = PlanLayer {
+            id: "rigging".into(),
+            name: "Rigging".into(),
+            visibility: LayerVisibility::Visible,
+            locked: false,
+            printable: true,
+            opacity: 1.0,
+            default_z: Some(6.0),
+            order: 30,
+            builtin: true,
+        };
+
+        // Non-active visible unlocked layer across all 4 LayerOptions
+        let s_active_only = layer.resolve("lighting", LayerOptions::ActiveOnly);
+        assert!(!s_active_only.visible && !s_active_only.interactive && !s_active_only.snappable);
+
+        let s_gray_snap = layer.resolve("lighting", LayerOptions::GraySnapOthers);
+        assert!(
+            s_gray_snap.visible
+                && s_gray_snap.gray
+                && !s_gray_snap.interactive
+                && s_gray_snap.snappable
+        );
+
+        let s_show_snap = layer.resolve("lighting", LayerOptions::ShowSnapOthers);
+        assert!(
+            s_show_snap.visible
+                && !s_show_snap.gray
+                && !s_show_snap.interactive
+                && s_show_snap.snappable
+        );
+
+        let s_all = layer.resolve("lighting", LayerOptions::ShowSnapModifyOthers);
+        assert!(s_all.visible && !s_all.gray && s_all.interactive && s_all.snappable);
+
+        // Active layer is always visible & interactive unless locked/gray/hidden
+        let s_self = layer.resolve("rigging", LayerOptions::ActiveOnly);
+        assert!(s_self.visible && !s_self.gray && s_self.interactive);
+
+        // Locked layer stays visible & snappable but never interactive
+        layer.locked = true;
+        let s_locked = layer.resolve("rigging", LayerOptions::ShowSnapModifyOthers);
+        assert!(s_locked.visible && !s_locked.interactive && s_locked.snappable);
+
+        // Gray layer is visible, non-interactive, reduced alpha
+        layer.locked = false;
+        layer.visibility = LayerVisibility::Gray;
+        let s_gray = layer.resolve("rigging", LayerOptions::ShowSnapModifyOthers);
+        assert!(s_gray.visible && s_gray.gray && !s_gray.interactive && s_gray.alpha < 0.4);
+
+        // Hidden layer is invisible regardless of active status
+        layer.visibility = LayerVisibility::Hidden;
+        let s_hidden = layer.resolve("rigging", LayerOptions::ShowSnapModifyOthers);
+        assert!(!s_hidden.visible && !s_hidden.interactive && !s_hidden.snappable);
+    }
+
+    #[test]
+    fn patch_effective_layers_fills_defaults_and_sorts_by_order() {
+        let mut p = Patch::default();
+        let defs = p.effective_layers();
+        assert_eq!(defs.len(), 6);
+        assert_eq!(defs[0].id, LAYER_UNDERLAY);
+        assert_eq!(defs[5].id, LAYER_ANNOTATIONS);
+
+        p.layers.push(PlanLayer {
+            id: "floor".into(),
+            name: "Floor".into(),
+            visibility: LayerVisibility::Visible,
+            locked: false,
+            printable: true,
+            opacity: 1.0,
+            default_z: Some(0.0),
+            order: 35,
+            builtin: false,
+        });
+        let merged = p.effective_layers();
+        assert_eq!(merged.len(), 7);
+        let floor_idx = merged.iter().position(|l| l.id == "floor").unwrap();
+        let rig_idx = merged.iter().position(|l| l.id == LAYER_RIGGING).unwrap();
+        let light_idx = merged.iter().position(|l| l.id == LAYER_LIGHTING).unwrap();
+        assert!(rig_idx < floor_idx && floor_idx < light_idx);
     }
 }

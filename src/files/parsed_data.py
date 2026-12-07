@@ -626,6 +626,16 @@ class ParsedData:
                 LightingPipe.from_dict(item) for item in raw if isinstance(item, dict)
             ]
 
+    def import_plan_layers(self) -> None:
+        """Load 2D plan layers into lightshow."""
+        raw = self.data.get("plan_layers")
+        if isinstance(raw, list) and raw:
+            from olc.show.lightshow import PlanLayer  # pylint: disable=import-outside-toplevel
+
+            self.lightshow.plan_layers = [
+                PlanLayer.from_dict(item) for item in raw if isinstance(item, dict)
+            ]
+
     def import_gobo_library(self) -> None:
         """Load custom gobo image assets into lightshow.gobo_library."""
         raw = self.data.get("gobo_library")

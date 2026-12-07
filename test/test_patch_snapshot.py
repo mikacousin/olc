@@ -1145,3 +1145,93 @@ def test_viz_lighting_pipes_add_update_move_fixtures_and_delete() -> None:
     r_del = app._handle_viz_command({"cmd": "pipe_delete", "uid": uid})  # noqa: SLF001
     assert isinstance(r_del, dict) and r_del["ok"] is True
     assert len(app.lightshow.lighting_pipes) == 0
+
+
+def test_viz_plan_layers_upsert_delete_snapshot_and_olc_roundtrip() -> None:
+    """Plan layers upsert/delete, reassign fixtures, and round-trip via .olc."""
+
+    from olc.core.app import CoreApplication
+    from olc.files.olc.writer import OlcWriter
+    from olc.files.parsed_data import ParsedData
+
+    app = CoreApplication(settings=None)
+
+    # Create a custom user layer
+    res = app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "layer_upsert",
+            "layer": {
+                "id": "floor",
+                "name": "Floor",
+                "visibility": "gray",
+                "locked": False,
+                "printable": False,
+                "opacity": 0.65,
+                "default_z": 0.0,
+                "order": 45,
+                "builtin": False,
+            },
+        }
+    )
+    assert isinstance(res, dict) and res["ok"] is True
+    assert any(
+        layer.id == "floor" and layer.visibility == "gray"
+        for layer in app.lightshow.plan_layers
+    )
+
+    # Add plot fixture on the custom layer
+    r_add = app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "plot_add",
+            "manufacturer": "Generic",
+            "model": "PC 1kW",
+            "position": [1.0, 2.0, 0.0],
+            "layer": "floor",
+        }
+    )
+    assert isinstance(r_add, dict) and r_add["ok"] is True
+    assert app.lightshow.plot_fixtures[0].layer == "floor"
+
+    # Snapshot carries layers and fixture layer
+    snap = json.loads(
+        build_snapshot(
+            [],
+            version=2,
+            plot_fixtures=app.lightshow.plot_fixtures,
+            plan_layers=app.lightshow.plan_layers,
+        )
+    )
+    assert any(
+        layer["id"] == "floor" and layer["printable"] is False
+        for layer in snap["layers"]
+    )
+    assert snap["plot_fixtures"][0]["layer"] == "floor"
+
+    # .olc writer + ParsedData import round-trip
+    writer = OlcWriter(None, app.lightshow)
+    writer.export()
+    raw = writer.data
+    assert any(layer["id"] == "floor" for layer in raw["plan_layers"])
+    assert raw["plot_fixtures"][0]["layer"] == "floor"
+
+    app2 = CoreApplication(settings=None)
+    pd = ParsedData(app2.lightshow)
+    pd.data["plan_layers"] = raw["plan_layers"]
+    pd.data["plot_fixtures"] = raw["plot_fixtures"]
+    pd.import_plan_layers()
+    pd.import_plot_fixtures()
+    assert any(
+        layer.id == "floor" and layer.visibility == "gray"
+        for layer in app2.lightshow.plan_layers
+    )
+    assert app2.lightshow.plot_fixtures[0].layer == "floor"
+
+    # Reject deleting built-in layer
+    r_err = app._handle_viz_command({"cmd": "layer_delete", "id": "lighting"})  # noqa: SLF001
+    assert isinstance(r_err, dict) and r_err["ok"] is False
+
+    # Deleting user layer clears fixture's layer back to default
+    r_del = app._handle_viz_command({"cmd": "layer_delete", "id": "floor"})  # noqa: SLF001
+    assert isinstance(r_del, dict) and r_del["ok"] is True
+    assert not any(layer.id == "floor" for layer in app.lightshow.plan_layers)
+    assert app.lightshow.plot_fixtures[0].layer == ""

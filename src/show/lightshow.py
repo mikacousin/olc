@@ -137,6 +137,7 @@ class PlotFixture:
     gel: str = ""
     gel_color: str = ""
     static_gobo: str = ""
+    layer: str = ""
 
     def to_dict(self) -> dict[str, typing.Any]:
         """Serialize plot-only fixture to a JSON-safe dictionary."""
@@ -164,6 +165,8 @@ class PlotFixture:
             out["beam_angle_max"] = float(self.beam_angle_max)
         if self.shutters is not None:
             out["shutters"] = self.shutters
+        if self.layer:
+            out["layer"] = str(self.layer)
         return out
 
     @classmethod
@@ -210,6 +213,7 @@ class PlotFixture:
             gel=str(data.get("gel", "")),
             gel_color=str(data.get("gel_color", "")),
             static_gobo=str(data.get("static_gobo", "")),
+            layer=str(data.get("layer", "")),
         )
 
 
@@ -224,10 +228,11 @@ class LightingPipe:
     y: float = 0.0
     z: float = 5.0
     diameter: float = 0.05
+    layer: str = ""
 
     def to_dict(self) -> dict[str, typing.Any]:
         """Serialize lighting pipe to a JSON-compatible dictionary."""
-        return {
+        out: dict[str, typing.Any] = {
             "uid": self.uid,
             "name": self.name,
             "x_min": float(self.x_min),
@@ -236,6 +241,9 @@ class LightingPipe:
             "z": float(self.z),
             "diameter": float(self.diameter),
         }
+        if self.layer:
+            out["layer"] = str(self.layer)
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, typing.Any]) -> LightingPipe:
@@ -250,7 +258,79 @@ class LightingPipe:
             y=float(data.get("y", 0.0)),
             z=max(0.0, float(data.get("z", 5.0))),
             diameter=max(0.02, min(0.4, float(data.get("diameter", 0.05)))),
+            layer=str(data.get("layer", "")),
         )
+
+
+@dataclass
+class PlanLayer:
+    """Design layer for organizing 2D plan elements."""
+
+    id: str
+    name: str
+    visibility: str = "visible"
+    locked: bool = False
+    printable: bool = True
+    opacity: float = 1.0
+    default_z: float | None = None
+    order: int = 40
+    builtin: bool = False
+
+    def to_dict(self) -> dict[str, typing.Any]:
+        """Serialize plan layer to a JSON-compatible dictionary."""
+        vis = (
+            self.visibility
+            if self.visibility in ("visible", "gray", "hidden")
+            else "visible"
+        )
+        out: dict[str, typing.Any] = {
+            "id": str(self.id),
+            "name": str(self.name),
+            "visibility": vis,
+            "locked": bool(self.locked),
+            "printable": bool(self.printable),
+            "opacity": max(0.05, min(1.0, float(self.opacity))),
+            "order": int(self.order),
+            "builtin": bool(self.builtin),
+        }
+        if self.default_z is not None:
+            out["default_z"] = max(0.0, float(self.default_z))
+        return out
+
+    @classmethod
+    def from_dict(cls, data: dict[str, typing.Any]) -> PlanLayer:
+        """Deserialize plan layer from a dictionary."""
+        vis = str(data.get("visibility", "visible"))
+        if vis not in ("visible", "gray", "hidden"):
+            vis = "visible"
+        dz = data.get("default_z")
+        return cls(
+            id=str(data.get("id") or uuid.uuid4().hex[:8]),
+            name=str(data.get("name") or "Layer"),
+            visibility=vis,
+            locked=bool(data.get("locked", False)),
+            printable=bool(data.get("printable", True)),
+            opacity=max(0.05, min(1.0, float(data.get("opacity", 1.0)))),
+            default_z=max(0.0, float(dz)) if dz is not None else None,
+            order=int(data.get("order", 40)),
+            builtin=bool(data.get("builtin", False)),
+        )
+
+
+def default_plan_layers() -> list[PlanLayer]:
+    """Return built-in default 2D plan layers."""
+    return [
+        PlanLayer("underlay", "Underlay", "visible", True, True, 0.7, 0.0, 0, True),
+        PlanLayer("stage", "Stage & Grid", "visible", True, True, 1.0, 0.0, 10, True),
+        PlanLayer("scenery", "Scenery", "visible", True, True, 1.0, 0.0, 20, True),
+        PlanLayer(
+            "rigging", "Rigging / Pipes", "visible", False, True, 1.0, 6.0, 30, True
+        ),
+        PlanLayer("lighting", "Lighting", "visible", False, True, 1.0, None, 40, True),
+        PlanLayer(
+            "annotations", "Annotations", "visible", False, True, 1.0, None, 50, True
+        ),
+    ]
 
 
 def default_workspace() -> dict[str, typing.Any]:
@@ -291,6 +371,7 @@ class LightShow(ShowFile):
     scenery: list[dict[str, typing.Any]]
     plot_fixtures: list[PlotFixture]
     lighting_pipes: list[LightingPipe]
+    plan_layers: list[PlanLayer]
     title: str
     home_preset: float | None
 
@@ -302,6 +383,7 @@ class LightShow(ShowFile):
         self.scenery = []
         self.plot_fixtures = []
         self.lighting_pipes = []
+        self.plan_layers = []
         self.title = ""
         self.home_preset = None
         lightshow_type = typing.cast("olc.show.lightshow.LightShow", self)
@@ -402,6 +484,7 @@ class LightShow(ShowFile):
         self.scenery = []
         self.plot_fixtures = []
         self.lighting_pipes = []
+        self.plan_layers = []
         self.fixture_library = populate_builtin_library()
         self.gobo_library.clear()
         del self.main_playback.steps[1:]

@@ -39,6 +39,13 @@ enum ViewMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavTab {
+    Fixtures,
+    Pipes,
+    Layers,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavMode {
     Mouse,
     Touchpad,
@@ -96,7 +103,12 @@ struct VizApp {
     pipe_move_fixtures: bool,
     show_nav_panel: bool,
     show_oip_panel: bool,
+    nav_tab: NavTab,
     nav_filter: String,
+    selected_layer_id: String,
+    layer_synced_id: Option<String>,
+    layer_name_buf: String,
+    new_layer_name_buf: String,
     show_labels: bool,
     show_scenery: bool,
     model_quality: FixtureModelQuality,
@@ -159,7 +171,12 @@ impl VizApp {
             pipe_move_fixtures: true,
             show_nav_panel: true,
             show_oip_panel: true,
+            nav_tab: NavTab::Fixtures,
             nav_filter: String::new(),
+            selected_layer_id: viz_core::LAYER_LIGHTING.to_string(),
+            layer_synced_id: None,
+            layer_name_buf: String::new(),
+            new_layer_name_buf: String::new(),
             show_labels: true,
             show_scenery: true,
             model_quality: FixtureModelQuality::Standard,
@@ -625,6 +642,7 @@ impl VizApp {
                 beam_rotation,
                 shutters,
                 gel: None,
+                layer: None,
                 commit,
             });
         } else if let Some(uid) = f.plot_uid() {
@@ -642,6 +660,7 @@ impl VizApp {
                 manufacturer: None,
                 model: None,
                 mode: None,
+                layer: None,
                 commit,
             });
         }
@@ -704,6 +723,7 @@ impl VizApp {
                         manufacturer: None,
                         model: None,
                         mode: None,
+                        layer: None,
                         commit,
                     });
                 }
@@ -752,6 +772,7 @@ impl VizApp {
                         beam_rotation,
                         shutters: None,
                         gel: None,
+                        layer: None,
                         commit,
                     },
                     commit,
@@ -773,6 +794,7 @@ impl VizApp {
                     manufacturer: None,
                     model: None,
                     mode: None,
+                    layer: None,
                     commit,
                 },
                 commit,
@@ -798,6 +820,7 @@ impl VizApp {
                     beam_rotation: None,
                     shutters: Some(shutters),
                     gel: None,
+                    layer: None,
                     commit,
                 },
                 commit,
@@ -818,6 +841,7 @@ impl VizApp {
                     manufacturer: None,
                     model: None,
                     mode: None,
+                    layer: None,
                     commit,
                 },
                 commit,
@@ -837,6 +861,7 @@ impl VizApp {
                 beam_rotation: None,
                 shutters: None,
                 gel: Some(gel),
+                layer: None,
                 commit: true,
             });
         } else if let Some(uid) = f.plot_uid() {
@@ -854,8 +879,81 @@ impl VizApp {
                 manufacturer: None,
                 model: None,
                 mode: None,
+                layer: None,
                 commit: true,
             });
+        }
+    }
+
+    fn send_fixture_layer(&self, f: &viz_core::Fixture, layer: String) {
+        self.source.apply_fixture_layer_local(&f.id, &layer);
+        if let Some(ch) = f.channel {
+            self.source.send_command(VizCommand::Set3D {
+                device_id: ch,
+                position: None,
+                focus_point: None,
+                orientation: None,
+                beam_angle: None,
+                beam_ratio: None,
+                beam_rotation: None,
+                shutters: None,
+                gel: None,
+                layer: Some(layer),
+                commit: true,
+            });
+        } else if let Some(uid) = f.plot_uid() {
+            self.source.send_command(VizCommand::PlotUpdate {
+                uid: uid.to_string(),
+                position: None,
+                focus_point: None,
+                orientation: None,
+                beam_angle: None,
+                beam_ratio: None,
+                beam_rotation: None,
+                shutters: None,
+                label: None,
+                gel: None,
+                manufacturer: None,
+                model: None,
+                mode: None,
+                layer: Some(layer),
+                commit: true,
+            });
+        }
+    }
+
+    fn upsert_layer(&self, layer: viz_core::PlanLayer) {
+        self.source.apply_layer_local(layer.clone());
+        self.source.send_command(VizCommand::LayerUpsert { layer });
+    }
+
+    fn delete_layer(&mut self, id: &str) {
+        self.source.apply_layer_delete_local(id);
+        self.source
+            .send_command(VizCommand::LayerDelete { id: id.to_string() });
+        if self.plan_settings.active_layer == id {
+            self.plan_settings.active_layer = viz_core::LAYER_LIGHTING.to_string();
+        }
+        if self.selected_layer_id == id {
+            self.selected_layer_id = viz_core::LAYER_LIGHTING.to_string();
+            self.layer_synced_id = None;
+        }
+    }
+
+    fn active_layer_for_new_fixture(&self) -> Option<String> {
+        let id = self.plan_settings.active_layer.as_str();
+        if matches!(
+            id,
+            "" | viz_core::LAYER_LIGHTING
+                | viz_core::LAYER_UNDERLAY
+                | viz_core::LAYER_STAGE
+                | viz_core::LAYER_SCENERY
+                | viz_core::LAYER_RIGGING
+                | viz_core::LAYER_ANNOTATIONS
+        ) {
+            None
+        } else {
+            Some(id.to_string())
         }
     }
 
@@ -888,6 +986,7 @@ impl VizApp {
             beam_ratio: Some(f.beam_ratio),
             beam_rotation: Some(f.beam_rotation),
             gel: (!f.gel.is_empty()).then(|| f.gel.clone()),
+            layer: (!f.layer.is_empty()).then(|| f.layer.clone()),
         });
     }
 
@@ -926,6 +1025,7 @@ impl VizApp {
             beam_ratio: Some(f.beam_ratio),
             beam_rotation: Some(m_rot),
             gel: (!f.gel.is_empty()).then(|| f.gel.clone()),
+            layer: (!f.layer.is_empty()).then(|| f.layer.clone()),
         });
     }
 
@@ -941,128 +1041,458 @@ impl VizApp {
                 {
                     self.show_nav_panel = false;
                 }
-                if !self.selected_fixtures.is_empty()
-                    && ui
-                        .small_button("None")
-                        .on_hover_text("Clear selection (Esc)")
-                        .clicked()
-                {
-                    self.selected_fixtures.clear();
-                    self.oip_synced_id = None;
-                }
-                if !patch.fixtures.is_empty()
-                    && ui
-                        .small_button("All")
-                        .on_hover_text("Select all fixtures (Ctrl+A)")
-                        .clicked()
-                {
-                    self.selected_fixtures =
-                        patch.fixtures.iter().map(|f| f.id.clone()).collect();
-                    self.selected_pipe_uid = None;
-                    self.oip_synced_id = None;
-                }
-            });
-        });
-        ui.horizontal(|ui| {
-            let w = (ui.available_width() - 24.0).max(80.0);
-            ui.add(
-                egui::TextEdit::singleline(&mut self.nav_filter)
-                    .hint_text("Filter fixtures…")
-                    .desired_width(w),
-            );
-            if !self.nav_filter.is_empty() && ui.small_button("×").clicked() {
-                self.nav_filter.clear();
-            }
-        });
-        ui.separator();
-        if self.focus_mode && self.selected_fixtures.is_empty() {
-            ui.colored_label(
-                egui::Color32::from_rgb(245, 190, 80),
-                "Select a fixture to use Focus 3D",
-            );
-            ui.separator();
-        }
-        let pipes_reserve = if patch.pipes.is_empty() {
-            0.0
-        } else {
-            (patch.pipes.len() as f32 * 22.0 + 36.0).min(160.0)
-        };
-        let list_height = (ui.available_height() - pipes_reserve).max(80.0);
-        let q = self.nav_filter.trim().to_ascii_lowercase();
-        let (shift_held, cmd_held) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
-        egui::ScrollArea::vertical()
-            .id_salt("nav_fixtures_scroll")
-            .max_height(list_height)
-            .show(ui, |ui| {
-                if patch.fixtures.is_empty() {
-                    ui.label("No fixtures");
-                }
-                for (row_idx, f) in patch.fixtures.iter().enumerate() {
-                    let text = match f.channel {
-                        Some(ch) => format!("#{ch} {}", f.name),
-                        None => format!("[Plan] {}", f.name),
-                    };
-                    if !q.is_empty() && !text.to_ascii_lowercase().contains(&q) {
-                        continue;
+                if self.nav_tab == NavTab::Fixtures {
+                    if !self.selected_fixtures.is_empty()
+                        && ui
+                            .small_button("None")
+                            .on_hover_text("Clear selection (Esc)")
+                            .clicked()
+                    {
+                        self.selected_fixtures.clear();
+                        self.oip_synced_id = None;
                     }
-                    let selected = self.selected_fixtures.iter().any(|id| id == &f.id);
-                    if ui.selectable_label(selected, text).clicked() {
+                    if !patch.fixtures.is_empty()
+                        && ui
+                            .small_button("All")
+                            .on_hover_text("Select all interactive fixtures (Ctrl+A)")
+                            .clicked()
+                    {
+                        self.selected_fixtures = patch
+                            .fixtures
+                            .iter()
+                            .filter(|f| {
+                                patch
+                                    .resolve_layer(
+                                        f.effective_layer(),
+                                        &self.plan_settings.active_layer,
+                                        self.plan_settings.layer_options,
+                                    )
+                                    .interactive
+                            })
+                            .map(|f| f.id.clone())
+                            .collect();
                         self.selected_pipe_uid = None;
-                        if shift_held {
-                            let anchor_idx = self
-                                .selected_fixtures
-                                .last()
-                                .and_then(|last_id| {
-                                    patch.fixtures.iter().position(|x| &x.id == last_id)
-                                })
-                                .unwrap_or(row_idx);
-                            let (lo, hi) = if anchor_idx <= row_idx {
-                                (anchor_idx, row_idx)
-                            } else {
-                                (row_idx, anchor_idx)
-                            };
-                            for item in &patch.fixtures[lo..=hi] {
-                                if !self.selected_fixtures.contains(&item.id) {
-                                    self.selected_fixtures.push(item.id.clone());
-                                }
-                            }
-                        } else if cmd_held {
-                            if let Some(pos) =
-                                self.selected_fixtures.iter().position(|id| id == &f.id)
-                            {
-                                self.selected_fixtures.remove(pos);
-                            } else {
-                                self.selected_fixtures.push(f.id.clone());
-                            }
-                        } else if selected && self.selected_fixtures.len() == 1 {
-                            self.selected_fixtures.clear();
-                        } else {
-                            self.selected_fixtures.clear();
-                            self.selected_fixtures.push(f.id.clone());
-                        }
                         self.oip_synced_id = None;
                     }
                 }
             });
+        });
 
-        if !patch.pipes.is_empty() {
-            ui.separator();
-            ui.strong(format!("Pipes ({})", patch.pipes.len()));
-            egui::ScrollArea::vertical()
-                .id_salt("nav_pipes_scroll")
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    for p in &patch.pipes {
-                        let is_sel = self.selected_pipe_uid.as_deref() == Some(p.uid.as_str());
-                        let lbl = format!("{}  (Y={:.1}m, Z={:.2}m)", p.name, p.y, p.z);
-                        if ui.selectable_label(is_sel, lbl).clicked() {
-                            self.selected_fixtures.clear();
-                            self.selected_pipe_uid = Some(p.uid.clone());
-                            self.pipe_synced_uid = None;
-                            self.oip_synced_id = None;
+        let layers = patch.effective_layers();
+        ui.horizontal(|ui| {
+            ui.selectable_value(
+                &mut self.nav_tab,
+                NavTab::Fixtures,
+                format!("Fix ({})", patch.fixtures.len()),
+            );
+            ui.selectable_value(
+                &mut self.nav_tab,
+                NavTab::Pipes,
+                format!("Pipes ({})", patch.pipes.len()),
+            );
+            ui.selectable_value(
+                &mut self.nav_tab,
+                NavTab::Layers,
+                format!("Layers ({})", layers.len()),
+            );
+        });
+        ui.separator();
+
+        match self.nav_tab {
+            NavTab::Fixtures => {
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - 24.0).max(80.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.nav_filter)
+                            .hint_text("Filter fixtures…")
+                            .desired_width(w),
+                    );
+                    if !self.nav_filter.is_empty() && ui.small_button("×").clicked() {
+                        self.nav_filter.clear();
+                    }
+                });
+                ui.add_space(2.0);
+                if self.focus_mode && self.selected_fixtures.is_empty() {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(245, 190, 80),
+                        "Select a fixture to use Focus 3D",
+                    );
+                    ui.separator();
+                }
+                let q = self.nav_filter.trim().to_ascii_lowercase();
+                let (shift_held, cmd_held) =
+                    ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+                egui::ScrollArea::vertical()
+                    .id_salt("nav_fixtures_scroll")
+                    .show(ui, |ui| {
+                        if patch.fixtures.is_empty() {
+                            ui.label("No fixtures");
+                        }
+                        for (row_idx, f) in patch.fixtures.iter().enumerate() {
+                            let text = match f.channel {
+                                Some(ch) => format!("#{ch} {}", f.name),
+                                None => format!("[Plan] {}", f.name),
+                            };
+                            if !q.is_empty() && !text.to_ascii_lowercase().contains(&q) {
+                                continue;
+                            }
+                            let selected = self.selected_fixtures.iter().any(|id| id == &f.id);
+                            if ui.selectable_label(selected, text).clicked() {
+                                self.selected_pipe_uid = None;
+                                if shift_held {
+                                    let anchor_idx = self
+                                        .selected_fixtures
+                                        .last()
+                                        .and_then(|last_id| {
+                                            patch.fixtures.iter().position(|x| &x.id == last_id)
+                                        })
+                                        .unwrap_or(row_idx);
+                                    let (lo, hi) = if anchor_idx <= row_idx {
+                                        (anchor_idx, row_idx)
+                                    } else {
+                                        (row_idx, anchor_idx)
+                                    };
+                                    for item in &patch.fixtures[lo..=hi] {
+                                        if !self.selected_fixtures.contains(&item.id) {
+                                            self.selected_fixtures.push(item.id.clone());
+                                        }
+                                    }
+                                } else if cmd_held {
+                                    if let Some(pos) =
+                                        self.selected_fixtures.iter().position(|id| id == &f.id)
+                                    {
+                                        self.selected_fixtures.remove(pos);
+                                    } else {
+                                        self.selected_fixtures.push(f.id.clone());
+                                    }
+                                } else if selected && self.selected_fixtures.len() == 1 {
+                                    self.selected_fixtures.clear();
+                                } else {
+                                    self.selected_fixtures.clear();
+                                    self.selected_fixtures.push(f.id.clone());
+                                }
+                                self.oip_synced_id = None;
+                            }
+                        }
+                    });
+            }
+            NavTab::Pipes => {
+                ui.horizontal(|ui| {
+                    if ui
+                        .small_button("+ Add Pipe")
+                        .on_hover_text("Add a new overhead lighting pipe")
+                        .clicked()
+                    {
+                        self.add_default_pipe();
+                    }
+                });
+                ui.add_space(2.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("nav_pipes_scroll")
+                    .show(ui, |ui| {
+                        if patch.pipes.is_empty() {
+                            ui.weak("No explicit pipes");
+                        }
+                        for p in &patch.pipes {
+                            let is_sel = self.selected_pipe_uid.as_deref() == Some(p.uid.as_str());
+                            let lbl = format!("{}  (Y={:.1}m, Z={:.2}m)", p.name, p.y, p.z);
+                            if ui.selectable_label(is_sel, lbl).clicked() {
+                                self.selected_fixtures.clear();
+                                self.selected_pipe_uid = Some(p.uid.clone());
+                                self.pipe_synced_uid = None;
+                                self.oip_synced_id = None;
+                            }
+                        }
+                    });
+            }
+            NavTab::Layers => {
+                ui.horizontal(|ui| {
+                    ui.label("Options:");
+                    egui::ComboBox::from_id_salt("nav_layer_options")
+                        .selected_text(self.plan_settings.layer_options.label())
+                        .width(128.0)
+                        .show_ui(ui, |ui| {
+                            for opt in [
+                                viz_core::LayerOptions::ActiveOnly,
+                                viz_core::LayerOptions::GraySnapOthers,
+                                viz_core::LayerOptions::ShowSnapOthers,
+                                viz_core::LayerOptions::ShowSnapModifyOthers,
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.plan_settings.layer_options,
+                                    opt,
+                                    opt.label(),
+                                );
+                            }
+                        });
+                });
+                ui.add_space(3.0);
+
+                // Display layers top-to-bottom (highest stacking order first)
+                let mut rev_layers = layers.clone();
+                rev_layers.reverse();
+                let mut layer_to_upsert: Option<viz_core::PlanLayer> = None;
+                let mut swap_orders: Option<(viz_core::PlanLayer, viz_core::PlanLayer)> = None;
+
+                egui::ScrollArea::vertical()
+                    .id_salt("nav_layers_scroll")
+                    .max_height((ui.available_height() - 155.0).max(110.0))
+                    .show(ui, |ui| {
+                        for l in &rev_layers {
+                            let is_active = self.plan_settings.active_layer == l.id;
+                            let is_selected = self.selected_layer_id == l.id;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                // Active layer indicator
+                                let act_lbl = if is_active { "✓" } else { "·" };
+                                if ui
+                                    .selectable_label(is_active, act_lbl)
+                                    .on_hover_text("Set as Active Layer")
+                                    .clicked()
+                                {
+                                    self.plan_settings.active_layer = l.id.clone();
+                                    if let Some(dz) = l.default_z {
+                                        self.plan_state.insert_height_z = dz;
+                                    }
+                                }
+                                // 3-state visibility cycle: V / G / H
+                                let vis_col = match l.visibility {
+                                    viz_core::LayerVisibility::Visible => {
+                                        egui::Color32::from_rgb(100, 210, 130)
+                                    }
+                                    viz_core::LayerVisibility::Gray => {
+                                        egui::Color32::from_rgb(235, 185, 80)
+                                    }
+                                    viz_core::LayerVisibility::Hidden => {
+                                        egui::Color32::from_rgb(150, 85, 85)
+                                    }
+                                };
+                                if ui
+                                    .small_button(
+                                        egui::RichText::new(l.visibility.short_label())
+                                            .monospace()
+                                            .color(vis_col),
+                                    )
+                                    .on_hover_text(
+                                        "Cycle visibility: Visible (V) → Gray (G) → Hidden (H)",
+                                    )
+                                    .clicked()
+                                {
+                                    let mut updated = l.clone();
+                                    updated.visibility = updated.visibility.cycle();
+                                    layer_to_upsert = Some(updated);
+                                }
+                                // Lock toggle
+                                let lock_col = if l.locked {
+                                    egui::Color32::from_rgb(235, 130, 80)
+                                } else {
+                                    egui::Color32::from_gray(115)
+                                };
+                                if ui
+                                    .small_button(
+                                        egui::RichText::new("L").monospace().color(lock_col),
+                                    )
+                                    .on_hover_text("Lock / Unlock layer")
+                                    .clicked()
+                                {
+                                    let mut updated = l.clone();
+                                    updated.locked = !updated.locked;
+                                    layer_to_upsert = Some(updated);
+                                }
+                                // Print toggle
+                                let print_col = if l.printable {
+                                    egui::Color32::from_rgb(120, 185, 235)
+                                } else {
+                                    egui::Color32::from_gray(100)
+                                };
+                                if ui
+                                    .small_button(
+                                        egui::RichText::new("P").monospace().color(print_col),
+                                    )
+                                    .on_hover_text("Include / Exclude in PDF/SVG Export")
+                                    .clicked()
+                                {
+                                    let mut updated = l.clone();
+                                    updated.printable = !updated.printable;
+                                    layer_to_upsert = Some(updated);
+                                }
+                                if ui.selectable_label(is_selected, &l.name).clicked() {
+                                    self.selected_layer_id = l.id.clone();
+                                    self.layer_synced_id = None;
+                                }
+                            });
+                        }
+                    });
+
+                // Selected layer properties editor
+                if let Some(sel_idx) = layers.iter().position(|l| l.id == self.selected_layer_id) {
+                    let sel = layers[sel_idx].clone();
+                    if self.layer_synced_id.as_deref() != Some(sel.id.as_str()) {
+                        self.layer_synced_id = Some(sel.id.clone());
+                        self.layer_name_buf = sel.name.clone();
+                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.strong(&sel.name);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if !sel.builtin
+                                && ui
+                                    .small_button("Del")
+                                    .on_hover_text("Delete user layer (reassigns objects)")
+                                    .clicked()
+                            {
+                                self.delete_layer(&sel.id);
+                            }
+                            if sel_idx > 0
+                                && ui
+                                    .small_button("↓")
+                                    .on_hover_text("Send layer lower in stacking order")
+                                    .clicked()
+                            {
+                                let mut a = sel.clone();
+                                let mut b = layers[sel_idx - 1].clone();
+                                if a.order == b.order {
+                                    a.order -= 1;
+                                } else {
+                                    std::mem::swap(&mut a.order, &mut b.order);
+                                }
+                                swap_orders = Some((a, b));
+                            }
+                            if sel_idx + 1 < layers.len()
+                                && ui
+                                    .small_button("↑")
+                                    .on_hover_text("Bring layer higher in stacking order")
+                                    .clicked()
+                            {
+                                let mut a = sel.clone();
+                                let mut b = layers[sel_idx + 1].clone();
+                                if a.order == b.order {
+                                    a.order += 1;
+                                } else {
+                                    std::mem::swap(&mut a.order, &mut b.order);
+                                }
+                                swap_orders = Some((a, b));
+                            }
+                        });
+                    });
+                    if !sel.builtin {
+                        ui.horizontal(|ui| {
+                            ui.label("Name:");
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut self.layer_name_buf)
+                                    .desired_width(120.0),
+                            );
+                            if (r.lost_focus()
+                                || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
+                                && !self.layer_name_buf.trim().is_empty()
+                                && self.layer_name_buf.trim() != sel.name
+                            {
+                                let mut updated = sel.clone();
+                                updated.name = self.layer_name_buf.trim().to_string();
+                                layer_to_upsert = Some(updated);
+                            }
+                        });
+                    }
+                    let mut op_pct = (sel.opacity * 100.0).round();
+                    ui.horizontal(|ui| {
+                        ui.label("Opacity:");
+                        let r = ui.add(
+                            egui::Slider::new(&mut op_pct, 10.0..=100.0)
+                                .fixed_decimals(0)
+                                .suffix("%"),
+                        );
+                        if r.changed() {
+                            let mut updated = sel.clone();
+                            updated.opacity = (op_pct / 100.0).clamp(0.1, 1.0);
+                            layer_to_upsert = Some(updated);
+                        }
+                    });
+                    let mut has_z = sel.default_z.is_some();
+                    let mut dz = sel.default_z.unwrap_or(self.plan_state.insert_height_z);
+                    ui.horizontal(|ui| {
+                        if ui.checkbox(&mut has_z, "Default Z:").changed() {
+                            let mut updated = sel.clone();
+                            updated.default_z = has_z.then_some(dz);
+                            layer_to_upsert = Some(updated);
+                        }
+                        if has_z {
+                            let r = ui.add(
+                                egui::DragValue::new(&mut dz)
+                                    .speed(0.1)
+                                    .range(0.0..=15.0)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                            if r.changed() {
+                                let mut updated = sel.clone();
+                                updated.default_z = Some(dz);
+                                if self.plan_settings.active_layer == sel.id {
+                                    self.plan_state.insert_height_z = dz;
+                                }
+                                layer_to_upsert = Some(updated);
+                            }
+                        }
+                    });
+                }
+
+                if let Some(updated) = layer_to_upsert {
+                    self.upsert_layer(updated);
+                }
+                if let Some((a, b)) = swap_orders {
+                    self.upsert_layer(a);
+                    self.upsert_layer(b);
+                }
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.new_layer_name_buf)
+                            .hint_text("New layer (Face, Sol…)")
+                            .desired_width((ui.available_width() - 34.0).max(80.0)),
+                    );
+                    let create = (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                        || ui.small_button("+").on_hover_text("Create user layer").clicked();
+                    if create {
+                        let clean = self.new_layer_name_buf.trim().to_string();
+                        if !clean.is_empty() {
+                            let base_slug: String = clean
+                                .to_ascii_lowercase()
+                                .chars()
+                                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                                .collect::<String>()
+                                .trim_matches('_')
+                                .to_string();
+                            let mut slug = if base_slug.is_empty() {
+                                "layer".to_string()
+                            } else {
+                                base_slug
+                            };
+                            let mut suffix = 2u32;
+                            while layers.iter().any(|l| l.id == slug) {
+                                slug = format!("{slug}_{suffix}");
+                                suffix += 1;
+                            }
+                            let max_ord = layers.iter().map(|l| l.order).max().unwrap_or(40);
+                            let new_layer = viz_core::PlanLayer {
+                                id: slug.clone(),
+                                name: clean,
+                                visibility: viz_core::LayerVisibility::Visible,
+                                locked: false,
+                                printable: true,
+                                opacity: 1.0,
+                                default_z: None,
+                                order: max_ord + 5,
+                                builtin: false,
+                            };
+                            self.upsert_layer(new_layer);
+                            self.plan_settings.active_layer = slug.clone();
+                            self.selected_layer_id = slug;
+                            self.layer_synced_id = None;
+                            self.new_layer_name_buf.clear();
                         }
                     }
                 });
+            }
         }
     }
 
@@ -1205,6 +1635,51 @@ impl VizApp {
                                 }
                             });
                             ui.end_row();
+
+                            let eff_layers = patch.effective_layers();
+                            let cur_pipe_layer = pipe.effective_layer();
+                            let cur_layer_name = eff_layers
+                                .iter()
+                                .find(|l| l.id == cur_pipe_layer)
+                                .map(|l| l.name.as_str())
+                                .unwrap_or(cur_pipe_layer);
+                            ui.label("Layer:");
+                            let mut new_pipe_layer: Option<String> = None;
+                            egui::ComboBox::from_id_salt("pipe_oip_layer")
+                                .selected_text(cur_layer_name)
+                                .width(120.0)
+                                .show_ui(ui, |ui| {
+                                    for l in &eff_layers {
+                                        if (l.id == viz_core::LAYER_RIGGING || !l.builtin)
+                                            && ui
+                                                .selectable_label(l.id == cur_pipe_layer, &l.name)
+                                                .clicked()
+                                            && l.id != cur_pipe_layer
+                                        {
+                                            new_pipe_layer = Some(l.id.clone());
+                                        }
+                                    }
+                                });
+                            if let Some(nl) = new_pipe_layer {
+                                let stored = if nl == viz_core::LAYER_RIGGING {
+                                    String::new()
+                                } else {
+                                    nl
+                                };
+                                self.source.apply_pipe_layer_local(&pipe.uid, &stored);
+                                self.source.send_command(VizCommand::PipeUpdate {
+                                    uid: pipe.uid.clone(),
+                                    name: None,
+                                    x_min: None,
+                                    x_max: None,
+                                    y: None,
+                                    z: None,
+                                    layer: Some(stored),
+                                    move_fixtures: false,
+                                    commit: true,
+                                });
+                            }
+                            ui.end_row();
                         });
                     ui.checkbox(&mut self.pipe_move_fixtures, "Move rigged fixtures");
                     ui.horizontal(|ui| {
@@ -1245,6 +1720,7 @@ impl VizApp {
                                 x_max: Some(x_max),
                                 y: Some(y),
                                 z: Some(z),
+                                layer: None,
                                 move_fixtures: self.pipe_move_fixtures,
                                 commit,
                             },
@@ -1505,6 +1981,53 @@ impl VizApp {
                                 }
                             });
                             ui.end_row();
+
+                            // Batch Layer assignment
+                            let eff_layers = patch.effective_layers();
+                            let first_l = selected_list[0].effective_layer();
+                            let common_l = selected_list
+                                .iter()
+                                .all(|f| f.effective_layer() == first_l)
+                                .then_some(first_l);
+                            let cur_lbl = match common_l {
+                                Some(id) => eff_layers
+                                    .iter()
+                                    .find(|l| l.id == id)
+                                    .map(|l| l.name.as_str())
+                                    .unwrap_or(id),
+                                None => "Mixed",
+                            };
+                            ui.label("Layer:");
+                            let mut chosen_batch_layer: Option<String> = None;
+                            egui::ComboBox::from_id_salt("batch_oip_layer")
+                                .selected_text(cur_lbl)
+                                .width(110.0)
+                                .show_ui(ui, |ui| {
+                                    for l in &eff_layers {
+                                        if (l.id == viz_core::LAYER_LIGHTING || !l.builtin)
+                                            && ui
+                                                .selectable_label(
+                                                    common_l == Some(l.id.as_str()),
+                                                    &l.name,
+                                                )
+                                                .clicked()
+                                        {
+                                            chosen_batch_layer = Some(l.id.clone());
+                                        }
+                                    }
+                                });
+                            ui.label("");
+                            if let Some(nl) = chosen_batch_layer {
+                                let stored = if nl == viz_core::LAYER_LIGHTING {
+                                    String::new()
+                                } else {
+                                    nl
+                                };
+                                for f in &selected_list {
+                                    self.send_fixture_layer(f, stored.clone());
+                                }
+                            }
+                            ui.end_row();
                         });
 
                     // Contextual: Zoom / Beam Angle for zoomable fixtures (PC, Fresnel, Profile, etc.)
@@ -1626,6 +2149,7 @@ impl VizApp {
                                                             model: Some(entry.model.clone()),
                                                             mode: (!entry.mode.is_empty())
                                                                 .then(|| entry.mode.clone()),
+                                                            layer: None,
                                                             commit: true,
                                                         },
                                                     );
@@ -2238,6 +2762,7 @@ impl VizApp {
                                                     model: Some(entry.model.clone()),
                                                     mode: (!entry.mode.is_empty())
                                                         .then(|| entry.mode.clone()),
+                                                    layer: None,
                                                     commit: true,
                                                 });
                                                 self.oip_synced_id = None;
@@ -2252,6 +2777,43 @@ impl VizApp {
                                     );
                                     if r.lost_focus() && self.oip_label_buf != f.name {
                                         label_commit = true;
+                                    }
+                                    ui.end_row();
+                                }
+
+                                // Solo fixture Layer selector
+                                {
+                                    let eff_layers = patch.effective_layers();
+                                    let cur_id = f.effective_layer();
+                                    let cur_name = eff_layers
+                                        .iter()
+                                        .find(|l| l.id == cur_id)
+                                        .map(|l| l.name.as_str())
+                                        .unwrap_or(cur_id);
+                                    ui.label("Layer:");
+                                    let mut chosen_l: Option<String> = None;
+                                    egui::ComboBox::from_id_salt("solo_oip_layer")
+                                        .selected_text(cur_name)
+                                        .width(125.0)
+                                        .show_ui(ui, |ui| {
+                                            for l in &eff_layers {
+                                                if (l.id == viz_core::LAYER_LIGHTING || !l.builtin)
+                                                    && ui
+                                                        .selectable_label(l.id == cur_id, &l.name)
+                                                        .clicked()
+                                                    && l.id != cur_id
+                                                {
+                                                    chosen_l = Some(l.id.clone());
+                                                }
+                                            }
+                                        });
+                                    if let Some(nl) = chosen_l {
+                                        let stored = if nl == viz_core::LAYER_LIGHTING {
+                                            String::new()
+                                        } else {
+                                            nl
+                                        };
+                                        self.send_fixture_layer(&f, stored);
                                     }
                                     ui.end_row();
                                 }
@@ -2576,6 +3138,7 @@ impl VizApp {
                                                     model: Some(entry.model.clone()),
                                                     mode: (!entry.mode.is_empty())
                                                         .then(|| entry.mode.clone()),
+                                                    layer: None,
                                                     commit: true,
                                                 });
                                                 self.oip_synced_id = None;
@@ -2893,6 +3456,7 @@ impl VizApp {
                             manufacturer: None,
                             model: None,
                             mode: None,
+                            layer: None,
                             commit: true,
                         });
                     }
@@ -3253,6 +3817,7 @@ impl VizApp {
                         beam_ratio,
                         beam_rotation: None,
                         gel: None,
+                        layer: self.active_layer_for_new_fixture(),
                     });
                 }
                 PlanAction::InsertFixturesBatch { positions } => {
@@ -3285,6 +3850,7 @@ impl VizApp {
                             beam_angle,
                             beam_ratio,
                             gel: None,
+                            layer: self.active_layer_for_new_fixture(),
                         });
                     }
                 }
@@ -3348,6 +3914,7 @@ impl VizApp {
                             x_max: Some(x_max),
                             y: Some(y),
                             z: Some(z),
+                            layer: None,
                             move_fixtures: self.pipe_move_fixtures,
                             commit,
                         },
@@ -3762,6 +4329,7 @@ impl VizApp {
             x_max: half_w,
             y: 0.0,
             z: self.plan_state.insert_height_z,
+            layer: self.active_layer_for_new_fixture(),
         });
         self.plan_settings.show_pipes = true;
     }

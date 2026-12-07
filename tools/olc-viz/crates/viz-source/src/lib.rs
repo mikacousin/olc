@@ -42,6 +42,8 @@ pub enum VizCommand {
         shutters: Option<viz_core::Shutters>,
         #[serde(skip_serializing_if = "Option::is_none")]
         gel: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
         commit: bool,
     },
     SetStage {
@@ -80,6 +82,8 @@ pub enum VizCommand {
         beam_rotation: Option<f32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         gel: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
     },
     /// Add multiple plot-only fixtures along a line / pipe atomically in one snapshot.
     PlotAddBatch {
@@ -94,6 +98,8 @@ pub enum VizCommand {
         beam_ratio: Option<f32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         gel: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
     },
     /// Add an explicit overhead lighting pipe to the show.
     PipeAdd {
@@ -103,6 +109,8 @@ pub enum VizCommand {
         x_max: f32,
         y: f32,
         z: f32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
     },
     /// Update an explicit lighting pipe (and optionally move fixtures rigged on it).
     PipeUpdate {
@@ -117,12 +125,22 @@ pub enum VizCommand {
         y: Option<f32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         z: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
         move_fixtures: bool,
         commit: bool,
     },
     /// Delete an explicit lighting pipe (keeps fixtures in place).
     PipeDelete {
         uid: String,
+    },
+    /// Create or update a plan layer in the show.
+    LayerUpsert {
+        layer: viz_core::PlanLayer,
+    },
+    /// Delete a user plan layer (built-in layers cannot be deleted).
+    LayerDelete {
+        id: String,
     },
     /// Update properties of a plot-only fixture without touching OLC's patch.
     PlotUpdate {
@@ -151,6 +169,8 @@ pub enum VizCommand {
         model: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         mode: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
         commit: bool,
     },
     /// Delete a plot-only fixture by UID.
@@ -263,6 +283,64 @@ impl SharedState {
     pub fn set_patch(&self, patch: Patch) {
         if let Ok(mut s) = self.0.write() {
             s.patch = Arc::new(patch);
+        }
+    }
+
+    /// Optimistically upsert a plan layer in the local cached `Patch`.
+    pub fn apply_layer_local(&self, layer: viz_core::PlanLayer) {
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            if next.layers.is_empty() {
+                next.layers = viz_core::default_plan_layers();
+            }
+            if let Some(existing) = next.layers.iter_mut().find(|l| l.id == layer.id) {
+                *existing = layer;
+            } else {
+                next.layers.push(layer);
+            }
+            next.layers.sort_by_key(|l| l.order);
+            s.patch = Arc::new(next);
+        }
+    }
+
+    /// Optimistically remove a user plan layer and reassign its fixtures/pipes locally.
+    pub fn apply_layer_delete_local(&self, id: &str) {
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            next.layers.retain(|l| l.id != id || l.builtin);
+            for f in &mut next.fixtures {
+                if f.layer == id {
+                    f.layer.clear();
+                }
+            }
+            for p in &mut next.pipes {
+                if p.layer == id {
+                    p.layer.clear();
+                }
+            }
+            s.patch = Arc::new(next);
+        }
+    }
+
+    /// Optimistically update a fixture's assigned layer locally.
+    pub fn apply_fixture_layer_local(&self, fixture_id: &str, layer: &str) {
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            if let Some(f) = next.fixtures.iter_mut().find(|f| f.id == fixture_id) {
+                f.layer = layer.to_string();
+                s.patch = Arc::new(next);
+            }
+        }
+    }
+
+    /// Optimistically update a pipe's assigned layer locally.
+    pub fn apply_pipe_layer_local(&self, uid: &str, layer: &str) {
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            if let Some(p) = next.pipes.iter_mut().find(|p| p.uid == uid) {
+                p.layer = layer.to_string();
+                s.patch = Arc::new(next);
+            }
         }
     }
 
@@ -452,6 +530,7 @@ impl SharedState {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            layers: Vec::new(),
             fixtures: vec![
                 Fixture {
                     id: "demo:1".into(),
@@ -501,6 +580,7 @@ impl SharedState {
                     gel: String::new(),
                     gel_color: String::new(),
                     virtual_patch: false,
+                    layer: String::new(),
                 },
                 Fixture {
                     id: "demo:2".into(),
@@ -535,6 +615,7 @@ impl SharedState {
                         DmxChannel { channel_type: "tilt".into(), universe: 1, address: 12, physical_min: Some(0.0), physical_max: Some(75.0), ..Default::default() },
                     ],
                     virtual_patch: false,
+                    layer: String::new(),
                 },
                 Fixture {
                     id: "demo:3".into(),
@@ -567,6 +648,7 @@ impl SharedState {
                         DmxChannel { channel_type: "blue".into(), universe: 1, address: 16, ..Default::default() },
                     ],
                     virtual_patch: false,
+                    layer: String::new(),
                 },
                 Fixture {
                     id: "demo:4".into(),
@@ -594,6 +676,7 @@ impl SharedState {
                     gel_color: String::new(),
                     channels: vec![DmxChannel { channel_type: "intensity".into(), universe: 1, address: 17, ..Default::default() }],
                     virtual_patch: false,
+                    layer: String::new(),
                 },
             ],
         };
@@ -797,6 +880,8 @@ pub mod zmq {
         catalog: Vec<viz_core::CatalogEntry>,
         #[serde(default)]
         lighting_pipes: Vec<viz_core::LightingPipe>,
+        #[serde(default)]
+        layers: Vec<viz_core::PlanLayer>,
     }
 
     #[derive(Debug, Deserialize)]
@@ -840,6 +925,8 @@ pub mod zmq {
         gel: String,
         #[serde(default)]
         gel_color: String,
+        #[serde(default)]
+        layer: String,
     }
 
     #[derive(Debug, Deserialize)]
@@ -891,6 +978,8 @@ pub mod zmq {
         channels: Vec<DmxChannel>,
         #[serde(default)]
         virtual_patch: bool,
+        #[serde(default)]
+        layer: String,
     }
 
     fn default_position() -> [f32; 3] {
@@ -958,6 +1047,7 @@ pub mod zmq {
                     gel_color: d.gel_color,
                     channels: d.channels,
                     virtual_patch: d.virtual_patch,
+                    layer: d.layer,
                 }
             })
             .collect();
@@ -1001,6 +1091,7 @@ pub mod zmq {
                 gel_color: pf.gel_color,
                 channels: Vec::new(),
                 virtual_patch: false,
+                layer: pf.layer,
             });
         }
         Some(Patch {
@@ -1010,6 +1101,7 @@ pub mod zmq {
             scenery_count: wire.scenery_count,
             catalog: wire.catalog,
             pipes: wire.lighting_pipes,
+            layers: wire.layers,
         })
     }
 
@@ -1272,6 +1364,8 @@ pub mod zmq {
                                         | VizCommand::PipeAdd { .. }
                                         | VizCommand::PipeUpdate { .. }
                                         | VizCommand::PipeDelete { .. }
+                                        | VizCommand::LayerUpsert { .. }
+                                        | VizCommand::LayerDelete { .. }
                                 );
                                 if let Some(reply) = send_viz_command(endpoint, &other).await {
                                     if !reply.ok {
@@ -1521,6 +1615,7 @@ pub mod zmq {
                 beam_rotation: Some(30.0),
                 shutters: None,
                 gel: None,
+                layer: None,
                 commit: true,
             };
             let json = serde_json::to_string(&cmd).expect("serialize");
@@ -1585,6 +1680,7 @@ pub mod zmq {
                 beam_ratio: Some(2.18),
                 beam_rotation: None,
                 gel: None,
+                layer: None,
             })
             .expect("serialize PlotAdd");
             assert!(add.contains("\"cmd\":\"plot_add\""));
@@ -1616,11 +1712,30 @@ pub mod zmq {
                 beam_angle: Some(25.0),
                 beam_ratio: Some(1.0),
                 gel: Some("L201".into()),
+                layer: Some("face".into()),
             })
             .expect("serialize PlotAddBatch");
             assert!(add_batch.contains("\"cmd\":\"plot_add_batch\""));
             assert!(add_batch.contains("\"positions\""));
             assert!(add_batch.contains("\"gel\":\"L201\""));
+            assert!(add_batch.contains("\"layer\":\"face\""));
+
+            let upsert = serde_json::to_string(&VizCommand::LayerUpsert {
+                layer: viz_core::PlanLayer {
+                    id: "face".into(),
+                    name: "Face".into(),
+                    visibility: viz_core::LayerVisibility::Gray,
+                    locked: false,
+                    printable: true,
+                    opacity: 0.8,
+                    default_z: Some(7.0),
+                    order: 45,
+                    builtin: false,
+                },
+            })
+            .expect("serialize LayerUpsert");
+            assert!(upsert.contains("\"cmd\":\"layer_upsert\""));
+            assert!(upsert.contains("\"visibility\":\"gray\""));
         }
     }
 }

@@ -415,6 +415,7 @@ class CoreApplication(EventDispatcher):
                 plot_fixtures=getattr(self.lightshow, "plot_fixtures", ()),
                 catalog=catalog,
                 lighting_pipes=getattr(self.lightshow, "lighting_pipes", ()),
+                plan_layers=getattr(self.lightshow, "plan_layers", ()),
             )
 
     def _run_viz_action(
@@ -490,6 +491,8 @@ class CoreApplication(EventDispatcher):
                 kwargs_3d["has_shutters"] = True
             has_gel = "gel" in payload and payload["gel"] is not None
             new_gel = str(payload["gel"]).strip() if has_gel else ""
+            has_layer = "layer" in payload and payload["layer"] is not None
+            new_layer = str(payload["layer"]).strip() if has_layer else ""
 
             def _do_3d() -> dict[str, typing.Any]:
                 if len(kwargs_3d) > 1:
@@ -499,6 +502,7 @@ class CoreApplication(EventDispatcher):
                 dev = self.lightshow.patch.devices.get(device_id)
                 if dev is None:
                     return {"ok": False, "error": f"Unknown device {device_id}"}
+                extra_changed = False
                 if has_gel:
                     from olc.devices.color_pick.gels import (  # pylint: disable=import-outside-toplevel
                         resolve_gel_hex,
@@ -506,6 +510,11 @@ class CoreApplication(EventDispatcher):
 
                     dev.gel = new_gel
                     dev.gel_color = resolve_gel_hex(new_gel) if new_gel else ""
+                    extra_changed = True
+                if has_layer:
+                    dev.layer = new_layer
+                    extra_changed = True
+                if extra_changed:
                     if commit:
                         self.lightshow.set_modified()
                     self.publish_patch()
@@ -520,6 +529,7 @@ class CoreApplication(EventDispatcher):
                     "beam_rotation": float(dev.beam_rotation),
                     "gel": dev.gel,
                     "gel_color": dev.gel_color,
+                    "layer": dev.layer,
                 }
 
             return self._run_viz_action(_do_3d)
@@ -572,6 +582,12 @@ class CoreApplication(EventDispatcher):
         if cmd == "pipe_delete":
             return self._run_viz_action(lambda: self._viz_pipe_delete(payload))
 
+        if cmd == "layer_upsert":
+            return self._run_viz_action(lambda: self._viz_layer_upsert(payload))
+
+        if cmd == "layer_delete":
+            return self._run_viz_action(lambda: self._viz_layer_delete(payload))
+
         return {"ok": False, "error": f"Unknown command: {cmd}"}
 
     def _viz_pipe_add(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
@@ -594,6 +610,7 @@ class CoreApplication(EventDispatcher):
             y=float(payload.get("y", 0.0)),
             z=max(0.0, float(payload.get("z", 5.0))),
             diameter=max(0.02, min(0.4, float(payload.get("diameter", 0.05)))),
+            layer=str(payload.get("layer") or ""),
         )
         self.lightshow.lighting_pipes.append(pipe)
         self.lightshow.set_modified()
@@ -624,6 +641,8 @@ class CoreApplication(EventDispatcher):
             pipe.y = float(payload["y"])
         if "z" in payload and payload["z"] is not None:
             pipe.z = max(0.0, float(payload["z"]))
+        if "layer" in payload and payload["layer"] is not None:
+            pipe.layer = str(payload["layer"]).strip()
 
         old_len = old_x1 - old_x0
         new_len = pipe.x_max - pipe.x_min
@@ -670,6 +689,71 @@ class CoreApplication(EventDispatcher):
         ]
         if len(self.lightshow.lighting_pipes) == before:
             return {"ok": False, "error": f"Unknown pipe: {uid}"}
+        self.lightshow.set_modified()
+        self.publish_patch()
+        return {"ok": True}
+
+    def _viz_layer_upsert(
+        self, payload: dict[str, typing.Any]
+    ) -> dict[str, typing.Any]:
+        """Create or update a 2D plan layer in ``lightshow.plan_layers``."""
+        from olc.show.lightshow import (  # pylint: disable=import-outside-toplevel
+            PlanLayer,
+            default_plan_layers,
+        )
+
+        raw = payload.get("layer")
+        if not isinstance(raw, dict):
+            return {"ok": False, "error": "Missing layer payload"}
+        layer = PlanLayer.from_dict(raw)
+        if not self.lightshow.plan_layers:
+            self.lightshow.plan_layers = default_plan_layers()
+        existing = next(
+            (
+                idx
+                for idx, item in enumerate(self.lightshow.plan_layers)
+                if item.id == layer.id
+            ),
+            None,
+        )
+        if existing is not None:
+            layer.builtin = self.lightshow.plan_layers[existing].builtin
+            self.lightshow.plan_layers[existing] = layer
+        else:
+            layer.builtin = False
+            self.lightshow.plan_layers.append(layer)
+        self.lightshow.plan_layers.sort(key=lambda item: item.order)
+        self.lightshow.set_modified()
+        self.publish_patch()
+        return {"ok": True, "layer": layer.to_dict()}
+
+    def _viz_layer_delete(
+        self, payload: dict[str, typing.Any]
+    ) -> dict[str, typing.Any]:
+        """Delete a user plan layer and reassign its fixtures/pipes to defaults."""
+        layer_id = str(payload.get("id") or "").strip()
+        if not layer_id:
+            return {"ok": False, "error": "Missing layer id"}
+        target = next(
+            (item for item in self.lightshow.plan_layers if item.id == layer_id),
+            None,
+        )
+        if target is None:
+            return {"ok": False, "error": f"Unknown layer: {layer_id}"}
+        if target.builtin:
+            return {"ok": False, "error": "Cannot delete built-in layer"}
+        self.lightshow.plan_layers = [
+            item for item in self.lightshow.plan_layers if item.id != layer_id
+        ]
+        for dev in self.lightshow.patch.devices.values():
+            if getattr(dev, "layer", "") == layer_id:
+                dev.layer = ""
+        for pf in self.lightshow.plot_fixtures:
+            if pf.layer == layer_id:
+                pf.layer = ""
+        for pipe in self.lightshow.lighting_pipes:
+            if pipe.layer == layer_id:
+                pipe.layer = ""
         self.lightshow.set_modified()
         self.publish_patch()
         return {"ok": True}
@@ -743,6 +827,7 @@ class CoreApplication(EventDispatcher):
             beam_rotation=max(-180.0, min(180.0, beam_rotation)),
             gel=gel,
             gel_color=gel_color,
+            layer=str(payload.get("layer") or ""),
         )
         self.lightshow.plot_fixtures.append(pf)
         self.lightshow.set_modified()
@@ -818,6 +903,7 @@ class CoreApplication(EventDispatcher):
                 beam_ratio=max(1.0, min(4.0, beam_ratio)),
                 gel=gel,
                 gel_color=gel_color,
+                layer=str(payload.get("layer") or ""),
             )
             self.lightshow.plot_fixtures.append(pf)
             created_uids.append(pf.uid)
@@ -887,6 +973,8 @@ class CoreApplication(EventDispatcher):
             pf.gel_color = resolve_gel_hex(pf.gel) if pf.gel else ""
         if "gel_color" in payload and payload["gel_color"] is not None:
             pf.gel_color = str(payload["gel_color"])
+        if "layer" in payload and payload["layer"] is not None:
+            pf.layer = str(payload["layer"]).strip()
         if "model" in payload and payload["model"]:
             old_model = pf.model
             new_mfr = str(payload.get("manufacturer") or pf.manufacturer or "Generic")
@@ -992,6 +1080,7 @@ class CoreApplication(EventDispatcher):
         dev.gel = pf.gel
         dev.gel_color = pf.gel_color
         dev.static_gobo = pf.static_gobo
+        dev.layer = pf.layer
 
         self.lightshow.plot_fixtures.pop(idx)
         self.lightshow.set_modified()
@@ -1067,6 +1156,7 @@ class CoreApplication(EventDispatcher):
             dev.gel = pf.gel
             dev.gel_color = pf.gel_color
             dev.static_gobo = pf.static_gobo
+            dev.layer = pf.layer
             promoted_uids.add(uid)
 
         self.lightshow.plot_fixtures = [
