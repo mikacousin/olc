@@ -530,7 +530,9 @@ class Application(Gtk.Application):
                         "show.import", filename, imported.actions
                     )
                     if file_type is FileType.MVR:
-                        mvr_summary = imported.data.data.get("mvr_summary")
+                        mvr_summary = getattr(
+                            self.core, "last_mvr_summary", None
+                        ) or imported.data.data.get("mvr_summary")
                         if isinstance(mvr_summary, dict):
                             self._show_mvr_import_summary(mvr_summary)
         else:

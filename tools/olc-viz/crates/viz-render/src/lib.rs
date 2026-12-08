@@ -679,8 +679,7 @@ struct GpuResources {
     gobo_tex: wgpu::Texture,
     gobo_layers: HashMap<String, u32>,
     next_gobo_layer: u32,
-    scenery_vbuf: Option<wgpu::Buffer>,
-    scenery_vcount: u32,
+    scenery_vbufs: Vec<(wgpu::Buffer, u32)>,
     last_scenery_key: (usize, usize),
     fixture_vbuf: Option<wgpu::Buffer>,
     fixture_vcount: u32,
@@ -1321,8 +1320,7 @@ impl GpuResources {
             gobo_tex,
             gobo_layers: HashMap::new(),
             next_gobo_layer: 0,
-            scenery_vbuf: None,
-            scenery_vcount: 0,
+            scenery_vbufs: Vec::new(),
             last_scenery_key: (0, 0),
             fixture_vbuf: None,
             fixture_vcount: 0,
@@ -1632,23 +1630,23 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                     }
                 }
             }
-            res.scenery_vcount = s_verts.len() as u32;
+            res.scenery_vbufs.clear();
             if !s_verts.is_empty() {
-                let bytes = bytemuck::cast_slice(&s_verts);
-                let need_realloc = res
-                    .scenery_vbuf
-                    .as_ref()
-                    .is_none_or(|b| b.size() < bytes.len() as u64);
-                if need_realloc {
-                    res.scenery_vbuf = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                let chunk_verts = max_vertices_per_buffer_chunk(
+                    device.limits().max_buffer_size,
+                    std::mem::size_of::<SceneryVertex>(),
+                    3,
+                );
+                for chunk in s_verts.chunks(chunk_verts) {
+                    let bytes = bytemuck::cast_slice(chunk);
+                    let buf = device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("viz_scenery_vbuf"),
-                        size: (bytes.len().max(1024) * 2) as u64,
+                        size: bytes.len() as u64,
                         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
-                    }));
-                }
-                if let Some(buf) = &res.scenery_vbuf {
-                    queue.write_buffer(buf, 0, bytes);
+                    });
+                    queue.write_buffer(&buf, 0, bytes);
+                    res.scenery_vbufs.push((buf, chunk.len() as u32));
                 }
             }
         }
@@ -1830,12 +1828,12 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                 pass.draw(0..6, 0..1);
             }
 
-            if self.scene.show_scenery && res.scenery_vcount > 0 {
-                if let Some(vbuf) = &res.scenery_vbuf {
-                    pass.set_pipeline(&res.scenery_pipeline);
-                    pass.set_bind_group(0, &res.floor_bind_group, &[]);
+            if self.scene.show_scenery && !res.scenery_vbufs.is_empty() {
+                pass.set_pipeline(&res.scenery_pipeline);
+                pass.set_bind_group(0, &res.floor_bind_group, &[]);
+                for (vbuf, vcount) in &res.scenery_vbufs {
                     pass.set_vertex_buffer(0, vbuf.slice(..));
-                    pass.draw(0..res.scenery_vcount, 0..1);
+                    pass.draw(0..*vcount, 0..1);
                 }
             }
 
@@ -1914,7 +1912,47 @@ pub fn init_wgpu(render_state: &egui_wgpu::RenderState) {
         .insert(render_state.target_format);
 }
 
+/// Maximum number of vertices per GPU vertex buffer chunk, aligned to `verts_per_primitive`
+/// and capped at both `max_buffer_size` and 64 MiB to keep individual VRAM allocations nimble.
+pub(crate) fn max_vertices_per_buffer_chunk(
+    max_buffer_size: u64,
+    vertex_stride: usize,
+    verts_per_primitive: usize,
+) -> usize {
+    const TARGET_CHUNK_BYTES: u64 = 64 * 1024 * 1024;
+    let prim_bytes = (vertex_stride.max(1) * verts_per_primitive.max(1)) as u64;
+    let budget = max_buffer_size.min(TARGET_CHUNK_BYTES).max(prim_bytes);
+    let max_prims = (budget / prim_bytes).max(1) as usize;
+    max_prims * verts_per_primitive.max(1)
+}
+
 /// Build the `egui::PaintCallback` to display the 3D scene in `rect`.
 pub fn paint_callback(rect: egui::Rect, scene: RenderScene) -> egui::PaintCallback {
     egui_wgpu::Callback::new_paint_callback(rect, StageCallback { scene })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buffer_chunk_size_stays_under_limit_and_aligned() {
+        let stride = std::mem::size_of::<SceneryVertex>();
+        assert_eq!(stride, 60);
+        // Default wgpu 256 MiB limit -> 64 MiB chunks aligned on triangles (3 verts = 180 B)
+        let verts = max_vertices_per_buffer_chunk(268_435_456, stride, 3);
+        assert_eq!(verts % 3, 0);
+        assert!((verts * stride) as u64 <= 64 * 1024 * 1024);
+        assert!((verts * stride) as u64 <= 268_435_456);
+        // 912_387 triangles (~164 MiB) splits cleanly into 3 chunks all under 64 MiB
+        let total_verts: usize = 912_387 * 3;
+        let chunks = total_verts.div_ceil(verts);
+        assert_eq!(chunks, 3);
+
+        // Smaller device limit (e.g., 16 MiB) is respected for LineList (2 verts)
+        let line_stride = std::mem::size_of::<plan_lines::PlanLineVertex>();
+        let line_verts = max_vertices_per_buffer_chunk(16 * 1024 * 1024, line_stride, 2);
+        assert_eq!(line_verts % 2, 0);
+        assert!((line_verts * line_stride) as u64 <= 16 * 1024 * 1024);
+    }
 }

@@ -153,9 +153,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 "#;
 
 struct SlotGpu {
-    cache_key: u64,
-    vbuf: Option<wgpu::Buffer>,
-    vertex_count: u32,
+    cache_key: Option<u64>,
+    vbufs: Vec<(wgpu::Buffer, u32)>,
     ubuf: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
 }
@@ -243,9 +242,8 @@ impl PlanLinesGpu {
                 }],
             });
             SlotGpu {
-                cache_key: 0,
-                vbuf: None,
-                vertex_count: 0,
+                cache_key: None,
+                vbufs: Vec::new(),
                 ubuf,
                 bind_group,
             }
@@ -278,23 +276,28 @@ impl egui_wgpu::CallbackTrait for PlanLinesCallback {
             .expect("PlanLinesGpu initialized");
         let slot = res.slot_mut(device, self.scene.slot);
 
-        // Upload vertex buffer only when display list cache_key changes
-        if slot.vbuf.is_none() || slot.cache_key != self.scene.cache_key {
+        // Upload vertex buffers only when display list cache_key changes
+        if slot.cache_key != Some(self.scene.cache_key) {
             let verts = &self.scene.vertices;
-            slot.cache_key = self.scene.cache_key;
-            slot.vertex_count = verts.len() as u32;
-            if verts.is_empty() {
-                slot.vbuf = None;
-            } else {
-                let bytes = bytemuck::cast_slice(verts.as_slice());
-                let buf = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("plan_lines_vbuf"),
-                    size: bytes.len() as wgpu::BufferAddress,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                queue.write_buffer(&buf, 0, bytes);
-                slot.vbuf = Some(buf);
+            slot.cache_key = Some(self.scene.cache_key);
+            slot.vbufs.clear();
+            if !verts.is_empty() {
+                let chunk_verts = crate::max_vertices_per_buffer_chunk(
+                    device.limits().max_buffer_size,
+                    std::mem::size_of::<PlanLineVertex>(),
+                    2,
+                );
+                for chunk in verts.chunks(chunk_verts) {
+                    let bytes = bytemuck::cast_slice(chunk);
+                    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("plan_lines_vbuf"),
+                        size: bytes.len() as wgpu::BufferAddress,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    queue.write_buffer(&buf, 0, bytes);
+                    slot.vbufs.push((buf, chunk.len() as u32));
+                }
             }
         }
 
@@ -317,16 +320,15 @@ impl egui_wgpu::CallbackTrait for PlanLinesCallback {
         let Some(slot) = res.slots.get(&self.scene.slot) else {
             return;
         };
-        if slot.vertex_count == 0 {
+        if slot.vbufs.is_empty() {
             return;
         }
-        let Some(vbuf) = &slot.vbuf else {
-            return;
-        };
         render_pass.set_pipeline(&res.pipeline);
         render_pass.set_bind_group(0, &slot.bind_group, &[]);
-        render_pass.set_vertex_buffer(0, vbuf.slice(..));
-        render_pass.draw(0..slot.vertex_count, 0..1);
+        for (vbuf, vcount) in &slot.vbufs {
+            render_pass.set_vertex_buffer(0, vbuf.slice(..));
+            render_pass.draw(0..*vcount, 0..1);
+        }
     }
 }
 

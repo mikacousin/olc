@@ -559,11 +559,22 @@ class ShowImportAction(Action):
                 imported.actions["gdtf_overrides"] = dict(
                     self.options["gdtf_overrides"]
                 )
+            if "mvr_skip_annotation_layers" in self.options:
+                imported.actions["mvr_skip_annotation_layers"] = bool(
+                    self.options["mvr_skip_annotation_layers"]
+                )
+            if "mvr_max_scenery_triangles" in self.options:
+                raw_budget = self.options["mvr_max_scenery_triangles"]
+                imported.actions["mvr_max_scenery_triangles"] = (
+                    None if raw_budget is None else int(raw_budget)
+                )
         imported.parse_sync(auto_import=False)
         _apply_import_options(imported, self.options)
 
         # Execute import
         imported.do_import()
+        if file_type is FileType.MVR:
+            self.app.last_mvr_summary = imported.data.data.get("mvr_summary")
         lightshow.set_modified()
 
         # Update backend DMX

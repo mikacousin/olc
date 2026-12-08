@@ -86,6 +86,8 @@ class DialogData(Gtk.Dialog):
             self._independents(act, box)
         if data["faders"]:
             self._faders(act, box)
+        if data.get("mvr_summary"):
+            self._mvr_scenery_options(box)
         self.show_all()
 
     def _curves(self, actions: list, box: Gtk.Box) -> None:
@@ -277,6 +279,49 @@ class DialogData(Gtk.Dialog):
 
     def _on_destroy(self, *_args: object) -> None:
         self._destroyed = True
+
+    def _mvr_scenery_options(self, box: Gtk.Box) -> None:
+        box.add(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        title = Gtk.Label()
+        title.set_markup(f"<b>{_('MVR 3D Scenery Options')}</b>")
+        title.set_xalign(0.0)
+        box.add(title)
+
+        skip_check = Gtk.CheckButton(
+            label=_("Skip annotation layers (Dimensions, Text, Notes…)")
+        )
+        skip_check.set_active(
+            bool(self.actions.get("mvr_skip_annotation_layers", True))
+        )
+        skip_check.connect("toggled", self._on_mvr_skip_annotations_toggled)
+        box.add(skip_check)
+
+        hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        lbl = Gtk.Label(label=_("Max scenery triangles (0 = Unlimited):"))
+        lbl.set_xalign(0.0)
+        raw_budget = self.actions.get("mvr_max_scenery_triangles", 45_000)
+        init_val = 0 if raw_budget is None else int(raw_budget)
+        adj = Gtk.Adjustment(
+            value=init_val,
+            lower=0,
+            upper=500_000,
+            step_increment=5_000,
+            page_increment=25_000,
+            page_size=0,
+        )
+        spin = Gtk.SpinButton(adjustment=adj, climb_rate=5_000, digits=0)
+        spin.set_numeric(True)
+        spin.connect("value-changed", self._on_mvr_max_triangles_changed)
+        hbox.pack_start(lbl, True, True, 0)
+        hbox.pack_end(spin, False, False, 0)
+        box.add(hbox)
+
+    def _on_mvr_skip_annotations_toggled(self, widget: Gtk.CheckButton) -> None:
+        self.actions["mvr_skip_annotation_layers"] = widget.get_active()
+
+    def _on_mvr_max_triangles_changed(self, widget: Gtk.SpinButton) -> None:
+        val = int(widget.get_value_as_int())
+        self.actions["mvr_max_scenery_triangles"] = None if val <= 0 else val
 
     def _gdtf_matches(self, box: Gtk.Box, data: dict) -> None:
         matches: dict[int, dict[str, typing.Any]] = data.get("gdtf_matches") or {}

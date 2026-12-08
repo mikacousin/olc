@@ -125,6 +125,9 @@ struct VizApp {
     mvr_pick_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
     mvr_include_scenery: bool,
     mvr_recenter_xy: bool,
+    mvr_skip_annotation_layers: bool,
+    /// Triangle budget for MVR 3D scenery (`0` = Unlimited).
+    mvr_max_scenery_triangles: usize,
     mvr_summary_dialog: Option<MvrImportSummary>,
     underlay_auto_fit_pending: bool,
     underlay_calib_dialog: Option<([f32; 2], [f32; 2])>,
@@ -205,6 +208,8 @@ impl VizApp {
             mvr_pick_rx: None,
             mvr_include_scenery: true,
             mvr_recenter_xy: true,
+            mvr_skip_annotation_layers: true,
+            mvr_max_scenery_triangles: 45_000,
             mvr_summary_dialog: None,
             underlay_auto_fit_pending: false,
             underlay_calib_dialog: None,
@@ -505,6 +510,54 @@ impl VizApp {
                 }
                 ui.menu_button("Import MVR ▾", |ui| {
                     ui.checkbox(&mut self.mvr_include_scenery, "Include 3D Scenery");
+                    ui.add_enabled_ui(self.mvr_include_scenery, |ui| {
+                        ui.indent("mvr_scenery_opts", |ui| {
+                            ui.checkbox(
+                                &mut self.mvr_skip_annotation_layers,
+                                "Skip annotation layers",
+                            )
+                            .on_hover_text(
+                                "Ignore CAD annotation layers (Dimensions, Text, Notes, Guides, TitleBlock, Viewport, Grid)",
+                            );
+                            ui.horizontal(|ui| {
+                                ui.label("Max triangles:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.mvr_max_scenery_triangles)
+                                        .range(0..=500_000)
+                                        .speed(5_000.0)
+                                        .custom_formatter(|v, _| {
+                                            if v <= 0.0 {
+                                                "Unlimited".to_string()
+                                            } else {
+                                                format!("{}", v.round() as usize)
+                                            }
+                                        }),
+                                )
+                                .on_hover_text(
+                                    "Triangle budget for 3D scenery (0 = Unlimited)",
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                for &(val, label) in &[
+                                    (25_000usize, "25k"),
+                                    (45_000, "45k"),
+                                    (100_000, "100k"),
+                                    (250_000, "250k"),
+                                    (0, "∞"),
+                                ] {
+                                    if ui
+                                        .selectable_label(
+                                            self.mvr_max_scenery_triangles == val,
+                                            label,
+                                        )
+                                        .clicked()
+                                    {
+                                        self.mvr_max_scenery_triangles = val;
+                                    }
+                                }
+                            });
+                        });
+                    });
                     ui.checkbox(&mut self.mvr_recenter_xy, "Recenter XY on stage");
                     ui.separator();
                     if ui
@@ -4386,6 +4439,9 @@ impl VizApp {
                         path: path.to_string_lossy().into_owned(),
                         recenter_xy: self.mvr_recenter_xy,
                         include_scenery: self.mvr_include_scenery,
+                        skip_annotation_layers: self.mvr_skip_annotation_layers,
+                        max_scenery_triangles: (self.mvr_max_scenery_triangles > 0)
+                            .then_some(self.mvr_max_scenery_triangles),
                     });
                     self.plan_fit_requested = true;
                 }
@@ -5496,6 +5552,15 @@ impl VizApp {
                         ));
                         ui.end_row();
 
+                        if summary.scenery_skipped_layers > 0 {
+                            ui.label("Scenery filter:");
+                            ui.monospace(format!(
+                                "{} annotation-layer object(s) skipped",
+                                summary.scenery_skipped_layers
+                            ));
+                            ui.end_row();
+                        }
+
                         ui.label("GDTF profiles:");
                         ui.monospace(format!(
                             "{} embedded · {} local · {} missing",
@@ -5536,6 +5601,12 @@ impl VizApp {
                     ui.add_space(6.0);
                     ui.separator();
                     ui.colored_label(theme::DARK.warning, "Warnings:");
+                    if summary.scenery_skipped_budget > 0 {
+                        ui.label(format!(
+                            "• {} scenery object(s) skipped (triangle budget exceeded — raise Max triangles to import all)",
+                            summary.scenery_skipped_budget
+                        ));
+                    }
                     if summary.duplicate_fixture_ids > 0 {
                         ui.label(format!(
                             "• {} duplicate FixtureID(s) imported as plot-only fixtures",

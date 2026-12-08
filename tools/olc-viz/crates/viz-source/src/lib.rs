@@ -159,6 +159,8 @@ pub enum VizCommand {
         path: String,
         recenter_xy: bool,
         include_scenery: bool,
+        skip_annotation_layers: bool,
+        max_scenery_triangles: Option<usize>,
     },
     /// Update properties of a plot-only fixture without touching OLC's patch.
     PlotUpdate {
@@ -265,6 +267,8 @@ pub struct MvrImportSummary {
     pub lighting_pipes: usize,
     pub scenery_meshes: usize,
     pub scenery_triangles: usize,
+    pub scenery_skipped_layers: usize,
+    pub scenery_skipped_budget: usize,
     pub updated_devices: Option<usize>,
     pub added_devices: Option<usize>,
     pub updated_plot_fixtures: Option<usize>,
@@ -280,6 +284,7 @@ impl MvrImportSummary {
             || !self.missing_gdtf_specs.is_empty()
             || self.duplicate_fixture_ids > 0
             || self.missing_in_mvr.unwrap_or(0) > 0
+            || self.scenery_skipped_budget > 0
     }
 }
 

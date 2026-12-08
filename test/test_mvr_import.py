@@ -969,3 +969,110 @@ def test_format_mvr_summary_info_and_warnings() -> None:
     assert "Warnings" in w_title
     assert "Acme@Foo.gdtf" in w_body
     assert "duplicate" in w_body
+
+
+def test_mvr_scenery_skip_annotation_layers_toggle(tmp_path: pathlib.Path) -> None:
+    """`skip_annotation_layers` toggles annotation-layer filtering and counts."""
+    from olc.files.mvr.parser import (  # pylint: disable=import-outside-toplevel
+        format_mvr_summary,
+        parse_mvr_archive,
+    )
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer name="Stage">
+        <ChildList>
+          <SceneObject name="Deck">
+            <Geometries><Geometry3D fileName="tri.glb"/></Geometries>
+          </SceneObject>
+        </ChildList>
+      </Layer>
+      <Layer name="Dimensions">
+        <ChildList>
+          <SceneObject name="DimLine">
+            <Geometries><Geometry3D fileName="tri.glb"/></Geometries>
+          </SceneObject>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "ann_filter.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+        mz.writestr("tri.glb", _make_minimal_glb((0.5, 0.5, 0.5)))
+
+    parsed_skip = parse_mvr_archive(mvr_path, recenter_xy=False, include_scenery=True)
+    assert parsed_skip["summary"]["scenery_triangles"] == 1
+    assert parsed_skip["summary"]["scenery_skipped_layers"] == 1
+    assert parsed_skip["summary"]["scenery_skipped_budget"] == 0
+    _, body_skip, warn_skip = format_mvr_summary(parsed_skip["summary"])
+    assert not warn_skip
+    assert "annotation-layer" in body_skip
+
+    parsed_keep = parse_mvr_archive(
+        mvr_path,
+        recenter_xy=False,
+        include_scenery=True,
+        skip_annotation_layers=False,
+    )
+    assert parsed_keep["summary"]["scenery_triangles"] == 2
+    assert parsed_keep["summary"]["scenery_skipped_layers"] == 0
+    assert parsed_keep["summary"]["scenery_skipped_budget"] == 0
+
+
+def test_mvr_scenery_triangle_budget_and_unlimited(tmp_path: pathlib.Path) -> None:
+    """`max_scenery_triangles` reports budget-skipped objects and supports `None`."""
+    from olc.files.mvr.parser import (  # pylint: disable=import-outside-toplevel
+        format_mvr_summary,
+        parse_mvr_archive,
+    )
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer name="Stage">
+        <ChildList>
+          <SceneObject name="Wall A">
+            <Geometries><Geometry3D fileName="tri.glb"/></Geometries>
+          </SceneObject>
+          <SceneObject name="Wall B">
+            <Geometries><Geometry3D fileName="tri.glb"/></Geometries>
+          </SceneObject>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "budget.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+        mz.writestr("tri.glb", _make_minimal_glb((0.6, 0.6, 0.6)))
+
+    parsed_cap = parse_mvr_archive(
+        mvr_path,
+        recenter_xy=False,
+        include_scenery=True,
+        max_scenery_triangles=1,
+    )
+    assert parsed_cap["summary"]["scenery_triangles"] == 1
+    assert parsed_cap["summary"]["scenery_skipped_budget"] == 1
+    _, body_cap, warn_cap = format_mvr_summary(parsed_cap["summary"])
+    assert warn_cap
+    assert "triangle budget" in body_cap
+
+    parsed_unlim = parse_mvr_archive(
+        mvr_path,
+        recenter_xy=False,
+        include_scenery=True,
+        max_scenery_triangles=None,
+    )
+    assert parsed_unlim["summary"]["scenery_triangles"] == 2
+    assert parsed_unlim["summary"]["scenery_skipped_budget"] == 0
+    _, _, warn_unlim = format_mvr_summary(parsed_unlim["summary"])
+    assert not warn_unlim

@@ -629,16 +629,22 @@ def _build_merged_scenery(
     scene_objs: list[_RawMvrSceneObj],
     dx: float,
     dy: float,
-    max_triangles: int,
-) -> tuple[list[dict[str, typing.Any]], int]:
-    """Decode GLB SceneObjects and merge into `(layer, color)` buckets under budget."""
-    if not scene_objs or max_triangles <= 0:
-        return [], 0
+    max_triangles: int | None,
+    skip_annotation_layers: bool = True,
+) -> tuple[list[dict[str, typing.Any]], int, int, int]:
+    """Decode GLB/3DS SceneObjects and merge into `(layer, color)` buckets under budget.
+
+    Returns `(meshes, total_tris, skipped_layers_cnt, skipped_budget_cnt)`.
+    """
+    if not scene_objs or (max_triangles is not None and max_triangles <= 0):
+        return [], 0, 0, 0
 
     zip_lookup = {name.lower(): name for name in zf.namelist()}
     glb_cache: dict[str, list[DecodedPrimitive]] = {}
     buckets: dict[tuple[str, tuple[int, int, int]], _SceneryBucket] = {}
     total_tris = 0
+    skipped_layers_cnt = 0
+    skipped_budget_cnt = 0
 
     # Prioritize smaller/decor layers before huge hall shell layers
     layer_counts: dict[str, int] = {}
@@ -647,17 +653,21 @@ def _build_merged_scenery(
     ordered = sorted(scene_objs, key=lambda o: layer_counts.get(o.layer_name, 0))
 
     for ob in ordered:
-        if total_tris >= max_triangles:
-            break
-        if _is_annotation_layer(ob.layer_name):
+        if skip_annotation_layers and _is_annotation_layer(ob.layer_name):
+            skipped_layers_cnt += 1
             continue
+        if max_triangles is not None and total_tris >= max_triangles:
+            skipped_budget_cnt += 1
+            continue
+        ob_budget_skipped = False
         for geom_mat, fn in ob.geoms:
             prims = _decode_geometry_file(zf, zip_lookup, fn, glb_cache)
             for prim in prims:
                 tri_cnt = len(prim.indices) // 3
                 if tri_cnt == 0:
                     continue
-                if total_tris + tri_cnt > max_triangles:
+                if max_triangles is not None and total_tris + tri_cnt > max_triangles:
+                    ob_budget_skipped = True
                     continue
                 qcol = (
                     round(prim.color[0] * 10),
@@ -688,8 +698,15 @@ def _build_merged_scenery(
                 )
                 bucket.indices.extend(base_idx + idx for idx in prim.indices)
                 total_tris += tri_cnt
+        if ob_budget_skipped:
+            skipped_budget_cnt += 1
 
-    return [b.to_dict() for b in buckets.values()], total_tris
+    return (
+        [b.to_dict() for b in buckets.values()],
+        total_tris,
+        skipped_layers_cnt,
+        skipped_budget_cnt,
+    )
 
 
 def _build_truss_pipes(
@@ -832,7 +849,8 @@ def parse_mvr_archive(
     path: pathlib.Path,
     recenter_xy: bool = True,
     include_scenery: bool = True,
-    max_scenery_triangles: int = 45_000,
+    max_scenery_triangles: int | None = 45_000,
+    skip_annotation_layers: bool = True,
     fixture_library: typing.Any = None,  # noqa: ANN401
 ) -> dict[str, typing.Any]:
     """Parse an `.mvr` archive into OLC `ParsedData`-compatible dictionaries."""
@@ -1040,9 +1058,21 @@ def parse_mvr_archive(
 
         scenery_meshes: list[dict[str, typing.Any]] = []
         scenery_tris = 0
+        scenery_skipped_layers = 0
+        scenery_skipped_budget = 0
         if include_scenery and raw_scene_objs:
-            scenery_meshes, scenery_tris = _build_merged_scenery(
-                zf, raw_scene_objs, dx, dy, max_scenery_triangles
+            (
+                scenery_meshes,
+                scenery_tris,
+                scenery_skipped_layers,
+                scenery_skipped_budget,
+            ) = _build_merged_scenery(
+                zf,
+                raw_scene_objs,
+                dx,
+                dy,
+                max_scenery_triangles,
+                skip_annotation_layers=skip_annotation_layers,
             )
         lighting_pipes_list = _build_truss_pipes(zf, raw_trusses, dx, dy)
 
@@ -1229,6 +1259,8 @@ def parse_mvr_archive(
             "lighting_pipes": len(lighting_pipes_list),
             "scenery_meshes": len(scenery_meshes),
             "scenery_triangles": scenery_tris,
+            "scenery_skipped_layers": scenery_skipped_layers,
+            "scenery_skipped_budget": scenery_skipped_budget,
         },
     }
 
@@ -1430,7 +1462,8 @@ def import_mvr_into_lightshow(
     path: str | pathlib.Path,
     recenter_xy: bool = True,
     include_scenery: bool = True,
-    max_scenery_triangles: int = 45_000,
+    max_scenery_triangles: int | None = 45_000,
+    skip_annotation_layers: bool = True,
     merge_by_uuid: bool = False,
 ) -> dict[str, typing.Any]:
     """Import or incrementally merge an `.mvr` archive into `lightshow`."""
@@ -1441,6 +1474,7 @@ def import_mvr_into_lightshow(
         recenter_xy=recenter_xy,
         include_scenery=include_scenery,
         max_scenery_triangles=max_scenery_triangles,
+        skip_annotation_layers=skip_annotation_layers,
         fixture_library=getattr(lightshow, "fixture_library", None),
     )
     if merge_by_uuid:
@@ -1477,7 +1511,8 @@ def update_mvr_in_lightshow(
     path: str | pathlib.Path,
     recenter_xy: bool = True,
     include_scenery: bool = True,
-    max_scenery_triangles: int = 45_000,
+    max_scenery_triangles: int | None = 45_000,
+    skip_annotation_layers: bool = True,
 ) -> dict[str, typing.Any]:
     """Incrementally update `lightshow` from a revised `.mvr` by `mvr_uuid`."""
     return import_mvr_into_lightshow(
@@ -1486,6 +1521,7 @@ def update_mvr_in_lightshow(
         recenter_xy=recenter_xy,
         include_scenery=include_scenery,
         max_scenery_triangles=max_scenery_triangles,
+        skip_annotation_layers=skip_annotation_layers,
         merge_by_uuid=True,
     )
 
@@ -1498,8 +1534,14 @@ def format_mvr_summary(
     gdtf_missing = int(summary.get("gdtf_missing") or 0)
     dup_ids = int(summary.get("duplicate_fixture_ids") or 0)
     missing_in_mvr = int(summary.get("missing_in_mvr") or 0)
+    skipped_layers = int(summary.get("scenery_skipped_layers") or 0)
+    skipped_budget = int(summary.get("scenery_skipped_budget") or 0)
     has_warnings = bool(
-        gdtf_missing > 0 or missing_specs or dup_ids > 0 or missing_in_mvr > 0
+        gdtf_missing > 0
+        or missing_specs
+        or dup_ids > 0
+        or missing_in_mvr > 0
+        or skipped_budget > 0
     )
 
     title = (
@@ -1526,6 +1568,15 @@ def format_mvr_summary(
             f"{gdtf_missing} missing"
         ),
     ]
+    if skipped_layers > 0:
+        lines.append(
+            f"Scenery filter: {skipped_layers} annotation-layer object(s) skipped"
+        )
+    if skipped_budget > 0:
+        lines.append(
+            f"Warning: {skipped_budget} scenery object(s) skipped "
+            "(triangle budget exceeded)"
+        )
     protocols = list(summary.get("protocols") or ())
     rdm_cnt = int(summary.get("rdm_fixtures") or 0)
     if protocols or rdm_cnt:
@@ -1570,8 +1621,19 @@ class MvrParser:
         """Read and parse the `.mvr` archive synchronously."""
         path = _resolve_file_path(self.imported.file)
         flib = getattr(self.imported.data.lightshow, "fixture_library", None)
+        actions = self.imported.actions
+        skip_annotation_layers = bool(actions.get("mvr_skip_annotation_layers", True))
+        raw_budget = actions.get("mvr_max_scenery_triangles", 45_000)
+        max_scenery_triangles: int | None = (
+            None if raw_budget is None else int(raw_budget)
+        )
         parsed = parse_mvr_archive(
-            path, recenter_xy=True, include_scenery=True, fixture_library=flib
+            path,
+            recenter_xy=True,
+            include_scenery=True,
+            max_scenery_triangles=max_scenery_triangles,
+            skip_annotation_layers=skip_annotation_layers,
+            fixture_library=flib,
         )
         data = self.imported.data.data
         data["fixture_definitions"] = parsed["fixture_definitions"]

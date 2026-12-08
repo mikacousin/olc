@@ -99,6 +99,7 @@ class CoreApplication(EventDispatcher):
         self.midi = None
         self.osc = None
         self._gdtf_share: typing.Optional[typing.Any] = None
+        self.last_mvr_summary: dict[str, typing.Any] | None = None
         self.blackout_active = False
         self.main_fader_level = 1.0
         self._viz_lock = threading.RLock()
@@ -835,6 +836,14 @@ class CoreApplication(EventDispatcher):
             return {"ok": False, "error": "Missing MVR file path"}
         recenter_xy = bool(payload.get("recenter_xy", True))
         include_scenery = bool(payload.get("include_scenery", True))
+        skip_annotation_layers = bool(payload.get("skip_annotation_layers", True))
+        if "max_scenery_triangles" in payload:
+            raw_budget = payload["max_scenery_triangles"]
+            max_scenery_triangles: int | None = (
+                None if raw_budget is None else int(raw_budget)
+            )
+        else:
+            max_scenery_triangles = 45_000
         merge_by_uuid = bool(payload.get("merge_by_uuid", False))
         try:
             summary = import_mvr_into_lightshow(
@@ -842,6 +851,8 @@ class CoreApplication(EventDispatcher):
                 mvr_path,
                 recenter_xy=recenter_xy,
                 include_scenery=include_scenery,
+                max_scenery_triangles=max_scenery_triangles,
+                skip_annotation_layers=skip_annotation_layers,
                 merge_by_uuid=merge_by_uuid,
             )
         except Exception as err:  # pylint: disable=broad-exception-caught
