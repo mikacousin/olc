@@ -15,6 +15,10 @@ pub type Seg2D = ([f32; 2], [f32; 2]);
 pub struct DxfLayerGroup {
     pub name: String,
     pub color_rgb: Option<[u8; 3]>,
+    /// True when the CAD layer was marked `off` or `frozen` in the source DWG/DXF.
+    pub initially_hidden: bool,
+    /// True when the CAD layer was marked `locked` in the source DWG/DXF (informational).
+    pub locked: bool,
     /// 2D line segments centered around the drawing bounding box midpoint (in native CAD units).
     pub segments: Vec<Seg2D>,
 }
@@ -30,6 +34,17 @@ pub struct LoadedDxfPlan {
     pub units_label: String,
     /// Counts of entity types present in model space that were not converted to 2D segments.
     pub skipped_entities: Vec<(String, usize)>,
+}
+
+impl LoadedDxfPlan {
+    /// Names of layers that were `off` or `frozen` in the source DWG/DXF.
+    pub fn default_hidden_layers(&self) -> Vec<String> {
+        self.layers
+            .iter()
+            .filter(|g| g.initially_hidden)
+            .map(|g| g.name.clone())
+            .collect()
+    }
 }
 
 /// Transform a centered CAD point `(x, y)` into world coordinates `(X, Y)` in meters.
@@ -97,8 +112,13 @@ pub fn extract_plan_from_document(
     path_label: &str,
 ) -> Result<LoadedDxfPlan, String> {
     let mut layer_colors: HashMap<String, Option<[u8; 3]>> = HashMap::new();
+    let mut layer_flags: HashMap<String, (bool, bool)> = HashMap::new();
     for layer in doc.layers.iter() {
         layer_colors.insert(layer.name.clone(), color_to_rgb(layer.color));
+        layer_flags.insert(
+            layer.name.clone(),
+            (layer.flags.off || layer.flags.frozen, layer.flags.locked),
+        );
     }
 
     let mut by_layer: HashMap<String, Vec<Seg2D>> = HashMap::new();
@@ -116,27 +136,36 @@ pub fn extract_plan_from_document(
         );
     }
 
-    // Compute bounding box over finite segments to center coordinates around (0, 0)
-    let mut min_x = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
+    // Compute bounding box over finite segments (prefer visible layers so distant frozen
+    // site/construction layers do not skew centering or unit heuristics).
+    let mut vis_bb = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+    let mut all_bb = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
     let mut total_segments = 0usize;
-    for segs in by_layer.values_mut() {
+    let mut visible_segments = 0usize;
+    for (lname, segs) in by_layer.iter_mut() {
         segs.retain(|(a, b)| {
             a[0].is_finite() && a[1].is_finite() && b[0].is_finite() && b[1].is_finite()
         });
+        let is_hidden = layer_flags.get(lname).copied().map(|(h, _)| h).unwrap_or(false);
         for &(a, b) in segs.iter() {
-            min_x = min_x.min(a[0]).min(b[0]);
-            max_x = max_x.max(a[0]).max(b[0]);
-            min_y = min_y.min(a[1]).min(b[1]);
-            max_y = max_y.max(a[1]).max(b[1]);
+            all_bb.0 = all_bb.0.min(a[0]).min(b[0]);
+            all_bb.1 = all_bb.1.max(a[0]).max(b[0]);
+            all_bb.2 = all_bb.2.min(a[1]).min(b[1]);
+            all_bb.3 = all_bb.3.max(a[1]).max(b[1]);
             total_segments += 1;
+            if !is_hidden {
+                vis_bb.0 = vis_bb.0.min(a[0]).min(b[0]);
+                vis_bb.1 = vis_bb.1.max(a[0]).max(b[0]);
+                vis_bb.2 = vis_bb.2.min(a[1]).min(b[1]);
+                vis_bb.3 = vis_bb.3.max(a[1]).max(b[1]);
+                visible_segments += 1;
+            }
         }
     }
     if total_segments == 0 {
         return Err("No drawable 2D vector entities found in CAD file.".to_string());
     }
+    let (min_x, max_x, min_y, max_y) = if visible_segments > 0 { vis_bb } else { all_bb };
 
     let cx = (min_x + max_x) * 0.5;
     let cy = (min_y + max_y) * 0.5;
@@ -168,9 +197,12 @@ pub fn extract_plan_from_document(
                 b[1] -= cy;
             }
             let color_rgb = layer_colors.get(&name).copied().flatten();
+            let (initially_hidden, locked) = layer_flags.get(&name).copied().unwrap_or((false, false));
             DxfLayerGroup {
                 name,
                 color_rgb,
+                initially_hidden,
+                locked,
                 segments: segs,
             }
         })
@@ -755,5 +787,48 @@ mod tests {
         let (a, b) = stage.segments[0];
         assert!((a[0] - (-6.0)).abs() < 1e-3 && (a[1] - (-4.0)).abs() < 1e-3);
         assert!((b[0] - 6.0).abs() < 1e-3 && (b[1] - (-4.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn off_frozen_and_locked_layer_flags_are_preserved_and_centering_prefers_visible() {
+        let mut doc = CadDocument::new();
+        doc.header.insertion_units = 6;
+
+        let mut vis = Layer::new("VISIBLE");
+        vis.flags.locked = true;
+        let _ = doc.layers.add(vis);
+
+        let mut off_l = Layer::new("OFF_LAYER");
+        off_l.flags.off = true;
+        let _ = doc.layers.add(off_l);
+
+        let mut frz_l = Layer::new("FROZEN_SITE");
+        frz_l.flags.frozen = true;
+        let _ = doc.layers.add(frz_l);
+
+        let mut l_vis = Line::from_coords(0.0, 0.0, 0.0, 10.0, 0.0, 0.0);
+        l_vis.common.layer = "VISIBLE".into();
+        doc.add_entity(EntityType::Line(l_vis)).expect("vis");
+
+        let mut l_off = Line::from_coords(0.0, 2.0, 0.0, 10.0, 2.0, 0.0);
+        l_off.common.layer = "OFF_LAYER".into();
+        doc.add_entity(EntityType::Line(l_off)).expect("off");
+
+        // Distant segment on a frozen layer should not skew centering of VISIBLE
+        let mut l_frz = Line::from_coords(5000.0, 5000.0, 0.0, 5010.0, 5000.0, 0.0);
+        l_frz.common.layer = "FROZEN_SITE".into();
+        doc.add_entity(EntityType::Line(l_frz)).expect("frz");
+
+        let plan = extract_plan_from_document(&doc, "flags.dwg").expect("extract");
+        assert_eq!(plan.layers.len(), 3);
+        let hidden = plan.default_hidden_layers();
+        assert_eq!(hidden, vec!["FROZEN_SITE", "OFF_LAYER"]);
+
+        let g_vis = plan.layers.iter().find(|l| l.name == "VISIBLE").unwrap();
+        assert!(!g_vis.initially_hidden);
+        assert!(g_vis.locked);
+        // Centered on VISIBLE [0..10] -> [-5..+5]
+        let (a, b) = g_vis.segments[0];
+        assert!((a[0] - (-5.0)).abs() < 1e-3 && (b[0] - 5.0).abs() < 1e-3);
     }
 }

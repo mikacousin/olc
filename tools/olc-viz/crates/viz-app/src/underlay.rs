@@ -53,10 +53,15 @@ pub enum LoadedUnderlayPayload {
 }
 
 /// Summary returned once when a freshly loaded underlay completes.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum UnderlayLoadInfo {
-    Raster { width: u32 },
-    Vector { meters_per_unit: f32 },
+    Raster {
+        width: u32,
+    },
+    Vector {
+        meters_per_unit: f32,
+        default_hidden_layers: Vec<String>,
+    },
 }
 
 /// Runtime GPU texture / vector cache and async loading state for the active `PlanUnderlay`.
@@ -122,6 +127,7 @@ impl UnderlayRuntime {
                         self.page_count = 1;
                         just_loaded = Some(UnderlayLoadInfo::Vector {
                             meters_per_unit: dxf.meters_per_unit,
+                            default_hidden_layers: dxf.default_hidden_layers(),
                         });
                         self.loaded_key = Some(key);
                         self.loaded_raw = None;

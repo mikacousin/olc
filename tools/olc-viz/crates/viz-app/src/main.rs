@@ -1840,6 +1840,16 @@ impl VizApp {
                                                 dxf.layers.iter().map(|g| g.name.clone()).collect();
                                             ul_changed = true;
                                         }
+                                        if ui
+                                            .small_button("CAD")
+                                            .on_hover_text(
+                                                "Restore original DWG/DXF layer visibility (off/frozen)",
+                                            )
+                                            .clicked()
+                                        {
+                                            ul.hidden_dxf_layers = dxf.default_hidden_layers();
+                                            ul_changed = true;
+                                        }
                                     });
                                     let q = self.dxf_layer_filter.trim().to_ascii_lowercase();
                                     egui::ScrollArea::vertical()
@@ -1854,12 +1864,26 @@ impl VizApp {
                                                 }
                                                 let mut shown =
                                                     !ul.hidden_dxf_layers.contains(&grp.name);
-                                                let lbl = format!(
-                                                    "{} ({})",
-                                                    grp.name,
-                                                    grp.segments.len()
-                                                );
-                                                if ui.checkbox(&mut shown, lbl).changed() {
+                                                let lbl = if grp.locked {
+                                                    format!(
+                                                        "{} ({}) [L]",
+                                                        grp.name,
+                                                        grp.segments.len()
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "{} ({})",
+                                                        grp.name,
+                                                        grp.segments.len()
+                                                    )
+                                                };
+                                                let cb = ui.checkbox(&mut shown, lbl);
+                                                let cb = if grp.locked {
+                                                    cb.on_hover_text("Locked in source CAD file")
+                                                } else {
+                                                    cb
+                                                };
+                                                if cb.changed() {
                                                     if shown {
                                                         ul.hidden_dxf_layers
                                                             .retain(|h| h != &grp.name);
@@ -4318,7 +4342,13 @@ impl VizApp {
                         UnderlayLoadInfo::Raster { width, .. } => {
                             initial_scale_for_stage(width, patch.stage.width)
                         }
-                        UnderlayLoadInfo::Vector { meters_per_unit } => meters_per_unit,
+                        UnderlayLoadInfo::Vector {
+                            meters_per_unit,
+                            default_hidden_layers,
+                        } => {
+                            ul.hidden_dxf_layers = default_hidden_layers;
+                            meters_per_unit
+                        }
                     };
                     ul.scale_x = s;
                     ul.scale_y = s;

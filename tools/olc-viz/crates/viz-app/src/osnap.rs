@@ -246,11 +246,15 @@ mod tests {
                 DxfLayerGroup {
                     name: "WALLS".into(),
                     color_rgb: None,
+                    initially_hidden: false,
+                    locked: false,
                     segments: vec![([0.0, 0.0], [10.0, 0.0])],
                 },
                 DxfLayerGroup {
                     name: "HIDDEN".into(),
                     color_rgb: None,
+                    initially_hidden: true,
+                    locked: false,
                     segments: vec![([0.0, 2.0], [10.0, 2.0])],
                 },
             ],
