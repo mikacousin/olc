@@ -53,9 +53,21 @@ pub struct RenderScene {
 struct SceneryVertex {
     pos: [f32; 3],
     normal: [f32; 3],
-    color: [f32; 3],
-    emissive: [f32; 3],
-    pbr: [f32; 3], // metallic, roughness, opacity
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable)]
+struct SceneryMaterialGpu {
+    color: [f32; 4],    // rgb, unused
+    emissive: [f32; 4], // rgb, unused
+    pbr: [f32; 4],      // metallic, roughness, opacity, unused
+}
+
+struct SceneryDrawBatch {
+    vbuf: wgpu::Buffer,
+    ibuf: wgpu::Buffer,
+    index_count: u32,
+    material_index: u32,
 }
 
 #[repr(C)]
@@ -295,48 +307,50 @@ struct ShutterPlanes {
 @group(0) @binding(3) var s_gobos: sampler;
 @group(0) @binding(4) var<storage, read> u_shutters: array<ShutterPlanes>;
 
+struct SceneryMaterial {
+    color: vec4<f32>,
+    emissive: vec4<f32>,
+    pbr: vec4<f32>,
+};
+
+@group(1) @binding(0) var<storage, read> u_materials: array<SceneryMaterial>;
+
 struct VsIn {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
-    @location(2) color: vec3<f32>,
-    @location(3) emissive: vec3<f32>,
-    @location(4) pbr: vec3<f32>,
 };
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
-    @location(2) color: vec3<f32>,
-    @location(3) emissive: vec3<f32>,
-    @location(4) pbr: vec3<f32>,
+    @location(2) @interpolate(flat) mat_idx: u32,
 };
 
 @vertex
-fn vs_main(in: VsIn) -> VsOut {
+fn vs_main(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
     var out: VsOut;
     out.clip = u_scene.view_proj * vec4<f32>(in.pos, 1.0);
     out.world_pos = in.pos;
     out.normal = in.normal;
-    out.color = in.color;
-    out.emissive = in.emissive;
-    out.pbr = in.pbr;
+    out.mat_idx = inst;
     return out;
 }
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let base = in.color;
-    let metallic = clamp(in.pbr.x, 0.0, 1.0);
-    let roughness = clamp(in.pbr.y, 0.04, 1.0);
-    let opacity = clamp(in.pbr.z, 0.0, 1.0);
+    let mat = u_materials[in.mat_idx];
+    let base = mat.color.rgb;
+    let metallic = clamp(mat.pbr.x, 0.0, 1.0);
+    let roughness = clamp(mat.pbr.y, 0.04, 1.0);
+    let opacity = clamp(mat.pbr.z, 0.0, 1.0);
     let n = normalize(in.normal);
     let view_dir = normalize(u_scene.cam_eye.xyz - in.world_pos);
     let diffuse_albedo = base * (1.0 - metallic);
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let spec_pow = mix(96.0, 4.0, roughness * roughness);
     let spec_norm = (spec_pow + 8.0) / 25.13274;
-    var accum = diffuse_albedo * 0.28 + in.emissive;
+    var accum = diffuse_albedo * 0.28 + mat.emissive.rgb;
     let count = u32(u_scene.stage_color_count.w);
     for (var i = 0u; i < count; i = i + 1u) {
         let l = u_lights[i];
@@ -679,7 +693,9 @@ struct GpuResources {
     gobo_tex: wgpu::Texture,
     gobo_layers: HashMap<String, u32>,
     next_gobo_layer: u32,
-    scenery_vbufs: Vec<(wgpu::Buffer, u32)>,
+    scenery_mat_bgl: wgpu::BindGroupLayout,
+    scenery_mat_bg: Option<wgpu::BindGroup>,
+    scenery_batches: Vec<SceneryDrawBatch>,
     last_scenery_key: (usize, usize),
     fixture_vbuf: Option<wgpu::Buffer>,
     fixture_vcount: u32,
@@ -890,6 +906,24 @@ impl GpuResources {
             label: Some("viz_scenery_shader"),
             source: wgpu::ShaderSource::Wgsl(SCENERY_SHADER.into()),
         });
+        let scenery_mat_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("viz_scenery_mat_bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let scenery_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("viz_scenery_layout"),
+            bind_group_layouts: &[Some(&floor_bgl), Some(&scenery_mat_bgl)],
+            immediate_size: 0,
+        });
         let scenery_vbuf_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<SceneryVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -904,26 +938,11 @@ impl GpuResources {
                     shader_location: 1,
                     format: wgpu::VertexFormat::Float32x3,
                 },
-                wgpu::VertexAttribute {
-                    offset: 24,
-                    shader_location: 2,
-                    format: wgpu::VertexFormat::Float32x3,
-                },
-                wgpu::VertexAttribute {
-                    offset: 36,
-                    shader_location: 3,
-                    format: wgpu::VertexFormat::Float32x3,
-                },
-                wgpu::VertexAttribute {
-                    offset: 48,
-                    shader_location: 4,
-                    format: wgpu::VertexFormat::Float32x3,
-                },
             ],
         };
         let scenery_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("viz_scenery_pipeline"),
-            layout: Some(&floor_layout),
+            layout: Some(&scenery_layout),
             vertex: wgpu::VertexState {
                 module: &scenery_shader,
                 entry_point: Some("vs_main"),
@@ -1320,7 +1339,9 @@ impl GpuResources {
             gobo_tex,
             gobo_layers: HashMap::new(),
             next_gobo_layer: 0,
-            scenery_vbufs: Vec::new(),
+            scenery_mat_bgl,
+            scenery_mat_bg: None,
+            scenery_batches: Vec::new(),
             last_scenery_key: (0, 0),
             fixture_vbuf: None,
             fixture_vcount: 0,
@@ -1597,7 +1618,10 @@ impl egui_wgpu::CallbackTrait for StageCallback {
         );
         if scenery_key != res.last_scenery_key {
             res.last_scenery_key = scenery_key;
-            let mut s_verts = Vec::new();
+            res.scenery_batches.clear();
+            res.scenery_mat_bg = None;
+            let max_buf = device.limits().max_buffer_size;
+            let mut materials: Vec<SceneryMaterialGpu> = Vec::new();
             let mut ordered: Vec<&viz_core::SceneryMesh> =
                 self.scene.scenery.iter().collect();
             ordered.sort_by_key(|m| {
@@ -1606,48 +1630,130 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                     .is_some_and(|mat| mat.transparent || mat.opacity < 0.999)
             });
             for mesh in ordered {
+                if mesh.vertices.is_empty() || mesh.indices.len() < 3 {
+                    continue;
+                }
                 let (color, emissive, pbr) = match &mesh.material {
                     Some(mat) => (
-                        mat.base_color,
-                        mat.emissive,
-                        [mat.metallic, mat.roughness, mat.opacity],
+                        [mat.base_color[0], mat.base_color[1], mat.base_color[2], 1.0],
+                        [mat.emissive[0], mat.emissive[1], mat.emissive[2], 0.0],
+                        [mat.metallic, mat.roughness, mat.opacity, 0.0],
                     ),
-                    None => (mesh.color, [0.0, 0.0, 0.0], [0.0, 0.5, 1.0]),
+                    None => (
+                        [mesh.color[0], mesh.color[1], mesh.color[2], 1.0],
+                        [0.0, 0.0, 0.0, 0.0],
+                        [0.0, 0.5, 1.0, 0.0],
+                    ),
                 };
+                let vert_limit = mesh.vertices.len();
+                let mut valid_indices: Vec<u32> = Vec::with_capacity(mesh.indices.len());
                 for tri in mesh.indices.chunks_exact(3) {
-                    for &idx in tri {
-                        let i = idx as usize;
-                        if let Some(&pos) = mesh.vertices.get(i) {
-                            let normal = mesh.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]);
-                            s_verts.push(SceneryVertex {
-                                pos,
-                                normal,
-                                color,
-                                emissive,
-                                pbr,
-                            });
-                        }
+                    if (tri[0] as usize) < vert_limit
+                        && (tri[1] as usize) < vert_limit
+                        && (tri[2] as usize) < vert_limit
+                    {
+                        valid_indices.extend_from_slice(tri);
                     }
                 }
-            }
-            res.scenery_vbufs.clear();
-            if !s_verts.is_empty() {
-                let chunk_verts = max_vertices_per_buffer_chunk(
-                    device.limits().max_buffer_size,
-                    std::mem::size_of::<SceneryVertex>(),
-                    3,
-                );
-                for chunk in s_verts.chunks(chunk_verts) {
-                    let bytes = bytemuck::cast_slice(chunk);
-                    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                if valid_indices.is_empty() {
+                    continue;
+                }
+                let mat_idx = materials.len() as u32;
+                materials.push(SceneryMaterialGpu {
+                    color,
+                    emissive,
+                    pbr,
+                });
+
+                let verts: Vec<SceneryVertex> = mesh
+                    .vertices
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &pos)| SceneryVertex {
+                        pos,
+                        normal: mesh.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]),
+                    })
+                    .collect();
+
+                let vbytes = bytemuck::cast_slice(&verts);
+                let ibytes = bytemuck::cast_slice(&valid_indices);
+                if (vbytes.len() as u64) <= max_buf && (ibytes.len() as u64) <= max_buf {
+                    let vbuf = device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("viz_scenery_vbuf"),
-                        size: bytes.len() as u64,
+                        size: vbytes.len() as u64,
                         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     });
-                    queue.write_buffer(&buf, 0, bytes);
-                    res.scenery_vbufs.push((buf, chunk.len() as u32));
+                    queue.write_buffer(&vbuf, 0, vbytes);
+                    let ibuf = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("viz_scenery_ibuf"),
+                        size: ibytes.len() as u64,
+                        usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    queue.write_buffer(&ibuf, 0, ibytes);
+                    res.scenery_batches.push(SceneryDrawBatch {
+                        vbuf,
+                        ibuf,
+                        index_count: valid_indices.len() as u32,
+                        material_index: mat_idx,
+                    });
+                } else {
+                    // Fallback for a single giant mesh exceeding max_buffer_size: split into
+                    // safe indexed chunks so create_buffer never panics.
+                    let chunk_verts = max_vertices_per_buffer_chunk(
+                        max_buf,
+                        std::mem::size_of::<SceneryVertex>(),
+                        3,
+                    );
+                    for idx_chunk in valid_indices.chunks(chunk_verts) {
+                        let sub_verts: Vec<SceneryVertex> = idx_chunk
+                            .iter()
+                            .map(|&idx| verts[idx as usize])
+                            .collect();
+                        let sub_indices: Vec<u32> = (0..sub_verts.len() as u32).collect();
+                        let svb = bytemuck::cast_slice(&sub_verts);
+                        let sib = bytemuck::cast_slice(&sub_indices);
+                        let vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("viz_scenery_vbuf"),
+                            size: svb.len() as u64,
+                            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                            mapped_at_creation: false,
+                        });
+                        queue.write_buffer(&vbuf, 0, svb);
+                        let ibuf = device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("viz_scenery_ibuf"),
+                            size: sib.len() as u64,
+                            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                            mapped_at_creation: false,
+                        });
+                        queue.write_buffer(&ibuf, 0, sib);
+                        res.scenery_batches.push(SceneryDrawBatch {
+                            vbuf,
+                            ibuf,
+                            index_count: sub_indices.len() as u32,
+                            material_index: mat_idx,
+                        });
+                    }
                 }
+            }
+            if !materials.is_empty() {
+                let mbytes = bytemuck::cast_slice(&materials);
+                let mbuf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("viz_scenery_mat_buf"),
+                    size: mbytes.len() as u64,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                queue.write_buffer(&mbuf, 0, mbytes);
+                res.scenery_mat_bg = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("viz_scenery_mat_bg"),
+                    layout: &res.scenery_mat_bgl,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: mbuf.as_entire_binding(),
+                    }],
+                }));
             }
         }
 
@@ -1828,12 +1934,20 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                 pass.draw(0..6, 0..1);
             }
 
-            if self.scene.show_scenery && !res.scenery_vbufs.is_empty() {
-                pass.set_pipeline(&res.scenery_pipeline);
-                pass.set_bind_group(0, &res.floor_bind_group, &[]);
-                for (vbuf, vcount) in &res.scenery_vbufs {
-                    pass.set_vertex_buffer(0, vbuf.slice(..));
-                    pass.draw(0..*vcount, 0..1);
+            if self.scene.show_scenery && !res.scenery_batches.is_empty() {
+                if let Some(mat_bg) = &res.scenery_mat_bg {
+                    pass.set_pipeline(&res.scenery_pipeline);
+                    pass.set_bind_group(0, &res.floor_bind_group, &[]);
+                    pass.set_bind_group(1, mat_bg, &[]);
+                    for batch in &res.scenery_batches {
+                        pass.set_vertex_buffer(0, batch.vbuf.slice(..));
+                        pass.set_index_buffer(batch.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(
+                            0..batch.index_count,
+                            0,
+                            batch.material_index..batch.material_index + 1,
+                        );
+                    }
                 }
             }
 
@@ -1938,16 +2052,17 @@ mod tests {
     #[test]
     fn buffer_chunk_size_stays_under_limit_and_aligned() {
         let stride = std::mem::size_of::<SceneryVertex>();
-        assert_eq!(stride, 60);
-        // Default wgpu 256 MiB limit -> 64 MiB chunks aligned on triangles (3 verts = 180 B)
+        assert_eq!(stride, 24);
+        assert_eq!(std::mem::size_of::<SceneryMaterialGpu>(), 48);
+        // Default wgpu 256 MiB limit -> 64 MiB chunks aligned on triangles (3 verts = 72 B)
         let verts = max_vertices_per_buffer_chunk(268_435_456, stride, 3);
         assert_eq!(verts % 3, 0);
         assert!((verts * stride) as u64 <= 64 * 1024 * 1024);
         assert!((verts * stride) as u64 <= 268_435_456);
-        // 912_387 triangles (~164 MiB) splits cleanly into 3 chunks all under 64 MiB
-        let total_verts: usize = 912_387 * 3;
-        let chunks = total_verts.div_ceil(verts);
-        assert_eq!(chunks, 3);
+        // 912_387 triangles (~62.6 MiB even unindexed) now fits in a single 64 MiB chunk;
+        // 2_000_000 triangles (~137 MiB) splits into 3 chunks under 64 MiB.
+        assert_eq!((912_387usize * 3).div_ceil(verts), 1);
+        assert_eq!((2_000_000usize * 3).div_ceil(verts), 3);
 
         // Smaller device limit (e.g., 16 MiB) is respected for LineList (2 verts)
         let line_stride = std::mem::size_of::<plan_lines::PlanLineVertex>();
