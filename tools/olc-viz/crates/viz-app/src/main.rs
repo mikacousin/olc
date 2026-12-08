@@ -1724,13 +1724,34 @@ impl VizApp {
                                     Some(UnderlayCalibMode::SetOrigin)
                                 );
                                 if ui
-                                    .selectable_label(orig_active, "Set Origin (0,0)")
+                                    .selectable_label(orig_active, "Origin (0,0)")
                                     .on_hover_text("Click stage center point to align with (0, 0)")
                                     .clicked()
                                 {
                                     self.plan_settings.projection = PlanProjection::Top;
                                     self.plan_state.underlay_calib =
                                         (!orig_active).then_some(UnderlayCalibMode::SetOrigin);
+                                }
+                                let move_active = matches!(
+                                    self.plan_state.underlay_calib,
+                                    Some(UnderlayCalibMode::Move { .. })
+                                );
+                                if ui
+                                    .selectable_label(move_active, "Move")
+                                    .on_hover_text(
+                                        "Drag underlay with mouse · OSnap grab · snaps to X=0, Y=0, stage edges & grid",
+                                    )
+                                    .clicked()
+                                {
+                                    self.plan_settings.projection = PlanProjection::Top;
+                                    self.plan_state.underlay_calib = (!move_active).then_some(
+                                        UnderlayCalibMode::Move {
+                                            grab_world: None,
+                                            start_origin: [0.0, 0.0],
+                                            snap_x: None,
+                                            snap_y: None,
+                                        },
+                                    );
                                 }
                                 if ui.small_button("-90°").clicked() {
                                     ul.rotation_deg = wrap_deg_180(ul.rotation_deg - 90.0);
@@ -4632,6 +4653,16 @@ impl VizApp {
                     if let Some(mut ul) = patch.underlay.clone() {
                         ul.origin = shift_origin_to_world_zero(&ul, point);
                         self.set_underlay(Some(ul));
+                    }
+                }
+                PlanAction::UnderlayMove { origin, commit } => {
+                    if let Some(mut ul) = patch.underlay.clone() {
+                        ul.origin = origin;
+                        if commit {
+                            self.set_underlay(Some(ul));
+                        } else {
+                            self.source.apply_underlay_local(Some(ul));
+                        }
                     }
                 }
             }

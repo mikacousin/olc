@@ -354,6 +354,12 @@ pub enum UnderlayCalibMode {
     CalibrateScale { p1: Option<[f32; 2]> },
     AlignHorizontal { p1: Option<[f32; 2]> },
     SetOrigin,
+    Move {
+        grab_world: Option<[f32; 2]>,
+        start_origin: [f32; 2],
+        snap_x: Option<f32>,
+        snap_y: Option<f32>,
+    },
 }
 
 /// Ephemeral interaction state for dragging, focusing, inserting, numbering, and measuring in 2D.
@@ -484,6 +490,10 @@ pub enum PlanAction {
     UnderlaySetOrigin {
         point: [f32; 2],
     },
+    UnderlayMove {
+        origin: [f32; 2],
+        commit: bool,
+    },
 }
 
 /// Display options for the 2D lighting plan (Vectorworks Label Legend style).
@@ -559,6 +569,48 @@ pub fn snap_world_point(pt: [f32; 2], step: SnapStep, alt_held: bool) -> [f32; 2
     } else {
         [snap_coord(pt[0], step), snap_coord(pt[1], step)]
     }
+}
+
+/// Snap an underlay drag anchor point against world axes (`X=0`, `Y=0`), stage edges,
+/// and the active metric grid. Returns `(snapped_point, snapped_x_guide, snapped_y_guide)`.
+pub fn snap_underlay_anchor(
+    target: [f32; 2],
+    stage: &Stage,
+    step: SnapStep,
+    pixels_per_meter: f32,
+    alt_held: bool,
+) -> ([f32; 2], Option<f32>, Option<f32>) {
+    if alt_held {
+        return (target, None, None);
+    }
+    let tol_m = 12.0 / pixels_per_meter.max(1.0);
+    let mut x_guides = vec![0.0f32];
+    let mut y_guides = vec![0.0f32];
+    if stage.enabled {
+        let hw = stage.width * 0.5;
+        let hd = stage.depth * 0.5;
+        x_guides.push(-hw);
+        x_guides.push(hw);
+        y_guides.push(-hd);
+        y_guides.push(hd);
+    }
+
+    let best_x = x_guides
+        .into_iter()
+        .map(|g| (g, (target[0] - g).abs()))
+        .filter(|&(_, d)| d <= tol_m)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(g, _)| g);
+    let best_y = y_guides
+        .into_iter()
+        .map(|g| (g, (target[1] - g).abs()))
+        .filter(|&(_, d)| d <= tol_m)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(g, _)| g);
+
+    let sx = best_x.unwrap_or_else(|| snap_coord(target[0], step));
+    let sy = best_y.unwrap_or_else(|| snap_coord(target[1], step));
+    ([sx, sy], best_x, best_y)
 }
 
 /// Align all selected fixtures to the first selected fixture's coordinate on `axis`.
@@ -2287,6 +2339,75 @@ pub fn show_plan_2d(
     } else if let Some(calib) = state.underlay_calib {
         if response.clicked_by(egui::PointerButton::Secondary) {
             state.underlay_calib = None;
+        } else if let UnderlayCalibMode::Move {
+            grab_world,
+            start_origin,
+            ..
+        } = calib
+        {
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let grab = query_osnap(camera, pos)
+                        .map(|h| h.world)
+                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                    let orig = patch
+                        .underlay
+                        .as_ref()
+                        .map(|u| u.origin)
+                        .unwrap_or([0.0, 0.0]);
+                    state.underlay_calib = Some(UnderlayCalibMode::Move {
+                        grab_world: Some(grab),
+                        start_origin: orig,
+                        snap_x: None,
+                        snap_y: None,
+                    });
+                }
+            } else if response.dragged_by(egui::PointerButton::Primary) {
+                if let (Some(grab), Some(pos)) = (grab_world, response.interact_pointer_pos()) {
+                    let mut cur = camera.screen_to_world(pos, rect);
+                    if shift_held {
+                        if (cur[0] - grab[0]).abs() >= (cur[1] - grab[1]).abs() {
+                            cur[1] = grab[1];
+                        } else {
+                            cur[0] = grab[0];
+                        }
+                    }
+                    let (snapped, gx, gy) = snap_underlay_anchor(
+                        cur,
+                        &patch.stage,
+                        settings.snap,
+                        camera.pixels_per_meter,
+                        alt_held,
+                    );
+                    let next_origin = [
+                        start_origin[0] + (snapped[0] - grab[0]),
+                        start_origin[1] + (snapped[1] - grab[1]),
+                    ];
+                    state.underlay_calib = Some(UnderlayCalibMode::Move {
+                        grab_world: Some(grab),
+                        start_origin,
+                        snap_x: gx,
+                        snap_y: gy,
+                    });
+                    action = Some(PlanAction::UnderlayMove {
+                        origin: next_origin,
+                        commit: false,
+                    });
+                }
+            } else if response.drag_stopped_by(egui::PointerButton::Primary) {
+                if let Some(ul) = patch.underlay.as_ref() {
+                    action = Some(PlanAction::UnderlayMove {
+                        origin: ul.origin,
+                        commit: true,
+                    });
+                }
+                state.underlay_calib = Some(UnderlayCalibMode::Move {
+                    grab_world: None,
+                    start_origin: [0.0, 0.0],
+                    snap_x: None,
+                    snap_y: None,
+                });
+            }
         } else if response.clicked_by(egui::PointerButton::Primary) {
             if let Some(pos) = response.interact_pointer_pos() {
                 let pt = query_osnap(camera, pos)
@@ -2313,6 +2434,7 @@ pub fn show_plan_2d(
                         state.underlay_calib = None;
                         action = Some(PlanAction::UnderlayAlignHorizontal { p1, p2: pt });
                     }
+                    UnderlayCalibMode::Move { .. } => {}
                 }
             }
         }
@@ -4269,6 +4391,63 @@ pub fn show_plan_2d(
                     let ang = (cur_w[1] - p1[1]).atan2(cur_w[0] - p1[0]).to_degrees();
                     format!("Align Horiz 2/2: {ang:+.1}°  [Esc]")
                 }
+                UnderlayCalibMode::Move {
+                    grab_world,
+                    start_origin,
+                    snap_x,
+                    snap_y,
+                } => {
+                    let g_stroke = egui::Stroke::new(1.2, accent);
+                    if let Some(gx) = snap_x {
+                        let sx = camera.world_to_screen([gx, 0.0], rect).x;
+                        draw_dashed_line(
+                            &painter,
+                            egui::pos2(sx, rect.top()),
+                            egui::pos2(sx, rect.bottom()),
+                            g_stroke,
+                            6.0,
+                            4.0,
+                        );
+                    }
+                    if let Some(gy) = snap_y {
+                        let sy = camera.world_to_screen([0.0, gy], rect).y;
+                        draw_dashed_line(
+                            &painter,
+                            egui::pos2(rect.left(), sy),
+                            egui::pos2(rect.right(), sy),
+                            g_stroke,
+                            6.0,
+                            4.0,
+                        );
+                    }
+                    if grab_world.is_some() {
+                        let cur_orig = patch
+                            .underlay
+                            .as_ref()
+                            .map(|u| u.origin)
+                            .unwrap_or(start_origin);
+                        let dx = cur_orig[0] - start_origin[0];
+                        let dy = cur_orig[1] - start_origin[1];
+                        let mut snap_tags = Vec::new();
+                        if let Some(gx) = snap_x {
+                            snap_tags.push(format!("X={gx:.1}m"));
+                        }
+                        if let Some(gy) = snap_y {
+                            snap_tags.push(format!("Y={gy:.1}m"));
+                        }
+                        if snap_tags.is_empty() {
+                            format!("Move Δ({dx:+.2}, {dy:+.2}) m  [Shift: axis · Alt: free]")
+                        } else {
+                            format!(
+                                "Move Δ({dx:+.2}, {dy:+.2}) m · Snap {}",
+                                snap_tags.join(" ")
+                            )
+                        }
+                    } else {
+                        "Drag underlay to move (OSnap grab · snaps to X=0, Y=0, stage edges)  [Esc]"
+                            .to_string()
+                    }
+                }
             };
             draw_cursor_hud(&painter, hp + egui::vec2(14.0, -14.0), hud_text, accent, &pal);
         }
@@ -4452,6 +4631,34 @@ mod tests {
         let back = cam.screen_to_world(sp, rect);
         assert!((back[0] - world[0]).abs() < 1e-4);
         assert!((back[1] - world[1]).abs() < 1e-4);
+    }
+
+    #[test]
+    fn snap_underlay_anchor_snaps_to_axes_stage_edges_and_grid() {
+        let stage = Stage {
+            enabled: true,
+            width: 12.0,
+            depth: 10.0,
+            ..Default::default()
+        };
+        // Near origin (0, 0) -> snaps to X=0 and Y=0
+        let (pt, gx, gy) = snap_underlay_anchor([0.08, -0.09], &stage, SnapStep::Q25, 50.0, false);
+        assert_eq!(gx, Some(0.0));
+        assert_eq!(gy, Some(0.0));
+        assert!(pt[0].abs() < 1e-5 && pt[1].abs() < 1e-5);
+
+        // Near right stage edge (+6.0) and front edge (-5.0)
+        let (pt2, gx2, gy2) =
+            snap_underlay_anchor([5.92, -4.93], &stage, SnapStep::Q25, 50.0, false);
+        assert_eq!(gx2, Some(6.0));
+        assert_eq!(gy2, Some(-5.0));
+        assert!((pt2[0] - 6.0).abs() < 1e-5 && (pt2[1] - (-5.0)).abs() < 1e-5);
+
+        // Alt bypasses all snapping
+        let (pt3, gx3, gy3) =
+            snap_underlay_anchor([0.08, -0.09], &stage, SnapStep::Q25, 50.0, true);
+        assert!(gx3.is_none() && gy3.is_none());
+        assert!((pt3[0] - 0.08).abs() < 1e-5);
     }
 
     #[test]
