@@ -529,8 +529,31 @@ class Application(Gtk.Application):
                     self.core.action_registry.execute(
                         "show.import", filename, imported.actions
                     )
+                    if file_type is FileType.MVR:
+                        mvr_summary = imported.data.data.get("mvr_summary")
+                        if isinstance(mvr_summary, dict):
+                            self._show_mvr_import_summary(mvr_summary)
         else:
             open_dialog.destroy()
+
+    def _show_mvr_import_summary(self, summary: dict[str, typing.Any]) -> None:
+        """Display a concise summary dialog after an MVR import."""
+        from olc.files.mvr.parser import (  # pylint: disable=import-outside-toplevel
+            format_mvr_summary,
+        )
+
+        title, body, has_warnings = format_mvr_summary(summary)
+        msg_type = Gtk.MessageType.WARNING if has_warnings else Gtk.MessageType.INFO
+        summary_dlg = Gtk.MessageDialog(
+            transient_for=self.window,
+            modal=True,
+            message_type=msg_type,
+            buttons=Gtk.ButtonsType.OK,
+            text=title,
+        )
+        summary_dlg.format_secondary_text(body)
+        summary_dlg.run()
+        summary_dlg.destroy()
 
     def _export_ascii(
         self, _action: Gio.SimpleAction, _parameter: GLib.Variant | None

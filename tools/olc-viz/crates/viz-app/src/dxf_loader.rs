@@ -28,6 +28,8 @@ pub struct LoadedDxfPlan {
     /// Recommended `meters_per_unit` from `$INSUNITS` (or heuristic if unitless).
     pub meters_per_unit: f32,
     pub units_label: String,
+    /// Counts of entity types present in model space that were not converted to 2D segments.
+    pub skipped_entities: Vec<(String, usize)>,
 }
 
 /// Transform a centered CAD point `(x, y)` into world coordinates `(X, Y)` in meters.
@@ -100,9 +102,18 @@ pub fn extract_plan_from_document(
     }
 
     let mut by_layer: HashMap<String, Vec<Seg2D>> = HashMap::new();
+    let mut skipped_counts: HashMap<&'static str, usize> = HashMap::new();
     let identity = |p: [f64; 2]| p;
     for ent in doc.model_space_entities() {
-        emit_entity(doc, ent, None, &identity, 0, &mut by_layer);
+        emit_entity(
+            doc,
+            ent,
+            None,
+            &identity,
+            0,
+            &mut by_layer,
+            &mut skipped_counts,
+        );
     }
 
     // Compute bounding box over finite segments to center coordinates around (0, 0)
@@ -166,12 +177,19 @@ pub fn extract_plan_from_document(
         .collect();
     layers.sort_by_key(|a| a.name.to_lowercase());
 
+    let mut skipped_entities: Vec<(String, usize)> = skipped_counts
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+    skipped_entities.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
     Ok(LoadedDxfPlan {
         path: path_label.to_string(),
         layers,
         total_segments,
         meters_per_unit,
         units_label,
+        skipped_entities,
     })
 }
 
@@ -197,6 +215,34 @@ fn push_seg(
         .push(([ta[0] as f32, ta[1] as f32], [tb[0] as f32, tb[1] as f32]));
 }
 
+fn entity_kind_label(ent: &EntityType) -> &'static str {
+    match ent {
+        EntityType::Point(_) => "POINT",
+        EntityType::Text(_) => "TEXT",
+        EntityType::MText(_) => "MTEXT",
+        EntityType::Dimension(_) => "DIMENSION",
+        EntityType::Hatch(_) => "HATCH",
+        EntityType::Leader(_) => "LEADER",
+        EntityType::MultiLeader(_) => "MULTILEADER",
+        EntityType::MLine(_) => "MLINE",
+        EntityType::Mesh(_) => "MESH",
+        EntityType::PolyfaceMesh(_) => "POLYFACEMESH",
+        EntityType::PolygonMesh(_) => "POLYGONMESH",
+        EntityType::Solid3D(_) => "3DSOLID",
+        EntityType::Region(_) => "REGION",
+        EntityType::Body(_) => "BODY",
+        EntityType::Surface(_) => "SURFACE",
+        EntityType::Table(_) => "TABLE",
+        EntityType::Viewport(_) => "VIEWPORT",
+        EntityType::AttributeDefinition(_) | EntityType::AttributeEntity(_) => "ATTRIB",
+        EntityType::Ray(_) => "RAY",
+        EntityType::XLine(_) => "XLINE",
+        EntityType::Wipeout(_) => "WIPEOUT",
+        EntityType::RasterImage(_) | EntityType::Underlay(_) | EntityType::Ole2Frame(_) => "IMAGE",
+        _ => "OTHER",
+    }
+}
+
 fn emit_entity(
     doc: &CadDocument,
     ent: &EntityType,
@@ -204,6 +250,7 @@ fn emit_entity(
     xform: &dyn Fn([f64; 2]) -> [f64; 2],
     depth: u8,
     out: &mut HashMap<String, Vec<Seg2D>>,
+    skipped: &mut HashMap<&'static str, usize>,
 ) {
     if depth > 6 {
         return;
@@ -386,12 +433,22 @@ fn emit_entity(
                         xform([rx, ry])
                     };
                     for child in doc.entities_in_block(&ins.block_name) {
-                        emit_entity(doc, child, Some(eff_parent), &child_xform, depth + 1, out);
+                        emit_entity(
+                            doc,
+                            child,
+                            Some(eff_parent),
+                            &child_xform,
+                            depth + 1,
+                            out,
+                            skipped,
+                        );
                     }
                 }
             }
         }
-        _ => {}
+        other => {
+            *skipped.entry(entity_kind_label(other)).or_insert(0) += 1;
+        }
     }
 }
 

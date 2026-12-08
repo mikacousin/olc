@@ -241,6 +241,46 @@ struct Inner {
     model_quality: FixtureModelQuality,
     last_command_error: Option<String>,
     pending_select_id: Option<String>,
+    mvr_import_summary: Option<MvrImportSummary>,
+}
+
+/// Summary returned by OLC after importing or merging an `.mvr` archive.
+#[derive(Debug, Clone, Default, serde::Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct MvrImportSummary {
+    pub total_fixtures: usize,
+    pub patched_devices: usize,
+    pub plot_fixtures: usize,
+    pub group_count: usize,
+    pub gdtf_count: usize,
+    pub gdtf_embedded: usize,
+    pub gdtf_local: usize,
+    pub gdtf_missing: usize,
+    pub missing_gdtf_specs: Vec<String>,
+    pub duplicate_fixture_ids: usize,
+    pub overwrites_applied: usize,
+    pub protocols: Vec<String>,
+    pub rdm_fixtures: usize,
+    pub layer_count: usize,
+    pub lighting_pipes: usize,
+    pub scenery_meshes: usize,
+    pub scenery_triangles: usize,
+    pub updated_devices: Option<usize>,
+    pub added_devices: Option<usize>,
+    pub updated_plot_fixtures: Option<usize>,
+    pub added_plot_fixtures: Option<usize>,
+    pub updated_pipes: Option<usize>,
+    pub added_pipes: Option<usize>,
+    pub missing_in_mvr: Option<usize>,
+}
+
+impl MvrImportSummary {
+    pub fn has_warnings(&self) -> bool {
+        self.gdtf_missing > 0
+            || !self.missing_gdtf_specs.is_empty()
+            || self.duplicate_fixture_ids > 0
+            || self.missing_in_mvr.unwrap_or(0) > 0
+    }
 }
 
 /// Shared state between the receiver thread and the UI.
@@ -296,6 +336,19 @@ impl SharedState {
 
     pub fn take_pending_select_id(&self) -> Option<String> {
         self.0.write().ok().and_then(|mut s| s.pending_select_id.take())
+    }
+
+    pub fn set_mvr_import_summary(&self, summary: Option<MvrImportSummary>) {
+        if let Ok(mut s) = self.0.write() {
+            s.mvr_import_summary = summary;
+        }
+    }
+
+    pub fn take_mvr_import_summary(&self) -> Option<MvrImportSummary> {
+        self.0
+            .write()
+            .ok()
+            .and_then(|mut s| s.mvr_import_summary.take())
     }
 
     pub fn set_patch(&self, patch: Patch) {
@@ -1339,6 +1392,8 @@ pub mod zmq {
         uid: Option<String>,
         #[serde(default)]
         channel: Option<u32>,
+        #[serde(default)]
+        summary: Option<crate::MvrImportSummary>,
     }
 
     /// Envoie une commande JSON sur le socket REQ/REP (port `monitor_port + 1`).
@@ -1426,6 +1481,9 @@ pub mod zmq {
                                                         }
                                                     } else {
                                                         state.set_scenery(Vec::new());
+                                                    }
+                                                    if let Some(summary) = reply.summary {
+                                                        state.set_mvr_import_summary(Some(summary));
                                                     }
                                                 }
                                                 state.set_patch(patch);

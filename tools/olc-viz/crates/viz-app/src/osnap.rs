@@ -257,6 +257,7 @@ mod tests {
             total_segments: 2,
             meters_per_unit: 1.0,
             units_label: "m".into(),
+            skipped_entities: Vec::new(),
         }
     }
 

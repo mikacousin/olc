@@ -1490,6 +1490,67 @@ def update_mvr_in_lightshow(
     )
 
 
+def format_mvr_summary(
+    summary: dict[str, typing.Any],
+) -> tuple[str, str, bool]:
+    """Format an MVR import summary into `(title, body, has_warnings)` for the UI."""
+    missing_specs = list(summary.get("missing_gdtf_specs") or ())
+    gdtf_missing = int(summary.get("gdtf_missing") or 0)
+    dup_ids = int(summary.get("duplicate_fixture_ids") or 0)
+    missing_in_mvr = int(summary.get("missing_in_mvr") or 0)
+    has_warnings = bool(
+        gdtf_missing > 0 or missing_specs or dup_ids > 0 or missing_in_mvr > 0
+    )
+
+    title = (
+        "MVR Import Completed with Warnings" if has_warnings else "MVR Import Completed"
+    )
+    lines = [
+        (
+            f"Fixtures: {summary.get('patched_devices', 0)} patched, "
+            f"{summary.get('plot_fixtures', 0)} plot-only "
+            f"({summary.get('total_fixtures', 0)} total)"
+        ),
+        (
+            f"Groups / Layers / Pipes: {summary.get('group_count', 0)} groups, "
+            f"{summary.get('layer_count', 0)} layers, "
+            f"{summary.get('lighting_pipes', 0)} pipes"
+        ),
+        (
+            f"Scenery: {summary.get('scenery_meshes', 0)} meshes "
+            f"({summary.get('scenery_triangles', 0)} triangles)"
+        ),
+        (
+            f"GDTF: {summary.get('gdtf_embedded', 0)} embedded, "
+            f"{summary.get('gdtf_local', 0)} local, "
+            f"{gdtf_missing} missing"
+        ),
+    ]
+    protocols = list(summary.get("protocols") or ())
+    rdm_cnt = int(summary.get("rdm_fixtures") or 0)
+    if protocols or rdm_cnt:
+        plist = ", ".join(protocols) if protocols else "—"
+        lines.append(f"Protocols: {plist} ({rdm_cnt} RDM)")
+    overwrites = int(summary.get("overwrites_applied") or 0)
+    if overwrites > 0:
+        lines.append(f"Overwrites applied: {overwrites}")
+    if "updated_devices" in summary or "added_devices" in summary:
+        lines.append(
+            f"UUID merge: {summary.get('updated_devices', 0)} updated, "
+            f"{summary.get('added_devices', 0)} added, "
+            f"{missing_in_mvr} missing in MVR"
+        )
+    if dup_ids > 0:
+        lines.append(f"Warning: {dup_ids} duplicate FixtureID(s) imported as plot-only")
+    if missing_specs:
+        preview = ", ".join(missing_specs[:6])
+        if len(missing_specs) > 6:
+            preview += f" (+{len(missing_specs) - 6} more)"
+        lines.append(f"Missing GDTF specs: {preview}")
+
+    return title, "\n".join(lines), has_warnings
+
+
 class MvrParser:
     """ImportFile-compatible parser for `.mvr` archives."""
 
@@ -1520,5 +1581,6 @@ class MvrParser:
         data["plot_fixtures"] = parsed["plot_fixtures"]
         data["lighting_pipes"] = parsed["lighting_pipes"]
         data["scenery"] = parsed["scenery"]
+        data["mvr_summary"] = parsed["summary"]
         if auto_import:
             self.imported.do_import()

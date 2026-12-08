@@ -924,3 +924,48 @@ def test_mvr16_protocols_and_rdm_extracted(tmp_path: pathlib.Path) -> None:
     assert len(parsed["protocols"]) == 2
     artnet = next(p for p in parsed["protocols"] if p["protocol"] == "Art-Net")
     assert artnet["ipv4"] == "2.0.0.10"
+
+
+def test_format_mvr_summary_info_and_warnings() -> None:
+    """`format_mvr_summary` formats clean INFO and WARNING messages."""
+    from olc.files.mvr.parser import (  # pylint: disable=import-outside-toplevel
+        format_mvr_summary,
+    )
+
+    ok_title, ok_body, ok_warn = format_mvr_summary(
+        {
+            "total_fixtures": 4,
+            "patched_devices": 4,
+            "plot_fixtures": 0,
+            "group_count": 2,
+            "layer_count": 1,
+            "lighting_pipes": 1,
+            "scenery_meshes": 1,
+            "scenery_triangles": 120,
+            "gdtf_embedded": 4,
+            "gdtf_local": 0,
+            "gdtf_missing": 0,
+            "missing_gdtf_specs": [],
+            "duplicate_fixture_ids": 0,
+            "protocols": ["sACN"],
+            "rdm_fixtures": 2,
+        }
+    )
+    assert not ok_warn
+    assert "Completed" in ok_title
+    assert "sACN" in ok_body
+
+    w_title, w_body, w_warn = format_mvr_summary(
+        {
+            "total_fixtures": 2,
+            "patched_devices": 1,
+            "plot_fixtures": 1,
+            "gdtf_missing": 1,
+            "missing_gdtf_specs": ["Acme@Foo.gdtf"],
+            "duplicate_fixture_ids": 1,
+        }
+    )
+    assert w_warn
+    assert "Warnings" in w_title
+    assert "Acme@Foo.gdtf" in w_body
+    assert "duplicate" in w_body

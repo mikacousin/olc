@@ -37,7 +37,7 @@ use viz_render::dmx_eval::evaluate_fixtures;
 use viz_render::math::project_world_to_screen;
 use viz_render::mesh::clip_polygon_half_plane;
 use viz_render::{paint_callback, RenderScene};
-use viz_source::{zmq, DmxSource, SharedState, VizCommand};
+use viz_source::{zmq, DmxSource, MvrImportSummary, SharedState, VizCommand};
 
 const COLUMNS: usize = 32;
 
@@ -125,6 +125,7 @@ struct VizApp {
     mvr_pick_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
     mvr_include_scenery: bool,
     mvr_recenter_xy: bool,
+    mvr_summary_dialog: Option<MvrImportSummary>,
     underlay_auto_fit_pending: bool,
     underlay_calib_dialog: Option<([f32; 2], [f32; 2])>,
     underlay_calib_dist_m: f32,
@@ -204,6 +205,7 @@ impl VizApp {
             mvr_pick_rx: None,
             mvr_include_scenery: true,
             mvr_recenter_xy: true,
+            mvr_summary_dialog: None,
             underlay_auto_fit_pending: false,
             underlay_calib_dialog: None,
             underlay_calib_dist_m: 10.0,
@@ -232,6 +234,9 @@ impl VizApp {
             self.selected_fixtures.clear();
             self.selected_fixtures.push(next_id);
             self.oip_synced_id = None;
+        }
+        if let Some(summary) = self.source.take_mvr_import_summary() {
+            self.mvr_summary_dialog = Some(summary);
         }
         let patch = self.source.patch();
         if patch.version != self.last_patch_version {
@@ -1803,6 +1808,23 @@ impl VizApp {
                                 .id_salt("underlay_dxf_layers_hdr")
                                 .default_open(true)
                                 .show(ui, |ui| {
+                                    if !dxf.skipped_entities.is_empty() {
+                                        let skipped_total: usize =
+                                            dxf.skipped_entities.iter().map(|(_, c)| *c).sum();
+                                        let tip = dxf
+                                            .skipped_entities
+                                            .iter()
+                                            .map(|(k, c)| format!("{k}: {c}"))
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        ui.colored_label(
+                                            theme::DARK.warning,
+                                            format!("⚠ {skipped_total} skipped entities"),
+                                        )
+                                        .on_hover_text(format!(
+                                            "Non-segment CAD entities ignored:\n{tip}"
+                                        ));
+                                    }
                                     ui.horizontal(|ui| {
                                         ui.add(
                                             egui::TextEdit::singleline(&mut self.dxf_layer_filter)
@@ -5324,6 +5346,136 @@ impl VizApp {
         });
     }
 
+    fn mvr_summary_window(&mut self, ctx: &egui::Context) {
+        let Some(summary) = self.mvr_summary_dialog.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut close_clicked = false;
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            open = false;
+        }
+        let has_warn = summary.has_warnings();
+        egui::Window::new("MVR Import Summary")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .min_width(340.0)
+            .show(ctx, |ui| {
+                let (status_col, status_txt) = if has_warn {
+                    (theme::DARK.warning, "Imported with warnings")
+                } else {
+                    (theme::DARK.success, "Import completed successfully")
+                };
+                ui.colored_label(status_col, egui::RichText::new(status_txt).strong());
+                ui.separator();
+
+                egui::Grid::new("mvr_summary_grid")
+                    .num_columns(2)
+                    .spacing([14.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("Fixtures:");
+                        ui.monospace(format!(
+                            "{} patched · {} plot-only ({} total)",
+                            summary.patched_devices,
+                            summary.plot_fixtures,
+                            summary.total_fixtures
+                        ));
+                        ui.end_row();
+
+                        ui.label("Groups / Layers:");
+                        ui.monospace(format!(
+                            "{} groups · {} layers · {} pipes",
+                            summary.group_count, summary.layer_count, summary.lighting_pipes
+                        ));
+                        ui.end_row();
+
+                        ui.label("Scenery:");
+                        ui.monospace(format!(
+                            "{} meshes · {} triangles",
+                            summary.scenery_meshes, summary.scenery_triangles
+                        ));
+                        ui.end_row();
+
+                        ui.label("GDTF profiles:");
+                        ui.monospace(format!(
+                            "{} embedded · {} local · {} missing",
+                            summary.gdtf_embedded, summary.gdtf_local, summary.gdtf_missing
+                        ));
+                        ui.end_row();
+
+                        if !summary.protocols.is_empty() || summary.rdm_fixtures > 0 {
+                            ui.label("Protocols:");
+                            let plist = if summary.protocols.is_empty() {
+                                "—".to_string()
+                            } else {
+                                summary.protocols.join(", ")
+                            };
+                            ui.monospace(format!("{plist} · {} RDM", summary.rdm_fixtures));
+                            ui.end_row();
+                        }
+
+                        if summary.overwrites_applied > 0 {
+                            ui.label("Overwrites:");
+                            ui.monospace(format!("{} applied", summary.overwrites_applied));
+                            ui.end_row();
+                        }
+
+                        if let (Some(upd), Some(add)) =
+                            (summary.updated_devices, summary.added_devices)
+                        {
+                            ui.label("UUID merge:");
+                            ui.monospace(format!(
+                                "{upd} updated · {add} added · {} missing in MVR",
+                                summary.missing_in_mvr.unwrap_or(0)
+                            ));
+                            ui.end_row();
+                        }
+                    });
+
+                if has_warn {
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.colored_label(theme::DARK.warning, "Warnings:");
+                    if summary.duplicate_fixture_ids > 0 {
+                        ui.label(format!(
+                            "• {} duplicate FixtureID(s) imported as plot-only fixtures",
+                            summary.duplicate_fixture_ids
+                        ));
+                    }
+                    if summary.missing_in_mvr.unwrap_or(0) > 0 {
+                        ui.label(format!(
+                            "• {} existing MVR fixture(s) absent from new file (kept safely)",
+                            summary.missing_in_mvr.unwrap_or(0)
+                        ));
+                    }
+                    if !summary.missing_gdtf_specs.is_empty() {
+                        egui::CollapsingHeader::new(format!(
+                            "Missing GDTF files ({})",
+                            summary.missing_gdtf_specs.len()
+                        ))
+                        .default_open(summary.missing_gdtf_specs.len() <= 5)
+                        .show(ui, |ui| {
+                            for spec in &summary.missing_gdtf_specs {
+                                ui.monospace(spec);
+                            }
+                        });
+                    }
+                }
+
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Close").clicked() {
+                        close_clicked = true;
+                    }
+                });
+            });
+        if !open || close_clicked {
+            self.mvr_summary_dialog = None;
+        }
+    }
+
     fn levels(&self, ui: &mut egui::Ui) {
         let Some(frame) = self.source.universe(self.selected_universe) else {
             ui.label("Waiting for data…");
@@ -5448,6 +5600,7 @@ impl eframe::App for VizApp {
         self.gel_picker_dialog(ui.ctx());
         self.symbol_picker_dialog(ui.ctx());
         self.underlay_calibrate_dialog(ui.ctx());
+        self.mvr_summary_window(ui.ctx());
         // Levels and fast strobes/effects arrive continuously: repaint at ~60 Hz.
         ui.ctx().request_repaint_after(Duration::from_millis(16));
     }
