@@ -5,6 +5,12 @@ pub mod dmx_eval;
 pub mod gobo;
 pub mod math;
 pub mod mesh;
+pub mod plan_lines;
+
+pub use plan_lines::{
+    plan_lines_paint_callback, PlanLineVertex, PlanLinesScene, SLOT_DXF_UNDERLAY, SLOT_MVR_SCENERY,
+    SLOT_STAGE_GRID,
+};
 
 use std::collections::HashMap;
 use std::sync::Arc;

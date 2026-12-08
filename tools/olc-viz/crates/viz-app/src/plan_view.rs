@@ -1,6 +1,7 @@
 //! Vectorworks-style 2D orthographic lighting plan view.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{hash_map::DefaultHasher, BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use eframe::egui;
@@ -387,6 +388,12 @@ pub struct PlanInteractionState {
     pub underlay_calib: Option<UnderlayCalibMode>,
     /// Cached 2D GDTF footprints keyed by `(gdtf_id, projection_idx)`.
     pub footprint_cache: HashMap<(String, u8), Option<ModelFootprint2D>>,
+    /// Cached GPU display list for MVR 2D scenery wireframes.
+    pub scenery_mesh_key: Option<u64>,
+    pub scenery_mesh_verts: Option<Arc<Vec<viz_render::PlanLineVertex>>>,
+    /// Cached GPU display list for the stage metric grid & axes.
+    pub grid_mesh_key: Option<u64>,
+    pub grid_mesh_verts: Option<Arc<Vec<viz_render::PlanLineVertex>>>,
 }
 
 impl Default for PlanInteractionState {
@@ -417,6 +424,10 @@ impl Default for PlanInteractionState {
             last_osnap: None,
             underlay_calib: None,
             footprint_cache: HashMap::new(),
+            scenery_mesh_key: None,
+            scenery_mesh_verts: None,
+            grid_mesh_key: None,
+            grid_mesh_verts: None,
         }
     }
 }
@@ -2035,6 +2046,7 @@ pub fn show_plan_2d(
     selected_pipe: Option<&str>,
     underlay_tex: Option<(egui::TextureId, [u32; 2])>,
     underlay_dxf: Option<&crate::dxf_loader::LoadedDxfPlan>,
+    dxf_gpu_cache: Option<(u64, Arc<Vec<viz_render::PlanLineVertex>>)>,
     selected_fixtures: &mut Vec<String>,
     fit_requested: &mut bool,
 ) -> Option<PlanAction> {
@@ -2993,39 +3005,23 @@ pub fn show_plan_2d(
                 }
                 mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
                 painter.add(egui::Shape::mesh(mesh));
-            } else if let Some(dxf) = underlay_dxf {
-                let clip_rect = rect.expand(4.0);
-                let base_ink = if ul.invert {
-                    if settings.paper_theme {
-                        egui::Color32::from_rgb(195, 200, 210)
-                    } else {
-                        egui::Color32::from_rgb(45, 50, 58)
-                    }
-                } else {
-                    pal.stage_border
-                };
-                for grp in &dxf.layers {
-                    if ul.hidden_dxf_layers.iter().any(|h| h == &grp.name) {
-                        continue;
-                    }
-                    let col = if ul.grayscale {
-                        base_ink
-                    } else if let Some([r, g, b]) = grp.color_rgb {
-                        egui::Color32::from_rgb(r, g, b)
-                    } else {
-                        base_ink
-                    };
-                    let stroke = egui::Stroke::new(1.0, col.gamma_multiply(underlay_st.alpha));
-                    for &(a, b) in &grp.segments {
-                        let wa = crate::dxf_loader::dxf_point_to_world(a, ul);
-                        let wb = crate::dxf_loader::dxf_point_to_world(b, ul);
-                        let sa = camera.world_to_screen(wa, rect);
-                        let sb = camera.world_to_screen(wb, rect);
-                        let seg_bb = egui::Rect::from_two_pos(sa, sb);
-                        if seg_bb.intersects(clip_rect) {
-                            painter.line_segment([sa, sb], stroke);
-                        }
-                    }
+            } else if let Some((cache_key, verts)) = dxf_gpu_cache {
+                if !verts.is_empty() {
+                    painter.add(viz_render::plan_lines_paint_callback(
+                        rect,
+                        viz_render::PlanLinesScene {
+                            slot: viz_render::SLOT_DXF_UNDERLAY,
+                            cache_key,
+                            vertices: verts,
+                            origin: ul.origin,
+                            scale: [ul.scale_x.max(1e-6), ul.scale_y.max(1e-6)],
+                            rotation_deg: ul.rotation_deg,
+                            cam_center: camera.center,
+                            pixels_per_meter: camera.pixels_per_meter,
+                            rect_size: [rect.width(), rect.height()],
+                            alpha: underlay_st.alpha,
+                        },
+                    ));
                 }
             }
         }
@@ -3054,20 +3050,64 @@ pub fn show_plan_2d(
         }
 
         let spacing = patch.stage.grid_spacing.max(0.25);
-        let grid_stroke = egui::Stroke::new(1.0, pal.grid_minor.gamma_multiply(sa));
         let u0 = (u_min / spacing).floor() as i32;
         let u1 = (u_max / spacing).ceil() as i32;
-        for iu in u0..=u1 {
-            let u = iu as f32 * spacing;
-            let p0 = camera.world_to_screen([u, v_min], rect);
-            let p1 = camera.world_to_screen([u, v_max], rect);
-            let stroke = if iu == 0 {
-                egui::Stroke::new(1.3, pal.axis_y.gamma_multiply(sa))
-            } else {
-                grid_stroke
-            };
-            painter.line_segment([p0, p1], stroke);
-            if camera.pixels_per_meter * spacing >= 26.0 {
+        let v0 = (v_min / spacing).floor() as i32;
+        let v1 = (v_max / spacing).ceil() as i32;
+
+        // GPU-cached metric grid & axes (SLOT_STAGE_GRID)
+        let mut gh = DefaultHasher::new();
+        u_min.to_bits().hash(&mut gh);
+        u_max.to_bits().hash(&mut gh);
+        v_min.to_bits().hash(&mut gh);
+        v_max.to_bits().hash(&mut gh);
+        spacing.to_bits().hash(&mut gh);
+        settings.paper_theme.hash(&mut gh);
+        let grid_key = gh.finish();
+        if state.grid_mesh_key != Some(grid_key) || state.grid_mesh_verts.is_none() {
+            let minor_rgba = pal.grid_minor.to_array();
+            let axis_x_rgba = pal.axis_x.to_array();
+            let axis_y_rgba = pal.axis_y.to_array();
+            let cap = ((u1 - u0 + 1).max(0) + (v1 - v0 + 1).max(0)) as usize * 2;
+            let mut gverts = Vec::with_capacity(cap);
+            for iu in u0..=u1 {
+                let u = iu as f32 * spacing;
+                let col = if iu == 0 { axis_y_rgba } else { minor_rgba };
+                gverts.push(viz_render::PlanLineVertex::from_rgba_u8([u, v_min], col));
+                gverts.push(viz_render::PlanLineVertex::from_rgba_u8([u, v_max], col));
+            }
+            for iv in v0..=v1 {
+                let v = iv as f32 * spacing;
+                let col = if iv == 0 { axis_x_rgba } else { minor_rgba };
+                gverts.push(viz_render::PlanLineVertex::from_rgba_u8([u_min, v], col));
+                gverts.push(viz_render::PlanLineVertex::from_rgba_u8([u_max, v], col));
+            }
+            state.grid_mesh_key = Some(grid_key);
+            state.grid_mesh_verts = Some(Arc::new(gverts));
+        }
+        if let Some(gverts) = &state.grid_mesh_verts {
+            if !gverts.is_empty() {
+                painter.add(viz_render::plan_lines_paint_callback(
+                    rect,
+                    viz_render::PlanLinesScene {
+                        slot: viz_render::SLOT_STAGE_GRID,
+                        cache_key: grid_key,
+                        vertices: Arc::clone(gverts),
+                        origin: [0.0, 0.0],
+                        scale: [1.0, 1.0],
+                        rotation_deg: 0.0,
+                        cam_center: camera.center,
+                        pixels_per_meter: camera.pixels_per_meter,
+                        rect_size: [rect.width(), rect.height()],
+                        alpha: sa,
+                    },
+                ));
+            }
+        }
+        if camera.pixels_per_meter * spacing >= 26.0 {
+            for iu in u0..=u1 {
+                let u = iu as f32 * spacing;
+                let p0 = camera.world_to_screen([u, v_min], rect);
                 painter.text(
                     egui::pos2(p0.x, stage_rect.bottom() + 4.0),
                     egui::Align2::CENTER_TOP,
@@ -3076,20 +3116,9 @@ pub fn show_plan_2d(
                     pal.text_muted.gamma_multiply(sa),
                 );
             }
-        }
-        let v0 = (v_min / spacing).floor() as i32;
-        let v1 = (v_max / spacing).ceil() as i32;
-        for iv in v0..=v1 {
-            let v = iv as f32 * spacing;
-            let p0 = camera.world_to_screen([u_min, v], rect);
-            let p1 = camera.world_to_screen([u_max, v], rect);
-            let stroke = if iv == 0 {
-                egui::Stroke::new(1.3, pal.axis_x.gamma_multiply(sa))
-            } else {
-                grid_stroke
-            };
-            painter.line_segment([p0, p1], stroke);
-            if camera.pixels_per_meter * spacing >= 26.0 {
+            for iv in v0..=v1 {
+                let v = iv as f32 * spacing;
+                let p0 = camera.world_to_screen([u_min, v], rect);
                 painter.text(
                     egui::pos2(stage_rect.left() - 4.0, p0.y),
                     egui::Align2::RIGHT_CENTER,
@@ -3118,24 +3147,69 @@ pub fn show_plan_2d(
         }
     }
 
-    // 2. Scenery 2D wireframe projection
+    // 2. Scenery 2D wireframe projection (GPU-cached display list with edge deduplication)
     if settings.show_scenery && scenery_st.visible && !scenery.is_empty() {
-        let sc_stroke = egui::Stroke::new(1.0, pal.scenery.gamma_multiply(scenery_st.alpha));
-        for mesh in scenery {
-            for tri in mesh.indices.chunks_exact(3) {
-                let (Some(&a), Some(&b), Some(&c)) = (
-                    mesh.vertices.get(tri[0] as usize),
-                    mesh.vertices.get(tri[1] as usize),
-                    mesh.vertices.get(tri[2] as usize),
-                ) else {
-                    continue;
-                };
-                let pa = camera.world_to_screen(proj.project(a), rect);
-                let pb = camera.world_to_screen(proj.project(b), rect);
-                let pc = camera.world_to_screen(proj.project(c), rect);
-                painter.line_segment([pa, pb], sc_stroke);
-                painter.line_segment([pb, pc], sc_stroke);
-                painter.line_segment([pc, pa], sc_stroke);
+        let mut sh = DefaultHasher::new();
+        (scenery.as_ptr() as usize).hash(&mut sh);
+        scenery.len().hash(&mut sh);
+        for m in scenery {
+            m.vertices.len().hash(&mut sh);
+            m.indices.len().hash(&mut sh);
+        }
+        proj_cache_idx(proj).hash(&mut sh);
+        settings.paper_theme.hash(&mut sh);
+        let sc_key = sh.finish();
+
+        if state.scenery_mesh_key != Some(sc_key) || state.scenery_mesh_verts.is_none() {
+            let rgba = pal.scenery.to_array();
+            let mut sverts = Vec::new();
+            for mesh in scenery {
+                let mut seen_edges: HashSet<(u32, u32)> =
+                    HashSet::with_capacity(mesh.indices.len());
+                for tri in mesh.indices.chunks_exact(3) {
+                    let edges = [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])];
+                    for (i0, i1) in edges {
+                        let key_e = if i0 <= i1 { (i0, i1) } else { (i1, i0) };
+                        if !seen_edges.insert(key_e) {
+                            continue;
+                        }
+                        if let (Some(&a), Some(&b)) = (
+                            mesh.vertices.get(i0 as usize),
+                            mesh.vertices.get(i1 as usize),
+                        ) {
+                            sverts.push(viz_render::PlanLineVertex::from_rgba_u8(
+                                proj.project(a),
+                                rgba,
+                            ));
+                            sverts.push(viz_render::PlanLineVertex::from_rgba_u8(
+                                proj.project(b),
+                                rgba,
+                            ));
+                        }
+                    }
+                }
+            }
+            state.scenery_mesh_key = Some(sc_key);
+            state.scenery_mesh_verts = Some(Arc::new(sverts));
+        }
+
+        if let Some(sverts) = &state.scenery_mesh_verts {
+            if !sverts.is_empty() {
+                painter.add(viz_render::plan_lines_paint_callback(
+                    rect,
+                    viz_render::PlanLinesScene {
+                        slot: viz_render::SLOT_MVR_SCENERY,
+                        cache_key: sc_key,
+                        vertices: Arc::clone(sverts),
+                        origin: [0.0, 0.0],
+                        scale: [1.0, 1.0],
+                        rotation_deg: 0.0,
+                        cam_center: camera.center,
+                        pixels_per_meter: camera.pixels_per_meter,
+                        rect_size: [rect.width(), rect.height()],
+                        alpha: scenery_st.alpha,
+                    },
+                ));
             }
         }
     }

@@ -1,12 +1,15 @@
 //! Background underlay loader (PDF via Poppler `pdftoppm`/`pdfinfo`, PNG/JPEG via `image`)
 //! and 2D calibration mathematics (2-point scale, 2-point horizontal align, 1-click origin).
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 
 use eframe::egui;
 use viz_core::PlanUnderlay;
+use viz_render::PlanLineVertex;
 
 use crate::dxf_loader::{load_dxf_or_dwg, LoadedDxfPlan};
 
@@ -62,6 +65,8 @@ pub struct UnderlayRuntime {
     pub loaded_key: Option<(String, u32, u32)>,
     pub loaded_raw: Option<LoadedUnderlayImage>,
     pub loaded_dxf: Option<LoadedDxfPlan>,
+    pub dxf_mesh_key: Option<u64>,
+    pub dxf_mesh_verts: Option<Arc<Vec<PlanLineVertex>>>,
     pub filtered_flags: Option<(bool, bool)>,
     pub texture: Option<egui::TextureHandle>,
     pub loading_key: Option<(String, u32, u32)>,
@@ -75,6 +80,8 @@ impl UnderlayRuntime {
         self.loaded_key = None;
         self.loaded_raw = None;
         self.loaded_dxf = None;
+        self.dxf_mesh_key = None;
+        self.dxf_mesh_verts = None;
         self.filtered_flags = None;
         self.texture = None;
         self.loading_key = None;
@@ -104,6 +111,8 @@ impl UnderlayRuntime {
                         just_loaded = Some(UnderlayLoadInfo::Raster { width: img.width });
                         self.loaded_key = Some(key);
                         self.loaded_dxf = None;
+                        self.dxf_mesh_key = None;
+                        self.dxf_mesh_verts = None;
                         self.loaded_raw = Some(img);
                         self.filtered_flags = None;
                         self.last_error = None;
@@ -119,6 +128,8 @@ impl UnderlayRuntime {
                         self.texture = None;
                         self.filtered_flags = None;
                         self.loaded_dxf = Some(dxf);
+                        self.dxf_mesh_key = None;
+                        self.dxf_mesh_verts = None;
                         self.last_error = None;
                     }
                     Err(err) => {
@@ -172,6 +183,50 @@ impl UnderlayRuntime {
 
     pub fn dxf_plan(&self) -> Option<&LoadedDxfPlan> {
         self.loaded_dxf.as_ref()
+    }
+
+    /// Return (or lazily rebuild) the cached GPU line display list for the active DXF/DWG underlay.
+    pub fn sync_dxf_display_list(
+        &mut self,
+        ul: &PlanUnderlay,
+        paper_theme: bool,
+        base_ink: egui::Color32,
+    ) -> Option<(u64, Arc<Vec<PlanLineVertex>>)> {
+        let dxf = self.loaded_dxf.as_ref()?;
+        let mut h = DefaultHasher::new();
+        dxf.path.hash(&mut h);
+        dxf.total_segments.hash(&mut h);
+        ul.hidden_dxf_layers.hash(&mut h);
+        ul.invert.hash(&mut h);
+        ul.grayscale.hash(&mut h);
+        paper_theme.hash(&mut h);
+        base_ink.to_array().hash(&mut h);
+        let key = h.finish();
+
+        if self.dxf_mesh_key != Some(key) || self.dxf_mesh_verts.is_none() {
+            let mut verts = Vec::with_capacity(dxf.total_segments * 2);
+            for grp in &dxf.layers {
+                if ul.hidden_dxf_layers.iter().any(|hl| hl == &grp.name) {
+                    continue;
+                }
+                let col = if ul.grayscale {
+                    base_ink
+                } else if let Some([r, g, b]) = grp.color_rgb {
+                    egui::Color32::from_rgb(r, g, b)
+                } else {
+                    base_ink
+                };
+                let rgba = col.to_array();
+                for &(a, b) in &grp.segments {
+                    verts.push(PlanLineVertex::from_rgba_u8(a, rgba));
+                    verts.push(PlanLineVertex::from_rgba_u8(b, rgba));
+                }
+            }
+            self.dxf_mesh_key = Some(key);
+            self.dxf_mesh_verts = Some(Arc::new(verts));
+        }
+
+        self.dxf_mesh_verts.as_ref().map(|v| (key, Arc::clone(v)))
     }
 
     pub fn is_loading(&self) -> bool {

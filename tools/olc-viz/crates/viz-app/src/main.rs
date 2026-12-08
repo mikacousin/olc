@@ -4,6 +4,7 @@ mod plan_view;
 mod symbol_picker;
 mod theme;
 mod underlay;
+mod viewcube;
 
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
@@ -73,6 +74,7 @@ struct VizApp {
     view_mode: ViewMode,
     nav_mode: NavMode,
     camera: OrbitCamera,
+    camera_transition: Option<viewcube::CameraTransition>,
     plan_camera: PlanCamera,
     plan_settings: PlanSettings,
     plan_state: PlanInteractionState,
@@ -151,6 +153,7 @@ impl VizApp {
             view_mode: ViewMode::Stage3D,
             nav_mode: NavMode::Mouse,
             camera: OrbitCamera::iso(),
+            camera_transition: None,
             plan_camera: PlanCamera::default(),
             plan_settings: PlanSettings::default(),
             plan_state: PlanInteractionState::default(),
@@ -291,15 +294,19 @@ impl VizApp {
             ui.horizontal(|ui| {
                 ui.label("Camera:");
                 if ui.button("Iso").clicked() {
+                    self.camera_transition = None;
                     self.camera = OrbitCamera::iso();
                 }
                 if ui.button("Front").clicked() {
+                    self.camera_transition = None;
                     self.camera = OrbitCamera::front();
                 }
                 if ui.button("Top").clicked() {
+                    self.camera_transition = None;
                     self.camera = OrbitCamera::top();
                 }
                 if ui.button("Side").clicked() {
+                    self.camera_transition = None;
                     self.camera = OrbitCamera::side();
                 }
                 ui.separator();
@@ -3976,10 +3983,27 @@ impl VizApp {
         }
         let resolved = Arc::new(resolved_vec);
 
+        // Step smooth ViewCube camera transition if active
+        if let Some(tr) = self.camera_transition {
+            let dt = ui.input(|i| i.stable_dt);
+            if tr.step(&mut self.camera, dt) {
+                self.camera_transition = None;
+            }
+        }
+
         let avail = ui.available_size();
         let (rect, response) = ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
         let aspect = (rect.width() / rect.height().max(1.0)).max(0.1);
         let vp = self.camera.view_proj(aspect);
+
+        let on_viewcube = ui
+            .input(|i| i.pointer.hover_pos().or(i.pointer.interact_pos()))
+            .is_some_and(|p| viewcube::viewcube_bounds(rect).contains(p));
+
+        // Cancel smooth camera transition if user manually drags/orbits the viewport
+        if !on_viewcube && response.dragged() {
+            self.camera_transition = None;
+        }
 
         // Keyboard shortcuts in 3D view (Ctrl+A select all, Esc clear)
         if !ui.ctx().egui_wants_keyboard_input() {
@@ -4078,7 +4102,7 @@ impl VizApp {
                 let d = response.drag_delta();
                 self.camera.pan([d.x, d.y]);
             }
-        } else {
+        } else if !on_viewcube {
             if response.clicked_by(egui::PointerButton::Primary) {
                 if let Some(pos) = response.interact_pointer_pos() {
                     let picked = pick_3d_fixture(pos);
@@ -4208,6 +4232,8 @@ impl VizApp {
                 }
             }
         }
+        // Interactive 3D ViewCube overlay (top-right corner)
+        viewcube::show_viewcube(ui, rect, &mut self.camera, &mut self.camera_transition);
     }
 
     fn plan_2d(&mut self, ui: &mut egui::Ui) {
@@ -4278,13 +4304,28 @@ impl VizApp {
                 }
             }
         }
+        let patch = self.source.patch();
+        let dxf_gpu_cache = patch.underlay.as_ref().and_then(|ul| {
+            let base_ink = if ul.invert {
+                if self.plan_settings.paper_theme {
+                    egui::Color32::from_rgb(195, 200, 210)
+                } else {
+                    egui::Color32::from_rgb(45, 50, 58)
+                }
+            } else if self.plan_settings.paper_theme {
+                egui::Color32::from_rgb(70, 74, 82)
+            } else {
+                egui::Color32::from_rgb(150, 158, 175)
+            };
+            self.underlay_rt
+                .sync_dxf_display_list(ul, self.plan_settings.paper_theme, base_ink)
+        });
         let underlay_tex = self.underlay_rt.texture.as_ref().and_then(|t| {
             self.underlay_rt
                 .image_size()
                 .map(|(w, h)| (t.id(), [w, h]))
         });
         let underlay_dxf = self.underlay_rt.dxf_plan();
-        let patch = self.source.patch();
         let scenery = self.source.scenery();
         let fixture_models = self.source.fixture_models();
         let resolved = evaluate_fixtures(
@@ -4310,6 +4351,7 @@ impl VizApp {
             self.selected_pipe_uid.as_deref(),
             underlay_tex,
             underlay_dxf,
+            dxf_gpu_cache,
             &mut self.selected_fixtures,
             &mut self.plan_fit_requested,
         ) {
