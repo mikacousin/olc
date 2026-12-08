@@ -381,6 +381,8 @@ pub struct PlanInteractionState {
     pub number_order: AutoNumberOrder,
     /// Last hovered 2D world coordinates inside the plan canvas (for rulers & status bar).
     pub hover_world: Option<[f32; 2]>,
+    /// Active DXF/DWG object snap hit for the current pointer position.
+    pub last_osnap: Option<crate::osnap::OsnapHit>,
     /// Active interactive underlay calibration step (overrides normal tool clicks).
     pub underlay_calib: Option<UnderlayCalibMode>,
     /// Cached 2D GDTF footprints keyed by `(gdtf_id, projection_idx)`.
@@ -412,6 +414,7 @@ impl Default for PlanInteractionState {
             number_skip_occupied: true,
             number_order: AutoNumberOrder::LeftToRight,
             hover_world: None,
+            last_osnap: None,
             underlay_calib: None,
             footprint_cache: HashMap::new(),
         }
@@ -478,6 +481,8 @@ pub struct PlanSettings {
     pub projection: PlanProjection,
     pub tool: PlanTool,
     pub snap: SnapStep,
+    pub osnap: crate::osnap::OsnapConfig,
+    pub show_crosshair: bool,
     pub paper_theme: bool,
     pub show_channel: bool,
     pub show_address: bool,
@@ -504,6 +509,8 @@ impl Default for PlanSettings {
             projection: PlanProjection::Top,
             tool: PlanTool::SelectMove,
             snap: SnapStep::Q25,
+            osnap: crate::osnap::OsnapConfig::default(),
+            show_crosshair: true,
             paper_theme: true,
             show_channel: true,
             show_address: true,
@@ -2071,6 +2078,46 @@ pub fn show_plan_2d(
     let multi_mod = shift_held || cmd_held;
     let mut action: Option<PlanAction> = None;
 
+    // Resolve DXF/DWG vector object snap (Top view only, bypassed while Alt is held)
+    let query_osnap = |cam: &PlanCamera, screen_pos: egui::Pos2| -> Option<crate::osnap::OsnapHit> {
+        if alt_held || proj != PlanProjection::Top {
+            return None;
+        }
+        let (Some(dxf), Some(ul)) = (underlay_dxf, patch.underlay.as_ref()) else {
+            return None;
+        };
+        crate::osnap::find_dxf_osnap(
+            screen_pos,
+            dxf,
+            ul,
+            cam,
+            rect,
+            settings.osnap,
+            crate::osnap::DEFAULT_OSNAP_RADIUS_PX,
+        )
+    };
+    let resolve_point = |cam: &PlanCamera, screen_pos: egui::Pos2| -> [f32; 2] {
+        if let Some(hit) = query_osnap(cam, screen_pos) {
+            hit.world
+        } else {
+            snap_world_point(
+                cam.screen_to_world(screen_pos, rect),
+                settings.snap,
+                alt_held,
+            )
+        }
+    };
+    let canvas_hovered = response.hovered();
+    let canvas_hover_pos = response.hover_pos();
+    let active_pointer_in_rect = response
+        .interact_pointer_pos()
+        .or(canvas_hover_pos)
+        .filter(|p| rect.contains(*p));
+    state.last_osnap = active_pointer_in_rect.and_then(|p| query_osnap(camera, p));
+    if let Some(hit) = state.last_osnap {
+        state.hover_world = Some(hit.world);
+    }
+
     // Resolve all design layers once per frame (stacking order, visibility, gray/opacity, lock, snap)
     let eff_layers = patch.effective_layers();
     let layer_states: HashMap<String, viz_core::EffectiveLayerState> = eff_layers
@@ -2230,7 +2277,9 @@ pub fn show_plan_2d(
             state.underlay_calib = None;
         } else if response.clicked_by(egui::PointerButton::Primary) {
             if let Some(pos) = response.interact_pointer_pos() {
-                let pt = camera.screen_to_world(pos, rect);
+                let pt = query_osnap(camera, pos)
+                    .map(|h| h.world)
+                    .unwrap_or_else(|| camera.screen_to_world(pos, rect));
                 match calib {
                     UnderlayCalibMode::SetOrigin => {
                         state.underlay_calib = None;
@@ -2312,8 +2361,7 @@ pub fn show_plan_2d(
                 if response.dragged_by(egui::PointerButton::Primary) {
                     if let Some(mut grp) = state.dragging_group.clone() {
                         if let Some(pos) = response.interact_pointer_pos() {
-                            let raw = camera.screen_to_world(pos, rect);
-                            let snapped = snap_world_point(raw, settings.snap, alt_held);
+                            let snapped = resolve_point(camera, pos);
                             let (aligned, gx, gy) = if alt_held {
                                 (snapped, None, None)
                             } else {
@@ -2545,8 +2593,7 @@ pub fn show_plan_2d(
                     state.insert_anchor = None;
                 } else if response.clicked_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
-                        let raw = camera.screen_to_world(pos, rect);
-                        let snapped = snap_world_point(raw, settings.snap, alt_held);
+                        let snapped = resolve_point(camera, pos);
                         let (mut aligned, _, _) = if alt_held {
                             (snapped, None, None)
                         } else {
@@ -2623,8 +2670,7 @@ pub fn show_plan_2d(
                     state.pipe_insert_anchor = None;
                 } else if response.clicked_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
-                        let raw = camera.screen_to_world(pos, rect);
-                        let snapped = snap_world_point(raw, settings.snap, alt_held);
+                        let snapped = resolve_point(camera, pos);
                         let world_pos = proj.unproject(snapped, [0.0, 0.0, state.insert_height_z]);
                         let use_fixed = state.pipe_insert_mode == PipeInsertMode::Fixed;
                         if use_fixed {
@@ -2871,7 +2917,7 @@ pub fn show_plan_2d(
                             return proj.project(fp);
                         }
                     }
-                    snap_world_point(camera.screen_to_world(pos, rect), settings.snap, alt_held)
+                    resolve_point(camera, pos)
                 };
                 if response.drag_started_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
@@ -3775,8 +3821,7 @@ pub fn show_plan_2d(
         let cyan = egui::Color32::from_rgb(50, 145, 165);
 
         if let Some(hp) = hover_pos {
-            let raw = camera.screen_to_world(hp, rect);
-            let snapped = snap_world_point(raw, settings.snap, alt_held);
+            let snapped = resolve_point(camera, hp);
             let (mut aligned, gx, mut gy) = if alt_held {
                 (snapped, None, None)
             } else {
@@ -3958,8 +4003,7 @@ pub fn show_plan_2d(
         let cyan = egui::Color32::from_rgb(50, 145, 165);
         let cyan_soft = egui::Color32::from_rgba_unmultiplied(50, 145, 165, 175);
         if let Some(hp) = hover_pos {
-            let raw = camera.screen_to_world(hp, rect);
-            let snapped = snap_world_point(raw, settings.snap, alt_held);
+            let snapped = resolve_point(camera, hp);
             let world_pos = proj.unproject(snapped, [0.0, 0.0, state.insert_height_z]);
             let sp = camera.world_to_screen(snapped, rect);
             let use_fixed = state.pipe_insert_mode == PipeInsertMode::Fixed;
@@ -4183,6 +4227,87 @@ pub fn show_plan_2d(
             egui::FontId::monospace(10.0),
             pal.ruler,
         );
+    }
+
+    // 7b. CAD full-canvas crosshair + pickbox & active DXF/DWG OSnap glyph
+    if settings.show_crosshair && canvas_hovered {
+        if let Some(hp) = canvas_hover_pos.filter(|p| rect.contains(*p)) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            let cx_pos = state
+                .last_osnap
+                .map(|h| camera.world_to_screen(h.world, rect))
+                .unwrap_or(hp);
+            let line_col = if settings.paper_theme {
+                egui::Color32::from_rgba_unmultiplied(30, 35, 45, 75)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(210, 220, 235, 70)
+            };
+            let box_col = if settings.paper_theme {
+                egui::Color32::from_rgba_unmultiplied(25, 30, 40, 170)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(220, 228, 240, 180)
+            };
+            let hair_stroke = egui::Stroke::new(1.0, line_col);
+            let gap = if settings.tool == PlanTool::SelectMove && state.underlay_calib.is_none() {
+                4.5
+            } else {
+                0.0
+            };
+            // Horizontal crosshair lines
+            if cx_pos.x - gap > rect.left() {
+                painter.line_segment(
+                    [
+                        egui::pos2(rect.left(), cx_pos.y),
+                        egui::pos2(cx_pos.x - gap, cx_pos.y),
+                    ],
+                    hair_stroke,
+                );
+            }
+            if cx_pos.x + gap < rect.right() {
+                painter.line_segment(
+                    [
+                        egui::pos2(cx_pos.x + gap, cx_pos.y),
+                        egui::pos2(rect.right(), cx_pos.y),
+                    ],
+                    hair_stroke,
+                );
+            }
+            // Vertical crosshair lines
+            if cx_pos.y - gap > rect.top() {
+                painter.line_segment(
+                    [
+                        egui::pos2(cx_pos.x, rect.top()),
+                        egui::pos2(cx_pos.x, cx_pos.y - gap),
+                    ],
+                    hair_stroke,
+                );
+            }
+            if cx_pos.y + gap < rect.bottom() {
+                painter.line_segment(
+                    [
+                        egui::pos2(cx_pos.x, cx_pos.y + gap),
+                        egui::pos2(cx_pos.x, rect.bottom()),
+                    ],
+                    hair_stroke,
+                );
+            }
+            // Pickbox in SelectMove mode
+            if gap > 0.0 {
+                let pb = egui::Rect::from_center_size(cx_pos, egui::vec2(gap * 2.0, gap * 2.0));
+                painter.rect_stroke(
+                    pb,
+                    0.0,
+                    egui::Stroke::new(1.1, box_col),
+                    egui::StrokeKind::Middle,
+                );
+            }
+        }
+    }
+    if let Some(hit) = state.last_osnap {
+        let sp = camera.world_to_screen(hit.world, rect);
+        if rect.contains(sp) {
+            crate::osnap::draw_osnap_marker(&painter, sp, hit.kind, settings.paper_theme);
+        }
     }
 
     // 8. CAD Rulers (top + left with live cursor tracking)

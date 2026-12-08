@@ -1,6 +1,8 @@
 mod dxf_loader;
+mod osnap;
 mod plan_view;
 mod symbol_picker;
+mod theme;
 mod underlay;
 
 use std::path::PathBuf;
@@ -251,9 +253,9 @@ impl VizApp {
         let patch = self.source.patch();
         ui.horizontal(|ui| {
             let (color, label) = if status.connected {
-                (egui::Color32::from_rgb(80, 200, 120), "connected")
+                (theme::DARK.success, "connected")
             } else {
-                (egui::Color32::from_rgb(220, 90, 90), "disconnected")
+                (theme::DARK.danger, "disconnected")
             };
             ui.colored_label(color, label);
             ui.separator();
@@ -5010,7 +5012,7 @@ impl VizApp {
     }
 
     fn plan_tool_palette(&mut self, ui: &mut egui::Ui) {
-        let accent = egui::Color32::from_rgb(50, 145, 165);
+        let accent = theme::DARK.accent;
         ui.vertical_centered(|ui| {
             ui.add_space(4.0);
             let draw_btn = |ui: &mut egui::Ui,
@@ -5023,7 +5025,7 @@ impl VizApp {
                     ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::click());
                 let visuals = ui.style().interact(&resp);
                 let bg = if active {
-                    egui::Color32::from_rgba_unmultiplied(50, 145, 165, 55)
+                    theme::DARK.accent_soft
                 } else if resp.hovered() {
                     visuals.bg_fill
                 } else {
@@ -5211,6 +5213,38 @@ impl VizApp {
             ui.label(egui::RichText::new("Snap:").small().weak());
             for step in [SnapStep::Off, SnapStep::Q25, SnapStep::Half, SnapStep::One] {
                 ui.selectable_value(&mut self.plan_settings.snap, step, step.label());
+            }
+            ui.separator();
+
+            // DXF/DWG vector OSnap toggle + options menu
+            let osnap_on = self.plan_settings.osnap.any_active();
+            let osnap_lbl = match self.plan_state.last_osnap {
+                Some(hit) => format!("OSnap:{}", hit.kind.short_label()),
+                None => "OSnap".to_string(),
+            };
+            if ui
+                .selectable_label(osnap_on, egui::RichText::new(osnap_lbl).small())
+                .on_hover_text("Object snaps on DXF/DWG underlay (END/MID/NEAR) · Hold Alt to bypass")
+                .clicked()
+            {
+                self.plan_settings.osnap.enabled = !self.plan_settings.osnap.enabled;
+            }
+            ui.menu_button(egui::RichText::new("▾").small(), |ui| {
+                ui.checkbox(&mut self.plan_settings.osnap.endpoint, "Endpoint (END)");
+                ui.checkbox(&mut self.plan_settings.osnap.midpoint, "Midpoint (MID)");
+                ui.checkbox(&mut self.plan_settings.osnap.nearest, "Nearest (NEAR)");
+            });
+
+            // Full-canvas crosshair toggle
+            if ui
+                .selectable_label(
+                    self.plan_settings.show_crosshair,
+                    egui::RichText::new("+").small().strong(),
+                )
+                .on_hover_text("Toggle full-canvas CAD crosshair")
+                .clicked()
+            {
+                self.plan_settings.show_crosshair = !self.plan_settings.show_crosshair;
             }
             ui.separator();
 
@@ -5426,6 +5460,7 @@ fn main() -> eframe::Result {
         "OLC Viz",
         options,
         Box::new(move |cc| {
+            theme::apply_theme(&cc.egui_ctx);
             if let Some(render_state) = &cc.wgpu_render_state {
                 viz_render::init_wgpu(render_state);
             }
