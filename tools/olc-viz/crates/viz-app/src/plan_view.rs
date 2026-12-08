@@ -2976,58 +2976,8 @@ pub fn show_plan_2d(
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, pal.bg);
 
-    // 0. Calibrated background underlay (PDF / PNG / JPG or DXF / DWG vector) on the `underlay` layer
-    if proj == PlanProjection::Top && underlay_st.visible {
-        if let Some(ul) = patch.underlay.as_ref() {
-            if let Some((tex_id, [pw, ph])) = underlay_tex {
-                let corners = crate::underlay::underlay_corners_world(ul, pw, ph);
-                let sc: [egui::Pos2; 4] = [
-                    camera.world_to_screen(corners[0], rect),
-                    camera.world_to_screen(corners[1], rect),
-                    camera.world_to_screen(corners[2], rect),
-                    camera.world_to_screen(corners[3], rect),
-                ];
-                let alpha = (underlay_st.alpha * 255.0).round().clamp(0.0, 255.0) as u8;
-                let tint = egui::Color32::from_white_alpha(alpha);
-                let uvs = [
-                    egui::pos2(0.0, 0.0),
-                    egui::pos2(1.0, 0.0),
-                    egui::pos2(1.0, 1.0),
-                    egui::pos2(0.0, 1.0),
-                ];
-                let mut mesh = egui::Mesh::with_texture(tex_id);
-                for i in 0..4 {
-                    mesh.vertices.push(egui::epaint::Vertex {
-                        pos: sc[i],
-                        uv: uvs[i],
-                        color: tint,
-                    });
-                }
-                mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
-                painter.add(egui::Shape::mesh(mesh));
-            } else if let Some((cache_key, verts)) = dxf_gpu_cache {
-                if !verts.is_empty() {
-                    painter.add(viz_render::plan_lines_paint_callback(
-                        rect,
-                        viz_render::PlanLinesScene {
-                            slot: viz_render::SLOT_DXF_UNDERLAY,
-                            cache_key,
-                            vertices: verts,
-                            origin: ul.origin,
-                            scale: [ul.scale_x.max(1e-6), ul.scale_y.max(1e-6)],
-                            rotation_deg: ul.rotation_deg,
-                            cam_center: camera.center,
-                            pixels_per_meter: camera.pixels_per_meter,
-                            rect_size: [rect.width(), rect.height()],
-                            alpha: underlay_st.alpha,
-                        },
-                    ));
-                }
-            }
-        }
-    }
-
-    // 1. Stage outline & metric grid (respects Stage & Grid layer visibility & opacity)
+    // 1. Stage fill & metric grid (drawn beneath underlay so opaque stage_fill never hides DWG/PDF)
+    let mut deferred_stage_border: Option<(egui::Rect, f32, f32, f32)> = None;
     if stage_st.visible {
         let half_w = patch.stage.width * 0.5;
         let half_d = patch.stage.depth * 0.5;
@@ -3129,21 +3079,77 @@ pub fn show_plan_2d(
             }
         }
         if patch.stage.enabled {
-            if proj == PlanProjection::Top {
-                painter.rect_stroke(
-                    stage_rect,
-                    0.0,
-                    egui::Stroke::new(1.5, pal.stage_border.gamma_multiply(sa)),
-                    egui::StrokeKind::Middle,
-                );
-            } else {
-                let fl0 = camera.world_to_screen([u_min, 0.0], rect);
-                let fl1 = camera.world_to_screen([u_max, 0.0], rect);
-                painter.line_segment(
-                    [fl0, fl1],
-                    egui::Stroke::new(2.0, pal.stage_border.gamma_multiply(sa)),
-                );
+            deferred_stage_border = Some((stage_rect, u_min, u_max, sa));
+        }
+    }
+
+    // 1b. Calibrated background underlay (PDF / PNG / JPG or DXF / DWG vector) above stage fill & grid
+    if proj == PlanProjection::Top && underlay_st.visible {
+        if let Some(ul) = patch.underlay.as_ref() {
+            if let Some((tex_id, [pw, ph])) = underlay_tex {
+                let corners = crate::underlay::underlay_corners_world(ul, pw, ph);
+                let sc: [egui::Pos2; 4] = [
+                    camera.world_to_screen(corners[0], rect),
+                    camera.world_to_screen(corners[1], rect),
+                    camera.world_to_screen(corners[2], rect),
+                    camera.world_to_screen(corners[3], rect),
+                ];
+                let alpha = (underlay_st.alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+                let tint = egui::Color32::from_white_alpha(alpha);
+                let uvs = [
+                    egui::pos2(0.0, 0.0),
+                    egui::pos2(1.0, 0.0),
+                    egui::pos2(1.0, 1.0),
+                    egui::pos2(0.0, 1.0),
+                ];
+                let mut mesh = egui::Mesh::with_texture(tex_id);
+                for i in 0..4 {
+                    mesh.vertices.push(egui::epaint::Vertex {
+                        pos: sc[i],
+                        uv: uvs[i],
+                        color: tint,
+                    });
+                }
+                mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+                painter.add(egui::Shape::mesh(mesh));
+            } else if let Some((cache_key, verts)) = dxf_gpu_cache {
+                if !verts.is_empty() {
+                    painter.add(viz_render::plan_lines_paint_callback(
+                        rect,
+                        viz_render::PlanLinesScene {
+                            slot: viz_render::SLOT_DXF_UNDERLAY,
+                            cache_key,
+                            vertices: verts,
+                            origin: ul.origin,
+                            scale: [ul.scale_x.max(1e-6), ul.scale_y.max(1e-6)],
+                            rotation_deg: ul.rotation_deg,
+                            cam_center: camera.center,
+                            pixels_per_meter: camera.pixels_per_meter,
+                            rect_size: [rect.width(), rect.height()],
+                            alpha: underlay_st.alpha,
+                        },
+                    ));
+                }
             }
+        }
+    }
+
+    // 1c. Stage border outline drawn above the underlay for clear spatial reference
+    if let Some((stage_rect, u_min, u_max, sa)) = deferred_stage_border {
+        if proj == PlanProjection::Top {
+            painter.rect_stroke(
+                stage_rect,
+                0.0,
+                egui::Stroke::new(1.5, pal.stage_border.gamma_multiply(sa)),
+                egui::StrokeKind::Middle,
+            );
+        } else {
+            let fl0 = camera.world_to_screen([u_min, 0.0], rect);
+            let fl1 = camera.world_to_screen([u_max, 0.0], rect);
+            painter.line_segment(
+                [fl0, fl1],
+                egui::Stroke::new(2.0, pal.stage_border.gamma_multiply(sa)),
+            );
         }
     }
 
