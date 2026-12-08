@@ -635,3 +635,196 @@ def test_mvr16_multibreak_function_groups_classing_unit_and_gel(
 
     dev22 = app.lightshow.patch.devices[22]
     assert dev22.gel == "R80"
+
+
+def test_mvr_local_gdtf_fallback_and_missing_diagnostics(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Resolve GDTFSpec from local fixture_library when omitted from MVR ZIP."""
+    from olc.devices.channel import ChannelType  # pylint: disable=import-outside-toplevel
+    from olc.devices.device import FixtureType  # pylint: disable=import-outside-toplevel
+    from olc.devices.fixture import (  # pylint: disable=import-outside-toplevel
+        ChannelDefinition,
+        DmxModeDefinition,
+        FixtureDefinition,
+    )
+    from olc.files.mvr.parser import (  # pylint: disable=import-outside-toplevel
+        import_mvr_into_lightshow,
+    )
+
+    app = CoreApplication(settings=None)
+    app.lightshow.fixture_library.register(
+        FixtureDefinition(
+            manufacturer="Robe",
+            model="Robin T1 Profile",
+            fixture_type=FixtureType.MOVING_HEAD,
+            default_beam_angle=18.0,
+            dmx_modes=[
+                DmxModeDefinition(
+                    name="Standard",
+                    channel_defs=[
+                        ChannelDefinition(ChannelType.INTENSITY, 0, label="Dimmer"),
+                        ChannelDefinition(ChannelType.PAN, 1, label="Pan"),
+                    ],
+                )
+            ],
+        )
+    )
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer name="Rig">
+        <ChildList>
+          <Fixture uuid="FX-LOC" name="T1">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,6000}</Matrix>
+            <FixtureIDNumeric>31</FixtureIDNumeric>
+            <GDTFSpec>Robe@Robin_T1_Profile.gdtf</GDTFSpec>
+            <GDTFMode>Standard</GDTFMode>
+            <Addresses><Address break="1">1.1</Address></Addresses>
+          </Fixture>
+          <Fixture uuid="FX-MISS" name="Unknown">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{1000,0,6000}</Matrix>
+            <FixtureIDNumeric>32</FixtureIDNumeric>
+            <GDTFSpec>Acme@GhostLight_9000.gdtf</GDTFSpec>
+            <Addresses><Address break="1">1.10</Address></Addresses>
+          </Fixture>
+          <Fixture uuid="FX-DUP" name="Duplicate ID">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{2000,0,6000}</Matrix>
+            <FixtureIDNumeric>32</FixtureIDNumeric>
+          </Fixture>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "local_gdtf.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+
+    summary = import_mvr_into_lightshow(
+        app.lightshow, mvr_path, recenter_xy=False, include_scenery=False
+    )
+    assert summary["gdtf_local"] == 1
+    assert summary["gdtf_embedded"] == 0
+    assert summary["gdtf_missing"] == 2
+    assert summary["missing_gdtf_specs"] == ["Acme@GhostLight_9000.gdtf"]
+    assert summary["duplicate_fixture_ids"] == 1
+
+    dev31 = app.lightshow.patch.devices[31]
+    assert dev31.manufacturer == "Robe"
+    assert dev31.model == "Robin T1 Profile"
+    assert len(dev31.channels) == 2
+
+
+def test_mvr_incremental_merge_by_uuid_preserves_patch_and_layers(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Re-importing a revised MVR with merge_by_uuid updates geometry safely."""
+    from olc.files.mvr.parser import (  # pylint: disable=import-outside-toplevel
+        import_mvr_into_lightshow,
+        update_mvr_in_lightshow,
+    )
+
+    xml_v1 = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer uuid="LAY-V1" name="LX 1">
+        <ChildList>
+          <Truss uuid="PIPE-1" name="Truss A">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,5000}</Matrix>
+          </Truss>
+          <Fixture uuid="FX-10" name="Spot 10">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{-1000,0,5000}</Matrix>
+            <FixtureIDNumeric>10</FixtureIDNumeric>
+            <Addresses><Address break="1">1.1</Address></Addresses>
+          </Fixture>
+          <Fixture uuid="FX-11" name="Spot 11">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{1000,0,5000}</Matrix>
+            <FixtureIDNumeric>11</FixtureIDNumeric>
+            <Addresses><Address break="1">1.2</Address></Addresses>
+          </Fixture>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_v1 = tmp_path / "show_v1.mvr"
+    with zipfile.ZipFile(mvr_v1, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml_v1)
+
+    app = CoreApplication(settings=None)
+    import_mvr_into_lightshow(
+        app.lightshow, mvr_v1, recenter_xy=False, include_scenery=False
+    )
+
+    # Simulate user edits in OLC: lock layer and re-patch fixture 10 to U2.50
+    lx1 = next(
+        layer for layer in app.lightshow.plan_layers if layer.mvr_uuid == "LAY-V1"
+    )
+    lx1.locked = True
+    dev10 = app.lightshow.patch.devices[10]
+    dev10.channels[0].universe = 2
+    dev10.channels[0].address = 50
+
+    # Revised MVR v2: FX-10 moved + gel added, FX-11 removed, FX-12 added, PIPE-1 raised
+    xml_v2 = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer uuid="LAY-V1" name="LX 1 Renamed">
+        <ChildList>
+          <Truss uuid="PIPE-1" name="Truss A High">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,7500}</Matrix>
+          </Truss>
+          <Fixture uuid="FX-10" name="Spot 10">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{-2500,1000,7500}</Matrix>
+            <FixtureIDNumeric>10</FixtureIDNumeric>
+            <Filter>L202</Filter>
+            <Addresses><Address break="1">1.1</Address></Addresses>
+          </Fixture>
+          <Fixture uuid="FX-12" name="Spot 12 New">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{3000,0,7500}</Matrix>
+            <FixtureIDNumeric>12</FixtureIDNumeric>
+            <Addresses><Address break="1">1.3</Address></Addresses>
+          </Fixture>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_v2 = tmp_path / "show_v2.mvr"
+    with zipfile.ZipFile(mvr_v2, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml_v2)
+
+    summary = update_mvr_in_lightshow(
+        app.lightshow, mvr_v2, recenter_xy=False, include_scenery=False
+    )
+    assert summary["updated_devices"] == 1
+    assert summary["added_devices"] == 1
+    assert summary["missing_in_mvr"] == 1
+    assert summary["updated_pipes"] == 1
+
+    # Fixture 10 moved and got gel, but kept user DMX patch U2.50
+    assert app.lightshow.patch.devices[10].position == pytest.approx((-2.5, 1.0, 7.5))
+    assert app.lightshow.patch.devices[10].gel == "L202"
+    assert app.lightshow.patch.devices[10].channels[0].universe == 2
+    assert app.lightshow.patch.devices[10].channels[0].address == 50
+
+    # Fixture 11 preserved safely; Fixture 12 added
+    assert 11 in app.lightshow.patch.devices
+    assert 12 in app.lightshow.patch.devices
+
+    # Layer renamed while keeping user lock=True
+    assert lx1.name == "LX 1 Renamed"
+    assert lx1.locked is True
+
+    # Truss pipe updated in place
+    pipe = next(p for p in app.lightshow.lighting_pipes if p.mvr_uuid == "PIPE-1")
+    assert pipe.name == "Truss A High"
+    assert pipe.z == pytest.approx(7.5)

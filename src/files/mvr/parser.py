@@ -705,11 +705,66 @@ def _build_truss_pipes(
     return out
 
 
+def _norm_gdtf_token(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", text.strip().lower()).strip()
+
+
+def _resolve_gdtf_definition(
+    spec: str,
+    gdtf_map: dict[str, FixtureDefinition],
+    fixture_library: typing.Any = None,  # noqa: ANN401
+) -> tuple[FixtureDefinition | None, str]:
+    """Resolve a `GDTFSpec` from embedded MVR GDTFs, then local `fixture_library`."""
+    if not spec:
+        return None, "missing"
+    base_name = pathlib.Path(spec).name
+    embedded = (
+        gdtf_map.get(spec) or gdtf_map.get(base_name) or gdtf_map.get(base_name.lower())
+    )
+    if embedded is not None:
+        return embedded, "embedded"
+
+    if fixture_library is None or not hasattr(fixture_library, "all"):
+        return None, "missing"
+
+    stem = base_name[:-5] if base_name.lower().endswith(".gdtf") else base_name
+    spec_mfr = ""
+    spec_model = stem
+    if "@" in stem:
+        parts = stem.split("@", 1)
+        spec_mfr = _norm_gdtf_token(parts[0])
+        spec_model = _norm_gdtf_token(parts[1])
+    else:
+        spec_model = _norm_gdtf_token(stem)
+
+    all_defs = list(fixture_library.all())
+    # 1. Exact GDTF filename match
+    for fdef in all_defs:
+        gpath = str(getattr(fdef, "gdtf_path", "") or "")
+        if gpath and pathlib.Path(gpath).name.lower() == base_name.lower():
+            return fdef, "local_library"
+    # 2. Normalized (manufacturer, model) match
+    if spec_mfr and spec_model:
+        for fdef in all_defs:
+            fm = _norm_gdtf_token(str(getattr(fdef, "manufacturer", "") or ""))
+            fmod = _norm_gdtf_token(str(getattr(fdef, "model", "") or ""))
+            if fm == spec_mfr and fmod == spec_model:
+                return fdef, "local_library"
+    # 3. Normalized model-only match
+    if spec_model:
+        for fdef in all_defs:
+            fmod = _norm_gdtf_token(str(getattr(fdef, "model", "") or ""))
+            if fmod == spec_model:
+                return fdef, "local_library"
+    return None, "missing"
+
+
 def parse_mvr_archive(
     path: pathlib.Path,
     recenter_xy: bool = True,
     include_scenery: bool = True,
     max_scenery_triangles: int = 45_000,
+    fixture_library: typing.Any = None,  # noqa: ANN401
 ) -> dict[str, typing.Any]:
     """Parse an `.mvr` archive into OLC `ParsedData`-compatible dictionaries."""
     with zipfile.ZipFile(path, "r") as zf:
@@ -946,6 +1001,11 @@ def parse_mvr_archive(
     plot_fixtures_list: list[dict[str, typing.Any]] = []
     function_channels: dict[str, list[int]] = {}
     seen_ids: set[int] = set()
+    gdtf_embedded_cnt = 0
+    gdtf_local_cnt = 0
+    gdtf_missing_cnt = 0
+    missing_gdtf_specs: set[str] = set()
+    duplicate_fixture_ids = 0
 
     for rf in raw_fixtures:
         pos = (rf.pos[0] + dx, rf.pos[1] + dy, max(0.0, rf.pos[2]))
@@ -962,12 +1022,18 @@ def parse_mvr_archive(
         if is_multipatch and eff_fid == 0:
             eff_fid = fid_by_uuid.get(rf.multipatch_uuid, 0)
 
-        fdef = (
-            gdtf_map.get(rf.gdtf_spec)
-            or gdtf_map.get(pathlib.Path(rf.gdtf_spec).name)
-            or gdtf_map.get(pathlib.Path(rf.gdtf_spec).name.lower())
-            or fallback_dimmer
+        resolved_fdef, gdtf_src = _resolve_gdtf_definition(
+            rf.gdtf_spec, gdtf_map, fixture_library
         )
+        if gdtf_src == "embedded":
+            gdtf_embedded_cnt += 1
+        elif gdtf_src == "local_library":
+            gdtf_local_cnt += 1
+        else:
+            gdtf_missing_cnt += 1
+            if rf.gdtf_spec:
+                missing_gdtf_specs.add(rf.gdtf_spec)
+        fdef = resolved_fdef or fallback_dimmer
         mfr = fdef.manufacturer or "Generic"
         model = fdef.model or rf.name
         ftype = getattr(fdef, "fixture_type", FixtureType.DIMMER)
@@ -1016,6 +1082,8 @@ def parse_mvr_archive(
                 if eff_fid not in fn_list:
                     fn_list.append(eff_fid)
         else:
+            if not is_multipatch and eff_fid > 0 and eff_fid in seen_ids:
+                duplicate_fixture_ids += 1
             lbl = f"#{eff_fid} {rf.name}" if eff_fid > 0 else rf.name
             if rf.unit_number and rf.name.strip().lower() in ("", "fixture"):
                 lbl = f"{model} #{rf.unit_number}"
@@ -1061,6 +1129,11 @@ def parse_mvr_archive(
             "plot_fixtures": len(plot_fixtures_list),
             "group_count": len(groups_dict),
             "gdtf_count": len(unique_fdefs),
+            "gdtf_embedded": gdtf_embedded_cnt,
+            "gdtf_local": gdtf_local_cnt,
+            "gdtf_missing": gdtf_missing_cnt,
+            "missing_gdtf_specs": sorted(missing_gdtf_specs),
+            "duplicate_fixture_ids": duplicate_fixture_ids,
             "layer_count": len(used_layers),
             "lighting_pipes": len(lighting_pipes_list),
             "scenery_meshes": len(scenery_meshes),
@@ -1069,14 +1142,207 @@ def parse_mvr_archive(
     }
 
 
+def _merge_mvr_by_uuid(
+    lightshow: LightShow,
+    parsed_dict: dict[str, typing.Any],
+    include_scenery: bool,
+) -> dict[str, typing.Any]:
+    """Incrementally merge parsed MVR data into `lightshow` by `mvr_uuid`.
+
+    Preserves cues, palettes, effects, existing groups, DMX patch of existing
+    devices, and user layer visibility/lock settings.
+    """
+    from olc.devices.fixture import (  # pylint: disable=import-outside-toplevel
+        FixtureDefinition,
+    )
+
+    summary = dict(parsed_dict["summary"])
+
+    # 1. Register any new embedded FixtureDefinitions without overwriting existing ones
+    flib = getattr(lightshow, "fixture_library", None)
+    if flib is not None:
+        for fd_dict in parsed_dict.get("fixture_definitions") or ():
+            fdef = FixtureDefinition.from_dict(fd_dict)
+            if flib.get(fdef.manufacturer, fdef.model) is None:
+                flib.register(fdef)
+
+    # 2. Merge PlanLayers by mvr_uuid (or id), preserving visibility/locked/opacity
+    layers_by_uuid = {
+        layer.mvr_uuid.lower(): layer
+        for layer in lightshow.plan_layers
+        if layer.mvr_uuid
+    }
+    layers_by_id = {layer.id: layer for layer in lightshow.plan_layers}
+    for ldict in parsed_dict.get("plan_layers") or ():
+        incoming = PlanLayer.from_dict(ldict)
+        uid_k = incoming.mvr_uuid.lower()
+        target = (layers_by_uuid.get(uid_k) if uid_k else None) or layers_by_id.get(
+            incoming.id
+        )
+        if target is not None:
+            if incoming.mvr_uuid and not target.mvr_uuid:
+                target.mvr_uuid = incoming.mvr_uuid
+            if not target.builtin and incoming.name:
+                target.name = incoming.name
+        else:
+            lightshow.plan_layers.append(incoming)
+            layers_by_id[incoming.id] = incoming
+            if uid_k:
+                layers_by_uuid[uid_k] = incoming
+
+    # 3. Merge LightingPipes by mvr_uuid
+    pipes_by_uuid = {
+        p.mvr_uuid.lower(): p for p in lightshow.lighting_pipes if p.mvr_uuid
+    }
+    updated_pipes = 0
+    added_pipes = 0
+    for pdict in parsed_dict.get("lighting_pipes") or ():
+        incoming = LightingPipe.from_dict(pdict)
+        uid_k = incoming.mvr_uuid.lower()
+        existing = pipes_by_uuid.get(uid_k) if uid_k else None
+        if existing is not None:
+            existing.name = incoming.name
+            existing.x_min = incoming.x_min
+            existing.x_max = incoming.x_max
+            existing.y = incoming.y
+            existing.z = incoming.z
+            existing.y2 = incoming.y2
+            existing.z2 = incoming.z2
+            existing.layer = incoming.layer
+            updated_pipes += 1
+        else:
+            lightshow.lighting_pipes.append(incoming)
+            if uid_k:
+                pipes_by_uuid[uid_k] = incoming
+            added_pipes += 1
+
+    # 4. Merge patched LightingDevices by mvr_uuid (preserve DMX patch, cues, palettes)
+    devs_by_uuid = {
+        dev.mvr_uuid.lower(): dev
+        for dev in lightshow.patch.devices.values()
+        if getattr(dev, "mvr_uuid", "")
+    }
+    seen_mvr_uuids: set[str] = set()
+    updated_devices = 0
+    added_devices = 0
+    extra_dup_ids = 0
+
+    for dev_id, dev_dict in (parsed_dict.get("devices") or {}).items():
+        incoming = LightingDevice.from_dict(dev_dict)
+        uid_k = incoming.mvr_uuid.lower()
+        if uid_k:
+            seen_mvr_uuids.add(uid_k)
+        existing = devs_by_uuid.get(uid_k) if uid_k else None
+        if existing is not None:
+            existing.position = incoming.position
+            existing.focus_point = incoming.focus_point
+            existing.orientation = incoming.orientation
+            if incoming.layer:
+                existing.layer = incoming.layer
+            if incoming.group:
+                existing.group = incoming.group
+            if incoming.gel:
+                existing.gel = incoming.gel
+            if incoming.gel_color:
+                existing.gel_color = incoming.gel_color
+            if incoming.static_gobo:
+                existing.static_gobo = incoming.static_gobo
+            updated_devices += 1
+        elif int(dev_id) not in lightshow.patch.devices:
+            lightshow.patch.restore_device(incoming)
+            if uid_k:
+                devs_by_uuid[uid_k] = incoming
+            added_devices += 1
+        else:
+            extra_dup_ids += 1
+            lightshow.plot_fixtures.append(
+                PlotFixture(
+                    label=f"#{dev_id} {incoming.label}",
+                    manufacturer=incoming.manufacturer,
+                    model=incoming.model,
+                    mode=incoming.mode_name,
+                    gdtf=incoming.gdtf_id,
+                    fixture_type=(
+                        incoming.fixture_type.value
+                        if hasattr(incoming.fixture_type, "value")
+                        else str(incoming.fixture_type)
+                    ),
+                    position=incoming.position,
+                    focus_point=incoming.focus_point,
+                    orientation=incoming.orientation,
+                    beam_angle=incoming.beam_angle,
+                    beam_angle_min=incoming.beam_angle_min,
+                    beam_angle_max=incoming.beam_angle_max,
+                    beam_ratio=incoming.beam_ratio,
+                    static_gobo=incoming.static_gobo,
+                    gel=incoming.gel,
+                    gel_color=incoming.gel_color,
+                    layer=incoming.layer,
+                    mvr_uuid=incoming.mvr_uuid,
+                )
+            )
+    if added_devices:
+        lightshow.patch.invalidate_cache()
+
+    # 5. Merge PlotFixtures by mvr_uuid
+    pf_by_uuid = {
+        pf.mvr_uuid.lower(): pf for pf in lightshow.plot_fixtures if pf.mvr_uuid
+    }
+    updated_pfs = 0
+    added_pfs = 0
+    for pf_dict in parsed_dict.get("plot_fixtures") or ():
+        incoming = PlotFixture.from_dict(pf_dict)
+        uid_k = incoming.mvr_uuid.lower()
+        if uid_k:
+            seen_mvr_uuids.add(uid_k)
+        existing = pf_by_uuid.get(uid_k) if uid_k else None
+        if existing is not None:
+            existing.position = incoming.position
+            existing.focus_point = incoming.focus_point
+            existing.orientation = incoming.orientation
+            if incoming.layer:
+                existing.layer = incoming.layer
+            if incoming.gel:
+                existing.gel = incoming.gel
+            if incoming.gel_color:
+                existing.gel_color = incoming.gel_color
+            if incoming.static_gobo:
+                existing.static_gobo = incoming.static_gobo
+            updated_pfs += 1
+        else:
+            lightshow.plot_fixtures.append(incoming)
+            if uid_k:
+                pf_by_uuid[uid_k] = incoming
+            added_pfs += 1
+
+    # 6. Replace scenery if requested and non-empty
+    if include_scenery and parsed_dict.get("scenery"):
+        lightshow.scenery = list(parsed_dict["scenery"])
+
+    # Count existing MVR-linked devices that disappeared from the new MVR (kept safely)
+    missing_in_mvr = sum(1 for uid_k in devs_by_uuid if uid_k not in seen_mvr_uuids)
+    summary["duplicate_fixture_ids"] = (
+        int(summary.get("duplicate_fixture_ids", 0)) + extra_dup_ids
+    )
+    summary["updated_devices"] = updated_devices
+    summary["added_devices"] = added_devices
+    summary["updated_plot_fixtures"] = updated_pfs
+    summary["added_plot_fixtures"] = added_pfs
+    summary["updated_pipes"] = updated_pipes
+    summary["added_pipes"] = added_pipes
+    summary["missing_in_mvr"] = missing_in_mvr
+    return summary
+
+
 def import_mvr_into_lightshow(
     lightshow: LightShow,
     path: str | pathlib.Path,
     recenter_xy: bool = True,
     include_scenery: bool = True,
     max_scenery_triangles: int = 45_000,
-) -> dict[str, int]:
-    """Import an `.mvr` archive directly into `lightshow` and return counts."""
+    merge_by_uuid: bool = False,
+) -> dict[str, typing.Any]:
+    """Import or incrementally merge an `.mvr` archive into `lightshow`."""
     from olc.files.parsed_data import ParsedData  # pylint: disable=import-outside-toplevel
 
     parsed_dict = parse_mvr_archive(
@@ -1084,7 +1350,11 @@ def import_mvr_into_lightshow(
         recenter_xy=recenter_xy,
         include_scenery=include_scenery,
         max_scenery_triangles=max_scenery_triangles,
+        fixture_library=getattr(lightshow, "fixture_library", None),
     )
+    if merge_by_uuid:
+        return _merge_mvr_by_uuid(lightshow, parsed_dict, include_scenery)
+
     pd = ParsedData(lightshow)
     pd.data["fixture_definitions"] = parsed_dict["fixture_definitions"]
     pd.data["plan_layers"] = parsed_dict["plan_layers"]
@@ -1111,6 +1381,24 @@ def import_mvr_into_lightshow(
     return dict(parsed_dict["summary"])
 
 
+def update_mvr_in_lightshow(
+    lightshow: LightShow,
+    path: str | pathlib.Path,
+    recenter_xy: bool = True,
+    include_scenery: bool = True,
+    max_scenery_triangles: int = 45_000,
+) -> dict[str, typing.Any]:
+    """Incrementally update `lightshow` from a revised `.mvr` by `mvr_uuid`."""
+    return import_mvr_into_lightshow(
+        lightshow,
+        path,
+        recenter_xy=recenter_xy,
+        include_scenery=include_scenery,
+        max_scenery_triangles=max_scenery_triangles,
+        merge_by_uuid=True,
+    )
+
+
 class MvrParser:
     """ImportFile-compatible parser for `.mvr` archives."""
 
@@ -1129,7 +1417,10 @@ class MvrParser:
     def read_sync(self, auto_import: bool = True) -> None:
         """Read and parse the `.mvr` archive synchronously."""
         path = _resolve_file_path(self.imported.file)
-        parsed = parse_mvr_archive(path, recenter_xy=True, include_scenery=True)
+        flib = getattr(self.imported.data.lightshow, "fixture_library", None)
+        parsed = parse_mvr_archive(
+            path, recenter_xy=True, include_scenery=True, fixture_library=flib
+        )
         data = self.imported.data.data
         data["fixture_definitions"] = parsed["fixture_definitions"]
         data["plan_layers"] = parsed["plan_layers"]
