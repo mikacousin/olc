@@ -828,3 +828,99 @@ def test_mvr_incremental_merge_by_uuid_preserves_patch_and_layers(
     pipe = next(p for p in app.lightshow.lighting_pipes if p.mvr_uuid == "PIPE-1")
     assert pipe.name == "Truss A High"
     assert pipe.z == pytest.approx(7.5)
+
+
+def test_mvr16_overwrites_apply_gobo_and_filter(tmp_path: pathlib.Path) -> None:
+    """MVR 1.6 `<Overwrites>` fills missing gobo/filter without overriding explicit."""
+    from olc.files.mvr.parser import (  # pylint: disable=import-outside-toplevel
+        import_mvr_into_lightshow,
+    )
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer name="Stage">
+        <ChildList>
+          <Fixture uuid="FX-OW1" name="Profile 1">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,5000}</Matrix>
+            <FixtureIDNumeric>41</FixtureIDNumeric>
+            <Overwrites>
+              <Overwrite universal="star.png" target="Gobo1.Slot1"/>
+              <Overwrite universal="L201" target="Color1.Filter"/>
+            </Overwrites>
+            <Addresses><Address break="1">1.1</Address></Addresses>
+          </Fixture>
+          <Fixture uuid="FX-OW2" name="Profile 2">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{1000,0,5000}</Matrix>
+            <FixtureIDNumeric>42</FixtureIDNumeric>
+            <Gobo>explicit.png</Gobo>
+            <Filter>R80</Filter>
+            <Overwrites>
+              <Overwrite universal="ignored.png" target="Gobo1.Slot1"/>
+              <Overwrite universal="L202" target="Color1.Filter"/>
+            </Overwrites>
+            <Addresses><Address break="1">1.2</Address></Addresses>
+          </Fixture>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "overwrites.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+
+    app = CoreApplication(settings=None)
+    summary = import_mvr_into_lightshow(
+        app.lightshow, mvr_path, recenter_xy=False, include_scenery=False
+    )
+    assert summary["overwrites_applied"] == 2
+    assert app.lightshow.patch.devices[41].static_gobo == "star.png"
+    assert app.lightshow.patch.devices[41].gel == "L201"
+    # Explicit Gobo/Filter are preserved over Overwrites
+    assert app.lightshow.patch.devices[42].static_gobo == "explicit.png"
+    assert app.lightshow.patch.devices[42].gel == "R80"
+
+
+def test_mvr16_protocols_and_rdm_extracted(tmp_path: pathlib.Path) -> None:
+    """MVR 1.6 `<Protocols>`, `<FTRDM>`, and `<Addresses>/<Network>` are parsed."""
+    from olc.files.mvr.parser import (  # pylint: disable=import-outside-toplevel
+        parse_mvr_archive,
+    )
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer name="Net">
+        <ChildList>
+          <Fixture uuid="FX-NET1" name="Node Fix">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,5000}</Matrix>
+            <FixtureIDNumeric>51</FixtureIDNumeric>
+            <Protocols>
+              <Protocol name="sACN" type="DMX" version="1.0"/>
+              <FTRDM manufacturer="0x5253" device_model_id="0x0001"/>
+            </Protocols>
+            <Addresses>
+              <Address break="1">1.1</Address>
+              <Network dmxprotocol="Art-Net" ipv4="2.0.0.10" subnetmask="255.0.0.0"/>
+            </Addresses>
+          </Fixture>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "protocols.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+
+    parsed = parse_mvr_archive(mvr_path, recenter_xy=False, include_scenery=False)
+    assert parsed["summary"]["protocols"] == ["Art-Net", "sACN"]
+    assert parsed["summary"]["rdm_fixtures"] == 1
+    assert len(parsed["protocols"]) == 2
+    artnet = next(p for p in parsed["protocols"] if p["protocol"] == "Art-Net")
+    assert artnet["ipv4"] == "2.0.0.10"

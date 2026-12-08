@@ -316,6 +316,75 @@ def _parse_gel_name(fx_el: ET.Element) -> str:
     return ""
 
 
+def _parse_overwrites(fx_el: ET.Element) -> tuple[str, str]:
+    """Parse MVR 1.6 `<Overwrites><Overwrite universal='...' target='...'/>`.
+
+    Returns `(gobo_overwrite, gel_overwrite)`.
+    """
+    gobo_ow = ""
+    gel_ow = ""
+    for ow in fx_el.findall("./Overwrites/Overwrite"):
+        universal = (ow.attrib.get("universal") or "").strip()
+        target = (ow.attrib.get("target") or "").strip().lower()
+        if not universal:
+            continue
+        low_u = universal.lower()
+        if not gobo_ow and (
+            "gobo" in target
+            or low_u.endswith((".png", ".svg", ".jpg", ".jpeg", ".bmp"))
+        ):
+            gobo_ow = universal
+        elif not gel_ow and any(k in target for k in ("filter", "gel", "color")):
+            gel_ow = universal
+    return gobo_ow, gel_ow
+
+
+def _parse_protocols(
+    fx_el: ET.Element, fixture_id: int
+) -> tuple[list[dict[str, str]], bool]:
+    """Parse MVR 1.6 `<Protocols>` and `<Addresses>/<Network>` declarations."""
+    entries: list[dict[str, str]] = []
+    has_rdm = False
+    protocols_el = fx_el.find("Protocols")
+    if protocols_el is not None:
+        for child in protocols_el:
+            tag = child.tag.split("}")[-1]
+            if tag == "FTRDM":
+                has_rdm = True
+            elif tag == "Protocol":
+                pname = (
+                    child.attrib.get("name") or child.attrib.get("type") or ""
+                ).strip()
+                if pname:
+                    entries.append(
+                        {
+                            "fixture_id": str(fixture_id),
+                            "protocol": pname,
+                            "type": (child.attrib.get("type") or "").strip(),
+                            "version": (child.attrib.get("version") or "").strip(),
+                            "geometry": (child.attrib.get("geometry") or "").strip(),
+                            "ipv4": "",
+                        }
+                    )
+    for net_el in fx_el.findall(".//Addresses/Network"):
+        pname = (
+            net_el.attrib.get("dmxprotocol") or net_el.attrib.get("protocol") or ""
+        ).strip()
+        ipv4 = (net_el.attrib.get("ipv4") or "").strip()
+        if pname or ipv4:
+            entries.append(
+                {
+                    "fixture_id": str(fixture_id),
+                    "protocol": pname or "Network",
+                    "type": "Network",
+                    "version": "",
+                    "geometry": (net_el.attrib.get("geometry") or "").strip(),
+                    "ipv4": ipv4,
+                }
+            )
+    return entries, has_rdm
+
+
 def _extract_embedded_gdtfs(
     zf: zipfile.ZipFile,
 ) -> dict[str, FixtureDefinition]:
@@ -805,6 +874,9 @@ def parse_mvr_archive(
         raw_scene_objs: list[_RawMvrSceneObj] = []
         raw_trusses: list[_RawMvrTruss] = []
         used_layers: dict[str, tuple[str, str]] = {}
+        protocol_entries: list[dict[str, str]] = []
+        rdm_fixtures_cnt = 0
+        overwrites_applied = 0
 
         def _walk(
             el: ET.Element,
@@ -813,6 +885,7 @@ def parse_mvr_archive(
             layer_name: str,
             layer_uuid: str,
         ) -> None:
+            nonlocal overwrites_applied, rdm_fixtures_cnt
             tag = el.tag.split("}")[-1]
             local_mat = parse_mvr_matrix(el.findtext("Matrix"))
             world_mat = mul_mvr_matrix(parent_mat, local_mat)
@@ -892,6 +965,18 @@ def parse_mvr_archive(
                 gel_name = _parse_gel_name(el)
                 gel_hex = cie_xyy_to_hex(el.findtext("Color"))
                 gobo_val = (el.findtext("Gobo") or "").strip()
+                gobo_ow, gel_ow = _parse_overwrites(el)
+                if not gobo_val and gobo_ow:
+                    gobo_val = gobo_ow
+                    overwrites_applied += 1
+                if not gel_name and gel_ow:
+                    gel_name = gel_ow
+                    overwrites_applied += 1
+                proto_list, has_rdm = _parse_protocols(el, fid)
+                if proto_list:
+                    protocol_entries.extend(proto_list)
+                if has_rdm:
+                    rdm_fixtures_cnt += 1
                 align_dir = _parse_alignment_dir(el)
                 addresses_map = _parse_dmx_addresses(el)
                 if 1 in addresses_map:
@@ -1123,6 +1208,7 @@ def parse_mvr_archive(
         "plot_fixtures": plot_fixtures_list,
         "lighting_pipes": lighting_pipes_list,
         "scenery": scenery_meshes,
+        "protocols": protocol_entries,
         "summary": {
             "total_fixtures": len(raw_fixtures),
             "patched_devices": len(devices_dict),
@@ -1134,6 +1220,11 @@ def parse_mvr_archive(
             "gdtf_missing": gdtf_missing_cnt,
             "missing_gdtf_specs": sorted(missing_gdtf_specs),
             "duplicate_fixture_ids": duplicate_fixture_ids,
+            "overwrites_applied": overwrites_applied,
+            "protocols": sorted(
+                {e["protocol"] for e in protocol_entries if e.get("protocol")}
+            ),
+            "rdm_fixtures": rdm_fixtures_cnt,
             "layer_count": len(used_layers),
             "lighting_pipes": len(lighting_pipes_list),
             "scenery_meshes": len(scenery_meshes),
