@@ -1,11 +1,11 @@
-//! Pure-Rust ASCII DXF vector parser (`LINE`, `LWPOLYLINE`, `POLYLINE`/`VERTEX`,
-//! `CIRCLE`, `ARC`, `BLOCKS` + `INSERT`, `$INSUNITS`, `LAYER`) with optional
-//! `.dwg` → `.dxf` conversion via GNU LibreDWG (`dwg2dxf`).
+//! Native pure-Rust DWG & DXF (ASCII and binary) vector floorplan loader
+//! powered by `acadrust` (`R12`–`R2018+`, zero external tools).
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::f64::consts::TAU;
+use std::path::Path;
 
+use acadrust::{CadDocument, Color, DwgReader, DxfReader, EntityType};
 use viz_core::PlanUnderlay;
 
 pub type Seg2D = ([f32; 2], [f32; 2]);
@@ -15,11 +15,11 @@ pub type Seg2D = ([f32; 2], [f32; 2]);
 pub struct DxfLayerGroup {
     pub name: String,
     pub color_rgb: Option<[u8; 3]>,
-    /// 2D line segments centered around the DXF bounding box midpoint (in native DXF units).
+    /// 2D line segments centered around the drawing bounding box midpoint (in native CAD units).
     pub segments: Vec<Seg2D>,
 }
 
-/// Parsed vector floorplan ready for fast 2D viewport rendering and calibration.
+/// Parsed vector floorplan ready for fast 2D GPU viewport rendering, calibration, and OSnaps.
 #[derive(Debug, Clone)]
 pub struct LoadedDxfPlan {
     pub path: String,
@@ -30,7 +30,7 @@ pub struct LoadedDxfPlan {
     pub units_label: String,
 }
 
-/// Transform a centered DXF point `(x, y)` into world coordinates `(X, Y)` in meters.
+/// Transform a centered CAD point `(x, y)` into world coordinates `(X, Y)` in meters.
 #[inline]
 pub fn dxf_point_to_world(pt: [f32; 2], u: &PlanUnderlay) -> [f32; 2] {
     let lx = pt[0] * u.scale_x.max(1e-6);
@@ -42,7 +42,7 @@ pub fn dxf_point_to_world(pt: [f32; 2], u: &PlanUnderlay) -> [f32; 2] {
     ]
 }
 
-/// Load a `.dxf` file directly, or convert a `.dwg` file via `dwg2dxf` first.
+/// Load a `.dwg` or `.dxf` (ASCII or binary) floorplan natively via `acadrust`.
 pub fn load_dxf_or_dwg(path: &Path) -> Result<LoadedDxfPlan, String> {
     if !path.exists() {
         return Err(format!("File not found: {}", path.display()));
@@ -53,86 +53,32 @@ pub fn load_dxf_or_dwg(path: &Path) -> Result<LoadedDxfPlan, String> {
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
 
-    let raw_bytes = if ext == "dwg" {
-        convert_dwg_to_dxf_bytes(path)?
+    let doc = if ext == "dwg" {
+        let mut reader = DwgReader::from_file(path)
+            .map_err(|e| format!("Failed to open DWG: {e}"))?;
+        reader
+            .read()
+            .map_err(|e| format!("Failed to decode DWG: {e}"))?
     } else {
-        std::fs::read(path).map_err(|e| format!("Failed to read DXF: {e}"))?
+        let reader = DxfReader::from_file(path)
+            .map_err(|e| format!("Failed to open DXF: {e}"))?;
+        reader
+            .read()
+            .map_err(|e| format!("Failed to decode DXF: {e}"))?
     };
 
-    // Lossy UTF-8 decoding handles legacy Latin-1/CP1252 French theatre DXFs gracefully
-    let text = String::from_utf8_lossy(&raw_bytes);
-    parse_dxf_str(&text, &path.to_string_lossy())
+    extract_plan_from_document(&doc, &path.to_string_lossy())
 }
 
-fn convert_dwg_to_dxf_bytes(path: &Path) -> Result<Vec<u8>, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_dxf: PathBuf = std::env::temp_dir().join(format!(
-        "olc_viz_dwg_{}_{}.dxf",
-        std::process::id(),
-        stamp
-    ));
-    let out = Command::new("dwg2dxf")
-        .arg("-o")
-        .arg(&tmp_dxf)
-        .arg(path)
-        .output()
-        .map_err(|_| {
-            "Format .dwg: installez `libredwg` (`dwg2dxf`) pour l'import direct, ou exportez le plan en `.dxf` / `.pdf`."
-                .to_string()
-        })?;
-    if !out.status.success() {
-        let _ = std::fs::remove_file(&tmp_dxf);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("dwg2dxf failed: {}", stderr.trim()));
-    }
-    let bytes = std::fs::read(&tmp_dxf)
-        .map_err(|e| format!("Failed to read converted DXF: {e}"))?;
-    let _ = std::fs::remove_file(&tmp_dxf);
-    Ok(bytes)
-}
-
-#[derive(Debug, Clone)]
-enum RawEntity {
-    Seg {
-        layer: String,
-        a: [f32; 2],
-        b: [f32; 2],
-    },
-    Insert {
-        layer: String,
-        block: String,
-        pos: [f32; 2],
-        scale: [f32; 2],
-        rot_deg: f32,
-    },
-}
-
-#[derive(Debug, Clone, Default)]
-struct RawBlock {
-    base: [f32; 2],
-    entities: Vec<RawEntity>,
-}
-
-/// Map standard AutoCAD ACI colors (1..=9) to RGB; returns `None` for ByLayer/default.
-fn aci_to_rgb(aci: i32) -> Option<[u8; 3]> {
-    match aci.abs() {
-        1 => Some([225, 75, 75]),   // Red
-        2 => Some([225, 200, 60]),  // Yellow
-        3 => Some([75, 205, 95]),   // Green
-        4 => Some([65, 205, 215]),  // Cyan
-        5 => Some([90, 130, 235]),  // Blue
-        6 => Some([215, 95, 215]),  // Magenta
-        7 => None,                  // White / Black (theme-adaptive)
-        8 => Some([130, 134, 142]), // Dark gray
-        9 => Some([175, 178, 185]), // Light gray
-        _ => None,
+fn color_to_rgb(color: Color) -> Option<[u8; 3]> {
+    match color {
+        // ACI 7 (White/Black) stays theme-adaptive (dark ink on Paper, light ink on Dark)
+        Color::Index(7) | Color::ByLayer | Color::ByBlock | Color::None => None,
+        other => other.rgb().map(|(r, g, b)| [r, g, b]),
     }
 }
 
-fn insunits_to_meters(code: i32) -> Option<(f32, &'static str)> {
+fn insunits_to_meters(code: i16) -> Option<(f32, &'static str)> {
     match code {
         1 => Some((0.0254, "in")),
         2 => Some((0.3048, "ft")),
@@ -143,144 +89,33 @@ fn insunits_to_meters(code: i32) -> Option<(f32, &'static str)> {
     }
 }
 
-/// Parse an ASCII DXF string into centered 2D vector layers.
-pub fn parse_dxf_str(text: &str, path_label: &str) -> Result<LoadedDxfPlan, String> {
-    let mut pairs: Vec<(i32, &str)> = Vec::new();
-    let mut lines = text.lines();
-    while let Some(code_line) = lines.next() {
-        let Some(val_line) = lines.next() else {
-            break;
-        };
-        if let Ok(code) = code_line.trim().parse::<i32>() {
-            pairs.push((code, val_line.trim()));
-        }
-    }
-    if pairs.is_empty() {
-        return Err("Empty or binary DXF file (only ASCII DXF is supported).".to_string());
-    }
-
-    let mut insunits: i32 = 0;
+/// Extract centered 2D vector layers from a decoded `acadrust::CadDocument`.
+pub fn extract_plan_from_document(
+    doc: &CadDocument,
+    path_label: &str,
+) -> Result<LoadedDxfPlan, String> {
     let mut layer_colors: HashMap<String, Option<[u8; 3]>> = HashMap::new();
-    let mut blocks: HashMap<String, RawBlock> = HashMap::new();
-    let mut top_entities: Vec<RawEntity> = Vec::new();
-
-    let mut i = 0usize;
-    let n = pairs.len();
-    let mut section = "";
-
-    while i < n {
-        let (code, val) = pairs[i];
-        if code == 0 && val == "SECTION" {
-            if i + 1 < n && pairs[i + 1].0 == 2 {
-                section = pairs[i + 1].1;
-                i += 2;
-                continue;
-            }
-        } else if code == 0 && val == "ENDSEC" {
-            section = "";
-            i += 1;
-            continue;
-        }
-
-        match section {
-            "HEADER" => {
-                if code == 9 && val == "$INSUNITS" {
-                    i += 1;
-                    while i < n && pairs[i].0 != 9 && pairs[i].0 != 0 {
-                        if pairs[i].0 == 70 {
-                            if let Ok(u) = pairs[i].1.parse::<i32>() {
-                                insunits = u;
-                            }
-                        }
-                        i += 1;
-                    }
-                    continue;
-                }
-                i += 1;
-            }
-            "TABLES" => {
-                if code == 0 && val == "LAYER" {
-                    i += 1;
-                    let mut lname = String::new();
-                    let mut aci: i32 = 7;
-                    while i < n && pairs[i].0 != 0 {
-                        match pairs[i].0 {
-                            2 => lname = pairs[i].1.to_string(),
-                            62 => {
-                                if let Ok(c) = pairs[i].1.parse::<i32>() {
-                                    aci = c;
-                                }
-                            }
-                            _ => {}
-                        }
-                        i += 1;
-                    }
-                    if !lname.is_empty() {
-                        layer_colors.insert(lname, aci_to_rgb(aci));
-                    }
-                    continue;
-                }
-                i += 1;
-            }
-            "BLOCKS" => {
-                if code == 0 && val == "BLOCK" {
-                    i += 1;
-                    let mut bname = String::new();
-                    let mut base = [0.0f32; 2];
-                    while i < n && pairs[i].0 != 0 {
-                        match pairs[i].0 {
-                            2 => bname = pairs[i].1.to_string(),
-                            10 => base[0] = pairs[i].1.parse().unwrap_or(0.0),
-                            20 => base[1] = pairs[i].1.parse().unwrap_or(0.0),
-                            _ => {}
-                        }
-                        i += 1;
-                    }
-                    let mut ents = Vec::new();
-                    while i < n && !(pairs[i].0 == 0 && pairs[i].1 == "ENDBLK") {
-                        parse_one_entity(&pairs, &mut i, &mut ents);
-                    }
-                    if !bname.is_empty() {
-                        blocks.insert(
-                            bname,
-                            RawBlock {
-                                base,
-                                entities: ents,
-                            },
-                        );
-                    }
-                    if i < n && pairs[i].0 == 0 && pairs[i].1 == "ENDBLK" {
-                        i += 1;
-                    }
-                    continue;
-                }
-                i += 1;
-            }
-            "ENTITIES" => {
-                parse_one_entity(&pairs, &mut i, &mut top_entities);
-            }
-            _ => {
-                i += 1;
-            }
-        }
+    for layer in doc.layers.iter() {
+        layer_colors.insert(layer.name.clone(), color_to_rgb(layer.color));
     }
 
-    // Flatten INSERT references into final segments per layer
     let mut by_layer: HashMap<String, Vec<Seg2D>> = HashMap::new();
-    let identity = |p: [f32; 2]| p;
-    flatten_entities(&top_entities, &blocks, None, &identity, 0, &mut by_layer);
+    let identity = |p: [f64; 2]| p;
+    for ent in doc.model_space_entities() {
+        emit_entity(doc, ent, None, &identity, 0, &mut by_layer);
+    }
 
-    // Compute bounding box to center coordinates around (0, 0)
+    // Compute bounding box over finite segments to center coordinates around (0, 0)
     let mut min_x = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
     let mut min_y = f32::INFINITY;
     let mut max_y = f32::NEG_INFINITY;
     let mut total_segments = 0usize;
-    for segs in by_layer.values() {
-        for &(a, b) in segs {
-            if !a[0].is_finite() || !a[1].is_finite() || !b[0].is_finite() || !b[1].is_finite() {
-                continue;
-            }
+    for segs in by_layer.values_mut() {
+        segs.retain(|(a, b)| {
+            a[0].is_finite() && a[1].is_finite() && b[0].is_finite() && b[1].is_finite()
+        });
+        for &(a, b) in segs.iter() {
             min_x = min_x.min(a[0]).min(b[0]);
             max_x = max_x.max(a[0]).max(b[0]);
             min_y = min_y.min(a[1]).min(b[1]);
@@ -289,7 +124,7 @@ pub fn parse_dxf_str(text: &str, path_label: &str) -> Result<LoadedDxfPlan, Stri
         }
     }
     if total_segments == 0 {
-        return Err("No drawable 2D vector entities found in DXF.".to_string());
+        return Err("No drawable 2D vector entities found in CAD file.".to_string());
     }
 
     let cx = (min_x + max_x) * 0.5;
@@ -297,7 +132,7 @@ pub fn parse_dxf_str(text: &str, path_label: &str) -> Result<LoadedDxfPlan, Stri
     let span_x = (max_x - min_x).max(1e-3);
     let span_y = (max_y - min_y).max(1e-3);
 
-    let (meters_per_unit, units_label) = match insunits_to_meters(insunits) {
+    let (meters_per_unit, units_label) = match insunits_to_meters(doc.header.insertion_units) {
         Some((m, lbl)) => (m, lbl.to_string()),
         None => {
             let max_span = span_x.max(span_y);
@@ -340,309 +175,475 @@ pub fn parse_dxf_str(text: &str, path_label: &str) -> Result<LoadedDxfPlan, Stri
     })
 }
 
-fn flatten_entities(
-    entities: &[RawEntity],
-    blocks: &HashMap<String, RawBlock>,
+fn resolve_layer<'a>(entity_layer: &'a str, parent_layer: Option<&'a str>) -> &'a str {
+    if entity_layer.is_empty() || entity_layer == "0" {
+        parent_layer.unwrap_or("0")
+    } else {
+        entity_layer
+    }
+}
+
+fn push_seg(
+    layer: &str,
+    a: [f64; 2],
+    b: [f64; 2],
+    xform: &dyn Fn([f64; 2]) -> [f64; 2],
+    out: &mut HashMap<String, Vec<Seg2D>>,
+) {
+    let ta = xform(a);
+    let tb = xform(b);
+    out.entry(layer.to_string())
+        .or_default()
+        .push(([ta[0] as f32, ta[1] as f32], [tb[0] as f32, tb[1] as f32]));
+}
+
+fn emit_entity(
+    doc: &CadDocument,
+    ent: &EntityType,
     parent_layer: Option<&str>,
-    xform: &dyn Fn([f32; 2]) -> [f32; 2],
+    xform: &dyn Fn([f64; 2]) -> [f64; 2],
     depth: u8,
     out: &mut HashMap<String, Vec<Seg2D>>,
 ) {
-    if depth > 4 {
+    if depth > 6 {
         return;
     }
-    for ent in entities {
-        match ent {
-            RawEntity::Seg { layer, a, b } => {
-                let eff_layer = if layer == "0" {
-                    parent_layer.unwrap_or("0")
-                } else {
-                    layer.as_str()
-                };
-                out.entry(eff_layer.to_string())
-                    .or_default()
-                    .push((xform(*a), xform(*b)));
-            }
-            RawEntity::Insert {
+    match ent {
+        EntityType::Line(line) => {
+            let layer = resolve_layer(&line.common.layer, parent_layer);
+            push_seg(
                 layer,
-                block,
-                pos,
-                scale,
-                rot_deg,
-            } => {
-                if let Some(blk) = blocks.get(block) {
-                    let eff_parent = if layer == "0" {
-                        parent_layer.unwrap_or("0")
-                    } else {
-                        layer.as_str()
-                    };
-                    let (s, c) = rot_deg.to_radians().sin_cos();
-                    let base = blk.base;
-                    let sx = scale[0];
-                    let sy = scale[1];
-                    let px = pos[0];
-                    let py = pos[1];
-                    let child_xform = |pt: [f32; 2]| {
+                [line.start.x, line.start.y],
+                [line.end.x, line.end.y],
+                xform,
+                out,
+            );
+        }
+        EntityType::LwPolyline(poly) => {
+            let layer = resolve_layer(&poly.common.layer, parent_layer);
+            let pts: Vec<([f64; 2], f64)> = poly
+                .vertices
+                .iter()
+                .map(|v| ([v.location.x, v.location.y], v.bulge))
+                .collect();
+            emit_bulge_polyline(layer, &pts, poly.is_closed, xform, out);
+        }
+        EntityType::Polyline2D(poly) => {
+            let layer = resolve_layer(&poly.common.layer, parent_layer);
+            let pts: Vec<([f64; 2], f64)> = poly
+                .vertices
+                .iter()
+                .map(|v| ([v.location.x, v.location.y], v.bulge))
+                .collect();
+            emit_bulge_polyline(layer, &pts, poly.is_closed(), xform, out);
+        }
+        EntityType::Polyline(poly) => {
+            let layer = resolve_layer(&poly.common.layer, parent_layer);
+            let pts: Vec<([f64; 2], f64)> = poly
+                .vertices
+                .iter()
+                .map(|v| ([v.location.x, v.location.y], 0.0))
+                .collect();
+            emit_bulge_polyline(layer, &pts, poly.is_closed(), xform, out);
+        }
+        EntityType::Polyline3D(poly) => {
+            let layer = resolve_layer(&poly.common.layer, parent_layer);
+            let pts: Vec<([f64; 2], f64)> = poly
+                .vertices
+                .iter()
+                .map(|v| ([v.position.x, v.position.y], 0.0))
+                .collect();
+            emit_bulge_polyline(layer, &pts, poly.flags.closed, xform, out);
+        }
+        EntityType::Circle(c) => {
+            if c.radius > 1e-6 {
+                let layer = resolve_layer(&c.common.layer, parent_layer);
+                emit_arc(
+                    layer,
+                    [c.center.x, c.center.y],
+                    c.radius,
+                    0.0,
+                    TAU,
+                    32,
+                    xform,
+                    out,
+                );
+            }
+        }
+        EntityType::Arc(a) => {
+            if a.radius > 1e-6 {
+                let layer = resolve_layer(&a.common.layer, parent_layer);
+                let mut sweep = a.end_angle - a.start_angle;
+                while sweep <= 0.0 {
+                    sweep += TAU;
+                }
+                if sweep > TAU {
+                    sweep = TAU;
+                }
+                let steps = ((sweep.to_degrees() / 10.0).ceil() as usize).clamp(4, 36);
+                emit_arc(
+                    layer,
+                    [a.center.x, a.center.y],
+                    a.radius,
+                    a.start_angle,
+                    a.start_angle + sweep,
+                    steps,
+                    xform,
+                    out,
+                );
+            }
+        }
+        EntityType::Ellipse(e) => {
+            let rx = e.major_axis.x.hypot(e.major_axis.y);
+            if rx > 1e-6 {
+                let layer = resolve_layer(&e.common.layer, parent_layer);
+                let ratio = e.minor_axis_ratio.abs().max(1e-4);
+                let mx = e.major_axis.x;
+                let my = e.major_axis.y;
+                // Minor axis is perpendicular to major axis scaled by ratio
+                let nx = -my * ratio;
+                let ny = mx * ratio;
+                let mut sweep = e.end_parameter - e.start_parameter;
+                while sweep <= 1e-6 {
+                    sweep += TAU;
+                }
+                if sweep > TAU {
+                    sweep = TAU;
+                }
+                let steps = ((sweep.to_degrees() / 10.0).ceil() as usize).clamp(8, 48);
+                let eval = |t: f64| {
+                    let (st, ct) = t.sin_cos();
+                    [e.center.x + mx * ct + nx * st, e.center.y + my * ct + ny * st]
+                };
+                let mut prev = eval(e.start_parameter);
+                for s in 1..=steps {
+                    let t = e.start_parameter + sweep * (s as f64 / steps as f64);
+                    let next = eval(t);
+                    push_seg(layer, prev, next, xform, out);
+                    prev = next;
+                }
+            }
+        }
+        EntityType::Spline(sp) => {
+            let layer = resolve_layer(&sp.common.layer, parent_layer);
+            emit_spline(layer, sp, xform, out);
+        }
+        EntityType::Solid(s) => {
+            let layer = resolve_layer(&s.common.layer, parent_layer);
+            let pts = [
+                [s.first_corner.x, s.first_corner.y],
+                [s.second_corner.x, s.second_corner.y],
+                [s.fourth_corner.x, s.fourth_corner.y],
+                [s.third_corner.x, s.third_corner.y],
+            ];
+            for i in 0..4 {
+                let a = pts[i];
+                let b = pts[(i + 1) % 4];
+                if (a[0] - b[0]).hypot(a[1] - b[1]) > 1e-6 {
+                    push_seg(layer, a, b, xform, out);
+                }
+            }
+        }
+        EntityType::Face3D(f) => {
+            let layer = resolve_layer(&f.common.layer, parent_layer);
+            let pts = [
+                [f.first_corner.x, f.first_corner.y],
+                [f.second_corner.x, f.second_corner.y],
+                [f.third_corner.x, f.third_corner.y],
+                [f.fourth_corner.x, f.fourth_corner.y],
+            ];
+            for i in 0..4 {
+                let a = pts[i];
+                let b = pts[(i + 1) % 4];
+                if (a[0] - b[0]).hypot(a[1] - b[1]) > 1e-6 {
+                    push_seg(layer, a, b, xform, out);
+                }
+            }
+        }
+        EntityType::Insert(ins) => {
+            let Some(block_rec) = doc.block_records.get(&ins.block_name) else {
+                return;
+            };
+            let eff_parent = resolve_layer(&ins.common.layer, parent_layer);
+            let base = [block_rec.base_point.x, block_rec.base_point.y];
+            let sx = ins.x_scale();
+            let sy = ins.y_scale();
+            let (sin_r, cos_r) = ins.rotation.sin_cos();
+            let cols = ins.column_count.max(1) as usize;
+            let rows = ins.row_count.max(1) as usize;
+
+            for r in 0..rows {
+                for c in 0..cols {
+                    let ox = c as f64 * ins.column_spacing;
+                    let oy = r as f64 * ins.row_spacing;
+                    let px = ins.insert_point.x + ox * cos_r - oy * sin_r;
+                    let py = ins.insert_point.y + ox * sin_r + oy * cos_r;
+                    let child_xform = |pt: [f64; 2]| {
                         let lx = (pt[0] - base[0]) * sx;
                         let ly = (pt[1] - base[1]) * sy;
-                        let rx = lx * c - ly * s + px;
-                        let ry = lx * s + ly * c + py;
+                        let rx = lx * cos_r - ly * sin_r + px;
+                        let ry = lx * sin_r + ly * cos_r + py;
                         xform([rx, ry])
                     };
-                    flatten_entities(
-                        &blk.entities,
-                        blocks,
-                        Some(eff_parent),
-                        &child_xform,
-                        depth + 1,
-                        out,
-                    );
+                    for child in doc.entities_in_block(&ins.block_name) {
+                        emit_entity(doc, child, Some(eff_parent), &child_xform, depth + 1, out);
+                    }
                 }
             }
         }
+        _ => {}
     }
 }
 
-fn parse_one_entity(pairs: &[(i32, &str)], i: &mut usize, out: &mut Vec<RawEntity>) {
-    let n = pairs.len();
-    if *i >= n || pairs[*i].0 != 0 {
-        *i += 1;
-        return;
-    }
-    let kind = pairs[*i].1;
-    *i += 1;
-
-    match kind {
-        "LINE" => {
-            let mut layer = "0".to_string();
-            let mut a = [0.0f32; 2];
-            let mut b = [0.0f32; 2];
-            while *i < n && pairs[*i].0 != 0 {
-                match pairs[*i].0 {
-                    8 => layer = pairs[*i].1.to_string(),
-                    10 => a[0] = pairs[*i].1.parse().unwrap_or(0.0),
-                    20 => a[1] = pairs[*i].1.parse().unwrap_or(0.0),
-                    11 => b[0] = pairs[*i].1.parse().unwrap_or(0.0),
-                    21 => b[1] = pairs[*i].1.parse().unwrap_or(0.0),
-                    _ => {}
-                }
-                *i += 1;
-            }
-            out.push(RawEntity::Seg { layer, a, b });
-        }
-        "LWPOLYLINE" => {
-            let mut layer = "0".to_string();
-            let mut closed = false;
-            let mut pts: Vec<[f32; 2]> = Vec::new();
-            let mut cur_x: Option<f32> = None;
-            while *i < n && pairs[*i].0 != 0 {
-                match pairs[*i].0 {
-                    8 => layer = pairs[*i].1.to_string(),
-                    70 => {
-                        let flags: i32 = pairs[*i].1.parse().unwrap_or(0);
-                        closed = (flags & 1) != 0;
-                    }
-                    10 => {
-                        cur_x = pairs[*i].1.parse().ok();
-                    }
-                    20 => {
-                        if let (Some(x), Ok(y)) = (cur_x.take(), pairs[*i].1.parse::<f32>()) {
-                            pts.push([x, y]);
-                        }
-                    }
-                    _ => {}
-                }
-                *i += 1;
-            }
-            push_polyline_segments(&layer, &pts, closed, out);
-        }
-        "POLYLINE" => {
-            let mut layer = "0".to_string();
-            let mut closed = false;
-            while *i < n && pairs[*i].0 != 0 {
-                match pairs[*i].0 {
-                    8 => layer = pairs[*i].1.to_string(),
-                    70 => {
-                        let flags: i32 = pairs[*i].1.parse().unwrap_or(0);
-                        closed = (flags & 1) != 0;
-                    }
-                    _ => {}
-                }
-                *i += 1;
-            }
-            let mut pts: Vec<[f32; 2]> = Vec::new();
-            while *i < n && pairs[*i].0 == 0 {
-                let sub = pairs[*i].1;
-                *i += 1;
-                if sub == "SEQEND" {
-                    while *i < n && pairs[*i].0 != 0 {
-                        *i += 1;
-                    }
-                    break;
-                } else if sub == "VERTEX" {
-                    let mut x = 0.0f32;
-                    let mut y = 0.0f32;
-                    let mut has_xy = false;
-                    while *i < n && pairs[*i].0 != 0 {
-                        match pairs[*i].0 {
-                            10 => {
-                                x = pairs[*i].1.parse().unwrap_or(0.0);
-                                has_xy = true;
-                            }
-                            20 => y = pairs[*i].1.parse().unwrap_or(0.0),
-                            _ => {}
-                        }
-                        *i += 1;
-                    }
-                    if has_xy {
-                        pts.push([x, y]);
-                    }
-                } else {
-                    while *i < n && pairs[*i].0 != 0 {
-                        *i += 1;
-                    }
-                }
-            }
-            push_polyline_segments(&layer, &pts, closed, out);
-        }
-        "CIRCLE" => {
-            let mut layer = "0".to_string();
-            let mut center = [0.0f32; 2];
-            let mut r = 0.0f32;
-            while *i < n && pairs[*i].0 != 0 {
-                match pairs[*i].0 {
-                    8 => layer = pairs[*i].1.to_string(),
-                    10 => center[0] = pairs[*i].1.parse().unwrap_or(0.0),
-                    20 => center[1] = pairs[*i].1.parse().unwrap_or(0.0),
-                    40 => r = pairs[*i].1.parse().unwrap_or(0.0),
-                    _ => {}
-                }
-                *i += 1;
-            }
-            if r > 1e-5 {
-                push_arc_segments(&layer, center, r, 0.0, 360.0, 28, out);
-            }
-        }
-        "ARC" => {
-            let mut layer = "0".to_string();
-            let mut center = [0.0f32; 2];
-            let mut r = 0.0f32;
-            let mut a0 = 0.0f32;
-            let mut a1 = 360.0f32;
-            while *i < n && pairs[*i].0 != 0 {
-                match pairs[*i].0 {
-                    8 => layer = pairs[*i].1.to_string(),
-                    10 => center[0] = pairs[*i].1.parse().unwrap_or(0.0),
-                    20 => center[1] = pairs[*i].1.parse().unwrap_or(0.0),
-                    40 => r = pairs[*i].1.parse().unwrap_or(0.0),
-                    50 => a0 = pairs[*i].1.parse().unwrap_or(0.0),
-                    51 => a1 = pairs[*i].1.parse().unwrap_or(360.0),
-                    _ => {}
-                }
-                *i += 1;
-            }
-            if r > 1e-5 {
-                let mut sweep = a1 - a0;
-                if sweep <= 0.0 {
-                    sweep += 360.0;
-                }
-                let steps = ((sweep / 12.0).ceil() as usize).clamp(4, 32);
-                push_arc_segments(&layer, center, r, a0, a0 + sweep, steps, out);
-            }
-        }
-        "INSERT" => {
-            let mut layer = "0".to_string();
-            let mut block = String::new();
-            let mut pos = [0.0f32; 2];
-            let mut scale = [1.0f32, 1.0];
-            let mut rot_deg = 0.0f32;
-            while *i < n && pairs[*i].0 != 0 {
-                match pairs[*i].0 {
-                    8 => layer = pairs[*i].1.to_string(),
-                    2 => block = pairs[*i].1.to_string(),
-                    10 => pos[0] = pairs[*i].1.parse().unwrap_or(0.0),
-                    20 => pos[1] = pairs[*i].1.parse().unwrap_or(0.0),
-                    41 => scale[0] = pairs[*i].1.parse().unwrap_or(1.0),
-                    42 => scale[1] = pairs[*i].1.parse().unwrap_or(1.0),
-                    50 => rot_deg = pairs[*i].1.parse().unwrap_or(0.0),
-                    _ => {}
-                }
-                *i += 1;
-            }
-            if !block.is_empty() {
-                out.push(RawEntity::Insert {
-                    layer,
-                    block,
-                    pos,
-                    scale,
-                    rot_deg,
-                });
-            }
-        }
-        _ => {
-            while *i < n && pairs[*i].0 != 0 {
-                *i += 1;
-            }
-        }
-    }
-}
-
-fn push_polyline_segments(layer: &str, pts: &[[f32; 2]], closed: bool, out: &mut Vec<RawEntity>) {
-    if pts.len() < 2 {
-        return;
-    }
-    for w in pts.windows(2) {
-        out.push(RawEntity::Seg {
-            layer: layer.to_string(),
-            a: w[0],
-            b: w[1],
-        });
-    }
-    if closed {
-        out.push(RawEntity::Seg {
-            layer: layer.to_string(),
-            a: *pts.last().unwrap(),
-            b: pts[0],
-        });
-    }
-}
-
-fn push_arc_segments(
+fn emit_bulge_polyline(
     layer: &str,
-    center: [f32; 2],
-    r: f32,
-    start_deg: f32,
-    end_deg: f32,
-    steps: usize,
-    out: &mut Vec<RawEntity>,
+    pts: &[([f64; 2], f64)],
+    closed: bool,
+    xform: &dyn Fn([f64; 2]) -> [f64; 2],
+    out: &mut HashMap<String, Vec<Seg2D>>,
 ) {
-    let mut prev = {
-        let rad = start_deg.to_radians();
-        [center[0] + r * rad.cos(), center[1] + r * rad.sin()]
-    };
+    let n = pts.len();
+    if n < 2 {
+        return;
+    }
+    let count = if closed { n } else { n - 1 };
+    for i in 0..count {
+        let (a, bulge) = pts[i];
+        let (b, _) = pts[(i + 1) % n];
+        if bulge.abs() < 1e-6 {
+            push_seg(layer, a, b, xform, out);
+        } else {
+            emit_bulge_arc(layer, a, b, bulge, xform, out);
+        }
+    }
+}
+
+/// Tessellate a DXF/DWG polyline bulge segment (`bulge = tan(included_angle / 4)`).
+fn emit_bulge_arc(
+    layer: &str,
+    a: [f64; 2],
+    b: [f64; 2],
+    bulge: f64,
+    xform: &dyn Fn([f64; 2]) -> [f64; 2],
+    out: &mut HashMap<String, Vec<Seg2D>>,
+) {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let chord = dx.hypot(dy);
+    if chord < 1e-7 {
+        return;
+    }
+    let theta = 4.0 * bulge.atan();
+    let half_theta = 0.5 * theta;
+    let sin_half = half_theta.sin();
+    if sin_half.abs() < 1e-7 {
+        push_seg(layer, a, b, xform, out);
+        return;
+    }
+    let radius = (0.5 * chord / sin_half).abs();
+    let sagitta_offset = (0.5 * chord) * (1.0 - bulge * bulge) / (2.0 * bulge);
+    let mid_x = 0.5 * (a[0] + b[0]);
+    let mid_y = 0.5 * (a[1] + b[1]);
+    // Unit left normal of chord a -> b
+    let nx = -dy / chord;
+    let ny = dx / chord;
+    let cx = mid_x + nx * sagitta_offset;
+    let cy = mid_y + ny * sagitta_offset;
+
+    let start_ang = (a[1] - cy).atan2(a[0] - cx);
+    let steps = ((theta.abs().to_degrees() / 12.0).ceil() as usize).clamp(3, 32);
+    emit_arc(layer, [cx, cy], radius, start_ang, start_ang + theta, steps, xform, out);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_arc(
+    layer: &str,
+    center: [f64; 2],
+    radius: f64,
+    start_rad: f64,
+    end_rad: f64,
+    steps: usize,
+    xform: &dyn Fn([f64; 2]) -> [f64; 2],
+    out: &mut HashMap<String, Vec<Seg2D>>,
+) {
+    let mut prev = [
+        center[0] + radius * start_rad.cos(),
+        center[1] + radius * start_rad.sin(),
+    ];
     for s in 1..=steps {
-        let t = s as f32 / steps as f32;
-        let rad = (start_deg + (end_deg - start_deg) * t).to_radians();
-        let next = [center[0] + r * rad.cos(), center[1] + r * rad.sin()];
-        out.push(RawEntity::Seg {
-            layer: layer.to_string(),
-            a: prev,
-            b: next,
-        });
+        let t = s as f64 / steps as f64;
+        let ang = start_rad + (end_rad - start_rad) * t;
+        let next = [center[0] + radius * ang.cos(), center[1] + radius * ang.sin()];
+        push_seg(layer, prev, next, xform, out);
         prev = next;
     }
+}
+
+fn emit_spline(
+    layer: &str,
+    sp: &acadrust::Spline,
+    xform: &dyn Fn([f64; 2]) -> [f64; 2],
+    out: &mut HashMap<String, Vec<Seg2D>>,
+) {
+    let n = sp.control_points.len();
+    let p = sp.degree.max(1) as usize;
+    if n > p && sp.knots.len() > n + p {
+        let t_min = sp.knots[p];
+        let t_max = sp.knots[n];
+        if t_max > t_min {
+            let steps = (n * 6).clamp(16, 128);
+            let mut prev = eval_bspline_2d(&sp.control_points, &sp.knots, p, t_min);
+            for s in 1..=steps {
+                let u = if s == steps {
+                    t_max
+                } else {
+                    t_min + (t_max - t_min) * (s as f64 / steps as f64)
+                };
+                let next = eval_bspline_2d(&sp.control_points, &sp.knots, p, u);
+                push_seg(layer, prev, next, xform, out);
+                prev = next;
+            }
+            return;
+        }
+    }
+    // Fallback to fit_points or control_points polyline
+    let pts = if sp.fit_points.len() >= 2 {
+        &sp.fit_points
+    } else {
+        &sp.control_points
+    };
+    for w in pts.windows(2) {
+        push_seg(layer, [w[0].x, w[0].y], [w[1].x, w[1].y], xform, out);
+    }
+}
+
+fn eval_bspline_2d(
+    ctrl: &[acadrust::Vector3],
+    knots: &[f64],
+    degree: usize,
+    t: f64,
+) -> [f64; 2] {
+    let n = ctrl.len();
+    // Find knot span k such that knots[k] <= t < knots[k + 1]
+    let mut k = degree;
+    if t >= knots[n] {
+        k = n - 1;
+    } else {
+        for i in degree..n {
+            if t >= knots[i] && t < knots[i + 1] {
+                k = i;
+                break;
+            }
+        }
+    }
+    let mut d: Vec<[f64; 2]> = (0..=degree)
+        .map(|j| {
+            let idx = (k + j).saturating_sub(degree).min(n - 1);
+            [ctrl[idx].x, ctrl[idx].y]
+        })
+        .collect();
+
+    for r in 1..=degree {
+        for j in (r..=degree).rev() {
+            let i = k + j - degree;
+            let denom = knots[i + degree + 1 - r] - knots[i];
+            let alpha = if denom.abs() > 1e-12 {
+                (t - knots[i]) / denom
+            } else {
+                0.0
+            };
+            d[j][0] = (1.0 - alpha) * d[j - 1][0] + alpha * d[j][0];
+            d[j][1] = (1.0 - alpha) * d[j - 1][1] + alpha * d[j][1];
+        }
+    }
+    d[degree]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use acadrust::entities::LwVertex;
+    use acadrust::{
+        Circle, DwgWriter, DxfReader, DxfWriter, Ellipse, Layer, Line, LwPolyline, Vector2,
+        Vector3,
+    };
+
+    fn build_sample_theatre_doc() -> CadDocument {
+        let mut doc = CadDocument::new();
+        doc.header.insertion_units = 4; // millimeters
+
+        let mut murs = Layer::new("MURS");
+        murs.color = Color::RED;
+        let _ = doc.layers.add(murs);
+
+        let mut perches = Layer::new("PERCHES");
+        perches.color = Color::from_rgb(65, 205, 215);
+        let _ = doc.layers.add(perches);
+
+        // Closed room LWPOLYLINE (12m x 10m) with one curved bulge side
+        let mut wall = LwPolyline::new();
+        wall.common.layer = "MURS".to_string();
+        wall.is_closed = true;
+        wall.vertices = vec![
+            LwVertex::new(Vector2::new(100_000.0, 200_000.0)),
+            LwVertex::with_bulge(Vector2::new(112_000.0, 200_000.0), 0.5),
+            LwVertex::new(Vector2::new(112_000.0, 210_000.0)),
+            LwVertex::new(Vector2::new(100_000.0, 210_000.0)),
+        ];
+        doc.add_entity(EntityType::LwPolyline(wall)).expect("wall");
+
+        // Pipe line on PERCHES layer
+        let mut pipe = Line::from_coords(101_000.0, 205_000.0, 0.0, 111_000.0, 205_000.0, 0.0);
+        pipe.common.layer = "PERCHES".to_string();
+        doc.add_entity(EntityType::Line(pipe)).expect("pipe");
+
+        // Circle + Ellipse on MURS
+        let mut circle = Circle::new();
+        circle.common.layer = "MURS".to_string();
+        circle.center = Vector3::new(106_000.0, 205_000.0, 0.0);
+        circle.radius = 500.0;
+        doc.add_entity(EntityType::Circle(circle)).expect("circle");
+
+        let mut ell = Ellipse::new();
+        ell.common.layer = "MURS".to_string();
+        ell.center = Vector3::new(106_000.0, 205_000.0, 0.0);
+        ell.major_axis = Vector3::new(1000.0, 0.0, 0.0);
+        ell.minor_axis_ratio = 0.5;
+        doc.add_entity(EntityType::Ellipse(ell)).expect("ellipse");
+
+        doc
+    }
 
     #[test]
-    fn parse_dxf_handles_units_layers_lines_polylines_arcs_and_blocks() {
+    fn dxf_roundtrip_extracts_units_layers_bulges_ellipses_and_blocks() {
+        let doc = build_sample_theatre_doc();
+        let tmp = std::env::temp_dir().join(format!("olc_acadrust_test_{}.dxf", std::process::id()));
+        DxfWriter::new(&doc)
+            .write_to_file(&tmp)
+            .expect("write DXF");
+
+        let plan = load_dxf_or_dwg(&tmp).expect("load DXF via acadrust");
+        let _ = std::fs::remove_file(&tmp);
+
+        assert!((plan.meters_per_unit - 0.001).abs() < 1e-6);
+        assert_eq!(plan.units_label, "mm");
+        assert_eq!(plan.layers.len(), 2);
+
+        let murs = plan.layers.iter().find(|l| l.name == "MURS").unwrap();
+        assert_eq!(murs.color_rgb, Some([255, 0, 0]));
+        // 3 straight wall edges + bulge arc (>= 3) + 32 circle + 36 ellipse segments
+        assert!(murs.segments.len() > 70, "got {} segs", murs.segments.len());
+
+        let perches = plan.layers.iter().find(|l| l.name == "PERCHES").unwrap();
+        assert_eq!(perches.color_rgb, Some([65, 205, 215]));
+        assert_eq!(perches.segments.len(), 1);
+    }
+
+    #[test]
+    fn dxf_blocks_and_insert_inherit_layer_and_transform() {
         let dxf = "\
 0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n\
 0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n\
-0\nLAYER\n2\nMURS\n62\n1\n\
 0\nLAYER\n2\nPERCHES\n62\n4\n\
 0\nENDTAB\n0\nENDSEC\n\
 0\nSECTION\n2\nBLOCKS\n\
@@ -650,31 +651,52 @@ mod tests {
 0\nLINE\n8\n0\n10\n-5000\n20\n0\n11\n5000\n21\n0\n\
 0\nENDBLK\n0\nENDSEC\n\
 0\nSECTION\n2\nENTITIES\n\
-0\nLWPOLYLINE\n8\nMURS\n70\n1\n\
-10\n100000\n20\n200000\n\
-10\n112000\n20\n200000\n\
-10\n112000\n20\n210000\n\
-10\n100000\n20\n210000\n\
-0\nINSERT\n8\nPERCHES\n2\nPIPE_BLK\n10\n106000\n20\n205000\n41\n1\n42\n1\n50\n0\n\
-0\nCIRCLE\n8\nMURS\n10\n106000\n20\n205000\n40\n500\n\
+0\nINSERT\n8\nPERCHES\n2\nPIPE_BLK\n10\n10000\n20\n20000\n41\n1\n42\n1\n50\n0\n\
 0\nENDSEC\n0\nEOF\n";
 
-        let plan = parse_dxf_str(dxf, "theatre.dxf").expect("parse DXF");
-        assert!((plan.meters_per_unit - 0.001).abs() < 1e-6);
+        let doc = DxfReader::from_reader(std::io::Cursor::new(dxf.as_bytes()))
+            .expect("open DXF")
+            .read()
+            .expect("read DXF");
+        let plan = extract_plan_from_document(&doc, "blocks.dxf").expect("extract");
         assert_eq!(plan.units_label, "mm");
-        assert_eq!(plan.layers.len(), 2);
-
-        let murs = plan.layers.iter().find(|l| l.name == "MURS").unwrap();
-        assert_eq!(murs.color_rgb, Some([225, 75, 75]));
-        // 4 polyline walls + 28 circle segments
-        assert_eq!(murs.segments.len(), 32);
-
         let perches = plan.layers.iter().find(|l| l.name == "PERCHES").unwrap();
-        assert_eq!(perches.color_rgb, Some([65, 205, 215]));
         assert_eq!(perches.segments.len(), 1);
-        // Bounding box was 12000 x 10000 centered at (106000, 205000) -> centered pipe is (-5000,0)..(5000,0)
         let (a, b) = perches.segments[0];
         assert!((a[0] - (-5000.0)).abs() < 1e-2 && a[1].abs() < 1e-2);
         assert!((b[0] - 5000.0).abs() < 1e-2 && b[1].abs() < 1e-2);
+    }
+
+    #[test]
+    fn native_dwg_roundtrip_loads_without_external_tools() {
+        let mut doc = CadDocument::new();
+        doc.header.insertion_units = 6; // meters
+
+        let mut layer = Layer::new("STAGE");
+        layer.color = Color::CYAN;
+        let _ = doc.layers.add(layer);
+
+        let mut l1 = Line::from_coords(0.0, 0.0, 0.0, 12.0, 0.0, 0.0);
+        l1.common.layer = "STAGE".to_string();
+        doc.add_entity(EntityType::Line(l1)).expect("l1");
+
+        let mut l2 = Line::from_coords(12.0, 0.0, 0.0, 12.0, 8.0, 0.0);
+        l2.common.layer = "STAGE".to_string();
+        doc.add_entity(EntityType::Line(l2)).expect("l2");
+
+        let tmp = std::env::temp_dir().join(format!("olc_acadrust_test_{}.dwg", std::process::id()));
+        DwgWriter::write_to_file(&tmp, &doc).expect("write native DWG");
+
+        let plan = load_dxf_or_dwg(&tmp).expect("load native DWG via acadrust");
+        let _ = std::fs::remove_file(&tmp);
+
+        assert!((plan.meters_per_unit - 1.0).abs() < 1e-6);
+        assert_eq!(plan.units_label, "m");
+        let stage = plan.layers.iter().find(|l| l.name == "STAGE").unwrap();
+        assert_eq!(stage.segments.len(), 2);
+        // Bounding box [0..12] x [0..8] centered at (6, 4) -> l1 becomes (-6,-4)..(6,-4)
+        let (a, b) = stage.segments[0];
+        assert!((a[0] - (-6.0)).abs() < 1e-3 && (a[1] - (-4.0)).abs() < 1e-3);
+        assert!((b[0] - 6.0).abs() < 1e-3 && (b[1] - (-4.0)).abs() < 1e-3);
     }
 }
