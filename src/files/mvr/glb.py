@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import math
 import struct
@@ -231,7 +232,45 @@ def decode_glb(data: bytes) -> list[DecodedPrimitive]:
 
     if not isinstance(gltf, dict) or not bin_data:
         return []
+    return _decode_gltf_json(gltf, bin_data)
 
+
+def decode_gltf(
+    data: bytes,
+    external_loader: typing.Callable[[str], bytes | None] | None = None,
+) -> list[DecodedPrimitive]:
+    """Decode JSON glTF 2.0 (`.gltf`) bytes with base64 or external `.bin` buffer."""
+    try:
+        gltf = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    if not isinstance(gltf, dict):
+        return []
+
+    buffers = gltf.get("buffers") or []
+    if not buffers or not isinstance(buffers[0], dict):
+        return []
+    uri = str(buffers[0].get("uri") or "")
+    bin_data: bytes | None = None
+    if uri.startswith("data:"):
+        comma = uri.find(",")
+        if comma != -1:
+            try:
+                bin_data = base64.b64decode(uri[comma + 1 :])
+            except ValueError:
+                return []
+    elif uri and external_loader is not None:
+        bin_data = external_loader(uri)
+
+    if not bin_data:
+        return []
+    return _decode_gltf_json(gltf, bin_data)
+
+
+def _decode_gltf_json(
+    gltf: dict[str, typing.Any], bin_data: bytes
+) -> list[DecodedPrimitive]:
+    """Decode parsed glTF 2.0 JSON + primary binary buffer into Z-up primitives."""
     meshes = gltf.get("meshes") or []
     nodes = gltf.get("nodes") or []
     if not meshes:

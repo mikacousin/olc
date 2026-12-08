@@ -34,7 +34,8 @@ from olc.devices.device import (
     compute_focus_point_from_orientation,
 )
 from olc.devices.gdtf import GdtfImporter
-from olc.files.mvr.glb import DecodedPrimitive, decode_glb
+from olc.files.mvr.glb import DecodedPrimitive, decode_glb, decode_gltf
+from olc.files.mvr.mesh3ds import decode_3ds
 from olc.show.lightshow import LightingPipe, PlanLayer, PlotFixture, default_plan_layers
 
 if typing.TYPE_CHECKING:
@@ -179,14 +180,18 @@ class _RawMvrFixture:
     gdtf_mode: str
     universe: int
     address: int
+    addresses: dict[int, tuple[int, int]]
     pos: tuple[float, float, float]
     ori: tuple[float, float, float]
     world_mat: Mat4x3
     focus_uuid: str
     align_dir: tuple[float, float, float] | None
+    gel_name: str
     gel_color: str
     static_gobo: str
     position_name: str
+    function: str
+    unit_number: str
     layer_id: str
     layer_name: str
 
@@ -253,11 +258,18 @@ def _focus_from_alignment(
     return (pos[0] + wx * 5.0, pos[1] + wy * 5.0, max(0.0, pos[2] + wz * 5.0))
 
 
-def _parse_dmx_address(fx_el: ET.Element) -> tuple[int, int]:
-    """Parse first MVR `<Address>` into 1-based `(universe, address)` or `(0, 0)`."""
+def _parse_dmx_addresses(fx_el: ET.Element) -> dict[int, tuple[int, int]]:
+    """Parse MVR `<Address break='N'>` nodes into `{break_num: (universe, addr)}`."""
+    result: dict[int, tuple[int, int]] = {}
     for addr_el in fx_el.findall(".//Address"):
         raw = (addr_el.text or "").strip()
         if not raw:
+            continue
+        try:
+            brk = max(1, int((addr_el.attrib.get("break") or "1").strip()))
+        except ValueError:
+            brk = 1
+        if brk in result:
             continue
         if "." in raw:
             parts = raw.split(".", 1)
@@ -265,7 +277,7 @@ def _parse_dmx_address(fx_el: ET.Element) -> tuple[int, int]:
                 u = int(parts[0])
                 a = int(parts[1])
                 if u > 0 and 1 <= a <= 512:
-                    return (u, a)
+                    result[brk] = (u, a)
             except ValueError:
                 continue
         else:
@@ -276,8 +288,32 @@ def _parse_dmx_address(fx_el: ET.Element) -> tuple[int, int]:
             if abs_addr > 0:
                 u = (abs_addr - 1) // 512 + 1
                 a = (abs_addr - 1) % 512 + 1
-                return (u, a)
-    return (0, 0)
+                result[brk] = (u, a)
+    return result
+
+
+def _parse_dmx_address(fx_el: ET.Element) -> tuple[int, int]:
+    """Parse primary MVR `<Address>` into 1-based `(universe, address)` or `(0, 0)`."""
+    addrs = _parse_dmx_addresses(fx_el)
+    if not addrs:
+        return (0, 0)
+    if 1 in addrs:
+        return addrs[1]
+    return addrs[min(addrs)]
+
+
+def _parse_gel_name(fx_el: ET.Element) -> str:
+    """Extract named gel/filter from `<Filter>` or `<UserData>` if present."""
+    filt = (fx_el.findtext("Filter") or "").strip()
+    if filt:
+        return filt
+    user_data = fx_el.find("UserData")
+    if user_data is not None:
+        for tag in ("Gel", "Color", "Filter"):
+            val = (user_data.findtext(f".//{tag}") or "").strip()
+            if val and "," not in val:
+                return val
+    return ""
 
 
 def _extract_embedded_gdtfs(
@@ -317,8 +353,9 @@ def _build_device_channels(
     mode_name: str,
     universe: int,
     address: int,
+    addresses_by_break: dict[int, tuple[int, int]] | None = None,
 ) -> tuple[list[Channel], str]:
-    """Instantiate DMX channels from `fdef` for `mode_name`."""
+    """Instantiate DMX channels from `fdef` for `mode_name` (supports multi-break)."""
     modes = list(getattr(fdef, "dmx_modes", ()) or ())
     chosen = None
     if mode_name:
@@ -332,11 +369,16 @@ def _build_device_channels(
         return [Channel(ChannelType.INTENSITY, universe, address)], mode_name
     channels: list[Channel] = []
     for ch_def in chosen.channel_defs:
-        addr = (address + ch_def.offset) if (universe > 0 and address > 0) else 0
+        brk = int(getattr(ch_def, "dmx_break", 1) or 1)
+        if addresses_by_break and brk in addresses_by_break:
+            u, base_a = addresses_by_break[brk]
+        else:
+            u, base_a = universe, address
+        addr = (base_a + ch_def.offset) if (u > 0 and base_a > 0) else 0
         channels.append(
             Channel(
                 channel_type=ch_def.channel_type,
-                universe=universe if addr > 0 else 0,
+                universe=u if addr > 0 else 0,
                 address=addr,
                 default_value=ch_def.default_value,
                 label=ch_def.label,
@@ -375,8 +417,62 @@ _SKIP_SCENERY_LAYERS = frozenset(
         "traits_de_construction",
         "points focus",
         "points_focus",
+        "dimensions",
+        "dimension",
+        "legend",
+        "annotations",
+        "annotation",
+        "focus points",
+        "focus_points",
+        "construction",
+        "construction lines",
+        "title block",
+        "title_block",
     }
 )
+
+
+def _decode_geometry_file(
+    zf: zipfile.ZipFile,
+    zip_lookup: dict[str, str],
+    fn: str,
+    cache: dict[str, list[DecodedPrimitive]],
+) -> list[DecodedPrimitive]:
+    """Decode `.glb`, `.gltf`, or `.3ds` geometry embedded in an MVR ZIP archive."""
+    low = fn.lower()
+    if not low.endswith((".glb", ".gltf", ".3ds")):
+        return []
+    zip_key = zip_lookup.get(low) or zip_lookup.get(pathlib.Path(fn).name.lower())
+    if zip_key is None:
+        return []
+    cached = cache.get(zip_key)
+    if cached is not None:
+        return cached
+    try:
+        raw = zf.read(zip_key)
+        if low.endswith(".glb"):
+            prims = decode_glb(raw)
+        elif low.endswith(".3ds"):
+            prims = decode_3ds(raw)
+        else:
+            parent_dir = pathlib.PurePosixPath(zip_key).parent
+
+            def _load_ext(uri: str) -> bytes | None:
+                cand1 = str(parent_dir / uri).lower()
+                cand2 = uri.lower()
+                cand3 = pathlib.Path(uri).name.lower()
+                ext_key = (
+                    zip_lookup.get(cand1)
+                    or zip_lookup.get(cand2)
+                    or zip_lookup.get(cand3)
+                )
+                return zf.read(ext_key) if ext_key else None
+
+            prims = decode_gltf(raw, external_loader=_load_ext)
+    except Exception:  # pylint: disable=broad-exception-caught
+        prims = []
+    cache[zip_key] = prims
+    return prims
 
 
 def _is_annotation_layer(name: str) -> bool:
@@ -487,20 +583,7 @@ def _build_merged_scenery(
         if _is_annotation_layer(ob.layer_name):
             continue
         for geom_mat, fn in ob.geoms:
-            if not fn.lower().endswith(".glb"):
-                continue
-            zip_key = zip_lookup.get(fn.lower()) or zip_lookup.get(
-                pathlib.Path(fn).name.lower()
-            )
-            if zip_key is None:
-                continue
-            prims = glb_cache.get(zip_key)
-            if prims is None:
-                try:
-                    prims = decode_glb(zf.read(zip_key))
-                except Exception:  # pylint: disable=broad-exception-caught
-                    prims = []
-                glb_cache[zip_key] = prims
+            prims = _decode_geometry_file(zf, zip_lookup, fn, glb_cache)
             for prim in prims:
                 tri_cnt = len(prim.indices) // 3
                 if tri_cnt == 0:
@@ -548,6 +631,7 @@ def _build_truss_pipes(
 ) -> list[dict[str, typing.Any]]:
     """Convert MVR `<Truss>` / `<Support>` nodes into oriented `LightingPipe` dicts."""
     zip_lookup = {name.lower(): name for name in zf.namelist()}
+    geom_cache: dict[str, list[DecodedPrimitive]] = {}
     out: list[dict[str, typing.Any]] = []
     for idx, tr in enumerate(trusses, start=1):
         pos, _ = matrix_to_pos_ori(tr.mat)
@@ -557,14 +641,7 @@ def _build_truss_pipes(
         # Collect world vertices to find principal axis along the truss's local u/v/w
         pts: list[list[float]] = []
         for geom_mat, fn in tr.geoms:
-            if not fn.lower().endswith(".glb"):
-                continue
-            zip_key = zip_lookup.get(fn.lower()) or zip_lookup.get(
-                pathlib.Path(fn).name.lower()
-            )
-            if zip_key is None:
-                continue
-            for prim in decode_glb(zf.read(zip_key)):
+            for prim in _decode_geometry_file(zf, zip_lookup, fn, geom_cache):
                 for v in prim.vertices:
                     pts.append(_apply_mvr_mat_to_point(geom_mat, v, dx, dy))
 
@@ -647,9 +724,10 @@ def parse_mvr_archive(
         root = ET.fromstring(zf.read(xml_name))
         gdtf_map = _extract_embedded_gdtfs(zf)
 
-        # Index AUXData: Symdefs (reusable geometry) and Positions (rigging groups)
+        # Index AUXData: Symdefs, Positions (rigging groups), and Classes
         symdefs: dict[str, ET.Element] = {}
         positions_by_uuid: dict[str, str] = {}
+        classes_by_uuid: dict[str, str] = {}
         aux_el = root.find(".//AUXData")
         if aux_el is not None:
             for sd in aux_el.findall("Symdef"):
@@ -661,6 +739,11 @@ def parse_mvr_archive(
                 pname = (pos_el.attrib.get("name") or "").strip()
                 if uid and pname:
                     positions_by_uuid[uid] = pname
+            for cls_el in aux_el.findall("Class"):
+                uid = (cls_el.attrib.get("uuid") or "").strip().lower()
+                cname = (cls_el.attrib.get("name") or "").strip()
+                if uid and cname:
+                    classes_by_uuid[uid] = cname
 
         focus_points: dict[str, tuple[float, float, float]] = {}
         raw_fixtures: list[_RawMvrFixture] = []
@@ -738,12 +821,32 @@ def parse_mvr_archive(
                 focus_uid = (el.findtext("Focus") or "").strip().lower()
                 pos_uid = (el.findtext("Position") or "").strip().lower()
                 pos_name = positions_by_uuid.get(pos_uid, "")
+                class_uid = (el.findtext("Classing") or "").strip().lower()
+                class_name = classes_by_uuid.get(class_uid, "")
+                fn_name = (el.findtext("Function") or "").strip()
+                unit_num = (el.findtext("UnitNumber") or "").strip() or (
+                    el.findtext("CustomId") or ""
+                ).strip()
+                eff_layer_id = layer_id
+                eff_layer_name = layer_name
+                if class_name and layer_name.strip().lower() in ("", "mvr", "lighting"):
+                    eff_layer_name = class_name
+                    eff_layer_id = _slugify_layer(class_name)
+                if not pos_name and class_name:
+                    pos_name = class_name
+                gel_name = _parse_gel_name(el)
                 gel_hex = cie_xyy_to_hex(el.findtext("Color"))
                 gobo_val = (el.findtext("Gobo") or "").strip()
                 align_dir = _parse_alignment_dir(el)
-                universe, address = _parse_dmx_address(el)
+                addresses_map = _parse_dmx_addresses(el)
+                if 1 in addresses_map:
+                    universe, address = addresses_map[1]
+                elif addresses_map:
+                    universe, address = addresses_map[min(addresses_map)]
+                else:
+                    universe, address = (0, 0)
                 pos, ori = matrix_to_pos_ori(world_mat)
-                used_layers[layer_id] = (layer_name, layer_uuid)
+                used_layers[eff_layer_id] = (eff_layer_name, layer_uuid)
                 raw_fixtures.append(
                     _RawMvrFixture(
                         uuid=fx_uuid,
@@ -754,16 +857,20 @@ def parse_mvr_archive(
                         gdtf_mode=mode,
                         universe=universe,
                         address=address,
+                        addresses=addresses_map,
                         pos=pos,
                         ori=ori,
                         world_mat=world_mat,
                         focus_uuid=focus_uid,
                         align_dir=align_dir,
+                        gel_name=gel_name,
                         gel_color=gel_hex,
                         static_gobo=gobo_val,
                         position_name=pos_name,
-                        layer_id=layer_id,
-                        layer_name=layer_name,
+                        function=fn_name,
+                        unit_number=unit_num,
+                        layer_id=eff_layer_id,
+                        layer_name=eff_layer_name,
                     )
                 )
                 # Also traverse Fixture/ChildList (attached sub-fixtures / accessories)
@@ -837,6 +944,7 @@ def parse_mvr_archive(
     fallback_dimmer = create_dimmer_definition()
     devices_dict: dict[int, dict[str, typing.Any]] = {}
     plot_fixtures_list: list[dict[str, typing.Any]] = []
+    function_channels: dict[str, list[int]] = {}
     seen_ids: set[int] = set()
 
     for rf in raw_fixtures:
@@ -873,11 +981,14 @@ def parse_mvr_archive(
         if not is_multipatch and eff_fid > 0 and eff_fid not in seen_ids:
             seen_ids.add(eff_fid)
             channels, mode_name = _build_device_channels(
-                fdef, rf.gdtf_mode, rf.universe, rf.address
+                fdef, rf.gdtf_mode, rf.universe, rf.address, rf.addresses
             )
+            dev_label = rf.name
+            if rf.unit_number and rf.name.strip().lower() in ("", "fixture"):
+                dev_label = f"{model} #{rf.unit_number}"
             dev = LightingDevice(
                 fixture_id=eff_fid,
-                label=rf.name,
+                label=dev_label,
                 fixture_type=ftype,
                 channels=channels,
                 group=rf.position_name,
@@ -894,13 +1005,20 @@ def parse_mvr_archive(
                 luminous_flux=flux,
                 beam_ratio=beam_ratio,
                 static_gobo=rf.static_gobo,
+                gel=rf.gel_name,
                 gel_color=rf.gel_color,
                 layer=rf.layer_id,
                 mvr_uuid=rf.uuid,
             )
             devices_dict[eff_fid] = dev.to_dict()
+            if rf.function:
+                fn_list = function_channels.setdefault(rf.function, [])
+                if eff_fid not in fn_list:
+                    fn_list.append(eff_fid)
         else:
             lbl = f"#{eff_fid} {rf.name}" if eff_fid > 0 else rf.name
+            if rf.unit_number and rf.name.strip().lower() in ("", "fixture"):
+                lbl = f"{model} #{rf.unit_number}"
             pf = PlotFixture(
                 label=lbl,
                 manufacturer=mfr,
@@ -916,16 +1034,24 @@ def parse_mvr_archive(
                 beam_angle_max=beam_max,
                 beam_ratio=beam_ratio,
                 static_gobo=rf.static_gobo,
+                gel=rf.gel_name,
                 gel_color=rf.gel_color,
                 layer=rf.layer_id,
                 mvr_uuid=rf.uuid,
             )
             plot_fixtures_list.append(pf.to_dict())
 
+    groups_dict: dict[float, dict[str, typing.Any]] = {
+        float(idx): {"channels": chs, "label": fn_name}
+        for idx, (fn_name, chs) in enumerate(function_channels.items(), start=1)
+        if chs
+    }
+
     return {
         "fixture_definitions": [fd.to_dict() for fd in unique_fdefs.values()],
         "plan_layers": [layer.to_dict() for layer in layers_out],
         "devices": devices_dict,
+        "groups": groups_dict,
         "plot_fixtures": plot_fixtures_list,
         "lighting_pipes": lighting_pipes_list,
         "scenery": scenery_meshes,
@@ -933,6 +1059,7 @@ def parse_mvr_archive(
             "total_fixtures": len(raw_fixtures),
             "patched_devices": len(devices_dict),
             "plot_fixtures": len(plot_fixtures_list),
+            "group_count": len(groups_dict),
             "gdtf_count": len(unique_fdefs),
             "layer_count": len(used_layers),
             "lighting_pipes": len(lighting_pipes_list),
@@ -965,11 +1092,22 @@ def import_mvr_into_lightshow(
     pd.data["plot_fixtures"] = parsed_dict["plot_fixtures"]
     pd.data["lighting_pipes"] = parsed_dict["lighting_pipes"]
     pd.data["scenery"] = parsed_dict["scenery"]
+    # Append MVR Function groups after existing show groups to avoid overwriting them
+    raw_groups = parsed_dict.get("groups") or {}
+    if raw_groups:
+        existing_nums = [int(g.index) for g in lightshow.groups]
+        next_grp = (max(existing_nums) if existing_nums else 0) + 1
+        shifted: dict[float, dict[str, typing.Any]] = {}
+        for _, gdata in sorted(raw_groups.items()):
+            shifted[float(next_grp)] = gdata
+            next_grp += 1
+        pd.data["groups"] = shifted
     pd.import_plan_layers()
     pd.import_lighting_pipes()
     pd.import_scenery()
     pd.import_plot_fixtures()
     pd.import_patch()
+    pd.import_groups()
     return dict(parsed_dict["summary"])
 
 
@@ -996,6 +1134,7 @@ class MvrParser:
         data["fixture_definitions"] = parsed["fixture_definitions"]
         data["plan_layers"] = parsed["plan_layers"]
         data["devices"] = parsed["devices"]
+        data["groups"] = parsed["groups"]
         data["plot_fixtures"] = parsed["plot_fixtures"]
         data["lighting_pipes"] = parsed["lighting_pipes"]
         data["scenery"] = parsed["scenery"]

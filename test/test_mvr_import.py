@@ -371,3 +371,267 @@ def test_mvr_16_symdef_multipatch_position_alignment_gobo_and_uuid(
         if layer.id == "stage" or layer.mvr_uuid == "LAY-1"
     )
     assert stage_layer is not None
+
+
+def _make_minimal_3ds(
+    verts_mm: list[tuple[float, float, float]],
+    faces: list[tuple[int, int, int]],
+    rgb: tuple[int, int, int] = (200, 100, 50),
+    mat_name: str = "Steel",
+) -> bytes:
+    """Build a minimal valid binary `.3ds` mesh buffer."""
+    import struct  # pylint: disable=import-outside-toplevel
+
+    def _chunk(cid: int, payload: bytes) -> bytes:
+        return struct.pack("<HI", cid, 6 + len(payload)) + payload
+
+    # Material chunk
+    rgb_c = _chunk(0x0011, struct.pack("<BBB", *rgb))
+    diff_c = _chunk(0xA020, rgb_c)
+    mname_c = _chunk(0xA000, mat_name.encode("ascii") + b"\x00")
+    mat_c = _chunk(0xAFFF, mname_c + diff_c)
+
+    # Vertices + Faces + Material group
+    v_payload = struct.pack("<H", len(verts_mm)) + b"".join(
+        struct.pack("<fff", *v) for v in verts_mm
+    )
+    v_c = _chunk(0x4110, v_payload)
+    mg_payload = (
+        mat_name.encode("ascii")
+        + b"\x00"
+        + struct.pack("<H", len(faces))
+        + b"".join(struct.pack("<H", i) for i in range(len(faces)))
+    )
+    mg_c = _chunk(0x4130, mg_payload)
+    f_payload = (
+        struct.pack("<H", len(faces))
+        + b"".join(struct.pack("<HHHH", a, b, c, 0) for a, b, c in faces)
+        + mg_c
+    )
+    f_c = _chunk(0x4120, f_payload)
+    tri_c = _chunk(0x4100, v_c + f_c)
+    obj_c = _chunk(0x4000, b"MeshObj\x00" + tri_c)
+    ed_c = _chunk(0x3D3D, mat_c + obj_c)
+    return _chunk(0x4D4D, ed_c)
+
+
+def test_decode_3ds_and_import_scenery_and_truss(tmp_path: pathlib.Path) -> None:
+    """3DS meshes decode to meters with material colors for scenery and trusses."""
+    from olc.files.mvr.mesh3ds import decode_3ds  # pylint: disable=import-outside-toplevel
+    from olc.files.mvr.parser import parse_mvr_archive  # pylint: disable=import-outside-toplevel
+
+    raw_3ds = _make_minimal_3ds(
+        verts_mm=[(-3000.0, 0.0, 0.0), (3000.0, 0.0, 0.0), (0.0, 1000.0, 0.0)],
+        faces=[(0, 1, 2)],
+        rgb=(255, 128, 0),
+    )
+    prims = decode_3ds(raw_3ds)
+    assert len(prims) == 1
+    assert prims[0].vertices[0] == pytest.approx((-3.0, 0.0, 0.0))
+    assert prims[0].vertices[1] == pytest.approx((3.0, 0.0, 0.0))
+    assert prims[0].color[0] == pytest.approx(1.0, abs=0.01)
+    assert prims[0].color[1] == pytest.approx(0.5, abs=0.02)
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer name="Scenery3DS">
+        <ChildList>
+          <SceneObject name="Deck">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,0}</Matrix>
+            <Geometries><Geometry3D fileName="deck.3ds"/></Geometries>
+          </SceneObject>
+          <Truss uuid="TR-3DS" name="Bridge 1">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,2000,6000}</Matrix>
+            <Geometries><Geometry3D fileName="deck.3ds"/></Geometries>
+          </Truss>
+        </ChildList>
+      </Layer>
+      <Layer name="Dimensions">
+        <ChildList>
+          <SceneObject name="DimText">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,0}</Matrix>
+            <Geometries><Geometry3D fileName="deck.3ds"/></Geometries>
+          </SceneObject>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "scene3ds.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+        mz.writestr("deck.3ds", raw_3ds)
+
+    parsed = parse_mvr_archive(mvr_path, recenter_xy=False, include_scenery=True)
+    # Dimensions layer skipped; only Scenery3DS kept
+    assert parsed["summary"]["scenery_meshes"] == 1
+    assert parsed["summary"]["scenery_triangles"] == 1
+    # Truss pipe extracted from 3DS span [-3..+3]m at Y=2m, Z=6m
+    assert len(parsed["lighting_pipes"]) == 1
+    pipe = parsed["lighting_pipes"][0]
+    assert pipe["name"] == "Bridge 1"
+    assert pipe["x_min"] == pytest.approx(-3.0, abs=0.05)
+    assert pipe["x_max"] == pytest.approx(3.0, abs=0.05)
+    assert pipe["z"] == pytest.approx(6.0, abs=0.05)
+
+
+def test_decode_gltf_base64_and_external_bin_in_mvr(tmp_path: pathlib.Path) -> None:
+    """Both base64-embedded and external `.bin` `.gltf` meshes decode in MVR."""
+    import base64  # pylint: disable=import-outside-toplevel
+    import json  # pylint: disable=import-outside-toplevel
+    import struct  # pylint: disable=import-outside-toplevel
+
+    from olc.files.mvr.glb import decode_gltf  # pylint: disable=import-outside-toplevel
+    from olc.files.mvr.parser import parse_mvr_archive  # pylint: disable=import-outside-toplevel
+
+    bin_blob = struct.pack(
+        "<9f3H",
+        0.0,
+        0.0,
+        0.0,
+        2.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -2.0,
+        0,
+        1,
+        2,
+    )
+    b64 = base64.b64encode(bin_blob).decode("ascii")
+    gltf_doc = {
+        "asset": {"version": "2.0"},
+        "buffers": [
+            {
+                "uri": f"data:application/octet-stream;base64,{b64}",
+                "byteLength": len(bin_blob),
+            }
+        ],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 36, "byteLength": 6},
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+            {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"},
+        ],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+    }
+    prims = decode_gltf(json.dumps(gltf_doc).encode("utf-8"))
+    assert len(prims) == 1
+    assert len(prims[0].vertices) == 3
+
+    # External .bin inside MVR archive
+    gltf_ext = dict(gltf_doc)
+    gltf_ext["buffers"] = [{"uri": "mesh.bin", "byteLength": len(bin_blob)}]
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer name="Stage">
+        <ChildList>
+          <SceneObject name="Floor">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,0}</Matrix>
+            <Geometries><Geometry3D fileName="floor.gltf"/></Geometries>
+          </SceneObject>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "gltf_ext.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+        mz.writestr("floor.gltf", json.dumps(gltf_ext))
+        mz.writestr("mesh.bin", bin_blob)
+
+    parsed = parse_mvr_archive(mvr_path, recenter_xy=False, include_scenery=True)
+    assert parsed["summary"]["scenery_meshes"] == 1
+    assert parsed["summary"]["scenery_triangles"] == 1
+
+
+def test_mvr16_multibreak_function_groups_classing_unit_and_gel(
+    tmp_path: pathlib.Path,
+) -> None:
+    """MVR 1.6 Function groups, Classing, UnitNumber, Filter gel, and multi-break."""
+    import xml.etree.ElementTree as ET  # pylint: disable=import-outside-toplevel
+
+    from olc.files.mvr.parser import (  # pylint: disable=import-outside-toplevel
+        _parse_dmx_addresses,
+        import_mvr_into_lightshow,
+    )
+    from olc.show.group import Group  # pylint: disable=import-outside-toplevel
+
+    fx_el = ET.fromstring(
+        "<Fixture><Addresses>"
+        '<Address break="1">1.10</Address>'
+        '<Address break="2">2.25</Address>'
+        "</Addresses></Fixture>"
+    )
+    assert _parse_dmx_addresses(fx_el) == {1: (1, 10), 2: (2, 25)}
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <AUXData>
+      <Class uuid="CLS-1" name="Front Wash Class"/>
+    </AUXData>
+    <Layers>
+      <Layer name="MVR">
+        <ChildList>
+          <Fixture uuid="FX-1" name="Fixture">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{-2000,-3000,5000}</Matrix>
+            <FixtureIDNumeric>21</FixtureIDNumeric>
+            <UnitNumber>3</UnitNumber>
+            <Function>Front Wash</Function>
+            <Classing>CLS-1</Classing>
+            <Filter>L201</Filter>
+            <Addresses><Address break="1">1.1</Address></Addresses>
+          </Fixture>
+          <Fixture uuid="FX-2" name="Wash R">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{2000,-3000,5000}</Matrix>
+            <FixtureIDNumeric>22</FixtureIDNumeric>
+            <Function>Front Wash</Function>
+            <Classing>CLS-1</Classing>
+            <UserData><Data provider="Vectorworks"><Gel>R80</Gel></Data></UserData>
+            <Addresses><Address break="1">1.2</Address></Addresses>
+          </Fixture>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "mvr16_meta.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+
+    app = CoreApplication(settings=None)
+    # Pre-existing group 1 must NOT be overwritten
+    app.lightshow.groups.add(Group(1.0, [1], "Existing"))
+
+    summary = import_mvr_into_lightshow(
+        app.lightshow, mvr_path, recenter_xy=False, include_scenery=False
+    )
+    assert summary["group_count"] == 1
+    g1 = app.lightshow.groups.get(1.0)
+    assert g1 is not None
+    assert g1.text == "Existing"
+    g2 = app.lightshow.groups.get(2.0)
+    assert g2 is not None
+    assert g2.text == "Front Wash"
+    assert g2.channels == [21, 22]
+
+    dev21 = app.lightshow.patch.devices[21]
+    assert dev21.gel == "L201"
+    assert "#3" in dev21.label
+    assert dev21.layer == "front_wash_class"
+    assert dev21.group == "Front Wash Class"
+
+    dev22 = app.lightshow.patch.devices[22]
+    assert dev22.gel == "R80"
