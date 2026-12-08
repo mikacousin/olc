@@ -32,6 +32,8 @@ pub struct LoadedDxfPlan {
     /// Recommended `meters_per_unit` from `$INSUNITS` (or heuristic if unitless).
     pub meters_per_unit: f32,
     pub units_label: String,
+    /// Native CAD bounding-box span `[span_x, span_y]` (over visible layers when available).
+    pub span_native: [f32; 2],
     /// Counts of entity types present in model space that were not converted to 2D segments.
     pub skipped_entities: Vec<(String, usize)>,
 }
@@ -221,6 +223,7 @@ pub fn extract_plan_from_document(
         total_segments,
         meters_per_unit,
         units_label,
+        span_native: [span_x, span_y],
         skipped_entities,
     })
 }

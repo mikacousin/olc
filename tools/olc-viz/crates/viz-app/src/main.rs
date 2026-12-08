@@ -1794,6 +1794,43 @@ impl VizApp {
                             // Collapsible DXF/DWG sub-layers panel (toggle individual CAD layers)
                             if let Some(dxf) = self.underlay_rt.dxf_plan().cloned() {
                                 ui.add_space(3.0);
+                                // 1-click CAD unit presets + live world span readout
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new("Units:").small().weak());
+                                    for (lbl, factor) in [
+                                        ("mm", 0.001f32),
+                                        ("cm", 0.01),
+                                        ("m", 1.0),
+                                        ("in", 0.0254),
+                                        ("ft", 0.3048),
+                                    ] {
+                                        let active = (ul.scale_x - factor).abs() / factor < 0.02
+                                            && (ul.scale_y - factor).abs() / factor < 0.02;
+                                        if ui
+                                            .selectable_label(active, egui::RichText::new(lbl).small())
+                                            .on_hover_text(format!(
+                                                "Set underlay scale to 1 CAD unit = 1 {lbl} ({factor} m)"
+                                            ))
+                                            .clicked()
+                                        {
+                                            ul.scale_x = factor;
+                                            ul.scale_y = factor;
+                                            ul_changed = true;
+                                        }
+                                    }
+                                });
+                                let span_m_x = dxf.span_native[0] * ul.scale_x;
+                                let span_m_y = dxf.span_native[1] * ul.scale_y;
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Span: {span_m_x:.1} × {span_m_y:.1} m  (file: {})",
+                                        dxf.units_label
+                                    ))
+                                    .monospace()
+                                    .small()
+                                    .weak(),
+                                );
+                                ui.add_space(2.0);
                                 let vis_cnt = dxf
                                     .layers
                                     .iter()
