@@ -4103,16 +4103,6 @@ impl VizApp {
             .map(|rf| rf.fog_output)
             .fold(0.0f32, f32::max);
         stage.fog_density = (self.local_fog + dmx_fog * 0.75).clamp(0.0, 1.0);
-        // 3D Pre-focus worklight: softly illuminate selected plot-only fixtures (not atmospheric)
-        for rf in &mut resolved_vec {
-            if rf.channel_id.is_none()
-                && !matches!(rf.shape, FixtureShape::Fogger | FixtureShape::Hazer)
-                && self.selected_fixtures.iter().any(|s| s == &rf.id)
-            {
-                rf.intensity = rf.intensity.max(0.35);
-            }
-        }
-        let resolved = Arc::new(resolved_vec);
 
         // Step smooth ViewCube camera transition if active
         if let Some(tr) = self.camera_transition {
@@ -4171,7 +4161,7 @@ impl VizApp {
 
         let pick_3d_fixture = |pos: egui::Pos2| -> Option<String> {
             let mut best: Option<(String, f32)> = None;
-            for f in resolved.iter() {
+            for f in &resolved_vec {
                 if let Some(sp) = project_world_to_screen(vp, f.position, rect) {
                     let d = sp.distance(pos);
                     if d < 24.0 && best.as_ref().is_none_or(|(_, bd)| d < *bd) {
@@ -4285,6 +4275,37 @@ impl VizApp {
                 }
             }
         }
+
+        // Apply live Focus 3D preview & worklight beams so the user can aim any selected
+        // fixture (patched or plot-only) even when DMX dimmer/shutter/RGB is at zero.
+        for rf in &mut resolved_vec {
+            if let Some((_, target)) = self.focus_preview.iter().find(|(id, _)| id == &rf.id) {
+                rf.focus_point = *target;
+                let dx = target[0] - rf.position[0];
+                let dy = target[1] - rf.position[1];
+                let dz = target[2] - rf.position[2];
+                let len = (dx * dx + dy * dy + dz * dz).sqrt();
+                if len > 1e-4 {
+                    rf.direction = [dx / len, dy / len, dz / len];
+                }
+            }
+            if !matches!(rf.shape, FixtureShape::Fogger | FixtureShape::Hazer)
+                && self.selected_fixtures.iter().any(|s| s == &rf.id)
+            {
+                if self.focus_mode {
+                    rf.intensity = rf.intensity.max(0.65);
+                    if rf.color[0].max(rf.color[1]).max(rf.color[2]) < 0.05 {
+                        rf.color = [1.0, 0.96, 0.88];
+                    }
+                } else if rf.channel_id.is_none() {
+                    rf.intensity = rf.intensity.max(0.35);
+                }
+            }
+        }
+        if self.focus_mode && !self.selected_fixtures.is_empty() {
+            stage.fog_density = stage.fog_density.max(0.25);
+        }
+        let resolved = Arc::new(resolved_vec);
 
         let selected_channel = self
             .selected_fixtures
