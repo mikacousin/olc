@@ -1176,19 +1176,120 @@ pub mod zmq {
         scenery: Vec<viz_core::SceneryMesh>,
     }
 
+    #[derive(serde::Deserialize)]
+    struct SceneryMeta {
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        color: [f32; 3],
+        #[serde(default)]
+        material: Option<viz_core::SceneryMaterial>,
+    }
+
+    /// Decode compact little-endian `OLCS` v1 binary scenery payload from OLC.
+    pub(crate) fn decode_scenery_bin(data: &[u8]) -> Option<Vec<viz_core::SceneryMesh>> {
+        if data.len() < 12 || &data[0..4] != b"OLCS" {
+            return None;
+        }
+        let version = u32::from_le_bytes(data[4..8].try_into().ok()?);
+        if version != 1 {
+            return None;
+        }
+        let mesh_count = u32::from_le_bytes(data[8..12].try_into().ok()?) as usize;
+        let mut pos = 12usize;
+        let read_u32 = |pos: &mut usize| -> Option<u32> {
+            let end = pos.checked_add(4)?;
+            if end > data.len() {
+                return None;
+            }
+            let v = u32::from_le_bytes(data[*pos..end].try_into().ok()?);
+            *pos = end;
+            Some(v)
+        };
+        let read_vec3s = |pos: &mut usize, count: usize| -> Option<Vec<[f32; 3]>> {
+            let byte_len = count.checked_mul(12)?;
+            let end = pos.checked_add(byte_len)?;
+            if end > data.len() {
+                return None;
+            }
+            let slice = &data[*pos..end];
+            *pos = end;
+            let mut out = Vec::with_capacity(count);
+            for c in slice.chunks_exact(12) {
+                out.push([
+                    f32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+                    f32::from_le_bytes([c[4], c[5], c[6], c[7]]),
+                    f32::from_le_bytes([c[8], c[9], c[10], c[11]]),
+                ]);
+            }
+            Some(out)
+        };
+        let read_u32s = |pos: &mut usize, count: usize| -> Option<Vec<u32>> {
+            let byte_len = count.checked_mul(4)?;
+            let end = pos.checked_add(byte_len)?;
+            if end > data.len() {
+                return None;
+            }
+            let slice = &data[*pos..end];
+            *pos = end;
+            let mut out = Vec::with_capacity(count);
+            for c in slice.chunks_exact(4) {
+                out.push(u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+            }
+            Some(out)
+        };
+
+        let mut meshes = Vec::with_capacity(mesh_count.min(4096));
+        for _ in 0..mesh_count {
+            let meta_len = read_u32(&mut pos)? as usize;
+            let meta_end = pos.checked_add(meta_len)?;
+            if meta_end > data.len() {
+                return None;
+            }
+            let meta: SceneryMeta = serde_json::from_slice(&data[pos..meta_end]).ok()?;
+            pos = meta_end;
+
+            let v_cnt = read_u32(&mut pos)? as usize;
+            let vertices = read_vec3s(&mut pos, v_cnt)?;
+            let n_cnt = read_u32(&mut pos)? as usize;
+            let normals = read_vec3s(&mut pos, n_cnt)?;
+            let i_cnt = read_u32(&mut pos)? as usize;
+            let indices = read_u32s(&mut pos, i_cnt)?;
+            meshes.push(viz_core::SceneryMesh {
+                name: meta.name,
+                color: meta.color,
+                material: meta.material,
+                vertices,
+                normals,
+                indices,
+            });
+        }
+        Some(meshes)
+    }
+
     async fn fetch_scenery(endpoint: &str) -> Option<Vec<viz_core::SceneryMesh>> {
         use ::zeromq::{ReqSocket, Socket, SocketRecv, SocketSend, ZmqMessage};
 
-        let req_json = serde_json::json!({ "cmd": "get_scenery" }).to_string();
+        // Prefer compact binary `OLCS` v1 payload (~10x faster than JSON on large MVR scenes),
+        // with transparent fallback to legacy JSON `get_scenery`.
+        let req_bin = serde_json::json!({ "cmd": "get_scenery_bin" }).to_string();
         let attempt = async {
             let mut req = ReqSocket::new();
             req.connect(endpoint).await.ok()?;
-            req.send(ZmqMessage::from(req_json)).await.ok()?;
+            req.send(ZmqMessage::from(req_bin)).await.ok()?;
             let reply = req.recv().await.ok()?;
-            let parsed: SceneryReply = serde_json::from_slice(reply.get(0)?).ok()?;
+            let bytes: &[u8] = reply.get(0)?;
+            if let Some(meshes) = decode_scenery_bin(bytes) {
+                return Some(meshes);
+            }
+            // Fallback for older OLC instances that do not implement `get_scenery_bin`
+            let req_json = serde_json::json!({ "cmd": "get_scenery" }).to_string();
+            req.send(ZmqMessage::from(req_json)).await.ok()?;
+            let reply2 = req.recv().await.ok()?;
+            let parsed: SceneryReply = serde_json::from_slice(reply2.get(0)?).ok()?;
             Some(parsed.scenery)
         };
-        tokio::time::timeout(Duration::from_secs(5), attempt)
+        tokio::time::timeout(Duration::from_secs(30), attempt)
             .await
             .ok()
             .flatten()
@@ -1783,6 +1884,41 @@ pub mod zmq {
             assert!(ul.contains("\"cmd\":\"underlay_set\""));
             assert!(ul.contains("\"page\":2"));
             assert!(ul.contains("\"COTES\""));
+        }
+
+        #[test]
+        fn decode_scenery_bin_roundtrips_meshes() {
+            let meta = br#"{"name":"Stage","color":[0.5,0.6,0.7]}"#;
+            let mut buf = Vec::new();
+            buf.extend_from_slice(b"OLCS");
+            buf.extend_from_slice(&1u32.to_le_bytes());
+            buf.extend_from_slice(&1u32.to_le_bytes());
+            buf.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+            buf.extend_from_slice(meta);
+            buf.extend_from_slice(&3u32.to_le_bytes());
+            for v in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+                for c in v {
+                    buf.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            buf.extend_from_slice(&3u32.to_le_bytes());
+            for _ in 0..3 {
+                for c in [0.0f32, 0.0, 1.0] {
+                    buf.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            buf.extend_from_slice(&3u32.to_le_bytes());
+            for idx in [0u32, 1, 2] {
+                buf.extend_from_slice(&idx.to_le_bytes());
+            }
+
+            let meshes = decode_scenery_bin(&buf).expect("valid OLCS payload");
+            assert_eq!(meshes.len(), 1);
+            assert_eq!(meshes[0].name, "Stage");
+            assert_eq!(meshes[0].vertices.len(), 3);
+            assert_eq!(meshes[0].normals.len(), 3);
+            assert_eq!(meshes[0].indices, vec![0, 1, 2]);
+            assert!(decode_scenery_bin(b"BAD!").is_none());
         }
     }
 }

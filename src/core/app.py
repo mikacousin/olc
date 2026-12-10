@@ -428,11 +428,61 @@ class CoreApplication(EventDispatcher):
         with self._viz_lock:
             return fn()
 
+    @staticmethod
+    def _encode_scenery_bin(meshes: list[dict[str, typing.Any]]) -> bytes:
+        """Encode scenery meshes into compact little-endian `OLCS` v1 binary payload."""
+        import json as _json  # pylint: disable=import-outside-toplevel
+        import struct as _struct  # pylint: disable=import-outside-toplevel
+
+        import numpy as _np  # pylint: disable=import-outside-toplevel
+
+        chunks: list[bytes] = [_struct.pack("<4sII", b"OLCS", 1, len(meshes))]
+        for mesh in meshes:
+            meta: dict[str, typing.Any] = {
+                "name": str(mesh.get("name") or ""),
+                "color": list(mesh.get("color") or [0.45, 0.45, 0.50]),
+            }
+            if mesh.get("material") is not None:
+                meta["material"] = mesh["material"]
+            meta_bytes = _json.dumps(meta, separators=(",", ":")).encode("utf-8")
+
+            raw_v = mesh.get("vertices") or ()
+            raw_n = mesh.get("normals") or ()
+            raw_i = mesh.get("indices") or ()
+            v_arr = (
+                _np.asarray(raw_v, dtype="<f4").reshape(-1, 3)
+                if len(raw_v) > 0
+                else _np.empty((0, 3), dtype="<f4")
+            )
+            n_arr = (
+                _np.asarray(raw_n, dtype="<f4").reshape(-1, 3)
+                if len(raw_n) > 0
+                else _np.empty((0, 3), dtype="<f4")
+            )
+            i_arr = (
+                _np.asarray(raw_i, dtype="<u4").reshape(-1)
+                if len(raw_i) > 0
+                else _np.empty((0,), dtype="<u4")
+            )
+            chunks.append(_struct.pack("<I", len(meta_bytes)))
+            chunks.append(meta_bytes)
+            chunks.append(_struct.pack("<I", int(v_arr.shape[0])))
+            chunks.append(v_arr.tobytes())
+            chunks.append(_struct.pack("<I", int(n_arr.shape[0])))
+            chunks.append(n_arr.tobytes())
+            chunks.append(_struct.pack("<I", int(i_arr.shape[0])))
+            chunks.append(i_arr.tobytes())
+        return b"".join(chunks)
+
     def _handle_viz_command(
         self, payload: dict[str, typing.Any]
     ) -> dict[str, typing.Any] | bytes:
         """Handle incoming JSON command from external visualizer (olc-viz)."""
         cmd = payload.get("cmd")
+        if cmd == "get_scenery_bin":
+            return self._encode_scenery_bin(
+                list(getattr(self.lightshow, "scenery", ()))
+            )
         if cmd == "get_scenery":
             return {"scenery": list(getattr(self.lightshow, "scenery", ()))}
         if cmd == "get_gobo":
