@@ -283,9 +283,19 @@ class DialogData(Gtk.Dialog):
     def _mvr_scenery_options(self, box: Gtk.Box) -> None:
         box.add(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         title = Gtk.Label()
-        title.set_markup(f"<b>{_('MVR 3D Scenery Options')}</b>")
+        title.set_markup(f"<b>{_('MVR Import Options')}</b>")
         title.set_xalign(0.0)
         box.add(title)
+
+        inc_scenery = bool(self.actions.get("mvr_include_scenery", True))
+        scenery_check = Gtk.CheckButton(label=_("Include 3D Scenery"))
+        scenery_check.set_active(inc_scenery)
+        box.add(scenery_check)
+
+        scenery_sub = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        scenery_sub.set_margin_start(18)
+        scenery_sub.set_sensitive(inc_scenery)
+        self._mvr_scenery_sub = scenery_sub
 
         skip_check = Gtk.CheckButton(
             label=_("Skip annotation layers (Dimensions, Text, Notes…)")
@@ -294,7 +304,7 @@ class DialogData(Gtk.Dialog):
             bool(self.actions.get("mvr_skip_annotation_layers", True))
         )
         skip_check.connect("toggled", self._on_mvr_skip_annotations_toggled)
-        box.add(skip_check)
+        scenery_sub.add(skip_check)
 
         hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         lbl = Gtk.Label(label=_("Max scenery triangles (0 = Unlimited):"))
@@ -314,7 +324,51 @@ class DialogData(Gtk.Dialog):
         spin.connect("value-changed", self._on_mvr_max_triangles_changed)
         hbox.pack_start(lbl, True, True, 0)
         hbox.pack_end(spin, False, False, 0)
-        box.add(hbox)
+        scenery_sub.add(hbox)
+
+        presets_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        for preset_val, preset_lbl in (
+            (25_000, "25k"),
+            (45_000, "45k"),
+            (100_000, "100k"),
+            (250_000, "250k"),
+            (0, "∞"),
+        ):
+            btn = Gtk.Button(label=preset_lbl)
+            btn.connect(
+                "clicked",
+                lambda _b, v=preset_val, s=spin: s.set_value(v),
+            )
+            presets_row.pack_start(btn, False, False, 0)
+        scenery_sub.add(presets_row)
+        box.add(scenery_sub)
+
+        scenery_check.connect("toggled", self._on_mvr_include_scenery_toggled)
+
+        recenter_check = Gtk.CheckButton(label=_("Recenter XY on stage"))
+        recenter_check.set_active(bool(self.actions.get("mvr_recenter_xy", True)))
+        recenter_check.connect("toggled", self._on_mvr_recenter_toggled)
+        box.add(recenter_check)
+
+        merge_check = Gtk.CheckButton(
+            label=_("Update existing show by MVR UUID (preserve DMX patch & cues)")
+        )
+        merge_check.set_tooltip_text(
+            _(
+                "Match fixtures, pipes and layers by MVR UUID to update 3D positions, "
+                "focus, gels and scenery while keeping existing DMX patch, cues and "
+                "layer locks."
+            )
+        )
+        merge_check.set_active(bool(self.actions.get("mvr_merge_by_uuid", False)))
+        merge_check.connect("toggled", self._on_mvr_merge_uuid_toggled)
+        box.add(merge_check)
+
+    def _on_mvr_include_scenery_toggled(self, widget: Gtk.CheckButton) -> None:
+        active = widget.get_active()
+        self.actions["mvr_include_scenery"] = active
+        if hasattr(self, "_mvr_scenery_sub"):
+            self._mvr_scenery_sub.set_sensitive(active)
 
     def _on_mvr_skip_annotations_toggled(self, widget: Gtk.CheckButton) -> None:
         self.actions["mvr_skip_annotation_layers"] = widget.get_active()
@@ -322,6 +376,12 @@ class DialogData(Gtk.Dialog):
     def _on_mvr_max_triangles_changed(self, widget: Gtk.SpinButton) -> None:
         val = int(widget.get_value_as_int())
         self.actions["mvr_max_scenery_triangles"] = None if val <= 0 else val
+
+    def _on_mvr_recenter_toggled(self, widget: Gtk.CheckButton) -> None:
+        self.actions["mvr_recenter_xy"] = widget.get_active()
+
+    def _on_mvr_merge_uuid_toggled(self, widget: Gtk.CheckButton) -> None:
+        self.actions["mvr_merge_by_uuid"] = widget.get_active()
 
     def _gdtf_matches(self, box: Gtk.Box, data: dict) -> None:
         matches: dict[int, dict[str, typing.Any]] = data.get("gdtf_matches") or {}

@@ -1699,6 +1699,7 @@ class MvrParser:
         flib = getattr(self.imported.data.lightshow, "fixture_library", None)
         actions = self.imported.actions
         include_scenery = bool(actions.get("mvr_include_scenery", True))
+        recenter_xy = bool(actions.get("mvr_recenter_xy", True))
         skip_annotation_layers = bool(actions.get("mvr_skip_annotation_layers", True))
         raw_budget = actions.get("mvr_max_scenery_triangles", 45_000)
         max_scenery_triangles: int | None = (
@@ -1707,7 +1708,7 @@ class MvrParser:
         progress = actions.get("progress")
         parsed = parse_mvr_archive(
             path,
-            recenter_xy=True,
+            recenter_xy=recenter_xy,
             include_scenery=include_scenery,
             max_scenery_triangles=max_scenery_triangles,
             skip_annotation_layers=skip_annotation_layers,

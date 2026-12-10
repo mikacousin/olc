@@ -37,7 +37,7 @@ use viz_render::dmx_eval::evaluate_fixtures;
 use viz_render::math::project_world_to_screen;
 use viz_render::mesh::clip_polygon_half_plane;
 use viz_render::{paint_callback, RenderScene};
-use viz_source::{zmq, DmxSource, MvrImportSummary, SharedState, VizCommand};
+use viz_source::{zmq, DmxSource, SharedState, VizCommand};
 
 const COLUMNS: usize = 32;
 
@@ -122,13 +122,6 @@ struct VizApp {
     new_layer_name_buf: String,
     underlay_rt: UnderlayRuntime,
     underlay_pick_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
-    mvr_pick_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
-    mvr_include_scenery: bool,
-    mvr_recenter_xy: bool,
-    mvr_skip_annotation_layers: bool,
-    /// Triangle budget for MVR 3D scenery (`0` = Unlimited).
-    mvr_max_scenery_triangles: usize,
-    mvr_summary_dialog: Option<MvrImportSummary>,
     underlay_auto_fit_pending: bool,
     underlay_calib_dialog: Option<([f32; 2], [f32; 2])>,
     underlay_calib_dist_m: f32,
@@ -205,12 +198,6 @@ impl VizApp {
             new_layer_name_buf: String::new(),
             underlay_rt: UnderlayRuntime::default(),
             underlay_pick_rx: None,
-            mvr_pick_rx: None,
-            mvr_include_scenery: true,
-            mvr_recenter_xy: true,
-            mvr_skip_annotation_layers: true,
-            mvr_max_scenery_triangles: 45_000,
-            mvr_summary_dialog: None,
             underlay_auto_fit_pending: false,
             underlay_calib_dialog: None,
             underlay_calib_dist_m: 10.0,
@@ -239,9 +226,6 @@ impl VizApp {
             self.selected_fixtures.clear();
             self.selected_fixtures.push(next_id);
             self.oip_synced_id = None;
-        }
-        if let Some(summary) = self.source.take_mvr_import_summary() {
-            self.mvr_summary_dialog = Some(summary);
         }
         let patch = self.source.patch();
         if patch.version != self.last_patch_version {
@@ -508,69 +492,6 @@ impl VizApp {
                     self.selected_layer_id = viz_core::LAYER_UNDERLAY.to_string();
                     self.layer_synced_id = None;
                 }
-                ui.menu_button("Import MVR ▾", |ui| {
-                    ui.checkbox(&mut self.mvr_include_scenery, "Include 3D Scenery");
-                    ui.add_enabled_ui(self.mvr_include_scenery, |ui| {
-                        ui.indent("mvr_scenery_opts", |ui| {
-                            ui.checkbox(
-                                &mut self.mvr_skip_annotation_layers,
-                                "Skip annotation layers",
-                            )
-                            .on_hover_text(
-                                "Ignore CAD annotation layers (Dimensions, Text, Notes, Guides, TitleBlock, Viewport, Grid)",
-                            );
-                            ui.horizontal(|ui| {
-                                ui.label("Max triangles:");
-                                ui.add(
-                                    egui::DragValue::new(&mut self.mvr_max_scenery_triangles)
-                                        .range(0..=500_000)
-                                        .speed(5_000.0)
-                                        .custom_formatter(|v, _| {
-                                            if v <= 0.0 {
-                                                "Unlimited".to_string()
-                                            } else {
-                                                format!("{}", v.round() as usize)
-                                            }
-                                        }),
-                                )
-                                .on_hover_text(
-                                    "Triangle budget for 3D scenery (0 = Unlimited)",
-                                );
-                            });
-                            ui.horizontal(|ui| {
-                                for &(val, label) in &[
-                                    (25_000usize, "25k"),
-                                    (45_000, "45k"),
-                                    (100_000, "100k"),
-                                    (250_000, "250k"),
-                                    (0, "∞"),
-                                ] {
-                                    if ui
-                                        .selectable_label(
-                                            self.mvr_max_scenery_triangles == val,
-                                            label,
-                                        )
-                                        .clicked()
-                                    {
-                                        self.mvr_max_scenery_triangles = val;
-                                    }
-                                }
-                            });
-                        });
-                    });
-                    ui.checkbox(&mut self.mvr_recenter_xy, "Recenter XY on stage");
-                    ui.separator();
-                    if ui
-                        .button("Choose .mvr file…")
-                        .on_hover_text(
-                            "Import fixtures, GDTF, layers, trusses & optional 3D scenery",
-                        )
-                        .clicked()
-                    {
-                        ui.close();
-                        self.open_mvr_file_picker();
-                    }
-                });
                 if ui
                     .button("Export…")
                     .on_hover_text("Export scaled PDF or SVG lighting plot with title block")
@@ -1148,24 +1069,6 @@ impl VizApp {
             let mut dialog = rfd::FileDialog::new()
                 .set_title("Import Floorplan Underlay (PDF / DXF / DWG / PNG / JPG)")
                 .add_filter("Floorplans", &["pdf", "dxf", "dwg", "png", "jpg", "jpeg"]);
-            if let Some(dir) = initial_dir {
-                dialog = dialog.set_directory(dir);
-            }
-            let _ = tx.send(dialog.pick_file());
-        });
-    }
-
-    fn open_mvr_file_picker(&mut self) {
-        if self.mvr_pick_rx.is_some() {
-            return;
-        }
-        let initial_dir = self.export_last_dir.clone();
-        let (tx, rx) = mpsc::channel();
-        self.mvr_pick_rx = Some(rx);
-        std::thread::spawn(move || {
-            let mut dialog = rfd::FileDialog::new()
-                .set_title("Import MVR (My Virtual Rig)")
-                .add_filter("MVR Archive", &["mvr"]);
             if let Some(dir) = initial_dir {
                 dialog = dialog.set_directory(dir);
             }
@@ -4498,26 +4401,6 @@ impl VizApp {
                 }
             }
         }
-        // Poll async file picker for MVR import
-        if let Some(rx) = &self.mvr_pick_rx {
-            if let Ok(picked) = rx.try_recv() {
-                self.mvr_pick_rx = None;
-                if let Some(path) = picked {
-                    if let Some(parent) = path.parent() {
-                        self.export_last_dir = Some(parent.to_path_buf());
-                    }
-                    self.source.send_command(VizCommand::ImportMvr {
-                        path: path.to_string_lossy().into_owned(),
-                        recenter_xy: self.mvr_recenter_xy,
-                        include_scenery: self.mvr_include_scenery,
-                        skip_annotation_layers: self.mvr_skip_annotation_layers,
-                        max_scenery_triangles: (self.mvr_max_scenery_triangles > 0)
-                            .then_some(self.mvr_max_scenery_triangles),
-                    });
-                    self.plan_fit_requested = true;
-                }
-            }
-        }
         // Sync underlay texture / vector cache with current patch config
         if let Some(info) = self.underlay_rt.sync(ui.ctx(), patch.underlay.as_ref()) {
             if self.underlay_auto_fit_pending {
@@ -5571,151 +5454,6 @@ impl VizApp {
         });
     }
 
-    fn mvr_summary_window(&mut self, ctx: &egui::Context) {
-        let Some(summary) = self.mvr_summary_dialog.clone() else {
-            return;
-        };
-        let mut open = true;
-        let mut close_clicked = false;
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            open = false;
-        }
-        let has_warn = summary.has_warnings();
-        egui::Window::new("MVR Import Summary")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .min_width(340.0)
-            .show(ctx, |ui| {
-                let (status_col, status_txt) = if has_warn {
-                    (theme::DARK.warning, "Imported with warnings")
-                } else {
-                    (theme::DARK.success, "Import completed successfully")
-                };
-                ui.colored_label(status_col, egui::RichText::new(status_txt).strong());
-                ui.separator();
-
-                egui::Grid::new("mvr_summary_grid")
-                    .num_columns(2)
-                    .spacing([14.0, 4.0])
-                    .show(ui, |ui| {
-                        ui.label("Fixtures:");
-                        ui.monospace(format!(
-                            "{} patched · {} plot-only ({} total)",
-                            summary.patched_devices,
-                            summary.plot_fixtures,
-                            summary.total_fixtures
-                        ));
-                        ui.end_row();
-
-                        ui.label("Groups / Layers:");
-                        ui.monospace(format!(
-                            "{} groups · {} layers · {} pipes",
-                            summary.group_count, summary.layer_count, summary.lighting_pipes
-                        ));
-                        ui.end_row();
-
-                        ui.label("Scenery:");
-                        ui.monospace(format!(
-                            "{} meshes · {} triangles",
-                            summary.scenery_meshes, summary.scenery_triangles
-                        ));
-                        ui.end_row();
-
-                        if summary.scenery_skipped_layers > 0 {
-                            ui.label("Scenery filter:");
-                            ui.monospace(format!(
-                                "{} annotation-layer object(s) skipped",
-                                summary.scenery_skipped_layers
-                            ));
-                            ui.end_row();
-                        }
-
-                        ui.label("GDTF profiles:");
-                        ui.monospace(format!(
-                            "{} embedded · {} local · {} missing",
-                            summary.gdtf_embedded, summary.gdtf_local, summary.gdtf_missing
-                        ));
-                        ui.end_row();
-
-                        if !summary.protocols.is_empty() || summary.rdm_fixtures > 0 {
-                            ui.label("Protocols:");
-                            let plist = if summary.protocols.is_empty() {
-                                "—".to_string()
-                            } else {
-                                summary.protocols.join(", ")
-                            };
-                            ui.monospace(format!("{plist} · {} RDM", summary.rdm_fixtures));
-                            ui.end_row();
-                        }
-
-                        if summary.overwrites_applied > 0 {
-                            ui.label("Overwrites:");
-                            ui.monospace(format!("{} applied", summary.overwrites_applied));
-                            ui.end_row();
-                        }
-
-                        if let (Some(upd), Some(add)) =
-                            (summary.updated_devices, summary.added_devices)
-                        {
-                            ui.label("UUID merge:");
-                            ui.monospace(format!(
-                                "{upd} updated · {add} added · {} missing in MVR",
-                                summary.missing_in_mvr.unwrap_or(0)
-                            ));
-                            ui.end_row();
-                        }
-                    });
-
-                if has_warn {
-                    ui.add_space(6.0);
-                    ui.separator();
-                    ui.colored_label(theme::DARK.warning, "Warnings:");
-                    if summary.scenery_skipped_budget > 0 {
-                        ui.label(format!(
-                            "• {} scenery object(s) skipped (triangle budget exceeded — raise Max triangles to import all)",
-                            summary.scenery_skipped_budget
-                        ));
-                    }
-                    if summary.duplicate_fixture_ids > 0 {
-                        ui.label(format!(
-                            "• {} duplicate FixtureID(s) imported as plot-only fixtures",
-                            summary.duplicate_fixture_ids
-                        ));
-                    }
-                    if summary.missing_in_mvr.unwrap_or(0) > 0 {
-                        ui.label(format!(
-                            "• {} existing MVR fixture(s) absent from new file (kept safely)",
-                            summary.missing_in_mvr.unwrap_or(0)
-                        ));
-                    }
-                    if !summary.missing_gdtf_specs.is_empty() {
-                        egui::CollapsingHeader::new(format!(
-                            "Missing GDTF files ({})",
-                            summary.missing_gdtf_specs.len()
-                        ))
-                        .default_open(summary.missing_gdtf_specs.len() <= 5)
-                        .show(ui, |ui| {
-                            for spec in &summary.missing_gdtf_specs {
-                                ui.monospace(spec);
-                            }
-                        });
-                    }
-                }
-
-                ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Close").clicked() {
-                        close_clicked = true;
-                    }
-                });
-            });
-        if !open || close_clicked {
-            self.mvr_summary_dialog = None;
-        }
-    }
-
     fn levels(&self, ui: &mut egui::Ui) {
         let Some(frame) = self.source.universe(self.selected_universe) else {
             ui.label("Waiting for data…");
@@ -5840,7 +5578,6 @@ impl eframe::App for VizApp {
         self.gel_picker_dialog(ui.ctx());
         self.symbol_picker_dialog(ui.ctx());
         self.underlay_calibrate_dialog(ui.ctx());
-        self.mvr_summary_window(ui.ctx());
         // Levels and fast strobes/effects arrive continuously: repaint at ~60 Hz.
         ui.ctx().request_repaint_after(Duration::from_millis(16));
     }

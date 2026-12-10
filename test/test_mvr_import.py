@@ -1229,3 +1229,66 @@ def test_show_import_reuses_preparsed_import(
     app.history.redo()
     assert parse_calls == 1
     assert 1 in app.lightshow.patch.devices
+
+
+def test_show_import_mvr_recenter_and_merge_by_uuid_with_undo(
+    tmp_path: pathlib.Path,
+) -> None:
+    """`show.import` honours `mvr_recenter_xy=False` and `mvr_merge_by_uuid=True`."""
+    from olc.files.file_type import FileType
+    from olc.files.import_file import ImportFile
+
+    xml_v1 = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer uuid="LAY-OPTB" name="LX 1">
+        <ChildList>
+          <Fixture uuid="FX-OPTB-1" name="Spot 1">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{20000,10000,5000}</Matrix>
+            <FixtureIDNumeric>1</FixtureIDNumeric>
+            <Addresses><Address break="1">1.1</Address></Addresses>
+          </Fixture>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_v1 = tmp_path / "optb_v1.mvr"
+    with zipfile.ZipFile(mvr_v1, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml_v1)
+
+    app = CoreApplication(settings=None)
+    imp = ImportFile(app.lightshow, mvr_v1, FileType.MVR, importation=True)
+    imp.actions["mvr_recenter_xy"] = False
+    imp.parse_sync(auto_import=False)
+    # Without XY recentering, position stays at (20.0, 10.0, 5.0)
+    assert imp.data.data["devices"][1]["position"] == pytest.approx((20.0, 10.0, 5.0))
+
+    app.action_registry.execute("show.import", str(mvr_v1), {"mvr_recenter_xy": False})
+    # User re-patches fixture 1 to U2.42
+    dev1 = app.lightshow.patch.devices[1]
+    dev1.channels[0].universe = 2
+    dev1.channels[0].address = 42
+
+    xml_v2 = xml_v1.replace("{20000,10000,5000}", "{25000,12000,6000}")
+    mvr_v2 = tmp_path / "optb_v2.mvr"
+    with zipfile.ZipFile(mvr_v2, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml_v2)
+
+    app.action_registry.execute(
+        "show.import",
+        str(mvr_v2),
+        {"mvr_recenter_xy": False, "mvr_merge_by_uuid": True},
+    )
+    assert app.lightshow.patch.devices[1].position == pytest.approx((25.0, 12.0, 6.0))
+    assert app.lightshow.patch.devices[1].channels[0].universe == 2
+    assert app.lightshow.patch.devices[1].channels[0].address == 42
+    assert app.last_mvr_summary is not None
+    assert app.last_mvr_summary["updated_devices"] == 1
+
+    # Undo restores v1 position while keeping U2.42
+    app.history.undo()
+    assert app.lightshow.patch.devices[1].position == pytest.approx((20.0, 10.0, 5.0))
+    assert app.lightshow.patch.devices[1].channels[0].address == 42

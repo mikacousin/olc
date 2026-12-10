@@ -154,14 +154,6 @@ pub enum VizCommand {
     UnderlaySet {
         underlay: Option<viz_core::PlanUnderlay>,
     },
-    /// Import an MVR archive (fixtures, GDTF, layers, focus points, scenery) into OLC.
-    ImportMvr {
-        path: String,
-        recenter_xy: bool,
-        include_scenery: bool,
-        skip_annotation_layers: bool,
-        max_scenery_triangles: Option<usize>,
-    },
     /// Update properties of a plot-only fixture without touching OLC's patch.
     PlotUpdate {
         uid: String,
@@ -243,49 +235,6 @@ struct Inner {
     model_quality: FixtureModelQuality,
     last_command_error: Option<String>,
     pending_select_id: Option<String>,
-    mvr_import_summary: Option<MvrImportSummary>,
-}
-
-/// Summary returned by OLC after importing or merging an `.mvr` archive.
-#[derive(Debug, Clone, Default, serde::Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct MvrImportSummary {
-    pub total_fixtures: usize,
-    pub patched_devices: usize,
-    pub plot_fixtures: usize,
-    pub group_count: usize,
-    pub gdtf_count: usize,
-    pub gdtf_embedded: usize,
-    pub gdtf_local: usize,
-    pub gdtf_missing: usize,
-    pub missing_gdtf_specs: Vec<String>,
-    pub duplicate_fixture_ids: usize,
-    pub overwrites_applied: usize,
-    pub protocols: Vec<String>,
-    pub rdm_fixtures: usize,
-    pub layer_count: usize,
-    pub lighting_pipes: usize,
-    pub scenery_meshes: usize,
-    pub scenery_triangles: usize,
-    pub scenery_skipped_layers: usize,
-    pub scenery_skipped_budget: usize,
-    pub updated_devices: Option<usize>,
-    pub added_devices: Option<usize>,
-    pub updated_plot_fixtures: Option<usize>,
-    pub added_plot_fixtures: Option<usize>,
-    pub updated_pipes: Option<usize>,
-    pub added_pipes: Option<usize>,
-    pub missing_in_mvr: Option<usize>,
-}
-
-impl MvrImportSummary {
-    pub fn has_warnings(&self) -> bool {
-        self.gdtf_missing > 0
-            || !self.missing_gdtf_specs.is_empty()
-            || self.duplicate_fixture_ids > 0
-            || self.missing_in_mvr.unwrap_or(0) > 0
-            || self.scenery_skipped_budget > 0
-    }
 }
 
 /// Shared state between the receiver thread and the UI.
@@ -341,19 +290,6 @@ impl SharedState {
 
     pub fn take_pending_select_id(&self) -> Option<String> {
         self.0.write().ok().and_then(|mut s| s.pending_select_id.take())
-    }
-
-    pub fn set_mvr_import_summary(&self, summary: Option<MvrImportSummary>) {
-        if let Ok(mut s) = self.0.write() {
-            s.mvr_import_summary = summary;
-        }
-    }
-
-    pub fn take_mvr_import_summary(&self) -> Option<MvrImportSummary> {
-        self.0
-            .write()
-            .ok()
-            .and_then(|mut s| s.mvr_import_summary.take())
     }
 
     pub fn set_patch(&self, patch: Patch) {
@@ -1397,8 +1333,6 @@ pub mod zmq {
         uid: Option<String>,
         #[serde(default)]
         channel: Option<u32>,
-        #[serde(default)]
-        summary: Option<crate::MvrImportSummary>,
     }
 
     /// Envoie une commande JSON sur le socket REQ/REP (port `monitor_port + 1`).
@@ -1460,7 +1394,6 @@ pub mod zmq {
                                         | VizCommand::LayerUpsert { .. }
                                         | VizCommand::LayerDelete { .. }
                                         | VizCommand::UnderlaySet { .. }
-                                        | VizCommand::ImportMvr { .. }
                                 );
                                 if let Some(reply) = send_viz_command(endpoint, &other).await {
                                     if !reply.ok {
@@ -1479,18 +1412,6 @@ pub mod zmq {
                                                 patch_seen = Some(patch.version);
                                                 let quality = state.model_quality();
                                                 fetch_missing_gdtf_models(state, endpoint, &patch, quality).await;
-                                                if matches!(other, VizCommand::ImportMvr { .. }) {
-                                                    if patch.scenery_count > 0 {
-                                                        if let Some(meshes) = fetch_scenery(endpoint).await {
-                                                            state.set_scenery(meshes);
-                                                        }
-                                                    } else {
-                                                        state.set_scenery(Vec::new());
-                                                    }
-                                                    if let Some(summary) = reply.summary {
-                                                        state.set_mvr_import_summary(Some(summary));
-                                                    }
-                                                }
                                                 state.set_patch(patch);
                                             }
                                         }

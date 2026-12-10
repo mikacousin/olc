@@ -117,8 +117,10 @@ class ImportFile:
             "use_gdtf_matches": True,
             "gdtf_overrides": {},
             "mvr_include_scenery": True,
+            "mvr_recenter_xy": True,
             "mvr_skip_annotation_layers": True,
             "mvr_max_scenery_triangles": 45_000,
+            "mvr_merge_by_uuid": False,
         }
 
         if self.file_type is FileType.ASCII:

@@ -558,8 +558,10 @@ class Application(Gtk.Application):
                     for opt_key in (
                         "use_gdtf_matches",
                         "mvr_include_scenery",
+                        "mvr_recenter_xy",
                         "mvr_skip_annotation_layers",
                         "mvr_max_scenery_triangles",
+                        "mvr_merge_by_uuid",
                     ):
                         if opt_key in selected_actions:
                             final_imp.actions[opt_key] = selected_actions[opt_key]

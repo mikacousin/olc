@@ -571,6 +571,10 @@ class ShowImportAction(Action):
                     imported.actions["mvr_include_scenery"] = bool(
                         self.options["mvr_include_scenery"]
                     )
+                if "mvr_recenter_xy" in self.options:
+                    imported.actions["mvr_recenter_xy"] = bool(
+                        self.options["mvr_recenter_xy"]
+                    )
                 if "mvr_skip_annotation_layers" in self.options:
                     imported.actions["mvr_skip_annotation_layers"] = bool(
                         self.options["mvr_skip_annotation_layers"]
@@ -580,13 +584,40 @@ class ShowImportAction(Action):
                     imported.actions["mvr_max_scenery_triangles"] = (
                         None if raw_budget is None else int(raw_budget)
                     )
+                if "mvr_merge_by_uuid" in self.options:
+                    imported.actions["mvr_merge_by_uuid"] = bool(
+                        self.options["mvr_merge_by_uuid"]
+                    )
             imported.parse_sync(auto_import=False)
         _apply_import_options(imported, self.options)
 
-        # Execute import
-        imported.do_import()
-        if file_type is FileType.MVR:
-            self.app.last_mvr_summary = imported.data.data.get("mvr_summary")
+        # Execute import (or incremental MVR UUID merge)
+        merge_by_uuid = file_type is FileType.MVR and bool(
+            (self.options or {}).get(
+                "mvr_merge_by_uuid",
+                imported.actions.get("mvr_merge_by_uuid", False),
+            )
+        )
+        if merge_by_uuid:
+            from olc.files.mvr.parser import (  # pylint: disable=import-outside-toplevel
+                _merge_mvr_by_uuid,
+            )
+
+            parsed_dict = dict(imported.data.data)
+            parsed_dict["summary"] = imported.data.data.get("mvr_summary") or {}
+            inc_scenery = bool(
+                (self.options or {}).get(
+                    "mvr_include_scenery",
+                    imported.actions.get("mvr_include_scenery", True),
+                )
+            )
+            self.app.last_mvr_summary = _merge_mvr_by_uuid(
+                lightshow, parsed_dict, include_scenery=inc_scenery
+            )
+        else:
+            imported.do_import()
+            if file_type is FileType.MVR:
+                self.app.last_mvr_summary = imported.data.data.get("mvr_summary")
         lightshow.set_modified()
 
         # Update backend DMX
