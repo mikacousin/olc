@@ -18,22 +18,22 @@ from __future__ import annotations
 
 import base64
 import json
-import math
 import struct
 import typing
-from dataclasses import dataclass
+
+import numpy as np
 
 _GLB_MAGIC = b"glTF"
 _CHUNK_JSON = 0x4E4F534A
 _CHUNK_BIN = 0x004E4942
 
-_COMP_TYPES: dict[int, tuple[str, int]] = {
-    5120: ("b", 1),  # BYTE
-    5121: ("B", 1),  # UNSIGNED_BYTE
-    5122: ("h", 2),  # SHORT
-    5123: ("H", 2),  # UNSIGNED_SHORT
-    5125: ("I", 4),  # UNSIGNED_INT
-    5126: ("f", 4),  # FLOAT
+_NP_DTYPES: dict[int, tuple[np.dtype[typing.Any], int]] = {
+    5120: (np.dtype("<i1"), 1),  # BYTE
+    5121: (np.dtype("<u1"), 1),  # UNSIGNED_BYTE
+    5122: (np.dtype("<i2"), 2),  # SHORT
+    5123: (np.dtype("<u2"), 2),  # UNSIGNED_SHORT
+    5125: (np.dtype("<u4"), 4),  # UNSIGNED_INT
+    5126: (np.dtype("<f4"), 4),  # FLOAT
 }
 
 _TYPE_COUNTS: dict[str, int] = {
@@ -67,14 +67,103 @@ _MAT4_ID: Mat4 = (
 )
 
 
-@dataclass
 class DecodedPrimitive:
-    """One decoded triangle primitive in Z-up meters."""
+    """One decoded triangle primitive in Z-up meters (NumPy-backed for speed)."""
 
-    color: tuple[float, float, float]
-    vertices: list[tuple[float, float, float]]
-    normals: list[tuple[float, float, float]]
-    indices: list[int]
+    __slots__ = (
+        "color",
+        "_vertices",
+        "_normals",
+        "_indices",
+        "_vertices_np",
+        "_normals_np",
+        "_indices_np",
+    )
+
+    def __init__(
+        self,
+        color: tuple[float, float, float],
+        vertices: list[tuple[float, float, float]] | None = None,
+        normals: list[tuple[float, float, float]] | None = None,
+        indices: list[int] | None = None,
+        *,
+        vertices_np: np.ndarray | None = None,
+        normals_np: np.ndarray | None = None,
+        indices_np: np.ndarray | None = None,
+    ) -> None:
+        self.color = color
+        self._vertices = vertices
+        self._normals = normals
+        self._indices = indices
+        self._vertices_np = vertices_np
+        self._normals_np = normals_np
+        self._indices_np = indices_np
+
+    @property
+    def vertices(self) -> list[tuple[float, float, float]]:
+        if self._vertices is None:
+            if self._vertices_np is None or len(self._vertices_np) == 0:
+                self._vertices = []
+            else:
+                self._vertices = [
+                    (float(r[0]), float(r[1]), float(r[2]))
+                    for r in self._vertices_np.tolist()
+                ]
+        return self._vertices
+
+    @property
+    def normals(self) -> list[tuple[float, float, float]]:
+        if self._normals is None:
+            if self._normals_np is None or len(self._normals_np) == 0:
+                self._normals = []
+            else:
+                self._normals = [
+                    (float(r[0]), float(r[1]), float(r[2]))
+                    for r in self._normals_np.tolist()
+                ]
+        return self._normals
+
+    @property
+    def indices(self) -> list[int]:
+        if self._indices is None:
+            if self._indices_np is None or len(self._indices_np) == 0:
+                self._indices = []
+            else:
+                self._indices = self._indices_np.tolist()
+        return self._indices
+
+    @property
+    def triangle_count(self) -> int:
+        if self._indices_np is not None:
+            return int(self._indices_np.shape[0]) // 3
+        if self._indices is not None:
+            return len(self._indices) // 3
+        return 0
+
+    def as_numpy(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return `(vertices, normals, indices)` as contiguous NumPy arrays."""
+        if self._vertices_np is None:
+            v = self._vertices or []
+            self._vertices_np = (
+                np.asarray(v, dtype=np.float32)
+                if v
+                else np.empty((0, 3), dtype=np.float32)
+            )
+        if self._normals_np is None:
+            n = self._normals or []
+            self._normals_np = (
+                np.asarray(n, dtype=np.float32)
+                if n
+                else np.empty((0, 3), dtype=np.float32)
+            )
+        if self._indices_np is None:
+            idx = self._indices or []
+            self._indices_np = (
+                np.asarray(idx, dtype=np.int32)
+                if idx
+                else np.empty((0,), dtype=np.int32)
+            )
+        return self._vertices_np, self._normals_np, self._indices_np
 
 
 def _mat4_mul(a: Mat4, b: Mat4) -> Mat4:
@@ -126,33 +215,23 @@ def _node_matrix(node: dict[str, typing.Any]) -> Mat4:
     )
 
 
-def _transform_point_yup_to_zup(
-    m: Mat4, x: float, y: float, z: float
-) -> tuple[float, float, float]:
-    gx = m[0] * x + m[4] * y + m[8] * z + m[12]
-    gy = m[1] * x + m[5] * y + m[9] * z + m[13]
-    gz = m[2] * x + m[6] * y + m[10] * z + m[14]
-    # glTF Y-up -> MVR/OLC Z-up: (x, -z, y)
-    return (gx, -gz, gy)
+def _zup_transform_matrices(m: Mat4) -> tuple[np.ndarray, np.ndarray]:
+    """Return `(rot_t, trans)` mapping glTF Y-up `(x, y, z)` to Z-up `(x, -z, y)`."""
+    rot_t = np.array(
+        [
+            [m[0], -m[2], m[1]],
+            [m[4], -m[6], m[5]],
+            [m[8], -m[10], m[9]],
+        ],
+        dtype=np.float32,
+    )
+    trans = np.array([m[12], -m[14], m[13]], dtype=np.float32)
+    return rot_t, trans
 
 
-def _transform_normal_yup_to_zup(
-    m: Mat4, nx: float, ny: float, nz: float
-) -> tuple[float, float, float]:
-    gx = m[0] * nx + m[4] * ny + m[8] * nz
-    gy = m[1] * nx + m[5] * ny + m[9] * nz
-    gz = m[2] * nx + m[6] * ny + m[10] * nz
-    # glTF Y-up -> MVR/OLC Z-up
-    ox, oy, oz = gx, -gz, gy
-    mag = math.sqrt(ox * ox + oy * oy + oz * oz)
-    if mag > 1e-6:
-        return (ox / mag, oy / mag, oz / mag)
-    return (0.0, 0.0, 1.0)
-
-
-def _read_accessor(
+def _read_accessor_np(
     gltf: dict[str, typing.Any], bin_data: bytes, acc_idx: int
-) -> list[tuple[float, ...]] | None:
+) -> np.ndarray | None:
     accessors = gltf.get("accessors") or []
     views = gltf.get("bufferViews") or []
     if not (0 <= acc_idx < len(accessors)):
@@ -162,30 +241,31 @@ def _read_accessor(
     if bv_idx is None or not (0 <= bv_idx < len(views)):
         return None
     bv = views[bv_idx]
-    comp = _COMP_TYPES.get(int(acc.get("componentType", 0)))
+    comp = _NP_DTYPES.get(int(acc.get("componentType", 0)))
     elem_count = _TYPE_COUNTS.get(str(acc.get("type", "")))
     if comp is None or elem_count is None:
         return None
-    fmt_char, comp_size = comp
+    dt, comp_size = comp
     count = int(acc.get("count", 0))
     if count <= 0:
-        return []
+        return np.empty((0, elem_count) if elem_count > 1 else (0,), dtype=dt)
     offset = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
     elem_bytes = comp_size * elem_count
     stride = int(bv.get("byteStride") or elem_bytes)
-    if offset + (count - 1) * stride + elem_bytes > len(bin_data):
+    total_span = (count - 1) * stride + elem_bytes
+    if offset < 0 or offset + total_span > len(bin_data):
         return None
 
-    packer = struct.Struct(f"<{elem_count}{fmt_char}")
     if stride == elem_bytes:
-        chunk = bin_data[offset : offset + count * elem_bytes]
-        return [tuple(float(v) for v in row) for row in packer.iter_unpack(chunk)]
-    out: list[tuple[float, ...]] = []
-    pos = offset
-    for _ in range(count):
-        out.append(tuple(float(v) for v in packer.unpack_from(bin_data, pos)))
-        pos += stride
-    return out
+        arr = np.frombuffer(bin_data, dtype=dt, count=count * elem_count, offset=offset)
+        return arr.reshape(count, elem_count) if elem_count > 1 else arr
+
+    raw = np.frombuffer(bin_data, dtype=np.uint8, count=total_span, offset=offset)
+    rows = np.lib.stride_tricks.as_strided(
+        raw, shape=(count, elem_bytes), strides=(stride, 1)
+    )
+    arr = np.ascontiguousarray(rows).view(dt)
+    return arr.reshape(count, elem_count) if elem_count > 1 else arr.reshape(count)
 
 
 def _material_color(
@@ -307,6 +387,7 @@ def _decode_gltf_json(
     for midx, world_m in instances:
         if not (0 <= midx < len(meshes)):
             continue
+        rot_t, trans = _zup_transform_matrices(world_m)
         for prim in meshes[midx].get("primitives") or []:
             # mode 4 == TRIANGLES (default when omitted)
             if int(prim.get("mode", 4)) != 4:
@@ -315,39 +396,46 @@ def _decode_gltf_json(
             pos_acc = attrs.get("POSITION")
             if pos_acc is None:
                 continue
-            raw_pos = _read_accessor(gltf, bin_data, int(pos_acc))
-            if not raw_pos:
+            raw_pos = _read_accessor_np(gltf, bin_data, int(pos_acc))
+            if raw_pos is None or raw_pos.shape[0] == 0 or raw_pos.ndim != 2:
                 continue
 
+            verts_np = raw_pos[:, :3].astype(np.float32, copy=False) @ rot_t + trans
+            n_verts = int(verts_np.shape[0])
+
             raw_nrm = (
-                _read_accessor(gltf, bin_data, int(attrs["NORMAL"]))
+                _read_accessor_np(gltf, bin_data, int(attrs["NORMAL"]))
                 if "NORMAL" in attrs
                 else None
             )
-            verts = [
-                _transform_point_yup_to_zup(world_m, p[0], p[1], p[2]) for p in raw_pos
-            ]
-            if raw_nrm and len(raw_nrm) == len(verts):
-                nrms = [
-                    _transform_normal_yup_to_zup(world_m, n[0], n[1], n[2])
-                    for n in raw_nrm
-                ]
+            if (
+                raw_nrm is not None
+                and raw_nrm.ndim == 2
+                and raw_nrm.shape[0] == n_verts
+            ):
+                nrms_np = raw_nrm[:, :3].astype(np.float32, copy=False) @ rot_t
+                mags = np.linalg.norm(nrms_np, axis=1)
+                valid = mags > 1e-6
+                nrms_np[valid] /= mags[valid, None]
+                nrms_np[~valid] = (0.0, 0.0, 1.0)
             else:
-                nrms = [(0.0, 0.0, 1.0)] * len(verts)
+                nrms_np = np.tile(
+                    np.array([0.0, 0.0, 1.0], dtype=np.float32), (n_verts, 1)
+                )
 
             if "indices" in prim and prim["indices"] is not None:
-                raw_idx = _read_accessor(gltf, bin_data, int(prim["indices"]))
-                if not raw_idx:
+                raw_idx = _read_accessor_np(gltf, bin_data, int(prim["indices"]))
+                if raw_idx is None or raw_idx.size == 0:
                     continue
-                indices = [int(row[0]) for row in raw_idx]
+                idx_np = raw_idx.reshape(-1).astype(np.int32, copy=False)
             else:
-                indices = list(range(len(verts)))
+                idx_np = np.arange(n_verts, dtype=np.int32)
 
-            tri_len = (len(indices) // 3) * 3
+            tri_len = (int(idx_np.shape[0]) // 3) * 3
             if tri_len < 3:
                 continue
-            indices = indices[:tri_len]
-            if any(idx < 0 or idx >= len(verts) for idx in indices):
+            idx_np = idx_np[:tri_len]
+            if int(idx_np.min()) < 0 or int(idx_np.max()) >= n_verts:
                 continue
 
             color = _material_color(
@@ -357,9 +445,9 @@ def _decode_gltf_json(
             out.append(
                 DecodedPrimitive(
                     color=color,
-                    vertices=verts,
-                    normals=nrms,
-                    indices=indices,
+                    vertices_np=verts_np,
+                    normals_np=nrms_np,
+                    indices_np=idx_np,
                 )
             )
     return out

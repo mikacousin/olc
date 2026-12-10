@@ -26,6 +26,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
 
+import numpy as np
+
 from olc.devices.builtin import create_dimmer_definition
 from olc.devices.channel import Channel, ChannelType
 from olc.devices.device import (
@@ -606,21 +608,53 @@ def _resolve_geometries(
     return out
 
 
+def _mvr_mat_to_np(
+    mat: Mat4x3, dx: float = 0.0, dy: float = 0.0
+) -> tuple[np.ndarray, np.ndarray]:
+    """Convert MVR `Mat4x3` into `(rot_t, trans)` float32 NumPy arrays in meters."""
+    u, v, w, t = mat
+    rot_t = np.array(
+        [
+            [u[0], u[1], u[2]],
+            [v[0], v[1], v[2]],
+            [w[0], w[1], w[2]],
+        ],
+        dtype=np.float32,
+    )
+    trans = np.array(
+        [t[0] / 1000.0 + dx, t[1] / 1000.0 + dy, t[2] / 1000.0],
+        dtype=np.float32,
+    )
+    return rot_t, trans
+
+
 @dataclass
 class _SceneryBucket:
     name: str
     color: list[float]
-    vertices: list[list[float]]
-    normals: list[list[float]]
-    indices: list[int]
+    v_chunks: list[np.ndarray]
+    n_chunks: list[np.ndarray]
+    i_chunks: list[np.ndarray]
+    vertex_count: int = 0
 
     def to_dict(self) -> dict[str, typing.Any]:
+        if not self.v_chunks:
+            return {
+                "name": self.name,
+                "color": self.color,
+                "vertices": [],
+                "normals": [],
+                "indices": [],
+            }
+        verts = np.round(np.concatenate(self.v_chunks, axis=0), 4).tolist()
+        nrms = np.round(np.concatenate(self.n_chunks, axis=0), 4).tolist()
+        idxs = np.concatenate(self.i_chunks, axis=0).tolist()
         return {
             "name": self.name,
             "color": self.color,
-            "vertices": self.vertices,
-            "normals": self.normals,
-            "indices": self.indices,
+            "vertices": verts,
+            "normals": nrms,
+            "indices": idxs,
         }
 
 
@@ -677,12 +711,18 @@ def _build_merged_scenery(
         ob_added_any = False
         for geom_mat, fn in ob.geoms:
             prims = _decode_geometry_file(zf, zip_lookup, fn, glb_cache)
+            if not prims:
+                continue
+            rot_t, trans = _mvr_mat_to_np(geom_mat, dx, dy)
             for prim in prims:
-                tri_cnt = len(prim.indices) // 3
+                tri_cnt = prim.triangle_count
                 if tri_cnt == 0:
                     continue
                 if max_triangles is not None and total_tris + tri_cnt > max_triangles:
                     ob_budget_skipped = True
+                    continue
+                v_np, n_np, i_np = prim.as_numpy()
+                if v_np.shape[0] == 0:
                     continue
                 qcol = (
                     round(prim.color[0] * 10),
@@ -699,19 +739,22 @@ def _build_merged_scenery(
                             round(prim.color[1], 3),
                             round(prim.color[2], 3),
                         ],
-                        vertices=[],
-                        normals=[],
-                        indices=[],
+                        v_chunks=[],
+                        n_chunks=[],
+                        i_chunks=[],
                     )
                     buckets[bkey] = bucket
-                base_idx = len(bucket.vertices)
-                bucket.vertices.extend(
-                    _apply_mvr_mat_to_point(geom_mat, v, dx, dy) for v in prim.vertices
-                )
-                bucket.normals.extend(
-                    _apply_mvr_mat_to_normal(geom_mat, n) for n in prim.normals
-                )
-                bucket.indices.extend(base_idx + idx for idx in prim.indices)
+                base_idx = bucket.vertex_count
+                v_world = v_np @ rot_t + trans
+                n_world = n_np @ rot_t
+                mags = np.linalg.norm(n_world, axis=1)
+                valid = mags > 1e-6
+                n_world[valid] /= mags[valid, None]
+                n_world[~valid] = (0.0, 0.0, 1.0)
+                bucket.v_chunks.append(v_world)
+                bucket.n_chunks.append(n_world)
+                bucket.i_chunks.append(i_np + base_idx)
+                bucket.vertex_count = base_idx + int(v_world.shape[0])
                 total_tris += tri_cnt
                 ob_added_any = True
         if ob_budget_skipped:
@@ -750,11 +793,16 @@ def _build_truss_pipes(
         cy = pos[1] + dy
         cz = max(0.0, pos[2])
         # Collect world vertices to find principal axis along the truss's local u/v/w
-        pts: list[list[float]] = []
+        pts_chunks: list[np.ndarray] = []
         for geom_mat, fn in tr.geoms:
-            for prim in _decode_geometry_file(zf, zip_lookup, fn, geom_cache):
-                for v in prim.vertices:
-                    pts.append(_apply_mvr_mat_to_point(geom_mat, v, dx, dy))
+            prims = _decode_geometry_file(zf, zip_lookup, fn, geom_cache)
+            if not prims:
+                continue
+            rot_t, trans = _mvr_mat_to_np(geom_mat, dx, dy)
+            for prim in prims:
+                v_np, _, _ = prim.as_numpy()
+                if v_np.shape[0] > 0:
+                    pts_chunks.append(v_np @ rot_t + trans)
 
         u_col, v_col, w_col, _ = tr.mat
         axes = []
@@ -765,19 +813,18 @@ def _build_truss_pipes(
         if not axes:
             axes = [(1.0, 0.0, 0.0)]
 
-        if pts:
-            mx = sum(p[0] for p in pts) / len(pts)
-            my = sum(p[1] for p in pts) / len(pts)
-            mz = max(0.0, sum(p[2] for p in pts) / len(pts))
+        if pts_chunks:
+            pts_all = np.concatenate(pts_chunks, axis=0)
+            mx = float(pts_all[:, 0].mean())
+            my = float(pts_all[:, 1].mean())
+            mz = max(0.0, float(pts_all[:, 2].mean()))
+            centered = pts_all - np.array([mx, my, mz], dtype=np.float32)
             best_axis = axes[0]
             best_span = -1.0
             best_lo, best_hi = -4.0, 4.0
             for ax in axes:
-                projs = [
-                    (p[0] - mx) * ax[0] + (p[1] - my) * ax[1] + (p[2] - mz) * ax[2]
-                    for p in pts
-                ]
-                lo, hi = min(projs), max(projs)
+                projs = centered @ np.array(ax, dtype=np.float32)
+                lo, hi = float(projs.min()), float(projs.max())
                 if hi - lo > best_span:
                     best_span = hi - lo
                     best_axis = ax
