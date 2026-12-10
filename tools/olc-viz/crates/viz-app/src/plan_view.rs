@@ -826,29 +826,52 @@ pub fn detect_lighting_pipes(fixtures: &[Fixture]) -> Vec<DetectedPipe> {
     pipes
 }
 
+/// Return auto-detected pipes not already covered by an explicit `patch.pipes` entry.
+pub fn uncovered_auto_pipes(patch: &Patch) -> Vec<DetectedPipe> {
+    detect_lighting_pipes(&patch.fixtures)
+        .into_iter()
+        .filter(|dp| {
+            !patch
+                .pipes
+                .iter()
+                .any(|p| (p.y - dp.y).abs() <= 0.35 && (p.z - dp.z).abs() <= 0.5)
+        })
+        .collect()
+}
+
+/// Return the IDs of fixtures hanging on the given auto-detected pipe.
+pub fn fixtures_on_detected_pipe(patch: &Patch, pipe: &DetectedPipe) -> Vec<String> {
+    patch
+        .fixtures
+        .iter()
+        .filter(|f| {
+            f.position.z > 1.0
+                && (f.position.y - pipe.y).abs() <= 0.25
+                && (f.position.z - pipe.z).abs() <= 0.35
+                && f.position.x >= pipe.x_min - 0.1
+                && f.position.x <= pipe.x_max + 0.1
+        })
+        .map(|f| f.id.clone())
+        .collect()
+}
+
 /// Merge explicit `patch.pipes` with auto-detected pipes (skipping auto pipes already covered
 /// by an explicit pipe) so 3D rendering shows tubes for all overhead rigging positions.
 pub fn all_3d_pipes(patch: &Patch) -> Vec<viz_core::LightingPipe> {
     let mut out: Vec<viz_core::LightingPipe> = patch.pipes.clone();
-    for dp in detect_lighting_pipes(&patch.fixtures) {
-        let covered = patch
-            .pipes
-            .iter()
-            .any(|p| (p.y - dp.y).abs() <= 0.35 && (p.z - dp.z).abs() <= 0.5);
-        if !covered {
-            out.push(viz_core::LightingPipe {
-                uid: String::new(),
-                name: String::new(),
-                x_min: dp.x_min,
-                x_max: dp.x_max,
-                y: dp.y,
-                z: dp.z,
-                y2: None,
-                z2: None,
-                diameter: 0.05,
-                layer: String::new(),
-            });
-        }
+    for dp in uncovered_auto_pipes(patch) {
+        out.push(viz_core::LightingPipe {
+            uid: String::new(),
+            name: String::new(),
+            x_min: dp.x_min,
+            x_max: dp.x_max,
+            y: dp.y,
+            z: dp.z,
+            y2: None,
+            z2: None,
+            diameter: 0.05,
+            layer: String::new(),
+        });
     }
     out
 }
@@ -3458,14 +3481,7 @@ pub fn show_plan_2d(
             let col = pal.pipe.gamma_multiply(rigging_st.alpha);
             let bar_stroke = egui::Stroke::new(2.0, col);
             let cap_stroke = egui::Stroke::new(1.5, col);
-            for pipe in detect_lighting_pipes(&patch.fixtures) {
-                let covered = patch
-                    .pipes
-                    .iter()
-                    .any(|p| (p.y - pipe.y).abs() <= 0.35 && (p.z - pipe.z).abs() <= 0.5);
-                if covered {
-                    continue;
-                }
+            for pipe in uncovered_auto_pipes(patch) {
                 let v = if proj == PlanProjection::Top {
                     pipe.y
                 } else {
@@ -4709,6 +4725,29 @@ mod tests {
         assert_eq!(pipes[0].count, 3);
         assert!((pipes[0].z - 6.0).abs() < 0.05);
         assert!(pipes[0].x_min < -3.0 && pipes[0].x_max > 3.0);
+
+        let mut patch = Patch {
+            fixtures,
+            ..Default::default()
+        };
+        let auto_pipes = uncovered_auto_pipes(&patch);
+        assert_eq!(auto_pipes.len(), 1);
+        assert_eq!(fixtures_on_detected_pipe(&patch, &auto_pipes[0]).len(), 3);
+
+        // Once covered by an explicit pipe, it disappears from uncovered_auto_pipes
+        patch.pipes.push(viz_core::LightingPipe {
+            uid: "p1".into(),
+            name: "LX 1".into(),
+            x_min: -4.0,
+            x_max: 4.0,
+            y: 2.0,
+            z: 6.0,
+            y2: None,
+            z2: None,
+            diameter: 0.05,
+            layer: String::new(),
+        });
+        assert!(uncovered_auto_pipes(&patch).is_empty());
     }
 
     #[test]

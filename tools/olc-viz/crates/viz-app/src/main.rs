@@ -1312,6 +1312,7 @@ impl VizApp {
         });
 
         let layers = patch.effective_layers();
+        let auto_pipes = plan_view::uncovered_auto_pipes(&patch);
         ui.horizontal(|ui| {
             ui.selectable_value(
                 &mut self.nav_tab,
@@ -1321,7 +1322,7 @@ impl VizApp {
             ui.selectable_value(
                 &mut self.nav_tab,
                 NavTab::Pipes,
-                format!("Pipes ({})", patch.pipes.len()),
+                format!("Pipes ({})", patch.pipes.len() + auto_pipes.len()),
             );
             ui.selectable_value(
                 &mut self.nav_tab,
@@ -1419,13 +1420,35 @@ impl VizApp {
                         self.view_mode = ViewMode::Plan2D;
                         self.activate_insert_pipe_tool();
                     }
+                    if !auto_pipes.is_empty()
+                        && ui
+                            .small_button("Convert all")
+                            .on_hover_text(
+                                "Convert all auto-detected pipes into editable explicit pipes",
+                            )
+                            .clicked()
+                    {
+                        let base = patch.pipes.len();
+                        for (idx, dp) in auto_pipes.iter().enumerate() {
+                            self.source.send_command(VizCommand::PipeAdd {
+                                name: Some(format!("LX {}", base + idx + 1)),
+                                x_min: dp.x_min,
+                                x_max: dp.x_max,
+                                y: dp.y,
+                                z: dp.z,
+                                y2: None,
+                                z2: None,
+                                layer: Some(viz_core::LAYER_RIGGING.to_string()),
+                            });
+                        }
+                    }
                 });
                 ui.add_space(2.0);
                 egui::ScrollArea::vertical()
                     .id_salt("nav_pipes_scroll")
                     .show(ui, |ui| {
-                        if patch.pipes.is_empty() {
-                            ui.weak("No explicit pipes");
+                        if patch.pipes.is_empty() && auto_pipes.is_empty() {
+                            ui.weak("No pipes");
                         }
                         for p in &patch.pipes {
                             let is_sel = self.selected_pipe_uid.as_deref() == Some(p.uid.as_str());
@@ -1435,6 +1458,54 @@ impl VizApp {
                                 self.selected_pipe_uid = Some(p.uid.clone());
                                 self.pipe_synced_uid = None;
                                 self.oip_synced_id = None;
+                            }
+                        }
+                        if !auto_pipes.is_empty() {
+                            if !patch.pipes.is_empty() {
+                                ui.separator();
+                            }
+                            ui.weak(format!("Auto-detected ({})", auto_pipes.len()));
+                            for (idx, dp) in auto_pipes.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    let lbl = format!(
+                                        "Auto #{}  (Y={:.1}m, Z={:.2}m · {} fix)",
+                                        idx + 1,
+                                        dp.y,
+                                        dp.z,
+                                        dp.count
+                                    );
+                                    if ui
+                                        .selectable_label(false, lbl)
+                                        .on_hover_text("Click to select fixtures on this auto pipe")
+                                        .clicked()
+                                    {
+                                        self.selected_pipe_uid = None;
+                                        self.selected_fixtures =
+                                            plan_view::fixtures_on_detected_pipe(&patch, dp);
+                                        self.oip_synced_id = None;
+                                    }
+                                    if ui
+                                        .small_button("Convert")
+                                        .on_hover_text(
+                                            "Convert to an editable explicit pipe saved in the show",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.source.send_command(VizCommand::PipeAdd {
+                                            name: Some(format!(
+                                                "LX {}",
+                                                patch.pipes.len() + idx + 1
+                                            )),
+                                            x_min: dp.x_min,
+                                            x_max: dp.x_max,
+                                            y: dp.y,
+                                            z: dp.z,
+                                            y2: None,
+                                            z2: None,
+                                            layer: Some(viz_core::LAYER_RIGGING.to_string()),
+                                        });
+                                    }
+                                });
                             }
                         }
                     });
