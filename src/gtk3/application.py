@@ -29,6 +29,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk  # noqa: E402
 
 from olc.core.app import CoreApplication  # noqa: E402
+from olc.core.progress import ProgressReporter  # noqa: E402
 from olc.files.file_type import FileType  # noqa: E402
 from olc.files.import_file import ImportFile  # noqa: E402
 from olc.gtk3.channel_time import ChanneltimeTab  # noqa: E402
@@ -48,6 +49,7 @@ from olc.gtk3.lightshow import GtkLightShow  # noqa: E402
 from olc.gtk3.palettes import PalettesTab  # noqa: E402
 from olc.gtk3.patch_channels import PatchChannelsTab  # noqa: E402
 from olc.gtk3.playbacks import PlaybacksTab  # noqa: E402
+from olc.gtk3.progress_bar import TaskProgressDialog  # noqa: E402
 from olc.gtk3.sequence import SequenceTab  # noqa: E402
 from olc.gtk3.settings import SettingsTab  # noqa: E402
 from olc.gtk3.tabs_manager import Tabs  # noqa: E402
@@ -502,20 +504,35 @@ class Application(Gtk.Application):
                 print("Extension non connue")
                 open_dialog.destroy()
                 return
-            imported = ImportFile(
-                self.core.lightshow,
-                open_dialog.get_file(),
-                file_type,
-                window=self.window,
-                midi=self.core.midi,
-                settings=self.settings,
-                tabs=self.tabs,
-                importation=True,
-            )
-            imported.parse_sync(auto_import=False)
+            gfile = open_dialog.get_file()
             open_dialog.destroy()
 
-            if self.window is not None:
+            def _parse_preview(reporter: ProgressReporter) -> ImportFile:
+                preview = ImportFile(
+                    self.core.lightshow,
+                    gfile,
+                    file_type,
+                    window=self.window,
+                    midi=self.core.midi,
+                    settings=self.settings,
+                    tabs=self.tabs,
+                    importation=True,
+                )
+                if file_type is FileType.MVR:
+                    # Skip 3D scenery during preview; decode only after user confirms
+                    preview.actions["mvr_include_scenery"] = False
+                preview.actions["progress"] = reporter
+                try:
+                    preview.parse_sync(auto_import=False)
+                finally:
+                    preview.actions.pop("progress", None)
+                return preview
+
+            def _on_preview_ready(imported: ImportFile) -> None:
+                if self.window is None:
+                    return
+                if file_type is FileType.MVR:
+                    imported.actions["mvr_include_scenery"] = True
                 dialog = DialogData(
                     self.window,
                     imported.data.data,
@@ -525,18 +542,114 @@ class Application(Gtk.Application):
                 )
                 dlg_response = dialog.run()
                 dialog.destroy()
-                if dlg_response == Gtk.ResponseType.OK:
+                if dlg_response != Gtk.ResponseType.OK:
+                    return
+                selected_actions = dict(imported.actions)
+
+                def _parse_final(reporter: ProgressReporter) -> ImportFile:
+                    final_imp = ImportFile(
+                        self.core.lightshow,
+                        pathlib.Path(filename),
+                        file_type,
+                        midi=self.core.midi,
+                        settings=self.settings,
+                        importation=True,
+                    )
+                    for opt_key in (
+                        "use_gdtf_matches",
+                        "mvr_include_scenery",
+                        "mvr_skip_annotation_layers",
+                        "mvr_max_scenery_triangles",
+                    ):
+                        if opt_key in selected_actions:
+                            final_imp.actions[opt_key] = selected_actions[opt_key]
+                    if isinstance(selected_actions.get("gdtf_overrides"), dict):
+                        final_imp.actions["gdtf_overrides"] = dict(
+                            selected_actions["gdtf_overrides"]
+                        )
+                    final_imp.actions["progress"] = reporter
+                    try:
+                        final_imp.parse_sync(auto_import=False)
+                    finally:
+                        final_imp.actions.pop("progress", None)
+                    return final_imp
+
+                def _on_final_ready(final_imp: ImportFile) -> None:
+                    selected_actions["_preparsed_import"] = final_imp
                     self.core.action_registry.execute(
-                        "show.import", filename, imported.actions
+                        "show.import", filename, selected_actions
                     )
                     if file_type is FileType.MVR:
                         mvr_summary = getattr(
                             self.core, "last_mvr_summary", None
-                        ) or imported.data.data.get("mvr_summary")
+                        ) or final_imp.data.data.get("mvr_summary")
                         if isinstance(mvr_summary, dict):
                             self._show_mvr_import_summary(mvr_summary)
+
+                self._run_with_progress(
+                    title=_("Importing File"),
+                    initial_message=_("Importing {name}…").format(
+                        name=pathlib.Path(filename).name
+                    ),
+                    worker=_parse_final,
+                    on_done=_on_final_ready,
+                )
+
+            self._run_with_progress(
+                title=_("Reading File"),
+                initial_message=_("Reading {name}…").format(
+                    name=pathlib.Path(filename).name
+                ),
+                worker=_parse_preview,
+                on_done=_on_preview_ready,
+            )
         else:
             open_dialog.destroy()
+
+    def _run_with_progress(
+        self,
+        *,
+        title: str,
+        initial_message: str,
+        worker: typing.Callable[[ProgressReporter], typing.Any],
+        on_done: typing.Callable[[typing.Any], None],
+    ) -> None:
+        """Run a blocking task in a worker thread using the shared TaskProgressBar."""
+        task_id = "file.import"
+        progress_dlg = TaskProgressDialog(
+            self.window, self.core, task_id=task_id, title=title
+        )
+
+        def _finish(result: object, err: Exception | None) -> bool:
+            progress_dlg.destroy()
+            if err is not None:
+                err_dlg = Gtk.MessageDialog(
+                    transient_for=self.window,
+                    modal=True,
+                    message_type=Gtk.MessageType.ERROR,
+                    buttons=Gtk.ButtonsType.OK,
+                    text=title,
+                )
+                err_dlg.format_secondary_text(str(err))
+                err_dlg.run()
+                err_dlg.destroy()
+            else:
+                on_done(result)
+            return False
+
+        def _thread_main() -> None:
+            result: typing.Any = None
+            err: Exception | None = None
+            try:
+                with self.core.progress.start(
+                    task_id, message=initial_message
+                ) as reporter:
+                    result = worker(reporter)
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                err = exc
+            GLib.idle_add(_finish, result, err)
+
+        threading.Thread(target=_thread_main, daemon=True).start()
 
     def _show_mvr_import_summary(self, summary: dict[str, typing.Any]) -> None:
         """Display a concise summary dialog after an MVR import."""

@@ -1076,3 +1076,156 @@ def test_mvr_scenery_triangle_budget_and_unlimited(tmp_path: pathlib.Path) -> No
     assert parsed_unlim["summary"]["scenery_skipped_budget"] == 0
     _, _, warn_unlim = format_mvr_summary(parsed_unlim["summary"])
     assert not warn_unlim
+
+
+def test_mvr_parser_respects_include_scenery_flag(tmp_path: pathlib.Path) -> None:
+    """`MvrParser.read_sync` skips 3D scenery when `mvr_include_scenery` is False."""
+    from olc.files.file_type import FileType
+    from olc.files.import_file import ImportFile
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer name="Stage">
+        <ChildList>
+          <SceneObject name="Deck">
+            <Geometries><Geometry3D fileName="tri.glb"/></Geometries>
+          </SceneObject>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "preview_skip.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+        mz.writestr("tri.glb", _make_minimal_glb((0.5, 0.5, 0.5)))
+
+    app = CoreApplication(settings=None)
+    imp = ImportFile(app.lightshow, mvr_path, FileType.MVR, importation=True)
+    imp.actions["mvr_include_scenery"] = False
+    imp.parse_sync(auto_import=False)
+    assert imp.data.data["scenery"] == []
+    assert imp.data.data["mvr_summary"]["scenery_triangles"] == 0
+
+
+def test_mvr_scenery_budget_early_exit_and_progress(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Budget saturation stops decoding remaining `.glb` files and emits progress."""
+    from olc.core.progress import ProgressEvent, ProgressManager
+    from olc.files.mvr import parser as mp
+    from olc.files.mvr.glb import DecodedPrimitive
+
+    objs = "\n".join(
+        f'<SceneObject name="Obj{i}">'
+        f'<Geometries><Geometry3D fileName="m{i}.glb"/></Geometries>'
+        f"</SceneObject>"
+        for i in range(25)
+    )
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<GeneralSceneDescription verMajor="1" verMinor="6">\n'
+        '  <Scene><Layers><Layer name="Stage">\n'
+        f"    <ChildList>{objs}</ChildList>\n"
+        "  </Layer></Layers></Scene>\n"
+        "</GeneralSceneDescription>\n"
+    )
+    mvr_path = tmp_path / "early_exit.mvr"
+    glb = _make_minimal_glb((0.5, 0.5, 0.5))
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+        for i in range(25):
+            mz.writestr(f"m{i}.glb", glb)
+
+    decode_calls = 0
+    orig_decode = mp._decode_geometry_file
+
+    def _counting_decode(
+        zf: zipfile.ZipFile,
+        zip_lookup: dict[str, str],
+        fn: str,
+        cache: dict[str, list[DecodedPrimitive]],
+    ) -> list[DecodedPrimitive]:
+        nonlocal decode_calls
+        decode_calls += 1
+        return orig_decode(zf, zip_lookup, fn, cache)
+
+    monkeypatch.setattr(mp, "_decode_geometry_file", _counting_decode)
+
+    events: list[ProgressEvent] = []
+    pm = ProgressManager(emitter=events.append)
+    with pm.start("test.mvr", message="Start") as reporter:
+        parsed = mp.parse_mvr_archive(
+            mvr_path,
+            recenter_xy=False,
+            include_scenery=True,
+            max_scenery_triangles=2,
+            progress=reporter,
+        )
+
+    assert parsed["summary"]["scenery_triangles"] == 2
+    assert parsed["summary"]["scenery_skipped_budget"] == 23
+    # Only the first 2 meshes were decoded; remaining 23 were skipped without decoding
+    assert decode_calls == 2
+    assert any(ev.phase == "scenery" and ev.fraction is not None for ev in events)
+
+
+def test_show_import_reuses_preparsed_import(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`show.import` reuses `_preparsed_import` without re-parsing and supports redo."""
+    from olc.files.file_type import FileType
+    from olc.files.import_file import ImportFile
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer name="LX 1">
+        <ChildList>
+          <Fixture uuid="FX-PRE1" name="Spot 1">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,5000}</Matrix>
+            <FixtureIDNumeric>1</FixtureIDNumeric>
+            <Addresses><Address break="1">1.1</Address></Addresses>
+          </Fixture>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "preparsed.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+
+    app = CoreApplication(settings=None)
+    preparsed = ImportFile(app.lightshow, mvr_path, FileType.MVR, importation=True)
+    preparsed.parse_sync(auto_import=False)
+
+    parse_calls = 0
+    orig_parse_sync = ImportFile.parse_sync
+
+    def _counting_parse(self: ImportFile, auto_import: bool = True) -> None:
+        nonlocal parse_calls
+        parse_calls += 1
+        orig_parse_sync(self, auto_import=auto_import)
+
+    monkeypatch.setattr(ImportFile, "parse_sync", _counting_parse)
+
+    opts = dict(preparsed.actions)
+    opts["_preparsed_import"] = preparsed
+    app.action_registry.execute("show.import", str(mvr_path), opts)
+    assert parse_calls == 0
+    assert 1 in app.lightshow.patch.devices
+    assert app.last_mvr_summary is not None
+    assert app.last_mvr_summary["patched_devices"] == 1
+
+    # Undo & redo still work (redo re-parses cleanly since _preparsed_import was popped)
+    app.history.undo()
+    assert 1 not in app.lightshow.patch.devices
+    app.history.redo()
+    assert parse_calls == 1
+    assert 1 in app.lightshow.patch.devices

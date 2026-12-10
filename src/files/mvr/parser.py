@@ -631,6 +631,7 @@ def _build_merged_scenery(
     dy: float,
     max_triangles: int | None,
     skip_annotation_layers: bool = True,
+    progress: typing.Any = None,  # noqa: ANN401
 ) -> tuple[list[dict[str, typing.Any]], int, int, int]:
     """Decode GLB/3DS SceneObjects and merge into `(layer, color)` buckets under budget.
 
@@ -645,21 +646,35 @@ def _build_merged_scenery(
     total_tris = 0
     skipped_layers_cnt = 0
     skipped_budget_cnt = 0
+    budget_exhausted = False
+    consecutive_budget_skips = 0
+    budget_margin = max(16, max_triangles // 100) if max_triangles is not None else 0
 
     # Prioritize smaller/decor layers before huge hall shell layers
     layer_counts: dict[str, int] = {}
     for ob in scene_objs:
         layer_counts[ob.layer_name] = layer_counts.get(ob.layer_name, 0) + 1
     ordered = sorted(scene_objs, key=lambda o: layer_counts.get(o.layer_name, 0))
+    total_objs = len(ordered)
 
-    for ob in ordered:
+    for obj_idx, ob in enumerate(ordered):
+        if progress is not None and (obj_idx % 50 == 0 or obj_idx == total_objs - 1):
+            progress.update(
+                obj_idx + 1,
+                total_objs,
+                f"Decoding 3D scenery ({obj_idx + 1}/{total_objs})…",
+                phase="scenery",
+            )
         if skip_annotation_layers and _is_annotation_layer(ob.layer_name):
             skipped_layers_cnt += 1
             continue
-        if max_triangles is not None and total_tris >= max_triangles:
+        if max_triangles is not None and (
+            budget_exhausted or total_tris >= max_triangles
+        ):
             skipped_budget_cnt += 1
             continue
         ob_budget_skipped = False
+        ob_added_any = False
         for geom_mat, fn in ob.geoms:
             prims = _decode_geometry_file(zf, zip_lookup, fn, glb_cache)
             for prim in prims:
@@ -698,8 +713,18 @@ def _build_merged_scenery(
                 )
                 bucket.indices.extend(base_idx + idx for idx in prim.indices)
                 total_tris += tri_cnt
+                ob_added_any = True
         if ob_budget_skipped:
             skipped_budget_cnt += 1
+            if not ob_added_any:
+                consecutive_budget_skips += 1
+                if max_triangles is not None and (
+                    consecutive_budget_skips >= 8
+                    or (max_triangles - total_tris) <= budget_margin
+                ):
+                    budget_exhausted = True
+        elif ob_added_any:
+            consecutive_budget_skips = 0
 
     return (
         [b.to_dict() for b in buckets.values()],
@@ -852,8 +877,11 @@ def parse_mvr_archive(
     max_scenery_triangles: int | None = 45_000,
     skip_annotation_layers: bool = True,
     fixture_library: typing.Any = None,  # noqa: ANN401
+    progress: typing.Any = None,  # noqa: ANN401
 ) -> dict[str, typing.Any]:
     """Parse an `.mvr` archive into OLC `ParsedData`-compatible dictionaries."""
+    if progress is not None:
+        progress.pulse("Reading MVR archive…", phase="parse")
     with zipfile.ZipFile(path, "r") as zf:
         xml_name = next(
             (n for n in zf.namelist() if n.lower() == "generalscenedescription.xml"),
@@ -1073,6 +1101,7 @@ def parse_mvr_archive(
                 dy,
                 max_scenery_triangles,
                 skip_annotation_layers=skip_annotation_layers,
+                progress=progress,
             )
         lighting_pipes_list = _build_truss_pipes(zf, raw_trusses, dx, dy)
 
@@ -1622,18 +1651,21 @@ class MvrParser:
         path = _resolve_file_path(self.imported.file)
         flib = getattr(self.imported.data.lightshow, "fixture_library", None)
         actions = self.imported.actions
+        include_scenery = bool(actions.get("mvr_include_scenery", True))
         skip_annotation_layers = bool(actions.get("mvr_skip_annotation_layers", True))
         raw_budget = actions.get("mvr_max_scenery_triangles", 45_000)
         max_scenery_triangles: int | None = (
             None if raw_budget is None else int(raw_budget)
         )
+        progress = actions.get("progress")
         parsed = parse_mvr_archive(
             path,
             recenter_xy=True,
-            include_scenery=True,
+            include_scenery=include_scenery,
             max_scenery_triangles=max_scenery_triangles,
             skip_annotation_layers=skip_annotation_layers,
             fixture_library=flib,
+            progress=progress,
         )
         data = self.imported.data.data
         data["fixture_definitions"] = parsed["fixture_definitions"]

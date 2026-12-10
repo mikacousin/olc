@@ -120,3 +120,30 @@ class TaskProgressBar(Gtk.Box):
         if self._on_event is not None:
             self._on_event(event)
         return False
+
+
+class TaskProgressDialog(Gtk.Dialog):
+    """Reusable modal GTK3 progress dialog embedding a :class:`TaskProgressBar`."""
+
+    def __init__(
+        self,
+        parent: Optional[Gtk.Window],
+        core: CoreApplication,
+        *,
+        task_id: str,
+        title: str = "Working…",
+    ) -> None:
+        super().__init__(
+            title=title,
+            transient_for=parent,
+            modal=True,
+        )
+        self.set_default_size(360, -1)
+        self.set_deletable(False)
+        self.set_resizable(False)
+        area = self.get_content_area()
+        area.set_border_width(14)
+        area.set_spacing(8)
+        self.task_bar = TaskProgressBar(core, task_id=task_id)
+        area.pack_start(self.task_bar, True, True, 0)
+        self.show_all()

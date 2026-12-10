@@ -116,6 +116,7 @@ class ImportFile:
             "midi": Action.REPLACE,
             "use_gdtf_matches": True,
             "gdtf_overrides": {},
+            "mvr_include_scenery": True,
             "mvr_skip_annotation_layers": True,
             "mvr_max_scenery_triangles": 45_000,
         }

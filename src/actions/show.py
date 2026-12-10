@@ -542,33 +542,45 @@ class ShowImportAction(Action):
         file_path_obj = pathlib.Path(path)
         lightshow = self.app.lightshow
 
-        imported = ImportFile(
-            lightshow,
-            file_path_obj,
-            file_type,
-            midi=getattr(self.app, "midi", None),
-            settings=getattr(self.app, "settings", None),
-            importation=True,
+        preparsed = (
+            self.options.pop("_preparsed_import", None)
+            if isinstance(self.options, dict)
+            else None
         )
-        if self.options:
-            if "use_gdtf_matches" in self.options:
-                imported.actions["use_gdtf_matches"] = bool(
-                    self.options["use_gdtf_matches"]
-                )
-            if isinstance(self.options.get("gdtf_overrides"), dict):
-                imported.actions["gdtf_overrides"] = dict(
-                    self.options["gdtf_overrides"]
-                )
-            if "mvr_skip_annotation_layers" in self.options:
-                imported.actions["mvr_skip_annotation_layers"] = bool(
-                    self.options["mvr_skip_annotation_layers"]
-                )
-            if "mvr_max_scenery_triangles" in self.options:
-                raw_budget = self.options["mvr_max_scenery_triangles"]
-                imported.actions["mvr_max_scenery_triangles"] = (
-                    None if raw_budget is None else int(raw_budget)
-                )
-        imported.parse_sync(auto_import=False)
+        if isinstance(preparsed, ImportFile):
+            imported = preparsed
+        else:
+            imported = ImportFile(
+                lightshow,
+                file_path_obj,
+                file_type,
+                midi=getattr(self.app, "midi", None),
+                settings=getattr(self.app, "settings", None),
+                importation=True,
+            )
+            if self.options:
+                if "use_gdtf_matches" in self.options:
+                    imported.actions["use_gdtf_matches"] = bool(
+                        self.options["use_gdtf_matches"]
+                    )
+                if isinstance(self.options.get("gdtf_overrides"), dict):
+                    imported.actions["gdtf_overrides"] = dict(
+                        self.options["gdtf_overrides"]
+                    )
+                if "mvr_include_scenery" in self.options:
+                    imported.actions["mvr_include_scenery"] = bool(
+                        self.options["mvr_include_scenery"]
+                    )
+                if "mvr_skip_annotation_layers" in self.options:
+                    imported.actions["mvr_skip_annotation_layers"] = bool(
+                        self.options["mvr_skip_annotation_layers"]
+                    )
+                if "mvr_max_scenery_triangles" in self.options:
+                    raw_budget = self.options["mvr_max_scenery_triangles"]
+                    imported.actions["mvr_max_scenery_triangles"] = (
+                        None if raw_budget is None else int(raw_budget)
+                    )
+            imported.parse_sync(auto_import=False)
         _apply_import_options(imported, self.options)
 
         # Execute import
