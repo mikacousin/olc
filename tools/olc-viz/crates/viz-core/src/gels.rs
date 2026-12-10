@@ -344,6 +344,45 @@ mod tests {
     }
 
     #[test]
+    fn gel_catalog_integrity_checks() {
+        let mut seen = std::collections::HashSet::new();
+        for g in gel_library() {
+            assert!(
+                seen.insert(g.code.as_str()),
+                "duplicate gel code: {}",
+                g.code
+            );
+            assert!(
+                g.cie_x > 0.0 && g.cie_y > 0.0 && g.cie_x + g.cie_y <= 1.0,
+                "invalid CIE xy for {} ({}): ({}, {})",
+                g.code,
+                g.name,
+                g.cie_x,
+                g.cie_y
+            );
+            assert!(
+                (0.0..=100.0).contains(&g.transmission_y),
+                "out-of-range transmission_y for {}: {}",
+                g.code,
+                g.transmission_y
+            );
+            if g.category == "Diffusion" {
+                assert!(
+                    g.diffusion.is_some(),
+                    "Diffusion gel {} missing optical diffusion spec",
+                    g.code
+                );
+                assert!(
+                    g.transmission_y >= 1.0,
+                    "Diffusion gel {} has bogus low transmission {}",
+                    g.code,
+                    g.transmission_y
+                );
+            }
+        }
+    }
+
+    #[test]
     fn embedded_gel_library_loads_and_filters_all_brands() {
         let lib = gel_library();
         assert!(lib.len() >= 1000, "expected full gel catalog, got {}", lib.len());
