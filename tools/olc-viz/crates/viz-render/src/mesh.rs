@@ -1063,6 +1063,7 @@ mod tests {
             intensity: 0.8,
             color: [1.0, 0.5, 0.25],
             beam_angle_deg: 25.0,
+            beam_inner_ratio: 0.32,
             beam_ratio: 1.0,
             beam_rotation_deg: 0.0,
             shutters: Default::default(),

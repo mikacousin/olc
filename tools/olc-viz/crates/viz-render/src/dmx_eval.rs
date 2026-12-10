@@ -1,8 +1,8 @@
 //! Real-time evaluation of fixture optical parameters from DMX frames.
 
 use viz_core::{
-    gels::lookup_gel, photometric_gain, DmxChannel, DmxFrame, Fixture, FixtureShape, FixtureType,
-    Orientation, Patch, Shutters,
+    gels::resolve_gel_stack, photometric_gain, DmxChannel, DmxFrame, Fixture, FixtureShape,
+    FixtureType, Orientation, Patch, Shutters,
 };
 
 use crate::math::{forward_pan_tilt, normalize3, sub3};
@@ -37,6 +37,8 @@ pub struct ResolvedFixture {
     pub intensity: f32,
     pub color: [f32; 3],
     pub beam_angle_deg: f32,
+    /// Inner-to-outer cone half-angle ratio (`0.32` sharp default, down to `0.03` for heavy frost).
+    pub beam_inner_ratio: f32,
     pub beam_ratio: f32,
     pub beam_rotation_deg: f32,
     pub shutters: Shutters,
@@ -550,11 +552,24 @@ fn evaluate_one(
     };
     let intensity = if is_atmo { 0.0 } else { intensity };
     let luminous_flux = f.effective_luminous_flux();
-    let gel_trans = if !f.gel.is_empty() {
-        lookup_gel(&f.gel).map(|g| g.transmission_y)
-    } else {
-        None
-    };
+    let gel_stack = resolve_gel_stack(&f.gel);
+    let (beam_angle_deg, beam_inner_ratio, gobo_blur_lod, beam_ratio) =
+        if let Some(diff) = gel_stack.diffusion {
+            (
+                (beam_angle_deg + diff.spread_deg).clamp(2.0, 120.0),
+                (0.32 * (1.0 - 0.88 * diff.softness)).clamp(0.03, 0.32),
+                (gobo_blur_lod + diff.gobo_blur).min(4.0),
+                f.beam_ratio.max(diff.anisotropic).clamp(1.0, 4.0),
+            )
+        } else {
+            (
+                beam_angle_deg,
+                0.32,
+                gobo_blur_lod,
+                f.beam_ratio.clamp(1.0, 4.0),
+            )
+        };
+    let gel_trans = gel_stack.combined_transmission_y();
     let gain = photometric_gain(luminous_flux, beam_angle_deg, gel_trans);
 
     ResolvedFixture {
@@ -577,7 +592,8 @@ fn evaluate_one(
         intensity: intensity.clamp(0.0, 1.0),
         color,
         beam_angle_deg,
-        beam_ratio: f.beam_ratio.clamp(1.0, 4.0),
+        beam_inner_ratio,
+        beam_ratio,
         beam_rotation_deg: f.beam_rotation,
         shutters: f.shutters,
         gobos,
@@ -917,6 +933,76 @@ mod tests {
         assert!((res[1].color[0] - 1.0).abs() < 1e-4);
         assert!((res[1].color[1] - 0.95).abs() < 1e-4);
         assert!((res[1].color[2] - 0.85).abs() < 1e-4);
+    }
+
+    #[test]
+    fn evaluates_diffusion_and_silk_gel_optics() {
+        let mk_fix = |id: &str, ch: u32, gel: &str| Fixture {
+            id: id.into(),
+            channel: Some(ch),
+            unit: None,
+            name: id.into(),
+            model: "Profile".into(),
+            fixture_type: FixtureType::Dimmer,
+            gdtf: None,
+            mode: None,
+            address: Some(DmxAddress {
+                universe: 1,
+                channel: ch as u16,
+            }),
+            footprint: Some(1),
+            position: Vec3::new(0.0, 0.0, 5.0),
+            focus_point: Vec3::ZERO,
+            orientation: Orientation::default(),
+            beam_angle: 25.0,
+            beam_angle_min: None,
+            beam_angle_max: None,
+            luminous_flux: None,
+            beam_ratio: 1.0,
+            beam_rotation: 0.0,
+            shutters: Default::default(),
+            static_gobo: String::new(),
+            gel: gel.into(),
+            gel_color: String::new(),
+            channels: vec![ch_simple("intensity", "intens", ch as u16, vec![])],
+            virtual_patch: false,
+            layer: String::new(),
+        };
+
+        let patch = Patch {
+            version: 1,
+            stage: Stage::default(),
+            fixtures: vec![
+                mk_fix("clear", 1, ""),
+                mk_fix("frost", 2, "L216"),
+                mk_fix("silk", 3, "712 #228"),
+            ],
+            pipes: vec![],
+            layers: vec![],
+            underlay: None,
+            scenery_count: 0,
+            catalog: vec![],
+        };
+        let mut frame = [0u8; DMX_CHANNELS];
+        frame[0] = 255;
+        frame[1] = 255;
+        frame[2] = 255;
+        let res = evaluate_fixtures(&patch, 0.0, |u| (u == 1).then_some(frame));
+
+        // Clear fixture keeps base 25 deg, sharp inner ratio 0.32, isotropic ratio 1.0
+        assert!((res[0].beam_angle_deg - 25.0).abs() < 1e-4);
+        assert!((res[0].beam_inner_ratio - 0.32).abs() < 1e-4);
+        assert!((res[0].beam_ratio - 1.0).abs() < 1e-4);
+
+        // L216 White Diffusion widens beam, softens edges, blurs gobos
+        assert!(res[1].beam_angle_deg > 40.0);
+        assert!(res[1].beam_inner_ratio < 0.10);
+        assert!(res[1].gobo_blur_lod >= 2.5);
+
+        // "712 #228" Brushed Silk widens beam and sets directional ovalization >= 2.0
+        assert!(res[2].beam_angle_deg > 30.0);
+        assert!(res[2].beam_ratio >= 2.0);
+        assert!(res[2].beam_inner_ratio < 0.25);
     }
 
     #[test]

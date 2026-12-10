@@ -46,6 +46,7 @@ class GelSwatch:  # pylint: disable=too-many-instance-attributes
     cie_x: float
     cie_y: float
     transmission_y: float = 50.0
+    diffusion: tuple[float, float, float, float] | None = None
 
     @property
     def rgb(self) -> RGB:
@@ -65,6 +66,7 @@ def _load_gel_library() -> tuple[GelSwatch, ...]:
     data_path = Path(__file__).with_name("gels_data.json")
     with data_path.open("r", encoding="utf-8") as fh:
         payload = json.load(fh)
+    raw_diff: dict[str, list[float]] = payload.get("diffusion") or {}
     swatches = [
         GelSwatch(
             code=str(row[0]),
@@ -75,6 +77,16 @@ def _load_gel_library() -> tuple[GelSwatch, ...]:
             cie_x=float(row[5]),
             cie_y=float(row[6]),
             transmission_y=float(row[7]),
+            diffusion=(
+                (
+                    float(d[0]),
+                    float(d[1]),
+                    float(d[2]),
+                    float(d[3]),
+                )
+                if (d := raw_diff.get(str(row[0]))) is not None and len(d) >= 4
+                else None
+            ),
         )
         for row in payload.get("gels", ())
     ]

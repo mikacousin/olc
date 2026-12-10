@@ -2,6 +2,7 @@
 //!
 //! Single source of truth for Lee, Rosco, E-Colour+, GAM, Apollo, and Permacolor filters.
 
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use serde::Deserialize;
@@ -18,6 +19,42 @@ pub const GEL_MANUFACTURERS: &[&str] = &[
     "Permacolor",
 ];
 
+/// Optical properties of a diffusion / frost / silk gel filter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DiffusionSpec {
+    /// Additional beam spread added to the fixture's beam angle (degrees).
+    pub spread_deg: f32,
+    /// Edge softening factor in `0.0..=1.0` (`0.0` = sharp, `1.0` = very soft wrap).
+    pub softness: f32,
+    /// Extra gobo blur LOD added when a frost is placed in front of a gobo (`0.0..=4.0`).
+    pub gobo_blur: f32,
+    /// Directional ovalization ratio (`1.0` = isotropic frost, `~2.0` = Brushed/Tough Silk).
+    pub anisotropic: f32,
+}
+
+/// Combined optical effect of a gel string (single filter or color + diffuser stack).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ResolvedGelStack {
+    /// Transmission Y (%) of the primary color gel, if any.
+    pub color_transmission_y: Option<f32>,
+    /// Combined transmission Y (%) of any diffusion filter(s) in the stack.
+    pub diffusion_transmission_y: Option<f32>,
+    /// Combined optical diffusion parameters if at least one diffuser is present.
+    pub diffusion: Option<DiffusionSpec>,
+}
+
+impl ResolvedGelStack {
+    /// Effective combined transmission Y (%) across color + diffusion filters.
+    pub fn combined_transmission_y(&self) -> Option<f32> {
+        match (self.color_transmission_y, self.diffusion_transmission_y) {
+            (Some(c), Some(d)) => Some((c * d / 100.0).clamp(0.1, 100.0)),
+            (Some(c), None) => Some(c),
+            (None, Some(d)) => Some(d),
+            (None, None) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GelEntry {
     pub code: String,
@@ -30,6 +67,8 @@ pub struct GelEntry {
     pub transmission_y: f32,
     /// Approximate sRGB color `[r, g, b]` in `0..=255`.
     pub rgb: [u8; 3],
+    /// Optical diffusion parameters if this gel is a frost / diffuser / silk.
+    pub diffusion: Option<DiffusionSpec>,
 }
 
 #[derive(Deserialize)]
@@ -38,6 +77,8 @@ struct RawGelRow(String, String, String, String, String, f32, f32, f32);
 #[derive(Deserialize)]
 struct RawGelsFile {
     gels: Vec<RawGelRow>,
+    #[serde(default)]
+    diffusion: HashMap<String, [f32; 4]>,
 }
 
 /// Convert CIE 1931 `(x, y)` chromaticity to approximate sRGB `[0..255]` (max-normalized).
@@ -81,6 +122,7 @@ pub fn gel_library() -> &'static [GelEntry] {
     LIB.get_or_init(|| {
         let parsed: RawGelsFile =
             serde_json::from_str(GELS_JSON).expect("embedded gels_data.json must be valid JSON");
+        let diff_map = parsed.diffusion;
         parsed
             .gels
             .into_iter()
@@ -96,6 +138,12 @@ pub fn gel_library() -> &'static [GelEntry] {
                     transmission_y,
                 )| {
                     let rgb = xy_to_srgb_u8(cie_x, cie_y);
+                    let diffusion = diff_map.get(&code).map(|d| DiffusionSpec {
+                        spread_deg: d[0],
+                        softness: d[1],
+                        gobo_blur: d[2],
+                        anisotropic: d[3],
+                    });
                     GelEntry {
                         code,
                         manufacturer,
@@ -106,6 +154,7 @@ pub fn gel_library() -> &'static [GelEntry] {
                         cie_y,
                         transmission_y,
                         rgb,
+                        diffusion,
                     }
                 },
             )
@@ -183,9 +232,116 @@ pub fn lookup_gel(code: &str) -> Option<&'static GelEntry> {
         .find(|g| g.code.eq_ignore_ascii_case(&raw))
 }
 
+/// Resolve a single filter or combined theatrical gel stack (e.g. `"L216"`, `"712 #114"`,
+/// `"712 #228"`, `"711 #132 dents #228"`, `"L201 + L250"`) into its combined transmission
+/// and optical diffusion parameters.
+pub fn resolve_gel_stack(gel_expr: &str) -> ResolvedGelStack {
+    let trimmed = gel_expr.trim();
+    if trimmed.is_empty() {
+        return ResolvedGelStack::default();
+    }
+
+    let mut stack = ResolvedGelStack::default();
+
+    let mut apply_entry = |entry: &'static GelEntry| {
+        if let Some(d) = entry.diffusion {
+            stack.diffusion = Some(match stack.diffusion {
+                Some(prev) => DiffusionSpec {
+                    spread_deg: (prev.spread_deg + d.spread_deg).min(45.0),
+                    softness: prev.softness.max(d.softness),
+                    gobo_blur: prev.gobo_blur.max(d.gobo_blur),
+                    anisotropic: prev.anisotropic.max(d.anisotropic),
+                },
+                None => d,
+            });
+            stack.diffusion_transmission_y = Some(match stack.diffusion_transmission_y {
+                Some(prev_y) => (prev_y * entry.transmission_y / 100.0).clamp(0.1, 100.0),
+                None => entry.transmission_y,
+            });
+        } else if stack.color_transmission_y.is_none() {
+            stack.color_transmission_y = Some(entry.transmission_y);
+        }
+    };
+
+    // Fast path: exact single-gel code (e.g. "L216", "R114", "L201")
+    if let Some(exact) = lookup_gel(trimmed) {
+        apply_entry(exact);
+        return stack;
+    }
+
+    for raw_tok in trimmed.split(|c: char| c.is_whitespace() || matches!(c, '+' | '/' | ',' | ';')) {
+        let tok = raw_tok.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        // Handle `#114`, `#132`, `dents#228` -> prefer a diffuser matching the number
+        if let Some((_, after_hash)) = tok.split_once('#') {
+            let num = after_hash.trim();
+            if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
+                let r_entry = lookup_gel(&format!("R{num}"));
+                let l_entry = lookup_gel(&format!("L{num}"));
+                let chosen = r_entry
+                    .filter(|e| e.diffusion.is_some())
+                    .or_else(|| l_entry.filter(|e| e.diffusion.is_some()))
+                    .or(l_entry)
+                    .or(r_entry);
+                if let Some(entry) = chosen {
+                    apply_entry(entry);
+                }
+                continue;
+            }
+        }
+        if let Some(entry) = lookup_gel(tok) {
+            apply_entry(entry);
+            continue;
+        }
+        // Bare numeric code (e.g. "712", "228", "154") -> Lee first, then Rosco
+        if (2..=4).contains(&tok.len()) && tok.chars().all(|c| c.is_ascii_digit()) {
+            if let Some(entry) =
+                lookup_gel(&format!("L{tok}")).or_else(|| lookup_gel(&format!("R{tok}")))
+            {
+                apply_entry(entry);
+            }
+        }
+    }
+    stack
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diffusion_catalog_and_stack_resolution() {
+        // Newly added Rosco theatrical diffusers & corrected transmissions
+        let r114 = lookup_gel("R114").expect("R114 Hamburg Frost");
+        assert!(r114.diffusion.is_some());
+        assert!(r114.transmission_y >= 60.0);
+
+        let r132 = lookup_gel("R132").expect("R132 Quarter Hamburg Frost");
+        assert!(r132.diffusion.is_some());
+
+        let r104 = lookup_gel("R104").expect("R104 Tough Silk");
+        assert!(r104.diffusion.unwrap().anisotropic >= 2.0);
+
+        // Single diffuser
+        let l216 = resolve_gel_stack("L216");
+        let d216 = l216.diffusion.expect("L216 diffusion");
+        assert!(d216.spread_deg >= 20.0);
+        assert!(d216.softness >= 0.85);
+
+        // Color + Rosco frost stack ("712 #114")
+        let s1 = resolve_gel_stack("712 #114");
+        assert!(s1.color_transmission_y.is_some());
+        assert!(s1.diffusion.is_some());
+        assert!(s1.combined_transmission_y().unwrap() < s1.color_transmission_y.unwrap());
+
+        // Color + Rosco #132 (must pick R132 frost, not L132 Medium Blue) + Lee #228 Brushed Silk
+        let s2 = resolve_gel_stack("711 #132 dents#228");
+        let d2 = s2.diffusion.expect("stacked frost + silk");
+        assert!(d2.anisotropic >= 2.0);
+        assert!(d2.spread_deg > lookup_gel("L228").unwrap().diffusion.unwrap().spread_deg);
+    }
 
     #[test]
     fn embedded_gel_library_loads_and_filters_all_brands() {

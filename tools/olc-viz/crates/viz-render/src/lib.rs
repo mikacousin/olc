@@ -1541,7 +1541,7 @@ impl egui_wgpu::CallbackTrait for StageCallback {
             ]);
             let gobo_layer1 = res.resolve_gobo_layer(&f.gobos[0]) as f32;
             let outer = (f.beam_angle_deg * 0.5).to_radians().cos();
-            let inner = (f.beam_angle_deg * 0.32).to_radians().cos();
+            let inner = (f.beam_angle_deg * f.beam_inner_ratio).to_radians().cos();
             let (rs1, rc1) = f.gobos[0].rot_rad.sin_cos();
             let gobo_layer2 = res.resolve_gobo_layer(&f.gobos[1]) as f32;
             let (rs2, rc2) = f.gobos[1].rot_rad.sin_cos();
