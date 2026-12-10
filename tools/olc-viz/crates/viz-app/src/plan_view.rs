@@ -2,7 +2,37 @@
 
 use std::collections::{hash_map::DefaultHasher, BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
+
+type SceneryEdges3D = Arc<Vec<([f32; 3], [f32; 3])>>;
+const SCENERY_EDGES_ASYNC_TRIS: usize = 60_000;
+
+fn extract_all_scenery_edges(scenery: &[SceneryMesh]) -> Vec<([f32; 3], [f32; 3])> {
+    let mut out = Vec::new();
+    for mesh in scenery {
+        out.extend(mesh.feature_edges(0.94));
+    }
+    out
+}
+
+fn project_scenery_edges_2d(
+    edges: &[([f32; 3], [f32; 3])],
+    proj: PlanProjection,
+    rgba: [u8; 4],
+) -> Vec<viz_render::PlanLineVertex> {
+    let mut sverts = Vec::with_capacity(edges.len() * 2);
+    for &(a, b) in edges {
+        sverts.push(viz_render::PlanLineVertex::from_rgba_u8(
+            proj.project(a),
+            rgba,
+        ));
+        sverts.push(viz_render::PlanLineVertex::from_rgba_u8(
+            proj.project(b),
+            rgba,
+        ));
+    }
+    sverts
+}
 
 use eframe::egui;
 use viz_core::{
@@ -363,7 +393,7 @@ pub enum UnderlayCalibMode {
 }
 
 /// Ephemeral interaction state for dragging, focusing, inserting, numbering, and measuring in 2D.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct PlanInteractionState {
     pub dragging_group: Option<DragGroupState>,
     pub dragging_pipe: Option<DragPipeState>,
@@ -394,6 +424,10 @@ pub struct PlanInteractionState {
     pub underlay_calib: Option<UnderlayCalibMode>,
     /// Cached 2D GDTF footprints keyed by `(gdtf_id, projection_idx)`.
     pub footprint_cache: HashMap<(String, u8), Option<ModelFootprint2D>>,
+    /// Cached 3D feature edges of MVR scenery (independent of 2D projection & theme).
+    pub scenery_edges_key: Option<u64>,
+    pub scenery_edges_3d: Option<SceneryEdges3D>,
+    pub scenery_edges_pending: Option<(u64, mpsc::Receiver<(u64, SceneryEdges3D)>)>,
     /// Cached GPU display list for MVR 2D scenery wireframes.
     pub scenery_mesh_key: Option<u64>,
     pub scenery_mesh_verts: Option<Arc<Vec<viz_render::PlanLineVertex>>>,
@@ -430,6 +464,9 @@ impl Default for PlanInteractionState {
             last_osnap: None,
             underlay_calib: None,
             footprint_cache: HashMap::new(),
+            scenery_edges_key: None,
+            scenery_edges_3d: None,
+            scenery_edges_pending: None,
             scenery_mesh_key: None,
             scenery_mesh_verts: None,
             grid_mesh_key: None,
@@ -2114,7 +2151,7 @@ pub fn show_plan_2d(
     state: &mut PlanInteractionState,
     patch: &Patch,
     resolved: &[ResolvedFixture],
-    scenery: &[SceneryMesh],
+    scenery: &Arc<Vec<SceneryMesh>>,
     fixture_models: &HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>,
     model_quality: FixtureModelQuality,
     insert_entry: Option<&CatalogEntry>,
@@ -3298,56 +3335,117 @@ pub fn show_plan_2d(
         }
     }
 
-    // 2. Scenery 2D wireframe projection (GPU-cached display list with edge deduplication)
+    // 2. Scenery 2D wireframe projection (decoupled 3D edge cache + async worker for >60k tris)
     if settings.show_scenery && scenery_st.visible && !scenery.is_empty() {
-        let mut sh = DefaultHasher::new();
-        (scenery.as_ptr() as usize).hash(&mut sh);
-        scenery.len().hash(&mut sh);
-        for m in scenery {
-            m.vertices.len().hash(&mut sh);
-            m.indices.len().hash(&mut sh);
+        let mut gh = DefaultHasher::new();
+        (Arc::as_ptr(scenery) as usize).hash(&mut gh);
+        scenery.len().hash(&mut gh);
+        for m in scenery.iter() {
+            m.vertices.len().hash(&mut gh);
+            m.indices.len().hash(&mut gh);
         }
+        let geom_key = gh.finish();
+
+        // Poll any in-flight background edge extraction worker
+        if let Some((pend_key, rx)) = &state.scenery_edges_pending {
+            match rx.try_recv() {
+                Ok((done_key, edges_3d)) => {
+                    state.scenery_edges_pending = None;
+                    if done_key == geom_key {
+                        state.scenery_edges_key = Some(done_key);
+                        state.scenery_edges_3d = Some(edges_3d);
+                        state.scenery_mesh_key = None;
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    state.scenery_edges_pending = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    if *pend_key != geom_key {
+                        state.scenery_edges_pending = None;
+                    }
+                }
+            }
+        }
+
+        if state.scenery_edges_key != Some(geom_key) {
+            let total_tris: usize = scenery.iter().map(|m| m.indices.len() / 3).sum();
+            if total_tris <= SCENERY_EDGES_ASYNC_TRIS {
+                state.scenery_edges_pending = None;
+                state.scenery_edges_key = Some(geom_key);
+                state.scenery_edges_3d = Some(Arc::new(extract_all_scenery_edges(scenery)));
+                state.scenery_mesh_key = None;
+            } else if state
+                .scenery_edges_pending
+                .as_ref()
+                .is_none_or(|(k, _)| *k != geom_key)
+            {
+                let (tx, rx) = mpsc::channel();
+                let sc_arc = Arc::clone(scenery);
+                let ctx = ui.ctx().clone();
+                state.scenery_edges_pending = Some((geom_key, rx));
+                std::thread::spawn(move || {
+                    let edges = Arc::new(extract_all_scenery_edges(&sc_arc));
+                    let _ = tx.send((geom_key, edges));
+                    ctx.request_repaint();
+                });
+            }
+        }
+
+        let mut sh = DefaultHasher::new();
+        geom_key.hash(&mut sh);
         proj_cache_idx(proj).hash(&mut sh);
         settings.paper_theme.hash(&mut sh);
         let sc_key = sh.finish();
 
-        if state.scenery_mesh_key != Some(sc_key) || state.scenery_mesh_verts.is_none() {
-            let rgba = pal.scenery.to_array();
-            let mut sverts = Vec::new();
-            for mesh in scenery {
-                for (a, b) in mesh.feature_edges(0.94) {
-                    sverts.push(viz_render::PlanLineVertex::from_rgba_u8(
-                        proj.project(a),
-                        rgba,
-                    ));
-                    sverts.push(viz_render::PlanLineVertex::from_rgba_u8(
-                        proj.project(b),
-                        rgba,
+        if state.scenery_edges_key == Some(geom_key) {
+            if let Some(edges_3d) = &state.scenery_edges_3d {
+                if state.scenery_mesh_key != Some(sc_key) || state.scenery_mesh_verts.is_none() {
+                    let sverts =
+                        project_scenery_edges_2d(edges_3d, proj, pal.scenery.to_array());
+                    state.scenery_mesh_key = Some(sc_key);
+                    state.scenery_mesh_verts = Some(Arc::new(sverts));
+                }
+            }
+        }
+
+        if state.scenery_mesh_key == Some(sc_key) {
+            if let Some(sverts) = &state.scenery_mesh_verts {
+                if !sverts.is_empty() {
+                    painter.add(viz_render::plan_lines_paint_callback(
+                        rect,
+                        viz_render::PlanLinesScene {
+                            slot: viz_render::SLOT_MVR_SCENERY,
+                            cache_key: sc_key,
+                            vertices: Arc::clone(sverts),
+                            origin: [0.0, 0.0],
+                            scale: [1.0, 1.0],
+                            rotation_deg: 0.0,
+                            cam_center: camera.center,
+                            pixels_per_meter: camera.pixels_per_meter,
+                            rect_size: [rect.width(), rect.height()],
+                            alpha: scenery_st.alpha,
+                        },
                     ));
                 }
             }
-            state.scenery_mesh_key = Some(sc_key);
-            state.scenery_mesh_verts = Some(Arc::new(sverts));
-        }
-
-        if let Some(sverts) = &state.scenery_mesh_verts {
-            if !sverts.is_empty() {
-                painter.add(viz_render::plan_lines_paint_callback(
-                    rect,
-                    viz_render::PlanLinesScene {
-                        slot: viz_render::SLOT_MVR_SCENERY,
-                        cache_key: sc_key,
-                        vertices: Arc::clone(sverts),
-                        origin: [0.0, 0.0],
-                        scale: [1.0, 1.0],
-                        rotation_deg: 0.0,
-                        cam_center: camera.center,
-                        pixels_per_meter: camera.pixels_per_meter,
-                        rect_size: [rect.width(), rect.height()],
-                        alpha: scenery_st.alpha,
-                    },
-                ));
-            }
+        } else if state.scenery_edges_pending.is_some() {
+            let badge_pos = rect.left_top() + egui::vec2(10.0, 10.0);
+            let badge_rect = egui::Rect::from_min_size(badge_pos, egui::vec2(196.0, 20.0));
+            painter.rect_filled(badge_rect, 4.0, pal.bg.gamma_multiply(0.90));
+            painter.rect_stroke(
+                badge_rect,
+                4.0,
+                egui::Stroke::new(1.0, pal.stage_border.gamma_multiply(0.6)),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                badge_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Building 2D scenery wireframe…",
+                egui::FontId::proportional(11.0),
+                pal.text_muted,
+            );
         }
     }
 
@@ -4734,6 +4832,30 @@ mod tests {
             layer: String::new(),
         });
         assert!(uncovered_auto_pipes(&patch).is_empty());
+    }
+
+    #[test]
+    fn scenery_edges_extract_once_and_project_across_views() {
+        let mesh = SceneryMesh {
+            vertices: vec![
+                [0.0, 0.0, 0.0],
+                [4.0, 0.0, 0.0],
+                [4.0, 3.0, 0.0],
+                [0.0, 3.0, 0.0],
+            ],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        let edges = extract_all_scenery_edges(&[mesh]);
+        // Coplanar diagonal stripped -> 4 boundary edges
+        assert_eq!(edges.len(), 4);
+        let top_verts = project_scenery_edges_2d(&edges, PlanProjection::Top, [200, 200, 200, 255]);
+        let front_verts =
+            project_scenery_edges_2d(&edges, PlanProjection::Front, [200, 200, 200, 255]);
+        assert_eq!(top_verts.len(), 8);
+        assert_eq!(front_verts.len(), 8);
+        // In Front view (X, Z), all floor vertices have Z = 0
+        assert!(front_verts.iter().all(|v| v.pos[1].abs() < 1e-5));
     }
 
     #[test]
