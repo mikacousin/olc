@@ -2354,3 +2354,116 @@ def test_eos_effect_step_bkgrd_and_strobe_hz_parsing() -> None:
     assert _parse_hz_range("Strobe 1 to 25 Hz") == pytest.approx((1.0, 25.0))
     assert _parse_hz_range("Strobe 0.5-20Hz") == pytest.approx((0.5, 20.0))
     assert _parse_hz_range("Open 4") is None
+
+
+def test_eos_build_fixture_sanitizes_overlapping_ranges() -> None:
+    """Overlapping Eos sub-ranges (inverted, multi-block, 16-bit MSB) instantiate OK."""
+    from olc.files.eos.personality import (
+        EosParamDef,
+        EosPersonality,
+        EosRangeBlock,
+        EosSubRange,
+        build_olc_fixture_definition,
+    )
+
+    pers = EosPersonality(
+        guid="test-overlap",
+        manufacturer="Test",
+        model="OverlapFix",
+        display_name="Test OverlapFix",
+        category="",
+        footprint=4,
+        params={
+            # 1. Inverted/overlapping boundary (like ParKolor 120HD Shutter_Strobe)
+            1: EosParamDef(
+                param_id=1,
+                name="Shutter_Strobe",
+                offset=0,
+                num_bytes=1,
+                home_dmx=6,
+                range_blocks=[
+                    EosRangeBlock(
+                        None,
+                        0.0,
+                        0.0,
+                        [EosSubRange("Closed", 0, 5, 0.0, 1.0, 0)],
+                    ),
+                    EosRangeBlock(
+                        None,
+                        0.0,
+                        0.0,
+                        [EosSubRange("Open", 6, 3, 0.0, 1.0, 6)],
+                    ),
+                    EosRangeBlock(
+                        None,
+                        0.0,
+                        0.0,
+                        [EosSubRange("Strobe 0 to 10 Hz", 11, 90, 0.0, 10.0, 11)],
+                    ),
+                ],
+            ),
+            # 2. Multiple conditional blocks covering 0..255
+            2: EosParamDef(
+                param_id=2,
+                name="Intens",
+                offset=1,
+                num_bytes=1,
+                home_dmx=0,
+                range_blocks=[
+                    EosRangeBlock(
+                        cond_param_id=99,
+                        cond_min=0.0,
+                        cond_max=127.0,
+                        subranges=[EosSubRange("%", 0, 255, 0.0, 100.0, 0)],
+                    ),
+                    EosRangeBlock(
+                        cond_param_id=99,
+                        cond_min=128.0,
+                        cond_max=255.0,
+                        subranges=[EosSubRange("100%", 0, 255, 0.0, 100.0, 255)],
+                    ),
+                ],
+            ),
+            # 3. 16-bit parameter whose >> 8 boundaries collide on byte 4
+            3: EosParamDef(
+                param_id=3,
+                name="Macro",
+                offset=2,
+                fine_offset=3,
+                num_bytes=2,
+                home_dmx=0,
+                range_blocks=[
+                    EosRangeBlock(
+                        None,
+                        0.0,
+                        0.0,
+                        [
+                            EosSubRange("Effect 1", 0, 1156, 0.0, 1.0, 0),
+                            EosSubRange("Effect 2", 1157, 2441, 1.0, 2.0, 1157),
+                        ],
+                    )
+                ],
+            ),
+        },
+    )
+
+    fdef = build_olc_fixture_definition(pers)
+    dev = fdef.instantiate(fixture_id=1, label="Test 1", universe=1, address=1)
+
+    shutter = next(c for c in dev.channels if c.label == "Shutter_Strobe")
+    assert [(r.label, r.value_min, r.value_max) for r in shutter.ranges] == [
+        ("Closed", 0, 5),
+        ("Open", 6, 6),
+        ("Strobe 0 to 10 Hz", 11, 90),
+    ]
+
+    intens = next(c for c in dev.channels if c.label == "Intens")
+    assert [(r.label, r.value_min, r.value_max) for r in intens.ranges] == [
+        ("%", 0, 255)
+    ]
+
+    macro = next(c for c in dev.channels if c.label == "Macro" and not c.fine)
+    assert [(r.label, r.value_min, r.value_max) for r in macro.ranges] == [
+        ("Effect 1", 0, 4),
+        ("Effect 2", 5, 9),
+    ]

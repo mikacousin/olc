@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from olc.devices.color import FixtureColorProfile, default_cmy_profile
@@ -488,6 +488,45 @@ _PHYSICAL_CHANNEL_TYPES: frozenset[ChannelType] = frozenset(
 )
 
 
+def _sanitize_channel_ranges(ranges: list[ChannelRange]) -> list[ChannelRange]:
+    """Ensure coarse 0..255 `ChannelRange` entries are strictly non-overlapping.
+
+    Eos personalities can produce overlapping coarse ranges due to:
+    - Multiple conditional `range_blocks` covering the same DMX span,
+    - 16-bit sub-ranges whose boundaries fall inside the same MSB byte (`>> 8`),
+    - Inverted/overlapping boundaries in third-party Eos library entries.
+    """
+    if len(ranges) <= 1:
+        return ranges
+    ordered = sorted(ranges, key=lambda r: (r.value_min, r.value_max))
+    cleaned: list[ChannelRange] = []
+    for rng in ordered:
+        if not cleaned:
+            cleaned.append(rng)
+            continue
+        prev = cleaned[-1]
+        if rng.value_min > prev.value_max:
+            cleaned.append(rng)
+            continue
+        # Completely covered by previous range (e.g. secondary conditional block)
+        if rng.value_max <= prev.value_max:
+            continue
+        # Partial overlap (e.g. 16-bit MSB collision or inverted boundary): trim start
+        new_min = prev.value_max + 1
+        if new_min <= rng.value_max:
+            snap = rng.snap_value
+            if snap is not None:
+                snap = max(new_min, min(rng.value_max, snap))
+            cleaned.append(
+                replace(
+                    rng,
+                    value_min=new_min,
+                    snap_value=snap,
+                )
+            )
+    return cleaned
+
+
 def build_olc_fixture_definition(pers: EosPersonality) -> FixtureDefinition:
     """Build an OLC ``FixtureDefinition`` directly from an ``EosPersonality``."""
     channel_defs: list[ChannelDefinition] = []
@@ -538,6 +577,8 @@ def build_olc_fixture_definition(pers: EosPersonality) -> FixtureDefinition:
                             physical_unit=r_unit,
                         )
                     )
+
+        ol_ranges = _sanitize_channel_ranges(ol_ranges)
 
         channel_defs.append(
             ChannelDefinition(
