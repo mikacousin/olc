@@ -1199,22 +1199,14 @@ fn draw_plan_sheet<C: VectorCanvas>(
     }
     canvas.end_layer();
 
-    // 4. Scenery wireframe
+    // 4. Scenery architectural wireframe (contours & sharp creases only)
     canvas.begin_layer("layer-scenery");
     if opts.show_scenery && layer_is_printable(viz_core::LAYER_SCENERY) {
         for mesh in scenery {
-            for tri in mesh.indices.chunks_exact(3) {
-                let (Some(&a), Some(&b), Some(&c)) = (
-                    mesh.vertices.get(tri[0] as usize),
-                    mesh.vertices.get(tri[1] as usize),
-                    mesh.vertices.get(tri[2] as usize),
-                ) else {
-                    continue;
-                };
-                let pa = to_mm(opts.projection.project(a));
-                let pb = to_mm(opts.projection.project(b));
-                let pc = to_mm(opts.projection.project(c));
-                canvas.polygon(&[pa, pb, pc], None, Some(("#91949c", 0.2)), false);
+            for (a, b) in mesh.feature_edges(0.94) {
+                let (x0, y0) = to_mm(opts.projection.project(a));
+                let (x1, y1) = to_mm(opts.projection.project(b));
+                canvas.line(x0, y0, x1, y1, "#91949c", 0.2, false);
             }
         }
     }

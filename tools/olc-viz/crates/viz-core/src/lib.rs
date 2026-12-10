@@ -771,6 +771,95 @@ pub struct SceneryMesh {
     pub indices: Vec<u32>,
 }
 
+impl SceneryMesh {
+    /// Extract architectural 2D/3D feature edges (boundary edges, sharp creases, and
+    /// non-manifold junctions), filtering out coplanar internal triangulation diagonals
+    /// such as triangle-fan lines across flat floors, ceilings, and walls.
+    ///
+    /// Edges are deduplicated by millimeter-quantized 3D coordinates so meshes with
+    /// duplicated per-face vertices (common in glTF/GLB exports) are handled cleanly.
+    /// `crease_cos` is the cosine of the dihedral angle threshold (e.g. `0.94` ≈ 20°).
+    pub fn feature_edges(&self, crease_cos: f32) -> Vec<([f32; 3], [f32; 3])> {
+        type QPos = (i32, i32, i32);
+        struct EdgeInfo {
+            a: [f32; 3],
+            b: [f32; 3],
+            first_normal: [f32; 3],
+            count: u32,
+            is_crease: bool,
+        }
+
+        #[inline]
+        fn qpos(p: [f32; 3]) -> QPos {
+            (
+                (p[0] * 1000.0).round() as i32,
+                (p[1] * 1000.0).round() as i32,
+                (p[2] * 1000.0).round() as i32,
+            )
+        }
+
+        let mut edges: std::collections::HashMap<(QPos, QPos), EdgeInfo> =
+            std::collections::HashMap::with_capacity(self.indices.len());
+
+        for tri in self.indices.chunks_exact(3) {
+            let (Some(&a), Some(&b), Some(&c)) = (
+                self.vertices.get(tri[0] as usize),
+                self.vertices.get(tri[1] as usize),
+                self.vertices.get(tri[2] as usize),
+            ) else {
+                continue;
+            };
+            let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let nx = u[1] * v[2] - u[2] * v[1];
+            let ny = u[2] * v[0] - u[0] * v[2];
+            let nz = u[0] * v[1] - u[1] * v[0];
+            let mag = (nx * nx + ny * ny + nz * nz).sqrt();
+            if mag <= 1e-8 {
+                continue;
+            }
+            let n = [nx / mag, ny / mag, nz / mag];
+            let qa = qpos(a);
+            let qb = qpos(b);
+            let qc = qpos(c);
+            for (p0, p1, q0, q1) in [(a, b, qa, qb), (b, c, qb, qc), (c, a, qc, qa)] {
+                if q0 == q1 {
+                    continue;
+                }
+                let (key, va, vb) = if q0 <= q1 {
+                    ((q0, q1), p0, p1)
+                } else {
+                    ((q1, q0), p1, p0)
+                };
+                edges
+                    .entry(key)
+                    .and_modify(|info| {
+                        info.count += 1;
+                        let dot = info.first_normal[0] * n[0]
+                            + info.first_normal[1] * n[1]
+                            + info.first_normal[2] * n[2];
+                        if dot.abs() < crease_cos {
+                            info.is_crease = true;
+                        }
+                    })
+                    .or_insert(EdgeInfo {
+                        a: va,
+                        b: vb,
+                        first_normal: n,
+                        count: 1,
+                        is_crease: false,
+                    });
+            }
+        }
+
+        edges
+            .into_values()
+            .filter(|e| e.count == 1 || e.is_crease || e.count > 2)
+            .map(|e| (e.a, e.b))
+            .collect()
+    }
+}
+
 pub const LAYER_UNDERLAY: &str = "underlay";
 pub const LAYER_STAGE: &str = "stage";
 pub const LAYER_SCENERY: &str = "scenery";
@@ -1613,5 +1702,36 @@ mod tests {
         let rig_idx = merged.iter().position(|l| l.id == LAYER_RIGGING).unwrap();
         let light_idx = merged.iter().position(|l| l.id == LAYER_LIGHTING).unwrap();
         assert!(rig_idx < floor_idx && floor_idx < light_idx);
+    }
+
+    #[test]
+    fn scenery_feature_edges_strip_coplanar_fan_and_keep_creases() {
+        // Flat floor quad (0,0,0)-(10,0,0)-(10,10,0)-(0,10,0) triangulated as 2 coplanar
+        // triangles with DUPLICATED vertices (like glTF exports) + a 90° vertical back wall.
+        let mesh = SceneryMesh {
+            vertices: vec![
+                // Floor tri 1
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+                [10.0, 10.0, 0.0],
+                // Floor tri 2 (duplicate vertices at corners 0 and 2)
+                [0.0, 0.0, 0.0],
+                [10.0, 10.0, 0.0],
+                [0.0, 10.0, 0.0],
+                // Back wall at Y=10, Z=0..5 (2 coplanar tris)
+                [0.0, 10.0, 0.0],
+                [10.0, 10.0, 0.0],
+                [10.0, 10.0, 5.0],
+                [0.0, 10.0, 0.0],
+                [10.0, 10.0, 5.0],
+                [0.0, 10.0, 5.0],
+            ],
+            indices: vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+            ..Default::default()
+        };
+        let edges = mesh.feature_edges(0.94);
+        // 4 floor boundary edges + 3 remaining wall boundary edges = 7 edges total
+        // (the shared crease at Y=10,Z=0 is kept once; both coplanar diagonals are stripped!)
+        assert_eq!(edges.len(), 7);
     }
 }

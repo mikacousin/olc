@@ -1,6 +1,6 @@
 //! Vectorworks-style 2D orthographic lighting plan view.
 
-use std::collections::{hash_map::DefaultHasher, BTreeMap, HashMap, HashSet};
+use std::collections::{hash_map::DefaultHasher, BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -3315,29 +3315,15 @@ pub fn show_plan_2d(
             let rgba = pal.scenery.to_array();
             let mut sverts = Vec::new();
             for mesh in scenery {
-                let mut seen_edges: HashSet<(u32, u32)> =
-                    HashSet::with_capacity(mesh.indices.len());
-                for tri in mesh.indices.chunks_exact(3) {
-                    let edges = [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])];
-                    for (i0, i1) in edges {
-                        let key_e = if i0 <= i1 { (i0, i1) } else { (i1, i0) };
-                        if !seen_edges.insert(key_e) {
-                            continue;
-                        }
-                        if let (Some(&a), Some(&b)) = (
-                            mesh.vertices.get(i0 as usize),
-                            mesh.vertices.get(i1 as usize),
-                        ) {
-                            sverts.push(viz_render::PlanLineVertex::from_rgba_u8(
-                                proj.project(a),
-                                rgba,
-                            ));
-                            sverts.push(viz_render::PlanLineVertex::from_rgba_u8(
-                                proj.project(b),
-                                rgba,
-                            ));
-                        }
-                    }
+                for (a, b) in mesh.feature_edges(0.94) {
+                    sverts.push(viz_render::PlanLineVertex::from_rgba_u8(
+                        proj.project(a),
+                        rgba,
+                    ));
+                    sverts.push(viz_render::PlanLineVertex::from_rgba_u8(
+                        proj.project(b),
+                        rgba,
+                    ));
                 }
             }
             state.scenery_mesh_key = Some(sc_key);
