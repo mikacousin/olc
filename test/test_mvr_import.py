@@ -1292,3 +1292,64 @@ def test_show_import_mvr_recenter_and_merge_by_uuid_with_undo(
     app.history.undo()
     assert app.lightshow.patch.devices[1].position == pytest.approx((20.0, 10.0, 5.0))
     assert app.lightshow.patch.devices[1].channels[0].address == 42
+
+
+def test_mvr_wheels_overwrites_extract_gel_and_resolve_color(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Vectorworks `Wheels.<slot>.<slot>` overwrites populate `gel` and `gel_color`."""
+    from olc.files.mvr.parser import parse_mvr_archive
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer name="LUX">
+        <ChildList>
+          <Fixture uuid="FX-W1" name="Fresnel 1">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,5000}</Matrix>
+            <FixtureID>80</FixtureID>
+            <Color>0.312712,0.329008,99.999960</Color>
+            <Overwrites>
+              <Overwrite target="Wheels.712 #114.712 #114"
+                         universal="Wheels.712 #114.712 #114"/>
+            </Overwrites>
+            <Addresses><Address break="1">1.1</Address></Addresses>
+          </Fixture>
+          <Fixture uuid="FX-W2" name="Fresnel 2">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{1000,0,5000}</Matrix>
+            <FixtureID>81</FixtureID>
+            <Color>0.312712,0.329008,99.999960</Color>
+            <Overwrites>
+              <Overwrite target="Wheels.053.053" universal="Wheels.053.053"/>
+            </Overwrites>
+            <Addresses><Address break="1">1.2</Address></Addresses>
+          </Fixture>
+          <Fixture uuid="FX-W3" name="Explicit CIE">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{2000,0,5000}</Matrix>
+            <FixtureID>82</FixtureID>
+            <Color>0.64,0.33,50.0</Color>
+            <Overwrites>
+              <Overwrite target="Wheels.053.053" universal="Wheels.053.053"/>
+            </Overwrites>
+            <Addresses><Address break="1">1.3</Address></Addresses>
+          </Fixture>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "wheels_gels.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+
+    parsed = parse_mvr_archive(mvr_path, recenter_xy=False, include_scenery=False)
+    assert parsed["summary"]["overwrites_applied"] == 3
+    assert parsed["devices"][80]["gel"] == "712 #114"
+    assert parsed["devices"][80]["gel_color"] == "#3780ff"
+    assert parsed["devices"][81]["gel"] == "053"
+    assert parsed["devices"][81]["gel_color"] == "#d2d5ff"
+    # Non-white explicit CIE <Color> is preserved over gel swatch lookup
+    assert parsed["devices"][82]["gel"] == "053"
+    assert parsed["devices"][82]["gel_color"] != "#d2d5ff"

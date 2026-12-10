@@ -30,6 +30,7 @@ import numpy as np
 
 from olc.devices.builtin import create_dimmer_definition
 from olc.devices.channel import Channel, ChannelType
+from olc.devices.color_pick.gels import resolve_gel_hex
 from olc.devices.device import (
     FixtureType,
     LightingDevice,
@@ -318,6 +319,42 @@ def _parse_gel_name(fx_el: ET.Element) -> str:
     return ""
 
 
+def _extract_wheels_slot(raw: str) -> str:
+    """Extract slot/gel label from Vectorworks `Wheels.<wheel>.<slot>` strings."""
+    body = raw[7:] if raw.lower().startswith("wheels.") else raw
+    parts = [p.strip() for p in body.split(".") if p.strip()]
+    if not parts:
+        return ""
+    slot = parts[-1]
+    if slot.lower() in ("open", "clear", "none"):
+        return ""
+    return slot
+
+
+def _resolve_mvr_gel_hex(gel_name: str, cie_hex: str) -> str:
+    """Resolve display hex color from `gel_name` when `<Color>` is absent or neutral."""
+    if cie_hex and cie_hex.upper() not in ("#FFFFFF", "#FEFEFE"):
+        return cie_hex
+    if not gel_name:
+        return cie_hex
+    direct = resolve_gel_hex(gel_name)
+    if direct:
+        return direct
+    for tok in re.split(r"[\s+/#,;]+", gel_name):
+        tok = tok.strip()
+        if not tok:
+            continue
+        found = resolve_gel_hex(tok)
+        if found:
+            return found
+        if tok.isdigit() and 2 <= len(tok) <= 4:
+            for prefix in ("L", "R"):
+                found = resolve_gel_hex(f"{prefix}{tok}")
+                if found:
+                    return found
+    return cie_hex
+
+
 def _parse_overwrites(fx_el: ET.Element) -> tuple[str, str]:
     """Parse MVR 1.6 `<Overwrites><Overwrite universal='...' target='...'/>`.
 
@@ -327,8 +364,9 @@ def _parse_overwrites(fx_el: ET.Element) -> tuple[str, str]:
     gel_ow = ""
     for ow in fx_el.findall("./Overwrites/Overwrite"):
         universal = (ow.attrib.get("universal") or "").strip()
-        target = (ow.attrib.get("target") or "").strip().lower()
-        if not universal:
+        raw_target = (ow.attrib.get("target") or "").strip()
+        target = raw_target.lower()
+        if not universal and not raw_target:
             continue
         low_u = universal.lower()
         if not gobo_ow and (
@@ -338,6 +376,10 @@ def _parse_overwrites(fx_el: ET.Element) -> tuple[str, str]:
             gobo_ow = universal
         elif not gel_ow and any(k in target for k in ("filter", "gel", "color")):
             gel_ow = universal
+        elif not gel_ow and target.startswith("wheels."):
+            slot = _extract_wheels_slot(universal or raw_target)
+            if slot:
+                gel_ow = slot
     return gobo_ow, gel_ow
 
 
@@ -1065,6 +1107,7 @@ def parse_mvr_archive(
                 if not gel_name and gel_ow:
                     gel_name = gel_ow
                     overwrites_applied += 1
+                gel_hex = _resolve_mvr_gel_hex(gel_name, gel_hex)
                 proto_list, has_rdm = _parse_protocols(el, fid)
                 if proto_list:
                     protocol_entries.extend(proto_list)
