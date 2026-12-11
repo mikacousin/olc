@@ -392,6 +392,16 @@ pub enum UnderlayCalibMode {
     },
 }
 
+/// Pre-shaped text galleys for one fixture's 2D plan labels (cached by `patch.version`).
+#[derive(Debug, Clone, Default)]
+pub struct CachedFixtureLabels {
+    pub channel: Option<Arc<egui::Galley>>,
+    pub address: Option<Arc<egui::Galley>>,
+    pub gel: Option<Arc<egui::Galley>>,
+    pub z_height: Option<Arc<egui::Galley>>,
+    pub angles: Option<Arc<egui::Galley>>,
+}
+
 /// Ephemeral interaction state for dragging, focusing, inserting, numbering, and measuring in 2D.
 #[derive(Debug)]
 pub struct PlanInteractionState {
@@ -444,6 +454,9 @@ pub struct PlanInteractionState {
     pub summary_cache_version: Option<u64>,
     pub cached_instrument_summary: Vec<InstrumentSummaryRow>,
     pub cached_gel_cut_list: Vec<viz_core::gels::GelCutListRow>,
+    /// Pre-shaped `egui::Galley` cache for fixture labels (keyed by patch/theme/label toggles).
+    pub label_cache_key: Option<u64>,
+    pub cached_fixture_labels: Vec<CachedFixtureLabels>,
 }
 
 impl Default for PlanInteractionState {
@@ -488,6 +501,8 @@ impl Default for PlanInteractionState {
             summary_cache_version: None,
             cached_instrument_summary: Vec::new(),
             cached_gel_cut_list: Vec::new(),
+            label_cache_key: None,
+            cached_fixture_labels: Vec::new(),
         }
     }
 }
@@ -1709,6 +1724,31 @@ fn proj_cache_idx(proj: PlanProjection) -> u8 {
 /// Minimum `pixels_per_meter` zoom level to draw detailed GDTF SVG polylines.
 /// Below this threshold, only the filled outer hull + outline is drawn (LOD).
 const GDTF_SVG_LOD_MIN_PPM: f32 = 18.0;
+/// Minimum zoom to draw primary channel badges (`18..32` = channel only; `>= 32` = all labels).
+const LABEL_PRIMARY_MIN_PPM: f32 = 18.0;
+const LABEL_DETAIL_MIN_PPM: f32 = 32.0;
+
+#[inline]
+fn should_draw_primary_labels(ppm: f32) -> bool {
+    ppm >= LABEL_PRIMARY_MIN_PPM
+}
+
+#[inline]
+fn should_draw_detail_labels(ppm: f32, is_selected: bool) -> bool {
+    ppm >= LABEL_DETAIL_MIN_PPM || (is_selected && ppm >= LABEL_PRIMARY_MIN_PPM)
+}
+
+#[inline]
+fn paint_cached_galley(
+    painter: &egui::Painter,
+    anchor: egui::Pos2,
+    align: egui::Align2,
+    galley: &Arc<egui::Galley>,
+    fallback_color: egui::Color32,
+) {
+    let pos = align.anchor_size(anchor, galley.size()).min;
+    painter.galley(pos, Arc::clone(galley), fallback_color);
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GdtfSvgStrokeMode {
@@ -3803,6 +3843,82 @@ pub fn show_plan_2d(
         Vec::new()
     };
 
+    // Pre-shape fixture label galleys once per (patch.version, theme, label toggles)
+    if should_draw_primary_labels(camera.pixels_per_meter) && !patch.fixtures.is_empty() {
+        let mut lh = DefaultHasher::new();
+        patch.version.hash(&mut lh);
+        settings.paper_theme.hash(&mut lh);
+        (settings.tilt_convention as u8).hash(&mut lh);
+        settings.show_channel.hash(&mut lh);
+        settings.show_address.hash(&mut lh);
+        settings.show_gel.hash(&mut lh);
+        settings.show_z_height.hash(&mut lh);
+        settings.show_angles.hash(&mut lh);
+        let label_key = lh.finish();
+        if state.label_cache_key != Some(label_key)
+            || state.cached_fixture_labels.len() != patch.fixtures.len()
+        {
+            let font_ch = egui::FontId::monospace(9.5);
+            let font_sub = egui::FontId::monospace(9.0);
+            let font_meta = egui::FontId::monospace(8.5);
+            state.cached_fixture_labels = patch
+                .fixtures
+                .iter()
+                .map(|f| CachedFixtureLabels {
+                    channel: if settings.show_channel {
+                        f.channel.map(|ch| {
+                            painter.layout_no_wrap(
+                                format!("{ch}"),
+                                font_ch.clone(),
+                                pal.text_primary,
+                            )
+                        })
+                    } else {
+                        None
+                    },
+                    address: if settings.show_address {
+                        format_dmx_address(f).map(|addr_str| {
+                            painter.layout_no_wrap(addr_str, font_sub.clone(), pal.text_muted)
+                        })
+                    } else {
+                        None
+                    },
+                    gel: if settings.show_gel && !f.gel.is_empty() {
+                        Some(painter.layout_no_wrap(
+                            f.gel.clone(),
+                            font_sub.clone(),
+                            pal.text_primary,
+                        ))
+                    } else {
+                        None
+                    },
+                    z_height: if settings.show_z_height {
+                        Some(painter.layout_no_wrap(
+                            format!("Z{:.1}m", f.position.z),
+                            font_meta.clone(),
+                            pal.text_muted,
+                        ))
+                    } else {
+                        None
+                    },
+                    angles: if settings.show_angles
+                        && f.fixture_type != viz_core::FixtureType::MovingHead
+                    {
+                        let angles = f.rigging_angles();
+                        Some(painter.layout_no_wrap(
+                            angles.format_short(settings.tilt_convention),
+                            font_meta.clone(),
+                            pal.focus_line,
+                        ))
+                    } else {
+                        None
+                    },
+                })
+                .collect();
+            state.label_cache_key = Some(label_key);
+        }
+    }
+
     let mut fixture_draw_order: Vec<usize> = (0..patch.fixtures.len()).collect();
     fixture_draw_order.sort_by_key(|&i| {
         layer_order
@@ -3984,69 +4100,74 @@ pub fn show_plan_2d(
             painter.circle_stroke(pos, clearance + 4.5, stroke);
         }
 
-        // Label Legend (only legible when zoomed enough)
-        if camera.pixels_per_meter >= 18.0 {
-            if settings.show_channel {
-                if let Some(ch) = f.channel {
+        // Label Legend (2-tier LOD using pre-shaped cached Arc<egui::Galley>)
+        if should_draw_primary_labels(camera.pixels_per_meter) {
+            if let Some(labels) = state.cached_fixture_labels.get(idx) {
+                if let (Some(ch), Some(ch_galley)) = (f.channel, &labels.channel) {
                     let ch_pos = pos + egui::vec2(0.0, -(clearance + 8.0));
-                    let ch_txt = format!("{ch}");
                     let badge_r = if ch >= 100 { 10.0 } else { 8.5 };
                     painter.circle_filled(ch_pos, badge_r, pal.badge_bg);
                     painter.circle_stroke(
                         ch_pos,
                         badge_r,
-                        egui::Stroke::new(1.0, if is_sel { pal.selected_stroke } else { pal.symbol_stroke }),
+                        egui::Stroke::new(
+                            1.0,
+                            if is_sel {
+                                pal.selected_stroke
+                            } else {
+                                pal.symbol_stroke
+                            },
+                        ),
                     );
-                    painter.text(
+                    paint_cached_galley(
+                        &painter,
                         ch_pos,
                         egui::Align2::CENTER_CENTER,
-                        ch_txt,
-                        egui::FontId::monospace(9.5),
+                        ch_galley,
                         pal.text_primary,
                     );
                 }
-            }
 
-            let mut bottom_y = pos.y + clearance + 3.0;
-            if settings.show_address {
-                if let Some(addr_str) = format_dmx_address(f) {
-                    painter.text(
-                        egui::pos2(pos.x, bottom_y),
-                        egui::Align2::CENTER_TOP,
-                        addr_str,
-                        egui::FontId::monospace(9.0),
-                        pal.text_muted,
-                    );
-                    bottom_y += 11.0;
+                if should_draw_detail_labels(camera.pixels_per_meter, is_sel) {
+                    let mut bottom_y = pos.y + clearance + 3.0;
+                    if let Some(addr_galley) = &labels.address {
+                        paint_cached_galley(
+                            &painter,
+                            egui::pos2(pos.x, bottom_y),
+                            egui::Align2::CENTER_TOP,
+                            addr_galley,
+                            pal.text_muted,
+                        );
+                        bottom_y += 11.0;
+                    }
+                    if let Some(gel_galley) = &labels.gel {
+                        paint_cached_galley(
+                            &painter,
+                            egui::pos2(pos.x, bottom_y),
+                            egui::Align2::CENTER_TOP,
+                            gel_galley,
+                            pal.text_primary,
+                        );
+                    }
+                    if let Some(z_galley) = &labels.z_height {
+                        paint_cached_galley(
+                            &painter,
+                            pos + egui::vec2(clearance + 4.0, 0.0),
+                            egui::Align2::LEFT_CENTER,
+                            z_galley,
+                            pal.text_muted,
+                        );
+                    }
+                    if let Some(ang_galley) = &labels.angles {
+                        paint_cached_galley(
+                            &painter,
+                            pos + egui::vec2(-(clearance + 4.0), 0.0),
+                            egui::Align2::RIGHT_CENTER,
+                            ang_galley,
+                            pal.focus_line,
+                        );
+                    }
                 }
-            }
-            if settings.show_gel && !f.gel.is_empty() {
-                painter.text(
-                    egui::pos2(pos.x, bottom_y),
-                    egui::Align2::CENTER_TOP,
-                    &f.gel,
-                    egui::FontId::monospace(9.0),
-                    pal.text_primary,
-                );
-            }
-            if settings.show_z_height {
-                painter.text(
-                    pos + egui::vec2(clearance + 4.0, 0.0),
-                    egui::Align2::LEFT_CENTER,
-                    format!("Z{:.1}m", f.position.z),
-                    egui::FontId::monospace(8.5),
-                    pal.text_muted,
-                );
-            }
-            if settings.show_angles && f.fixture_type != viz_core::FixtureType::MovingHead {
-                let angles = f.rigging_angles();
-                painter.text(
-                    pos + egui::vec2(-(clearance + 4.0), 0.0),
-                    egui::Align2::RIGHT_CENTER,
-                    angles.format_short(settings.tilt_convention),
-                    egui::FontId::monospace(8.5),
-                    pal.focus_line,
-                );
             }
         }
     }
@@ -5499,5 +5620,21 @@ mod tests {
         let gpu_p0 = cam.world_to_screen(verts[0].pos, rect);
         assert!((expected_p0.x - gpu_p0.x).abs() < 1e-3);
         assert!((expected_p0.y - gpu_p0.y).abs() < 1e-3);
+    }
+
+    #[test]
+    fn label_lod_thresholds_and_selection_override() {
+        // Below 18 ppm: no labels at all (even when selected)
+        assert!(!should_draw_primary_labels(12.0));
+        assert!(!should_draw_detail_labels(12.0, true));
+
+        // Intermediate zoom (18..32 ppm): primary channel badge only, except selected fixtures
+        assert!(should_draw_primary_labels(24.0));
+        assert!(!should_draw_detail_labels(24.0, false));
+        assert!(should_draw_detail_labels(24.0, true));
+
+        // Zoomed in (>= 32 ppm): all labels
+        assert!(should_draw_primary_labels(32.0));
+        assert!(should_draw_detail_labels(32.0, false));
     }
 }
