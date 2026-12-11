@@ -36,6 +36,39 @@ if typing.TYPE_CHECKING:
     from olc.devices.fixture import FixtureDefinition, FixtureLibrary
 
 
+def _make_search_entry(placeholder: str) -> Gtk.Entry:
+    """Create a search Gtk.Entry with static find/clear icons.
+
+    Avoids the GTK 3.24 ``GtkSearchEntry`` bug where dynamically showing the
+    secondary clear icon inside a ``Gtk.Popover`` draws an unallocated
+    ``node image`` gadget with negative dimensions.
+    """
+    entry = Gtk.Entry()
+    entry.set_width_chars(12)
+    entry.set_placeholder_text(placeholder)
+    entry.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, "edit-find-symbolic")
+    entry.set_icon_activatable(Gtk.EntryIconPosition.PRIMARY, False)
+    entry.set_icon_from_icon_name(
+        Gtk.EntryIconPosition.SECONDARY, "edit-clear-symbolic"
+    )
+    entry.set_icon_sensitive(Gtk.EntryIconPosition.SECONDARY, False)
+    entry.set_icon_tooltip_text(Gtk.EntryIconPosition.SECONDARY, _("Clear search"))
+
+    def _on_changed(e: Gtk.Entry) -> None:
+        e.set_icon_sensitive(Gtk.EntryIconPosition.SECONDARY, bool(e.get_text()))
+
+    def _on_icon_press(
+        e: Gtk.Entry, pos: Gtk.EntryIconPosition, _event: Gdk.Event
+    ) -> None:
+        if pos == Gtk.EntryIconPosition.SECONDARY and e.get_text():
+            e.set_text("")
+            e.grab_focus()
+
+    entry.connect("changed", _on_changed)
+    entry.connect("icon-press", _on_icon_press)
+    return entry
+
+
 def _handle_listbox_nav(listbox: Gtk.ListBox, keyval: int) -> bool:
     """Move ListBox selection up or down on arrow key press."""
     if keyval not in (Gdk.KEY_Down, Gdk.KEY_Up):
@@ -150,9 +183,8 @@ class FixtureSelectionPopover(Gtk.Popover):
         box.set_margin_top(6)
         box.set_margin_bottom(6)
 
-        self._search_entry = Gtk.SearchEntry()
-        self._search_entry.set_placeholder_text(_("Search fixture..."))
-        self._search_entry.connect("search-changed", self._on_search_changed)
+        self._search_entry = _make_search_entry(_("Search fixture..."))
+        self._search_entry.connect("changed", self._on_search_changed)
         self._search_entry.connect("activate", self._on_search_activate)
         self._search_entry.connect("key-press-event", self._on_search_key_press)
         box.pack_start(self._search_entry, False, False, 0)
@@ -168,6 +200,7 @@ class FixtureSelectionPopover(Gtk.Popover):
         adv_btn = Gtk.Button(label=_("Advanced Exchange..."))
         adv_btn.connect("clicked", self._on_advanced_btn_clicked)
         box.pack_end(adv_btn, False, False, 0)
+        box.show_all()
 
         self.add(box)
 
@@ -215,20 +248,18 @@ class FixtureSelectionPopover(Gtk.Popover):
         self._populate_list("")
         self.set_relative_to(relative_to)
         self.set_pointing_to(pointing_to)
-        self.show_all()
+        self.popup()
         self._search_entry.grab_focus()
 
-    def _on_search_changed(self, entry: Gtk.SearchEntry) -> None:
+    def _on_search_changed(self, entry: Gtk.Entry) -> None:
         self._populate_list(entry.get_text().strip())
 
-    def _on_search_activate(self, _entry: Gtk.SearchEntry) -> None:
+    def _on_search_activate(self, _entry: Gtk.Entry) -> None:
         row = self._listbox.get_selected_row()
         if row is not None:
             self._on_row_activated(self._listbox, row)
 
-    def _on_search_key_press(
-        self, _entry: Gtk.SearchEntry, event: Gdk.EventKey
-    ) -> bool:
+    def _on_search_key_press(self, _entry: Gtk.Entry, event: Gdk.EventKey) -> bool:
         return _handle_listbox_nav(self._listbox, event.keyval)
 
     def _on_row_activated(self, _listbox: Gtk.ListBox, row: Gtk.ListBoxRow) -> None:
@@ -260,9 +291,8 @@ class GelSelectionPopover(Gtk.Popover):
         box.set_margin_bottom(6)
 
         search_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        self._search_entry = Gtk.SearchEntry()
-        self._search_entry.set_placeholder_text(_("Search gel (L201, R80, Amber)..."))
-        self._search_entry.connect("search-changed", self._on_filter_changed)
+        self._search_entry = _make_search_entry(_("Search gel (L201, R80, Amber)..."))
+        self._search_entry.connect("changed", self._on_filter_changed)
         self._search_entry.connect("activate", self._on_search_activate)
         self._search_entry.connect("key-press-event", self._on_search_key_press)
         search_row.pack_start(self._search_entry, True, True, 0)
@@ -341,6 +371,8 @@ class GelSelectionPopover(Gtk.Popover):
         custom_row.pack_start(self._custom_code_entry, True, True, 0)
         custom_row.pack_start(apply_btn, False, False, 0)
         box.pack_end(custom_row, False, False, 0)
+        box.show_all()
+        self._stack_box.hide()
 
         self.add(box)
 
@@ -441,10 +473,10 @@ class GelSelectionPopover(Gtk.Popover):
         if not rgba.parse(device.effective_gel_color or "#ffffff"):
             rgba.parse("#ffffff")
         self._custom_color_btn.set_rgba(rgba)
+        self._refresh_stack_chips()
         self.set_relative_to(relative_to)
         self.set_pointing_to(pointing_to)
-        self.show_all()
-        self._refresh_stack_chips()
+        self.popup()
         self._search_entry.grab_focus()
 
     def _on_filter_changed(self, _widget: Gtk.Widget) -> None:
@@ -456,14 +488,12 @@ class GelSelectionPopover(Gtk.Popover):
         else:
             self.select_gel(code, hex_col)
 
-    def _on_search_activate(self, _entry: Gtk.SearchEntry) -> None:
+    def _on_search_activate(self, _entry: Gtk.Entry) -> None:
         model, tree_iter = self._treeview.get_selection().get_selected()
         if tree_iter is not None:
             self._pick_catalog_gel(model[tree_iter][0], model[tree_iter][2])
 
-    def _on_search_key_press(
-        self, _entry: Gtk.SearchEntry, event: Gdk.EventKey
-    ) -> bool:
+    def _on_search_key_press(self, _entry: Gtk.Entry, event: Gdk.EventKey) -> bool:
         if event.keyval not in (Gdk.KEY_Down, Gdk.KEY_Up):
             return False
         count = len(self._store)

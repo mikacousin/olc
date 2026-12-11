@@ -247,6 +247,7 @@ class ConsoleColorPicker(Gtk.Box):  # pylint: disable=too-many-instance-attribut
         # Gel Swatchbook Filter Bar (Search + Manufacturer Filter)
         gel_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         self.gel_search_entry = Gtk.SearchEntry()
+        self.gel_search_entry.set_width_chars(10)
         self.gel_search_entry.set_placeholder_text("Gel # or name (L201, Congo)...")
         self.gel_search_entry.connect("changed", self._on_gel_filter_changed)
         self.gel_search_entry.connect("activate", self._on_gel_search_activate)
