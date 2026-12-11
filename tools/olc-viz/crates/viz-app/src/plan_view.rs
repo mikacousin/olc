@@ -434,6 +434,9 @@ pub struct PlanInteractionState {
     /// Cached GPU display list for the stage metric grid & axes.
     pub grid_mesh_key: Option<u64>,
     pub grid_mesh_verts: Option<Arc<Vec<viz_render::PlanLineVertex>>>,
+    /// Cached GPU display list for static GDTF 2D SVG fixture symbol strokes.
+    pub fixture_strokes_key: Option<u64>,
+    pub fixture_strokes_verts: Option<Arc<Vec<viz_render::PlanLineVertex>>>,
     /// Dedicated full Gel Cut List window visibility & compact overlay collapse toggle.
     pub gel_cut_list_open: bool,
     pub gel_cut_list_collapsed: bool,
@@ -478,6 +481,8 @@ impl Default for PlanInteractionState {
             scenery_mesh_verts: None,
             grid_mesh_key: None,
             grid_mesh_verts: None,
+            fixture_strokes_key: None,
+            fixture_strokes_verts: None,
             gel_cut_list_open: false,
             gel_cut_list_collapsed: false,
             summary_cache_version: None,
@@ -1701,6 +1706,20 @@ fn proj_cache_idx(proj: PlanProjection) -> u8 {
     }
 }
 
+/// Minimum `pixels_per_meter` zoom level to draw detailed GDTF SVG polylines.
+/// Below this threshold, only the filled outer hull + outline is drawn (LOD).
+const GDTF_SVG_LOD_MIN_PPM: f32 = 18.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GdtfSvgStrokeMode {
+    /// Draw SVG polylines on CPU via `egui::Painter` (selected/dragged fixtures & thumbnails).
+    CpuStrokes,
+    /// Fill outer hull only; static SVG polylines are rendered by the GPU display list.
+    GpuBatched,
+    /// Zoomed-out LOD: draw filled outer hull with outer border, skip internal SVG lines.
+    LodOutlineOnly,
+}
+
 fn draw_gdtf_footprint_2d(
     painter: &egui::Painter,
     fp: &ModelFootprint2D,
@@ -1710,34 +1729,60 @@ fn draw_gdtf_footprint_2d(
     fill: egui::Color32,
     stroke: egui::Stroke,
 ) {
+    draw_gdtf_footprint_2d_with_mode(
+        painter,
+        fp,
+        center,
+        angle,
+        ppm,
+        fill,
+        stroke,
+        GdtfSvgStrokeMode::CpuStrokes,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_gdtf_footprint_2d_with_mode(
+    painter: &egui::Painter,
+    fp: &ModelFootprint2D,
+    center: egui::Pos2,
+    angle: f32,
+    ppm: f32,
+    fill: egui::Color32,
+    stroke: egui::Stroke,
+    svg_mode: GdtfSvgStrokeMode,
+) {
     let to_screen = |uv: [f32; 2]| -> egui::Pos2 { rot_pt(center, uv, angle, ppm) };
     let outer: Vec<egui::Pos2> = fp.outline.iter().copied().map(to_screen).collect();
     if !fp.svg_strokes.is_empty() {
         // Niveau 1: DMX/gel fill on outer hull + official GDTF 2D SVG polylines.
-        // Draw individual segments (instead of Shape::line/closed_line) to avoid
-        // unclamped miter-join spikes on 180° hairpin paths from CAD/Illustrator SVGs.
         if outer.len() >= 3 {
-            painter.add(egui::Shape::convex_polygon(
-                outer,
-                fill,
-                egui::Stroke::NONE,
-            ));
+            let hull_stroke = if svg_mode == GdtfSvgStrokeMode::LodOutlineOnly {
+                stroke
+            } else {
+                egui::Stroke::NONE
+            };
+            painter.add(egui::Shape::convex_polygon(outer, fill, hull_stroke));
         }
-        let svg_stroke = egui::Stroke::new((stroke.width * 0.85).max(0.8), stroke.color);
-        for poly in &fp.svg_strokes {
-            let pts: Vec<egui::Pos2> = poly.points.iter().copied().map(to_screen).collect();
-            for seg in pts.windows(2) {
-                painter.line_segment([seg[0], seg[1]], svg_stroke);
-            }
-            if poly.closed && pts.len() >= 3 {
-                painter.line_segment([pts[pts.len() - 1], pts[0]], svg_stroke);
+        if svg_mode == GdtfSvgStrokeMode::CpuStrokes {
+            // Draw individual segments (instead of Shape::line/closed_line) to avoid
+            // unclamped miter-join spikes on 180° hairpin paths from CAD/Illustrator SVGs.
+            let svg_stroke = egui::Stroke::new((stroke.width * 0.85).max(0.8), stroke.color);
+            for poly in &fp.svg_strokes {
+                let pts: Vec<egui::Pos2> = poly.points.iter().copied().map(to_screen).collect();
+                for seg in pts.windows(2) {
+                    painter.line_segment([seg[0], seg[1]], svg_stroke);
+                }
+                if poly.closed && pts.len() >= 3 {
+                    painter.line_segment([pts[pts.len() - 1], pts[0]], svg_stroke);
+                }
             }
         }
     } else {
         if outer.len() >= 3 {
             painter.add(egui::Shape::convex_polygon(outer, fill, stroke));
         }
-        if fp.head_outline.len() >= 3 {
+        if fp.head_outline.len() >= 3 && svg_mode != GdtfSvgStrokeMode::LodOutlineOnly {
             let inner: Vec<egui::Pos2> = fp.head_outline.iter().copied().map(to_screen).collect();
             let inner_stroke = egui::Stroke::new((stroke.width * 0.75).max(0.8), stroke.color);
             painter.add(egui::Shape::convex_polygon(
@@ -1751,6 +1796,92 @@ fn draw_gdtf_footprint_2d(
         let p1 = rot_pt(center, [0.0, front_r * 1.15], angle, ppm);
         painter.line_segment([p0, p1], stroke);
     }
+}
+
+/// Build the world-space 2D GPU line vertex list for all static (unselected, non-dragged)
+/// fixtures that have GDTF 2D SVG strokes.
+#[allow(clippy::too_many_arguments)]
+fn build_fixture_svg_strokes_gpu(
+    patch: &Patch,
+    proj: PlanProjection,
+    settings: &PlanSettings,
+    symbol_stroke: egui::Color32,
+    footprint_cache: &HashMap<(String, u8), Option<ModelFootprint2D>>,
+    selected_fixtures: &[String],
+    dragging_group: Option<&DragGroupState>,
+) -> Vec<viz_render::PlanLineVertex> {
+    let mut verts = Vec::new();
+    if !settings.use_gdtf_symbols {
+        return verts;
+    }
+    let proj_idx = proj_cache_idx(proj);
+    let plot_only_col = egui::Color32::from_rgb(50, 145, 165);
+    for f in &patch.fixtures {
+        if selected_fixtures.iter().any(|id| id == &f.id) {
+            continue;
+        }
+        if dragging_group.is_some_and(|g| g.position_of(&f.id).is_some()) {
+            continue;
+        }
+        let fix_st = patch.resolve_layer(
+            f.effective_layer(),
+            &settings.active_layer,
+            settings.layer_options,
+        );
+        if !fix_st.visible {
+            continue;
+        }
+        let Some(gdtf) = f.gdtf.as_deref() else {
+            continue;
+        };
+        let Some(fp) = footprint_cache
+            .get(&(gdtf.to_string(), proj_idx))
+            .and_then(|opt| opt.as_ref())
+        else {
+            continue;
+        };
+        if fp.svg_strokes.is_empty() {
+            continue;
+        }
+        let mut col = if f.channel.is_none() {
+            plot_only_col
+        } else {
+            symbol_stroke
+        };
+        if fix_st.alpha < 0.99 {
+            col = col.gamma_multiply(fix_st.alpha);
+        }
+        let rgba = col.to_array();
+        let [fu, fv] = proj.project([f.position.x, f.position.y, f.position.z]);
+        let angle = fixture_plan_angle(f, proj);
+        let (s, c) = angle.sin_cos();
+        let to_world = |local: [f32; 2]| -> [f32; 2] {
+            [fu + local[0] * c - local[1] * s, fv + local[0] * s + local[1] * c]
+        };
+        for poly in &fp.svg_strokes {
+            for seg in poly.points.windows(2) {
+                verts.push(viz_render::PlanLineVertex::from_rgba_u8(
+                    to_world(seg[0]),
+                    rgba,
+                ));
+                verts.push(viz_render::PlanLineVertex::from_rgba_u8(
+                    to_world(seg[1]),
+                    rgba,
+                ));
+            }
+            if poly.closed && poly.points.len() >= 3 {
+                verts.push(viz_render::PlanLineVertex::from_rgba_u8(
+                    to_world(poly.points[poly.points.len() - 1]),
+                    rgba,
+                ));
+                verts.push(viz_render::PlanLineVertex::from_rgba_u8(
+                    to_world(poly.points[0]),
+                    rgba,
+                ));
+            }
+        }
+    }
+    verts
 }
 
 /// Paint a centered, auto-fitted 2D CAD symbol thumbnail for a catalog entry inside `rect`.
@@ -3788,7 +3919,18 @@ pub fn show_plan_2d(
         };
 
         if let Some(fp) = gdtf_fp {
-            draw_gdtf_footprint_2d(
+            let is_dragged = state
+                .dragging_group
+                .as_ref()
+                .is_some_and(|g| g.position_of(&f.id).is_some());
+            let svg_mode = if camera.pixels_per_meter < GDTF_SVG_LOD_MIN_PPM {
+                GdtfSvgStrokeMode::LodOutlineOnly
+            } else if is_sel || is_dragged {
+                GdtfSvgStrokeMode::CpuStrokes
+            } else {
+                GdtfSvgStrokeMode::GpuBatched
+            };
+            draw_gdtf_footprint_2d_with_mode(
                 &painter,
                 fp,
                 pos,
@@ -3796,6 +3938,7 @@ pub fn show_plan_2d(
                 camera.pixels_per_meter,
                 fill,
                 stroke,
+                svg_mode,
             );
             clearance = (fp.max_extent_m() * camera.pixels_per_meter).max(sym_size);
             // Clear FRONT mounting arrow on GDTF moving heads in Top view
@@ -3904,6 +4047,57 @@ pub fn show_plan_2d(
                     egui::FontId::monospace(8.5),
                     pal.focus_line,
                 );
+            }
+        }
+    }
+
+    // 3b. GPU-batched static GDTF 2D SVG fixture symbol strokes (0 CPU line tessellation)
+    if settings.use_gdtf_symbols && camera.pixels_per_meter >= GDTF_SVG_LOD_MIN_PPM {
+        let mut fh = DefaultHasher::new();
+        patch.version.hash(&mut fh);
+        proj_cache_idx(proj).hash(&mut fh);
+        settings.paper_theme.hash(&mut fh);
+        settings.active_layer.hash(&mut fh);
+        (settings.layer_options as u8).hash(&mut fh);
+        state.footprint_cache.len().hash(&mut fh);
+        selected_fixtures.hash(&mut fh);
+        if let Some(dg) = &state.dragging_group {
+            dg.initial_positions.len().hash(&mut fh);
+            for (id, _) in &dg.initial_positions {
+                id.hash(&mut fh);
+            }
+        }
+        let f_key = fh.finish();
+        if state.fixture_strokes_key != Some(f_key) || state.fixture_strokes_verts.is_none() {
+            let fverts = build_fixture_svg_strokes_gpu(
+                patch,
+                proj,
+                settings,
+                pal.symbol_stroke,
+                &state.footprint_cache,
+                selected_fixtures,
+                state.dragging_group.as_ref(),
+            );
+            state.fixture_strokes_key = Some(f_key);
+            state.fixture_strokes_verts = Some(Arc::new(fverts));
+        }
+        if let Some(fverts) = &state.fixture_strokes_verts {
+            if !fverts.is_empty() {
+                painter.add(viz_render::plan_lines_paint_callback(
+                    rect,
+                    viz_render::PlanLinesScene {
+                        slot: viz_render::SLOT_FIXTURE_STROKES,
+                        cache_key: f_key,
+                        vertices: Arc::clone(fverts),
+                        origin: [0.0, 0.0],
+                        scale: [1.0, 1.0],
+                        rotation_deg: 0.0,
+                        cam_center: camera.center,
+                        pixels_per_meter: camera.pixels_per_meter,
+                        rect_size: [rect.width(), rect.height()],
+                        alpha: 1.0,
+                    },
+                ));
             }
         }
     }
@@ -5243,5 +5437,67 @@ mod tests {
         // Degenerate click enforces minimum 0.5m span
         let (mp0, mp1) = compute_pipe_span([1.0, 0.0, 5.0], [1.1, 0.0, 5.0], false);
         assert!((mp1[0] - mp0[0] - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn fixture_svg_strokes_gpu_matches_rot_pt_and_skips_selected_or_dragged() {
+        let mut f1 = make_test_fixture(1, "F1", FixtureType::Dimmer, Some(1), [2.0, -1.5, 5.0]);
+        f1.id = "f1".into();
+        f1.gdtf = Some("gdtf_a".into());
+        f1.orientation.yaw = 35.0;
+        let mut f2 = make_test_fixture(2, "F2", FixtureType::Dimmer, Some(1), [4.0, 0.0, 5.0]);
+        f2.id = "f2".into();
+        f2.gdtf = Some("gdtf_a".into());
+
+        let patch = Patch {
+            version: 7,
+            stage: viz_core::Stage::default(),
+            scenery_count: 0,
+            catalog: Vec::new(),
+            pipes: Vec::new(),
+            layers: Vec::new(),
+            underlay: None,
+            fixtures: vec![f1.clone(), f2],
+        };
+        let fp = ModelFootprint2D {
+            outline: vec![[-0.2, -0.2], [0.2, -0.2], [0.2, 0.2], [-0.2, 0.2]],
+            head_outline: Vec::new(),
+            svg_strokes: vec![viz_core::SvgPolyline2D {
+                points: vec![[0.1, 0.2], [-0.15, 0.05]],
+                closed: false,
+            }],
+            min_u: -0.2,
+            max_u: 0.2,
+            min_v: -0.2,
+            max_v: 0.2,
+        };
+        let mut fp_cache = HashMap::new();
+        fp_cache.insert(("gdtf_a".to_string(), 0u8), Some(fp));
+
+        let settings = PlanSettings::default();
+        // Select f2 so only f1 is batched to GPU
+        let verts = build_fixture_svg_strokes_gpu(
+            &patch,
+            PlanProjection::Top,
+            &settings,
+            egui::Color32::WHITE,
+            &fp_cache,
+            &["f2".to_string()],
+            None,
+        );
+        assert_eq!(verts.len(), 2, "only static f1 should be in GPU batch");
+
+        // Verify world-space projection matches CPU rot_pt + world_to_screen identically
+        let cam = PlanCamera {
+            center: [0.5, -0.25],
+            pixels_per_meter: 40.0,
+        };
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(800.0, 600.0));
+        let f1_screen = cam.world_to_screen([2.0, -1.5], rect);
+        let angle = fixture_plan_angle(&f1, PlanProjection::Top);
+        let expected_p0 = rot_pt(f1_screen, [0.1, 0.2], angle, cam.pixels_per_meter);
+        let gpu_p0 = cam.world_to_screen(verts[0].pos, rect);
+        assert!((expected_p0.x - gpu_p0.x).abs() < 1e-3);
+        assert!((expected_p0.y - gpu_p0.y).abs() < 1e-3);
     }
 }

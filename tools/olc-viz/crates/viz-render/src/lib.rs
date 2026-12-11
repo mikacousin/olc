@@ -8,8 +8,8 @@ pub mod mesh;
 pub mod plan_lines;
 
 pub use plan_lines::{
-    plan_lines_paint_callback, PlanLineVertex, PlanLinesScene, SLOT_DXF_UNDERLAY, SLOT_MVR_SCENERY,
-    SLOT_STAGE_GRID,
+    plan_lines_paint_callback, PlanLineVertex, PlanLinesScene, SLOT_DXF_UNDERLAY,
+    SLOT_FIXTURE_STROKES, SLOT_MVR_SCENERY, SLOT_STAGE_GRID,
 };
 
 use std::collections::HashMap;

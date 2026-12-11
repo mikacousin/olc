@@ -15,6 +15,8 @@ pub const SLOT_DXF_UNDERLAY: u32 = 0;
 pub const SLOT_MVR_SCENERY: u32 = 1;
 /// GPU display-list slot for the stage metric grid and world axes.
 pub const SLOT_STAGE_GRID: u32 = 2;
+/// GPU display-list slot for static GDTF 2D SVG fixture symbol strokes.
+pub const SLOT_FIXTURE_STROKES: u32 = 3;
 
 /// One vertex of a 2D line segment in native/local coordinates.
 #[repr(C)]
