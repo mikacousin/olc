@@ -342,6 +342,37 @@ pub fn remove_gel_at(gel_expr: &str, index: usize) -> String {
         .join(" + ")
 }
 
+/// One aggregated row in a Gel Cut List (one entry per unique gel filter, counting each sheet).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GelCutListRow {
+    pub code: String,
+    pub name: String,
+    pub rgb: Option<[u8; 3]>,
+    pub is_diffusion: bool,
+    pub count: usize,
+}
+
+/// Aggregate individual gel sheets across fixtures (expanding stacked gels like
+/// `"L201 + R119"` or `"L201 + L201"`), sorted by descending count then code.
+pub fn build_gel_cut_list<'a>(gels: impl IntoIterator<Item = &'a str>) -> Vec<GelCutListRow> {
+    let mut map: HashMap<String, GelCutListRow> = HashMap::new();
+    for expr in gels {
+        for (code, entry_opt) in parse_gel_stack_entries(expr) {
+            let row = map.entry(code.clone()).or_insert_with(|| GelCutListRow {
+                code,
+                name: entry_opt.map(|e| e.name.clone()).unwrap_or_default(),
+                rgb: entry_opt.map(|e| e.rgb),
+                is_diffusion: entry_opt.and_then(|e| e.diffusion).is_some(),
+                count: 0,
+            });
+            row.count += 1;
+        }
+    }
+    let mut rows: Vec<GelCutListRow> = map.into_values().collect();
+    rows.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.code.cmp(&b.code)));
+    rows
+}
+
 /// Resolve a single filter or combined theatrical gel stack (e.g. `"L216"`, `"712 #114"`,
 /// `"712 #228"`, `"711 #132 dents #228"`, `"154 269 dents228"`, `"L201 + L250"`) into its
 /// combined subtractive color, transmission, and optical diffusion parameters.
@@ -474,6 +505,27 @@ mod tests {
         assert_eq!(remove_gel_at("154 269 dents228", 1), "L154 + L228");
         assert_eq!(remove_gel_at("L201 + R119", 0), "R119");
         assert_eq!(remove_gel_at("R119", 0), "");
+
+        // Gel Cut List: expands multi-gel stacks & counts double gels per sheet
+        let cut = build_gel_cut_list([
+            "L201 + R119",
+            "L201 + L201",
+            "154 269 dents228",
+            "",
+            "CustomX",
+        ]);
+        assert_eq!(cut[0].code, "L201");
+        assert_eq!(cut[0].count, 3);
+        assert!(!cut[0].is_diffusion);
+        let find = |c: &str| cut.iter().find(|r| r.code == c).expect(c);
+        assert_eq!(find("R119").count, 1);
+        assert!(find("R119").is_diffusion);
+        assert_eq!(find("L228").count, 1);
+        assert!(find("L228").is_diffusion);
+        assert_eq!(find("L154").count, 1);
+        assert_eq!(find("L269").count, 1);
+        assert_eq!(find("CustomX").count, 1);
+        assert!(find("CustomX").rgb.is_none());
     }
 
     #[test]

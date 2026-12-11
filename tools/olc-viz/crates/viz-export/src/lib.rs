@@ -1586,6 +1586,94 @@ fn draw_plan_sheet<C: VectorCanvas>(
             );
         }
         canvas.end_layer();
+
+        // 9b. Gel Cut List (above Instrument Summary)
+        let gel_rows = viz_core::gels::build_gel_cut_list(
+            printable_fixtures.iter().map(|f| f.gel.as_str()),
+        );
+        if !gel_rows.is_empty() {
+            let total_sheets: usize = gel_rows.iter().map(|r| r.count).sum();
+            let g_row_h = 3.8f32;
+            let avail_h = (sum_y - margin - 4.0).max(0.0);
+            let max_fit = (((avail_h - 9.0) / g_row_h).floor().max(0.0) as usize).min(16);
+            if max_fit > 0 {
+                let shown = gel_rows.len().min(max_fit);
+                let extra = gel_rows.len().saturating_sub(shown);
+                let g_h = 6.8 + shown as f32 * g_row_h + if extra > 0 { 3.5 } else { 0.0 } + 1.8;
+                let g_y = (sum_y - g_h - 2.0).max(margin + 2.0);
+                canvas.begin_layer("layer-gel-summary");
+                canvas.rect(
+                    tb_x,
+                    g_y,
+                    tb_w,
+                    g_h,
+                    Some("#ffffff"),
+                    Some(("#1c1e24", 0.4)),
+                );
+                canvas.text(
+                    tb_x + 2.5,
+                    g_y + 4.3,
+                    &format!("Gel Cut List ({total_sheets})"),
+                    FontKind::SansBold,
+                    2.6,
+                    TextAlign::Start,
+                    "#16181e",
+                );
+                for (i, row) in gel_rows.iter().take(shown).enumerate() {
+                    let ry = g_y + 8.0 + i as f32 * g_row_h;
+                    let hex_fill = row
+                        .rgb
+                        .map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"))
+                        .unwrap_or_else(|| "#e8ebf0".to_string());
+                    canvas.rect(
+                        tb_x + 2.6,
+                        ry - 2.2,
+                        2.8,
+                        2.6,
+                        Some(&hex_fill),
+                        Some(("#5a5f69", 0.2)),
+                    );
+                    let short_name: String = if row.name.is_empty() {
+                        String::new()
+                    } else {
+                        let clipped: String = row.name.chars().take(20).collect();
+                        format!(" {clipped}")
+                    };
+                    let tag = if row.is_diffusion { " [Diff]" } else { "" };
+                    canvas.text(
+                        tb_x + 6.8,
+                        ry,
+                        &format!("{}{short_name}{tag}", row.code),
+                        FontKind::Sans,
+                        2.2,
+                        TextAlign::Start,
+                        "#16181e",
+                    );
+                    canvas.text(
+                        tb_x + tb_w - 2.5,
+                        ry,
+                        &format!("×{}", row.count),
+                        FontKind::Mono,
+                        2.2,
+                        TextAlign::End,
+                        "#5a5f69",
+                    );
+                }
+                if extra > 0 {
+                    let ry = g_y + 8.0 + shown as f32 * g_row_h;
+                    canvas.text(
+                        tb_x + 2.5,
+                        ry,
+                        &format!("+{extra} more…"),
+                        FontKind::Sans,
+                        2.0,
+                        TextAlign::Start,
+                        "#5a5f69",
+                    );
+                }
+                canvas.end_layer();
+            }
+        }
     }
 
     // 10. Title Block (bottom-right)
@@ -2063,5 +2151,20 @@ mod tests {
         assert!(svg.contains("KeepFixture"));
         assert!(!svg.contains("ExcludedFixture"));
         assert!(svg.contains("Instrument Summary (1)"));
+    }
+
+    #[test]
+    fn render_plan_svg_includes_gel_cut_list_for_stacked_gels() {
+        let mut patch = sample_patch();
+        patch.fixtures[0].gel = "L201 + R119".into();
+        patch.fixtures[1].gel = "L201".into();
+
+        let svg = render_plan_svg(&patch, &[], &ExportOptions::default());
+        assert!(svg.contains("id=\"layer-gel-summary\""));
+        assert!(svg.contains("Gel Cut List (3)"));
+        assert!(svg.contains("L201"));
+        assert!(svg.contains("R119"));
+        assert!(svg.contains("×2"));
+        assert!(svg.contains("×1"));
     }
 }

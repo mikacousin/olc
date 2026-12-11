@@ -4008,6 +4008,88 @@ pub fn show_plan_2d(
             );
             y += row_h;
         }
+
+        // 5b. Floating Gel Cut List overlay (stacked directly above Instrument Summary)
+        let gel_rows =
+            viz_core::gels::build_gel_cut_list(patch.fixtures.iter().map(|f| f.gel.as_str()));
+        if !gel_rows.is_empty() {
+            let total_sheets: usize = gel_rows.iter().map(|r| r.count).sum();
+            let max_rows = 10usize;
+            let shown = gel_rows.len().min(max_rows);
+            let extra = gel_rows.len().saturating_sub(max_rows);
+            let gel_row_h = 16.0f32;
+            let gel_h = 24.0 + shown as f32 * gel_row_h + if extra > 0 { 14.0 } else { 0.0 } + 6.0;
+            let avail_h = (summary_rect.top() - rect.top() - 16.0).max(0.0);
+            if gel_h <= avail_h {
+                let gel_rect = egui::Rect::from_min_size(
+                    egui::pos2(summary_rect.left(), summary_rect.top() - gel_h - 6.0),
+                    egui::vec2(box_w, gel_h),
+                );
+                painter.rect_filled(gel_rect, 4.0, pal.badge_bg.gamma_multiply(0.92));
+                painter.rect_stroke(
+                    gel_rect,
+                    4.0,
+                    egui::Stroke::new(1.0, pal.stage_border),
+                    egui::StrokeKind::Middle,
+                );
+                painter.text(
+                    gel_rect.left_top() + egui::vec2(8.0, 5.0),
+                    egui::Align2::LEFT_TOP,
+                    format!("Gel Cut List ({total_sheets})"),
+                    egui::FontId::proportional(11.0),
+                    pal.text_primary,
+                );
+                let mut gy = gel_rect.top() + 24.0;
+                for row in gel_rows.iter().take(shown) {
+                    let sw_rect = egui::Rect::from_min_size(
+                        egui::pos2(gel_rect.left() + 8.0, gy + 2.0),
+                        egui::vec2(10.0, 10.0),
+                    );
+                    let fill = row
+                        .rgb
+                        .map(|rgb| egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]))
+                        .unwrap_or(pal.symbol_fill);
+                    painter.rect_filled(sw_rect, 2.0, fill);
+                    painter.rect_stroke(
+                        sw_rect,
+                        2.0,
+                        egui::Stroke::new(0.8, pal.stage_border),
+                        egui::StrokeKind::Middle,
+                    );
+                    let prefix = if row.is_diffusion { "░ " } else { "" };
+                    let short_name: String = if row.name.is_empty() {
+                        String::new()
+                    } else {
+                        let clipped: String = row.name.chars().take(18).collect();
+                        format!(" {clipped}")
+                    };
+                    painter.text(
+                        egui::pos2(gel_rect.left() + 23.0, gy + 7.0),
+                        egui::Align2::LEFT_CENTER,
+                        format!("{prefix}{}{short_name}", row.code),
+                        egui::FontId::proportional(10.0),
+                        pal.text_primary,
+                    );
+                    painter.text(
+                        egui::pos2(gel_rect.right() - 8.0, gy + 7.0),
+                        egui::Align2::RIGHT_CENTER,
+                        format!("×{}", row.count),
+                        egui::FontId::monospace(10.0),
+                        pal.text_muted,
+                    );
+                    gy += gel_row_h;
+                }
+                if extra > 0 {
+                    painter.text(
+                        egui::pos2(gel_rect.left() + 8.0, gy + 4.0),
+                        egui::Align2::LEFT_CENTER,
+                        format!("+{extra} more…"),
+                        egui::FontId::proportional(9.5),
+                        pal.text_muted,
+                    );
+                }
+            }
+        }
     }
 
     // 6. Live drag / marquee / focus / insert / numbering overlay
