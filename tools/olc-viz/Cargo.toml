@@ -22,5 +22,11 @@ viz-render = { path = "crates/viz-render" }
 viz-export = { path = "crates/viz-export" }
 serde = { version = "1", features = ["derive"] }
 
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
 [profile.release]
 lto = "thin"

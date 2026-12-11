@@ -4512,11 +4512,15 @@ impl VizApp {
         let underlay_dxf = self.underlay_rt.dxf_plan();
         let scenery = self.source.scenery();
         let fixture_models = self.source.fixture_models();
-        let resolved = evaluate_fixtures(
-            &patch,
-            self.start_time.elapsed().as_secs_f32(),
-            |u| self.source.universe(u),
-        );
+        let resolved = if self.plan_settings.show_live_fill {
+            evaluate_fixtures(
+                &patch,
+                self.start_time.elapsed().as_secs_f32(),
+                |u| self.source.universe(u),
+            )
+        } else {
+            Vec::new()
+        };
         let insert_entry = patch
             .catalog
             .get(self.insert_catalog_idx)
@@ -5254,9 +5258,15 @@ impl VizApp {
         }
         let mut open = self.plan_state.gel_cut_list_open;
         let patch = self.source.patch();
-        let rows = viz_core::gels::build_gel_cut_list_by_fixture(
-            patch.fixtures.iter().map(|f| (f.name.trim(), f.gel.as_str())),
-        );
+        if self.plan_state.summary_cache_version != Some(patch.version) {
+            self.plan_state.cached_instrument_summary =
+                plan_view::build_instrument_summary(&patch.fixtures);
+            self.plan_state.cached_gel_cut_list = viz_core::gels::build_gel_cut_list_by_fixture(
+                patch.fixtures.iter().map(|f| (f.name.trim(), f.gel.as_str())),
+            );
+            self.plan_state.summary_cache_version = Some(patch.version);
+        }
+        let rows = &self.plan_state.cached_gel_cut_list;
         let total_sheets: usize = rows.iter().map(|r| r.count).sum();
 
         egui::Window::new("Gel Cut List")
@@ -5280,7 +5290,7 @@ impl VizApp {
                             let mut csv = String::from(
                                 "Code,Name,Brand,Type,Transmission%,Qty,Fixtures\n",
                             );
-                            for r in &rows {
+                            for r in rows {
                                 let kind = if r.is_diffusion { "Diffusion" } else { "Color" };
                                 let brand = if r.manufacturer.is_empty() {
                                     "Custom"
@@ -5341,7 +5351,7 @@ impl VizApp {
                                 }
                                 ui.end_row();
 
-                                for r in &rows {
+                                for r in rows {
                                     let (sw, _) = ui.allocate_exact_size(
                                         egui::vec2(14.0, 12.0),
                                         egui::Sense::hover(),
@@ -5875,8 +5885,15 @@ impl eframe::App for VizApp {
         self.gel_cut_list_window(ui.ctx());
         self.symbol_picker_dialog(ui.ctx());
         self.underlay_calibrate_dialog(ui.ctx());
-        // Levels and fast strobes/effects arrive continuously: repaint at ~60 Hz.
-        ui.ctx().request_repaint_after(Duration::from_millis(16));
+        // Adaptive repaint cadence: 60 Hz in Stage 3D / DMX Grid, ~30 Hz in Plan 2D with
+        // Live DMX Fill, and light 5 Hz idle poll in static Plan 2D (input events still
+        // trigger immediate repaints).
+        let repaint_ms = match self.view_mode {
+            ViewMode::Plan2D if !self.plan_settings.show_live_fill => 200,
+            ViewMode::Plan2D => 33,
+            ViewMode::Stage3D | ViewMode::DmxGrid => 16,
+        };
+        ui.ctx().request_repaint_after(Duration::from_millis(repaint_ms));
     }
 }
 

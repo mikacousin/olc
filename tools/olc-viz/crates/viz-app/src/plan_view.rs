@@ -437,6 +437,10 @@ pub struct PlanInteractionState {
     /// Dedicated full Gel Cut List window visibility & compact overlay collapse toggle.
     pub gel_cut_list_open: bool,
     pub gel_cut_list_collapsed: bool,
+    /// Patch-version-keyed caches for Instrument Summary and Gel Cut List.
+    pub summary_cache_version: Option<u64>,
+    pub cached_instrument_summary: Vec<InstrumentSummaryRow>,
+    pub cached_gel_cut_list: Vec<viz_core::gels::GelCutListRow>,
 }
 
 impl Default for PlanInteractionState {
@@ -476,6 +480,9 @@ impl Default for PlanInteractionState {
             grid_mesh_verts: None,
             gel_cut_list_open: false,
             gel_cut_list_collapsed: false,
+            summary_cache_version: None,
+            cached_instrument_summary: Vec::new(),
+            cached_gel_cut_list: Vec::new(),
         }
     }
 }
@@ -3934,7 +3941,14 @@ pub fn show_plan_2d(
 
     // 5. Floating Instrument Summary overlay (bottom-right)
     if settings.show_summary && !patch.fixtures.is_empty() {
-        let rows = build_instrument_summary(&patch.fixtures);
+        if state.summary_cache_version != Some(patch.version) {
+            state.cached_instrument_summary = build_instrument_summary(&patch.fixtures);
+            state.cached_gel_cut_list = viz_core::gels::build_gel_cut_list_by_fixture(
+                patch.fixtures.iter().map(|f| (f.name.trim(), f.gel.as_str())),
+            );
+            state.summary_cache_version = Some(patch.version);
+        }
+        let rows = &state.cached_instrument_summary;
         let box_w = 240.0f32.min(rect.width() * 0.4);
         let row_h = 18.0f32;
         let box_h = (26.0 + rows.len().min(12) as f32 * row_h + 8.0).min(rect.height() * 0.45);
@@ -4015,9 +4029,7 @@ pub fn show_plan_2d(
         }
 
         // 5b. Floating Gel Cut List overlay (scrollable egui::Area — never truncated)
-        let gel_rows = viz_core::gels::build_gel_cut_list_by_fixture(
-            patch.fixtures.iter().map(|f| (f.name.trim(), f.gel.as_str())),
-        );
+        let gel_rows = &state.cached_gel_cut_list;
         if !gel_rows.is_empty() {
             let total_sheets: usize = gel_rows.iter().map(|r| r.count).sum();
             let avail_h = (summary_rect.top() - rect.top() - 16.0).max(0.0);
@@ -4091,7 +4103,7 @@ pub fn show_plan_2d(
                                         .max_height(body_h)
                                         .auto_shrink([false, false])
                                         .show(ui, |ui| {
-                                            for row in &gel_rows {
+                                            for row in gel_rows {
                                                 ui.horizontal(|ui| {
                                                     let (sw_rect, _) = ui.allocate_exact_size(
                                                         egui::vec2(10.0, 10.0),

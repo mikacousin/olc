@@ -218,20 +218,37 @@ pub fn filter_gels(query: &str, manufacturer: &str) -> Vec<&'static GelEntry> {
     scored.into_iter().map(|(_, _, _, g)| g).collect()
 }
 
-/// Look up a gel by code (e.g. `"L201"`, `"R80"`, `"E201"`, `"G105"`).
+fn gel_index() -> &'static HashMap<String, &'static GelEntry> {
+    static IDX: OnceLock<HashMap<String, &'static GelEntry>> = OnceLock::new();
+    IDX.get_or_init(|| {
+        let lib = gel_library();
+        let mut map = HashMap::with_capacity(lib.len());
+        for g in lib {
+            map.insert(g.code.to_ascii_lowercase(), g);
+        }
+        map
+    })
+}
+
+/// Look up a gel by code (e.g. `"L201"`, `"R80"`, `"E201"`, `"G105"`) in `O(1)`.
 pub fn lookup_gel(code: &str) -> Option<&'static GelEntry> {
-    let raw: String = code
-        .trim()
-        .to_ascii_lowercase()
+    let trimmed = code.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let idx = gel_index();
+    if !trimmed.contains([' ', '-']) && trimmed.bytes().all(|b| !b.is_ascii_uppercase()) {
+        return idx.get(trimmed).copied();
+    }
+    let raw: String = trimmed
         .chars()
         .filter(|&c| c != ' ' && c != '-')
+        .map(|c| c.to_ascii_lowercase())
         .collect();
     if raw.is_empty() {
         return None;
     }
-    gel_library()
-        .iter()
-        .find(|g| g.code.eq_ignore_ascii_case(&raw))
+    idx.get(&raw).copied()
 }
 
 fn srgb_u8_to_linear(v: u8) -> f32 {
