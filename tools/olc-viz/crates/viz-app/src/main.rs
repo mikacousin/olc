@@ -30,7 +30,7 @@ use viz_core::{
 };
 use viz_export::{
     render_plan_pdf, render_plan_pdf_pages, render_plan_svg, ExportOptions, ExportScale,
-    TitleBlock,
+    GelCutListMode, TitleBlock,
 };
 use viz_render::camera::{ray_plane_z, OrbitCamera};
 use viz_render::dmx_eval::evaluate_fixtures;
@@ -84,6 +84,7 @@ struct VizApp {
     export_all_views: bool,
     export_paper: Paper,
     export_scale: ExportScale,
+    export_gel_cut_list: GelCutListMode,
     export_title_block: TitleBlock,
     export_last_dir: Option<PathBuf>,
     export_save_rx: Option<mpsc::Receiver<Result<Option<PathBuf>, String>>>,
@@ -160,6 +161,7 @@ impl VizApp {
             export_all_views: false,
             export_paper: Paper::A3,
             export_scale: ExportScale::Auto,
+            export_gel_cut_list: GelCutListMode::Auto,
             export_title_block: TitleBlock::default(),
             export_last_dir: None,
             export_save_rx: None,
@@ -479,6 +481,10 @@ impl VizApp {
                     ui.checkbox(&mut self.plan_settings.show_live_fill, "Live DMX Fill");
                     ui.checkbox(&mut self.plan_settings.show_scenery, "Scenery Wireframe");
                     ui.checkbox(&mut self.plan_settings.show_summary, "Instrument Summary");
+                    if ui.button("Gel Cut List…").clicked() {
+                        self.plan_state.gel_cut_list_open = true;
+                        ui.close();
+                    }
                     ui.checkbox(&mut self.plan_settings.show_page_frame, "Page Boundary");
                 });
                 ui.separator();
@@ -4922,6 +4928,33 @@ impl VizApp {
                                 });
                         });
                         ui.end_row();
+                        ui.label("Gel Cut List:");
+                        let gel_mode_lbl = match self.export_gel_cut_list {
+                            GelCutListMode::Auto => "Auto (on plot / dedicated page)",
+                            GelCutListMode::DedicatedPage => "Dedicated PDF page",
+                            GelCutListMode::Off => "Off",
+                        };
+                        egui::ComboBox::from_id_salt("export_gel_cut_mode")
+                            .selected_text(gel_mode_lbl)
+                            .width(210.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.export_gel_cut_list,
+                                    GelCutListMode::Auto,
+                                    "Auto (on plot / dedicated page)",
+                                );
+                                ui.selectable_value(
+                                    &mut self.export_gel_cut_list,
+                                    GelCutListMode::DedicatedPage,
+                                    "Dedicated PDF page",
+                                );
+                                ui.selectable_value(
+                                    &mut self.export_gel_cut_list,
+                                    GelCutListMode::Off,
+                                    "Off",
+                                );
+                            });
+                        ui.end_row();
                     });
 
                 ui.separator();
@@ -4976,6 +5009,7 @@ impl VizApp {
                             show_pipes: self.plan_settings.show_pipes,
                             show_scenery: self.plan_settings.show_scenery,
                             show_summary: self.plan_settings.show_summary,
+                            gel_cut_list: self.export_gel_cut_list,
                             gdtf_models,
                         };
                         let fmt = self.export_format;
@@ -5212,6 +5246,148 @@ impl VizApp {
             }
         }
         self.gel_picker_open = open;
+    }
+
+    fn gel_cut_list_window(&mut self, ctx: &egui::Context) {
+        if !self.plan_state.gel_cut_list_open {
+            return;
+        }
+        let mut open = self.plan_state.gel_cut_list_open;
+        let patch = self.source.patch();
+        let rows = viz_core::gels::build_gel_cut_list_by_fixture(
+            patch.fixtures.iter().map(|f| (f.name.trim(), f.gel.as_str())),
+        );
+        let total_sheets: usize = rows.iter().map(|r| r.count).sum();
+
+        egui::Window::new("Gel Cut List")
+            .open(&mut open)
+            .collapsible(true)
+            .resizable(true)
+            .default_size([620.0, 420.0])
+            .min_size([420.0, 220.0])
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(format!(
+                        "{} filters · {total_sheets} sheets to cut",
+                        rows.len()
+                    ));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .button("Copy CSV")
+                            .on_hover_text("Copy complete Gel Cut List as CSV to clipboard")
+                            .clicked()
+                        {
+                            let mut csv = String::from(
+                                "Code,Name,Brand,Type,Transmission%,Qty,Fixtures\n",
+                            );
+                            for r in &rows {
+                                let kind = if r.is_diffusion { "Diffusion" } else { "Color" };
+                                let brand = if r.manufacturer.is_empty() {
+                                    "Custom"
+                                } else {
+                                    &r.manufacturer
+                                };
+                                let y = r
+                                    .transmission_y
+                                    .map(|v| format!("{v:.0}"))
+                                    .unwrap_or_default();
+                                let fix = r
+                                    .by_fixture
+                                    .iter()
+                                    .map(|(n, c)| format!("{c}x {n}"))
+                                    .collect::<Vec<_>>()
+                                    .join("; ");
+                                csv.push_str(&format!(
+                                    "\"{}\",\"{}\",\"{}\",\"{}\",{},{},\"{}\"\n",
+                                    r.code.replace('"', "\"\""),
+                                    r.name.replace('"', "\"\""),
+                                    brand.replace('"', "\"\""),
+                                    kind,
+                                    y,
+                                    r.count,
+                                    fix.replace('"', "\"\""),
+                                ));
+                            }
+                            ui.ctx().copy_text(csv);
+                        }
+                    });
+                });
+                ui.separator();
+
+                if rows.is_empty() {
+                    ui.label("No gels assigned to fixtures.");
+                    return;
+                }
+
+                egui::ScrollArea::vertical()
+                    .id_salt("gel_cut_list_window_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        egui::Grid::new("gel_cut_list_table")
+                            .num_columns(7)
+                            .striped(true)
+                            .spacing([10.0, 4.0])
+                            .show(ui, |ui| {
+                                for hdr in [
+                                    "",
+                                    "Code",
+                                    "Name",
+                                    "Brand",
+                                    "Y%",
+                                    "Qty",
+                                    "Fixtures (by model)",
+                                ] {
+                                    ui.strong(hdr);
+                                }
+                                ui.end_row();
+
+                                for r in &rows {
+                                    let (sw, _) = ui.allocate_exact_size(
+                                        egui::vec2(14.0, 12.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let fill = r
+                                        .rgb
+                                        .map(|rgb| egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]))
+                                        .unwrap_or(egui::Color32::from_gray(80));
+                                    ui.painter().rect_filled(sw, 2.0, fill);
+                                    ui.painter().rect_stroke(
+                                        sw,
+                                        2.0,
+                                        egui::Stroke::new(0.8, egui::Color32::from_gray(110)),
+                                        egui::StrokeKind::Middle,
+                                    );
+                                    let code_lbl = if r.is_diffusion {
+                                        format!("░ {}", r.code)
+                                    } else {
+                                        r.code.clone()
+                                    };
+                                    ui.monospace(code_lbl);
+                                    ui.label(&r.name);
+                                    ui.label(if r.manufacturer.is_empty() {
+                                        "Custom"
+                                    } else {
+                                        &r.manufacturer
+                                    });
+                                    ui.monospace(
+                                        r.transmission_y
+                                            .map(|v| format!("{v:.0}%"))
+                                            .unwrap_or_else(|| "—".to_string()),
+                                    );
+                                    ui.monospace(format!("×{}", r.count));
+                                    let fix_str = r
+                                        .by_fixture
+                                        .iter()
+                                        .map(|(n, c)| format!("{c}× {n}"))
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    ui.label(fix_str);
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            });
+        self.plan_state.gel_cut_list_open = open;
     }
 
     fn symbol_picker_dialog(&mut self, ctx: &egui::Context) {
@@ -5696,6 +5872,7 @@ impl eframe::App for VizApp {
         }
         self.export_svg_dialog(ui.ctx());
         self.gel_picker_dialog(ui.ctx());
+        self.gel_cut_list_window(ui.ctx());
         self.symbol_picker_dialog(ui.ctx());
         self.underlay_calibrate_dialog(ui.ctx());
         // Levels and fast strobes/effects arrive continuously: repaint at ~60 Hz.

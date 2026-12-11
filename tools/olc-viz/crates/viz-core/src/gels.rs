@@ -343,34 +343,82 @@ pub fn remove_gel_at(gel_expr: &str, index: usize) -> String {
 }
 
 /// One aggregated row in a Gel Cut List (one entry per unique gel filter, counting each sheet).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GelCutListRow {
     pub code: String,
     pub name: String,
+    pub manufacturer: String,
     pub rgb: Option<[u8; 3]>,
+    pub transmission_y: Option<f32>,
     pub is_diffusion: bool,
     pub count: usize,
+    /// Per-fixture-model sheet counts sorted by descending count then fixture name.
+    pub by_fixture: Vec<(String, usize)>,
+}
+
+/// Aggregate individual gel sheets across `(fixture_name, gel_expr)` pairs,
+/// expanding stacked gels (e.g. `"L201 + R119"`, `"L201 + L201"`) and tracking
+/// per-fixture-model breakdown for frame sizing.
+pub fn build_gel_cut_list_by_fixture<'a>(
+    items: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Vec<GelCutListRow> {
+    struct Acc {
+        code: String,
+        name: String,
+        manufacturer: String,
+        rgb: Option<[u8; 3]>,
+        transmission_y: Option<f32>,
+        is_diffusion: bool,
+        count: usize,
+        by_fixture: HashMap<String, usize>,
+    }
+    let mut map: HashMap<String, Acc> = HashMap::new();
+    for (fixture_name, expr) in items {
+        let fname = fixture_name.trim();
+        for (code, entry_opt) in parse_gel_stack_entries(expr) {
+            let acc = map.entry(code.clone()).or_insert_with(|| Acc {
+                code,
+                name: entry_opt.map(|e| e.name.clone()).unwrap_or_default(),
+                manufacturer: entry_opt
+                    .map(|e| e.manufacturer.clone())
+                    .unwrap_or_default(),
+                rgb: entry_opt.map(|e| e.rgb),
+                transmission_y: entry_opt.map(|e| e.transmission_y),
+                is_diffusion: entry_opt.and_then(|e| e.diffusion).is_some(),
+                count: 0,
+                by_fixture: HashMap::new(),
+            });
+            acc.count += 1;
+            if !fname.is_empty() {
+                *acc.by_fixture.entry(fname.to_string()).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut rows: Vec<GelCutListRow> = map
+        .into_values()
+        .map(|acc| {
+            let mut by_fixture: Vec<(String, usize)> = acc.by_fixture.into_iter().collect();
+            by_fixture.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            GelCutListRow {
+                code: acc.code,
+                name: acc.name,
+                manufacturer: acc.manufacturer,
+                rgb: acc.rgb,
+                transmission_y: acc.transmission_y,
+                is_diffusion: acc.is_diffusion,
+                count: acc.count,
+                by_fixture,
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.code.cmp(&b.code)));
+    rows
 }
 
 /// Aggregate individual gel sheets across fixtures (expanding stacked gels like
 /// `"L201 + R119"` or `"L201 + L201"`), sorted by descending count then code.
 pub fn build_gel_cut_list<'a>(gels: impl IntoIterator<Item = &'a str>) -> Vec<GelCutListRow> {
-    let mut map: HashMap<String, GelCutListRow> = HashMap::new();
-    for expr in gels {
-        for (code, entry_opt) in parse_gel_stack_entries(expr) {
-            let row = map.entry(code.clone()).or_insert_with(|| GelCutListRow {
-                code,
-                name: entry_opt.map(|e| e.name.clone()).unwrap_or_default(),
-                rgb: entry_opt.map(|e| e.rgb),
-                is_diffusion: entry_opt.and_then(|e| e.diffusion).is_some(),
-                count: 0,
-            });
-            row.count += 1;
-        }
-    }
-    let mut rows: Vec<GelCutListRow> = map.into_values().collect();
-    rows.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.code.cmp(&b.code)));
-    rows
+    build_gel_cut_list_by_fixture(gels.into_iter().map(|g| ("", g)))
 }
 
 /// Resolve a single filter or combined theatrical gel stack (e.g. `"L216"`, `"712 #114"`,
@@ -526,6 +574,20 @@ mod tests {
         assert_eq!(find("L269").count, 1);
         assert_eq!(find("CustomX").count, 1);
         assert!(find("CustomX").rgb.is_none());
+
+        // Per-fixture breakdown for frame sizing
+        let by_fix = build_gel_cut_list_by_fixture([
+            ("PC 1kW", "L201 + R119"),
+            ("PC 1kW", "L201"),
+            ("Fresnel 5kW", "L201"),
+        ]);
+        assert_eq!(by_fix[0].code, "L201");
+        assert_eq!(by_fix[0].manufacturer, "Lee");
+        assert!(by_fix[0].transmission_y.unwrap() > 20.0);
+        assert_eq!(
+            by_fix[0].by_fixture,
+            vec![("PC 1kW".to_string(), 2), ("Fresnel 5kW".to_string(), 1)]
+        );
     }
 
     #[test]

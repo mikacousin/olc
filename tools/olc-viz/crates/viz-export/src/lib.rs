@@ -132,6 +132,19 @@ impl Default for TitleBlock {
     }
 }
 
+/// Placement mode for the Gel Cut List in exported lighting plots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GelCutListMode {
+    /// Draw on the plot sheet if all filters fit; otherwise add dedicated PDF page(s)
+    /// (or multi-column layout in single-page SVG).
+    #[default]
+    Auto,
+    /// Always place the Gel Cut List on dedicated PDF page(s) (multi-column in SVG).
+    DedicatedPage,
+    /// Do not render the Gel Cut List.
+    Off,
+}
+
 /// Configuration for `render_plan_svg` and `render_plan_pdf`.
 #[derive(Debug, Clone)]
 pub struct ExportOptions {
@@ -149,6 +162,7 @@ pub struct ExportOptions {
     pub show_pipes: bool,
     pub show_scenery: bool,
     pub show_summary: bool,
+    pub gel_cut_list: GelCutListMode,
     /// Optional GDTF 3D models keyed by `fixture.gdtf` for real-scale 2D footprints.
     pub gdtf_models: HashMap<String, Arc<FixtureModel3D>>,
 }
@@ -170,6 +184,7 @@ impl Default for ExportOptions {
             show_pipes: true,
             show_scenery: true,
             show_summary: true,
+            gel_cut_list: GelCutListMode::Auto,
             gdtf_models: HashMap::new(),
         }
     }
@@ -1064,7 +1079,9 @@ fn draw_plan_sheet<C: VectorCanvas>(
     patch: &Patch,
     scenery: &[SceneryMesh],
     opts: &ExportOptions,
-) {
+    for_pdf: bool,
+) -> bool {
+    let mut needs_dedicated_gel_page = false;
     let (pw, ph) = opts.paper.size_mm();
     let margin = 10.0f32;
     let tb_w = 88.0f32.min((pw - 2.0 * margin) * 0.32);
@@ -1587,19 +1604,22 @@ fn draw_plan_sheet<C: VectorCanvas>(
         }
         canvas.end_layer();
 
-        // 9b. Gel Cut List (above Instrument Summary)
-        let gel_rows = viz_core::gels::build_gel_cut_list(
-            printable_fixtures.iter().map(|f| f.gel.as_str()),
+        // 9b. Gel Cut List (above Instrument Summary — never truncated)
+        let gel_rows = viz_core::gels::build_gel_cut_list_by_fixture(
+            printable_fixtures
+                .iter()
+                .map(|f| (f.name.trim(), f.gel.as_str())),
         );
-        if !gel_rows.is_empty() {
+        if opts.gel_cut_list != GelCutListMode::Off && !gel_rows.is_empty() {
             let total_sheets: usize = gel_rows.iter().map(|r| r.count).sum();
             let g_row_h = 3.8f32;
             let avail_h = (sum_y - margin - 4.0).max(0.0);
-            let max_fit = (((avail_h - 9.0) / g_row_h).floor().max(0.0) as usize).min(16);
-            if max_fit > 0 {
-                let shown = gel_rows.len().min(max_fit);
-                let extra = gel_rows.len().saturating_sub(shown);
-                let g_h = 6.8 + shown as f32 * g_row_h + if extra > 0 { 3.5 } else { 0.0 } + 1.8;
+            let max_fit_1col = (((avail_h - 9.0) / g_row_h).floor().max(0.0) as usize).min(14);
+            let fits_on_sheet =
+                opts.gel_cut_list == GelCutListMode::Auto && gel_rows.len() <= max_fit_1col;
+
+            if fits_on_sheet {
+                let g_h = 6.8 + gel_rows.len() as f32 * g_row_h + 1.8;
                 let g_y = (sum_y - g_h - 2.0).max(margin + 2.0);
                 canvas.begin_layer("layer-gel-summary");
                 canvas.rect(
@@ -1619,57 +1639,77 @@ fn draw_plan_sheet<C: VectorCanvas>(
                     TextAlign::Start,
                     "#16181e",
                 );
-                for (i, row) in gel_rows.iter().take(shown).enumerate() {
+                for (i, row) in gel_rows.iter().enumerate() {
                     let ry = g_y + 8.0 + i as f32 * g_row_h;
-                    let hex_fill = row
-                        .rgb
-                        .map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"))
-                        .unwrap_or_else(|| "#e8ebf0".to_string());
+                    draw_gel_cut_row_compact(canvas, tb_x, tb_w, ry, row);
+                }
+                canvas.end_layer();
+            } else if for_pdf {
+                needs_dedicated_gel_page = true;
+                if avail_h >= 10.0 {
+                    let note_h = 8.0f32;
+                    let note_y = (sum_y - note_h - 2.0).max(margin + 2.0);
+                    canvas.begin_layer("layer-gel-summary");
                     canvas.rect(
-                        tb_x + 2.6,
-                        ry - 2.2,
-                        2.8,
-                        2.6,
-                        Some(&hex_fill),
-                        Some(("#5a5f69", 0.2)),
+                        tb_x,
+                        note_y,
+                        tb_w,
+                        note_h,
+                        Some("#ffffff"),
+                        Some(("#1c1e24", 0.4)),
                     );
-                    let short_name: String = if row.name.is_empty() {
-                        String::new()
-                    } else {
-                        let clipped: String = row.name.chars().take(20).collect();
-                        format!(" {clipped}")
-                    };
-                    let tag = if row.is_diffusion { " [Diff]" } else { "" };
                     canvas.text(
-                        tb_x + 6.8,
-                        ry,
-                        &format!("{}{short_name}{tag}", row.code),
-                        FontKind::Sans,
-                        2.2,
+                        tb_x + 2.5,
+                        note_y + 5.0,
+                        &format!(
+                            "Gel Cut List: {total_sheets} sheets ({} filters) — see dedicated page",
+                            gel_rows.len()
+                        ),
+                        FontKind::SansBold,
+                        2.1,
                         TextAlign::Start,
                         "#16181e",
                     );
-                    canvas.text(
-                        tb_x + tb_w - 2.5,
-                        ry,
-                        &format!("×{}", row.count),
-                        FontKind::Mono,
-                        2.2,
-                        TextAlign::End,
-                        "#5a5f69",
-                    );
+                    canvas.end_layer();
                 }
-                if extra > 0 {
-                    let ry = g_y + 8.0 + shown as f32 * g_row_h;
-                    canvas.text(
-                        tb_x + 2.5,
-                        ry,
-                        &format!("+{extra} more…"),
-                        FontKind::Sans,
-                        2.0,
-                        TextAlign::Start,
-                        "#5a5f69",
-                    );
+            } else {
+                // Single-page SVG: expand into multiple columns to show 100% of gels
+                let rows_per_col = max_fit_1col.max(1);
+                let num_cols = gel_rows.len().div_ceil(rows_per_col).max(1);
+                let max_total_w = (tb_x + tb_w - (margin + 2.0)).max(tb_w);
+                let col_w = (max_total_w / num_cols as f32).min(tb_w).max(38.0);
+                let total_w = (col_w * num_cols as f32).min(max_total_w);
+                let gx = (tb_x + tb_w - total_w).max(margin + 2.0);
+                let actual_rows = gel_rows.len().min(rows_per_col);
+                let g_h = 6.8 + actual_rows as f32 * g_row_h + 1.8;
+                let g_y = (sum_y - g_h - 2.0).max(margin + 2.0);
+                canvas.begin_layer("layer-gel-summary");
+                canvas.rect(
+                    gx,
+                    g_y,
+                    total_w,
+                    g_h,
+                    Some("#ffffff"),
+                    Some(("#1c1e24", 0.4)),
+                );
+                canvas.text(
+                    gx + 2.5,
+                    g_y + 4.3,
+                    &format!("Gel Cut List ({total_sheets})"),
+                    FontKind::SansBold,
+                    2.6,
+                    TextAlign::Start,
+                    "#16181e",
+                );
+                for (col_idx, chunk) in gel_rows.chunks(rows_per_col).enumerate() {
+                    let cx = gx + col_idx as f32 * col_w;
+                    if col_idx > 0 {
+                        canvas.line(cx, g_y + 6.0, cx, g_y + g_h - 1.0, "#c8ccd4", 0.25, false);
+                    }
+                    for (i, row) in chunk.iter().enumerate() {
+                        let ry = g_y + 8.0 + i as f32 * g_row_h;
+                        draw_gel_cut_row_compact(canvas, cx, col_w, ry, row);
+                    }
                 }
                 canvas.end_layer();
             }
@@ -1745,6 +1785,266 @@ fn draw_plan_sheet<C: VectorCanvas>(
         "#5a5f69",
     );
     canvas.end_layer();
+    needs_dedicated_gel_page
+}
+
+fn draw_gel_cut_row_compact<C: VectorCanvas>(
+    canvas: &mut C,
+    col_x: f32,
+    col_w: f32,
+    ry: f32,
+    row: &viz_core::gels::GelCutListRow,
+) {
+    let hex_fill = row
+        .rgb
+        .map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"))
+        .unwrap_or_else(|| "#e8ebf0".to_string());
+    canvas.rect(
+        col_x + 2.6,
+        ry - 2.2,
+        2.8,
+        2.6,
+        Some(&hex_fill),
+        Some(("#5a5f69", 0.2)),
+    );
+    let max_chars = ((col_w - 22.0) / 1.4).max(8.0) as usize;
+    let short_name: String = if row.name.is_empty() {
+        String::new()
+    } else {
+        let clipped: String = row.name.chars().take(max_chars).collect();
+        format!(" {clipped}")
+    };
+    let tag = if row.is_diffusion { " [Diff]" } else { "" };
+    canvas.text(
+        col_x + 6.8,
+        ry,
+        &format!("{}{short_name}{tag}", row.code),
+        FontKind::Sans,
+        2.2,
+        TextAlign::Start,
+        "#16181e",
+    );
+    canvas.text(
+        col_x + col_w - 2.5,
+        ry,
+        &format!("×{}", row.count),
+        FontKind::Mono,
+        2.2,
+        TextAlign::End,
+        "#5a5f69",
+    );
+}
+
+/// Render one or more dedicated full-width PDF pages listing 100% of gels to cut,
+/// including manufacturer, transmission Y%, and per-fixture breakdown.
+fn draw_gel_cut_list_pages(patch: &Patch, opts: &ExportOptions) -> Vec<PdfPageCanvas> {
+    let (pw, ph) = opts.paper.size_mm();
+    let margin = 12.0f32;
+    let inner_w = (pw - 2.0 * margin).max(80.0);
+
+    let eff_layers = patch.effective_layers();
+    let layer_is_printable = |id: &str| -> bool {
+        eff_layers
+            .iter()
+            .find(|l| l.id == id)
+            .or_else(|| eff_layers.iter().find(|l| l.id == viz_core::LAYER_LIGHTING))
+            .map(|l| l.printable && l.visibility != viz_core::LayerVisibility::Hidden)
+            .unwrap_or(true)
+    };
+    let printable_fixtures: Vec<&Fixture> = patch
+        .fixtures
+        .iter()
+        .filter(|f| layer_is_printable(f.effective_layer()))
+        .collect();
+    let rows = viz_core::gels::build_gel_cut_list_by_fixture(
+        printable_fixtures
+            .iter()
+            .map(|f| (f.name.trim(), f.gel.as_str())),
+    );
+    if rows.is_empty() {
+        return Vec::new();
+    }
+
+    let total_sheets: usize = rows.iter().map(|r| r.count).sum();
+    let header_h = 22.0f32;
+    let row_h = 5.4f32;
+    let footer_h = 8.0f32;
+    let usable_h = (ph - 2.0 * margin - header_h - footer_h).max(row_h);
+    let rows_per_page = (usable_h / row_h).floor().max(1.0) as usize;
+    let total_pages = rows.len().div_ceil(rows_per_page).max(1);
+
+    let mut pages = Vec::with_capacity(total_pages);
+    for (p_idx, chunk) in rows.chunks(rows_per_page).enumerate() {
+        let mut c = PdfPageCanvas::new(pw, ph);
+        c.rect(0.0, 0.0, pw, ph, Some("#ffffff"), None);
+        c.rect(
+            margin,
+            margin,
+            inner_w,
+            ph - 2.0 * margin,
+            None,
+            Some(("#1c1e24", 0.5)),
+        );
+
+        let title = if opts.title_block.title.trim().is_empty() {
+            "Gel Cut List".to_string()
+        } else {
+            format!("Gel Cut List — {}", opts.title_block.title.trim())
+        };
+        c.text(
+            margin + 4.0,
+            margin + 7.5,
+            &title,
+            FontKind::SansBold,
+            4.2,
+            TextAlign::Start,
+            "#14161c",
+        );
+        let page_tag = if total_pages > 1 {
+            format!(" · Page {}/{}", p_idx + 1, total_pages)
+        } else {
+            String::new()
+        };
+        c.text(
+            margin + inner_w - 4.0,
+            margin + 7.5,
+            &format!("{} filters · {total_sheets} sheets{page_tag}", rows.len()),
+            FontKind::Mono,
+            2.8,
+            TextAlign::End,
+            "#404652",
+        );
+        c.line(
+            margin,
+            margin + 11.5,
+            margin + inner_w,
+            margin + 11.5,
+            "#1c1e24",
+            0.35,
+            false,
+        );
+
+        let col_sw = margin + 4.0;
+        let col_code = margin + 12.0;
+        let col_name = margin + 28.0;
+        let col_brand = margin + inner_w * 0.36;
+        let col_type = margin + inner_w * 0.46;
+        let col_y = margin + inner_w * 0.54;
+        let col_qty = margin + inner_w * 0.62;
+        let col_fix = margin + inner_w * 0.66;
+        let hdr_y = margin + 16.5;
+
+        c.rect(
+            margin + 0.3,
+            margin + 11.8,
+            inner_w - 0.6,
+            6.5,
+            Some("#eef1f5"),
+            None,
+        );
+        for (x, lbl, align) in [
+            (col_code, "Code", TextAlign::Start),
+            (col_name, "Name", TextAlign::Start),
+            (col_brand, "Brand", TextAlign::Start),
+            (col_type, "Type", TextAlign::Start),
+            (col_y, "Y%", TextAlign::End),
+            (col_qty, "Qty", TextAlign::End),
+            (col_fix, "Fixtures (by model)", TextAlign::Start),
+        ] {
+            c.text(x, hdr_y, lbl, FontKind::SansBold, 2.5, align, "#16181e");
+        }
+        c.line(
+            margin,
+            margin + 18.5,
+            margin + inner_w,
+            margin + 18.5,
+            "#8c929e",
+            0.25,
+            false,
+        );
+
+        for (i, row) in chunk.iter().enumerate() {
+            let ry_top = margin + header_h + i as f32 * row_h;
+            let ry = ry_top + 3.6;
+            if i % 2 == 1 {
+                c.rect(
+                    margin + 0.3,
+                    ry_top,
+                    inner_w - 0.6,
+                    row_h,
+                    Some("#f7f9fb"),
+                    None,
+                );
+            }
+            let hex_fill = row
+                .rgb
+                .map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"))
+                .unwrap_or_else(|| "#e8ebf0".to_string());
+            c.rect(
+                col_sw,
+                ry - 2.6,
+                5.0,
+                3.2,
+                Some(&hex_fill),
+                Some(("#5a5f69", 0.25)),
+            );
+            c.text(col_code, ry, &row.code, FontKind::Mono, 2.5, TextAlign::Start, "#16181e");
+            let name_clip: String = row.name.chars().take(28).collect();
+            c.text(col_name, ry, &name_clip, FontKind::Sans, 2.4, TextAlign::Start, "#16181e");
+            c.text(
+                col_brand,
+                ry,
+                if row.manufacturer.is_empty() { "Custom" } else { &row.manufacturer },
+                FontKind::Sans,
+                2.3,
+                TextAlign::Start,
+                "#404652",
+            );
+            c.text(
+                col_type,
+                ry,
+                if row.is_diffusion { "Diff" } else { "Color" },
+                FontKind::Sans,
+                2.3,
+                TextAlign::Start,
+                "#404652",
+            );
+            let y_str = row
+                .transmission_y
+                .map(|y| format!("{y:.0}%"))
+                .unwrap_or_else(|| "—".to_string());
+            c.text(col_y, ry, &y_str, FontKind::Mono, 2.3, TextAlign::End, "#404652");
+            c.text(
+                col_qty,
+                ry,
+                &format!("×{}", row.count),
+                FontKind::Mono,
+                2.5,
+                TextAlign::End,
+                "#14161c",
+            );
+            let fix_str = row
+                .by_fixture
+                .iter()
+                .map(|(n, cnt)| format!("{cnt}× {n}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let fix_clip: String = fix_str.chars().take(52).collect();
+            c.text(col_fix, ry, &fix_clip, FontKind::Sans, 2.2, TextAlign::Start, "#303540");
+        }
+
+        c.text(
+            margin + 4.0,
+            ph - margin - 2.5,
+            &format!("Date: {} · OpenLightingConsole", opts.title_block.date),
+            FontKind::Mono,
+            2.2,
+            TextAlign::Start,
+            "#5a5f69",
+        );
+        pages.push(c);
+    }
+    pages
 }
 
 /// Render a Vectorworks-style 2D lighting plan as a millimeter-exact SVG document.
@@ -1759,17 +2059,18 @@ pub fn render_plan_svg(patch: &Patch, scenery: &[SceneryMesh], opts: &ExportOpti
         (pw - 2.0 * margin - 8.0).max(40.0),
         (ph - 2.0 * margin - 8.0).max(40.0),
     );
-    draw_plan_sheet(&mut canvas, patch, scenery, opts);
+    draw_plan_sheet(&mut canvas, patch, scenery, opts, false);
     canvas.finish()
 }
 
-/// Render a single-page scaled PDF 1.4 lighting plot.
+/// Render a single-page scaled PDF 1.4 lighting plot (plus dedicated Gel Cut List page if needed).
 pub fn render_plan_pdf(patch: &Patch, scenery: &[SceneryMesh], opts: &ExportOptions) -> Vec<u8> {
     render_plan_pdf_pages(patch, scenery, opts, &[opts.projection])
 }
 
 /// Render a multi-page scaled PDF 1.4 document with one page per projection
-/// (e.g. `&[PlanProjection::Top, PlanProjection::Front, PlanProjection::Side]`).
+/// (e.g. `&[PlanProjection::Top, PlanProjection::Front, PlanProjection::Side]`),
+/// automatically appending dedicated Gel Cut List page(s) when needed.
 pub fn render_plan_pdf_pages(
     patch: &Patch,
     scenery: &[SceneryMesh],
@@ -1782,16 +2083,22 @@ pub fn render_plan_pdf_pages(
     } else {
         projections
     };
-    let pages: Vec<PdfPageCanvas> = list
+    let mut needs_gel_pages = false;
+    let mut pages: Vec<PdfPageCanvas> = list
         .iter()
         .map(|&proj| {
             let mut page_opts = opts.clone();
             page_opts.projection = proj;
             let mut canvas = PdfPageCanvas::new(pw, ph);
-            draw_plan_sheet(&mut canvas, patch, scenery, &page_opts);
+            if draw_plan_sheet(&mut canvas, patch, scenery, &page_opts, true) {
+                needs_gel_pages = true;
+            }
             canvas
         })
         .collect();
+    if needs_gel_pages {
+        pages.extend(draw_gel_cut_list_pages(patch, opts));
+    }
     build_pdf_document(pages)
 }
 
@@ -2166,5 +2473,71 @@ mod tests {
         assert!(svg.contains("R119"));
         assert!(svg.contains("×2"));
         assert!(svg.contains("×1"));
+        assert!(!svg.contains("more…"));
+    }
+
+    #[test]
+    fn large_gel_list_adds_dedicated_pdf_page_and_multicolumn_svg_without_truncation() {
+        let mut patch = sample_patch();
+        let base = patch.fixtures[0].clone();
+        patch.fixtures.clear();
+        // 30 distinct Lee gel codes (will overflow a single A4 plot sheet column)
+        let codes = [
+            "L101", "L102", "L103", "L104", "L105", "L106", "L107", "L108", "L109", "L110",
+            "L111", "L113", "L115", "L116", "L117", "L118", "L119", "L120", "L121", "L122",
+            "L124", "L126", "L128", "L130", "L131", "L132", "L134", "L135", "L136", "L137",
+        ];
+        for (i, code) in codes.iter().enumerate() {
+            let mut f = base.clone();
+            f.id = format!("f{i}");
+            f.channel = Some((i + 1) as u32);
+            f.name = if i % 2 == 0 {
+                "PC 1kW".into()
+            } else {
+                "Fresnel 5kW".into()
+            };
+            f.gel = (*code).into();
+            patch.fixtures.push(f);
+        }
+
+        let opts = ExportOptions {
+            paper: Paper::A4,
+            ..Default::default()
+        };
+
+        // PDF: overflows A4 sheet -> automatically appends dedicated Gel Cut List pages
+        // (1 plot page + 2 paginated gel pages for 30 gels on A4 = 3 pages total)
+        let pdf = render_plan_pdf(&patch, &[], &opts);
+        let pdf_str = String::from_utf8_lossy(&pdf);
+        assert!(
+            pdf_str.contains("/Count 3"),
+            "expected 3 PDF pages (plot + 2 paginated gel pages)"
+        );
+        assert!(pdf_str.contains("Page 1/2"));
+        assert!(pdf_str.contains("Page 2/2"));
+        assert!(pdf_str.contains("see dedicated page"));
+        assert!(!pdf_str.contains("more..."));
+        for code in &codes {
+            assert!(pdf_str.contains(code), "missing gel {code} in PDF dedicated page");
+        }
+
+        // SVG: single-page multi-column displays all 30 codes with zero truncation
+        let svg = render_plan_svg(&patch, &[], &opts);
+        assert!(!svg.contains("more…"));
+        for code in &codes {
+            assert!(svg.contains(code), "missing gel {code} in multi-column SVG");
+        }
+
+        // DedicatedPage mode forces dedicated page even for 1 gel
+        let mut small = sample_patch();
+        small.fixtures[0].gel = "L201".into();
+        small.fixtures[1].gel.clear();
+        let ded_opts = ExportOptions {
+            paper: Paper::A3,
+            gel_cut_list: GelCutListMode::DedicatedPage,
+            ..Default::default()
+        };
+        let ded_pdf = render_plan_pdf(&small, &[], &ded_opts);
+        assert!(String::from_utf8_lossy(&ded_pdf).contains("/Count 2"));
     }
 }
