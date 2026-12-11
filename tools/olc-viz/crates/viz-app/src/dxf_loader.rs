@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::path::Path;
+use std::sync::Arc;
 
 use acadrust::{CadDocument, Color, DwgReader, DxfReader, EntityType};
 use viz_core::PlanUnderlay;
@@ -23,6 +24,96 @@ pub struct DxfLayerGroup {
     pub segments: Vec<Seg2D>,
 }
 
+/// Uniform 2D spatial grid in native DXF/DWG coordinates for `O(1)` local OSnap queries.
+///
+/// Built once at load time so underlay pan/scale/rotation requires zero index rebuilds.
+#[derive(Debug, Clone)]
+pub struct DxfSpatialGrid {
+    inv_cell: f32,
+    cells: HashMap<(i32, i32), Vec<(u32, u32)>>,
+    /// Segments whose AABB spans more than 64 cells (e.g. huge construction lines).
+    large_segments: Vec<(u32, u32)>,
+}
+
+impl DxfSpatialGrid {
+    #[cfg(test)]
+    pub fn empty() -> Self {
+        Self {
+            inv_cell: 1.0,
+            cells: HashMap::new(),
+            large_segments: Vec::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty() && self.large_segments.is_empty()
+    }
+
+    pub fn build(layers: &[DxfLayerGroup], span_native: [f32; 2]) -> Self {
+        let max_span = span_native[0].max(span_native[1]);
+        let cell_size = if max_span > 1e-3 {
+            (max_span / 64.0).max(1e-3)
+        } else {
+            1.0
+        };
+        let inv_cell = 1.0 / cell_size;
+        let mut cells: HashMap<(i32, i32), Vec<(u32, u32)>> = HashMap::new();
+        let mut large_segments = Vec::new();
+
+        for (li, grp) in layers.iter().enumerate() {
+            let li_u32 = li as u32;
+            for (si, &(a, b)) in grp.segments.iter().enumerate() {
+                let cx0 = Self::cell_coord(a[0].min(b[0]), inv_cell);
+                let cx1 = Self::cell_coord(a[0].max(b[0]), inv_cell);
+                let cy0 = Self::cell_coord(a[1].min(b[1]), inv_cell);
+                let cy1 = Self::cell_coord(a[1].max(b[1]), inv_cell);
+                let count = (cx1 as i64 - cx0 as i64 + 1) * (cy1 as i64 - cy0 as i64 + 1);
+                let key = (li_u32, si as u32);
+                if count > 64 {
+                    large_segments.push(key);
+                } else {
+                    for cx in cx0..=cx1 {
+                        for cy in cy0..=cy1 {
+                            cells.entry((cx, cy)).or_default().push(key);
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            inv_cell,
+            cells,
+            large_segments,
+        }
+    }
+
+    #[inline]
+    fn cell_coord(v: f32, inv_cell: f32) -> i32 {
+        (v * inv_cell).floor().clamp(-1_000_000.0, 1_000_000.0) as i32
+    }
+
+    /// Return the native cell range `(cx0, cx1, cy0, cy1)` overlapping the given local AABB.
+    #[inline]
+    pub fn cell_range(&self, min_xy: [f32; 2], max_xy: [f32; 2]) -> (i32, i32, i32, i32) {
+        (
+            Self::cell_coord(min_xy[0], self.inv_cell),
+            Self::cell_coord(max_xy[0], self.inv_cell),
+            Self::cell_coord(min_xy[1], self.inv_cell),
+            Self::cell_coord(max_xy[1], self.inv_cell),
+        )
+    }
+
+    #[inline]
+    pub fn cell_items(&self, cx: i32, cy: i32) -> &[(u32, u32)] {
+        self.cells.get(&(cx, cy)).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    #[inline]
+    pub fn large_segments(&self) -> &[(u32, u32)] {
+        &self.large_segments
+    }
+}
+
 /// Parsed vector floorplan ready for fast 2D GPU viewport rendering, calibration, and OSnaps.
 #[derive(Debug, Clone)]
 pub struct LoadedDxfPlan {
@@ -36,6 +127,8 @@ pub struct LoadedDxfPlan {
     pub span_native: [f32; 2],
     /// Counts of entity types present in model space that were not converted to 2D segments.
     pub skipped_entities: Vec<(String, usize)>,
+    /// Pre-built 2D spatial grid in native CAD coordinates for fast OSnap lookups.
+    pub spatial_grid: Arc<DxfSpatialGrid>,
 }
 
 impl LoadedDxfPlan {
@@ -50,6 +143,7 @@ impl LoadedDxfPlan {
 }
 
 /// Transform a centered CAD point `(x, y)` into world coordinates `(X, Y)` in meters.
+#[cfg(test)]
 #[inline]
 pub fn dxf_point_to_world(pt: [f32; 2], u: &PlanUnderlay) -> [f32; 2] {
     let lx = pt[0] * u.scale_x.max(1e-6);
@@ -59,6 +153,17 @@ pub fn dxf_point_to_world(pt: [f32; 2], u: &PlanUnderlay) -> [f32; 2] {
         u.origin[0] + lx * c - ly * s,
         u.origin[1] + lx * s + ly * c,
     ]
+}
+
+/// Inverse transform of `dxf_point_to_world`: 2D world meters -> native DXF/DWG coordinates.
+#[inline]
+pub fn world_to_dxf_point(world: [f32; 2], u: &PlanUnderlay) -> [f32; 2] {
+    let dx = world[0] - u.origin[0];
+    let dy = world[1] - u.origin[1];
+    let (s, c) = u.rotation_deg.to_radians().sin_cos();
+    let rx = dx * c + dy * s;
+    let ry = -dx * s + dy * c;
+    [rx / u.scale_x.max(1e-6), ry / u.scale_y.max(1e-6)]
 }
 
 /// Load a `.dwg` or `.dxf` (ASCII or binary) floorplan natively via `acadrust`.
@@ -217,6 +322,8 @@ pub fn extract_plan_from_document(
         .collect();
     skipped_entities.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
+    let spatial_grid = Arc::new(DxfSpatialGrid::build(&layers, [span_x, span_y]));
+
     Ok(LoadedDxfPlan {
         path: path_label.to_string(),
         layers,
@@ -225,6 +332,7 @@ pub fn extract_plan_from_document(
         units_label,
         span_native: [span_x, span_y],
         skipped_entities,
+        spatial_grid,
     })
 }
 

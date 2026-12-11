@@ -1,10 +1,12 @@
 //! Object snaps (OSnaps) on vector DXF/DWG floorplan underlays (`Endpoint`,
 //! `Midpoint`, `Nearest`) with CAD-style markers.
 
+use std::collections::HashSet;
+
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 use viz_core::PlanUnderlay;
 
-use crate::dxf_loader::{dxf_point_to_world, LoadedDxfPlan};
+use crate::dxf_loader::{world_to_dxf_point, LoadedDxfPlan};
 use crate::plan_view::PlanCamera;
 use crate::theme::DARK;
 
@@ -89,67 +91,127 @@ pub fn find_dxf_osnap(
     let max_d2 = radius_px * radius_px;
     let mut best: Option<(u8, f32, OsnapHit)> = None;
 
-    let mut consider = |kind: OsnapKind, world: [f32; 2], screen: Pos2| {
-        let d2 = (screen - cursor_screen).length_sq();
-        if d2 > max_d2 {
+    // Precompute underlay transform once per query (avoids per-segment sin_cos)
+    let sx = underlay.scale_x.max(1e-6);
+    let sy = underlay.scale_y.max(1e-6);
+    let (sin_r, cos_r) = underlay.rotation_deg.to_radians().sin_cos();
+    let ox = underlay.origin[0];
+    let oy = underlay.origin[1];
+    let to_world = |pt: [f32; 2]| -> [f32; 2] {
+        let lx = pt[0] * sx;
+        let ly = pt[1] * sy;
+        [ox + lx * cos_r - ly * sin_r, oy + lx * sin_r + ly * cos_r]
+    };
+
+    let mut test_segment = |a_local: [f32; 2], b_local: [f32; 2]| {
+        let wa = to_world(a_local);
+        let wb = to_world(b_local);
+        let sa = camera.world_to_screen(wa, rect);
+        let sb = camera.world_to_screen(wb, rect);
+
+        // Fast screen-space AABB reject
+        let min_x = sa.x.min(sb.x) - radius_px;
+        let max_x = sa.x.max(sb.x) + radius_px;
+        if cursor_screen.x < min_x || cursor_screen.x > max_x {
             return;
         }
-        let rank = kind.priority_rank();
-        let replace = match best {
-            None => true,
-            Some((best_rank, best_d2, _)) => {
-                rank < best_rank || (rank == best_rank && d2 < best_d2)
+        let min_y = sa.y.min(sb.y) - radius_px;
+        let max_y = sa.y.max(sb.y) + radius_px;
+        if cursor_screen.y < min_y || cursor_screen.y > max_y {
+            return;
+        }
+
+        let mut consider = |kind: OsnapKind, world: [f32; 2], screen: Pos2| {
+            let d2 = (screen - cursor_screen).length_sq();
+            if d2 > max_d2 {
+                return;
+            }
+            let rank = kind.priority_rank();
+            let replace = match best {
+                None => true,
+                Some((best_rank, best_d2, _)) => {
+                    rank < best_rank || (rank == best_rank && d2 < best_d2)
+                }
+            };
+            if replace {
+                best = Some((rank, d2, OsnapHit { world, kind }));
             }
         };
-        if replace {
-            best = Some((rank, d2, OsnapHit { world, kind }));
+
+        if cfg.endpoint {
+            consider(OsnapKind::Endpoint, wa, sa);
+            consider(OsnapKind::Endpoint, wb, sb);
+        }
+        if cfg.midpoint {
+            let wm = [(wa[0] + wb[0]) * 0.5, (wa[1] + wb[1]) * 0.5];
+            let sm = Pos2::new((sa.x + sb.x) * 0.5, (sa.y + sb.y) * 0.5);
+            consider(OsnapKind::Midpoint, wm, sm);
+        }
+        if cfg.nearest {
+            let ab = sb - sa;
+            let len2 = ab.length_sq();
+            if len2 > 1e-6 {
+                let t = ((cursor_screen - sa).dot(ab) / len2).clamp(0.0, 1.0);
+                let wn = [wa[0] + (wb[0] - wa[0]) * t, wa[1] + (wb[1] - wa[1]) * t];
+                let sn = sa + ab * t;
+                consider(OsnapKind::Nearest, wn, sn);
+            }
         }
     };
 
-    for grp in &plan.layers {
-        if underlay.hidden_dxf_layers.iter().any(|h| h == &grp.name) {
+    let hidden_mask: Vec<bool> = plan
+        .layers
+        .iter()
+        .map(|grp| underlay.hidden_dxf_layers.iter().any(|h| h == &grp.name))
+        .collect();
+
+    // Fast path: query only the local 2D spatial grid cells around cursor_local
+    let grid = &plan.spatial_grid;
+    if !grid.is_empty() {
+        let cursor_world = camera.screen_to_world(cursor_screen, rect);
+        let cursor_local = world_to_dxf_point(cursor_world, underlay);
+        let world_r = radius_px / camera.pixels_per_meter.max(1e-3);
+        // Conservative local-space radius covering rotated/anisotropic capture circle
+        let local_rx = world_r / sx;
+        let local_ry = world_r / sy;
+        let (cx0, cx1, cy0, cy1) = grid.cell_range(
+            [cursor_local[0] - local_rx, cursor_local[1] - local_ry],
+            [cursor_local[0] + local_rx, cursor_local[1] + local_ry],
+        );
+        let cell_count = (cx1 as i64 - cx0 as i64 + 1) * (cy1 as i64 - cy0 as i64 + 1);
+        if cell_count <= 64 {
+            let mut visited: HashSet<(u32, u32)> = HashSet::new();
+            for cx in cx0..=cx1 {
+                for cy in cy0..=cy1 {
+                    for &(li, si) in grid.cell_items(cx, cy) {
+                        if hidden_mask.get(li as usize).copied().unwrap_or(true) {
+                            continue;
+                        }
+                        if cell_count == 1 || visited.insert((li, si)) {
+                            let (a, b) = plan.layers[li as usize].segments[si as usize];
+                            test_segment(a, b);
+                        }
+                    }
+                }
+            }
+            for &(li, si) in grid.large_segments() {
+                if hidden_mask.get(li as usize).copied().unwrap_or(true) {
+                    continue;
+                }
+                let (a, b) = plan.layers[li as usize].segments[si as usize];
+                test_segment(a, b);
+            }
+            return best.map(|(_, _, hit)| hit);
+        }
+    }
+
+    // Linear fallback (for hand-built plans without a grid or ultra-zoomed-out queries)
+    for (li, grp) in plan.layers.iter().enumerate() {
+        if hidden_mask[li] {
             continue;
         }
         for &(a_local, b_local) in &grp.segments {
-            let wa = dxf_point_to_world(a_local, underlay);
-            let wb = dxf_point_to_world(b_local, underlay);
-            let sa = camera.world_to_screen(wa, rect);
-            let sb = camera.world_to_screen(wb, rect);
-
-            // Fast screen-space AABB reject
-            let min_x = sa.x.min(sb.x) - radius_px;
-            let max_x = sa.x.max(sb.x) + radius_px;
-            if cursor_screen.x < min_x || cursor_screen.x > max_x {
-                continue;
-            }
-            let min_y = sa.y.min(sb.y) - radius_px;
-            let max_y = sa.y.max(sb.y) + radius_px;
-            if cursor_screen.y < min_y || cursor_screen.y > max_y {
-                continue;
-            }
-
-            if cfg.endpoint {
-                consider(OsnapKind::Endpoint, wa, sa);
-                consider(OsnapKind::Endpoint, wb, sb);
-            }
-            if cfg.midpoint {
-                let wm = [(wa[0] + wb[0]) * 0.5, (wa[1] + wb[1]) * 0.5];
-                let sm = Pos2::new((sa.x + sb.x) * 0.5, (sa.y + sb.y) * 0.5);
-                consider(OsnapKind::Midpoint, wm, sm);
-            }
-            if cfg.nearest {
-                let ab = sb - sa;
-                let len2 = ab.length_sq();
-                if len2 > 1e-6 {
-                    let t = ((cursor_screen - sa).dot(ab) / len2).clamp(0.0, 1.0);
-                    let wn = [
-                        wa[0] + (wb[0] - wa[0]) * t,
-                        wa[1] + (wb[1] - wa[1]) * t,
-                    ];
-                    let sn = sa + ab * t;
-                    consider(OsnapKind::Nearest, wn, sn);
-                }
-            }
+            test_segment(a_local, b_local);
         }
     }
 
@@ -237,32 +299,36 @@ pub fn draw_osnap_marker(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dxf_loader::DxfLayerGroup;
+    use std::sync::Arc;
+    use crate::dxf_loader::{dxf_point_to_world, DxfLayerGroup, DxfSpatialGrid};
 
     fn sample_plan() -> LoadedDxfPlan {
+        let layers = vec![
+            DxfLayerGroup {
+                name: "WALLS".into(),
+                color_rgb: None,
+                initially_hidden: false,
+                locked: false,
+                segments: vec![([0.0, 0.0], [10.0, 0.0])],
+            },
+            DxfLayerGroup {
+                name: "HIDDEN".into(),
+                color_rgb: None,
+                initially_hidden: true,
+                locked: false,
+                segments: vec![([0.0, 2.0], [10.0, 2.0])],
+            },
+        ];
+        let spatial_grid = Arc::new(DxfSpatialGrid::build(&layers, [10.0, 2.0]));
         LoadedDxfPlan {
             path: "test.dxf".into(),
-            layers: vec![
-                DxfLayerGroup {
-                    name: "WALLS".into(),
-                    color_rgb: None,
-                    initially_hidden: false,
-                    locked: false,
-                    segments: vec![([0.0, 0.0], [10.0, 0.0])],
-                },
-                DxfLayerGroup {
-                    name: "HIDDEN".into(),
-                    color_rgb: None,
-                    initially_hidden: true,
-                    locked: false,
-                    segments: vec![([0.0, 2.0], [10.0, 2.0])],
-                },
-            ],
+            layers,
             total_segments: 2,
             meters_per_unit: 1.0,
             units_label: "m".into(),
             span_native: [10.0, 2.0],
             skipped_entities: Vec::new(),
+            spatial_grid,
         }
     }
 
@@ -365,5 +431,73 @@ mod tests {
             .expect("transformed endpoint");
         assert_eq!(hit.kind, OsnapKind::Endpoint);
         assert!((hit.world[0] - 1.0).abs() < 1e-3 && (hit.world[1] - 7.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn spatial_grid_matches_brute_force_under_rotation_and_scale() {
+        let mut segs = Vec::with_capacity(2001);
+        for i in 0..2000 {
+            let x = (i % 50) as f32 * 0.8 - 20.0;
+            let y = (i / 50) as f32 * 0.6 - 12.0;
+            segs.push(([x, y], [x + 0.5, y + 0.2]));
+        }
+        // Add one huge construction line spanning > 64 cells -> stored in large_segments
+        segs.push(([-20.0, 0.0], [20.0, 0.0]));
+
+        let layers = vec![DxfLayerGroup {
+            name: "ARCH".into(),
+            color_rgb: None,
+            initially_hidden: false,
+            locked: false,
+            segments: segs,
+        }];
+        let span = [40.0, 24.0];
+        let grid = Arc::new(DxfSpatialGrid::build(&layers, span));
+        assert!(!grid.is_empty());
+        assert_eq!(grid.large_segments().len(), 1);
+
+        let plan_grid = LoadedDxfPlan {
+            path: "dense.dxf".into(),
+            layers: layers.clone(),
+            total_segments: 2001,
+            meters_per_unit: 1.0,
+            units_label: "m".into(),
+            span_native: span,
+            skipped_entities: Vec::new(),
+            spatial_grid: grid,
+        };
+        let plan_linear = LoadedDxfPlan {
+            spatial_grid: Arc::new(DxfSpatialGrid::empty()),
+            ..plan_grid.clone()
+        };
+
+        let mut ul = unit_underlay();
+        ul.origin = [1.5, -2.2];
+        ul.scale_x = 0.75;
+        ul.scale_y = 1.25;
+        ul.rotation_deg = 37.0;
+
+        let (mut cam, rect) = test_camera();
+        cam.pixels_per_meter = 50.0;
+        let cfg = OsnapConfig {
+            enabled: true,
+            endpoint: true,
+            midpoint: true,
+            nearest: true,
+        };
+
+        // Test endpoint, midpoint, and huge-segment nearest probes
+        for local_probe in [[0.0, 0.0], [4.25, 3.1], [-12.0, 0.0], [7.8, -5.4]] {
+            let w = dxf_point_to_world(local_probe, &ul);
+            cam.center = w;
+            let sp = cam.world_to_screen(w, rect) + Vec2::new(2.0, -1.5);
+            let h_grid = find_dxf_osnap(sp, &plan_grid, &ul, &cam, rect, cfg, 12.0);
+            let h_lin = find_dxf_osnap(sp, &plan_linear, &ul, &cam, rect, cfg, 12.0);
+            assert_eq!(h_grid.map(|h| h.kind), h_lin.map(|h| h.kind));
+            if let (Some(a), Some(b)) = (h_grid, h_lin) {
+                assert!((a.world[0] - b.world[0]).abs() < 1e-4);
+                assert!((a.world[1] - b.world[1]).abs() < 1e-4);
+            }
+        }
     }
 }
