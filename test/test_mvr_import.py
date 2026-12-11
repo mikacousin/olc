@@ -1353,3 +1353,143 @@ def test_mvr_wheels_overwrites_extract_gel_and_resolve_color(
     # Non-white explicit CIE <Color> is preserved over gel swatch lookup
     assert parsed["devices"][82]["gel"] == "053"
     assert parsed["devices"][82]["gel_color"] != "#d2d5ff"
+
+
+_SAMPLE_VW_MVR = (
+    pathlib.Path(__file__).resolve().parent / "data" / "sample_vw_synthetic_gdtf.mvr"
+)
+
+
+def test_vw_synthetic_gdtf_normalization_and_geometry_preservation() -> None:
+    """Synthetic VW 4ch/0ch GDTFs normalize to 1ch Dimmer while keeping 3D/SVG art."""
+    from olc.devices.gdtf import extract_gdtf_geometry_payload
+    from olc.files.mvr.parser import format_mvr_summary, parse_mvr_archive
+
+    assert _SAMPLE_VW_MVR.is_file()
+    parsed = parse_mvr_archive(_SAMPLE_VW_MVR, recenter_xy=False, include_scenery=False)
+
+    # 1. Synthetic 4ch Fresnel 5KW -> 1ch Dimmer + gel & GDTF link preserved
+    dev_fresnel = parsed["devices"][80]
+    assert dev_fresnel["fixture_type"] == "dimmer"
+    assert len(dev_fresnel["channels"]) == 1
+    assert dev_fresnel["channels"][0]["channel_type"] == "intensity"
+    assert dev_fresnel["gel"] == "154"
+    assert dev_fresnel["gdtf_id"] == "11111111-1111-4111-8111-111111111101"
+
+    # Verify GDTF 3D .glb meshes + 2D thumbnail.svg are fully preserved on disk
+    fresnel_def = next(
+        fd for fd in parsed["fixture_definitions"] if fd["model"] == "Fresnel 5KW"
+    )
+    assert fresnel_def["fixture_type"] == "dimmer"
+    gdtf_path = fresnel_def.get("gdtf_path", "")
+    assert gdtf_path and pathlib.Path(gdtf_path).is_file()
+    geom = extract_gdtf_geometry_payload(gdtf_path)
+    assert geom is not None and geom["ok"] is True
+    assert set(geom["models_glb"].keys()) >= {"Base", "Yoke", "Body"}
+    assert geom["thumbnail_svg"] and "<svg" in geom["thumbnail_svg"]
+
+    # 2. Synthetic 0ch PAR 64 -> 1ch Dimmer
+    dev_par = parsed["devices"][10]
+    assert dev_par["fixture_type"] == "dimmer"
+    assert len(dev_par["channels"]) == 1
+    assert dev_par["channels"][0]["channel_type"] == "intensity"
+
+    # 3. Already-clean 1ch VW PC 1KW -> untouched 1ch Dimmer
+    dev_pc = parsed["devices"][20]
+    assert dev_pc["fixture_type"] == "dimmer"
+    assert len(dev_pc["channels"]) == 1
+
+    # 4. Real manufacturer 4ch Moving Head -> untouched 4ch Moving Head
+    dev_mh = parsed["devices"][30]
+    assert dev_mh["fixture_type"] == "moving_head"
+    assert len(dev_mh["channels"]) == 4
+
+    # 5. Summary & formatted report
+    summary = parsed["summary"]
+    assert summary["vw_synthetic_normalized"] == 2
+    assert summary["vw_synthetic_4ch_models"] == ["Fresnel 5KW"]
+    assert summary["vw_synthetic_0ch_models"] == ["PAR 64"]
+    assert summary["vw_synthetic_4ch_warnings"] == []
+    _title, body, has_warnings = format_mvr_summary(summary)
+    assert has_warnings is False
+    assert "Fresnel 5KW" in body
+    assert "2 fixture(s)" in body
+
+
+def test_vw_synthetic_gdtf_normalization_disabled_warns() -> None:
+    """Disabling VW normalization keeps raw 4ch channels and emits a summary warning."""
+    from olc.files.mvr.parser import format_mvr_summary, parse_mvr_archive
+
+    parsed = parse_mvr_archive(
+        _SAMPLE_VW_MVR,
+        recenter_xy=False,
+        include_scenery=False,
+        normalize_vw_synthetic_gdtf=False,
+    )
+    dev_fresnel = parsed["devices"][80]
+    assert dev_fresnel["fixture_type"] == "moving_head"
+    assert len(dev_fresnel["channels"]) == 4
+
+    summary = parsed["summary"]
+    assert summary["vw_synthetic_normalized"] == 0
+    assert summary["vw_synthetic_4ch_warnings"] == ["Fresnel 5KW"]
+    _title, body, has_warnings = format_mvr_summary(summary)
+    assert has_warnings is True
+    assert "Fresnel 5KW" in body
+
+
+def test_detect_synthetic_vw_gdtf_no_false_positives() -> None:
+    """Real moving heads and non-VW custom GDTFs must never be flagged as synthetic."""
+    from olc.devices.channel import ChannelType
+    from olc.devices.fixture import (
+        ChannelDefinition,
+        DmxModeDefinition,
+        FixtureDefinition,
+        FixtureType,
+    )
+    from olc.devices.gdtf import detect_synthetic_vw_gdtf
+
+    def _make_4ch(
+        *,
+        manufacturer: str = "Custom",
+        rev: str = "Created from Vectorworks with customized user data",
+        pan_default: int = 0,
+        pan_fine: int | None = None,
+        zoom_bounds: tuple[float, float] = (0.0, 1.0),
+    ) -> FixtureDefinition:
+        return FixtureDefinition(
+            manufacturer=manufacturer,
+            model="Test Fixture",
+            fixture_type=FixtureType.MOVING_HEAD,
+            gdtf_revision_text=rev,
+            dmx_modes=[
+                DmxModeDefinition(
+                    name="DMX Mode",
+                    channel_defs=[
+                        ChannelDefinition(ChannelType.INTENSITY, offset=0),
+                        ChannelDefinition(
+                            ChannelType.PAN,
+                            offset=1,
+                            fine_offset=pan_fine,
+                            default_value=pan_default,
+                        ),
+                        ChannelDefinition(
+                            ChannelType.TILT, offset=2, default_value=pan_default
+                        ),
+                        ChannelDefinition(
+                            ChannelType.ZOOM,
+                            offset=3,
+                            physical_min=zoom_bounds[0],
+                            physical_max=zoom_bounds[1],
+                        ),
+                    ],
+                )
+            ],
+        )
+
+    assert detect_synthetic_vw_gdtf(_make_4ch()) == "vw_synthetic_4ch"
+    assert detect_synthetic_vw_gdtf(_make_4ch(manufacturer="Robe")) is None
+    assert detect_synthetic_vw_gdtf(_make_4ch(rev="Hand-crafted GDTF")) is None
+    assert detect_synthetic_vw_gdtf(_make_4ch(pan_default=128)) is None
+    assert detect_synthetic_vw_gdtf(_make_4ch(pan_fine=4)) is None
+    assert detect_synthetic_vw_gdtf(_make_4ch(zoom_bounds=(10.0, 50.0))) is None

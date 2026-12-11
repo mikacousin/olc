@@ -121,6 +121,7 @@ class ImportFile:
             "mvr_skip_annotation_layers": True,
             "mvr_max_scenery_triangles": 45_000,
             "mvr_merge_by_uuid": False,
+            "mvr_normalize_vw_synthetic_gdtf": True,
         }
 
         if self.file_type is FileType.ASCII:

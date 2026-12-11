@@ -364,6 +364,22 @@ class DialogData(Gtk.Dialog):
         merge_check.connect("toggled", self._on_mvr_merge_uuid_toggled)
         box.add(merge_check)
 
+        norm_vw_check = Gtk.CheckButton(
+            label=_("Normalize synthetic Vectorworks GDTFs (4ch/0ch → 1ch Dimmer)")
+        )
+        norm_vw_check.set_tooltip_text(
+            _(
+                "Convert Vectorworks auto-generated Custom@*.gdtf templates with "
+                "dummy 4-channel (Dimmer/Pan/Tilt/Zoom 0..1) or 0-channel footprints "
+                "into 1-channel dimmers while preserving 3D models and 2D SVG symbols."
+            )
+        )
+        norm_vw_check.set_active(
+            bool(self.actions.get("mvr_normalize_vw_synthetic_gdtf", True))
+        )
+        norm_vw_check.connect("toggled", self._on_mvr_normalize_vw_toggled)
+        box.add(norm_vw_check)
+
     def _on_mvr_include_scenery_toggled(self, widget: Gtk.CheckButton) -> None:
         active = widget.get_active()
         self.actions["mvr_include_scenery"] = active
@@ -382,6 +398,9 @@ class DialogData(Gtk.Dialog):
 
     def _on_mvr_merge_uuid_toggled(self, widget: Gtk.CheckButton) -> None:
         self.actions["mvr_merge_by_uuid"] = widget.get_active()
+
+    def _on_mvr_normalize_vw_toggled(self, widget: Gtk.CheckButton) -> None:
+        self.actions["mvr_normalize_vw_synthetic_gdtf"] = widget.get_active()
 
     def _gdtf_matches(self, box: Gtk.Box, data: dict) -> None:
         matches: dict[int, dict[str, typing.Any]] = data.get("gdtf_matches") or {}

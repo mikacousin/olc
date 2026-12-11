@@ -174,11 +174,11 @@ class HistoryTab(Gtk.Box):
 
         if idx < undo_len - 1:
             steps = (undo_len - 1) - idx
-            for _ in range(steps):
+            for _step in range(steps):
                 self.app.core.action_registry.execute("edit.undo")
         elif idx >= undo_len:
             steps = idx - undo_len + 1
-            for _ in range(steps):
+            for _step in range(steps):
                 self.app.core.action_registry.execute("edit.redo")
 
     def on_close_icon(self, _widget: Gtk.Widget) -> None:

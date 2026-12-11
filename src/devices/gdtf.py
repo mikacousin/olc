@@ -799,3 +799,141 @@ def extract_gdtf_geometry_payload(
             }
     except (OSError, zipfile.BadZipFile):
         return None
+
+
+_VW_SYNTHETIC_4CH_TYPES = [
+    ChannelType.INTENSITY,
+    ChannelType.PAN,
+    ChannelType.TILT,
+    ChannelType.ZOOM,
+]
+
+
+def _is_vw_synthetic_4ch_mode(mode: DmxModeDefinition) -> bool:
+    """Return True if ``mode`` matches Vectorworks' synthetic 4ch DMX template."""
+    chs = mode.channel_defs
+    if len(chs) != 4:
+        return False
+    if [c.offset for c in chs] != [0, 1, 2, 3]:
+        return False
+    if [c.channel_type for c in chs] != _VW_SYNTHETIC_4CH_TYPES:
+        return False
+    if any(c.fine_offset is not None or c.ultra_fine_offset is not None for c in chs):
+        return False
+    if chs[1].default_value != 0 or chs[2].default_value != 0:
+        return False
+    return chs[3].physical_min == 0.0 and chs[3].physical_max == 1.0
+
+
+def detect_synthetic_vw_gdtf(fdef: FixtureDefinition) -> Optional[str]:
+    """Detect Vectorworks auto-generated ``Custom@*.gdtf`` templates.
+
+    Returns:
+        ``"vw_synthetic_4ch"`` for Vectorworks' generic 4-channel
+        (Dimmer/Pan/Tilt/Zoom with dummy 0..1 bounds) template,
+        ``"vw_synthetic_0ch"`` for 0-channel templates (DMX Footprint = 0),
+        or ``None`` for real manufacturer GDTFs and valid 1ch fixtures.
+    """
+    if (fdef.manufacturer or "").strip().lower() != "custom":
+        return None
+    if "vectorworks" not in (fdef.gdtf_revision_text or "").lower():
+        return None
+
+    modes = list(fdef.dmx_modes or ())
+    if not modes:
+        return "vw_synthetic_0ch"
+
+    if all(len(m.channel_defs) == 0 for m in modes):
+        return "vw_synthetic_0ch"
+
+    target: Optional[DmxModeDefinition] = None
+    for m in modes:
+        if m.name.strip().lower() == "dmx mode":
+            target = m
+            break
+    if target is None:
+        for m in modes:
+            if m.channel_defs:
+                target = m
+                break
+
+    if target is not None and _is_vw_synthetic_4ch_mode(target):
+        return "vw_synthetic_4ch"
+
+    return None
+
+
+def normalize_synthetic_vw_gdtf(
+    fdef: FixtureDefinition,
+) -> tuple[FixtureDefinition, Optional[str]]:
+    """Normalize a Vectorworks synthetic 4ch/0ch GDTF into a 1ch Dimmer.
+
+    Preserves ``gdtf_id``, ``gdtf_path``, ``thumbnail`` and all photometric
+    metadata intact so 3D GDTF models and 2D SVG symbols remain unchanged.
+    """
+    kind = detect_synthetic_vw_gdtf(fdef)
+    if kind is None:
+        return fdef, None
+
+    new_modes: list[DmxModeDefinition] = []
+    populated_0ch = False
+    for m in fdef.dmx_modes:
+        if kind == "vw_synthetic_4ch" and _is_vw_synthetic_4ch_mode(m):
+            new_modes.append(
+                DmxModeDefinition(name=m.name, channel_defs=[m.channel_defs[0]])
+            )
+        elif kind == "vw_synthetic_0ch" and m.name.strip().lower() == "dmx mode":
+            new_modes.append(
+                DmxModeDefinition(
+                    name=m.name,
+                    channel_defs=[
+                        ChannelDefinition(
+                            channel_type=ChannelType.INTENSITY,
+                            offset=0,
+                            label="Dimmer",
+                        )
+                    ],
+                )
+            )
+            populated_0ch = True
+        else:
+            new_modes.append(
+                DmxModeDefinition(name=m.name, channel_defs=list(m.channel_defs))
+            )
+
+    if kind == "vw_synthetic_0ch" and not populated_0ch:
+        dimmer_ch = ChannelDefinition(
+            channel_type=ChannelType.INTENSITY,
+            offset=0,
+            label="Dimmer",
+        )
+        if new_modes:
+            new_modes[0] = DmxModeDefinition(
+                name=new_modes[0].name, channel_defs=[dimmer_ch]
+            )
+        else:
+            new_modes.append(
+                DmxModeDefinition(name="DMX Mode", channel_defs=[dimmer_ch])
+            )
+
+    normalized = FixtureDefinition(
+        manufacturer=fdef.manufacturer,
+        model=fdef.model,
+        fixture_type=FixtureType.DIMMER,
+        dmx_modes=new_modes,
+        color_profile=fdef.color_profile,
+        gdtf_id=fdef.gdtf_id,
+        gdtf_path=fdef.gdtf_path,
+        gdtf_rid=fdef.gdtf_rid,
+        gdtf_revision_date=fdef.gdtf_revision_date,
+        gdtf_revision_text=fdef.gdtf_revision_text,
+        thumbnail=fdef.thumbnail,
+        notes=fdef.notes,
+        is_builtin=fdef.is_builtin,
+        default_beam_angle=fdef.default_beam_angle,
+        default_beam_ratio=fdef.default_beam_ratio,
+        beam_angle_min=fdef.beam_angle_min,
+        beam_angle_max=fdef.beam_angle_max,
+        luminous_flux=fdef.luminous_flux,
+    )
+    return normalized, kind

@@ -36,7 +36,11 @@ from olc.devices.device import (
     LightingDevice,
     compute_focus_point_from_orientation,
 )
-from olc.devices.gdtf import GdtfImporter
+from olc.devices.gdtf import (
+    GdtfImporter,
+    detect_synthetic_vw_gdtf,
+    normalize_synthetic_vw_gdtf,
+)
 from olc.files.mvr.glb import DecodedPrimitive, decode_glb, decode_gltf
 from olc.files.mvr.mesh3ds import decode_3ds
 from olc.show.lightshow import LightingPipe, PlanLayer, PlotFixture, default_plan_layers
@@ -431,6 +435,8 @@ def _parse_protocols(
 
 def _extract_embedded_gdtfs(
     zf: zipfile.ZipFile,
+    normalize_vw_synthetic_gdtf: bool = True,
+    vw_synthetic_kinds: dict[tuple[str, str], str] | None = None,
 ) -> dict[str, FixtureDefinition]:
     """Extract embedded `.gdtf` files to a cache dir and load via `GdtfImporter`."""
     importer = GdtfImporter()
@@ -455,6 +461,12 @@ def _extract_embedded_gdtfs(
         except Exception:  # pylint: disable=broad-exception-caught
             continue
         fdef.gdtf_path = str(target)
+        if normalize_vw_synthetic_gdtf:
+            fdef, syn_kind = normalize_synthetic_vw_gdtf(fdef)
+        else:
+            syn_kind = detect_synthetic_vw_gdtf(fdef)
+        if syn_kind is not None and vw_synthetic_kinds is not None:
+            vw_synthetic_kinds[(fdef.manufacturer, fdef.model)] = syn_kind
         loaded[entry] = fdef
         loaded[safe_name] = fdef
         loaded[safe_name.lower()] = fdef
@@ -965,6 +977,7 @@ def parse_mvr_archive(
     include_scenery: bool = True,
     max_scenery_triangles: int | None = 45_000,
     skip_annotation_layers: bool = True,
+    normalize_vw_synthetic_gdtf: bool = True,
     fixture_library: typing.Any = None,  # noqa: ANN401
     progress: typing.Any = None,  # noqa: ANN401
 ) -> dict[str, typing.Any]:
@@ -981,7 +994,12 @@ def parse_mvr_archive(
                 f"Archive {path} does not contain GeneralSceneDescription.xml"
             )
         root = ET.fromstring(zf.read(xml_name))
-        gdtf_map = _extract_embedded_gdtfs(zf)
+        vw_synthetic_kinds: dict[tuple[str, str], str] = {}
+        gdtf_map = _extract_embedded_gdtfs(
+            zf,
+            normalize_vw_synthetic_gdtf=normalize_vw_synthetic_gdtf,
+            vw_synthetic_kinds=vw_synthetic_kinds,
+        )
 
         # Index AUXData: Symdefs, Positions (rigging groups), and Classes
         symdefs: dict[str, ET.Element] = {}
@@ -1240,6 +1258,10 @@ def parse_mvr_archive(
     gdtf_missing_cnt = 0
     missing_gdtf_specs: set[str] = set()
     duplicate_fixture_ids = 0
+    vw_synthetic_normalized = 0
+    vw_synthetic_4ch_models: set[str] = set()
+    vw_synthetic_0ch_models: set[str] = set()
+    vw_synthetic_4ch_warnings: set[str] = set()
 
     for rf in raw_fixtures:
         pos = (rf.pos[0] + dx, rf.pos[1] + dy, max(0.0, rf.pos[2]))
@@ -1268,6 +1290,16 @@ def parse_mvr_archive(
             if rf.gdtf_spec:
                 missing_gdtf_specs.add(rf.gdtf_spec)
         fdef = resolved_fdef or fallback_dimmer
+        syn_kind = vw_synthetic_kinds.get((fdef.manufacturer, fdef.model))
+        if syn_kind is not None:
+            if normalize_vw_synthetic_gdtf:
+                vw_synthetic_normalized += 1
+                if syn_kind == "vw_synthetic_4ch":
+                    vw_synthetic_4ch_models.add(fdef.model)
+                elif syn_kind == "vw_synthetic_0ch":
+                    vw_synthetic_0ch_models.add(fdef.model)
+            elif syn_kind == "vw_synthetic_4ch":
+                vw_synthetic_4ch_warnings.add(fdef.model)
         mfr = fdef.manufacturer or "Generic"
         model = fdef.model or rf.name
         ftype = getattr(fdef, "fixture_type", FixtureType.DIMMER)
@@ -1380,6 +1412,10 @@ def parse_mvr_archive(
             "scenery_triangles": scenery_tris,
             "scenery_skipped_layers": scenery_skipped_layers,
             "scenery_skipped_budget": scenery_skipped_budget,
+            "vw_synthetic_normalized": vw_synthetic_normalized,
+            "vw_synthetic_4ch_models": sorted(vw_synthetic_4ch_models),
+            "vw_synthetic_0ch_models": sorted(vw_synthetic_0ch_models),
+            "vw_synthetic_4ch_warnings": sorted(vw_synthetic_4ch_warnings),
         },
     }
 
@@ -1655,12 +1691,17 @@ def format_mvr_summary(
     missing_in_mvr = int(summary.get("missing_in_mvr") or 0)
     skipped_layers = int(summary.get("scenery_skipped_layers") or 0)
     skipped_budget = int(summary.get("scenery_skipped_budget") or 0)
+    vw_normalized = int(summary.get("vw_synthetic_normalized") or 0)
+    vw_4ch_models = list(summary.get("vw_synthetic_4ch_models") or ())
+    vw_0ch_models = list(summary.get("vw_synthetic_0ch_models") or ())
+    vw_4ch_warnings = list(summary.get("vw_synthetic_4ch_warnings") or ())
     has_warnings = bool(
         gdtf_missing > 0
         or missing_specs
         or dup_ids > 0
         or missing_in_mvr > 0
         or skipped_budget > 0
+        or vw_4ch_warnings
     )
 
     title = (
@@ -1712,6 +1753,25 @@ def format_mvr_summary(
         )
     if dup_ids > 0:
         lines.append(f"Warning: {dup_ids} duplicate FixtureID(s) imported as plot-only")
+    if vw_normalized > 0:
+        parts: list[str] = []
+        if vw_4ch_models:
+            parts.append(f"4ch: {', '.join(vw_4ch_models[:4])}")
+        if vw_0ch_models:
+            parts.append(f"0ch: {len(vw_0ch_models)} model(s)")
+        detail = f" ({'; '.join(parts)})" if parts else ""
+        lines.append(
+            f"Vectorworks synthetic GDTF normalized: "
+            f"{vw_normalized} fixture(s) → 1ch Dimmer{detail}"
+        )
+    if vw_4ch_warnings:
+        preview = ", ".join(vw_4ch_warnings[:4])
+        if len(vw_4ch_warnings) > 4:
+            preview += f" (+{len(vw_4ch_warnings) - 4} more)"
+        lines.append(
+            f"Warning: synthetic 4ch Vectorworks GDTF detected ({preview}) "
+            "— consider enabling normalization"
+        )
     if missing_specs:
         preview = ", ".join(missing_specs[:6])
         if len(missing_specs) > 6:
@@ -1744,6 +1804,7 @@ class MvrParser:
         include_scenery = bool(actions.get("mvr_include_scenery", True))
         recenter_xy = bool(actions.get("mvr_recenter_xy", True))
         skip_annotation_layers = bool(actions.get("mvr_skip_annotation_layers", True))
+        normalize_vw = bool(actions.get("mvr_normalize_vw_synthetic_gdtf", True))
         raw_budget = actions.get("mvr_max_scenery_triangles", 45_000)
         max_scenery_triangles: int | None = (
             None if raw_budget is None else int(raw_budget)
@@ -1755,6 +1816,7 @@ class MvrParser:
             include_scenery=include_scenery,
             max_scenery_triangles=max_scenery_triangles,
             skip_annotation_layers=skip_annotation_layers,
+            normalize_vw_synthetic_gdtf=normalize_vw,
             fixture_library=flib,
             progress=progress,
         )

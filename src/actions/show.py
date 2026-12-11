@@ -588,6 +588,10 @@ class ShowImportAction(Action):
                     imported.actions["mvr_merge_by_uuid"] = bool(
                         self.options["mvr_merge_by_uuid"]
                     )
+                if "mvr_normalize_vw_synthetic_gdtf" in self.options:
+                    imported.actions["mvr_normalize_vw_synthetic_gdtf"] = bool(
+                        self.options["mvr_normalize_vw_synthetic_gdtf"]
+                    )
             imported.parse_sync(auto_import=False)
         _apply_import_options(imported, self.options)
 
