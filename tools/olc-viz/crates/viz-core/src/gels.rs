@@ -254,8 +254,9 @@ fn linear_to_srgb_u8(c: f32) -> u8 {
 }
 
 fn resolve_single_gel_token(tok: &str) -> Option<&'static GelEntry> {
-    // Handle `#114`, `#132`, `dents#228` -> prefer a diffuser matching the number
-    if let Some((_, after_hash)) = tok.split_once('#') {
+    // Only leading-hash codes (`#114`, `#132`, `#228`) resolve as diffuser-preferred;
+    // personal free-text notes like `dents#228` or `dents228` are left uninterpreted.
+    if let Some(after_hash) = tok.strip_prefix('#') {
         let num = after_hash.trim();
         if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
             let r_entry = lookup_gel(&format!("R{num}"));
@@ -274,21 +275,6 @@ fn resolve_single_gel_token(tok: &str) -> Option<&'static GelEntry> {
     // Bare numeric code (e.g. "712", "228", "154") -> Lee first, then Rosco
     if (2..=4).contains(&tok.len()) && tok.chars().all(|c| c.is_ascii_digit()) {
         return lookup_gel(&format!("L{tok}")).or_else(|| lookup_gel(&format!("R{tok}")));
-    }
-    // Trailing numeric suffix on letters (e.g. "dents228") -> diffuser lookup
-    if let Some(idx) = tok.find(|c: char| c.is_ascii_digit()) {
-        let (prefix, num) = tok.split_at(idx);
-        if !prefix.is_empty()
-            && prefix.chars().all(|c| c.is_ascii_alphabetic())
-            && (2..=4).contains(&num.len())
-            && num.chars().all(|c| c.is_ascii_digit())
-        {
-            let r_entry = lookup_gel(&format!("R{num}"));
-            let l_entry = lookup_gel(&format!("L{num}"));
-            return r_entry
-                .filter(|e| e.diffusion.is_some())
-                .or_else(|| l_entry.filter(|e| e.diffusion.is_some()));
-        }
     }
     None
 }
@@ -376,15 +362,17 @@ pub fn build_gel_cut_list_by_fixture<'a>(
     for (fixture_name, expr) in items {
         let fname = fixture_name.trim();
         for (code, entry_opt) in parse_gel_stack_entries(expr) {
+            // Skip unrecognized free-text annotations (e.g. "dents", "dents228", "dents#228")
+            let Some(entry) = entry_opt else {
+                continue;
+            };
             let acc = map.entry(code.clone()).or_insert_with(|| Acc {
                 code,
-                name: entry_opt.map(|e| e.name.clone()).unwrap_or_default(),
-                manufacturer: entry_opt
-                    .map(|e| e.manufacturer.clone())
-                    .unwrap_or_default(),
-                rgb: entry_opt.map(|e| e.rgb),
-                transmission_y: entry_opt.map(|e| e.transmission_y),
-                is_diffusion: entry_opt.and_then(|e| e.diffusion).is_some(),
+                name: entry.name.clone(),
+                manufacturer: entry.manufacturer.clone(),
+                rgb: Some(entry.rgb),
+                transmission_y: Some(entry.transmission_y),
+                is_diffusion: entry.diffusion.is_some(),
                 count: 0,
                 by_fixture: HashMap::new(),
             });
@@ -422,7 +410,7 @@ pub fn build_gel_cut_list<'a>(gels: impl IntoIterator<Item = &'a str>) -> Vec<Ge
 }
 
 /// Resolve a single filter or combined theatrical gel stack (e.g. `"L216"`, `"712 #114"`,
-/// `"712 #228"`, `"711 #132 dents #228"`, `"154 269 dents228"`, `"L201 + L250"`) into its
+/// `"712 #228"`, `"L201 + R119"`, `"L201 + L250"`) into its
 /// combined subtractive color, transmission, and optical diffusion parameters.
 pub fn resolve_gel_stack(gel_expr: &str) -> ResolvedGelStack {
     let trimmed = gel_expr.trim();
@@ -510,10 +498,15 @@ mod tests {
         assert!(s1.combined_transmission_y().unwrap() < s1.color_transmission_y.unwrap());
 
         // Color + Rosco #132 (must pick R132 frost, not L132 Medium Blue) + Lee #228 Brushed Silk
-        let s2 = resolve_gel_stack("711 #132 dents#228");
+        let s2 = resolve_gel_stack("711 #132 #228");
         let d2 = s2.diffusion.expect("stacked frost + silk");
         assert!(d2.anisotropic >= 2.0);
         assert!(d2.spread_deg > lookup_gel("L228").unwrap().diffusion.unwrap().spread_deg);
+
+        // Personal free-text annotations ("dents228", "dents#228") must NOT be interpreted as L228
+        let s_note_hash = resolve_gel_stack("712 #114 dents#228");
+        let d_nh = s_note_hash.diffusion.expect("only R114 frost");
+        assert!(d_nh.anisotropic < 1.5, "dents#228 must not trigger L228 silk");
 
         // Double CTB ("L201 + L201"): subtractive saturation + multiplicative transmission
         let l201 = lookup_gel("L201").expect("L201");
@@ -533,34 +526,35 @@ mod tests {
         assert!(l201_frost.diffusion.is_some());
         assert!(l201_frost.combined_transmission_y().unwrap() < l201.transmission_y);
 
-        // Two color gels + glued prefix diffuser ("154 269 dents228")
+        // Two color gels + personal note ("154 269 dents228"): note is ignored optically
         let s3 = resolve_gel_stack("154 269 dents228");
         assert!(s3.color_rgb.is_some());
         assert!(
             s3.color_transmission_y.unwrap()
                 < lookup_gel("L154").unwrap().transmission_y
         );
-        assert!(s3.diffusion.expect("dents228 silk").anisotropic >= 2.0);
+        assert!(s3.diffusion.is_none(), "dents228 must not trigger L228 diffusion");
 
-        // Stack edit helpers (append / remove / split preserving custom tokens)
+        // Stack edit helpers (append / remove / split preserving raw note tokens for UI)
         assert_eq!(append_gel_code("", "L201"), "L201");
         assert_eq!(append_gel_code("L201", "R119"), "L201 + R119");
         let slots = parse_gel_stack_entries("154 269 dents228");
         assert_eq!(slots.len(), 3);
         assert_eq!(slots[0].0, "L154");
         assert_eq!(slots[1].0, "L269");
-        assert_eq!(slots[2].0, "L228");
-        assert_eq!(remove_gel_at("154 269 dents228", 1), "L154 + L228");
+        assert_eq!(slots[2].0, "dents228");
+        assert!(slots[2].1.is_none());
+        assert_eq!(remove_gel_at("154 269 dents228", 1), "L154 + dents228");
         assert_eq!(remove_gel_at("L201 + R119", 0), "R119");
         assert_eq!(remove_gel_at("R119", 0), "");
 
-        // Gel Cut List: expands multi-gel stacks & counts double gels per sheet
+        // Gel Cut List: expands multi-gel stacks, skips unrecognized personal notes
         let cut = build_gel_cut_list([
             "L201 + R119",
             "L201 + L201",
             "154 269 dents228",
             "",
-            "CustomX",
+            "dents#228",
         ]);
         assert_eq!(cut[0].code, "L201");
         assert_eq!(cut[0].count, 3);
@@ -568,12 +562,9 @@ mod tests {
         let find = |c: &str| cut.iter().find(|r| r.code == c).expect(c);
         assert_eq!(find("R119").count, 1);
         assert!(find("R119").is_diffusion);
-        assert_eq!(find("L228").count, 1);
-        assert!(find("L228").is_diffusion);
         assert_eq!(find("L154").count, 1);
         assert_eq!(find("L269").count, 1);
-        assert_eq!(find("CustomX").count, 1);
-        assert!(find("CustomX").rgb.is_none());
+        assert!(cut.iter().all(|r| r.code != "L228" && r.code != "dents228" && r.code != "dents#228"));
 
         // Per-fixture breakdown for frame sizing
         let by_fix = build_gel_cut_list_by_fixture([

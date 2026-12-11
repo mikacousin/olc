@@ -195,7 +195,6 @@ class ResolvedGelStack:
 
 
 _GEL_SPLIT_RE = re.compile(r"[\s+/,;]+")
-_TRAILING_NUM_RE = re.compile(r"^[a-zA-Z]+(\d{2,4})$")
 
 
 def _lookup_diffuser_preferred(num: str) -> Optional[GelSwatch]:
@@ -210,10 +209,14 @@ def _lookup_diffuser_preferred(num: str) -> Optional[GelSwatch]:
 
 
 def _resolve_single_token(tok: str) -> Optional[GelSwatch]:
-    """Resolve one token from a gel stack expression into a GelSwatch."""
-    if "#" in tok:
-        _, after_hash = tok.split("#", 1)
-        num = after_hash.strip()
+    """Resolve one standard gel token into a GelSwatch.
+
+    Only standard manufacturer codes (``L201``, ``R119``), bare 2–4 digit
+    numbers (``712``), and leading-hash codes (``#114``) are resolved; personal
+    free-text notes like ``dents228`` or ``dents#228`` are left uninterpreted.
+    """
+    if tok.startswith("#"):
+        num = tok[1:].strip()
         if num.isdigit():
             return _lookup_diffuser_preferred(num)
         return None
@@ -222,15 +225,6 @@ def _resolve_single_token(tok: str) -> Optional[GelSwatch]:
         return direct
     if tok.isdigit() and 2 <= len(tok) <= 4:
         return lookup_gel(f"L{tok}") or lookup_gel(f"R{tok}")
-    m_trail = _TRAILING_NUM_RE.match(tok)
-    if m_trail:
-        num = m_trail.group(1)
-        r_hit = lookup_gel(f"R{num}")
-        l_hit = lookup_gel(f"L{num}")
-        if r_hit is not None and r_hit.diffusion is not None:
-            return r_hit
-        if l_hit is not None and l_hit.diffusion is not None:
-            return l_hit
     return None
 
 
@@ -276,7 +270,7 @@ def remove_gel_at(expr: str, index: int) -> str:
 
 
 def parse_gel_stack(expr: str) -> tuple[GelSwatch, ...]:
-    """Parse a single or stacked gel expression (e.g. 'L201 + L119', '154 269 dents228')
+    """Parse a single or stacked gel expression (e.g. 'L201 + R119', '712 #114')
     into resolved ``GelSwatch`` entries."""
     return tuple(sw for _tok, sw in split_gel_tokens(expr) if sw is not None)
 

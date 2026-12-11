@@ -869,11 +869,16 @@ def test_resolve_gel_stack_subtractive_and_diffusers() -> None:
         l201.transmission_y * l201.transmission_y / 100.0, rel=1e-3
     )
 
-    # MVR multi-gel + glued diffuser prefix ("154 269 dents228")
-    s_mvr = resolve_gel_stack("154 269 dents228")
-    assert [g.code for g in s_mvr.swatches] == ["L154", "L269", "L228"]
-    assert s_mvr.hex_color.startswith("#")
-    assert s_mvr.diffusion is not None and s_mvr.diffusion[3] >= 2.0
+    # Personal free-text annotations like "dents228" or "dents#228" must NOT be
+    # interpreted as full-frame L228 diffusion, while valid codes still resolve
+    s_note = resolve_gel_stack("154 269 dents228")
+    assert [g.code for g in s_note.swatches] == ["L154", "L269"]
+    assert s_note.hex_color.startswith("#")
+    assert s_note.diffusion is None
+
+    s_hash_note = resolve_gel_stack("712 #114 dents#228")
+    assert [g.code for g in s_hash_note.swatches] == ["L712", "R114"]
+    assert s_hash_note.diffusion is not None and s_hash_note.diffusion[3] < 1.5
 
     # Standalone diffuser still yields a non-empty near-white swatch hex
     assert resolve_gel_hex("L216").startswith("#")
