@@ -2573,8 +2573,8 @@ impl VizApp {
                             ui.label("Gel:");
                             let gel_r = ui.add(
                                 egui::TextEdit::singleline(&mut self.batch_gel_buf)
-                                    .hint_text("L201")
-                                    .desired_width(54.0),
+                                    .hint_text("L201 + R119")
+                                    .desired_width(86.0),
                             );
                             ui.horizontal(|ui| {
                                 let gel_enter = gel_r.has_focus()
@@ -2584,9 +2584,25 @@ impl VizApp {
                                         self.send_fixture_gel(f, self.batch_gel_buf.clone());
                                     }
                                 }
+                                if !self.batch_gel_buf.trim().is_empty()
+                                    && ui
+                                        .small_button("+")
+                                        .on_hover_text(
+                                            "Append gel(s) to existing holder on all selected",
+                                        )
+                                        .clicked()
+                                {
+                                    for f in &selected_list {
+                                        let next = viz_core::gels::append_gel_code(
+                                            &f.gel,
+                                            &self.batch_gel_buf,
+                                        );
+                                        self.send_fixture_gel(f, next);
+                                    }
+                                }
                                 if ui
                                     .small_button("Pick")
-                                    .on_hover_text("Open Gel Swatchbook (1,270 filters)")
+                                    .on_hover_text("Open Gel Swatchbook (1,301 filters)")
                                     .clicked()
                                 {
                                     self.gel_picker_open = true;
@@ -3442,9 +3458,17 @@ impl VizApp {
 
                                 ui.label("Gel:");
                                 ui.horizontal(|ui| {
-                                    let swatch_col = lookup_gel(&self.oip_gel_buf)
-                                        .map(|g| {
-                                            egui::Color32::from_rgb(g.rgb[0], g.rgb[1], g.rgb[2])
+                                    let stack_preview =
+                                        viz_core::gels::resolve_gel_stack(&self.oip_gel_buf);
+                                    let swatch_col = stack_preview
+                                        .color_rgb
+                                        .map(|rgb| egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]))
+                                        .or_else(|| {
+                                            lookup_gel(&self.oip_gel_buf).map(|g| {
+                                                egui::Color32::from_rgb(
+                                                    g.rgb[0], g.rgb[1], g.rgb[2],
+                                                )
+                                            })
                                         })
                                         .or_else(|| {
                                             (!f.gel_color.is_empty()).then(|| {
@@ -3470,17 +3494,20 @@ impl VizApp {
                                         egui::Stroke::new(1.0, egui::Color32::from_gray(120)),
                                         egui::StrokeKind::Middle,
                                     );
-                                    if resp
-                                        .on_hover_text("Click to open Gel Swatchbook")
-                                        .clicked()
-                                    {
+                                    let opt_tip = format_gel_optical_summary(&self.oip_gel_buf);
+                                    let swatch_tip = if opt_tip.is_empty() {
+                                        "Click to open Gel Swatchbook".to_string()
+                                    } else {
+                                        format!("{opt_tip}\nClick to open Gel Swatchbook")
+                                    };
+                                    if resp.on_hover_text(swatch_tip).clicked() {
                                         self.gel_picker_open = true;
                                     }
 
                                     let r = ui.add(
                                         egui::TextEdit::singleline(&mut self.oip_gel_buf)
-                                            .hint_text("L201…")
-                                            .desired_width(58.0),
+                                            .hint_text("L201 + R119…")
+                                            .desired_width(96.0),
                                     );
                                     if (r.lost_focus()
                                         || (r.has_focus()
@@ -3491,7 +3518,7 @@ impl VizApp {
                                     }
                                     if ui
                                         .small_button("Pick")
-                                        .on_hover_text("Open Gel Swatchbook (1,270 filters)")
+                                        .on_hover_text("Open Gel Swatchbook (1,301 filters)")
                                         .clicked()
                                     {
                                         self.gel_picker_open = true;
@@ -3507,6 +3534,15 @@ impl VizApp {
                                     }
                                 });
                                 ui.end_row();
+                                if !f.gel.is_empty() {
+                                    ui.label("");
+                                    if let Some(rm_idx) = draw_gel_stack_chips(ui, &f.gel) {
+                                        self.oip_gel_buf =
+                                            viz_core::gels::remove_gel_at(&f.gel, rm_idx);
+                                        gel_commit = true;
+                                    }
+                                    ui.end_row();
+                                }
 
                                 for (label, idx) in [("X:", 0usize), ("Y:", 1), ("Z:", 2)] {
                                     ui.label(label);
@@ -5020,19 +5056,38 @@ impl VizApp {
         }
         let mut open = self.gel_picker_open;
         let mut chosen_gel: Option<String> = None;
+        let mut append_gel: Option<String> = None;
+        let mut remove_idx: Option<usize> = None;
+
+        // Shared active gel stack across selection (when all selected share the same gel)
+        let shared_gel: Option<String> = {
+            let patch = self.source.patch();
+            let mut gels = self
+                .selected_fixtures
+                .iter()
+                .filter_map(|id| patch.fixtures.iter().find(|f| &f.id == id))
+                .map(|f| f.gel.as_str());
+            gels.next().and_then(|first| {
+                if !first.is_empty() && gels.all(|g| g == first) {
+                    Some(first.to_string())
+                } else {
+                    None
+                }
+            })
+        };
 
         egui::Window::new("Gel Swatchbook")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size([360.0, 440.0])
-            .min_size([300.0, 280.0])
+            .default_size([380.0, 460.0])
+            .min_size([320.0, 300.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.gel_picker_query)
                             .hint_text("Search L201, R80, Congo, Frost…")
-                            .desired_width(210.0),
+                            .desired_width(220.0),
                     );
                     if !self.gel_picker_query.is_empty() && ui.small_button("×").clicked() {
                         self.gel_picker_query.clear();
@@ -5046,6 +5101,17 @@ impl VizApp {
                     }
                 });
 
+                if let Some(ref cur_gel) = shared_gel {
+                    ui.add_space(2.0);
+                    if let Some(idx) = draw_gel_stack_chips(ui, cur_gel) {
+                        remove_idx = Some(idx);
+                    }
+                    let summary = format_gel_optical_summary(cur_gel);
+                    if !summary.is_empty() {
+                        ui.label(egui::RichText::new(summary).small().weak());
+                    }
+                }
+
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.gel_picker_mfg, "All".to_string(), "All");
                     for &mfg in GEL_MANUFACTURERS {
@@ -5056,7 +5122,7 @@ impl VizApp {
                 let matches = filter_gel_catalog(&self.gel_picker_query, &self.gel_picker_mfg);
                 ui.label(
                     egui::RichText::new(format!(
-                        "{} gels  (click to apply to {} selected)",
+                        "{} gels  (click = replace, + = stack on {} selected)",
                         matches.len(),
                         self.selected_fixtures.len()
                     ))
@@ -5085,6 +5151,16 @@ impl VizApp {
                                     egui::Stroke::new(0.8, egui::Color32::from_gray(110)),
                                     egui::StrokeKind::Middle,
                                 );
+                                if ui
+                                    .small_button("+")
+                                    .on_hover_text(format!(
+                                        "Add {} to gel holder without replacing",
+                                        gel.code
+                                    ))
+                                    .clicked()
+                                {
+                                    append_gel = Some(gel.code.clone());
+                                }
                                 let label = format!(
                                     "{} — {}  ({:.0}%)",
                                     gel.code, gel.name, gel.transmission_y
@@ -5100,18 +5176,40 @@ impl VizApp {
                     });
             });
 
-        if let Some(code) = chosen_gel {
+        if chosen_gel.is_some() || append_gel.is_some() || remove_idx.is_some() {
             let patch = self.source.patch();
             let targets: Vec<viz_core::Fixture> = self
                 .selected_fixtures
                 .iter()
                 .filter_map(|id| patch.fixtures.iter().find(|f| &f.id == id).cloned())
                 .collect();
-            for f in &targets {
-                self.send_fixture_gel(f, code.clone());
+            if let Some(code) = chosen_gel {
+                for f in &targets {
+                    self.send_fixture_gel(f, code.clone());
+                }
+                self.oip_gel_buf = code.clone();
+                self.batch_gel_buf = code;
+            } else if let Some(code) = append_gel {
+                let mut last_expr = String::new();
+                for f in &targets {
+                    let next = viz_core::gels::append_gel_code(&f.gel, &code);
+                    self.send_fixture_gel(f, next.clone());
+                    last_expr = next;
+                }
+                if targets.len() == 1 || shared_gel.is_some() {
+                    self.oip_gel_buf = last_expr.clone();
+                    self.batch_gel_buf = last_expr;
+                }
+            } else if let Some(idx) = remove_idx {
+                let mut last_expr = String::new();
+                for f in &targets {
+                    let next = viz_core::gels::remove_gel_at(&f.gel, idx);
+                    self.send_fixture_gel(f, next.clone());
+                    last_expr = next;
+                }
+                self.oip_gel_buf = last_expr.clone();
+                self.batch_gel_buf = last_expr;
             }
-            self.oip_gel_buf = code.clone();
-            self.batch_gel_buf = code;
         }
         self.gel_picker_open = open;
     }
@@ -5835,6 +5933,61 @@ fn show_shutter_pad(
     painter.line_segment([a, b], egui::Stroke::new(1.8, egui::Color32::from_rgb(90, 185, 255)));
 
     (changed, commit)
+}
+
+/// Format a concise optical summary (transmission Y% and diffusion spread) for a gel stack.
+fn format_gel_optical_summary(gel_expr: &str) -> String {
+    let stack = viz_core::gels::resolve_gel_stack(gel_expr);
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(t) = stack.combined_transmission_y() {
+        parts.push(format!("T={t:.0}%"));
+    }
+    if let Some(d) = stack.diffusion {
+        let kind = if d.anisotropic >= 1.5 { "Silk" } else { "Frost" };
+        parts.push(format!("+{:.0}° {kind}", d.spread_deg));
+    }
+    parts.join(" · ")
+}
+
+/// Draw removable chips for every filter in `gel_expr`; returns the removed chip index if clicked.
+fn draw_gel_stack_chips(ui: &mut egui::Ui, gel_expr: &str) -> Option<usize> {
+    let entries = viz_core::gels::parse_gel_stack_entries(gel_expr);
+    if entries.is_empty() {
+        return None;
+    }
+    let mut remove_idx: Option<usize> = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 3.0);
+        for (idx, (code, entry_opt)) in entries.iter().enumerate() {
+            let is_diff = entry_opt.and_then(|e| e.diffusion).is_some();
+            let chip_label = if is_diff {
+                format!("░ {code} ×")
+            } else {
+                format!("{code} ×")
+            };
+            let btn = if let Some(entry) = entry_opt {
+                let rgb = entry.rgb;
+                let fill = egui::Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 46);
+                let stroke = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                egui::Button::new(egui::RichText::new(chip_label).small())
+                    .fill(fill)
+                    .stroke(egui::Stroke::new(0.8, stroke))
+            } else {
+                egui::Button::new(egui::RichText::new(chip_label).small())
+            };
+            let tip = match entry_opt {
+                Some(e) => format!(
+                    "{} — {} ({:.0}%)\nClick to remove from holder",
+                    e.code, e.name, e.transmission_y
+                ),
+                None => "Click to remove from holder".to_string(),
+            };
+            if ui.add(btn).on_hover_text(tip).clicked() {
+                remove_idx = Some(idx);
+            }
+        }
+    });
+    remove_idx
 }
 
 #[cfg(test)]

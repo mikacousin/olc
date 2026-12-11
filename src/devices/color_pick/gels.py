@@ -209,56 +209,76 @@ def _lookup_diffuser_preferred(num: str) -> Optional[GelSwatch]:
     return l_hit or r_hit
 
 
-def parse_gel_stack(expr: str) -> tuple[GelSwatch, ...]:
-    """Parse a single or stacked gel expression (e.g. 'L201 + L119', '154 269 dents228')
-    into resolved ``GelSwatch`` entries."""
+def _resolve_single_token(tok: str) -> Optional[GelSwatch]:
+    """Resolve one token from a gel stack expression into a GelSwatch."""
+    if "#" in tok:
+        _, after_hash = tok.split("#", 1)
+        num = after_hash.strip()
+        if num.isdigit():
+            return _lookup_diffuser_preferred(num)
+        return None
+    direct = lookup_gel(tok)
+    if direct is not None:
+        return direct
+    if tok.isdigit() and 2 <= len(tok) <= 4:
+        return lookup_gel(f"L{tok}") or lookup_gel(f"R{tok}")
+    m_trail = _TRAILING_NUM_RE.match(tok)
+    if m_trail:
+        num = m_trail.group(1)
+        r_hit = lookup_gel(f"R{num}")
+        l_hit = lookup_gel(f"L{num}")
+        if r_hit is not None and r_hit.diffusion is not None:
+            return r_hit
+        if l_hit is not None and l_hit.diffusion is not None:
+            return l_hit
+    return None
+
+
+def split_gel_tokens(expr: str) -> list[tuple[str, Optional[GelSwatch]]]:
+    """Split a gel expression into ``(display_token, swatch)`` slots for UI chips.
+
+    Preserves unrecognized custom tokens so users can still inspect and remove them.
+    """
     trimmed = str(expr).strip()
     if not trimmed:
-        return ()
-
+        return []
     exact = lookup_gel(trimmed)
     if exact is not None:
-        return (exact,)
-
-    found: list[GelSwatch] = []
+        return [(exact.code, exact)]
+    slots: list[tuple[str, Optional[GelSwatch]]] = []
     for raw_tok in _GEL_SPLIT_RE.split(trimmed):
         tok = raw_tok.strip()
         if not tok:
             continue
-        if "#" in tok:
-            _, after_hash = tok.split("#", 1)
-            num = after_hash.strip()
-            if num.isdigit():
-                hit = _lookup_diffuser_preferred(num)
-                if hit is not None:
-                    found.append(hit)
-                continue
-        direct = lookup_gel(tok)
-        if direct is not None:
-            found.append(direct)
-            continue
-        if tok.isdigit() and 2 <= len(tok) <= 4:
-            hit = lookup_gel(f"L{tok}") or lookup_gel(f"R{tok}")
-            if hit is not None:
-                found.append(hit)
-            continue
-        m_trail = _TRAILING_NUM_RE.match(tok)
-        if m_trail:
-            num = m_trail.group(1)
-            r_hit = lookup_gel(f"R{num}")
-            l_hit = lookup_gel(f"L{num}")
-            chosen = (
-                r_hit
-                if (r_hit is not None and r_hit.diffusion is not None)
-                else (
-                    l_hit
-                    if (l_hit is not None and l_hit.diffusion is not None)
-                    else None
-                )
-            )
-            if chosen is not None:
-                found.append(chosen)
-    return tuple(found)
+        swatch = _resolve_single_token(tok)
+        slots.append((swatch.code if swatch is not None else tok, swatch))
+    return slots
+
+
+def append_gel_code(current: str, code: str) -> str:
+    """Append ``code`` to an existing gel expression using the canonical ``' + '``."""
+    cur = str(current).strip()
+    add = str(code).strip()
+    if not add:
+        return cur
+    if not cur:
+        return add
+    return f"{cur} + {add}"
+
+
+def remove_gel_at(expr: str, index: int) -> str:
+    """Remove the filter at ``index`` from a gel stack expression."""
+    slots = split_gel_tokens(expr)
+    if not (0 <= index < len(slots)):
+        return str(expr).strip()
+    remaining = [tok for i, (tok, _sw) in enumerate(slots) if i != index]
+    return " + ".join(remaining)
+
+
+def parse_gel_stack(expr: str) -> tuple[GelSwatch, ...]:
+    """Parse a single or stacked gel expression (e.g. 'L201 + L119', '154 269 dents228')
+    into resolved ``GelSwatch`` entries."""
+    return tuple(sw for _tok, sw in split_gel_tokens(expr) if sw is not None)
 
 
 def resolve_gel_stack(expr: str) -> ResolvedGelStack:

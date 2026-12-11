@@ -253,6 +253,95 @@ fn linear_to_srgb_u8(c: f32) -> u8 {
     (s * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
+fn resolve_single_gel_token(tok: &str) -> Option<&'static GelEntry> {
+    // Handle `#114`, `#132`, `dents#228` -> prefer a diffuser matching the number
+    if let Some((_, after_hash)) = tok.split_once('#') {
+        let num = after_hash.trim();
+        if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
+            let r_entry = lookup_gel(&format!("R{num}"));
+            let l_entry = lookup_gel(&format!("L{num}"));
+            return r_entry
+                .filter(|e| e.diffusion.is_some())
+                .or_else(|| l_entry.filter(|e| e.diffusion.is_some()))
+                .or(l_entry)
+                .or(r_entry);
+        }
+        return None;
+    }
+    if let Some(entry) = lookup_gel(tok) {
+        return Some(entry);
+    }
+    // Bare numeric code (e.g. "712", "228", "154") -> Lee first, then Rosco
+    if (2..=4).contains(&tok.len()) && tok.chars().all(|c| c.is_ascii_digit()) {
+        return lookup_gel(&format!("L{tok}")).or_else(|| lookup_gel(&format!("R{tok}")));
+    }
+    // Trailing numeric suffix on letters (e.g. "dents228") -> diffuser lookup
+    if let Some(idx) = tok.find(|c: char| c.is_ascii_digit()) {
+        let (prefix, num) = tok.split_at(idx);
+        if !prefix.is_empty()
+            && prefix.chars().all(|c| c.is_ascii_alphabetic())
+            && (2..=4).contains(&num.len())
+            && num.chars().all(|c| c.is_ascii_digit())
+        {
+            let r_entry = lookup_gel(&format!("R{num}"));
+            let l_entry = lookup_gel(&format!("L{num}"));
+            return r_entry
+                .filter(|e| e.diffusion.is_some())
+                .or_else(|| l_entry.filter(|e| e.diffusion.is_some()));
+        }
+    }
+    None
+}
+
+/// Split a gel expression into `(display_token, resolved_entry)` slots for UI chips.
+pub fn parse_gel_stack_entries(gel_expr: &str) -> Vec<(String, Option<&'static GelEntry>)> {
+    let trimmed = gel_expr.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if let Some(exact) = lookup_gel(trimmed) {
+        return vec![(exact.code.clone(), Some(exact))];
+    }
+    let mut out = Vec::new();
+    for raw_tok in trimmed.split(|c: char| c.is_whitespace() || matches!(c, '+' | '/' | ',' | ';')) {
+        let tok = raw_tok.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        let entry = resolve_single_gel_token(tok);
+        let label = entry.map(|e| e.code.clone()).unwrap_or_else(|| tok.to_string());
+        out.push((label, entry));
+    }
+    out
+}
+
+/// Append `code` to an existing gel expression using the canonical `" + "` separator.
+pub fn append_gel_code(current: &str, code: &str) -> String {
+    let cur = current.trim();
+    let add = code.trim();
+    if add.is_empty() {
+        return cur.to_string();
+    }
+    if cur.is_empty() {
+        return add.to_string();
+    }
+    format!("{cur} + {add}")
+}
+
+/// Remove the filter at `index` from a gel stack expression and rejoin with `" + "`.
+pub fn remove_gel_at(gel_expr: &str, index: usize) -> String {
+    let entries = parse_gel_stack_entries(gel_expr);
+    if index >= entries.len() {
+        return gel_expr.trim().to_string();
+    }
+    entries
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, (lbl, _))| (i != index).then_some(lbl))
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
 /// Resolve a single filter or combined theatrical gel stack (e.g. `"L216"`, `"712 #114"`,
 /// `"712 #228"`, `"711 #132 dents #228"`, `"154 269 dents228"`, `"L201 + L250"`) into its
 /// combined subtractive color, transmission, and optical diffusion parameters.
@@ -266,7 +355,10 @@ pub fn resolve_gel_stack(gel_expr: &str) -> ResolvedGelStack {
     let mut lin_rgb = [1.0f32; 3];
     let mut color_count = 0usize;
 
-    let mut apply_entry = |entry: &'static GelEntry| {
+    for (_lbl, entry_opt) in parse_gel_stack_entries(trimmed) {
+        let Some(entry) = entry_opt else {
+            continue;
+        };
         if let Some(d) = entry.diffusion {
             stack.diffusion = Some(match stack.diffusion {
                 Some(prev) => DiffusionSpec {
@@ -291,87 +383,22 @@ pub fn resolve_gel_stack(gel_expr: &str) -> ResolvedGelStack {
             }
             color_count += 1;
         }
-    };
-
-    let finalize = |mut s: ResolvedGelStack, lin: [f32; 3], cnt: usize| -> ResolvedGelStack {
-        if cnt > 0 {
-            let peak = lin[0].max(lin[1]).max(lin[2]);
-            let norm = if peak > 1e-6 {
-                [lin[0] / peak, lin[1] / peak, lin[2] / peak]
-            } else {
-                lin
-            };
-            s.color_rgb = Some([
-                linear_to_srgb_u8(norm[0]),
-                linear_to_srgb_u8(norm[1]),
-                linear_to_srgb_u8(norm[2]),
-            ]);
-        }
-        s
-    };
-
-    // Fast path: exact single-gel code (e.g. "L216", "R114", "L201")
-    if let Some(exact) = lookup_gel(trimmed) {
-        apply_entry(exact);
-        return finalize(stack, lin_rgb, color_count);
     }
 
-    for raw_tok in trimmed.split(|c: char| c.is_whitespace() || matches!(c, '+' | '/' | ',' | ';')) {
-        let tok = raw_tok.trim();
-        if tok.is_empty() {
-            continue;
-        }
-        // Handle `#114`, `#132`, `dents#228` -> prefer a diffuser matching the number
-        if let Some((_, after_hash)) = tok.split_once('#') {
-            let num = after_hash.trim();
-            if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
-                let r_entry = lookup_gel(&format!("R{num}"));
-                let l_entry = lookup_gel(&format!("L{num}"));
-                let chosen = r_entry
-                    .filter(|e| e.diffusion.is_some())
-                    .or_else(|| l_entry.filter(|e| e.diffusion.is_some()))
-                    .or(l_entry)
-                    .or(r_entry);
-                if let Some(entry) = chosen {
-                    apply_entry(entry);
-                }
-                continue;
-            }
-        }
-        if let Some(entry) = lookup_gel(tok) {
-            apply_entry(entry);
-            continue;
-        }
-        // Bare numeric code (e.g. "712", "228", "154") -> Lee first, then Rosco
-        if (2..=4).contains(&tok.len()) && tok.chars().all(|c| c.is_ascii_digit()) {
-            if let Some(entry) =
-                lookup_gel(&format!("L{tok}")).or_else(|| lookup_gel(&format!("R{tok}")))
-            {
-                apply_entry(entry);
-            }
-            continue;
-        }
-        // Trailing numeric suffix on letters (e.g. "dents228") -> diffuser lookup
-        let first_digit = tok.find(|c: char| c.is_ascii_digit());
-        if let Some(idx) = first_digit {
-            let (prefix, num) = tok.split_at(idx);
-            if !prefix.is_empty()
-                && prefix.chars().all(|c| c.is_ascii_alphabetic())
-                && (2..=4).contains(&num.len())
-                && num.chars().all(|c| c.is_ascii_digit())
-            {
-                let r_entry = lookup_gel(&format!("R{num}"));
-                let l_entry = lookup_gel(&format!("L{num}"));
-                let chosen = r_entry
-                    .filter(|e| e.diffusion.is_some())
-                    .or_else(|| l_entry.filter(|e| e.diffusion.is_some()));
-                if let Some(entry) = chosen {
-                    apply_entry(entry);
-                }
-            }
-        }
+    if color_count > 0 {
+        let peak = lin_rgb[0].max(lin_rgb[1]).max(lin_rgb[2]);
+        let norm = if peak > 1e-6 {
+            [lin_rgb[0] / peak, lin_rgb[1] / peak, lin_rgb[2] / peak]
+        } else {
+            lin_rgb
+        };
+        stack.color_rgb = Some([
+            linear_to_srgb_u8(norm[0]),
+            linear_to_srgb_u8(norm[1]),
+            linear_to_srgb_u8(norm[2]),
+        ]);
     }
-    finalize(stack, lin_rgb, color_count)
+    stack
 }
 
 #[cfg(test)]
@@ -435,6 +462,18 @@ mod tests {
                 < lookup_gel("L154").unwrap().transmission_y
         );
         assert!(s3.diffusion.expect("dents228 silk").anisotropic >= 2.0);
+
+        // Stack edit helpers (append / remove / split preserving custom tokens)
+        assert_eq!(append_gel_code("", "L201"), "L201");
+        assert_eq!(append_gel_code("L201", "R119"), "L201 + R119");
+        let slots = parse_gel_stack_entries("154 269 dents228");
+        assert_eq!(slots.len(), 3);
+        assert_eq!(slots[0].0, "L154");
+        assert_eq!(slots[1].0, "L269");
+        assert_eq!(slots[2].0, "L228");
+        assert_eq!(remove_gel_at("154 269 dents228", 1), "L154 + L228");
+        assert_eq!(remove_gel_at("L201 + R119", 0), "R119");
+        assert_eq!(remove_gel_at("R119", 0), "");
     }
 
     #[test]

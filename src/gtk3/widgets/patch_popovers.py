@@ -22,7 +22,14 @@ from typing import Callable
 
 from gi.repository import Gdk, Gtk
 
-from olc.devices.color_pick.gels import GEL_MANUFACTURERS, filter_gels
+from olc.devices.color_pick.gels import (
+    GEL_MANUFACTURERS,
+    append_gel_code,
+    filter_gels,
+    remove_gel_at,
+    resolve_gel_stack,
+    split_gel_tokens,
+)
 
 if typing.TYPE_CHECKING:
     from olc.devices.device import LightingDevice
@@ -241,8 +248,10 @@ class GelSelectionPopover(Gtk.Popover):
     def __init__(self, on_gel_selected: Callable[[str, str], None]) -> None:
         super().__init__()
         self._on_gel_selected = on_gel_selected
+        self._current_gel: str = ""
+        self._custom_color_edited: bool = False
         self.set_position(Gtk.PositionType.BOTTOM)
-        self.set_size_request(320, 360)
+        self.set_size_request(340, 390)
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         box.set_margin_start(6)
@@ -267,9 +276,33 @@ class GelSelectionPopover(Gtk.Popover):
         search_row.pack_start(self._mfg_combo, False, False, 0)
         box.pack_start(search_row, False, False, 0)
 
+        action_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         open_btn = Gtk.Button(label=_("Open / Clear Gel"))
         open_btn.connect("clicked", lambda _b: self.select_gel("", ""))
-        box.pack_start(open_btn, False, False, 0)
+        action_row.pack_start(open_btn, True, True, 0)
+
+        self._stack_toggle = Gtk.ToggleButton(label=_("+ Stack"))
+        self._stack_toggle.set_tooltip_text(
+            _("Append clicked gels to the holder instead of replacing")
+        )
+        action_row.pack_end(self._stack_toggle, False, False, 0)
+        box.pack_start(action_row, False, False, 0)
+
+        # Active gel holder chips + combined optical summary
+        self._stack_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self._chips_box = Gtk.FlowBox()
+        self._chips_box.set_selection_mode(Gtk.SelectionMode.NONE)
+        self._chips_box.set_homogeneous(False)
+        self._chips_box.set_column_spacing(4)
+        self._chips_box.set_row_spacing(2)
+        self._chips_box.set_max_children_per_line(6)
+        self._stack_box.pack_start(self._chips_box, False, False, 0)
+
+        self._optical_label = Gtk.Label()
+        self._optical_label.set_xalign(0.0)
+        self._optical_label.get_style_context().add_class("dim-label")
+        self._stack_box.pack_start(self._optical_label, False, False, 0)
+        box.pack_start(self._stack_box, False, False, 0)
 
         # Virtualized Gtk.TreeView displays all 1,200+ gels instantaneously with zero
         # truncation
@@ -299,8 +332,9 @@ class GelSelectionPopover(Gtk.Popover):
 
         custom_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         self._custom_color_btn = Gtk.ColorButton()
+        self._custom_color_btn.connect("color-set", self._on_custom_color_set)
         self._custom_code_entry = Gtk.Entry()
-        self._custom_code_entry.set_placeholder_text(_("Custom code..."))
+        self._custom_code_entry.set_placeholder_text(_("L201 + R119..."))
         apply_btn = Gtk.Button(label=_("Apply"))
         apply_btn.connect("clicked", self._on_custom_apply_clicked)
         custom_row.pack_start(self._custom_color_btn, False, False, 0)
@@ -331,8 +365,63 @@ class GelSelectionPopover(Gtk.Popover):
 
     def select_gel(self, gel: str, gel_color: str = "") -> None:
         """Close popover and notify callback with chosen gel and hex color."""
+        self._current_gel = gel
         self.popdown()
         self._on_gel_selected(gel, gel_color)
+
+    def _apply_stack(self, gel_expr: str) -> None:
+        """Update current gel stack live without closing the popover."""
+        self._current_gel = gel_expr
+        self._custom_color_edited = False
+        stack = resolve_gel_stack(gel_expr)
+        self._custom_code_entry.set_text(gel_expr)
+        rgba = Gdk.RGBA()
+        if not rgba.parse(stack.hex_color or "#ffffff"):
+            rgba.parse("#ffffff")
+        self._custom_color_btn.set_rgba(rgba)
+        self._refresh_stack_chips()
+        self._on_gel_selected(gel_expr, stack.hex_color)
+
+    def _refresh_stack_chips(self) -> None:
+        for child in list(self._chips_box.get_children()):
+            self._chips_box.remove(child)
+        slots = split_gel_tokens(self._current_gel)
+        if not slots:
+            self._stack_box.hide()
+            return
+        for idx, (tok, sw) in enumerate(slots):
+            prefix = "░ " if (sw is not None and sw.diffusion is not None) else ""
+            chip = Gtk.Button(label=f"{prefix}{tok} ×")
+            chip.set_relief(Gtk.ReliefStyle.HALF)
+            if sw is not None:
+                chip.set_tooltip_text(
+                    f"{sw.code} — {sw.name} ({sw.transmission_y:.0f}%)\n"
+                    + _("Click to remove from holder")
+                )
+            else:
+                chip.set_tooltip_text(_("Click to remove from holder"))
+            chip.connect("clicked", self._on_remove_chip_clicked, idx)
+            self._chips_box.add(chip)
+
+        stack = resolve_gel_stack(self._current_gel)
+        parts: list[str] = []
+        if stack.transmission_y is not None:
+            parts.append(f"T={stack.transmission_y:.0f}%")
+        if stack.diffusion is not None:
+            spread, _soft, _blur, aniso = stack.diffusion
+            kind = "Silk" if aniso >= 1.5 else "Frost"
+            parts.append(f"+{spread:.0f}° {kind}")
+        self._optical_label.set_text(" · ".join(parts))
+        self._stack_box.show_all()
+        if not parts:
+            self._optical_label.hide()
+
+    def _on_remove_chip_clicked(self, _btn: Gtk.Button, idx: int) -> None:
+        new_gel = remove_gel_at(self._current_gel, idx)
+        self._apply_stack(new_gel)
+
+    def _on_custom_color_set(self, _btn: Gtk.ColorButton) -> None:
+        self._custom_color_edited = True
 
     def open_for_device(
         self,
@@ -343,6 +432,9 @@ class GelSelectionPopover(Gtk.Popover):
         """Reset search, pre-fill current device gel, and open at *pointing_to*."""
         self._search_entry.set_text("")
         self._mfg_combo.set_active_id("All")
+        self._stack_toggle.set_active(False)
+        self._current_gel = device.gel
+        self._custom_color_edited = False
         self._populate_list()
         self._custom_code_entry.set_text(device.gel)
         rgba = Gdk.RGBA()
@@ -352,15 +444,22 @@ class GelSelectionPopover(Gtk.Popover):
         self.set_relative_to(relative_to)
         self.set_pointing_to(pointing_to)
         self.show_all()
+        self._refresh_stack_chips()
         self._search_entry.grab_focus()
 
     def _on_filter_changed(self, _widget: Gtk.Widget) -> None:
         self._populate_list()
 
+    def _pick_catalog_gel(self, code: str, hex_col: str) -> None:
+        if self._stack_toggle.get_active():
+            self._apply_stack(append_gel_code(self._current_gel, code))
+        else:
+            self.select_gel(code, hex_col)
+
     def _on_search_activate(self, _entry: Gtk.SearchEntry) -> None:
         model, tree_iter = self._treeview.get_selection().get_selected()
         if tree_iter is not None:
-            self.select_gel(model[tree_iter][0], model[tree_iter][2])
+            self._pick_catalog_gel(model[tree_iter][0], model[tree_iter][2])
 
     def _on_search_key_press(
         self, _entry: Gtk.SearchEntry, event: Gdk.EventKey
@@ -387,13 +486,19 @@ class GelSelectionPopover(Gtk.Popover):
     ) -> None:
         tree_iter = self._store.get_iter(path)
         if tree_iter is not None:
-            self.select_gel(self._store[tree_iter][0], self._store[tree_iter][2])
+            self._pick_catalog_gel(self._store[tree_iter][0], self._store[tree_iter][2])
 
     def _on_custom_apply_clicked(self, _btn: Gtk.Button) -> None:
+        code = self._custom_code_entry.get_text().strip()
+        if not self._custom_color_edited:
+            resolved = resolve_gel_stack(code).hex_color
+            if resolved:
+                self.select_gel(code, resolved)
+                return
         rgba = self._custom_color_btn.get_rgba()
         hex_col = (
             f"#{round(rgba.red * 255):02x}"
             f"{round(rgba.green * 255):02x}"
             f"{round(rgba.blue * 255):02x}"
         )
-        self.select_gel(self._custom_code_entry.get_text().strip(), hex_col)
+        self.select_gel(code, hex_col)

@@ -877,3 +877,26 @@ def test_resolve_gel_stack_subtractive_and_diffusers() -> None:
 
     # Standalone diffuser still yields a non-empty near-white swatch hex
     assert resolve_gel_hex("L216").startswith("#")
+
+
+def test_gel_stack_edit_helpers() -> None:
+    """append_gel_code, remove_gel_at, and split_gel_tokens handle stacks cleanly."""
+    from olc.devices.color_pick.gels import (
+        append_gel_code,
+        remove_gel_at,
+        split_gel_tokens,
+    )
+
+    assert append_gel_code("", "L201") == "L201"
+    assert append_gel_code("L201", "R119") == "L201 + R119"
+    assert append_gel_code("L201 + R119", "L228") == "L201 + R119 + L228"
+
+    slots = split_gel_tokens("L201 + CustomFoo + R119")
+    assert [tok for tok, _sw in slots] == ["L201", "CustomFoo", "R119"]
+    assert slots[0][1] is not None
+    assert slots[1][1] is None
+    assert slots[2][1] is not None
+
+    assert remove_gel_at("L201 + CustomFoo + R119", 1) == "L201 + R119"
+    assert remove_gel_at("L201 + R119", 0) == "R119"
+    assert remove_gel_at("R119", 0) == ""
