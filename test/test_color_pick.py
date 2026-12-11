@@ -838,3 +838,42 @@ def test_cie_chromaticity_gamut_behavior_rgb_vs_rgba() -> None:
     res_amber_rgba = cp.apply_color_cie_to_devices([rgba], 0.560, 0.400, solver)
     assert res_amber_rgba.delta_e[2] < 0.1
     assert not res_amber_rgba.warning
+
+
+def test_resolve_gel_stack_subtractive_and_diffusers() -> None:
+    """Stacked gels combine via subtractive linear RGB and multiplicative Y%."""
+    from olc.devices.color_pick.gels import (
+        lookup_gel,
+        resolve_gel_hex,
+        resolve_gel_stack,
+    )
+
+    l201 = lookup_gel("L201")
+    r119 = lookup_gel("R119")
+    assert l201 is not None and r119 is not None
+
+    # Color + neutral frost preserves color hue while reducing transmission
+    s_frost = resolve_gel_stack("L201 + R119")
+    assert len(s_frost.swatches) == 2
+    assert s_frost.hex_color == resolve_gel_hex("L201")
+    assert s_frost.diffusion is not None
+    assert s_frost.transmission_y == pytest.approx(
+        l201.transmission_y * r119.transmission_y / 100.0, rel=1e-3
+    )
+
+    # Double CTB (L201 + L201) deepens blue (lower red) and squares transmission
+    s_dbl = resolve_gel_stack("L201 + L201")
+    assert s_dbl.rgb is not None
+    assert s_dbl.rgb[0] < l201.rgb[0]
+    assert s_dbl.transmission_y == pytest.approx(
+        l201.transmission_y * l201.transmission_y / 100.0, rel=1e-3
+    )
+
+    # MVR multi-gel + glued diffuser prefix ("154 269 dents228")
+    s_mvr = resolve_gel_stack("154 269 dents228")
+    assert [g.code for g in s_mvr.swatches] == ["L154", "L269", "L228"]
+    assert s_mvr.hex_color.startswith("#")
+    assert s_mvr.diffusion is not None and s_mvr.diffusion[3] >= 2.0
+
+    # Standalone diffuser still yields a non-empty near-white swatch hex
+    assert resolve_gel_hex("L216").startswith("#")

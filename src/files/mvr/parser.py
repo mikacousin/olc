@@ -341,22 +341,8 @@ def _resolve_mvr_gel_hex(gel_name: str, cie_hex: str) -> str:
         return cie_hex
     if not gel_name:
         return cie_hex
-    direct = resolve_gel_hex(gel_name)
-    if direct:
-        return direct
-    for tok in re.split(r"[\s+/#,;]+", gel_name):
-        tok = tok.strip()
-        if not tok:
-            continue
-        found = resolve_gel_hex(tok)
-        if found:
-            return found
-        if tok.isdigit() and 2 <= len(tok) <= 4:
-            for prefix in ("L", "R"):
-                found = resolve_gel_hex(f"{prefix}{tok}")
-                if found:
-                    return found
-    return cie_hex
+    resolved = resolve_gel_hex(gel_name)
+    return resolved or cie_hex
 
 
 def _parse_overwrites(fx_el: ET.Element) -> tuple[str, str]:

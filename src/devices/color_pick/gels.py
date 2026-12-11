@@ -160,17 +160,170 @@ def lookup_gel(code: str) -> Optional[GelSwatch]:
     return None
 
 
-def resolve_gel_hex(code: str) -> str:
-    """Resolve a gel code to '#rrggbb' hex color, or '' if unknown."""
-    swatch = lookup_gel(code)
-    if swatch is None:
-        return ""
-    r, g, b = swatch.rgb
+def _srgb_to_linear(c: float) -> float:
+    c = max(0.0, min(1.0, c))
+    if c <= 0.04045:
+        return c / 12.92
+    return ((c + 0.055) / 1.055) ** 2.4
+
+
+def _linear_to_srgb(c: float) -> float:
+    c = max(0.0, min(1.0, c))
+    if c <= 0.0031308:
+        return 12.92 * c
+    return 1.055 * (c ** (1.0 / 2.4)) - 0.055
+
+
+def _rgb_to_hex(rgb: RGB) -> str:
+    r, g, b = rgb
     return (
         f"#{max(0, min(255, round(r * 255))):02x}"
         f"{max(0, min(255, round(g * 255))):02x}"
         f"{max(0, min(255, round(b * 255))):02x}"
     )
+
+
+@dataclass(frozen=True)
+class ResolvedGelStack:
+    """Combined optical and colorimetric result of one or more stacked gels."""
+
+    swatches: tuple[GelSwatch, ...] = ()
+    rgb: Optional[RGB] = None
+    hex_color: str = ""
+    transmission_y: Optional[float] = None
+    diffusion: tuple[float, float, float, float] | None = None
+
+
+_GEL_SPLIT_RE = re.compile(r"[\s+/,;]+")
+_TRAILING_NUM_RE = re.compile(r"^[a-zA-Z]+(\d{2,4})$")
+
+
+def _lookup_diffuser_preferred(num: str) -> Optional[GelSwatch]:
+    """Resolve a numeric gel code preferring a diffusion filter (Rosco then Lee)."""
+    r_hit = lookup_gel(f"R{num}")
+    l_hit = lookup_gel(f"L{num}")
+    if r_hit is not None and r_hit.diffusion is not None:
+        return r_hit
+    if l_hit is not None and l_hit.diffusion is not None:
+        return l_hit
+    return l_hit or r_hit
+
+
+def parse_gel_stack(expr: str) -> tuple[GelSwatch, ...]:
+    """Parse a single or stacked gel expression (e.g. 'L201 + L119', '154 269 dents228')
+    into resolved ``GelSwatch`` entries."""
+    trimmed = str(expr).strip()
+    if not trimmed:
+        return ()
+
+    exact = lookup_gel(trimmed)
+    if exact is not None:
+        return (exact,)
+
+    found: list[GelSwatch] = []
+    for raw_tok in _GEL_SPLIT_RE.split(trimmed):
+        tok = raw_tok.strip()
+        if not tok:
+            continue
+        if "#" in tok:
+            _, after_hash = tok.split("#", 1)
+            num = after_hash.strip()
+            if num.isdigit():
+                hit = _lookup_diffuser_preferred(num)
+                if hit is not None:
+                    found.append(hit)
+                continue
+        direct = lookup_gel(tok)
+        if direct is not None:
+            found.append(direct)
+            continue
+        if tok.isdigit() and 2 <= len(tok) <= 4:
+            hit = lookup_gel(f"L{tok}") or lookup_gel(f"R{tok}")
+            if hit is not None:
+                found.append(hit)
+            continue
+        m_trail = _TRAILING_NUM_RE.match(tok)
+        if m_trail:
+            num = m_trail.group(1)
+            r_hit = lookup_gel(f"R{num}")
+            l_hit = lookup_gel(f"L{num}")
+            chosen = (
+                r_hit
+                if (r_hit is not None and r_hit.diffusion is not None)
+                else (
+                    l_hit
+                    if (l_hit is not None and l_hit.diffusion is not None)
+                    else None
+                )
+            )
+            if chosen is not None:
+                found.append(chosen)
+    return tuple(found)
+
+
+def resolve_gel_stack(expr: str) -> ResolvedGelStack:
+    """Resolve a single or stacked gel expression using subtractive linear RGB
+    mixing, multiplicative transmission Y%, and cumulative optical diffusion."""
+    swatches = parse_gel_stack(expr)
+    if not swatches:
+        return ResolvedGelStack()
+
+    lin_r, lin_g, lin_b = 1.0, 1.0, 1.0
+    color_count = 0
+    trans_y: Optional[float] = None
+    diff: tuple[float, float, float, float] | None = None
+
+    for sw in swatches:
+        trans_y = (
+            sw.transmission_y
+            if trans_y is None
+            else max(0.1, min(100.0, trans_y * sw.transmission_y / 100.0))
+        )
+        if sw.diffusion is not None:
+            d = sw.diffusion
+            if diff is None:
+                diff = d
+            else:
+                diff = (
+                    min(45.0, diff[0] + d[0]),
+                    max(diff[1], d[1]),
+                    max(diff[2], d[2]),
+                    max(diff[3], d[3]),
+                )
+        else:
+            r, g, b = sw.rgb
+            lin_r *= _srgb_to_linear(r)
+            lin_g *= _srgb_to_linear(g)
+            lin_b *= _srgb_to_linear(b)
+            color_count += 1
+
+    if color_count > 0:
+        peak = max(lin_r, lin_g, lin_b)
+        if peak > 1e-6:
+            lin_r /= peak
+            lin_g /= peak
+            lin_b /= peak
+        rgb: RGB = (
+            _linear_to_srgb(lin_r),
+            _linear_to_srgb(lin_g),
+            _linear_to_srgb(lin_b),
+        )
+    else:
+        # Pure diffusion stack: keep swatch's neutral tint for UI display
+        rgb = swatches[0].rgb
+
+    return ResolvedGelStack(
+        swatches=swatches,
+        rgb=rgb,
+        hex_color=_rgb_to_hex(rgb),
+        transmission_y=trans_y,
+        diffusion=diff,
+    )
+
+
+def resolve_gel_hex(code: str) -> str:
+    """Resolve a single or stacked gel expression to '#rrggbb' hex color, or ''."""
+    return resolve_gel_stack(code).hex_color
 
 
 def filter_gels(query: str = "", manufacturer: str = "All") -> list[GelSwatch]:

@@ -35,7 +35,9 @@ pub struct DiffusionSpec {
 /// Combined optical effect of a gel string (single filter or color + diffuser stack).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ResolvedGelStack {
-    /// Transmission Y (%) of the primary color gel, if any.
+    /// Combined subtractive sRGB chromaticity `[r, g, b]` of color gel(s), if any.
+    pub color_rgb: Option<[u8; 3]>,
+    /// Combined transmission Y (%) of all color gel(s) in the stack, if any.
     pub color_transmission_y: Option<f32>,
     /// Combined transmission Y (%) of any diffusion filter(s) in the stack.
     pub diffusion_transmission_y: Option<f32>,
@@ -232,9 +234,28 @@ pub fn lookup_gel(code: &str) -> Option<&'static GelEntry> {
         .find(|g| g.code.eq_ignore_ascii_case(&raw))
 }
 
+fn srgb_u8_to_linear(v: u8) -> f32 {
+    let c = v as f32 / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb_u8(c: f32) -> u8 {
+    let c = c.clamp(0.0, 1.0);
+    let s = if c <= 0.0031308 {
+        12.92 * c
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
 /// Resolve a single filter or combined theatrical gel stack (e.g. `"L216"`, `"712 #114"`,
-/// `"712 #228"`, `"711 #132 dents #228"`, `"L201 + L250"`) into its combined transmission
-/// and optical diffusion parameters.
+/// `"712 #228"`, `"711 #132 dents #228"`, `"154 269 dents228"`, `"L201 + L250"`) into its
+/// combined subtractive color, transmission, and optical diffusion parameters.
 pub fn resolve_gel_stack(gel_expr: &str) -> ResolvedGelStack {
     let trimmed = gel_expr.trim();
     if trimmed.is_empty() {
@@ -242,6 +263,8 @@ pub fn resolve_gel_stack(gel_expr: &str) -> ResolvedGelStack {
     }
 
     let mut stack = ResolvedGelStack::default();
+    let mut lin_rgb = [1.0f32; 3];
+    let mut color_count = 0usize;
 
     let mut apply_entry = |entry: &'static GelEntry| {
         if let Some(d) = entry.diffusion {
@@ -258,15 +281,39 @@ pub fn resolve_gel_stack(gel_expr: &str) -> ResolvedGelStack {
                 Some(prev_y) => (prev_y * entry.transmission_y / 100.0).clamp(0.1, 100.0),
                 None => entry.transmission_y,
             });
-        } else if stack.color_transmission_y.is_none() {
-            stack.color_transmission_y = Some(entry.transmission_y);
+        } else {
+            stack.color_transmission_y = Some(match stack.color_transmission_y {
+                Some(prev_y) => (prev_y * entry.transmission_y / 100.0).clamp(0.1, 100.0),
+                None => entry.transmission_y,
+            });
+            for (acc, &ch) in lin_rgb.iter_mut().zip(entry.rgb.iter()) {
+                *acc *= srgb_u8_to_linear(ch);
+            }
+            color_count += 1;
         }
+    };
+
+    let finalize = |mut s: ResolvedGelStack, lin: [f32; 3], cnt: usize| -> ResolvedGelStack {
+        if cnt > 0 {
+            let peak = lin[0].max(lin[1]).max(lin[2]);
+            let norm = if peak > 1e-6 {
+                [lin[0] / peak, lin[1] / peak, lin[2] / peak]
+            } else {
+                lin
+            };
+            s.color_rgb = Some([
+                linear_to_srgb_u8(norm[0]),
+                linear_to_srgb_u8(norm[1]),
+                linear_to_srgb_u8(norm[2]),
+            ]);
+        }
+        s
     };
 
     // Fast path: exact single-gel code (e.g. "L216", "R114", "L201")
     if let Some(exact) = lookup_gel(trimmed) {
         apply_entry(exact);
-        return stack;
+        return finalize(stack, lin_rgb, color_count);
     }
 
     for raw_tok in trimmed.split(|c: char| c.is_whitespace() || matches!(c, '+' | '/' | ',' | ';')) {
@@ -302,9 +349,29 @@ pub fn resolve_gel_stack(gel_expr: &str) -> ResolvedGelStack {
             {
                 apply_entry(entry);
             }
+            continue;
+        }
+        // Trailing numeric suffix on letters (e.g. "dents228") -> diffuser lookup
+        let first_digit = tok.find(|c: char| c.is_ascii_digit());
+        if let Some(idx) = first_digit {
+            let (prefix, num) = tok.split_at(idx);
+            if !prefix.is_empty()
+                && prefix.chars().all(|c| c.is_ascii_alphabetic())
+                && (2..=4).contains(&num.len())
+                && num.chars().all(|c| c.is_ascii_digit())
+            {
+                let r_entry = lookup_gel(&format!("R{num}"));
+                let l_entry = lookup_gel(&format!("L{num}"));
+                let chosen = r_entry
+                    .filter(|e| e.diffusion.is_some())
+                    .or_else(|| l_entry.filter(|e| e.diffusion.is_some()));
+                if let Some(entry) = chosen {
+                    apply_entry(entry);
+                }
+            }
         }
     }
-    stack
+    finalize(stack, lin_rgb, color_count)
 }
 
 #[cfg(test)]
@@ -341,6 +408,33 @@ mod tests {
         let d2 = s2.diffusion.expect("stacked frost + silk");
         assert!(d2.anisotropic >= 2.0);
         assert!(d2.spread_deg > lookup_gel("L228").unwrap().diffusion.unwrap().spread_deg);
+
+        // Double CTB ("L201 + L201"): subtractive saturation + multiplicative transmission
+        let l201 = lookup_gel("L201").expect("L201");
+        let dbl = resolve_gel_stack("L201 + L201");
+        assert!(dbl.color_transmission_y.unwrap() < l201.transmission_y * 0.5);
+        let dbl_rgb = dbl.color_rgb.expect("double CTB color_rgb");
+        assert!(
+            dbl_rgb[0] < l201.rgb[0],
+            "double CTB should attenuate red more than single CTB: {:?} vs {:?}",
+            dbl_rgb,
+            l201.rgb
+        );
+
+        // Color + Frost ("L201 + R119"): preserves L201 hue, reduces transmission, adds diffusion
+        let l201_frost = resolve_gel_stack("L201 + R119");
+        assert_eq!(l201_frost.color_rgb, Some(l201.rgb));
+        assert!(l201_frost.diffusion.is_some());
+        assert!(l201_frost.combined_transmission_y().unwrap() < l201.transmission_y);
+
+        // Two color gels + glued prefix diffuser ("154 269 dents228")
+        let s3 = resolve_gel_stack("154 269 dents228");
+        assert!(s3.color_rgb.is_some());
+        assert!(
+            s3.color_transmission_y.unwrap()
+                < lookup_gel("L154").unwrap().transmission_y
+        );
+        assert!(s3.diffusion.expect("dents228 silk").anisotropic >= 2.0);
     }
 
     #[test]

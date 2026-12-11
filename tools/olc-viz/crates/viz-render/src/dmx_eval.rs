@@ -419,6 +419,7 @@ fn evaluate_one(
 
     let has_rgb = r.is_some() || g.is_some() || b.is_some() || w.is_some() || a.is_some();
     let has_cmy = c.is_some() || m.is_some() || y.is_some();
+    let gel_stack = resolve_gel_stack(&f.gel);
 
     let color = if has_rgb {
         let wv = w.unwrap_or(0.0);
@@ -436,6 +437,12 @@ fn evaluate_one(
         ]
     } else if !f.gel_color.is_empty() {
         crate::math::parse_hex_color(&f.gel_color)
+    } else if let Some(rgb) = gel_stack.color_rgb {
+        [
+            rgb[0] as f32 / 255.0,
+            rgb[1] as f32 / 255.0,
+            rgb[2] as f32 / 255.0,
+        ]
     } else {
         // Warm tungsten halogen white for dimmer without gel/color
         [1.0, 0.95, 0.85]
@@ -552,7 +559,6 @@ fn evaluate_one(
     };
     let intensity = if is_atmo { 0.0 } else { intensity };
     let luminous_flux = f.effective_luminous_flux();
-    let gel_stack = resolve_gel_stack(&f.gel);
     let (beam_angle_deg, beam_inner_ratio, gobo_blur_lod, beam_ratio) =
         if let Some(diff) = gel_stack.diffusion {
             (

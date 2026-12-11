@@ -3713,14 +3713,15 @@ impl VizApp {
                             let dy = f.focus_point.y - f.position.y;
                             let dz = f.focus_point.z - f.position.z;
                             let dist = (dx * dx + dy * dy + dz * dz).sqrt().max(0.5);
-                            let diam = 2.0 * dist * (beam_angle * 0.5).to_radians().tan();
+                            let gel_stack = viz_core::gels::resolve_gel_stack(&f.gel);
+                            let eff_beam = gel_stack
+                                .diffusion
+                                .map(|d| (beam_angle + d.spread_deg).clamp(2.0, 120.0))
+                                .unwrap_or(beam_angle);
+                            let diam = 2.0 * dist * (eff_beam * 0.5).to_radians().tan();
                             let flux_lm = f.effective_luminous_flux();
-                            let gel_t = if !f.gel.is_empty() {
-                                lookup_gel(&f.gel).map(|g| g.transmission_y)
-                            } else {
-                                None
-                            };
-                            let lux = viz_core::estimate_lux(flux_lm, beam_angle, dist, gel_t);
+                            let gel_t = gel_stack.combined_transmission_y();
+                            let lux = viz_core::estimate_lux(flux_lm, eff_beam, dist, gel_t);
                             ui.label(
                                 egui::RichText::new(format!(
                                     "Ø {diam:.1} m @ {dist:.1} m · ~{lux:.0} lx ({:.1}k lm)",
