@@ -1,6 +1,7 @@
 project('olc',
   version: '0.12.1.beta',
   meson_version: '>= 0.50.0',
+  default_options: ['buildtype=debugoptimized'],
 )
 
 i18n = import('i18n')
