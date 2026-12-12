@@ -1041,6 +1041,72 @@ fn xform_dir(m: Mat4, d: [f32; 3]) -> [f32; 3] {
     normalize3([v[0], v[1], v[2]])
 }
 
+/// Build a procedural 3D `SceneryMesh` for a parametric `Drapery` (pleated or flat,
+/// supporting central `opening` split, smooth pleat normals, velvet/cyc/scrim materials).
+pub fn build_drapery_mesh(d: &viz_core::Drapery) -> viz_core::SceneryMesh {
+    let polylines = d.top_polylines_2d();
+    let z_bot = d.z_bottom();
+    let z_top = d.z_top.max(z_bot + 0.05);
+    let mut vertices: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+
+    for poly in polylines {
+        if poly.len() < 2 {
+            continue;
+        }
+        let base_v = vertices.len() as u32;
+        let n_pts = poly.len();
+        for (i, &pt) in poly.iter().enumerate() {
+            let prev = poly[i.saturating_sub(1)];
+            let next = poly[(i + 1).min(n_pts - 1)];
+            let tx = next[0] - prev[0];
+            let ty = next[1] - prev[1];
+            let tlen = tx.hypot(ty);
+            let nrm = if tlen > 1e-5 {
+                [-ty / tlen, tx / tlen, 0.0]
+            } else {
+                [0.0, -1.0, 0.0]
+            };
+            vertices.push([pt[0], pt[1], z_bot]);
+            normals.push(nrm);
+            vertices.push([pt[0], pt[1], z_top]);
+            normals.push(nrm);
+        }
+        for i in 0..(n_pts - 1) {
+            let v0 = base_v + (i as u32) * 2;
+            let v1 = v0 + 1;
+            let v2 = v0 + 2;
+            let v3 = v0 + 3;
+            indices.extend_from_slice(&[v0, v2, v3, v0, v3, v1]);
+        }
+    }
+
+    let base_color = crate::math::parse_hex_color(&d.color);
+    let (roughness, opacity, transparent) = match d.kind {
+        viz_core::DraperyKind::Cyc => (0.88, d.opacity.clamp(0.05, 1.0), d.opacity < 0.99),
+        viz_core::DraperyKind::Scrim => (0.85, d.opacity.clamp(0.05, 0.85), true),
+        _ => (0.95, d.opacity.clamp(0.05, 1.0), d.opacity < 0.99),
+    };
+
+    viz_core::SceneryMesh {
+        name: d.name.clone(),
+        layer: d.effective_layer().to_string(),
+        vertices,
+        normals,
+        indices,
+        color: base_color,
+        material: Some(viz_core::SceneryMaterial {
+            base_color,
+            metallic: 0.0,
+            roughness,
+            emissive: [0.0, 0.0, 0.0],
+            opacity,
+            transparent,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1393,5 +1459,51 @@ mod tests {
             far_min_y.abs() > far_max_y * 1.4,
             "cyc beam should be asymmetric (soft -Y={far_min_y}, sharp +Y={far_max_y})"
         );
+    }
+
+    #[test]
+    fn build_drapery_mesh_generates_pleated_panels_and_scrim_transparency() {
+        let mut d = viz_core::Drapery {
+            uid: "d1".into(),
+            name: "Main Curtain".into(),
+            kind: viz_core::DraperyKind::Curtain,
+            x1: -6.0,
+            y1: 2.0,
+            x2: 6.0,
+            y2: 2.0,
+            z_top: 7.5,
+            height: 7.0,
+            pleated: true,
+            pleat_depth: 0.14,
+            opening: 0.3,
+            color: "#181820".into(),
+            opacity: 1.0,
+            layer: String::new(),
+        };
+        let mesh = build_drapery_mesh(&d);
+        assert_eq!(mesh.layer, viz_core::LAYER_DRAPERY);
+        assert!(!mesh.vertices.is_empty());
+        assert_eq!(mesh.vertices.len(), mesh.normals.len());
+        assert_eq!(mesh.indices.len() % 3, 0);
+        // Bounds match [z_bottom = 0.5, z_top = 7.5]
+        let z_min = mesh.vertices.iter().map(|v| v[2]).fold(f32::INFINITY, f32::min);
+        let z_max = mesh.vertices.iter().map(|v| v[2]).fold(f32::NEG_INFINITY, f32::max);
+        assert!((z_min - 0.5).abs() < 1e-4);
+        assert!((z_max - 7.5).abs() < 1e-4);
+        // Normals are unit length
+        for n in &mesh.normals {
+            let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            assert!((l - 1.0).abs() < 1e-4);
+        }
+        assert!(!mesh.material.as_ref().unwrap().transparent);
+
+        // Scrim sets transparent = true and caps opacity
+        d.kind = viz_core::DraperyKind::Scrim;
+        d.pleated = false;
+        d.opening = 0.0;
+        let scrim = build_drapery_mesh(&d);
+        assert_eq!(scrim.vertices.len(), 4);
+        assert_eq!(scrim.indices.len(), 6);
+        assert!(scrim.material.as_ref().unwrap().transparent);
     }
 }

@@ -338,13 +338,14 @@ fn vs_main(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
 }
 
 @fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
     let mat = u_materials[in.mat_idx];
     let base = mat.color.rgb;
     let metallic = clamp(mat.pbr.x, 0.0, 1.0);
     let roughness = clamp(mat.pbr.y, 0.04, 1.0);
     let opacity = clamp(mat.pbr.z, 0.0, 1.0);
-    let n = normalize(in.normal);
+    let raw_n = normalize(in.normal);
+    let n = select(-raw_n, raw_n, front_facing);
     let view_dir = normalize(u_scene.cam_eye.xyz - in.world_pos);
     let diffuse_albedo = base * (1.0 - metallic);
     let f0 = mix(vec3<f32>(0.04), base, metallic);

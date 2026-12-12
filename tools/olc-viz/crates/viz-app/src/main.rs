@@ -117,6 +117,13 @@ struct VizApp {
     drapery_synced_uid: Option<String>,
     drapery_name_buf: String,
     drapery_color_buf: String,
+    black_box_open: bool,
+    black_box_pairs: usize,
+    black_box_leg_w: f32,
+    black_box_trim_z: f32,
+    black_box_border_drop: f32,
+    black_box_backdrop: bool,
+    black_box_cyc: bool,
     show_nav_panel: bool,
     show_oip_panel: bool,
     nav_tab: NavTab,
@@ -199,6 +206,13 @@ impl VizApp {
             drapery_synced_uid: None,
             drapery_name_buf: String::new(),
             drapery_color_buf: String::new(),
+            black_box_open: false,
+            black_box_pairs: 3,
+            black_box_leg_w: 2.0,
+            black_box_trim_z: 7.0,
+            black_box_border_drop: 1.5,
+            black_box_backdrop: true,
+            black_box_cyc: false,
             show_nav_panel: true,
             show_oip_panel: true,
             nav_tab: NavTab::Fixtures,
@@ -318,6 +332,7 @@ impl VizApp {
                 ui.separator();
                 ui.checkbox(&mut self.show_labels, "Labels #id");
                 ui.checkbox(&mut self.show_scenery, "Scenery");
+                ui.checkbox(&mut self.plan_settings.show_drapery, "Drapery");
                 ui.separator();
                 ui.label("Models:");
                 let prev_q = self.model_quality;
@@ -738,6 +753,14 @@ impl VizApp {
                                 "Mirror Pair",
                             )
                             .on_hover_text("Place symmetric SL & SR leg pair around X = 0");
+                        }
+                        ui.separator();
+                        if ui
+                            .button("Black Box…")
+                            .on_hover_text("Generate a complete legs + borders + backdrop/cyc masking kit")
+                            .clicked()
+                        {
+                            self.black_box_open = true;
                         }
                     }
                     PlanTool::Number => {
@@ -4748,7 +4771,25 @@ impl VizApp {
             &self.plan_settings.active_layer,
             self.plan_settings.layer_options,
         );
-        let filtered_scenery = if !scenery_master_st.visible {
+        let include_mvr = self.show_scenery && scenery_master_st.visible;
+        let visible_draperies: Vec<&viz_core::Drapery> = if self.plan_settings.show_drapery {
+            patch
+                .draperies
+                .iter()
+                .filter(|d| {
+                    patch
+                        .resolve_layer(
+                            d.effective_layer(),
+                            &self.plan_settings.active_layer,
+                            self.plan_settings.layer_options,
+                        )
+                        .visible
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let filtered_scenery = if !include_mvr && visible_draperies.is_empty() {
             let empty_key = 0u64;
             match &self.scenery_3d_cache {
                 Some((k, cached)) if *k == empty_key => Arc::clone(cached),
@@ -4762,28 +4803,47 @@ impl VizApp {
             use std::collections::hash_map::DefaultHasher;
             use std::hash::{Hash, Hasher};
             let mut h = DefaultHasher::new();
+            include_mvr.hash(&mut h);
             (Arc::as_ptr(&raw_scenery) as usize).hash(&mut h);
             raw_scenery.len().hash(&mut h);
-            let mut all_visible = true;
-            for m in raw_scenery.iter() {
-                let lid = m.effective_layer();
-                let vis = if lid == viz_core::LAYER_SCENERY {
-                    true
-                } else {
-                    patch
-                        .resolve_layer(
-                            lid,
-                            &self.plan_settings.active_layer,
-                            self.plan_settings.layer_options,
-                        )
-                        .visible
-                };
-                vis.hash(&mut h);
-                if !vis {
-                    all_visible = false;
+            let mut all_mvr_visible = include_mvr;
+            if include_mvr {
+                for m in raw_scenery.iter() {
+                    let lid = m.effective_layer();
+                    let vis = if lid == viz_core::LAYER_SCENERY {
+                        true
+                    } else {
+                        patch
+                            .resolve_layer(
+                                lid,
+                                &self.plan_settings.active_layer,
+                                self.plan_settings.layer_options,
+                            )
+                            .visible
+                    };
+                    vis.hash(&mut h);
+                    if !vis {
+                        all_mvr_visible = false;
+                    }
                 }
             }
-            if all_visible {
+            visible_draperies.len().hash(&mut h);
+            for d in &visible_draperies {
+                d.uid.hash(&mut h);
+                d.kind.hash(&mut h);
+                d.x1.to_bits().hash(&mut h);
+                d.y1.to_bits().hash(&mut h);
+                d.x2.to_bits().hash(&mut h);
+                d.y2.to_bits().hash(&mut h);
+                d.z_top.to_bits().hash(&mut h);
+                d.height.to_bits().hash(&mut h);
+                d.pleated.hash(&mut h);
+                d.pleat_depth.to_bits().hash(&mut h);
+                d.opening.to_bits().hash(&mut h);
+                d.color.hash(&mut h);
+                d.opacity.to_bits().hash(&mut h);
+            }
+            if all_mvr_visible && visible_draperies.is_empty() {
                 self.scenery_3d_cache = None;
                 raw_scenery
             } else {
@@ -4791,21 +4851,28 @@ impl VizApp {
                 match &self.scenery_3d_cache {
                     Some((k, cached)) if *k == key => Arc::clone(cached),
                     _ => {
-                        let kept: Vec<viz_core::SceneryMesh> = raw_scenery
-                            .iter()
-                            .filter(|m| {
-                                let lid = m.effective_layer();
-                                lid == viz_core::LAYER_SCENERY
-                                    || patch
-                                        .resolve_layer(
-                                            lid,
-                                            &self.plan_settings.active_layer,
-                                            self.plan_settings.layer_options,
-                                        )
-                                        .visible
-                            })
-                            .cloned()
-                            .collect();
+                        let mut kept: Vec<viz_core::SceneryMesh> = if include_mvr {
+                            raw_scenery
+                                .iter()
+                                .filter(|m| {
+                                    let lid = m.effective_layer();
+                                    lid == viz_core::LAYER_SCENERY
+                                        || patch
+                                            .resolve_layer(
+                                                lid,
+                                                &self.plan_settings.active_layer,
+                                                self.plan_settings.layer_options,
+                                            )
+                                            .visible
+                                })
+                                .cloned()
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        for d in &visible_draperies {
+                            kept.push(viz_render::mesh::build_drapery_mesh(d));
+                        }
                         let arc = Arc::new(kept);
                         self.scenery_3d_cache = Some((key, Arc::clone(&arc)));
                         arc
@@ -4813,6 +4880,7 @@ impl VizApp {
                 }
             }
         };
+        let has_3d_scenery = !filtered_scenery.is_empty();
         let scene = RenderScene {
             camera: self.camera.clone(),
             stage,
@@ -4821,7 +4889,7 @@ impl VizApp {
             aspect,
             gobo_images: self.source.gobo_images(),
             scenery: filtered_scenery,
-            show_scenery: self.show_scenery && scenery_master_st.visible,
+            show_scenery: has_3d_scenery,
             fixture_models: self.source.fixture_models(),
             model_quality: self.model_quality,
             pipes: Arc::new(all_3d_pipes(&patch)),
@@ -5671,6 +5739,190 @@ impl VizApp {
         self.export_dialog_open = open && self.export_dialog_open;
     }
 
+    fn black_box_dialog(&mut self, ctx: &egui::Context) {
+        if !self.black_box_open {
+            return;
+        }
+        let mut open = self.black_box_open;
+        let mut generate = false;
+        let patch = self.source.patch();
+        let stage_w = patch.stage.width.max(4.0);
+        let stage_d = patch.stage.depth.max(4.0);
+        egui::Window::new("Black Box Masking Generator")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(300.0)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "Stage: {:.1} m × {:.1} m (places items on Drapery layer)",
+                    stage_w, stage_d
+                ));
+                ui.add_space(6.0);
+                egui::Grid::new("black_box_grid")
+                    .num_columns(2)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("Leg pairs:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.black_box_pairs)
+                                .speed(0.1)
+                                .range(1..=8),
+                        );
+                        ui.end_row();
+
+                        ui.label("Leg width:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.black_box_leg_w)
+                                .speed(0.1)
+                                .range(0.5..=6.0)
+                                .fixed_decimals(1)
+                                .suffix(" m"),
+                        );
+                        ui.end_row();
+
+                        ui.label("Trim Z:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.black_box_trim_z)
+                                .speed(0.1)
+                                .range(3.0..=20.0)
+                                .fixed_decimals(1)
+                                .suffix(" m"),
+                        );
+                        ui.end_row();
+
+                        ui.label("Border drop:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.black_box_border_drop)
+                                .speed(0.1)
+                                .range(0.5..=4.0)
+                                .fixed_decimals(1)
+                                .suffix(" m"),
+                        );
+                        ui.end_row();
+                    });
+                ui.add_space(4.0);
+                ui.checkbox(&mut self.black_box_backdrop, "Include Black Backdrop");
+                ui.checkbox(&mut self.black_box_cyc, "Include Cyclorama (white)");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Generate").clicked() {
+                        generate = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.black_box_open = false;
+                    }
+                });
+            });
+        if generate {
+            let half_w = stage_w * 0.5;
+            let half_d = stage_d * 0.5;
+            let leg_w = self.black_box_leg_w.min(half_w * 0.8);
+            let pairs = self.black_box_pairs.clamp(1, 8);
+            let y_front = -half_d + 1.0;
+            let y_back = (half_d - 1.2).max(y_front + 0.5);
+            for i in 0..pairs {
+                let t = if pairs == 1 {
+                    0.5
+                } else {
+                    i as f32 / (pairs - 1) as f32
+                };
+                let y = y_front + t * (y_back - y_front);
+                let num = i + 1;
+                // SL Leg (-X)
+                self.source.send_command(VizCommand::DraperyAdd {
+                    name: Some(format!("Leg SL {num}")),
+                    kind: Some(viz_core::DraperyKind::Leg),
+                    x1: -half_w,
+                    y1: y,
+                    x2: -half_w + leg_w,
+                    y2: y,
+                    z_top: Some(self.black_box_trim_z),
+                    height: Some(self.black_box_trim_z),
+                    pleated: Some(true),
+                    pleat_depth: None,
+                    opening: None,
+                    color: Some("#141418".into()),
+                    opacity: Some(1.0),
+                    layer: None,
+                });
+                // SR Leg (+X)
+                self.source.send_command(VizCommand::DraperyAdd {
+                    name: Some(format!("Leg SR {num}")),
+                    kind: Some(viz_core::DraperyKind::Leg),
+                    x1: half_w - leg_w,
+                    y1: y,
+                    x2: half_w,
+                    y2: y,
+                    z_top: Some(self.black_box_trim_z),
+                    height: Some(self.black_box_trim_z),
+                    pleated: Some(true),
+                    pleat_depth: None,
+                    opening: None,
+                    color: Some("#141418".into()),
+                    opacity: Some(1.0),
+                    layer: None,
+                });
+                // Matching overhead Border just downstage of the leg pair
+                self.source.send_command(VizCommand::DraperyAdd {
+                    name: Some(format!("Border {num}")),
+                    kind: Some(viz_core::DraperyKind::Border),
+                    x1: -half_w,
+                    y1: y - 0.15,
+                    x2: half_w,
+                    y2: y - 0.15,
+                    z_top: Some(self.black_box_trim_z + 0.5),
+                    height: Some(self.black_box_border_drop),
+                    pleated: Some(true),
+                    pleat_depth: None,
+                    opening: None,
+                    color: Some("#141418".into()),
+                    opacity: Some(1.0),
+                    layer: None,
+                });
+            }
+            if self.black_box_backdrop {
+                self.source.send_command(VizCommand::DraperyAdd {
+                    name: Some("Backdrop".into()),
+                    kind: Some(viz_core::DraperyKind::Curtain),
+                    x1: -half_w,
+                    y1: half_d - 0.5,
+                    x2: half_w,
+                    y2: half_d - 0.5,
+                    z_top: Some(self.black_box_trim_z),
+                    height: Some(self.black_box_trim_z),
+                    pleated: Some(true),
+                    pleat_depth: None,
+                    opening: None,
+                    color: Some("#141418".into()),
+                    opacity: Some(1.0),
+                    layer: None,
+                });
+            }
+            if self.black_box_cyc {
+                self.source.send_command(VizCommand::DraperyAdd {
+                    name: Some("Cyclorama".into()),
+                    kind: Some(viz_core::DraperyKind::Cyc),
+                    x1: -half_w,
+                    y1: half_d - 0.15,
+                    x2: half_w,
+                    y2: half_d - 0.15,
+                    z_top: Some(self.black_box_trim_z),
+                    height: Some(self.black_box_trim_z),
+                    pleated: Some(false),
+                    pleat_depth: None,
+                    opening: None,
+                    color: Some("#e8e8ec".into()),
+                    opacity: Some(1.0),
+                    layer: None,
+                });
+            }
+            self.plan_settings.show_drapery = true;
+            self.black_box_open = false;
+        }
+        self.black_box_open = open && self.black_box_open;
+    }
+
     fn gel_picker_dialog(&mut self, ctx: &egui::Context) {
         if !self.gel_picker_open {
             return;
@@ -6518,6 +6770,7 @@ impl eframe::App for VizApp {
         }
         self.export_svg_dialog(ui.ctx());
         self.gel_picker_dialog(ui.ctx());
+        self.black_box_dialog(ui.ctx());
         self.gel_cut_list_window(ui.ctx());
         self.symbol_picker_dialog(ui.ctx());
         self.underlay_calibrate_dialog(ui.ctx());
