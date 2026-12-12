@@ -440,6 +440,7 @@ class CoreApplication(EventDispatcher):
         for mesh in meshes:
             meta: dict[str, typing.Any] = {
                 "name": str(mesh.get("name") or ""),
+                "layer": str(mesh.get("layer") or ""),
                 "color": list(mesh.get("color") or [0.45, 0.45, 0.50]),
             }
             if mesh.get("material") is not None:

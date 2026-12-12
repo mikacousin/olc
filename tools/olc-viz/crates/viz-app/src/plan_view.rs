@@ -4,32 +4,58 @@ use std::collections::{hash_map::DefaultHasher, BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::{mpsc, Arc};
 
-type SceneryEdges3D = Arc<Vec<([f32; 3], [f32; 3])>>;
+type Edge3D = ([f32; 3], [f32; 3]);
+type LayeredSceneryEdges = Vec<(String, Vec<Edge3D>)>;
+type SceneryEdges3D = Arc<LayeredSceneryEdges>;
 const SCENERY_EDGES_ASYNC_TRIS: usize = 60_000;
 
-fn extract_all_scenery_edges(scenery: &[SceneryMesh]) -> Vec<([f32; 3], [f32; 3])> {
-    let mut out = Vec::new();
+fn extract_all_scenery_edges(scenery: &[SceneryMesh]) -> LayeredSceneryEdges {
+    let mut by_layer: BTreeMap<String, Vec<Edge3D>> = BTreeMap::new();
     for mesh in scenery {
-        out.extend(mesh.feature_edges(0.94));
+        let edges = mesh.feature_edges(0.94);
+        if !edges.is_empty() {
+            by_layer
+                .entry(mesh.effective_layer().to_string())
+                .or_default()
+                .extend(edges);
+        }
     }
-    out
+    by_layer.into_iter().collect()
 }
 
 fn project_scenery_edges_2d(
-    edges: &[([f32; 3], [f32; 3])],
+    edges_by_layer: &[(String, Vec<Edge3D>)],
     proj: PlanProjection,
-    rgba: [u8; 4],
+    base_color: egui::Color32,
+    patch: &Patch,
+    active_layer: &str,
+    layer_options: viz_core::LayerOptions,
 ) -> Vec<viz_render::PlanLineVertex> {
-    let mut sverts = Vec::with_capacity(edges.len() * 2);
-    for &(a, b) in edges {
-        sverts.push(viz_render::PlanLineVertex::from_rgba_u8(
-            proj.project(a),
-            rgba,
-        ));
-        sverts.push(viz_render::PlanLineVertex::from_rgba_u8(
-            proj.project(b),
-            rgba,
-        ));
+    let total_edges: usize = edges_by_layer.iter().map(|(_, e)| e.len()).sum();
+    let mut sverts = Vec::with_capacity(total_edges * 2);
+    for (layer_id, edges) in edges_by_layer {
+        let st = patch.resolve_layer(layer_id, active_layer, layer_options);
+        if !st.visible {
+            continue;
+        }
+        // `scenery_st.alpha` is applied uniformly on `PlanLinesScene`; only bake the
+        // per-layer alpha for non-default scenery layers to avoid double-dimming.
+        let layer_alpha = if layer_id == viz_core::LAYER_SCENERY {
+            1.0
+        } else {
+            st.alpha
+        };
+        let rgba = base_color.gamma_multiply(layer_alpha).to_array();
+        for &(a, b) in edges {
+            sverts.push(viz_render::PlanLineVertex::from_rgba_u8(
+                proj.project(a),
+                rgba,
+            ));
+            sverts.push(viz_render::PlanLineVertex::from_rgba_u8(
+                proj.project(b),
+                rgba,
+            ));
+        }
     }
     sverts
 }
@@ -3555,6 +3581,7 @@ pub fn show_plan_2d(
         (Arc::as_ptr(scenery) as usize).hash(&mut gh);
         scenery.len().hash(&mut gh);
         for m in scenery.iter() {
+            m.layer.hash(&mut gh);
             m.vertices.len().hash(&mut gh);
             m.indices.len().hash(&mut gh);
         }
@@ -3610,13 +3637,28 @@ pub fn show_plan_2d(
         geom_key.hash(&mut sh);
         proj_cache_idx(proj).hash(&mut sh);
         settings.paper_theme.hash(&mut sh);
+        if let Some(edges_3d) = &state.scenery_edges_3d {
+            for (layer_id, _) in edges_3d.iter() {
+                let st =
+                    patch.resolve_layer(layer_id, &settings.active_layer, settings.layer_options);
+                layer_id.hash(&mut sh);
+                st.visible.hash(&mut sh);
+                st.alpha.to_bits().hash(&mut sh);
+            }
+        }
         let sc_key = sh.finish();
 
         if state.scenery_edges_key == Some(geom_key) {
             if let Some(edges_3d) = &state.scenery_edges_3d {
                 if state.scenery_mesh_key != Some(sc_key) || state.scenery_mesh_verts.is_none() {
-                    let sverts =
-                        project_scenery_edges_2d(edges_3d, proj, pal.scenery.to_array());
+                    let sverts = project_scenery_edges_2d(
+                        edges_3d,
+                        proj,
+                        pal.scenery,
+                        patch,
+                        &settings.active_layer,
+                        settings.layer_options,
+                    );
                     state.scenery_mesh_key = Some(sc_key);
                     state.scenery_mesh_verts = Some(Arc::new(sverts));
                 }
@@ -5357,18 +5399,59 @@ mod tests {
                 [0.0, 3.0, 0.0],
             ],
             indices: vec![0, 1, 2, 0, 2, 3],
+            layer: "mvr_draperie".into(),
             ..Default::default()
         };
+        let mut patch = Patch::default();
+        patch.layers.push(viz_core::PlanLayer {
+            id: "mvr_draperie".into(),
+            name: "DRAPERIE".into(),
+            visibility: viz_core::LayerVisibility::Visible,
+            locked: true,
+            printable: true,
+            opacity: 1.0,
+            default_z: Some(0.0),
+            order: 21,
+            builtin: false,
+        });
         let edges = extract_all_scenery_edges(&[mesh]);
-        // Coplanar diagonal stripped -> 4 boundary edges
-        assert_eq!(edges.len(), 4);
-        let top_verts = project_scenery_edges_2d(&edges, PlanProjection::Top, [200, 200, 200, 255]);
-        let front_verts =
-            project_scenery_edges_2d(&edges, PlanProjection::Front, [200, 200, 200, 255]);
+        // Coplanar diagonal stripped -> 4 boundary edges in 1 layer bucket
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].0, "mvr_draperie");
+        assert_eq!(edges[0].1.len(), 4);
+        let col = egui::Color32::from_rgba_unmultiplied(200, 200, 200, 255);
+        let top_verts = project_scenery_edges_2d(
+            &edges,
+            PlanProjection::Top,
+            col,
+            &patch,
+            viz_core::LAYER_LIGHTING,
+            viz_core::LayerOptions::ShowSnapModifyOthers,
+        );
+        let front_verts = project_scenery_edges_2d(
+            &edges,
+            PlanProjection::Front,
+            col,
+            &patch,
+            viz_core::LAYER_LIGHTING,
+            viz_core::LayerOptions::ShowSnapModifyOthers,
+        );
         assert_eq!(top_verts.len(), 8);
         assert_eq!(front_verts.len(), 8);
         // In Front view (X, Z), all floor vertices have Z = 0
         assert!(front_verts.iter().all(|v| v.pos[1].abs() < 1e-5));
+
+        // Hiding the scenery layer removes its projected edges without re-extracting 3D edges
+        patch.layers[0].visibility = viz_core::LayerVisibility::Hidden;
+        let hidden_verts = project_scenery_edges_2d(
+            &edges,
+            PlanProjection::Top,
+            col,
+            &patch,
+            viz_core::LAYER_LIGHTING,
+            viz_core::LayerOptions::ShowSnapModifyOthers,
+        );
+        assert!(hidden_verts.is_empty());
     }
 
     #[test]

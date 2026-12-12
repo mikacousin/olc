@@ -1493,3 +1493,64 @@ def test_detect_synthetic_vw_gdtf_no_false_positives() -> None:
     assert detect_synthetic_vw_gdtf(_make_4ch(pan_default=128)) is None
     assert detect_synthetic_vw_gdtf(_make_4ch(pan_fine=4)) is None
     assert detect_synthetic_vw_gdtf(_make_4ch(zoom_bounds=(10.0, 50.0))) is None
+
+
+def test_mvr_scenery_creates_per_layer_plan_layers(tmp_path: pathlib.Path) -> None:
+    """MVR scenery layers create dedicated locked PlanLayers and tag each mesh."""
+    from olc.files.mvr.parser import parse_mvr_archive
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer uuid="LAY-DRAP" name="DRAPERIE">
+        <ChildList>
+          <SceneObject name="Pendrillon 1">
+            <Geometries><Geometry3D fileName="tri.glb"/></Geometries>
+          </SceneObject>
+        </ChildList>
+      </Layer>
+      <Layer uuid="LAY-DEC" name="Décor">
+        <ChildList>
+          <SceneObject name="Mur fond">
+            <Geometries><Geometry3D fileName="tri.glb"/></Geometries>
+          </SceneObject>
+        </ChildList>
+      </Layer>
+      <Layer uuid="LAY-COT" name="COTATIONS">
+        <ChildList>
+          <SceneObject name="Cote 1">
+            <Geometries><Geometry3D fileName="tri.glb"/></Geometries>
+          </SceneObject>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "scenery_layers.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+        mz.writestr("tri.glb", _make_minimal_glb((0.2, 0.2, 0.2)))
+
+    parsed = parse_mvr_archive(mvr_path, recenter_xy=False, include_scenery=True)
+    layer_by_id = {ly["id"]: ly for ly in parsed["plan_layers"]}
+
+    # DRAPERIE and Décor have active scenery meshes -> dedicated PlanLayers
+    assert "draperie" in layer_by_id
+    assert layer_by_id["draperie"]["name"] == "DRAPERIE"
+    assert layer_by_id["draperie"]["locked"] is True
+    assert layer_by_id["draperie"]["mvr_uuid"] == "LAY-DRAP"
+    assert 20 < layer_by_id["draperie"]["order"] < 30
+
+    decor_layers = [ly for ly in parsed["plan_layers"] if ly["name"] == "Décor"]
+    assert len(decor_layers) == 1
+    decor_id = decor_layers[0]["id"]
+    assert decor_layers[0]["mvr_uuid"] == "LAY-DEC"
+
+    # Filtered annotation layer COTATIONS must not create an empty PlanLayer
+    assert not any(ly["name"] == "COTATIONS" for ly in parsed["plan_layers"])
+
+    # Each scenery mesh carries its MVR layer ID
+    mesh_layers = {m["layer"] for m in parsed["scenery"]}
+    assert mesh_layers == {"draperie", decor_id}

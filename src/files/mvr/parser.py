@@ -507,6 +507,8 @@ class _RawMvrSceneObj:
     name: str
     layer_name: str
     geoms: list[tuple[Mat4x3, str]]
+    layer_id: str = "scenery"
+    layer_uuid: str = ""
 
 
 @dataclass
@@ -671,6 +673,7 @@ def _mvr_mat_to_np(
 @dataclass
 class _SceneryBucket:
     name: str
+    layer: str
     color: list[float]
     v_chunks: list[np.ndarray]
     n_chunks: list[np.ndarray]
@@ -681,6 +684,7 @@ class _SceneryBucket:
         if not self.v_chunks:
             return {
                 "name": self.name,
+                "layer": self.layer,
                 "color": self.color,
                 "vertices": [],
                 "normals": [],
@@ -691,6 +695,7 @@ class _SceneryBucket:
         idxs = np.concatenate(self.i_chunks, axis=0).tolist()
         return {
             "name": self.name,
+            "layer": self.layer,
             "color": self.color,
             "vertices": verts,
             "normals": nrms,
@@ -774,6 +779,7 @@ def _build_merged_scenery(
                 if bucket is None:
                     bucket = _SceneryBucket(
                         name=ob.layer_name,
+                        layer=ob.layer_id or "scenery",
                         color=[
                             round(prim.color[0], 3),
                             round(prim.color[1], 3),
@@ -1013,6 +1019,7 @@ def parse_mvr_archive(
         raw_scene_objs: list[_RawMvrSceneObj] = []
         raw_trusses: list[_RawMvrTruss] = []
         used_layers: dict[str, tuple[str, str]] = {}
+        scenery_layer_meta: dict[str, tuple[str, str]] = {}
         protocol_entries: list[dict[str, str]] = []
         rdm_fixtures_cnt = 0
         overwrites_applied = 0
@@ -1054,8 +1061,12 @@ def parse_mvr_archive(
                             name=(el.attrib.get("name") or layer_name).strip(),
                             layer_name=layer_name,
                             geoms=geoms,
+                            layer_id=layer_id,
+                            layer_uuid=layer_uuid,
                         )
                     )
+                    if layer_id and layer_id not in scenery_layer_meta:
+                        scenery_layer_meta[layer_id] = (layer_name, layer_uuid)
                 child_list = el.find("ChildList")
                 if child_list is not None:
                     for child in child_list:
@@ -1199,9 +1210,32 @@ def parse_mvr_archive(
             )
         lighting_pipes_list = _build_truss_pipes(zf, raw_trusses, dx, dy)
 
-    # Build PlanLayers (built-ins + one layer per MVR fixture layer)
+    # Build PlanLayers (built-ins + MVR scenery layers + MVR fixture layers)
     layers_out: list[PlanLayer] = default_plan_layers()
     existing_ids = {layer.id for layer in layers_out}
+    active_scenery_layers = [
+        str(m.get("layer") or "") for m in scenery_meshes if m.get("layer")
+    ]
+    next_scenery_order = 21
+    for lid in dict.fromkeys(active_scenery_layers):
+        if lid and lid not in existing_ids and lid not in used_layers:
+            lname, luuid = scenery_layer_meta.get(lid, (lid, ""))
+            layers_out.append(
+                PlanLayer(
+                    id=lid,
+                    name=lname,
+                    visibility="visible",
+                    locked=True,
+                    printable=True,
+                    opacity=1.0,
+                    default_z=0.0,
+                    order=next_scenery_order,
+                    builtin=False,
+                    mvr_uuid=luuid,
+                )
+            )
+            existing_ids.add(lid)
+            next_scenery_order += 1
     next_order = 42
     for lid, (lname, luuid) in used_layers.items():
         if lid not in existing_ids:

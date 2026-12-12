@@ -130,6 +130,7 @@ struct VizApp {
     dxf_layer_filter: String,
     show_labels: bool,
     show_scenery: bool,
+    scenery_3d_cache: Option<(u64, Arc<Vec<viz_core::SceneryMesh>>)>,
     model_quality: FixtureModelQuality,
     local_stage_enabled: bool,
     focus_mode: bool,
@@ -207,6 +208,7 @@ impl VizApp {
             dxf_layer_filter: String::new(),
             show_labels: true,
             show_scenery: true,
+            scenery_3d_cache: None,
             model_quality: FixtureModelQuality::Standard,
             local_stage_enabled: true,
             focus_mode: false,
@@ -4356,6 +4358,77 @@ impl VizApp {
             .last()
             .and_then(|sel| patch.fixtures.iter().find(|f| f.id == *sel))
             .and_then(|f| f.channel);
+        let raw_scenery = self.source.scenery();
+        let scenery_master_st = patch.resolve_layer(
+            viz_core::LAYER_SCENERY,
+            &self.plan_settings.active_layer,
+            self.plan_settings.layer_options,
+        );
+        let filtered_scenery = if !scenery_master_st.visible {
+            let empty_key = 0u64;
+            match &self.scenery_3d_cache {
+                Some((k, cached)) if *k == empty_key => Arc::clone(cached),
+                _ => {
+                    let empty = Arc::new(Vec::new());
+                    self.scenery_3d_cache = Some((empty_key, Arc::clone(&empty)));
+                    empty
+                }
+            }
+        } else {
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            (Arc::as_ptr(&raw_scenery) as usize).hash(&mut h);
+            raw_scenery.len().hash(&mut h);
+            let mut all_visible = true;
+            for m in raw_scenery.iter() {
+                let lid = m.effective_layer();
+                let vis = if lid == viz_core::LAYER_SCENERY {
+                    true
+                } else {
+                    patch
+                        .resolve_layer(
+                            lid,
+                            &self.plan_settings.active_layer,
+                            self.plan_settings.layer_options,
+                        )
+                        .visible
+                };
+                vis.hash(&mut h);
+                if !vis {
+                    all_visible = false;
+                }
+            }
+            if all_visible {
+                self.scenery_3d_cache = None;
+                raw_scenery
+            } else {
+                let key = h.finish().max(1);
+                match &self.scenery_3d_cache {
+                    Some((k, cached)) if *k == key => Arc::clone(cached),
+                    _ => {
+                        let kept: Vec<viz_core::SceneryMesh> = raw_scenery
+                            .iter()
+                            .filter(|m| {
+                                let lid = m.effective_layer();
+                                lid == viz_core::LAYER_SCENERY
+                                    || patch
+                                        .resolve_layer(
+                                            lid,
+                                            &self.plan_settings.active_layer,
+                                            self.plan_settings.layer_options,
+                                        )
+                                        .visible
+                            })
+                            .cloned()
+                            .collect();
+                        let arc = Arc::new(kept);
+                        self.scenery_3d_cache = Some((key, Arc::clone(&arc)));
+                        arc
+                    }
+                }
+            }
+        };
         let scene = RenderScene {
             camera: self.camera.clone(),
             stage,
@@ -4363,8 +4436,8 @@ impl VizApp {
             selected_channel,
             aspect,
             gobo_images: self.source.gobo_images(),
-            scenery: self.source.scenery(),
-            show_scenery: self.show_scenery,
+            scenery: filtered_scenery,
+            show_scenery: self.show_scenery && scenery_master_st.visible,
             fixture_models: self.source.fixture_models(),
             model_quality: self.model_quality,
             pipes: Arc::new(all_3d_pipes(&patch)),

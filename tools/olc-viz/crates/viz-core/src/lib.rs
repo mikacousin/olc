@@ -754,11 +754,13 @@ impl Default for SceneryMaterial {
     }
 }
 
-/// One 3D scenery mesh (wall, truss, prop) imported from Augment3d.
+/// One 3D scenery mesh (wall, truss, prop) imported from Augment3d or MVR.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SceneryMesh {
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub layer: String,
     #[serde(default = "default_scenery_color")]
     pub color: [f32; 3],
     #[serde(default)]
@@ -772,6 +774,15 @@ pub struct SceneryMesh {
 }
 
 impl SceneryMesh {
+    /// Effective plan layer ID for this scenery mesh (defaults to built-in `"scenery"`).
+    #[inline]
+    pub fn effective_layer(&self) -> &str {
+        if self.layer.is_empty() {
+            LAYER_SCENERY
+        } else {
+            &self.layer
+        }
+    }
     /// Extract architectural 2D/3D feature edges (boundary edges, sharp creases, and
     /// non-manifold junctions), filtering out coplanar internal triangulation diagonals
     /// such as triangle-fan lines across flat floors, ceilings, and walls.

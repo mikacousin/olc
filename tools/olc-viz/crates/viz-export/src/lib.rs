@@ -1220,6 +1220,9 @@ fn draw_plan_sheet<C: VectorCanvas>(
     canvas.begin_layer("layer-scenery");
     if opts.show_scenery && layer_is_printable(viz_core::LAYER_SCENERY) {
         for mesh in scenery {
+            if !layer_is_printable(mesh.effective_layer()) {
+                continue;
+            }
             for (a, b) in mesh.feature_edges(0.94) {
                 let (x0, y0) = to_mm(opts.projection.project(a));
                 let (x1, y1) = to_mm(opts.projection.project(b));
@@ -2539,5 +2542,61 @@ mod tests {
         };
         let ded_pdf = render_plan_pdf(&small, &[], &ded_opts);
         assert!(String::from_utf8_lossy(&ded_pdf).contains("/Count 2"));
+    }
+
+    #[test]
+    fn scenery_export_filters_by_per_mesh_layer_visibility_and_printability() {
+        let mut patch = sample_patch();
+        patch.layers.push(viz_core::PlanLayer {
+            id: "draperie".into(),
+            name: "DRAPERIE".into(),
+            visibility: viz_core::LayerVisibility::Hidden,
+            locked: true,
+            printable: true,
+            opacity: 1.0,
+            default_z: Some(0.0),
+            order: 21,
+            builtin: false,
+        });
+        patch.layers.push(viz_core::PlanLayer {
+            id: "decor".into(),
+            name: "Décor".into(),
+            visibility: viz_core::LayerVisibility::Visible,
+            locked: true,
+            printable: true,
+            opacity: 1.0,
+            default_z: Some(0.0),
+            order: 22,
+            builtin: false,
+        });
+        let make_quad = |layer: &str| SceneryMesh {
+            name: layer.into(),
+            layer: layer.into(),
+            vertices: vec![
+                [0.0, 0.0, 0.0],
+                [4.0, 0.0, 0.0],
+                [4.0, 3.0, 0.0],
+                [0.0, 3.0, 0.0],
+            ],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        let opts = ExportOptions {
+            show_scenery: true,
+            ..Default::default()
+        };
+        let extract_scenery_group = |svg: &str| -> String {
+            let start = svg.find("id=\"layer-scenery\"").unwrap();
+            let rest = &svg[start..];
+            let end = rest.find("</g>").unwrap();
+            rest[..end].to_string()
+        };
+        // Hidden draperie layer produces no lines in layer-scenery
+        let svg_hidden = render_plan_svg(&patch, &[make_quad("draperie")], &opts);
+        assert!(!extract_scenery_group(&svg_hidden).contains("<line "));
+
+        // Visible decor layer produces 4 boundary lines in layer-scenery
+        let svg_visible = render_plan_svg(&patch, &[make_quad("decor")], &opts);
+        assert_eq!(extract_scenery_group(&svg_visible).matches("<line ").count(), 4);
     }
 }

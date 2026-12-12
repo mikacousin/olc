@@ -1181,6 +1181,8 @@ pub mod zmq {
         #[serde(default)]
         name: String,
         #[serde(default)]
+        layer: String,
+        #[serde(default)]
         color: [f32; 3],
         #[serde(default)]
         material: Option<viz_core::SceneryMaterial>,
@@ -1257,6 +1259,7 @@ pub mod zmq {
             let indices = read_u32s(&mut pos, i_cnt)?;
             meshes.push(viz_core::SceneryMesh {
                 name: meta.name,
+                layer: meta.layer,
                 color: meta.color,
                 material: meta.material,
                 vertices,
@@ -1888,7 +1891,7 @@ pub mod zmq {
 
         #[test]
         fn decode_scenery_bin_roundtrips_meshes() {
-            let meta = br#"{"name":"Stage","color":[0.5,0.6,0.7]}"#;
+            let meta = br#"{"name":"DRAPERIE","layer":"mvr_draperie","color":[0.13,0.13,0.13]}"#;
             let mut buf = Vec::new();
             buf.extend_from_slice(b"OLCS");
             buf.extend_from_slice(&1u32.to_le_bytes());
@@ -1914,7 +1917,9 @@ pub mod zmq {
 
             let meshes = decode_scenery_bin(&buf).expect("valid OLCS payload");
             assert_eq!(meshes.len(), 1);
-            assert_eq!(meshes[0].name, "Stage");
+            assert_eq!(meshes[0].name, "DRAPERIE");
+            assert_eq!(meshes[0].layer, "mvr_draperie");
+            assert_eq!(meshes[0].effective_layer(), "mvr_draperie");
             assert_eq!(meshes[0].vertices.len(), 3);
             assert_eq!(meshes[0].normals.len(), 3);
             assert_eq!(meshes[0].indices, vec![0, 1, 2]);
