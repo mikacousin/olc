@@ -61,6 +61,7 @@ pub struct BeamVertex {
     pub alpha: f32,
     pub gobo_uv: [f32; 3],  // cos(theta1), sin(theta1), gobo1_layer
     pub gobo2_uv: [f32; 3], // cos(theta2), sin(theta2), gobo2_layer
+    pub light_idx: f32,     // shadow map array layer (0..63), or -1.0 if unshadowed
 }
 
 fn mat4_scale(sx: f32, sy: f32, sz: f32) -> Mat4 {
@@ -816,6 +817,7 @@ pub fn build_beams_mesh(
     models: &HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>,
     quality: FixtureModelQuality,
     gobo_layer_fn: impl Fn(&GoboWheelState) -> u32,
+    light_slot_fn: impl Fn(usize, usize) -> i32,
 ) -> Vec<BeamVertex> {
     if fog_density <= 0.005 {
         return Vec::new();
@@ -823,7 +825,7 @@ pub fn build_beams_mesh(
     let sides = 20usize;
     let mut verts = Vec::with_capacity(fixtures.len() * sides * 6);
 
-    for f in fixtures {
+    for (fi, f) in fixtures.iter().enumerate() {
         if f.intensity <= 0.005 {
             continue;
         }
@@ -891,10 +893,11 @@ pub fn build_beams_mesh(
                     let p01 = xform_point(m, [cx + c0 * cell_r1, s0 * cell_r1, cell_z1]);
                     let p11 = xform_point(m, [cx + c1 * cell_r1, s1 * cell_r1, cell_z1]);
                     let uv0 = [0.0, 0.0, 0.0];
-                    let v00 = BeamVertex { pos: p00, normal: n0, color: f.color, alpha: cell_alpha0, gobo_uv: uv0, gobo2_uv: uv0 };
-                    let v10 = BeamVertex { pos: p10, normal: n1, color: f.color, alpha: cell_alpha0, gobo_uv: uv0, gobo2_uv: uv0 };
-                    let v01 = BeamVertex { pos: p01, normal: n0, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv0 };
-                    let v11 = BeamVertex { pos: p11, normal: n1, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv0 };
+                    let lidx = light_slot_fn(fi, c_idx / 2) as f32;
+                    let v00 = BeamVertex { pos: p00, normal: n0, color: f.color, alpha: cell_alpha0, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
+                    let v10 = BeamVertex { pos: p10, normal: n1, color: f.color, alpha: cell_alpha0, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
+                    let v01 = BeamVertex { pos: p01, normal: n0, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
+                    let v11 = BeamVertex { pos: p11, normal: n1, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
                     verts.push(v00);
                     verts.push(v01);
                     verts.push(v11);
@@ -955,10 +958,11 @@ pub fn build_beams_mesh(
                 let p01 = xform_point(cm, far[i]);
                 let p11 = xform_point(cm, far[j]);
                 let n = normalize3(cross3(sub3(p01, p00), sub3(p10, p00)));
-                let v00 = BeamVertex { pos: p00, normal: n, color: f.color, alpha: edge_alpha[i], gobo_uv: uv0, gobo2_uv: uv0 };
-                let v10 = BeamVertex { pos: p10, normal: n, color: f.color, alpha: edge_alpha[j], gobo_uv: uv0, gobo2_uv: uv0 };
-                let v01 = BeamVertex { pos: p01, normal: n, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv0 };
-                let v11 = BeamVertex { pos: p11, normal: n, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv0 };
+                let lidx = light_slot_fn(fi, 0) as f32;
+                let v00 = BeamVertex { pos: p00, normal: n, color: f.color, alpha: edge_alpha[i], gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
+                let v10 = BeamVertex { pos: p10, normal: n, color: f.color, alpha: edge_alpha[j], gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
+                let v01 = BeamVertex { pos: p01, normal: n, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
+                let v11 = BeamVertex { pos: p11, normal: n, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
                 verts.push(v00);
                 verts.push(v01);
                 verts.push(v11);
@@ -1020,10 +1024,11 @@ pub fn build_beams_mesh(
             let uv1 = [c1 * rot1_c - s1 * rot1_s, c1 * rot1_s + s1 * rot1_c, gobo_layer1];
             let uv2_0 = [c0 * rot2_c - s0 * rot2_s, c0 * rot2_s + s0 * rot2_c, gobo_layer2];
             let uv2_1 = [c1 * rot2_c - s1 * rot2_s, c1 * rot2_s + s1 * rot2_c, gobo_layer2];
-            let v00 = BeamVertex { pos: p00, normal: n0, color: f.color, alpha: alpha0, gobo_uv: uv0, gobo2_uv: uv2_0 };
-            let v10 = BeamVertex { pos: p10, normal: n1, color: f.color, alpha: alpha0, gobo_uv: uv1, gobo2_uv: uv2_1 };
-            let v01 = BeamVertex { pos: p01, normal: n0, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv2_0 };
-            let v11 = BeamVertex { pos: p11, normal: n1, color: f.color, alpha: alpha1, gobo_uv: uv1, gobo2_uv: uv2_1 };
+            let lidx = light_slot_fn(fi, 0) as f32;
+            let v00 = BeamVertex { pos: p00, normal: n0, color: f.color, alpha: alpha0, gobo_uv: uv0, gobo2_uv: uv2_0, light_idx: lidx };
+            let v10 = BeamVertex { pos: p10, normal: n1, color: f.color, alpha: alpha0, gobo_uv: uv1, gobo2_uv: uv2_1, light_idx: lidx };
+            let v01 = BeamVertex { pos: p01, normal: n0, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv2_0, light_idx: lidx };
+            let v11 = BeamVertex { pos: p11, normal: n1, color: f.color, alpha: alpha1, gobo_uv: uv1, gobo2_uv: uv2_1, light_idx: lidx };
 
             verts.push(v00);
             verts.push(v01);
@@ -1302,6 +1307,7 @@ mod tests {
             &models,
             FixtureModelQuality::Procedural,
             |_| 0,
+            |fi, _| fi as i32,
         );
         let max_x0 = beam0.iter().map(|v| v.pos[0].abs()).fold(0.0f32, f32::max);
         let max_y0 = beam0.iter().map(|v| v.pos[1].abs()).fold(0.0f32, f32::max);
@@ -1320,6 +1326,7 @@ mod tests {
             &models,
             FixtureModelQuality::Procedural,
             |_| 0,
+            |fi, _| fi as i32,
         );
         let max_x90 = beam90.iter().map(|v| v.pos[0].abs()).fold(0.0f32, f32::max);
         let max_y90 = beam90.iter().map(|v| v.pos[1].abs()).fold(0.0f32, f32::max);
@@ -1376,14 +1383,14 @@ mod tests {
             rotation: 0.0,
         };
         assert!(prof.shutters.is_active());
-        let half = build_beams_mesh(&[prof.clone()], 0.5, &models, FixtureModelQuality::Procedural, |_| 0);
+        let half = build_beams_mesh(&[prof.clone()], 0.5, &models, FixtureModelQuality::Procedural, |_| 0, |_, _| 0);
         assert!(!half.is_empty());
         let max_y = half.iter().map(|v| v.pos[1]).fold(f32::NEG_INFINITY, f32::max);
         assert!(max_y < 0.02, "50% top shutter should clip +Y half of beam, got max_y={max_y}");
 
         // Top blade inserted 100% -> beam completely blocked
         prof.shutters.blades[0][0] = 1.0;
-        let blocked = build_beams_mesh(&[prof], 0.5, &models, FixtureModelQuality::Procedural, |_| 0);
+        let blocked = build_beams_mesh(&[prof], 0.5, &models, FixtureModelQuality::Procedural, |_| 0, |_, _| 0);
         assert!(blocked.is_empty(), "100% shutter should eliminate volumetric beam");
     }
 
@@ -1398,7 +1405,9 @@ mod tests {
         bar.beam_angle_deg = 25.0;
 
         let models = HashMap::new();
-        let verts = build_beams_mesh(&[bar], 0.5, &models, FixtureModelQuality::Procedural, |_| 0);
+        let verts = build_beams_mesh(&[bar], 0.5, &models, FixtureModelQuality::Procedural, |_| 0, |_, sub| sub as i32);
+        assert_eq!(std::mem::size_of::<BeamVertex>(), 68);
+        assert!(verts.iter().any(|v| (v.light_idx - 3.0).abs() < 1e-4));
         // 8 cells × 12 sides × 6 verts = 576 vertices
         assert_eq!(verts.len(), 8 * 12 * 6);
         // Near-emitter vertices (z close to 5.0) should span at least ±0.42 m along X
@@ -1449,7 +1458,8 @@ mod tests {
         cyc.beam_ratio = 1.5;
 
         let models = HashMap::new();
-        let verts = build_beams_mesh(&[cyc], 0.5, &models, FixtureModelQuality::Procedural, |_| 0);
+        let verts = build_beams_mesh(&[cyc], 0.5, &models, FixtureModelQuality::Procedural, |_| 0, |_, _| 2);
+        assert!(verts.iter().all(|v| (v.light_idx - 2.0).abs() < 1e-4));
         // 4 rectangular pyramid faces × 6 verts = 24 vertices
         assert_eq!(verts.len(), 24);
         // Far plane (z near 0) is asymmetric along Y: |min_y| (soft edge) > max_y (sharp edge)

@@ -676,6 +676,33 @@ struct SceneUniform {
 @group(0) @binding(0) var<uniform> u_scene: SceneUniform;
 @group(0) @binding(1) var t_gobos: texture_2d_array<f32>;
 @group(0) @binding(2) var s_gobos: sampler;
+@group(0) @binding(3) var<storage, read> u_shadow_vps: array<mat4x4<f32>>;
+@group(0) @binding(4) var t_shadows: texture_depth_2d_array;
+@group(0) @binding(5) var s_shadows: sampler_comparison;
+
+fn sample_beam_shadow(light_idx: i32, world_pos: vec3<f32>) -> f32 {
+    if (u_scene.cam_eye.w < 0.5 || light_idx < 0) {
+        return 1.0;
+    }
+    let clip = u_shadow_vps[u32(light_idx)] * vec4<f32>(world_pos, 1.0);
+    if (clip.w <= 0.001) {
+        return 1.0;
+    }
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
+        return 1.0;
+    }
+    let dim = vec2<f32>(textureDimensions(t_shadows));
+    let texel = 1.0 / max(dim, vec2<f32>(1.0));
+    let depth = ndc.z - 0.0015;
+    var vis = textureSampleCompareLevel(t_shadows, s_shadows, uv, light_idx, depth) * 0.4;
+    vis = vis + textureSampleCompareLevel(t_shadows, s_shadows, uv + vec2<f32>(texel.x, 0.0), light_idx, depth) * 0.15;
+    vis = vis + textureSampleCompareLevel(t_shadows, s_shadows, uv - vec2<f32>(texel.x, 0.0), light_idx, depth) * 0.15;
+    vis = vis + textureSampleCompareLevel(t_shadows, s_shadows, uv + vec2<f32>(0.0, texel.y), light_idx, depth) * 0.15;
+    vis = vis + textureSampleCompareLevel(t_shadows, s_shadows, uv - vec2<f32>(0.0, texel.y), light_idx, depth) * 0.15;
+    return vis;
+}
 
 struct VsIn {
     @location(0) pos: vec3<f32>,
@@ -684,6 +711,7 @@ struct VsIn {
     @location(3) alpha: f32,
     @location(4) gobo_uv: vec3<f32>,
     @location(5) gobo2_uv: vec3<f32>,
+    @location(6) light_idx: f32,
 };
 
 struct VsOut {
@@ -694,6 +722,7 @@ struct VsOut {
     @location(3) alpha: f32,
     @location(4) gobo_uv: vec3<f32>,
     @location(5) gobo2_uv: vec3<f32>,
+    @location(6) @interpolate(flat) light_idx: f32,
 };
 
 @vertex
@@ -706,6 +735,7 @@ fn vs_main(in: VsIn) -> VsOut {
     out.alpha = in.alpha;
     out.gobo_uv = in.gobo_uv;
     out.gobo2_uv = in.gobo2_uv;
+    out.light_idx = in.light_idx;
     return out;
 }
 
@@ -729,7 +759,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
         streak = 0.25 + 0.75 * sample_m;
     }
-    let rgb = in.color * in.alpha * edge * streak * 0.52;
+    let lidx = select(-1, i32(in.light_idx + 0.5), in.light_idx >= -0.5);
+    let beam_vis = sample_beam_shadow(lidx, in.world_pos);
+    let rgb = in.color * in.alpha * edge * streak * beam_vis * 0.52;
     return vec4<f32>(rgb, 1.0);
 }
 "#;
@@ -806,6 +838,7 @@ struct GpuResources {
     gobo_view: wgpu::TextureView,
     gobo_sampler: wgpu::Sampler,
     fixture_bind_group: wgpu::BindGroup,
+    beam_bgl: wgpu::BindGroupLayout,
     beam_bind_group: wgpu::BindGroup,
     gobo_tex: wgpu::Texture,
     gobo_layers: HashMap<String, u32>,
@@ -1352,26 +1385,44 @@ impl GpuResources {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
             ],
         });
-        let beam_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("viz_beam_bg"),
-            layout: &beam_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&gobo_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&gobo_sampler),
-                },
-            ],
-        });
+        let beam_bind_group = Self::create_beam_bind_group(
+            device,
+            &beam_bgl,
+            &uniform_buf,
+            &gobo_view,
+            &gobo_sampler,
+            &shadow_vps_buf,
+            &shadow_array_view,
+            &shadow_sampler,
+        );
         let beam_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("viz_beam_layout"),
             bind_group_layouts: &[Some(&beam_bgl)],
@@ -1415,6 +1466,11 @@ impl GpuResources {
                     offset: 52,
                     shader_location: 5,
                     format: wgpu::VertexFormat::Float32x3,
+                },
+                wgpu::VertexAttribute {
+                    offset: 64,
+                    shader_location: 6,
+                    format: wgpu::VertexFormat::Float32,
                 },
             ],
         };
@@ -1554,6 +1610,7 @@ impl GpuResources {
             gobo_view,
             gobo_sampler,
             fixture_bind_group,
+            beam_bgl,
             beam_bind_group,
             gobo_tex,
             gobo_layers: HashMap::new(),
@@ -1665,6 +1722,49 @@ impl GpuResources {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn create_beam_bind_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        uniform_buf: &wgpu::Buffer,
+        gobo_view: &wgpu::TextureView,
+        gobo_sampler: &wgpu::Sampler,
+        shadow_vps_buf: &wgpu::Buffer,
+        shadow_array_view: &wgpu::TextureView,
+        shadow_sampler: &wgpu::Sampler,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("viz_beam_bg"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(gobo_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(gobo_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: shadow_vps_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(shadow_array_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(shadow_sampler),
+                },
+            ],
+        })
+    }
+
     fn ensure_shadow_res(&mut self, device: &wgpu::Device, target_res: u32) {
         if target_res == 0 || self.shadow_res == target_res {
             return;
@@ -1682,6 +1782,16 @@ impl GpuResources {
             &self.gobo_view,
             &self.gobo_sampler,
             &self.shutters_buf,
+            &self.shadow_vps_buf,
+            &array_view,
+            &self.shadow_sampler,
+        );
+        self.beam_bind_group = Self::create_beam_bind_group(
+            device,
+            &self.beam_bgl,
+            &self.uniform_buf,
+            &self.gobo_view,
+            &self.gobo_sampler,
             &self.shadow_vps_buf,
             &array_view,
             &self.shadow_sampler,
@@ -1846,7 +1956,8 @@ impl egui_wgpu::CallbackTrait for StageCallback {
         let mut lights = Vec::with_capacity(MAX_LIGHTS);
         let mut shutters = Vec::with_capacity(MAX_LIGHTS);
         let mut shadow_vps: Vec<[[f32; 4]; 4]> = Vec::with_capacity(MAX_LIGHTS);
-        for f in self.scene.fixtures.iter().take(MAX_LIGHTS) {
+        let mut fixture_shadow_slots: Vec<(i32, usize)> = vec![(-1, 0); self.scene.fixtures.len()];
+        for (fi, f) in self.scene.fixtures.iter().take(MAX_LIGHTS).enumerate() {
             if f.intensity <= 0.005 {
                 continue;
             }
@@ -1884,10 +1995,13 @@ impl egui_wgpu::CallbackTrait for StageCallback {
             );
             if f.shape == viz_core::FixtureShape::LedBar {
                 // Emit 4 linear sub-spots along the 1 m bar for a realistic linear floor/wall wash
+                let base_slot = lights.len() as i32;
+                let mut emitted = 0usize;
                 for off in [-0.36f32, -0.12, 0.12, 0.36] {
                     if lights.len() >= MAX_LIGHTS {
                         break;
                     }
+                    emitted += 1;
                     let px = beam_origin[0] + right0[0] * off;
                     let py = beam_origin[1] + right0[1] * off;
                     let pz = beam_origin[2] + right0[2] * off;
@@ -1912,7 +2026,11 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                         45.0,
                     ));
                 }
+                if emitted > 0 {
+                    fixture_shadow_slots[fi] = (base_slot, emitted);
+                }
             } else if lights.len() < MAX_LIGHTS {
+                fixture_shadow_slots[fi] = (lights.len() as i32, 1);
                 let cyc_flag = if f.shape == viz_core::FixtureShape::Cyc { 1.0 } else { 0.0 };
                 lights.push(SpotLightGpu {
                     pos_intensity: [
@@ -2303,6 +2421,14 @@ impl egui_wgpu::CallbackTrait for StageCallback {
             &self.scene.fixture_models,
             self.scene.model_quality,
             |g| res.resolve_gobo_layer(g),
+            |fi, sub| {
+                let (base, cnt) = fixture_shadow_slots.get(fi).copied().unwrap_or((-1, 0));
+                if base < 0 || cnt == 0 {
+                    -1
+                } else {
+                    base + (sub.min(cnt - 1) as i32)
+                }
+            },
         );
         res.beam_vcount = beam_verts.len() as u32;
         if !beam_verts.is_empty() {
