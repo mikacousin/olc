@@ -416,6 +416,7 @@ class CoreApplication(EventDispatcher):
                 plot_fixtures=getattr(self.lightshow, "plot_fixtures", ()),
                 catalog=catalog,
                 lighting_pipes=getattr(self.lightshow, "lighting_pipes", ()),
+                draperies=getattr(self.lightshow, "draperies", ()),
                 plan_layers=getattr(self.lightshow, "plan_layers", ()),
                 plan_underlay=getattr(self.lightshow, "plan_underlay", None),
             )
@@ -635,6 +636,15 @@ class CoreApplication(EventDispatcher):
         if cmd == "pipe_delete":
             return self._run_viz_action(lambda: self._viz_pipe_delete(payload))
 
+        if cmd == "drapery_add":
+            return self._run_viz_action(lambda: self._viz_drapery_add(payload))
+
+        if cmd == "drapery_update":
+            return self._run_viz_action(lambda: self._viz_drapery_update(payload))
+
+        if cmd == "drapery_delete":
+            return self._run_viz_action(lambda: self._viz_drapery_delete(payload))
+
         if cmd == "layer_upsert":
             return self._run_viz_action(lambda: self._viz_layer_upsert(payload))
 
@@ -785,6 +795,105 @@ class CoreApplication(EventDispatcher):
         self.publish_patch()
         return {"ok": True}
 
+    def _viz_drapery_add(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
+        """Add a parametric drapery / soft good to ``lightshow.draperies``."""
+        from olc.show.lightshow import (  # pylint: disable=import-outside-toplevel
+            DRAPERY_KINDS,
+            Drapery,
+        )
+
+        x1 = float(payload.get("x1", -4.0))
+        y1 = float(payload.get("y1", 0.0))
+        x2 = float(payload.get("x2", 4.0))
+        y2 = float(payload.get("y2", 0.0))
+        seg_len = ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5
+        if seg_len < 0.2:
+            x1, x2 = x1 - 1.0, x1 + 1.0
+        raw_kind = str(payload.get("kind") or "curtain").strip().lower()
+        kind = raw_kind if raw_kind in DRAPERY_KINDS else "curtain"
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            name = f"{kind.capitalize()} {len(self.lightshow.draperies) + 1}"
+        drapery = Drapery(
+            name=name,
+            kind=kind,
+            x1=x1,
+            y1=y1,
+            x2=x2,
+            y2=y2,
+            z_top=max(0.0, float(payload.get("z_top", 7.0))),
+            height=max(0.1, float(payload.get("height", 7.0))),
+            pleated=bool(payload.get("pleated", True)),
+            pleat_depth=max(0.0, min(0.5, float(payload.get("pleat_depth", 0.12)))),
+            opening=max(0.0, min(1.0, float(payload.get("opening", 0.0)))),
+            color=str(payload.get("color") or "#141418"),
+            opacity=max(0.05, min(1.0, float(payload.get("opacity", 1.0)))),
+            layer=str(payload.get("layer") or ""),
+        )
+        self.lightshow.draperies.append(drapery)
+        self.lightshow.set_modified()
+        self.publish_patch()
+        return {"ok": True, "uid": drapery.uid}
+
+    def _viz_drapery_update(
+        self, payload: dict[str, typing.Any]
+    ) -> dict[str, typing.Any]:
+        """Update properties of a parametric drapery in ``lightshow.draperies``."""
+        from olc.show.lightshow import (  # pylint: disable=import-outside-toplevel
+            DRAPERY_KINDS,
+        )
+
+        uid = str(payload.get("uid") or "")
+        drapery = next((d for d in self.lightshow.draperies if d.uid == uid), None)
+        if drapery is None:
+            return {"ok": False, "error": f"Unknown drapery: {uid}"}
+        if "name" in payload and payload["name"] is not None:
+            new_name = str(payload["name"]).strip()
+            if new_name:
+                drapery.name = new_name
+        if "kind" in payload and payload["kind"] is not None:
+            raw_kind = str(payload["kind"]).strip().lower()
+            if raw_kind in DRAPERY_KINDS:
+                drapery.kind = raw_kind
+        for coord in ("x1", "y1", "x2", "y2"):
+            if coord in payload and payload[coord] is not None:
+                setattr(drapery, coord, float(payload[coord]))
+        if "z_top" in payload and payload["z_top"] is not None:
+            drapery.z_top = max(0.0, float(payload["z_top"]))
+        if "height" in payload and payload["height"] is not None:
+            drapery.height = max(0.1, float(payload["height"]))
+        if "pleated" in payload and payload["pleated"] is not None:
+            drapery.pleated = bool(payload["pleated"])
+        if "pleat_depth" in payload and payload["pleat_depth"] is not None:
+            drapery.pleat_depth = max(0.0, min(0.5, float(payload["pleat_depth"])))
+        if "opening" in payload and payload["opening"] is not None:
+            drapery.opening = max(0.0, min(1.0, float(payload["opening"])))
+        if "color" in payload and payload["color"] is not None:
+            new_color = str(payload["color"]).strip()
+            if new_color:
+                drapery.color = new_color
+        if "opacity" in payload and payload["opacity"] is not None:
+            drapery.opacity = max(0.05, min(1.0, float(payload["opacity"])))
+        if "layer" in payload and payload["layer"] is not None:
+            drapery.layer = str(payload["layer"]).strip()
+        if bool(payload.get("commit", True)):
+            self.lightshow.set_modified()
+        self.publish_patch()
+        return {"ok": True}
+
+    def _viz_drapery_delete(
+        self, payload: dict[str, typing.Any]
+    ) -> dict[str, typing.Any]:
+        """Remove a parametric drapery from ``lightshow.draperies``."""
+        uid = str(payload.get("uid") or "")
+        before = len(self.lightshow.draperies)
+        self.lightshow.draperies = [d for d in self.lightshow.draperies if d.uid != uid]
+        if len(self.lightshow.draperies) == before:
+            return {"ok": False, "error": f"Unknown drapery: {uid}"}
+        self.lightshow.set_modified()
+        self.publish_patch()
+        return {"ok": True}
+
     def _viz_layer_upsert(
         self, payload: dict[str, typing.Any]
     ) -> dict[str, typing.Any]:
@@ -846,6 +955,9 @@ class CoreApplication(EventDispatcher):
         for pipe in self.lightshow.lighting_pipes:
             if pipe.layer == layer_id:
                 pipe.layer = ""
+        for drapery in self.lightshow.draperies:
+            if drapery.layer == layer_id:
+                drapery.layer = ""
         self.lightshow.set_modified()
         self.publish_patch()
         return {"ok": True}

@@ -303,6 +303,80 @@ class LightingPipe:
         )
 
 
+DRAPERY_KINDS: tuple[str, ...] = ("curtain", "leg", "border", "cyc", "scrim")
+
+
+@dataclass
+class Drapery:
+    """Parametric theatrical drapery / soft good (leg, border, curtain, cyc, scrim).
+
+    Endpoints are `(x1, y1)` and `(x2, y2)` in stage meters, hung at `z_top`
+    with drop `height`.
+    """
+
+    uid: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+    name: str = "Drapery"
+    kind: str = "curtain"
+    x1: float = -4.0
+    y1: float = 0.0
+    x2: float = 4.0
+    y2: float = 0.0
+    z_top: float = 7.0
+    height: float = 7.0
+    pleated: bool = True
+    pleat_depth: float = 0.12
+    opening: float = 0.0
+    color: str = "#141418"
+    opacity: float = 1.0
+    layer: str = ""
+
+    def to_dict(self) -> dict[str, typing.Any]:
+        """Serialize drapery to a JSON-compatible dictionary."""
+        kind = self.kind if self.kind in DRAPERY_KINDS else "curtain"
+        out: dict[str, typing.Any] = {
+            "uid": self.uid,
+            "name": self.name,
+            "kind": kind,
+            "x1": float(self.x1),
+            "y1": float(self.y1),
+            "x2": float(self.x2),
+            "y2": float(self.y2),
+            "z_top": max(0.0, float(self.z_top)),
+            "height": max(0.1, float(self.height)),
+            "pleated": bool(self.pleated),
+            "pleat_depth": max(0.0, min(0.5, float(self.pleat_depth))),
+            "opening": max(0.0, min(1.0, float(self.opening))),
+            "color": str(self.color or "#141418"),
+            "opacity": max(0.05, min(1.0, float(self.opacity))),
+        }
+        if self.layer:
+            out["layer"] = str(self.layer)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: dict[str, typing.Any]) -> Drapery:
+        """Deserialize drapery from a dictionary."""
+        raw_kind = str(data.get("kind", "curtain")).strip().lower()
+        kind = raw_kind if raw_kind in DRAPERY_KINDS else "curtain"
+        return cls(
+            uid=str(data.get("uid") or uuid.uuid4().hex[:8]),
+            name=str(data.get("name") or "Drapery"),
+            kind=kind,
+            x1=float(data.get("x1", -4.0)),
+            y1=float(data.get("y1", 0.0)),
+            x2=float(data.get("x2", 4.0)),
+            y2=float(data.get("y2", 0.0)),
+            z_top=max(0.0, float(data.get("z_top", 7.0))),
+            height=max(0.1, float(data.get("height", 7.0))),
+            pleated=bool(data.get("pleated", True)),
+            pleat_depth=max(0.0, min(0.5, float(data.get("pleat_depth", 0.12)))),
+            opening=max(0.0, min(1.0, float(data.get("opening", 0.0)))),
+            color=str(data.get("color") or "#141418"),
+            opacity=max(0.05, min(1.0, float(data.get("opacity", 1.0)))),
+            layer=str(data.get("layer", "")),
+        )
+
+
 @dataclass
 class PlanLayer:
     """Design layer for organizing 2D plan elements."""
@@ -368,6 +442,7 @@ def default_plan_layers() -> list[PlanLayer]:
         PlanLayer("underlay", "Underlay", "visible", True, True, 0.7, 0.0, 0, True),
         PlanLayer("stage", "Stage & Grid", "visible", True, True, 1.0, 0.0, 10, True),
         PlanLayer("scenery", "Scenery", "visible", True, True, 1.0, 0.0, 20, True),
+        PlanLayer("drapery", "Drapery", "visible", False, True, 1.0, 7.0, 25, True),
         PlanLayer(
             "rigging", "Rigging / Pipes", "visible", False, True, 1.0, 6.0, 30, True
         ),
@@ -476,6 +551,7 @@ class LightShow(ShowFile):
     scenery: list[dict[str, typing.Any]]
     plot_fixtures: list[PlotFixture]
     lighting_pipes: list[LightingPipe]
+    draperies: list[Drapery]
     plan_layers: list[PlanLayer]
     plan_underlay: PlanUnderlay | None
     title: str
@@ -489,6 +565,7 @@ class LightShow(ShowFile):
         self.scenery = []
         self.plot_fixtures = []
         self.lighting_pipes = []
+        self.draperies = []
         self.plan_layers = []
         self.plan_underlay = None
         self.title = ""
@@ -591,6 +668,7 @@ class LightShow(ShowFile):
         self.scenery = []
         self.plot_fixtures = []
         self.lighting_pipes = []
+        self.draperies = []
         self.plan_layers = []
         self.plan_underlay = None
         self.fixture_library = populate_builtin_library()

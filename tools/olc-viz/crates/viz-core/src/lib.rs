@@ -874,6 +874,7 @@ impl SceneryMesh {
 pub const LAYER_UNDERLAY: &str = "underlay";
 pub const LAYER_STAGE: &str = "stage";
 pub const LAYER_SCENERY: &str = "scenery";
+pub const LAYER_DRAPERY: &str = "drapery";
 pub const LAYER_RIGGING: &str = "rigging";
 pub const LAYER_LIGHTING: &str = "lighting";
 pub const LAYER_ANNOTATIONS: &str = "annotations";
@@ -1070,6 +1071,17 @@ pub fn default_plan_layers() -> Vec<PlanLayer> {
             builtin: true,
         },
         PlanLayer {
+            id: LAYER_DRAPERY.to_string(),
+            name: "Drapery".to_string(),
+            visibility: LayerVisibility::Visible,
+            locked: false,
+            printable: true,
+            opacity: 1.0,
+            default_z: Some(7.0),
+            order: 25,
+            builtin: true,
+        },
+        PlanLayer {
             id: LAYER_RIGGING.to_string(),
             name: "Rigging / Pipes".to_string(),
             visibility: LayerVisibility::Visible,
@@ -1107,6 +1119,93 @@ pub fn default_plan_layers() -> Vec<PlanLayer> {
 
 fn default_pipe_diameter() -> f32 {
     0.05
+}
+
+fn default_drapery_z_top() -> f32 {
+    7.0
+}
+
+fn default_drapery_height() -> f32 {
+    7.0
+}
+
+fn default_drapery_pleated() -> bool {
+    true
+}
+
+fn default_drapery_pleat_depth() -> f32 {
+    0.12
+}
+
+fn default_drapery_color() -> String {
+    "#141418".to_string()
+}
+
+fn default_drapery_opacity() -> f32 {
+    1.0
+}
+
+/// Kind of parametric theatrical drapery / soft good.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraperyKind {
+    #[default]
+    Curtain,
+    Leg,
+    Border,
+    Cyc,
+    Scrim,
+}
+
+/// Parametric theatrical drapery / soft good (leg, border, curtain, cyc, scrim).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Drapery {
+    pub uid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub kind: DraperyKind,
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+    #[serde(default = "default_drapery_z_top")]
+    pub z_top: f32,
+    #[serde(default = "default_drapery_height")]
+    pub height: f32,
+    #[serde(default = "default_drapery_pleated")]
+    pub pleated: bool,
+    #[serde(default = "default_drapery_pleat_depth")]
+    pub pleat_depth: f32,
+    #[serde(default)]
+    pub opening: f32,
+    #[serde(default = "default_drapery_color")]
+    pub color: String,
+    #[serde(default = "default_drapery_opacity")]
+    pub opacity: f32,
+    #[serde(default)]
+    pub layer: String,
+}
+
+impl Drapery {
+    /// Effective layer ID (empty falls back to `LAYER_DRAPERY`).
+    pub fn effective_layer(&self) -> &str {
+        if self.layer.is_empty() {
+            LAYER_DRAPERY
+        } else {
+            &self.layer
+        }
+    }
+
+    /// Bottom elevation in meters (`(z_top - height).max(0.0)`).
+    pub fn z_bottom(&self) -> f32 {
+        (self.z_top - self.height).max(0.0)
+    }
+
+    /// Horizontal plan length in meters.
+    pub fn length(&self) -> f32 {
+        (self.x2 - self.x1).hypot(self.y2 - self.y1)
+    }
 }
 
 /// Explicit lighting pipe / truss segment stored in the show.
@@ -1287,6 +1386,8 @@ pub struct Patch {
     pub catalog: Vec<CatalogEntry>,
     #[serde(default)]
     pub pipes: Vec<LightingPipe>,
+    #[serde(default)]
+    pub draperies: Vec<Drapery>,
     #[serde(default)]
     pub layers: Vec<PlanLayer>,
     #[serde(default)]
@@ -1692,9 +1793,10 @@ mod tests {
     fn patch_effective_layers_fills_defaults_and_sorts_by_order() {
         let mut p = Patch::default();
         let defs = p.effective_layers();
-        assert_eq!(defs.len(), 6);
+        assert_eq!(defs.len(), 7);
         assert_eq!(defs[0].id, LAYER_UNDERLAY);
-        assert_eq!(defs[5].id, LAYER_ANNOTATIONS);
+        assert_eq!(defs[3].id, LAYER_DRAPERY);
+        assert_eq!(defs[6].id, LAYER_ANNOTATIONS);
 
         p.layers.push(PlanLayer {
             id: "floor".into(),
@@ -1708,11 +1810,26 @@ mod tests {
             builtin: false,
         });
         let merged = p.effective_layers();
-        assert_eq!(merged.len(), 7);
+        assert_eq!(merged.len(), 8);
         let floor_idx = merged.iter().position(|l| l.id == "floor").unwrap();
         let rig_idx = merged.iter().position(|l| l.id == LAYER_RIGGING).unwrap();
         let light_idx = merged.iter().position(|l| l.id == LAYER_LIGHTING).unwrap();
         assert!(rig_idx < floor_idx && floor_idx < light_idx);
+    }
+
+    #[test]
+    fn drapery_helpers_and_defaults() {
+        let d: Drapery = serde_json::from_str(
+            r#"{"uid":"d1","name":"Pendrillon J1","kind":"leg","x1":-6.0,"y1":1.0,"x2":-4.0,"y2":1.0}"#,
+        )
+        .unwrap();
+        assert_eq!(d.kind, DraperyKind::Leg);
+        assert_eq!(d.effective_layer(), LAYER_DRAPERY);
+        assert!((d.length() - 2.0).abs() < 1e-5);
+        assert!((d.z_top - 7.0).abs() < 1e-5);
+        assert!((d.z_bottom() - 0.0).abs() < 1e-5);
+        assert!(d.pleated);
+        assert_eq!(d.color, "#141418");
     }
 
     #[test]

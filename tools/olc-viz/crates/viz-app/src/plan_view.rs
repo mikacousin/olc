@@ -5696,6 +5696,7 @@ mod tests {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            draperies: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![f1.clone(), f2],

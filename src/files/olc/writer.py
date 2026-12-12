@@ -58,6 +58,7 @@ class OlcWriter(WriteFile):
         self._stage()
         self._plot_fixtures()
         self._lighting_pipes()
+        self._draperies()
         self._plan_layers()
         self._plan_underlay()
         self._curves()
@@ -112,6 +113,11 @@ class OlcWriter(WriteFile):
         pipes = getattr(self.lightshow, "lighting_pipes", None)
         if pipes:
             self.data["lighting_pipes"] = [p.to_dict() for p in pipes]
+
+    def _draperies(self) -> None:
+        draperies = getattr(self.lightshow, "draperies", None)
+        if draperies:
+            self.data["draperies"] = [d.to_dict() for d in draperies]
 
     def _plan_layers(self) -> None:
         layers = getattr(self.lightshow, "plan_layers", None)

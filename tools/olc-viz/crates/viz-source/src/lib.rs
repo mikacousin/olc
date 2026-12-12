@@ -142,6 +142,70 @@ pub enum VizCommand {
     PipeDelete {
         uid: String,
     },
+    /// Add a parametric drapery / soft good to the show.
+    DraperyAdd {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        kind: Option<viz_core::DraperyKind>,
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        z_top: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        height: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pleated: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pleat_depth: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        opening: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        opacity: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+    },
+    /// Update properties of a parametric drapery.
+    DraperyUpdate {
+        uid: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        kind: Option<viz_core::DraperyKind>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        x1: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        y1: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        x2: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        y2: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        z_top: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        height: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pleated: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pleat_depth: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        opening: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        opacity: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        commit: bool,
+    },
+    /// Delete a parametric drapery from the show.
+    DraperyDelete {
+        uid: String,
+    },
     /// Create or update a plan layer in the show.
     LayerUpsert {
         layer: viz_core::PlanLayer,
@@ -339,6 +403,11 @@ impl SharedState {
                     p.layer.clear();
                 }
             }
+            for d in &mut next.draperies {
+                if d.layer == id {
+                    d.layer.clear();
+                }
+            }
             s.patch = Arc::new(next);
         }
     }
@@ -360,6 +429,29 @@ impl SharedState {
             let mut next = (*s.patch).clone();
             if let Some(p) = next.pipes.iter_mut().find(|p| p.uid == uid) {
                 p.layer = layer.to_string();
+                s.patch = Arc::new(next);
+            }
+        }
+    }
+
+    /// Optimistically update a drapery locally so 2D/3D UI never snaps back while waiting for ZMQ.
+    pub fn apply_drapery_local(&self, updated: viz_core::Drapery) {
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            if let Some(d) = next.draperies.iter_mut().find(|d| d.uid == updated.uid) {
+                *d = updated;
+                s.patch = Arc::new(next);
+            }
+        }
+    }
+
+    /// Optimistically remove a drapery locally.
+    pub fn apply_drapery_delete_local(&self, uid: &str) {
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            let before = next.draperies.len();
+            next.draperies.retain(|d| d.uid != uid);
+            if next.draperies.len() != before {
                 s.patch = Arc::new(next);
             }
         }
@@ -553,6 +645,7 @@ impl SharedState {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            draperies: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![
@@ -905,6 +998,8 @@ pub mod zmq {
         #[serde(default)]
         lighting_pipes: Vec<viz_core::LightingPipe>,
         #[serde(default)]
+        draperies: Vec<viz_core::Drapery>,
+        #[serde(default)]
         layers: Vec<viz_core::PlanLayer>,
         #[serde(default)]
         underlay: Option<viz_core::PlanUnderlay>,
@@ -1127,6 +1222,7 @@ pub mod zmq {
             scenery_count: wire.scenery_count,
             catalog: wire.catalog,
             pipes: wire.lighting_pipes,
+            draperies: wire.draperies,
             layers: wire.layers,
             underlay: wire.underlay,
         })
@@ -1495,6 +1591,9 @@ pub mod zmq {
                                         | VizCommand::PipeAdd { .. }
                                         | VizCommand::PipeUpdate { .. }
                                         | VizCommand::PipeDelete { .. }
+                                        | VizCommand::DraperyAdd { .. }
+                                        | VizCommand::DraperyUpdate { .. }
+                                        | VizCommand::DraperyDelete { .. }
                                         | VizCommand::LayerUpsert { .. }
                                         | VizCommand::LayerDelete { .. }
                                         | VizCommand::UnderlaySet { .. }
@@ -1924,6 +2023,54 @@ pub mod zmq {
             assert_eq!(meshes[0].normals.len(), 3);
             assert_eq!(meshes[0].indices, vec![0, 1, 2]);
             assert!(decode_scenery_bin(b"BAD!").is_none());
+        }
+
+        #[test]
+        fn parse_draperies_and_serialize_drapery_commands() {
+            let raw = r##"{
+                "version": 9,
+                "devices": [],
+                "draperies": [{
+                    "uid": "dr1",
+                    "name": "Frise 1",
+                    "kind": "border",
+                    "x1": -6.0, "y1": 2.0, "x2": 6.0, "y2": 2.0,
+                    "z_top": 7.5, "height": 1.5,
+                    "pleated": true, "pleat_depth": 0.1,
+                    "opening": 0.0, "color": "#141418", "opacity": 1.0
+                }]
+            }"##;
+            let patch = parse_patch(raw.as_bytes()).expect("valid patch");
+            assert_eq!(patch.draperies.len(), 1);
+            assert_eq!(patch.draperies[0].uid, "dr1");
+            assert_eq!(patch.draperies[0].kind, viz_core::DraperyKind::Border);
+            assert_eq!(patch.draperies[0].effective_layer(), viz_core::LAYER_DRAPERY);
+
+            let add = serde_json::to_string(&VizCommand::DraperyAdd {
+                name: Some("Cyclo".into()),
+                kind: Some(viz_core::DraperyKind::Cyc),
+                x1: -7.0,
+                y1: 5.0,
+                x2: 7.0,
+                y2: 5.0,
+                z_top: Some(7.0),
+                height: Some(7.0),
+                pleated: Some(false),
+                pleat_depth: None,
+                opening: None,
+                color: Some("#e8e8ec".into()),
+                opacity: None,
+                layer: None,
+            })
+            .expect("serialize DraperyAdd");
+            assert!(add.contains("\"cmd\":\"drapery_add\""));
+            assert!(add.contains("\"kind\":\"cyc\""));
+
+            let del = serde_json::to_string(&VizCommand::DraperyDelete {
+                uid: "dr1".into(),
+            })
+            .expect("serialize DraperyDelete");
+            assert!(del.contains("\"cmd\":\"drapery_delete\""));
         }
     }
 }

@@ -1294,3 +1294,109 @@ def test_viz_plan_underlay_set_snapshot_and_olc_roundtrip() -> None:
     r_clr = app._handle_viz_command({"cmd": "underlay_set", "underlay": None})  # noqa: SLF001
     assert isinstance(r_clr, dict) and r_clr["ok"] is True
     assert app.lightshow.plan_underlay is None
+
+
+def test_viz_drapery_crud_layer_snapshot_and_olc_roundtrip() -> None:
+    """Built-in Drapery layer + Drapery CRUD + ZMQ snapshot + .olc round-trip."""
+    from olc.core.app import CoreApplication
+    from olc.files.olc.writer import OlcWriter
+    from olc.files.parsed_data import ParsedData
+    from olc.show.lightshow import default_plan_layers
+
+    # 1. Built-in Drapery layer is present at order 25 (between scenery 20 & rigging 30)
+    defs = {ly.id: ly for ly in default_plan_layers()}
+    assert "drapery" in defs
+    assert defs["drapery"].order == 25
+    assert defs["drapery"].locked is False
+    assert defs["drapery"].builtin is True
+
+    app = CoreApplication(settings=None)
+    # Create a custom user layer first
+    r_ly = app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "layer_upsert",
+            "layer": {"id": "masking", "name": "Masking", "order": 26},
+        }
+    )
+    assert isinstance(r_ly, dict) and r_ly["ok"] is True
+
+    # 2. Add drapery via ZMQ command
+    r_add = app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "drapery_add",
+            "name": "Pendrillon J1",
+            "kind": "leg",
+            "x1": -6.0,
+            "y1": 1.0,
+            "x2": -4.0,
+            "y2": 1.0,
+            "z_top": 7.5,
+            "height": 7.5,
+            "pleated": True,
+            "pleat_depth": 0.15,
+            "layer": "masking",
+        }
+    )
+    assert isinstance(r_add, dict) and r_add["ok"] is True
+    uid = r_add["uid"]
+    assert len(app.lightshow.draperies) == 1
+    assert app.lightshow.draperies[0].kind == "leg"
+
+    # 3. Update drapery
+    r_upd = app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "drapery_update",
+            "uid": uid,
+            "kind": "curtain",
+            "opening": 0.35,
+            "color": "#202028",
+            "opacity": 0.9,
+            "commit": True,
+        }
+    )
+    assert isinstance(r_upd, dict) and r_upd["ok"] is True
+    d0 = app.lightshow.draperies[0]
+    assert d0.kind == "curtain"
+    assert d0.opening == pytest.approx(0.35)
+    assert d0.color == "#202028"
+    assert d0.opacity == pytest.approx(0.9)
+
+    # 4. Snapshot serialization
+    snap = json.loads(
+        build_snapshot(
+            [],
+            version=4,
+            draperies=app.lightshow.draperies,
+            plan_layers=app.lightshow.plan_layers,
+        )
+    )
+    assert len(snap["draperies"]) == 1
+    assert snap["draperies"][0]["uid"] == uid
+    assert snap["draperies"][0]["layer"] == "masking"
+
+    # 5. .olc writer + ParsedData import round-trip
+    writer = OlcWriter(None, app.lightshow)
+    writer.export()
+    raw = writer.data
+    assert len(raw["draperies"]) == 1
+    app2 = CoreApplication(settings=None)
+    pd = ParsedData(app2.lightshow)
+    pd.data["draperies"] = raw["draperies"]
+    pd.import_draperies()
+    assert len(app2.lightshow.draperies) == 1
+    assert app2.lightshow.draperies[0].name == "Pendrillon J1"
+    assert app2.lightshow.draperies[0].opening == pytest.approx(0.35)
+
+    # 6. Deleting user layer clears drapery.layer back to built-in default ("")
+    r_del_ly = app._handle_viz_command({"cmd": "layer_delete", "id": "masking"})  # noqa: SLF001
+    assert isinstance(r_del_ly, dict) and r_del_ly["ok"] is True
+    assert app.lightshow.draperies[0].layer == ""
+
+    # 7. Deleting built-in drapery layer is rejected
+    r_err = app._handle_viz_command({"cmd": "layer_delete", "id": "drapery"})  # noqa: SLF001
+    assert isinstance(r_err, dict) and r_err["ok"] is False
+
+    # 8. Delete drapery
+    r_del = app._handle_viz_command({"cmd": "drapery_delete", "uid": uid})  # noqa: SLF001
+    assert isinstance(r_del, dict) and r_del["ok"] is True
+    assert app.lightshow.draperies == []

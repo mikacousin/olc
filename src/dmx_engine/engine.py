@@ -260,6 +260,7 @@ class CoreEngine:  # pylint: disable=too-many-instance-attributes,too-many-branc
         plot_fixtures: Iterable[Any] = (),
         catalog: Iterable[Any] = (),
         lighting_pipes: Iterable[Any] = (),
+        draperies: Iterable[Any] = (),
         plan_layers: Iterable[Any] = (),
         plan_underlay: object = None,
     ) -> None:
@@ -276,6 +277,7 @@ class CoreEngine:  # pylint: disable=too-many-instance-attributes,too-many-branc
                 plot_fixtures=plot_fixtures,
                 catalog=catalog,
                 lighting_pipes=lighting_pipes,
+                draperies=draperies,
                 plan_layers=plan_layers,
                 plan_underlay=plan_underlay,
             )

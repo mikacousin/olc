@@ -620,6 +620,7 @@ mod tests {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            draperies: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![Fixture {
@@ -754,6 +755,7 @@ mod tests {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            draperies: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![Fixture {
@@ -832,6 +834,7 @@ mod tests {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            draperies: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![Fixture {
@@ -920,6 +923,7 @@ mod tests {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            draperies: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![
@@ -984,6 +988,7 @@ mod tests {
                 mk_fix("silk", 3, "712 #228"),
             ],
             pipes: vec![],
+            draperies: vec![],
             layers: vec![],
             underlay: None,
             scenery_count: 0,
@@ -1037,6 +1042,7 @@ mod tests {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            draperies: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![Fixture {
@@ -1175,6 +1181,7 @@ mod tests {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            draperies: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![make_fixture(10), make_fixture(11)],
@@ -1236,6 +1243,7 @@ mod tests {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            draperies: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![Fixture {
@@ -1305,6 +1313,7 @@ mod tests {
             scenery_count: 0,
             catalog: Vec::new(),
             pipes: Vec::new(),
+            draperies: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![

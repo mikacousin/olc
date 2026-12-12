@@ -626,6 +626,16 @@ class ParsedData:
                 LightingPipe.from_dict(item) for item in raw if isinstance(item, dict)
             ]
 
+    def import_draperies(self) -> None:
+        """Load parametric draperies into lightshow."""
+        raw = self.data.get("draperies")
+        if isinstance(raw, list) and raw:
+            from olc.show.lightshow import Drapery  # pylint: disable=import-outside-toplevel
+
+            self.lightshow.draperies = [
+                Drapery.from_dict(item) for item in raw if isinstance(item, dict)
+            ]
+
     def import_plan_layers(self) -> None:
         """Load 2D plan layers into lightshow."""
         raw = self.data.get("plan_layers")
