@@ -1221,7 +1221,8 @@ impl VizApp {
         });
 
         let layers = patch.effective_layers();
-        let auto_pipes = plan_view::uncovered_auto_pipes(&patch);
+        let auto_pipes: Vec<plan_view::DetectedPipe> =
+            self.plan_state.uncovered_auto_pipes_cached(&patch).to_vec();
         ui.horizontal(|ui| {
             ui.selectable_value(
                 &mut self.nav_tab,

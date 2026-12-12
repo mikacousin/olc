@@ -457,6 +457,24 @@ pub struct PlanInteractionState {
     /// Pre-shaped `egui::Galley` cache for fixture labels (keyed by patch/theme/label toggles).
     pub label_cache_key: Option<u64>,
     pub cached_fixture_labels: Vec<CachedFixtureLabels>,
+    /// Patch-version-keyed cache for auto-detected lighting pipes not covered by explicit pipes.
+    pub auto_pipes_cache_version: Option<u64>,
+    pub cached_uncovered_auto_pipes: Vec<DetectedPipe>,
+    /// Keyed cache for snappable auto-detected pipes during drag/insert.
+    pub snappable_pipes_cache_key: Option<u64>,
+    pub cached_snappable_auto_pipes: Vec<DetectedPipe>,
+}
+
+impl PlanInteractionState {
+    /// Return cached auto-detected pipes not covered by explicit `patch.pipes`,
+    /// recomputing only when `patch.version` changes.
+    pub fn uncovered_auto_pipes_cached(&mut self, patch: &Patch) -> &[DetectedPipe] {
+        if self.auto_pipes_cache_version != Some(patch.version) {
+            self.cached_uncovered_auto_pipes = uncovered_auto_pipes(patch);
+            self.auto_pipes_cache_version = Some(patch.version);
+        }
+        &self.cached_uncovered_auto_pipes
+    }
 }
 
 impl Default for PlanInteractionState {
@@ -503,6 +521,10 @@ impl Default for PlanInteractionState {
             cached_gel_cut_list: Vec::new(),
             label_cache_key: None,
             cached_fixture_labels: Vec::new(),
+            auto_pipes_cache_version: None,
+            cached_uncovered_auto_pipes: Vec::new(),
+            snappable_pipes_cache_key: None,
+            cached_snappable_auto_pipes: Vec::new(),
         }
     }
 }
@@ -2505,15 +2527,24 @@ pub fn show_plan_2d(
             })
             .collect();
         if rigging_st.snappable {
-            for dp in detect_lighting_pipes(&snappable_fixtures) {
-                let covered = patch
-                    .pipes
-                    .iter()
-                    .any(|p| (p.y - dp.y).abs() <= 0.35 && (p.z - dp.z).abs() <= 0.5);
-                if !covered {
-                    combined.push(dp);
-                }
+            let mut sh = DefaultHasher::new();
+            patch.version.hash(&mut sh);
+            settings.active_layer.hash(&mut sh);
+            (settings.layer_options as u8).hash(&mut sh);
+            let snap_key = sh.finish();
+            if state.snappable_pipes_cache_key != Some(snap_key) {
+                state.cached_snappable_auto_pipes = detect_lighting_pipes(&snappable_fixtures)
+                    .into_iter()
+                    .filter(|dp| {
+                        !patch
+                            .pipes
+                            .iter()
+                            .any(|p| (p.y - dp.y).abs() <= 0.35 && (p.z - dp.z).abs() <= 0.5)
+                    })
+                    .collect();
+                state.snappable_pipes_cache_key = Some(snap_key);
             }
+            combined.extend(state.cached_snappable_auto_pipes.iter().cloned());
         }
         combined
     } else {
@@ -3748,7 +3779,7 @@ pub fn show_plan_2d(
             let col = pal.pipe.gamma_multiply(rigging_st.alpha);
             let bar_stroke = egui::Stroke::new(2.0, col);
             let cap_stroke = egui::Stroke::new(1.5, col);
-            for pipe in uncovered_auto_pipes(patch) {
+            for pipe in state.uncovered_auto_pipes_cached(patch) {
                 let v = if proj == PlanProjection::Top {
                     pipe.y
                 } else {
@@ -5295,6 +5326,8 @@ mod tests {
         assert_eq!(fixtures_on_detected_pipe(&patch, &auto_pipes[0]).len(), 3);
 
         // Once covered by an explicit pipe, it disappears from uncovered_auto_pipes
+        let mut st = PlanInteractionState::default();
+        assert_eq!(st.uncovered_auto_pipes_cached(&patch).len(), 1);
         patch.pipes.push(viz_core::LightingPipe {
             uid: "p1".into(),
             name: "LX 1".into(),
@@ -5307,6 +5340,10 @@ mod tests {
             diameter: 0.05,
             layer: String::new(),
         });
+        // Same patch.version hits cache; incrementing patch.version invalidates it
+        assert_eq!(st.uncovered_auto_pipes_cached(&patch).len(), 1);
+        patch.version += 1;
+        assert!(st.uncovered_auto_pipes_cached(&patch).is_empty());
         assert!(uncovered_auto_pipes(&patch).is_empty());
     }
 
