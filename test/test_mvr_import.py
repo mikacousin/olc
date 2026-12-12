@@ -1554,3 +1554,181 @@ def test_mvr_scenery_creates_per_layer_plan_layers(tmp_path: pathlib.Path) -> No
     # Each scenery mesh carries its MVR layer ID
     mesh_layers = {m["layer"] for m in parsed["scenery"]}
     assert mesh_layers == {"draperie", decor_id}
+
+
+def _make_box_glb(lx: float, ly: float, lz: float) -> bytes:
+    """Build a valid binary glTF 2.0 (.glb) box of size (lx, ly, lz) in Z-up meters."""
+    import json
+    import struct
+
+    # glTF is Y-up (x, y_up, z_fwd) -> OLC Z-up (x, -z_fwd, y_up)
+    # Corners spanning X:[0, lx], Y_zup:[0, ly], Z_zup:[0, lz]
+    verts = [
+        (0.0, 0.0, 0.0),
+        (lx, 0.0, 0.0),
+        (lx, 0.0, -ly),
+        (0.0, 0.0, -ly),
+        (0.0, lz, 0.0),
+        (lx, lz, 0.0),
+        (lx, lz, -ly),
+        (0.0, lz, -ly),
+    ]
+    tris = [
+        (0, 1, 2),
+        (0, 2, 3),
+        (4, 5, 6),
+        (4, 6, 7),
+        (0, 1, 5),
+        (0, 5, 4),
+        (2, 3, 7),
+        (2, 7, 6),
+        (1, 2, 6),
+        (1, 6, 5),
+        (3, 0, 4),
+        (3, 4, 7),
+    ]
+    pos_bytes = b"".join(struct.pack("<3f", *v) for v in verts)
+    idx_bytes = b"".join(struct.pack("<3H", *t) for t in tris)
+    bin_raw = pos_bytes + idx_bytes
+    while len(bin_raw) % 4 != 0:
+        bin_raw += b"\x00"
+
+    gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "buffers": [{"byteLength": len(bin_raw)}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": len(pos_bytes)},
+            {"buffer": 0, "byteOffset": len(pos_bytes), "byteLength": len(idx_bytes)},
+        ],
+        "accessors": [
+            {
+                "bufferView": 0,
+                "componentType": 5126,
+                "count": len(verts),
+                "type": "VEC3",
+                "min": [0.0, 0.0, -ly],
+                "max": [lx, lz, 0.0],
+            },
+            {
+                "bufferView": 1,
+                "componentType": 5123,
+                "count": len(tris) * 3,
+                "type": "SCALAR",
+            },
+        ],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+    }
+    json_raw = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    while len(json_raw) % 4 != 0:
+        json_raw += b" "
+    total_len = 12 + 8 + len(json_raw) + 8 + len(bin_raw)
+    header = struct.pack("<3I", 0x46546C67, 2, total_len)
+    c0 = struct.pack("<2I", len(json_raw), 0x4E4F534A) + json_raw
+    c1 = struct.pack("<2I", len(bin_raw), 0x004E4942) + bin_raw
+    return header + c0 + c1
+
+
+def test_mvr_drapery_detection_and_height_normalization(
+    tmp_path: pathlib.Path,
+) -> None:
+    """MVR drapery detection converts thin soft goods and fixes anomalous VW heights."""
+    from olc.files.mvr.parser import format_mvr_summary, parse_mvr_archive
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer name="LUX">
+        <ChildList>
+          <Fixture uuid="FX-D1" name="Spot 1">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,8000}</Matrix>
+            <FixtureIDNumeric>1</FixtureIDNumeric>
+            <Addresses><Address break="1">1.1</Address></Addresses>
+          </Fixture>
+        </ChildList>
+      </Layer>
+      <Layer name="DRAPERIE">
+        <ChildList>
+          <SceneObject name="Rideau cintré">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{-6000,-1000,6500}</Matrix>
+            <Geometries><Geometry3D fileName="border.glb"/></Geometries>
+          </SceneObject>
+          <SceneObject name="Rideau cintré">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{-6000,1000,6500}</Matrix>
+            <Geometries><Geometry3D fileName="leg.glb"/></Geometries>
+          </SceneObject>
+          <SceneObject name="Rideau cintré">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{-5000,5000,-2000}</Matrix>
+            <Geometries><Geometry3D fileName="backdrop.glb"/></Geometries>
+          </SceneObject>
+          <SceneObject name="Caisson">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,0}</Matrix>
+            <Geometries><Geometry3D fileName="cube.glb"/></Geometries>
+          </SceneObject>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "drapery_detect.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+        mz.writestr("border.glb", _make_box_glb(12.0, 0.14, 2.0))
+        mz.writestr("leg.glb", _make_box_glb(2.0, 0.14, 2.0))
+        mz.writestr("backdrop.glb", _make_box_glb(10.0, 0.14, 2.0))
+        mz.writestr("cube.glb", _make_box_glb(2.0, 2.0, 2.0))
+
+    # 1. Default: detect_drapery=True, normalize_drapery_heights=True
+    parsed = parse_mvr_archive(mvr_path, recenter_xy=False, include_scenery=True)
+    draps = parsed["draperies"]
+    assert len(draps) == 3
+    by_kind = {d["kind"]: d for d in draps}
+    assert set(by_kind.keys()) == {"border", "leg", "curtain"}
+
+    # Border already valid (6.5..8.5 m) -> untouched
+    assert by_kind["border"]["z_top"] == pytest.approx(8.5, abs=0.05)
+    assert by_kind["border"]["height"] == pytest.approx(2.0, abs=0.05)
+
+    # Floating leg (6.5..8.5 m) -> normalized to drop to floor (0..8.5 m)
+    assert by_kind["leg"]["z_top"] == pytest.approx(8.5, abs=0.05)
+    assert by_kind["leg"]["height"] == pytest.approx(8.5, abs=0.05)
+
+    # Underground backdrop (-2..0 m) -> normalized to fixture trim Z (0..8.0 m)
+    assert by_kind["curtain"]["z_top"] == pytest.approx(8.0, abs=0.05)
+    assert by_kind["curtain"]["height"] == pytest.approx(8.0, abs=0.05)
+
+    # Bulky cube stays in scenery (not converted to drapery)
+    assert parsed["summary"]["draperies_detected"] == 3
+    assert parsed["summary"]["draperies_heights_normalized"] == 2
+    assert parsed["summary"]["scenery_meshes"] == 1
+    _title, body, _warn = format_mvr_summary(parsed["summary"])
+    assert "3 editable object(s)" in body
+    assert "2 anomalous height(s)" in body
+
+    # 2. detect_drapery=True, normalize_drapery_heights=False -> raw heights preserved
+    parsed_raw = parse_mvr_archive(
+        mvr_path,
+        recenter_xy=False,
+        include_scenery=True,
+        detect_drapery=True,
+        normalize_drapery_heights=False,
+    )
+    assert len(parsed_raw["draperies"]) == 3
+    assert parsed_raw["summary"]["draperies_heights_normalized"] == 0
+    raw_leg = next(d for d in parsed_raw["draperies"] if d["kind"] == "leg")
+    assert raw_leg["height"] == pytest.approx(2.0, abs=0.05)
+
+    # 3. detect_drapery=False -> 0 draperies, all 4 objects remain in scenery
+    parsed_off = parse_mvr_archive(
+        mvr_path,
+        recenter_xy=False,
+        include_scenery=True,
+        detect_drapery=False,
+    )
+    assert parsed_off["draperies"] == []
+    assert parsed_off["summary"]["draperies_detected"] == 0
+    assert parsed_off["summary"]["scenery_triangles"] == 48

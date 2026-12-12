@@ -122,6 +122,8 @@ class ImportFile:
             "mvr_max_scenery_triangles": 45_000,
             "mvr_merge_by_uuid": False,
             "mvr_normalize_vw_synthetic_gdtf": True,
+            "mvr_detect_drapery": True,
+            "mvr_normalize_drapery_heights": True,
         }
 
         if self.file_type is FileType.ASCII:

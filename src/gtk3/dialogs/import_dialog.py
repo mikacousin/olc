@@ -380,6 +380,38 @@ class DialogData(Gtk.Dialog):
         norm_vw_check.connect("toggled", self._on_mvr_normalize_vw_toggled)
         box.add(norm_vw_check)
 
+        detect_drap = bool(self.actions.get("mvr_detect_drapery", True))
+        drap_check = Gtk.CheckButton(
+            label=_("Convert detected drapery to editable objects")
+        )
+        drap_check.set_tooltip_text(
+            _(
+                "Convert thin drapery SceneObjects (legs, borders, curtains, cycs) "
+                "into editable parametric Drapery objects on the Drapery layer."
+            )
+        )
+        drap_check.set_active(detect_drap)
+        drap_check.connect("toggled", self._on_mvr_detect_drapery_toggled)
+        box.add(drap_check)
+
+        drap_norm_check = Gtk.CheckButton(
+            label=_("Normalize anomalous drapery heights")
+        )
+        drap_norm_check.set_margin_start(18)
+        drap_norm_check.set_tooltip_text(
+            _(
+                "Fix Vectorworks default 2 m / floating / below-floor drapery heights "
+                "using the stage trim height while leaving valid heights untouched."
+            )
+        )
+        drap_norm_check.set_active(
+            bool(self.actions.get("mvr_normalize_drapery_heights", True))
+        )
+        drap_norm_check.set_sensitive(detect_drap)
+        drap_norm_check.connect("toggled", self._on_mvr_normalize_drapery_toggled)
+        self._mvr_drapery_norm_check = drap_norm_check
+        box.add(drap_norm_check)
+
     def _on_mvr_include_scenery_toggled(self, widget: Gtk.CheckButton) -> None:
         active = widget.get_active()
         self.actions["mvr_include_scenery"] = active
@@ -401,6 +433,15 @@ class DialogData(Gtk.Dialog):
 
     def _on_mvr_normalize_vw_toggled(self, widget: Gtk.CheckButton) -> None:
         self.actions["mvr_normalize_vw_synthetic_gdtf"] = widget.get_active()
+
+    def _on_mvr_detect_drapery_toggled(self, widget: Gtk.CheckButton) -> None:
+        active = widget.get_active()
+        self.actions["mvr_detect_drapery"] = active
+        if hasattr(self, "_mvr_drapery_norm_check"):
+            self._mvr_drapery_norm_check.set_sensitive(active)
+
+    def _on_mvr_normalize_drapery_toggled(self, widget: Gtk.CheckButton) -> None:
+        self.actions["mvr_normalize_drapery_heights"] = widget.get_active()
 
     def _gdtf_matches(self, box: Gtk.Box, data: dict) -> None:
         matches: dict[int, dict[str, typing.Any]] = data.get("gdtf_matches") or {}

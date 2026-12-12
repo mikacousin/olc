@@ -43,7 +43,13 @@ from olc.devices.gdtf import (
 )
 from olc.files.mvr.glb import DecodedPrimitive, decode_glb, decode_gltf
 from olc.files.mvr.mesh3ds import decode_3ds
-from olc.show.lightshow import LightingPipe, PlanLayer, PlotFixture, default_plan_layers
+from olc.show.lightshow import (
+    Drapery,
+    LightingPipe,
+    PlanLayer,
+    PlotFixture,
+    default_plan_layers,
+)
 
 if typing.TYPE_CHECKING:
     from olc.devices.fixture import FixtureDefinition
@@ -650,6 +656,261 @@ def _resolve_geometries(
     return out
 
 
+_DRAPERY_LAYER_KEYWORDS: tuple[str, ...] = (
+    "draperie",
+    "drapery",
+    "soft good",
+    "softgood",
+    "masking",
+    "rideau",
+    "pendrillon",
+    "frise",
+    "curtain",
+    "velour",
+    "cyclo",
+)
+
+_DRAPERY_NAME_KEYWORDS: tuple[str, ...] = (
+    "rideau",
+    "soft good",
+    "softgood",
+    "curtain",
+    "drape",
+    "leg",
+    "border",
+    "pendrillon",
+    "frise",
+    "backdrop",
+    "cyclorama",
+    "cyclo",
+    "scrim",
+    "tulle",
+)
+
+
+def _is_drapery_candidate(obj: _RawMvrSceneObj) -> bool:
+    """Return True if an MVR SceneObject's layer or name indicates drapery."""
+    lname = obj.layer_name.strip().lower()
+    oname = obj.name.strip().lower()
+    if any(kw in lname for kw in _DRAPERY_LAYER_KEYWORDS):
+        return True
+    return any(kw in oname for kw in _DRAPERY_NAME_KEYWORDS)
+
+
+def _classify_drapery_kind(
+    name: str,
+    length: float,
+    dx_span: float,
+    dy_span: float,
+    mid_y: float,
+    stage_w: float,
+    max_y: float,
+) -> str:
+    """Classify a detected drapery (`leg`, `border`, `curtain`, `cyc`, `scrim`)."""
+    low = name.strip().lower()
+    if any(kw in low for kw in ("frise", "border", "teaser")):
+        return "border"
+    if any(kw in low for kw in ("pendrillon", "tormentor")) or re.search(
+        r"\blegs?\b", low
+    ):
+        return "leg"
+    if any(kw in low for kw in ("cyclo", "cyclorama")) or re.search(r"\bcyc\b", low):
+        return "cyc"
+    if any(kw in low for kw in ("tulle", "scrim", "gauze")):
+        return "scrim"
+    if any(kw in low for kw in ("fond", "backdrop")):
+        return "curtain"
+
+    # Generic name (e.g. Vectorworks "Rideau cintré" / "Soft Goods"): 2D plan heuristics
+    w_ref = max(stage_w, 6.0)
+    if length <= 0.35 * w_ref or dy_span > dx_span * 1.5:
+        return "leg"
+    if length >= 0.45 * w_ref and mid_y >= max_y - 1.5:
+        return "curtain"
+    if length >= 0.55 * w_ref:
+        return "border"
+    return "curtain"
+
+
+def _extract_mvr_draperies(
+    zf: zipfile.ZipFile,
+    raw_scene_objs: list[_RawMvrSceneObj],
+    dx: float,
+    dy: float,
+    ref_trim_z: float,
+    normalize_heights: bool = True,
+) -> tuple[list[dict[str, typing.Any]], list[_RawMvrSceneObj], int]:
+    """Extract editable `Drapery` dicts from drapery SceneObjects in an MVR archive.
+
+    Non-drapery objects and bulky props (failing thin-panel checks) are returned in
+    `remaining` so they still flow into `_build_merged_scenery`.
+    """
+    zip_lookup = {n.lower(): n for n in zf.namelist()}
+    geom_cache: dict[str, list[DecodedPrimitive]] = {}
+    remaining: list[_RawMvrSceneObj] = []
+    extracted: list[dict[str, typing.Any]] = []
+
+    for obj in raw_scene_objs:
+        if not obj.geoms or not _is_drapery_candidate(obj):
+            remaining.append(obj)
+            continue
+
+        pts_chunks: list[np.ndarray] = []
+        for gmat, fn in obj.geoms:
+            prims = _decode_geometry_file(zf, zip_lookup, fn, geom_cache)
+            if not prims:
+                continue
+            rot_t, trans = _mvr_mat_to_np(gmat, dx, dy)
+            for prim in prims:
+                if prim.vertices:
+                    v_arr = np.asarray(prim.vertices, dtype=np.float32)
+                    pts_chunks.append(v_arr @ rot_t + trans)
+
+        if not pts_chunks:
+            remaining.append(obj)
+            continue
+
+        pts = np.concatenate(pts_chunks, axis=0)
+        if pts.shape[0] < 3:
+            remaining.append(obj)
+            continue
+
+        # Principal 2D axis via covariance eigenvectors (handles any rotation angle)
+        xy = pts[:, :2].astype(np.float64)
+        mean_xy = xy.mean(axis=0)
+        centered = xy - mean_xy
+        cov = (centered.T @ centered) / max(len(xy), 1)
+        eigvals, eigvecs = np.linalg.eigh(cov)
+        major = eigvecs[:, 1]
+        minor = eigvecs[:, 0]
+        proj_maj = centered @ major
+        proj_min = centered @ minor
+        min_maj, max_maj = float(proj_maj.min()), float(proj_maj.max())
+        length = max_maj - min_maj
+        thickness = float(proj_min.max() - proj_min.min())
+
+        # Validate thin drapery signature (reject bulky props on the same layer)
+        if not (
+            0.015 <= thickness <= 0.55
+            and length >= 0.5
+            and length / max(thickness, 0.01) >= 3.5
+        ):
+            remaining.append(obj)
+            continue
+
+        p1 = mean_xy + major * min_maj
+        p2 = mean_xy + major * max_maj
+        # Canonical endpoint ordering (left-to-right in X, or front-to-back in Y)
+        if p1[0] > p2[0] + 1e-3 or (abs(p1[0] - p2[0]) <= 1e-3 and p1[1] > p2[1]):
+            p1, p2 = p2, p1
+
+        z_min = float(pts[:, 2].min())
+        z_max = float(pts[:, 2].max())
+        dx_span = float(xy[:, 0].max() - xy[:, 0].min())
+        dy_span = float(xy[:, 1].max() - xy[:, 1].min())
+        extracted.append(
+            {
+                "name": obj.name.strip() or "Drapery",
+                "x1": float(p1[0]),
+                "y1": float(p1[1]),
+                "x2": float(p2[0]),
+                "y2": float(p2[1]),
+                "length": length,
+                "thickness": thickness,
+                "dx_span": dx_span,
+                "dy_span": dy_span,
+                "mid_y": float((p1[1] + p2[1]) * 0.5),
+                "z_min": z_min,
+                "z_max": z_max,
+            }
+        )
+
+    if not extracted:
+        return [], remaining, 0
+
+    all_xs = [d["x1"] for d in extracted] + [d["x2"] for d in extracted]
+    all_ys = [d["y1"] for d in extracted] + [d["y2"] for d in extracted]
+    stage_w = max(all_xs) - min(all_xs)
+    max_y = max(all_ys)
+
+    drapery_dicts: list[dict[str, typing.Any]] = []
+    heights_normalized = 0
+    counts_by_kind: dict[str, int] = {}
+
+    for item in extracted:
+        kind = _classify_drapery_kind(
+            item["name"],
+            item["length"],
+            item["dx_span"],
+            item["dy_span"],
+            item["mid_y"],
+            stage_w,
+            max_y,
+        )
+        counts_by_kind[kind] = counts_by_kind.get(kind, 0) + 1
+        z_min = item["z_min"]
+        z_max = item["z_max"]
+        raw_h = max(0.1, z_max - z_min)
+        z_top = max(0.0, z_max)
+        height = raw_h
+
+        if normalize_heights:
+            if kind == "border":
+                if z_max < 3.0:
+                    z_top = ref_trim_z
+                    height = max(1.0, min(3.0, raw_h if raw_h >= 0.8 else 1.5))
+                    heights_normalized += 1
+            else:
+                if z_min < -0.10 or z_min > 0.50 or raw_h < 3.0:
+                    z_top = z_max if z_max >= 4.0 else ref_trim_z
+                    height = max(0.5, z_top)
+                    heights_normalized += 1
+
+        pleated = kind not in ("cyc", "scrim") and item["thickness"] >= 0.05
+        pleat_depth = (
+            max(0.05, min(0.5, round(item["thickness"], 3))) if pleated else 0.0
+        )
+        color = "#e8e8ec" if kind == "cyc" else "#141418"
+        opacity = 0.45 if kind == "scrim" else 1.0
+        raw_name = item["name"]
+        if raw_name.lower() in (
+            "rideau cintré",
+            "rideau cintre",
+            "soft goods",
+            "drape",
+        ):
+            label_map = {
+                "leg": "Leg",
+                "border": "Border",
+                "curtain": "Curtain",
+                "cyc": "Cyclorama",
+                "scrim": "Scrim",
+            }
+            display_name = f"{label_map.get(kind, 'Drapery')} {counts_by_kind[kind]}"
+        else:
+            display_name = raw_name
+
+        drap = Drapery(
+            name=display_name,
+            kind=kind,
+            x1=round(item["x1"], 3),
+            y1=round(item["y1"], 3),
+            x2=round(item["x2"], 3),
+            y2=round(item["y2"], 3),
+            z_top=round(z_top, 3),
+            height=round(height, 3),
+            pleated=pleated,
+            pleat_depth=pleat_depth,
+            opening=0.0,
+            color=color,
+            opacity=opacity,
+            layer="",
+        )
+        drapery_dicts.append(drap.to_dict())
+
+    return drapery_dicts, remaining, heights_normalized
+
+
 def _mvr_mat_to_np(
     mat: Mat4x3, dx: float = 0.0, dy: float = 0.0
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -970,6 +1231,8 @@ def parse_mvr_archive(
     max_scenery_triangles: int | None = 45_000,
     skip_annotation_layers: bool = True,
     normalize_vw_synthetic_gdtf: bool = True,
+    detect_drapery: bool = True,
+    normalize_drapery_heights: bool = True,
     fixture_library: typing.Any = None,  # noqa: ANN401
     progress: typing.Any = None,  # noqa: ANN401
 ) -> dict[str, typing.Any]:
@@ -1189,11 +1452,40 @@ def parse_mvr_archive(
             if math.hypot(cx, cy) > 5.0:
                 dx, dy = -cx, -cy
 
+        lighting_pipes_list = _build_truss_pipes(zf, raw_trusses, dx, dy)
+
+        draperies_list: list[dict[str, typing.Any]] = []
+        draperies_heights_normalized = 0
+        scenery_objs_for_mesh = raw_scene_objs
+        if include_scenery and detect_drapery and raw_scene_objs:
+            z_samples = [rf.pos[2] for rf in raw_fixtures if rf.pos[2] >= 3.0] + [
+                float(p.get("z", 0.0))
+                for p in lighting_pipes_list
+                if float(p.get("z", 0.0)) >= 3.0
+            ]
+            if z_samples:
+                z_samples.sort()
+                ref_trim_z = float(z_samples[int(0.9 * (len(z_samples) - 1))])
+            else:
+                ref_trim_z = 7.0
+            (
+                draperies_list,
+                scenery_objs_for_mesh,
+                draperies_heights_normalized,
+            ) = _extract_mvr_draperies(
+                zf,
+                raw_scene_objs,
+                dx,
+                dy,
+                ref_trim_z=ref_trim_z,
+                normalize_heights=normalize_drapery_heights,
+            )
+
         scenery_meshes: list[dict[str, typing.Any]] = []
         scenery_tris = 0
         scenery_skipped_layers = 0
         scenery_skipped_budget = 0
-        if include_scenery and raw_scene_objs:
+        if include_scenery and scenery_objs_for_mesh:
             (
                 scenery_meshes,
                 scenery_tris,
@@ -1201,14 +1493,13 @@ def parse_mvr_archive(
                 scenery_skipped_budget,
             ) = _build_merged_scenery(
                 zf,
-                raw_scene_objs,
+                scenery_objs_for_mesh,
                 dx,
                 dy,
                 max_scenery_triangles,
                 skip_annotation_layers=skip_annotation_layers,
                 progress=progress,
             )
-        lighting_pipes_list = _build_truss_pipes(zf, raw_trusses, dx, dy)
 
     # Build PlanLayers (built-ins + MVR scenery layers + MVR fixture layers)
     layers_out: list[PlanLayer] = default_plan_layers()
@@ -1408,6 +1699,7 @@ def parse_mvr_archive(
         "groups": groups_dict,
         "plot_fixtures": plot_fixtures_list,
         "lighting_pipes": lighting_pipes_list,
+        "draperies": draperies_list,
         "scenery": scenery_meshes,
         "protocols": protocol_entries,
         "summary": {
@@ -1428,6 +1720,8 @@ def parse_mvr_archive(
             "rdm_fixtures": rdm_fixtures_cnt,
             "layer_count": len(used_layers),
             "lighting_pipes": len(lighting_pipes_list),
+            "draperies_detected": len(draperies_list),
+            "draperies_heights_normalized": draperies_heights_normalized,
             "scenery_meshes": len(scenery_meshes),
             "scenery_triangles": scenery_tris,
             "scenery_skipped_layers": scenery_skipped_layers,
@@ -1640,6 +1934,8 @@ def import_mvr_into_lightshow(
     max_scenery_triangles: int | None = 45_000,
     skip_annotation_layers: bool = True,
     merge_by_uuid: bool = False,
+    detect_drapery: bool = True,
+    normalize_drapery_heights: bool = True,
 ) -> dict[str, typing.Any]:
     """Import or incrementally merge an `.mvr` archive into `lightshow`."""
     from olc.files.parsed_data import ParsedData  # pylint: disable=import-outside-toplevel
@@ -1650,6 +1946,8 @@ def import_mvr_into_lightshow(
         include_scenery=include_scenery,
         max_scenery_triangles=max_scenery_triangles,
         skip_annotation_layers=skip_annotation_layers,
+        detect_drapery=detect_drapery,
+        normalize_drapery_heights=normalize_drapery_heights,
         fixture_library=getattr(lightshow, "fixture_library", None),
     )
     if merge_by_uuid:
@@ -1661,6 +1959,7 @@ def import_mvr_into_lightshow(
     pd.data["devices"] = parsed_dict["devices"]
     pd.data["plot_fixtures"] = parsed_dict["plot_fixtures"]
     pd.data["lighting_pipes"] = parsed_dict["lighting_pipes"]
+    pd.data["draperies"] = parsed_dict["draperies"]
     pd.data["scenery"] = parsed_dict["scenery"]
     # Append MVR Function groups after existing show groups to avoid overwriting them
     raw_groups = parsed_dict.get("groups") or {}
@@ -1674,6 +1973,7 @@ def import_mvr_into_lightshow(
         pd.data["groups"] = shifted
     pd.import_plan_layers()
     pd.import_lighting_pipes()
+    pd.import_draperies()
     pd.import_scenery()
     pd.import_plot_fixtures()
     pd.import_patch()
@@ -1752,6 +2052,13 @@ def format_mvr_summary(
         lines.append(
             f"Scenery filter: {skipped_layers} annotation-layer object(s) skipped"
         )
+    drap_cnt = int(summary.get("draperies_detected") or 0)
+    drap_norm = int(summary.get("draperies_heights_normalized") or 0)
+    if drap_cnt > 0:
+        norm_suffix = (
+            f" ({drap_norm} anomalous height(s) normalized)" if drap_norm > 0 else ""
+        )
+        lines.append(f"Drapery: {drap_cnt} editable object(s) extracted{norm_suffix}")
     if skipped_budget > 0:
         lines.append(
             f"Warning: {skipped_budget} scenery object(s) skipped "
@@ -1825,6 +2132,8 @@ class MvrParser:
         recenter_xy = bool(actions.get("mvr_recenter_xy", True))
         skip_annotation_layers = bool(actions.get("mvr_skip_annotation_layers", True))
         normalize_vw = bool(actions.get("mvr_normalize_vw_synthetic_gdtf", True))
+        detect_drapery = bool(actions.get("mvr_detect_drapery", True))
+        normalize_drap_h = bool(actions.get("mvr_normalize_drapery_heights", True))
         raw_budget = actions.get("mvr_max_scenery_triangles", 45_000)
         max_scenery_triangles: int | None = (
             None if raw_budget is None else int(raw_budget)
@@ -1837,6 +2146,8 @@ class MvrParser:
             max_scenery_triangles=max_scenery_triangles,
             skip_annotation_layers=skip_annotation_layers,
             normalize_vw_synthetic_gdtf=normalize_vw,
+            detect_drapery=detect_drapery,
+            normalize_drapery_heights=normalize_drap_h,
             fixture_library=flib,
             progress=progress,
         )
@@ -1847,6 +2158,7 @@ class MvrParser:
         data["groups"] = parsed["groups"]
         data["plot_fixtures"] = parsed["plot_fixtures"]
         data["lighting_pipes"] = parsed["lighting_pipes"]
+        data["draperies"] = parsed["draperies"]
         data["scenery"] = parsed["scenery"]
         data["mvr_summary"] = parsed["summary"]
         if auto_import:

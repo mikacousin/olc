@@ -592,6 +592,14 @@ class ShowImportAction(Action):
                     imported.actions["mvr_normalize_vw_synthetic_gdtf"] = bool(
                         self.options["mvr_normalize_vw_synthetic_gdtf"]
                     )
+                if "mvr_detect_drapery" in self.options:
+                    imported.actions["mvr_detect_drapery"] = bool(
+                        self.options["mvr_detect_drapery"]
+                    )
+                if "mvr_normalize_drapery_heights" in self.options:
+                    imported.actions["mvr_normalize_drapery_heights"] = bool(
+                        self.options["mvr_normalize_drapery_heights"]
+                    )
             imported.parse_sync(auto_import=False)
         _apply_import_options(imported, self.options)
 
