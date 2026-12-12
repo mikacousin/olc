@@ -24,13 +24,40 @@ use crate::gobo::{
     decode_png_to_gobo_layer, generate_builtin_layer, generate_mipmaps, resolve_builtin_index,
     BUILTIN_COUNT, GOBO_MIP_LEVELS, GOBO_SIZE, MAX_GOBO_LAYERS,
 };
-use crate::math::{cross3, normalize3, parse_hex_color};
+use crate::math::{cross3, normalize3, parse_hex_color, spot_light_view_proj};
 use crate::mesh::{
     append_pipes_mesh, build_beams_mesh, build_fixture_instances, build_fixtures_mesh_subset,
     resolve_beam_origin_and_radius, BeamVertex, FixtureInstance, FixtureVertex, StaticMeshVertex,
 };
 
 pub const MAX_LIGHTS: usize = 64;
+
+/// Shadow map quality for real-time 3D light occlusion against opaque scenery & drapery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum ShadowQuality {
+    Off,
+    #[default]
+    Low,
+    High,
+}
+
+impl ShadowQuality {
+    pub fn resolution(self) -> u32 {
+        match self {
+            Self::Off => 0,
+            Self::Low => 256,
+            Self::High => 512,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Low => "Low",
+            Self::High => "High",
+        }
+    }
+}
 
 /// Data passed to the `wgpu` callback to render a frame.
 #[derive(Clone)]
@@ -46,6 +73,7 @@ pub struct RenderScene {
     pub fixture_models: Arc<HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>>,
     pub model_quality: FixtureModelQuality,
     pub pipes: Arc<Vec<viz_core::LightingPipe>>,
+    pub shadow_quality: ShadowQuality,
 }
 
 #[repr(C)]
@@ -68,6 +96,7 @@ struct SceneryDrawBatch {
     ibuf: wgpu::Buffer,
     index_count: u32,
     material_index: u32,
+    opaque: bool,
 }
 
 #[repr(C)]
@@ -95,6 +124,20 @@ struct SpotLightGpu {
 struct ShutterGpu {
     planes: [[f32; 4]; 4],
 }
+
+const SHADOW_SHADER: &str = r#"
+@group(0) @binding(0) var<storage, read> u_shadow_vps: array<mat4x4<f32>>;
+
+struct VsIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+};
+
+@vertex
+fn vs_main(in: VsIn, @builtin(instance_index) light_idx: u32) -> @builtin(position) vec4<f32> {
+    return u_shadow_vps[light_idx] * vec4<f32>(in.pos, 1.0);
+}
+"#;
 
 const FLOOR_SHADER: &str = r#"
 struct SceneUniform {
@@ -125,6 +168,35 @@ struct ShutterPlanes {
 @group(0) @binding(2) var t_gobos: texture_2d_array<f32>;
 @group(0) @binding(3) var s_gobos: sampler;
 @group(0) @binding(4) var<storage, read> u_shutters: array<ShutterPlanes>;
+@group(0) @binding(5) var<storage, read> u_shadow_vps: array<mat4x4<f32>>;
+@group(0) @binding(6) var t_shadows: texture_depth_2d_array;
+@group(0) @binding(7) var s_shadows: sampler_comparison;
+
+fn sample_shadow(light_idx: u32, world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if (u_scene.cam_eye.w < 0.5) {
+        return 1.0;
+    }
+    let biased_pos = world_pos + normal * 0.025;
+    let clip = u_shadow_vps[light_idx] * vec4<f32>(biased_pos, 1.0);
+    if (clip.w <= 0.001) {
+        return 1.0;
+    }
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
+        return 1.0;
+    }
+    let layer = i32(light_idx);
+    let dim = vec2<f32>(textureDimensions(t_shadows));
+    let texel = 1.0 / max(dim, vec2<f32>(1.0));
+    let depth = ndc.z - 0.0018;
+    var vis = textureSampleCompareLevel(t_shadows, s_shadows, uv, layer, depth) * 0.4;
+    vis = vis + textureSampleCompareLevel(t_shadows, s_shadows, uv + vec2<f32>(texel.x, 0.0), layer, depth) * 0.15;
+    vis = vis + textureSampleCompareLevel(t_shadows, s_shadows, uv - vec2<f32>(texel.x, 0.0), layer, depth) * 0.15;
+    vis = vis + textureSampleCompareLevel(t_shadows, s_shadows, uv + vec2<f32>(0.0, texel.y), layer, depth) * 0.15;
+    vis = vis + textureSampleCompareLevel(t_shadows, s_shadows, uv - vec2<f32>(0.0, texel.y), layer, depth) * 0.15;
+    return vis;
+}
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -268,7 +340,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 }
             }
 
-            let contrib = l.color_cos_inner.rgb * l.pos_intensity.w * cone * ndotl * atten * gobo_mask * 2.8;
+            let shadow = sample_shadow(i, in.world_pos, n);
+            let contrib = l.color_cos_inner.rgb * l.pos_intensity.w * cone * shadow * ndotl * atten * gobo_mask * 2.8;
             accum = accum + contrib * (base * 1.4 + vec3<f32>(0.12));
         }
     }
@@ -306,6 +379,35 @@ struct ShutterPlanes {
 @group(0) @binding(2) var t_gobos: texture_2d_array<f32>;
 @group(0) @binding(3) var s_gobos: sampler;
 @group(0) @binding(4) var<storage, read> u_shutters: array<ShutterPlanes>;
+@group(0) @binding(5) var<storage, read> u_shadow_vps: array<mat4x4<f32>>;
+@group(0) @binding(6) var t_shadows: texture_depth_2d_array;
+@group(0) @binding(7) var s_shadows: sampler_comparison;
+
+fn sample_shadow(light_idx: u32, world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if (u_scene.cam_eye.w < 0.5) {
+        return 1.0;
+    }
+    let biased_pos = world_pos + normal * 0.03;
+    let clip = u_shadow_vps[light_idx] * vec4<f32>(biased_pos, 1.0);
+    if (clip.w <= 0.001) {
+        return 1.0;
+    }
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
+        return 1.0;
+    }
+    let layer = i32(light_idx);
+    let dim = vec2<f32>(textureDimensions(t_shadows));
+    let texel = 1.0 / max(dim, vec2<f32>(1.0));
+    let depth = ndc.z - 0.0022;
+    var vis = textureSampleCompareLevel(t_shadows, s_shadows, uv, layer, depth) * 0.4;
+    vis = vis + textureSampleCompareLevel(t_shadows, s_shadows, uv + vec2<f32>(texel.x, 0.0), layer, depth) * 0.15;
+    vis = vis + textureSampleCompareLevel(t_shadows, s_shadows, uv - vec2<f32>(texel.x, 0.0), layer, depth) * 0.15;
+    vis = vis + textureSampleCompareLevel(t_shadows, s_shadows, uv + vec2<f32>(0.0, texel.y), layer, depth) * 0.15;
+    vis = vis + textureSampleCompareLevel(t_shadows, s_shadows, uv - vec2<f32>(0.0, texel.y), layer, depth) * 0.15;
+    return vis;
+}
 
 struct SceneryMaterial {
     color: vec4<f32>,
@@ -457,7 +559,9 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
             let ndoth = max(abs(dot(n, half_vec)), 0.0);
             let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(half_vec, view_dir), 0.0), 5.0);
             let spec = fresnel * pow(ndoth, spec_pow) * spec_norm * 0.35;
-            let light_rad = l.color_cos_inner.rgb * l.pos_intensity.w * cone * ndotl * atten * gobo_mask * 2.5;
+            let shadow_n = select(-n, n, dot(n, -ldir) >= 0.0);
+            let shadow = sample_shadow(i, in.world_pos, shadow_n);
+            let light_rad = l.color_cos_inner.rgb * l.pos_intensity.w * cone * shadow * ndotl * atten * gobo_mask * 2.5;
             accum = accum + light_rad * (diffuse_albedo * 1.4 + spec + vec3<f32>(0.08 * (1.0 - metallic)));
         }
     }
@@ -678,6 +782,7 @@ struct GpuPartBuffer {
 struct GpuResources {
     floor_pipeline: wgpu::RenderPipeline,
     scenery_pipeline: wgpu::RenderPipeline,
+    shadow_pipeline: wgpu::RenderPipeline,
     fixture_pipeline: wgpu::RenderPipeline,
     instanced_fixture_pipeline: wgpu::RenderPipeline,
     beam_pipeline: wgpu::RenderPipeline,
@@ -688,7 +793,18 @@ struct GpuResources {
     uniform_buf: wgpu::Buffer,
     lights_buf: wgpu::Buffer,
     shutters_buf: wgpu::Buffer,
+    shadow_vps_buf: wgpu::Buffer,
+    shadow_bg: wgpu::BindGroup,
+    shadow_tex: wgpu::Texture,
+    shadow_layer_views: Vec<wgpu::TextureView>,
+    shadow_sampler: wgpu::Sampler,
+    shadow_res: u32,
+    shadow_hashes: [u64; MAX_LIGHTS],
+    shadow_scenery_key: (usize, usize),
+    floor_bgl: wgpu::BindGroupLayout,
     floor_bind_group: wgpu::BindGroup,
+    gobo_view: wgpu::TextureView,
+    gobo_sampler: wgpu::Sampler,
     fixture_bind_group: wgpu::BindGroup,
     beam_bind_group: wgpu::BindGroup,
     gobo_tex: wgpu::Texture,
@@ -730,6 +846,45 @@ impl GpuResources {
             size: (std::mem::size_of::<ShutterGpu>() * MAX_LIGHTS) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
+        });
+        let shadow_vps_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("viz_shadow_vps"),
+            size: (std::mem::size_of::<[[f32; 4]; 4]>() * MAX_LIGHTS) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("viz_shadow_sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        let shadow_res = ShadowQuality::Low.resolution();
+        let (shadow_tex, shadow_array_view, shadow_layer_views) =
+            Self::create_shadow_texture(device, shadow_res);
+        let shadow_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("viz_shadow_bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let shadow_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("viz_shadow_bg"),
+            layout: &shadow_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: shadow_vps_buf.as_entire_binding(),
+            }],
         });
 
         let gobo_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -809,34 +964,46 @@ impl GpuResources {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
             ],
         });
-        let floor_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("viz_floor_bg"),
-            layout: &floor_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: lights_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&gobo_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&gobo_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: shutters_buf.as_entire_binding(),
-                },
-            ],
-        });
+        let floor_bind_group = Self::create_floor_bind_group(
+            device,
+            &floor_bgl,
+            &uniform_buf,
+            &lights_buf,
+            &gobo_view,
+            &gobo_sampler,
+            &shutters_buf,
+            &shadow_vps_buf,
+            &shadow_array_view,
+            &shadow_sampler,
+        );
 
         let fixture_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("viz_fixture_bgl"),
@@ -947,7 +1114,7 @@ impl GpuResources {
             vertex: wgpu::VertexState {
                 module: &scenery_shader,
                 entry_point: Some("vs_main"),
-                buffers: &[Some(scenery_vbuf_layout)],
+                buffers: &[Some(scenery_vbuf_layout.clone())],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -965,6 +1132,45 @@ impl GpuResources {
                 ..Default::default()
             },
             depth_stencil: depth_state.clone(),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("viz_shadow_shader"),
+            source: wgpu::ShaderSource::Wgsl(SHADOW_SHADER.into()),
+        });
+        let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("viz_shadow_layout"),
+            bind_group_layouts: &[Some(&shadow_bgl)],
+            immediate_size: 0,
+        });
+        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("viz_shadow_pipeline"),
+            layout: Some(&shadow_layout),
+            vertex: wgpu::VertexState {
+                module: &shadow_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(scenery_vbuf_layout)],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: None,
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 1.5,
+                    clamp: 0.0,
+                },
+            }),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -1324,6 +1530,7 @@ impl GpuResources {
         Self {
             floor_pipeline,
             scenery_pipeline,
+            shadow_pipeline,
             fixture_pipeline,
             instanced_fixture_pipeline,
             beam_pipeline,
@@ -1334,7 +1541,18 @@ impl GpuResources {
             uniform_buf,
             lights_buf,
             shutters_buf,
+            shadow_vps_buf,
+            shadow_bg,
+            shadow_tex,
+            shadow_layer_views,
+            shadow_sampler,
+            shadow_res,
+            shadow_hashes: [0; MAX_LIGHTS],
+            shadow_scenery_key: (0, 0),
+            floor_bgl,
             floor_bind_group,
+            gobo_view,
+            gobo_sampler,
             fixture_bind_group,
             beam_bind_group,
             gobo_tex,
@@ -1356,6 +1574,118 @@ impl GpuResources {
             rt_size: [0, 0],
             target_format,
         }
+    }
+
+    fn create_shadow_texture(
+        device: &wgpu::Device,
+        res: u32,
+    ) -> (wgpu::Texture, wgpu::TextureView, Vec<wgpu::TextureView>) {
+        let size = res.max(64);
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("viz_shadow_atlas"),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: MAX_LIGHTS as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let array_view = tex.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let layer_views = (0..MAX_LIGHTS as u32)
+            .map(|layer| {
+                tex.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: layer,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        (tex, array_view, layer_views)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_floor_bind_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        uniform_buf: &wgpu::Buffer,
+        lights_buf: &wgpu::Buffer,
+        gobo_view: &wgpu::TextureView,
+        gobo_sampler: &wgpu::Sampler,
+        shutters_buf: &wgpu::Buffer,
+        shadow_vps_buf: &wgpu::Buffer,
+        shadow_array_view: &wgpu::TextureView,
+        shadow_sampler: &wgpu::Sampler,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("viz_floor_bg"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: lights_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(gobo_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(gobo_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: shutters_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: shadow_vps_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(shadow_array_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::Sampler(shadow_sampler),
+                },
+            ],
+        })
+    }
+
+    fn ensure_shadow_res(&mut self, device: &wgpu::Device, target_res: u32) {
+        if target_res == 0 || self.shadow_res == target_res {
+            return;
+        }
+        let (tex, array_view, layer_views) = Self::create_shadow_texture(device, target_res);
+        self.shadow_tex = tex;
+        self.shadow_layer_views = layer_views;
+        self.shadow_res = target_res;
+        self.shadow_hashes = [0; MAX_LIGHTS];
+        self.floor_bind_group = Self::create_floor_bind_group(
+            device,
+            &self.floor_bgl,
+            &self.uniform_buf,
+            &self.lights_buf,
+            &self.gobo_view,
+            &self.gobo_sampler,
+            &self.shutters_buf,
+            &self.shadow_vps_buf,
+            &array_view,
+            &self.shadow_sampler,
+        );
     }
 
     fn ensure_builtin_gobos(&mut self, queue: &wgpu::Queue) {
@@ -1515,6 +1845,7 @@ impl egui_wgpu::CallbackTrait for StageCallback {
 
         let mut lights = Vec::with_capacity(MAX_LIGHTS);
         let mut shutters = Vec::with_capacity(MAX_LIGHTS);
+        let mut shadow_vps: Vec<[[f32; 4]; 4]> = Vec::with_capacity(MAX_LIGHTS);
         for f in self.scene.fixtures.iter().take(MAX_LIGHTS) {
             if f.intensity <= 0.005 {
                 continue;
@@ -1571,6 +1902,15 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                     shutters.push(ShutterGpu {
                         planes: [[0.0; 4]; 4],
                     });
+                    let fov = (f.beam_angle_deg * 1.15).clamp(12.0, 145.0).to_radians();
+                    shadow_vps.push(spot_light_view_proj(
+                        [px, py, pz],
+                        dir,
+                        up0,
+                        fov,
+                        0.25,
+                        45.0,
+                    ));
                 }
             } else if lights.len() < MAX_LIGHTS {
                 let cyc_flag = if f.shape == viz_core::FixtureShape::Cyc { 1.0 } else { 0.0 };
@@ -1590,12 +1930,23 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                 shutters.push(ShutterGpu {
                     planes: f.shutters.half_planes(),
                 });
+                let max_fov_deg = (f.beam_angle_deg * f.beam_ratio.clamp(1.0, 4.0) * 1.12)
+                    .clamp(12.0, 145.0);
+                shadow_vps.push(spot_light_view_proj(
+                    beam_origin,
+                    dir,
+                    up0,
+                    max_fov_deg.to_radians(),
+                    0.25,
+                    45.0,
+                ));
             }
         }
         let light_count = lights.len() as f32;
         if !lights.is_empty() {
             queue.write_buffer(&res.lights_buf, 0, bytemuck::cast_slice(&lights));
             queue.write_buffer(&res.shutters_buf, 0, bytemuck::cast_slice(&shutters));
+            queue.write_buffer(&res.shadow_vps_buf, 0, bytemuck::cast_slice(&shadow_vps));
         }
 
         let sc = parse_hex_color(&self.scene.stage.color);
@@ -1634,6 +1985,10 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                 if mesh.vertices.is_empty() || mesh.indices.len() < 3 {
                     continue;
                 }
+                let is_opaque = !mesh
+                    .material
+                    .as_ref()
+                    .is_some_and(|mat| mat.transparent || mat.opacity < 0.99);
                 let (color, emissive, pbr) = match &mesh.material {
                     Some(mat) => (
                         [mat.base_color[0], mat.base_color[1], mat.base_color[2], 1.0],
@@ -1698,6 +2053,7 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                         ibuf,
                         index_count: valid_indices.len() as u32,
                         material_index: mat_idx,
+                        opaque: is_opaque,
                     });
                 } else {
                     // Fallback for a single giant mesh exceeding max_buffer_size: split into
@@ -1734,6 +2090,7 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                             ibuf,
                             index_count: sub_indices.len() as u32,
                             material_index: mat_idx,
+                            opaque: is_opaque,
                         });
                     }
                 }
@@ -1757,6 +2114,74 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                 }));
             }
         }
+
+        let has_opaque_scenery =
+            self.scene.show_scenery && res.scenery_batches.iter().any(|b| b.opaque);
+        let target_shadow_res = self.scene.shadow_quality.resolution();
+        let shadows_active = target_shadow_res > 0 && has_opaque_scenery && !shadow_vps.is_empty();
+        if shadows_active {
+            res.ensure_shadow_res(device, target_shadow_res);
+            if res.shadow_scenery_key != scenery_key {
+                res.shadow_scenery_key = scenery_key;
+                res.shadow_hashes = [0; MAX_LIGHTS];
+            }
+            for (i, mat) in shadow_vps.iter().enumerate() {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                for col in mat {
+                    for &v in col {
+                        std::hash::Hash::hash(&v.to_bits(), &mut h);
+                    }
+                }
+                let mat_hash = std::hash::Hasher::finish(&h).max(1);
+                if res.shadow_hashes[i] == mat_hash {
+                    continue;
+                }
+                res.shadow_hashes[i] = mat_hash;
+                let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("viz_shadow_pass"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &res.shadow_layer_views[i],
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                spass.set_pipeline(&res.shadow_pipeline);
+                spass.set_bind_group(0, &res.shadow_bg, &[]);
+                let inst = i as u32;
+                for batch in &res.scenery_batches {
+                    if !batch.opaque {
+                        continue;
+                    }
+                    spass.set_vertex_buffer(0, batch.vbuf.slice(..));
+                    spass.set_index_buffer(batch.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    spass.draw_indexed(0..batch.index_count, 0, inst..inst + 1);
+                }
+            }
+        }
+        let uni_with_shadows = SceneUniform {
+            view_proj: vp,
+            stage_size_grid: [
+                self.scene.stage.width,
+                self.scene.stage.depth,
+                self.scene.stage.grid_spacing,
+                self.scene.stage.fog_density,
+            ],
+            stage_color_count: [sc[0], sc[1], sc[2], light_count],
+            cam_eye: [
+                eye[0],
+                eye[1],
+                eye[2],
+                if shadows_active { 1.0 } else { 0.0 },
+            ],
+        };
+        queue.write_buffer(&res.uniform_buf, 0, bytemuck::bytes_of(&uni_with_shadows));
 
         let (proc_indices, inst_batches) = build_fixture_instances(
             &self.scene.fixtures,

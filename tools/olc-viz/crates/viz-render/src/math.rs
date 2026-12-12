@@ -228,6 +228,32 @@ pub fn parse_hex_color(hex: &str) -> [f32; 3] {
     [0.13, 0.13, 0.15]
 }
 
+/// Build a square right-handed `wgpu` (`z ∈ [0, 1]`) view-projection matrix
+/// looking from a spotlight lens along `dir` for shadow map rendering.
+pub fn spot_light_view_proj(
+    origin: [f32; 3],
+    dir: [f32; 3],
+    up_hint: [f32; 3],
+    fov_y_rad: f32,
+    near: f32,
+    far: f32,
+) -> Mat4 {
+    let f = normalize3(dir);
+    let target = [origin[0] + f[0], origin[1] + f[1], origin[2] + f[2]];
+    let up = if len3(cross3(f, up_hint)) < 1e-4 {
+        if f[2].abs() > 0.98 {
+            [0.0, 1.0, 0.0]
+        } else {
+            [0.0, 0.0, 1.0]
+        }
+    } else {
+        up_hint
+    };
+    let view = look_at_rh(origin, target, up);
+    let proj = perspective_rh(fov_y_rad.clamp(0.15, 2.6), 1.0, near, far);
+    mat4_mul(proj, view)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,5 +281,26 @@ mod tests {
                 assert!((id[c][r] - expected).abs() < 1e-4);
             }
         }
+    }
+
+    #[test]
+    fn spot_light_view_proj_maps_target_to_ndc_center_and_valid_depth() {
+        let vp = spot_light_view_proj(
+            [0.0, -4.0, 6.0],
+            [0.0, 4.0, -6.0],
+            [0.0, 0.0, 1.0],
+            45f32.to_radians(),
+            0.25,
+            45.0,
+        );
+        let project = |p: [f32; 3]| {
+            let c = mat4_mul_vec4(vp, [p[0], p[1], p[2], 1.0]);
+            [c[0] / c[3], c[1] / c[3], c[2] / c[3]]
+        };
+        let near_pt = project([0.0, -2.0, 3.0]);
+        let far_pt = project([0.0, 0.0, 0.0]);
+        assert!(near_pt[0].abs() < 1e-4 && near_pt[1].abs() < 1e-4);
+        assert!(far_pt[0].abs() < 1e-4 && far_pt[1].abs() < 1e-4);
+        assert!(near_pt[2] > 0.0 && near_pt[2] < far_pt[2] && far_pt[2] < 1.0);
     }
 }

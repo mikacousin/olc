@@ -143,6 +143,7 @@ struct VizApp {
     show_scenery: bool,
     scenery_3d_cache: Option<(u64, Arc<Vec<viz_core::SceneryMesh>>)>,
     model_quality: FixtureModelQuality,
+    shadow_quality: viz_render::ShadowQuality,
     local_stage_enabled: bool,
     focus_mode: bool,
     focus_height_z: f32,
@@ -232,6 +233,7 @@ impl VizApp {
             show_scenery: true,
             scenery_3d_cache: None,
             model_quality: FixtureModelQuality::Standard,
+            shadow_quality: viz_render::ShadowQuality::Low,
             local_stage_enabled: true,
             focus_mode: false,
             focus_height_z: 0.0,
@@ -353,6 +355,21 @@ impl VizApp {
                 );
                 if self.model_quality != prev_q {
                     self.source.set_model_quality(self.model_quality);
+                }
+                ui.separator();
+                ui.label("Shadows:");
+                for sq in [
+                    viz_render::ShadowQuality::Off,
+                    viz_render::ShadowQuality::Low,
+                    viz_render::ShadowQuality::High,
+                ] {
+                    let tip = match sq {
+                        viz_render::ShadowQuality::Off => "Disable real-time shadows",
+                        viz_render::ShadowQuality::Low => "256×256 shadow maps (fast)",
+                        viz_render::ShadowQuality::High => "512×512 shadow maps (sharper)",
+                    };
+                    ui.selectable_value(&mut self.shadow_quality, sq, sq.label())
+                        .on_hover_text(tip);
                 }
                 ui.separator();
                 ui.selectable_value(&mut self.nav_mode, NavMode::Mouse, "Mouse")
@@ -4893,6 +4910,7 @@ impl VizApp {
             fixture_models: self.source.fixture_models(),
             model_quality: self.model_quality,
             pipes: Arc::new(all_3d_pipes(&patch)),
+            shadow_quality: self.shadow_quality,
         };
         ui.painter().add(paint_callback(rect, scene));
 
