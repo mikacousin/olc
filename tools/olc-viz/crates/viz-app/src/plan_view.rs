@@ -164,6 +164,7 @@ pub enum PlanTool {
     SelectMove,
     Insert,
     InsertPipe,
+    InsertDrapery,
     Focus,
     Number,
     Ruler,
@@ -404,6 +405,18 @@ pub struct DragPipeState {
     pub cur_p1: [f32; 3],
 }
 
+/// Active drag state for moving or resizing a parametric drapery in 2D.
+#[derive(Debug, Clone)]
+pub struct DragDraperyState {
+    pub uid: String,
+    pub handle: PipeDragHandle,
+    pub grab_world: [f32; 2],
+    pub start_p0: [f32; 2],
+    pub start_p1: [f32; 2],
+    pub cur_p0: [f32; 2],
+    pub cur_p1: [f32; 2],
+}
+
 /// Interactive calibration workflow for the 2D background underlay.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UnderlayCalibMode {
@@ -433,6 +446,7 @@ pub struct CachedFixtureLabels {
 pub struct PlanInteractionState {
     pub dragging_group: Option<DragGroupState>,
     pub dragging_pipe: Option<DragPipeState>,
+    pub dragging_drapery: Option<DragDraperyState>,
     pub marquee: Option<(egui::Pos2, egui::Pos2)>,
     pub focus_preview: Vec<(String, [f32; 3])>,
     pub focus_mode: FocusMode,
@@ -448,6 +462,15 @@ pub struct PlanInteractionState {
     pub pipe_insert_length: f32,
     pub pipe_insert_angle_deg: f32,
     pub pipe_insert_anchor: Option<[f32; 3]>,
+    pub drapery_insert_kind: viz_core::DraperyKind,
+    pub drapery_insert_mode: PipeInsertMode,
+    pub drapery_insert_length: f32,
+    pub drapery_insert_angle_deg: f32,
+    pub drapery_insert_z_top: f32,
+    pub drapery_insert_height: f32,
+    pub drapery_insert_pleated: bool,
+    pub drapery_insert_mirror_pair: bool,
+    pub drapery_insert_anchor: Option<[f32; 2]>,
     pub number_next: u32,
     pub number_step: u32,
     pub number_skip_occupied: bool,
@@ -492,6 +515,41 @@ pub struct PlanInteractionState {
 }
 
 impl PlanInteractionState {
+    /// Apply standard theatrical dimensions & defaults for a drapery preset kind.
+    pub fn apply_drapery_preset(&mut self, kind: viz_core::DraperyKind) {
+        self.drapery_insert_kind = kind;
+        self.drapery_insert_anchor = None;
+        match kind {
+            viz_core::DraperyKind::Leg => {
+                self.drapery_insert_length = 2.0;
+                self.drapery_insert_z_top = 7.0;
+                self.drapery_insert_height = 7.0;
+                self.drapery_insert_pleated = true;
+            }
+            viz_core::DraperyKind::Border => {
+                self.drapery_insert_length = 12.0;
+                self.drapery_insert_z_top = 7.5;
+                self.drapery_insert_height = 1.5;
+                self.drapery_insert_pleated = true;
+                self.drapery_insert_mirror_pair = false;
+            }
+            viz_core::DraperyKind::Curtain => {
+                self.drapery_insert_length = 14.0;
+                self.drapery_insert_z_top = 7.0;
+                self.drapery_insert_height = 7.0;
+                self.drapery_insert_pleated = true;
+                self.drapery_insert_mirror_pair = false;
+            }
+            viz_core::DraperyKind::Cyc | viz_core::DraperyKind::Scrim => {
+                self.drapery_insert_length = 12.0;
+                self.drapery_insert_z_top = 7.0;
+                self.drapery_insert_height = 7.0;
+                self.drapery_insert_pleated = false;
+                self.drapery_insert_mirror_pair = false;
+            }
+        }
+    }
+
     /// Return cached auto-detected pipes not covered by explicit `patch.pipes`,
     /// recomputing only when `patch.version` changes.
     pub fn uncovered_auto_pipes_cached(&mut self, patch: &Patch) -> &[DetectedPipe] {
@@ -508,6 +566,7 @@ impl Default for PlanInteractionState {
         Self {
             dragging_group: None,
             dragging_pipe: None,
+            dragging_drapery: None,
             marquee: None,
             focus_preview: Vec::new(),
             focus_mode: FocusMode::Point,
@@ -523,6 +582,15 @@ impl Default for PlanInteractionState {
             pipe_insert_length: 10.0,
             pipe_insert_angle_deg: 0.0,
             pipe_insert_anchor: None,
+            drapery_insert_kind: viz_core::DraperyKind::Leg,
+            drapery_insert_mode: PipeInsertMode::Fixed,
+            drapery_insert_length: 2.0,
+            drapery_insert_angle_deg: 0.0,
+            drapery_insert_z_top: 7.0,
+            drapery_insert_height: 7.0,
+            drapery_insert_pleated: true,
+            drapery_insert_mirror_pair: false,
+            drapery_insert_anchor: None,
             number_next: 1,
             number_step: 1,
             number_skip_occupied: true,
@@ -578,6 +646,33 @@ pub enum PlanAction {
         p0: [f32; 3],
         p1: [f32; 3],
     },
+    InsertDrapery {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        kind: viz_core::DraperyKind,
+        z_top: f32,
+        height: f32,
+        pleated: bool,
+        color: String,
+        opacity: f32,
+        mirror_pair: bool,
+    },
+    SelectDrapery {
+        uid: Option<String>,
+    },
+    MoveDrapery {
+        uid: String,
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        commit: bool,
+    },
+    DeleteDrapery {
+        uid: String,
+    },
     NumberFixture {
         fixture_id: String,
     },
@@ -631,6 +726,7 @@ pub struct PlanSettings {
     pub show_focus_lines: bool,
     pub show_live_fill: bool,
     pub show_scenery: bool,
+    pub show_drapery: bool,
     pub show_pipes: bool,
     pub show_summary: bool,
     pub show_page_frame: bool,
@@ -659,6 +755,7 @@ impl Default for PlanSettings {
             show_focus_lines: false,
             show_live_fill: true,
             show_scenery: true,
+            show_drapery: true,
             show_pipes: true,
             show_summary: true,
             show_page_frame: true,
@@ -1030,6 +1127,50 @@ fn pick_explicit_pipe_at(
         }
         if dist_point_to_segment(pos, p0, p1) <= 11.0 {
             return Some((idx, PipeDragHandle::Body));
+        }
+    }
+    None
+}
+
+/// Hit-test parametric draperies in screen space (supports Top/Front/Side).
+fn pick_drapery_at(
+    pos: egui::Pos2,
+    camera: &PlanCamera,
+    rect: egui::Rect,
+    draperies: &[viz_core::Drapery],
+    proj: PlanProjection,
+) -> Option<(usize, PipeDragHandle)> {
+    for (idx, d) in draperies.iter().enumerate() {
+        match proj {
+            PlanProjection::Top => {
+                let p0 = camera.world_to_screen([d.x1, d.y1], rect);
+                let p1 = camera.world_to_screen([d.x2, d.y2], rect);
+                if p0.distance(p1) < 4.0 {
+                    if pos.distance(p0) <= 14.0 {
+                        return Some((idx, PipeDragHandle::Body));
+                    }
+                    continue;
+                }
+                if pos.distance(p0) <= 12.0 {
+                    return Some((idx, PipeDragHandle::LeftEnd));
+                }
+                if pos.distance(p1) <= 12.0 {
+                    return Some((idx, PipeDragHandle::RightEnd));
+                }
+                if dist_point_to_segment(pos, p0, p1) <= 12.0 {
+                    return Some((idx, PipeDragHandle::Body));
+                }
+            }
+            PlanProjection::Front | PlanProjection::Side => {
+                let z_bot = d.z_bottom();
+                let z_top = d.z_top;
+                let a = camera.world_to_screen(proj.project([d.x1, d.y1, z_bot]), rect);
+                let b = camera.world_to_screen(proj.project([d.x2, d.y2, z_top]), rect);
+                let r = egui::Rect::from_two_pos(a, b).expand(6.0);
+                if r.contains(pos) {
+                    return Some((idx, PipeDragHandle::Body));
+                }
+            }
         }
     }
     None
@@ -2387,6 +2528,7 @@ pub fn show_plan_2d(
     model_quality: FixtureModelQuality,
     insert_entry: Option<&CatalogEntry>,
     selected_pipe: Option<&str>,
+    selected_drapery: Option<&str>,
     underlay_tex: Option<(egui::TextureId, [u32; 2])>,
     underlay_dxf: Option<&crate::dxf_loader::LoadedDxfPlan>,
     dxf_gpu_cache: Option<(u64, Arc<Vec<viz_render::PlanLineVertex>>)>,
@@ -2417,6 +2559,9 @@ pub fn show_plan_2d(
     }
     if settings.tool != PlanTool::InsertPipe {
         state.pipe_insert_anchor = None;
+    }
+    if settings.tool != PlanTool::InsertDrapery {
+        state.drapery_insert_anchor = None;
     }
     if settings.tool != PlanTool::Focus {
         state.focus_spread_anchor = None;
@@ -2532,6 +2677,12 @@ pub fn show_plan_2d(
         .filter(|p| get_layer_state(p.effective_layer()).snappable)
         .cloned()
         .collect();
+    let interactive_draperies: Vec<viz_core::Drapery> = patch
+        .draperies
+        .iter()
+        .filter(|d| get_layer_state(d.effective_layer()).interactive)
+        .cloned()
+        .collect();
 
     let detected_pipes = if (!patch.fixtures.is_empty() || !patch.pipes.is_empty())
         && (settings.show_pipes
@@ -2626,6 +2777,12 @@ pub fn show_plan_2d(
                         fixture_ids: plot_ids,
                     });
                 }
+            }
+        } else if del_pressed {
+            if let Some(duid) = selected_drapery {
+                action = Some(PlanAction::DeleteDrapery {
+                    uid: duid.to_string(),
+                });
             }
         }
     }
@@ -2789,6 +2946,26 @@ pub fn show_plan_2d(
                             action = Some(PlanAction::SelectPipe {
                                 uid: Some(p.uid.clone()),
                             });
+                        } else if let Some((didx, handle)) =
+                            pick_drapery_at(pos, camera, rect, &interactive_draperies, proj)
+                        {
+                            let d = &interactive_draperies[didx];
+                            let p0 = [d.x1, d.y1];
+                            let p1 = [d.x2, d.y2];
+                            let grab_world = camera.screen_to_world(pos, rect);
+                            selected_fixtures.clear();
+                            state.dragging_drapery = Some(DragDraperyState {
+                                uid: d.uid.clone(),
+                                handle,
+                                grab_world,
+                                start_p0: p0,
+                                start_p1: p1,
+                                cur_p0: p0,
+                                cur_p1: p1,
+                            });
+                            action = Some(PlanAction::SelectDrapery {
+                                uid: Some(d.uid.clone()),
+                            });
                         }
                     }
                 }
@@ -2932,6 +3109,75 @@ pub fn show_plan_2d(
                             });
                             state.dragging_pipe = Some(dp);
                         }
+                    } else if let Some(mut dd) = state.dragging_drapery.clone() {
+                        if let Some(pos) = response.interact_pointer_pos() {
+                            if proj == PlanProjection::Top {
+                                let raw = camera.screen_to_world(pos, rect);
+                                let delta = [raw[0] - dd.grab_world[0], raw[1] - dd.grab_world[1]];
+                                let eff_snap = if alt_held {
+                                    SnapStep::Off
+                                } else {
+                                    settings.snap
+                                };
+                                match dd.handle {
+                                    PipeDragHandle::Body => {
+                                        let nx0 = snap_coord(dd.start_p0[0] + delta[0], eff_snap);
+                                        let ny0 = snap_coord(dd.start_p0[1] + delta[1], eff_snap);
+                                        let dx = nx0 - dd.start_p0[0];
+                                        let dy = ny0 - dd.start_p0[1];
+                                        dd.cur_p0 = [nx0, ny0];
+                                        dd.cur_p1 = [dd.start_p1[0] + dx, dd.start_p1[1] + dy];
+                                    }
+                                    PipeDragHandle::LeftEnd => {
+                                        let mut np0 = [
+                                            snap_coord(dd.start_p0[0] + delta[0], eff_snap),
+                                            snap_coord(dd.start_p0[1] + delta[1], eff_snap),
+                                        ];
+                                        if shift_held {
+                                            let (sdx, sdy) = snap_angle_45(
+                                                np0[0] - dd.start_p1[0],
+                                                np0[1] - dd.start_p1[1],
+                                            );
+                                            np0 = [dd.start_p1[0] + sdx, dd.start_p1[1] + sdy];
+                                        }
+                                        if (dd.start_p1[0] - np0[0])
+                                            .hypot(dd.start_p1[1] - np0[1])
+                                            >= 0.25
+                                        {
+                                            dd.cur_p0 = np0;
+                                        }
+                                    }
+                                    PipeDragHandle::RightEnd => {
+                                        let mut np1 = [
+                                            snap_coord(dd.start_p1[0] + delta[0], eff_snap),
+                                            snap_coord(dd.start_p1[1] + delta[1], eff_snap),
+                                        ];
+                                        if shift_held {
+                                            let (sdx, sdy) = snap_angle_45(
+                                                np1[0] - dd.start_p0[0],
+                                                np1[1] - dd.start_p0[1],
+                                            );
+                                            np1 = [dd.start_p0[0] + sdx, dd.start_p0[1] + sdy];
+                                        }
+                                        if (np1[0] - dd.start_p0[0])
+                                            .hypot(np1[1] - dd.start_p0[1])
+                                            >= 0.25
+                                        {
+                                            dd.cur_p1 = np1;
+                                        }
+                                    }
+                                }
+                                action = Some(PlanAction::MoveDrapery {
+                                    uid: dd.uid.clone(),
+                                    x1: dd.cur_p0[0],
+                                    y1: dd.cur_p0[1],
+                                    x2: dd.cur_p1[0],
+                                    y2: dd.cur_p1[1],
+                                    commit: false,
+                                });
+                            }
+                            state.dragging_drapery = Some(dd);
+                        }
                     } else if let Some((start, _)) = state.marquee {
                         if let Some(pos) = response.interact_pointer_pos() {
                             state.marquee = Some((start, pos));
@@ -2952,6 +3198,15 @@ pub fn show_plan_2d(
                             uid: dp.uid,
                             p0: dp.cur_p0,
                             p1: dp.cur_p1,
+                            commit: true,
+                        });
+                    } else if let Some(dd) = state.dragging_drapery.take() {
+                        action = Some(PlanAction::MoveDrapery {
+                            uid: dd.uid,
+                            x1: dd.cur_p0[0],
+                            y1: dd.cur_p0[1],
+                            x2: dd.cur_p1[0],
+                            y2: dd.cur_p1[1],
                             commit: true,
                         });
                     } else if let Some((a, b)) = state.marquee.take() {
@@ -3015,7 +3270,24 @@ pub fn show_plan_2d(
                                         proj,
                                     )
                                     .map(|(pidx, _)| interactive_pipes[pidx].uid.clone());
-                                    action = Some(PlanAction::SelectPipe { uid: hit_explicit });
+                                    if hit_explicit.is_some() {
+                                        action = Some(PlanAction::SelectPipe { uid: hit_explicit });
+                                    } else {
+                                        let hit_drap = pick_drapery_at(
+                                            pos,
+                                            camera,
+                                            rect,
+                                            &interactive_draperies,
+                                            proj,
+                                        )
+                                        .map(|(didx, _)| interactive_draperies[didx].uid.clone());
+                                        if hit_drap.is_some() {
+                                            action =
+                                                Some(PlanAction::SelectDrapery { uid: hit_drap });
+                                        } else {
+                                            action = Some(PlanAction::SelectPipe { uid: None });
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -3123,6 +3395,66 @@ pub fn show_plan_2d(
                             action = Some(PlanAction::InsertPipe { p0, p1 });
                         } else {
                             state.pipe_insert_anchor = Some(world_pos);
+                        }
+                    }
+                }
+            }
+            PlanTool::InsertDrapery => {
+                if response.clicked_by(egui::PointerButton::Secondary) {
+                    state.drapery_insert_anchor = None;
+                } else if response.clicked_by(egui::PointerButton::Primary)
+                    && proj == PlanProjection::Top
+                {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let snapped = resolve_point(camera, pos);
+                        let (def_color, def_opacity) = match state.drapery_insert_kind {
+                            viz_core::DraperyKind::Cyc => ("#e8e8ec".to_string(), 1.0),
+                            viz_core::DraperyKind::Scrim => ("#8a92a4".to_string(), 0.45),
+                            _ => ("#141418".to_string(), 1.0),
+                        };
+                        let use_fixed = state.drapery_insert_mode == PipeInsertMode::Fixed;
+                        if use_fixed {
+                            let (p0, p1) = compute_pipe_fixed(
+                                [snapped[0], snapped[1], state.drapery_insert_z_top],
+                                state.drapery_insert_length,
+                                state.drapery_insert_angle_deg,
+                            );
+                            action = Some(PlanAction::InsertDrapery {
+                                x1: p0[0],
+                                y1: p0[1],
+                                x2: p1[0],
+                                y2: p1[1],
+                                kind: state.drapery_insert_kind,
+                                z_top: state.drapery_insert_z_top,
+                                height: state.drapery_insert_height,
+                                pleated: state.drapery_insert_pleated,
+                                color: def_color,
+                                opacity: def_opacity,
+                                mirror_pair: state.drapery_insert_mirror_pair
+                                    && state.drapery_insert_kind == viz_core::DraperyKind::Leg,
+                            });
+                        } else if let Some(anchor) = state.drapery_insert_anchor.take() {
+                            let (p0, p1) = compute_pipe_span(
+                                [anchor[0], anchor[1], state.drapery_insert_z_top],
+                                [snapped[0], snapped[1], state.drapery_insert_z_top],
+                                shift_held,
+                            );
+                            action = Some(PlanAction::InsertDrapery {
+                                x1: p0[0],
+                                y1: p0[1],
+                                x2: p1[0],
+                                y2: p1[1],
+                                kind: state.drapery_insert_kind,
+                                z_top: state.drapery_insert_z_top,
+                                height: state.drapery_insert_height,
+                                pleated: state.drapery_insert_pleated,
+                                color: def_color,
+                                opacity: def_opacity,
+                                mirror_pair: state.drapery_insert_mirror_pair
+                                    && state.drapery_insert_kind == viz_core::DraperyKind::Leg,
+                            });
+                        } else {
+                            state.drapery_insert_anchor = Some(snapped);
                         }
                     }
                 }
@@ -3747,6 +4079,110 @@ pub fn show_plan_2d(
             egui::FontId::monospace(9.0),
             frame_col,
         );
+    }
+
+    // 2a. Parametric drapery (legs, borders, curtains, cycs, scrims)
+    if settings.show_drapery && !patch.draperies.is_empty() {
+        let sel_accent = egui::Color32::from_rgb(215, 130, 235);
+        for d in &patch.draperies {
+            let d_st = get_layer_state(d.effective_layer());
+            if !d_st.visible {
+                continue;
+            }
+            let mut eff = d.clone();
+            if let Some(dd) = state.dragging_drapery.as_ref().filter(|dd| dd.uid == d.uid) {
+                eff.x1 = dd.cur_p0[0];
+                eff.y1 = dd.cur_p0[1];
+                eff.x2 = dd.cur_p1[0];
+                eff.y2 = dd.cur_p1[1];
+            }
+            let is_sel = selected_drapery == Some(d.uid.as_str());
+            let base_col = if is_sel {
+                sel_accent
+            } else {
+                let rgb = parse_hex_color(&eff.color);
+                let lum = rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114;
+                let col = if !settings.paper_theme && lum < 0.25 {
+                    egui::Color32::from_rgb(155, 162, 182)
+                } else if settings.paper_theme && lum > 0.78 {
+                    egui::Color32::from_rgb(90, 102, 122)
+                } else {
+                    egui::Color32::from_rgb(
+                        (rgb[0] * 255.0) as u8,
+                        (rgb[1] * 255.0) as u8,
+                        (rgb[2] * 255.0) as u8,
+                    )
+                };
+                col.gamma_multiply(d_st.alpha)
+            };
+            let dashed = matches!(
+                eff.kind,
+                viz_core::DraperyKind::Border | viz_core::DraperyKind::Scrim
+            );
+            let width = if is_sel { 2.6 } else { 1.9 };
+            let stroke = egui::Stroke::new(width, base_col);
+            match proj {
+                PlanProjection::Top => {
+                    for poly in eff.top_polylines_2d() {
+                        let screen_pts: Vec<egui::Pos2> = poly
+                            .iter()
+                            .map(|&pt| camera.world_to_screen(pt, rect))
+                            .collect();
+                        if dashed {
+                            for pair in screen_pts.windows(2) {
+                                draw_dashed_line(&painter, pair[0], pair[1], stroke, 6.0, 4.0);
+                            }
+                        } else if screen_pts.len() >= 2 {
+                            painter.add(egui::Shape::line(screen_pts, stroke));
+                        }
+                    }
+                    let p0 = camera.world_to_screen([eff.x1, eff.y1], rect);
+                    let p1 = camera.world_to_screen([eff.x2, eff.y2], rect);
+                    if is_sel {
+                        for ep in [p0, p1] {
+                            let hr = egui::Rect::from_center_size(ep, egui::vec2(7.0, 7.0));
+                            painter.rect_filled(hr, 1.0, pal.bg);
+                            painter.rect_stroke(
+                                hr,
+                                1.0,
+                                egui::Stroke::new(1.5, sel_accent),
+                                egui::StrokeKind::Middle,
+                            );
+                        }
+                    }
+                    if camera.pixels_per_meter >= 18.0 && !eff.name.is_empty() {
+                        let mid = camera.world_to_screen(eff.center_2d(), rect);
+                        painter.text(
+                            mid + egui::vec2(0.0, -9.0),
+                            egui::Align2::CENTER_BOTTOM,
+                            &eff.name,
+                            egui::FontId::proportional(9.5),
+                            base_col,
+                        );
+                    }
+                }
+                PlanProjection::Front | PlanProjection::Side => {
+                    let z_bot = eff.z_bottom();
+                    let z_top = eff.z_top;
+                    let fill_alpha = (eff.opacity * 0.22 * d_st.alpha).clamp(0.04, 0.35);
+                    let fill_col = base_col.gamma_multiply(fill_alpha);
+                    for (a, b) in eff.panel_segments_2d() {
+                        let s0 = camera.world_to_screen(proj.project([a[0], a[1], z_bot]), rect);
+                        let s1 = camera.world_to_screen(proj.project([b[0], b[1], z_top]), rect);
+                        let r = egui::Rect::from_two_pos(s0, s1);
+                        painter.rect_filled(r, 0.0, fill_col);
+                        if dashed {
+                            draw_dashed_line(&painter, r.left_top(), r.right_top(), stroke, 6.0, 4.0);
+                            draw_dashed_line(&painter, r.right_top(), r.right_bottom(), stroke, 6.0, 4.0);
+                            draw_dashed_line(&painter, r.right_bottom(), r.left_bottom(), stroke, 6.0, 4.0);
+                            draw_dashed_line(&painter, r.left_bottom(), r.left_top(), stroke, 6.0, 4.0);
+                        } else {
+                            painter.rect_stroke(r, 0.0, stroke, egui::StrokeKind::Middle);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // 2b. Explicit (any orientation / projection) + auto-detected horizontal lighting pipes
@@ -4952,6 +5388,103 @@ pub fn show_plan_2d(
                         world_pos[0], world_pos[1], world_pos[2]
                     ),
                     cyan,
+                    &pal,
+                );
+            }
+        }
+    } else if settings.tool == PlanTool::InsertDrapery && proj == PlanProjection::Top {
+        let plum = egui::Color32::from_rgb(185, 105, 210);
+        if let Some(hp) = hover_pos {
+            let snapped = resolve_point(camera, hp);
+            let sp = camera.world_to_screen(snapped, rect);
+            let draw_ghost_drap = |x1: f32, y1: f32, x2: f32, y2: f32| {
+                let preview = viz_core::Drapery {
+                    uid: String::new(),
+                    name: String::new(),
+                    kind: state.drapery_insert_kind,
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    z_top: state.drapery_insert_z_top,
+                    height: state.drapery_insert_height,
+                    pleated: state.drapery_insert_pleated,
+                    pleat_depth: 0.12,
+                    opening: 0.0,
+                    color: "#141418".into(),
+                    opacity: 1.0,
+                    layer: String::new(),
+                };
+                let stroke = egui::Stroke::new(2.0, plum.gamma_multiply(0.85));
+                for poly in preview.top_polylines_2d() {
+                    let pts: Vec<egui::Pos2> = poly
+                        .iter()
+                        .map(|&pt| camera.world_to_screen(pt, rect))
+                        .collect();
+                    if pts.len() >= 2 {
+                        painter.add(egui::Shape::line(pts, stroke));
+                    }
+                }
+            };
+            let mirror = state.drapery_insert_mirror_pair
+                && state.drapery_insert_kind == viz_core::DraperyKind::Leg;
+            if state.drapery_insert_mode == PipeInsertMode::Fixed {
+                let (p0, p1) = compute_pipe_fixed(
+                    [snapped[0], snapped[1], state.drapery_insert_z_top],
+                    state.drapery_insert_length,
+                    state.drapery_insert_angle_deg,
+                );
+                draw_ghost_drap(p0[0], p0[1], p1[0], p1[1]);
+                if mirror {
+                    draw_ghost_drap(-p1[0], p1[1], -p0[0], p0[1]);
+                }
+                painter.circle_filled(sp, 3.0, plum);
+                draw_cursor_hud(
+                    &painter,
+                    sp + egui::vec2(12.0, -14.0),
+                    format!(
+                        "+ {} {:.1}×{:.1}m{}",
+                        state.drapery_insert_kind.label(),
+                        state.drapery_insert_length,
+                        state.drapery_insert_height,
+                        if mirror { " (pair)" } else { "" }
+                    ),
+                    plum,
+                    &pal,
+                );
+            } else if let Some(anchor) = state.drapery_insert_anchor {
+                let (p0, p1) = compute_pipe_span(
+                    [anchor[0], anchor[1], state.drapery_insert_z_top],
+                    [snapped[0], snapped[1], state.drapery_insert_z_top],
+                    shift_held,
+                );
+                draw_ghost_drap(p0[0], p0[1], p1[0], p1[1]);
+                if mirror {
+                    draw_ghost_drap(-p1[0], p1[1], -p0[0], p0[1]);
+                }
+                let len = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
+                draw_cursor_hud(
+                    &painter,
+                    sp + egui::vec2(12.0, -14.0),
+                    format!(
+                        "{} span L={len:.2}m (2nd click · R-click cancel)",
+                        state.drapery_insert_kind.label()
+                    ),
+                    plum,
+                    &pal,
+                );
+            } else {
+                painter.circle_stroke(sp, 5.5, egui::Stroke::new(1.5, plum));
+                draw_cursor_hud(
+                    &painter,
+                    sp + egui::vec2(12.0, -14.0),
+                    format!(
+                        "{} start ({:.2}, {:.2})",
+                        state.drapery_insert_kind.label(),
+                        snapped[0],
+                        snapped[1]
+                    ),
+                    plum,
                     &pal,
                 );
             }

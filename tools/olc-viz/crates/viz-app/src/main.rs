@@ -113,6 +113,10 @@ struct VizApp {
     pipe_synced_uid: Option<String>,
     pipe_name_buf: String,
     pipe_move_fixtures: bool,
+    selected_drapery_uid: Option<String>,
+    drapery_synced_uid: Option<String>,
+    drapery_name_buf: String,
+    drapery_color_buf: String,
     show_nav_panel: bool,
     show_oip_panel: bool,
     nav_tab: NavTab,
@@ -191,6 +195,10 @@ impl VizApp {
             pipe_synced_uid: None,
             pipe_name_buf: String::new(),
             pipe_move_fixtures: true,
+            selected_drapery_uid: None,
+            drapery_synced_uid: None,
+            drapery_name_buf: String::new(),
+            drapery_color_buf: String::new(),
             show_nav_panel: true,
             show_oip_panel: true,
             nav_tab: NavTab::Fixtures,
@@ -480,6 +488,7 @@ impl VizApp {
                     ui.strong("Overlays");
                     ui.checkbox(&mut self.plan_settings.show_focus_lines, "Focus Vectors");
                     ui.checkbox(&mut self.plan_settings.show_pipes, "Lighting Pipes");
+                    ui.checkbox(&mut self.plan_settings.show_drapery, "Drapery");
                     ui.checkbox(&mut self.plan_settings.show_live_fill, "Live DMX Fill");
                     ui.checkbox(&mut self.plan_settings.show_scenery, "Scenery Wireframe");
                     ui.checkbox(&mut self.plan_settings.show_summary, "Instrument Summary");
@@ -510,10 +519,14 @@ impl VizApp {
                 }
             });
 
-            // Dedicated contextual sub-bar for Insert / InsertPipe / Number / Focus (never clipped)
+            // Dedicated contextual sub-bar for Insert / InsertPipe / InsertDrapery / Number / Focus (never clipped)
             if matches!(
                 self.plan_settings.tool,
-                PlanTool::Insert | PlanTool::InsertPipe | PlanTool::Number | PlanTool::Focus
+                PlanTool::Insert
+                    | PlanTool::InsertPipe
+                    | PlanTool::InsertDrapery
+                    | PlanTool::Number
+                    | PlanTool::Focus
             ) {
                 ui.horizontal(|ui| match self.plan_settings.tool {
                     PlanTool::Insert => {
@@ -648,6 +661,84 @@ impl VizApp {
                                 .fixed_decimals(1)
                                 .suffix(" m"),
                         );
+                    }
+                    PlanTool::InsertDrapery => {
+                        ui.label("Type:");
+                        for kind in [
+                            viz_core::DraperyKind::Leg,
+                            viz_core::DraperyKind::Border,
+                            viz_core::DraperyKind::Curtain,
+                            viz_core::DraperyKind::Cyc,
+                            viz_core::DraperyKind::Scrim,
+                        ] {
+                            if ui
+                                .selectable_label(
+                                    self.plan_state.drapery_insert_kind == kind,
+                                    kind.label(),
+                                )
+                                .clicked()
+                            {
+                                self.plan_state.apply_drapery_preset(kind);
+                            }
+                        }
+                        ui.separator();
+                        for mode in [PipeInsertMode::Fixed, PipeInsertMode::Span] {
+                            if ui
+                                .selectable_label(
+                                    self.plan_state.drapery_insert_mode == mode,
+                                    mode.label(),
+                                )
+                                .clicked()
+                            {
+                                self.plan_state.drapery_insert_mode = mode;
+                                self.plan_state.drapery_insert_anchor = None;
+                            }
+                        }
+                        if self.plan_state.drapery_insert_mode == PipeInsertMode::Fixed {
+                            ui.label("L:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.plan_state.drapery_insert_length)
+                                    .speed(0.25)
+                                    .range(0.5..=40.0)
+                                    .fixed_decimals(1)
+                                    .suffix(" m"),
+                            );
+                            ui.label("Ang:");
+                            ui.add(
+                                egui::DragValue::new(
+                                    &mut self.plan_state.drapery_insert_angle_deg,
+                                )
+                                .speed(1.0)
+                                .range(-180.0..=180.0)
+                                .fixed_decimals(0)
+                                .suffix("°"),
+                            );
+                        }
+                        ui.separator();
+                        ui.label("Trim Z:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.drapery_insert_z_top)
+                                .speed(0.1)
+                                .range(0.5..=25.0)
+                                .fixed_decimals(1)
+                                .suffix(" m"),
+                        );
+                        ui.label("Drop:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.drapery_insert_height)
+                                .speed(0.1)
+                                .range(0.2..=25.0)
+                                .fixed_decimals(1)
+                                .suffix(" m"),
+                        );
+                        ui.checkbox(&mut self.plan_state.drapery_insert_pleated, "Pleated");
+                        if self.plan_state.drapery_insert_kind == viz_core::DraperyKind::Leg {
+                            ui.checkbox(
+                                &mut self.plan_state.drapery_insert_mirror_pair,
+                                "Mirror Pair",
+                            )
+                            .on_hover_text("Place symmetric SL & SR leg pair around X = 0");
+                        }
                     }
                     PlanTool::Number => {
                         ui.label("Next Ch:");
@@ -2086,7 +2177,10 @@ impl VizApp {
             .collect();
         let oip_active = matches!(self.view_mode, ViewMode::Plan2D | ViewMode::Stage3D);
 
-        if selected_list.is_empty() && self.selected_pipe_uid.is_none() {
+        if selected_list.is_empty()
+            && self.selected_pipe_uid.is_none()
+            && self.selected_drapery_uid.is_none()
+        {
             ui.add_space(6.0);
             ui.label(
                 egui::RichText::new("No selection")
@@ -2353,6 +2447,296 @@ impl VizApp {
                                 z2: Some(p1[2]),
                                 layer: None,
                                 move_fixtures: self.pipe_move_fixtures,
+                                commit,
+                            },
+                            commit,
+                        );
+                    }
+                }
+            }
+        }
+        if oip_active && selected_list.is_empty() && self.selected_pipe_uid.is_none() {
+            if let Some(sel_uid) = self.selected_drapery_uid.clone() {
+                if let Some(drap) = patch
+                    .draperies
+                    .iter()
+                    .find(|d| d.uid == sel_uid)
+                    .cloned()
+                {
+                    if self.drapery_synced_uid.as_deref() != Some(drap.uid.as_str()) {
+                        self.drapery_name_buf = drap.name.clone();
+                        self.drapery_color_buf = drap.color.clone();
+                        self.drapery_synced_uid = Some(drap.uid.clone());
+                    }
+                    ui.strong(format!("Drapery: {}", drap.name));
+                    ui.add_space(4.0);
+                    let mut updated = drap.clone();
+                    let [mut cx, mut cy] = drap.center_2d();
+                    let mut len = drap.length().max(0.2);
+                    let mut ang = drap.angle_deg();
+                    let mut geom_changed = false;
+                    let mut changed = false;
+                    let mut commit = false;
+                    egui::Grid::new("drapery_oip_grid")
+                        .num_columns(2)
+                        .spacing([6.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label("Name:");
+                            let nr = ui.add(
+                                egui::TextEdit::singleline(&mut self.drapery_name_buf)
+                                    .desired_width(120.0),
+                            );
+                            if nr.lost_focus() && self.drapery_name_buf.trim() != drap.name {
+                                updated.name = self.drapery_name_buf.trim().to_string();
+                                changed = true;
+                                commit = true;
+                            }
+                            ui.end_row();
+
+                            ui.label("Type:");
+                            egui::ComboBox::from_id_salt("drapery_oip_kind")
+                                .selected_text(updated.kind.label())
+                                .show_ui(ui, |ui| {
+                                    for k in [
+                                        viz_core::DraperyKind::Curtain,
+                                        viz_core::DraperyKind::Leg,
+                                        viz_core::DraperyKind::Border,
+                                        viz_core::DraperyKind::Cyc,
+                                        viz_core::DraperyKind::Scrim,
+                                    ] {
+                                        if ui
+                                            .selectable_value(&mut updated.kind, k, k.label())
+                                            .clicked()
+                                        {
+                                            changed = true;
+                                            commit = true;
+                                        }
+                                    }
+                                });
+                            ui.end_row();
+
+                            ui.label("Center:");
+                            ui.horizontal(|ui| {
+                                let rx = ui.add(
+                                    egui::DragValue::new(&mut cx)
+                                        .speed(0.05)
+                                        .range(-40.0..=40.0)
+                                        .fixed_decimals(2)
+                                        .prefix("X:"),
+                                );
+                                let ry = ui.add(
+                                    egui::DragValue::new(&mut cy)
+                                        .speed(0.05)
+                                        .range(-40.0..=40.0)
+                                        .fixed_decimals(2)
+                                        .prefix("Y:"),
+                                );
+                                if rx.changed() || ry.changed() {
+                                    geom_changed = true;
+                                    changed = true;
+                                }
+                                if rx.drag_stopped() || ry.drag_stopped() {
+                                    commit = true;
+                                }
+                            });
+                            ui.end_row();
+
+                            ui.label("Length:");
+                            let rl = ui.add(
+                                egui::DragValue::new(&mut len)
+                                    .speed(0.05)
+                                    .range(0.2..=40.0)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                            if rl.changed() {
+                                geom_changed = true;
+                                changed = true;
+                            }
+                            if rl.drag_stopped() {
+                                commit = true;
+                            }
+                            ui.end_row();
+
+                            ui.label("Angle:");
+                            let ra = ui.add(
+                                egui::DragValue::new(&mut ang)
+                                    .speed(1.0)
+                                    .range(-180.0..=180.0)
+                                    .fixed_decimals(0)
+                                    .suffix("°"),
+                            );
+                            if ra.changed() {
+                                geom_changed = true;
+                                changed = true;
+                            }
+                            if ra.drag_stopped() {
+                                commit = true;
+                            }
+                            ui.end_row();
+
+                            ui.label("Trim Z:");
+                            let rz = ui.add(
+                                egui::DragValue::new(&mut updated.z_top)
+                                    .speed(0.05)
+                                    .range(0.2..=25.0)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                            if rz.changed() {
+                                changed = true;
+                            }
+                            if rz.drag_stopped() {
+                                commit = true;
+                            }
+                            ui.end_row();
+
+                            ui.label("Drop:");
+                            let rh = ui.add(
+                                egui::DragValue::new(&mut updated.height)
+                                    .speed(0.05)
+                                    .range(0.1..=25.0)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                            if rh.changed() {
+                                changed = true;
+                            }
+                            if rh.drag_stopped() {
+                                commit = true;
+                            }
+                            ui.end_row();
+
+                            ui.label("Pleats:");
+                            ui.horizontal(|ui| {
+                                if ui.checkbox(&mut updated.pleated, "Pleated").changed() {
+                                    changed = true;
+                                    commit = true;
+                                }
+                                if updated.pleated {
+                                    let rp = ui.add(
+                                        egui::DragValue::new(&mut updated.pleat_depth)
+                                            .speed(0.01)
+                                            .range(0.0..=0.5)
+                                            .fixed_decimals(2)
+                                            .suffix(" m"),
+                                    );
+                                    if rp.changed() {
+                                        changed = true;
+                                    }
+                                    if rp.drag_stopped() {
+                                        commit = true;
+                                    }
+                                }
+                            });
+                            ui.end_row();
+
+                            ui.label("Opening:");
+                            let mut open_pct = updated.opening * 100.0;
+                            let ro = ui.add(
+                                egui::Slider::new(&mut open_pct, 0.0..=95.0)
+                                    .fixed_decimals(0)
+                                    .suffix("%"),
+                            );
+                            if ro.changed() {
+                                updated.opening = (open_pct / 100.0).clamp(0.0, 0.98);
+                                changed = true;
+                            }
+                            if ro.drag_stopped() {
+                                commit = true;
+                            }
+                            ui.end_row();
+
+                            ui.label("Color:");
+                            let rc = ui.add(
+                                egui::TextEdit::singleline(&mut self.drapery_color_buf)
+                                    .desired_width(80.0),
+                            );
+                            if rc.lost_focus() && self.drapery_color_buf.trim() != drap.color {
+                                updated.color = self.drapery_color_buf.trim().to_string();
+                                changed = true;
+                                commit = true;
+                            }
+                            ui.end_row();
+
+                            ui.label("Opacity:");
+                            let rop = ui.add(
+                                egui::Slider::new(&mut updated.opacity, 0.1..=1.0)
+                                    .fixed_decimals(2),
+                            );
+                            if rop.changed() {
+                                changed = true;
+                            }
+                            if rop.drag_stopped() {
+                                commit = true;
+                            }
+                            ui.end_row();
+
+                            ui.label("Layer:");
+                            let cur_layer = updated.effective_layer().to_string();
+                            let layers = patch.effective_layers();
+                            let cur_name = layers
+                                .iter()
+                                .find(|l| l.id == cur_layer)
+                                .map(|l| l.name.clone())
+                                .unwrap_or_else(|| cur_layer.clone());
+                            egui::ComboBox::from_id_salt("drapery_oip_layer")
+                                .selected_text(cur_name)
+                                .show_ui(ui, |ui| {
+                                    for ly in &layers {
+                                        if ui
+                                            .selectable_label(cur_layer == ly.id, &ly.name)
+                                            .clicked()
+                                        {
+                                            updated.layer = if ly.id == viz_core::LAYER_DRAPERY {
+                                                String::new()
+                                            } else {
+                                                ly.id.clone()
+                                            };
+                                            changed = true;
+                                            commit = true;
+                                        }
+                                    }
+                                });
+                            ui.end_row();
+                        });
+                    ui.add_space(4.0);
+                    if ui.small_button("Delete").clicked() {
+                        self.source.apply_drapery_delete_local(&drap.uid);
+                        self.source.send_command(VizCommand::DraperyDelete {
+                            uid: drap.uid.clone(),
+                        });
+                        self.selected_drapery_uid = None;
+                        self.drapery_synced_uid = None;
+                    } else if changed || commit {
+                        if geom_changed {
+                            let rad = ang.to_radians();
+                            let half = len * 0.5;
+                            let dx = half * rad.cos();
+                            let dy = half * rad.sin();
+                            updated.x1 = cx - dx;
+                            updated.y1 = cy - dy;
+                            updated.x2 = cx + dx;
+                            updated.y2 = cy + dy;
+                        }
+                        self.source.apply_drapery_local(updated.clone());
+                        self.send_throttled(
+                            VizCommand::DraperyUpdate {
+                                uid: updated.uid,
+                                name: Some(updated.name),
+                                kind: Some(updated.kind),
+                                x1: Some(updated.x1),
+                                y1: Some(updated.y1),
+                                x2: Some(updated.x2),
+                                y2: Some(updated.y2),
+                                z_top: Some(updated.z_top),
+                                height: Some(updated.height),
+                                pleated: Some(updated.pleated),
+                                pleat_depth: Some(updated.pleat_depth),
+                                opening: Some(updated.opening),
+                                color: Some(updated.color),
+                                opacity: Some(updated.opacity),
+                                layer: Some(updated.layer),
                                 commit,
                             },
                             commit,
@@ -4611,6 +4995,7 @@ impl VizApp {
             self.model_quality,
             insert_entry,
             self.selected_pipe_uid.as_deref(),
+            self.selected_drapery_uid.as_deref(),
             underlay_tex,
             underlay_dxf,
             dxf_gpu_cache,
@@ -4726,6 +5111,127 @@ impl VizApp {
                     });
                     self.plan_settings.show_pipes = true;
                 }
+                PlanAction::InsertDrapery {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    kind,
+                    z_top,
+                    height,
+                    pleated,
+                    color,
+                    opacity,
+                    mirror_pair,
+                } => {
+                    let idx = patch.draperies.len() + 1;
+                    let layer = if self.plan_settings.active_layer == viz_core::LAYER_DRAPERY {
+                        None
+                    } else {
+                        patch
+                            .effective_layers()
+                            .iter()
+                            .find(|l| {
+                                l.id == self.plan_settings.active_layer
+                                    && !l.locked
+                                    && !l.builtin
+                            })
+                            .map(|l| l.id.clone())
+                    };
+                    let base_name = if mirror_pair {
+                        format!("{} SL {idx}", kind.label())
+                    } else {
+                        format!("{} {idx}", kind.label())
+                    };
+                    self.source.send_command(VizCommand::DraperyAdd {
+                        name: Some(base_name),
+                        kind: Some(kind),
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        z_top: Some(z_top),
+                        height: Some(height),
+                        pleated: Some(pleated),
+                        pleat_depth: None,
+                        opening: None,
+                        color: Some(color.clone()),
+                        opacity: Some(opacity),
+                        layer: layer.clone(),
+                    });
+                    if mirror_pair {
+                        self.source.send_command(VizCommand::DraperyAdd {
+                            name: Some(format!("{} SR {idx}", kind.label())),
+                            kind: Some(kind),
+                            x1: -x2,
+                            y1: y2,
+                            x2: -x1,
+                            y2: y1,
+                            z_top: Some(z_top),
+                            height: Some(height),
+                            pleated: Some(pleated),
+                            pleat_depth: None,
+                            opening: None,
+                            color: Some(color),
+                            opacity: Some(opacity),
+                            layer,
+                        });
+                    }
+                    self.plan_settings.show_drapery = true;
+                }
+                PlanAction::SelectDrapery { uid } => {
+                    self.selected_drapery_uid = uid;
+                    self.drapery_synced_uid = None;
+                    if self.selected_drapery_uid.is_some() {
+                        self.selected_pipe_uid = None;
+                        self.pipe_synced_uid = None;
+                    }
+                }
+                PlanAction::MoveDrapery {
+                    uid,
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    commit,
+                } => {
+                    self.selected_drapery_uid = Some(uid.clone());
+                    self.selected_pipe_uid = None;
+                    if let Some(mut cur) = patch.draperies.iter().find(|d| d.uid == uid).cloned() {
+                        cur.x1 = x1;
+                        cur.y1 = y1;
+                        cur.x2 = x2;
+                        cur.y2 = y2;
+                        self.source.apply_drapery_local(cur);
+                    }
+                    self.send_throttled(
+                        VizCommand::DraperyUpdate {
+                            uid,
+                            name: None,
+                            kind: None,
+                            x1: Some(x1),
+                            y1: Some(y1),
+                            x2: Some(x2),
+                            y2: Some(y2),
+                            z_top: None,
+                            height: None,
+                            pleated: None,
+                            pleat_depth: None,
+                            opening: None,
+                            color: None,
+                            opacity: None,
+                            layer: None,
+                            commit,
+                        },
+                        commit,
+                    );
+                }
+                PlanAction::DeleteDrapery { uid } => {
+                    self.source.apply_drapery_delete_local(&uid);
+                    self.source.send_command(VizCommand::DraperyDelete { uid });
+                    self.selected_drapery_uid = None;
+                    self.drapery_synced_uid = None;
+                }
                 PlanAction::NumberFixture { fixture_id } => {
                     if let Some(uid) = fixture_id.strip_prefix("plot:") {
                         let ch = self.plan_state.number_next.max(1);
@@ -4760,6 +5266,8 @@ impl VizApp {
                 PlanAction::SelectPipe { uid } => {
                     self.selected_pipe_uid = uid;
                     self.pipe_synced_uid = None;
+                    self.selected_drapery_uid = None;
+                    self.drapery_synced_uid = None;
                 }
                 PlanAction::MovePipe {
                     uid,
@@ -5086,6 +5594,7 @@ impl VizApp {
                             show_focus_lines: self.plan_settings.show_focus_lines,
                             show_pipes: self.plan_settings.show_pipes,
                             show_scenery: self.plan_settings.show_scenery,
+                            show_drapery: self.plan_settings.show_drapery,
                             show_summary: self.plan_settings.show_summary,
                             gel_cut_list: self.export_gel_cut_list,
                             gdtf_models,
@@ -5528,6 +6037,12 @@ impl VizApp {
         self.plan_state.pipe_insert_anchor = None;
     }
 
+    fn activate_insert_drapery_tool(&mut self) {
+        self.plan_settings.tool = PlanTool::InsertDrapery;
+        self.plan_settings.show_drapery = true;
+        self.plan_state.drapery_insert_anchor = None;
+    }
+
     fn handle_plan_tool_shortcuts(&mut self, ctx: &egui::Context) {
         if self.view_mode != ViewMode::Plan2D || ctx.egui_wants_keyboard_input() {
             return;
@@ -5548,6 +6063,8 @@ impl VizApp {
                 Some('m')
             } else if i.key_pressed(egui::Key::P) {
                 Some('p')
+            } else if i.key_pressed(egui::Key::D) {
+                Some('d')
             } else {
                 None
             }
@@ -5559,6 +6076,7 @@ impl VizApp {
             Some('n') => self.plan_settings.tool = PlanTool::Number,
             Some('m') => self.plan_settings.tool = PlanTool::Ruler,
             Some('p') => self.activate_insert_pipe_tool(),
+            Some('d') => self.activate_insert_drapery_tool(),
             _ => {}
         }
     }
@@ -5671,6 +6189,32 @@ impl VizApp {
                 },
             ) {
                 self.activate_insert_pipe_tool();
+            }
+            ui.add_space(3.0);
+
+            // Add Drapery (D)
+            if draw_btn(
+                ui,
+                self.plan_settings.tool == PlanTool::InsertDrapery,
+                "D",
+                "Insert Drapery / Soft Goods (D)\nLegs, borders, curtains, cycloramas & scrims",
+                &|p, r, c| {
+                    let s = egui::Stroke::new(1.5, c);
+                    let y = r.center().y + 1.0;
+                    let mut pts = Vec::with_capacity(9);
+                    for i in 0..=8 {
+                        let t = i as f32 / 8.0;
+                        let x = r.left() + 1.5 + t * (r.width() - 3.0);
+                        let dy = (t * std::f32::consts::TAU * 1.5).sin() * 3.0;
+                        pts.push(egui::pos2(x, y + dy));
+                    }
+                    p.add(egui::Shape::line(pts, s));
+                    let plus = r.right_top() + egui::vec2(-3.0, 2.5);
+                    p.line_segment([plus + egui::vec2(-3.0, 0.0), plus + egui::vec2(3.0, 0.0)], s);
+                    p.line_segment([plus + egui::vec2(0.0, -3.0), plus + egui::vec2(0.0, 3.0)], s);
+                },
+            ) {
+                self.activate_insert_drapery_tool();
             }
             ui.add_space(3.0);
 
@@ -5810,6 +6354,21 @@ impl VizApp {
                     .find(|p| &p.uid == puid)
                     .map(|p| format!("Pipe: {} (Z={:.2}m)", p.name, p.z))
                     .unwrap_or_else(|| "Ready".to_string())
+            } else if let Some(duid) = &self.selected_drapery_uid {
+                patch
+                    .draperies
+                    .iter()
+                    .find(|d| &d.uid == duid)
+                    .map(|d| {
+                        format!(
+                            "Drapery: {} ({}, {:.1}×{:.1}m)",
+                            d.name,
+                            d.kind.label(),
+                            d.length(),
+                            d.height
+                        )
+                    })
+                    .unwrap_or_else(|| "Ready".to_string())
             } else {
                 "Ready".to_string()
             };
@@ -5824,6 +6383,9 @@ impl VizApp {
                     PlanTool::Insert => "Alt: disable snap · Esc / Right-click: cancel anchor",
                     PlanTool::InsertPipe => {
                         "Click to place pipe · Alt: disable snap · Esc / Right-click: cancel"
+                    }
+                    PlanTool::InsertDrapery => {
+                        "Click to place drapery (Top view) · Alt: free · Esc / Right-click: cancel"
                     }
                     PlanTool::Focus => "Shift/Ctrl+click: multi · Esc: cancel spread",
                     PlanTool::Number => "Click plot-only fixtures to assign sequential channels",

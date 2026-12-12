@@ -161,6 +161,7 @@ pub struct ExportOptions {
     pub show_focus_lines: bool,
     pub show_pipes: bool,
     pub show_scenery: bool,
+    pub show_drapery: bool,
     pub show_summary: bool,
     pub gel_cut_list: GelCutListMode,
     /// Optional GDTF 3D models keyed by `fixture.gdtf` for real-scale 2D footprints.
@@ -183,6 +184,7 @@ impl Default for ExportOptions {
             show_focus_lines: false,
             show_pipes: true,
             show_scenery: true,
+            show_drapery: true,
             show_summary: true,
             gel_cut_list: GelCutListMode::Auto,
             gdtf_models: HashMap::new(),
@@ -1227,6 +1229,52 @@ fn draw_plan_sheet<C: VectorCanvas>(
                 let (x0, y0) = to_mm(opts.projection.project(a));
                 let (x1, y1) = to_mm(opts.projection.project(b));
                 canvas.line(x0, y0, x1, y1, "#91949c", 0.2, false);
+            }
+        }
+    }
+    canvas.end_layer();
+
+    // 4b. Parametric drapery (legs, borders, curtains, cycs, scrims)
+    canvas.begin_layer("layer-drapery");
+    if opts.show_drapery {
+        for d in &patch.draperies {
+            if !layer_is_printable(d.effective_layer()) {
+                continue;
+            }
+            let dashed = matches!(
+                d.kind,
+                viz_core::DraperyKind::Border | viz_core::DraperyKind::Scrim
+            );
+            let stroke_col = match d.kind {
+                viz_core::DraperyKind::Cyc => "#4b5568",
+                viz_core::DraperyKind::Scrim => "#64748b",
+                viz_core::DraperyKind::Border => "#475569",
+                _ => "#222630",
+            };
+            match opts.projection {
+                PlanProjection::Top => {
+                    for poly in d.top_polylines_2d() {
+                        for pair in poly.windows(2) {
+                            let (x0, y0) = to_mm(pair[0]);
+                            let (x1, y1) = to_mm(pair[1]);
+                            canvas.line(x0, y0, x1, y1, stroke_col, 0.35, dashed);
+                        }
+                    }
+                }
+                PlanProjection::Front | PlanProjection::Side => {
+                    let z_bot = d.z_bottom();
+                    let z_top = d.z_top;
+                    for (a, b) in d.panel_segments_2d() {
+                        let p00 = to_mm(opts.projection.project([a[0], a[1], z_bot]));
+                        let p10 = to_mm(opts.projection.project([b[0], b[1], z_bot]));
+                        let p11 = to_mm(opts.projection.project([b[0], b[1], z_top]));
+                        let p01 = to_mm(opts.projection.project([a[0], a[1], z_top]));
+                        canvas.line(p00.0, p00.1, p10.0, p10.1, stroke_col, 0.3, dashed);
+                        canvas.line(p10.0, p10.1, p11.0, p11.1, stroke_col, 0.3, dashed);
+                        canvas.line(p11.0, p11.1, p01.0, p01.1, stroke_col, 0.3, dashed);
+                        canvas.line(p01.0, p01.1, p00.0, p00.1, stroke_col, 0.3, dashed);
+                    }
+                }
             }
         }
     }
@@ -2599,5 +2647,56 @@ mod tests {
         // Visible decor layer produces 4 boundary lines in layer-scenery
         let svg_visible = render_plan_svg(&patch, &[make_quad("decor")], &opts);
         assert_eq!(extract_scenery_group(&svg_visible).matches("<line ").count(), 4);
+    }
+
+    #[test]
+    fn drapery_export_renders_top_wave_and_front_rect_and_respects_layer() {
+        let mut patch = sample_patch();
+        patch.draperies.push(viz_core::Drapery {
+            uid: "dr1".into(),
+            name: "Pendrillon J1".into(),
+            kind: viz_core::DraperyKind::Leg,
+            x1: -6.0,
+            y1: 1.0,
+            x2: -4.0,
+            y2: 1.0,
+            z_top: 7.0,
+            height: 7.0,
+            pleated: true,
+            pleat_depth: 0.12,
+            opening: 0.0,
+            color: "#141418".into(),
+            opacity: 1.0,
+            layer: String::new(),
+        });
+        let extract_group = |svg: &str| -> String {
+            let start = svg.find("id=\"layer-drapery\"").unwrap();
+            let rest = &svg[start..];
+            let end = rest.find("</g>").unwrap();
+            rest[..end].to_string()
+        };
+        let opts_top = ExportOptions {
+            projection: PlanProjection::Top,
+            ..Default::default()
+        };
+        let svg_top = render_plan_svg(&patch, &[], &opts_top);
+        assert!(extract_group(&svg_top).matches("<line ").count() >= 8);
+
+        let opts_front = ExportOptions {
+            projection: PlanProjection::Front,
+            ..Default::default()
+        };
+        let svg_front = render_plan_svg(&patch, &[], &opts_front);
+        assert_eq!(extract_group(&svg_front).matches("<line ").count(), 4);
+
+        // Hiding the built-in drapery layer excludes it from export
+        let mut hidden_layer = viz_core::default_plan_layers()
+            .into_iter()
+            .find(|l| l.id == viz_core::LAYER_DRAPERY)
+            .unwrap();
+        hidden_layer.printable = false;
+        patch.layers.push(hidden_layer);
+        let svg_hidden = render_plan_svg(&patch, &[], &opts_top);
+        assert!(!extract_group(&svg_hidden).contains("<line "));
     }
 }

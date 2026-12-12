@@ -1157,6 +1157,19 @@ pub enum DraperyKind {
     Scrim,
 }
 
+impl DraperyKind {
+    /// Human-readable label for UI selectors and legends.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Curtain => "Curtain",
+            Self::Leg => "Leg",
+            Self::Border => "Border",
+            Self::Cyc => "Cyc",
+            Self::Scrim => "Scrim",
+        }
+    }
+}
+
 /// Parametric theatrical drapery / soft good (leg, border, curtain, cyc, scrim).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Drapery {
@@ -1205,6 +1218,60 @@ impl Drapery {
     /// Horizontal plan length in meters.
     pub fn length(&self) -> f32 {
         (self.x2 - self.x1).hypot(self.y2 - self.y1)
+    }
+
+    /// Midpoint in plan coordinates `[x, y]`.
+    pub fn center_2d(&self) -> [f32; 2] {
+        [(self.x1 + self.x2) * 0.5, (self.y1 + self.y2) * 0.5]
+    }
+
+    /// Plan orientation angle in degrees (`0°` = +X Cour-Jardin).
+    pub fn angle_deg(&self) -> f32 {
+        (self.y2 - self.y1).atan2(self.x2 - self.x1).to_degrees()
+    }
+
+    /// Return 1 (closed) or 2 (split by `opening`) horizontal 2D panel segments.
+    pub fn panel_segments_2d(&self) -> Vec<([f32; 2], [f32; 2])> {
+        let a = [self.x1, self.y1];
+        let b = [self.x2, self.y2];
+        let open = self.opening.clamp(0.0, 0.98);
+        if open <= 0.01 {
+            return vec![(a, b)];
+        }
+        let frac = (1.0 - open) * 0.5;
+        let lerp = |t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        vec![(a, lerp(frac)), (lerp(1.0 - frac), b)]
+    }
+
+    /// Generate 2D top-view polylines (sinusoidal wave when `pleated`, straight otherwise).
+    pub fn top_polylines_2d(&self) -> Vec<Vec<[f32; 2]>> {
+        let mut out = Vec::new();
+        let amp = if self.pleated {
+            self.pleat_depth.clamp(0.0, 0.5) * 0.5
+        } else {
+            0.0
+        };
+        for (a, b) in self.panel_segments_2d() {
+            let dx = b[0] - a[0];
+            let dy = b[1] - a[1];
+            let seg_len = dx.hypot(dy);
+            if amp <= 1e-4 || seg_len < 1e-3 {
+                out.push(vec![a, b]);
+                continue;
+            }
+            let nx = -dy / seg_len;
+            let ny = dx / seg_len;
+            let half_waves = (seg_len / 0.25).round().max(2.0);
+            let samples = (half_waves * 4.0).clamp(8.0, 240.0) as usize;
+            let mut pts = Vec::with_capacity(samples + 1);
+            for i in 0..=samples {
+                let t = i as f32 / samples as f32;
+                let off = (t * half_waves * std::f32::consts::PI).sin() * amp;
+                pts.push([a[0] + dx * t + nx * off, a[1] + dy * t + ny * off]);
+            }
+            out.push(pts);
+        }
+        out
     }
 }
 
@@ -1830,6 +1897,21 @@ mod tests {
         assert!((d.z_bottom() - 0.0).abs() < 1e-5);
         assert!(d.pleated);
         assert_eq!(d.color, "#141418");
+
+        // Closed pleated drapery -> 1 sinusoidal polyline with >2 points
+        let poly_closed = d.top_polylines_2d();
+        assert_eq!(poly_closed.len(), 1);
+        assert!(poly_closed[0].len() > 8);
+
+        // Opened drapery -> 2 panels
+        let mut d_open = d.clone();
+        d_open.opening = 0.4;
+        assert_eq!(d_open.top_polylines_2d().len(), 2);
+
+        // Unpleated cyc -> straight 2-point polyline
+        let mut d_cyc = d;
+        d_cyc.pleated = false;
+        assert_eq!(d_cyc.top_polylines_2d()[0].len(), 2);
     }
 
     #[test]
