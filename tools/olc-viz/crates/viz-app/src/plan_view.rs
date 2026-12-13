@@ -1445,6 +1445,36 @@ fn draw_annotation_2d(
                 );
             }
         }
+        AnnotationKind::DimAngular if ann.points.len() == 1 => {
+            let vs = to_sc(ann.points[0]);
+            let st = egui::Stroke::new(w, base_col);
+            painter.circle_filled(vs, 3.0, base_col);
+            painter.circle_stroke(vs, 6.5, st);
+            painter.text(
+                vs + egui::vec2(8.0, -8.0),
+                egui::Align2::LEFT_BOTTOM,
+                "Vertex",
+                egui::FontId::monospace(9.5),
+                base_col,
+            );
+        }
+        AnnotationKind::DimAngular if ann.points.len() == 2 => {
+            let v = ann.points[0];
+            let r1 = ann.points[1];
+            let vs = to_sc(v);
+            let r1s = to_sc(r1);
+            let st = egui::Stroke::new(w, base_col);
+            painter.circle_filled(vs, 3.0, base_col);
+            painter.line_segment([vs, r1s], st);
+            let ang = (r1[1] - v[1]).atan2(r1[0] - v[0]).to_degrees();
+            painter.text(
+                r1s + egui::vec2(6.0, -6.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!("Ray 1 ({ang:.1}°)"),
+                egui::FontId::monospace(9.5),
+                base_col,
+            );
+        }
         AnnotationKind::DimAngular if ann.points.len() >= 3 => {
             let v = ann.points[0];
             let r1 = ann.points[1];
@@ -1459,15 +1489,18 @@ fn draw_annotation_2d(
                 sweep -= std::f32::consts::TAU;
             }
             let r = ann.offset.abs().max(0.4);
+            let d1 = (r1[0] - v[0]).hypot(r1[1] - v[1]).max(r * 1.15);
+            let d2 = (r2[0] - v[0]).hypot(r2[1] - v[1]).max(r * 1.15);
             let vs = to_sc(v);
             let st = egui::Stroke::new(w, base_col);
             let ext = egui::Stroke::new((w * 0.7).max(0.8), base_col.gamma_multiply(0.75));
+            painter.circle_filled(vs, 2.5, base_col);
             painter.line_segment(
-                [vs, to_sc([v[0] + a1.cos() * r * 1.15, v[1] + a1.sin() * r * 1.15])],
+                [vs, to_sc([v[0] + a1.cos() * d1, v[1] + a1.sin() * d1])],
                 ext,
             );
             painter.line_segment(
-                [vs, to_sc([v[0] + a2.cos() * r * 1.15, v[1] + a2.sin() * r * 1.15])],
+                [vs, to_sc([v[0] + a2.cos() * d2, v[1] + a2.sin() * d2])],
                 ext,
             );
             let arc_pts: Vec<egui::Pos2> = (0..=20)

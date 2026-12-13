@@ -2397,9 +2397,11 @@ fn draw_annotation_export<C: VectorCanvas + ?Sized, F: Fn([f32; 2]) -> (f32, f32
                 sweep -= std::f32::consts::TAU;
             }
             let r = ann.offset.abs().max(0.4);
+            let d1 = (r1[0] - v[0]).hypot(r1[1] - v[1]).max(r * 1.15);
+            let d2 = (r2[0] - v[0]).hypot(r2[1] - v[1]).max(r * 1.15);
             let vm = to_mm(v);
-            let e1 = to_mm([v[0] + a1.cos() * r * 1.15, v[1] + a1.sin() * r * 1.15]);
-            let e2 = to_mm([v[0] + a2.cos() * r * 1.15, v[1] + a2.sin() * r * 1.15]);
+            let e1 = to_mm([v[0] + a1.cos() * d1, v[1] + a1.sin() * d1]);
+            let e2 = to_mm([v[0] + a2.cos() * d2, v[1] + a2.sin() * d2]);
             canvas.line(vm.0, vm.1, e1.0, e1.1, col, 0.2, false);
             canvas.line(vm.0, vm.1, e2.0, e2.1, col, 0.2, false);
             let segs = 20usize;
