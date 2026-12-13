@@ -581,6 +581,7 @@ impl VizApp {
                         .clicked()
                         {
                             self.symbol_picker.open = !self.symbol_picker.open;
+                            ui.ctx().request_repaint();
                         }
                         ui.separator();
                         ui.label("Mode:");
@@ -6280,6 +6281,7 @@ impl VizApp {
                 chosen = show_symbol_picker_contents(
                     ui,
                     &mut self.symbol_picker,
+                    patch.version,
                     &patch.catalog,
                     &patch.fixtures,
                     self.insert_catalog_idx,
@@ -6761,6 +6763,7 @@ impl eframe::App for VizApp {
                         chosen = show_symbol_picker_contents(
                             ui,
                             &mut self.symbol_picker,
+                            patch.version,
                             &patch.catalog,
                             &patch.fixtures,
                             self.insert_catalog_idx,

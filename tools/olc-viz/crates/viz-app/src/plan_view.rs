@@ -1964,12 +1964,47 @@ fn paint_cached_galley(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GdtfSvgStrokeMode {
-    /// Draw SVG polylines on CPU via `egui::Painter` (selected/dragged fixtures & thumbnails).
+    /// Draw full SVG polylines on CPU via `egui::Painter` (selected/dragged fixtures & large previews).
     CpuStrokes,
+    /// Draw pre-decimated structural SVG polylines (<=180 segments) for fast, accurate thumbnails.
+    ThumbStrokes,
     /// Fill outer hull only; static SVG polylines are rendered by the GPU display list.
     GpuBatched,
     /// Zoomed-out LOD: draw filled outer hull with outer border, skip internal SVG lines.
     LodOutlineOnly,
+}
+
+/// Select the optimal CPU SVG stroke mode based on real screen extent in pixels
+/// (used by thumbnails, legend icons, and insert ghosts).
+fn select_cpu_gdtf_svg_mode(fp: &ModelFootprint2D, ppm: f32) -> GdtfSvgStrokeMode {
+    let extent_px = fp.max_extent_m().max(0.05) * ppm;
+    if extent_px < 10.0 {
+        return GdtfSvgStrokeMode::LodOutlineOnly;
+    }
+    if extent_px < 48.0 && !fp.thumb_strokes.is_empty() {
+        return GdtfSvgStrokeMode::ThumbStrokes;
+    }
+    GdtfSvgStrokeMode::CpuStrokes
+}
+
+/// Resolve and cache a GDTF 2D footprint for `(gdtf_id, proj)` on demand.
+fn resolve_cached_footprint<'a>(
+    footprint_cache: &'a mut HashMap<(String, u8), Option<ModelFootprint2D>>,
+    fixture_models: &HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>,
+    gdtf_id: &str,
+    model_quality: FixtureModelQuality,
+    proj: PlanProjection,
+) -> Option<&'a ModelFootprint2D> {
+    let cache_key = (gdtf_id.to_string(), proj_cache_idx(proj));
+    if !footprint_cache.contains_key(&cache_key) {
+        let model = fixture_models
+            .get(&(gdtf_id.to_string(), model_quality))
+            .or_else(|| fixture_models.get(&(gdtf_id.to_string(), FixtureModelQuality::Standard)));
+        if let Some(m) = model {
+            footprint_cache.insert(cache_key.clone(), compute_model_footprint(m, proj));
+        }
+    }
+    footprint_cache.get(&cache_key).and_then(|opt| opt.as_ref())
 }
 
 fn draw_gdtf_footprint_2d(
@@ -1981,16 +2016,8 @@ fn draw_gdtf_footprint_2d(
     fill: egui::Color32,
     stroke: egui::Stroke,
 ) {
-    draw_gdtf_footprint_2d_with_mode(
-        painter,
-        fp,
-        center,
-        angle,
-        ppm,
-        fill,
-        stroke,
-        GdtfSvgStrokeMode::CpuStrokes,
-    );
+    let mode = select_cpu_gdtf_svg_mode(fp, ppm);
+    draw_gdtf_footprint_2d_with_mode(painter, fp, center, angle, ppm, fill, stroke, mode);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2016,11 +2043,20 @@ fn draw_gdtf_footprint_2d_with_mode(
             };
             painter.add(egui::Shape::convex_polygon(outer, fill, hull_stroke));
         }
-        if svg_mode == GdtfSvgStrokeMode::CpuStrokes {
+        let strokes_to_draw = match svg_mode {
+            GdtfSvgStrokeMode::CpuStrokes => Some(fp.svg_strokes.as_slice()),
+            GdtfSvgStrokeMode::ThumbStrokes => Some(if fp.thumb_strokes.is_empty() {
+                fp.svg_strokes.as_slice()
+            } else {
+                fp.thumb_strokes.as_slice()
+            }),
+            GdtfSvgStrokeMode::GpuBatched | GdtfSvgStrokeMode::LodOutlineOnly => None,
+        };
+        if let Some(strokes) = strokes_to_draw {
             // Draw individual segments (instead of Shape::line/closed_line) to avoid
             // unclamped miter-join spikes on 180° hairpin paths from CAD/Illustrator SVGs.
             let svg_stroke = egui::Stroke::new((stroke.width * 0.85).max(0.8), stroke.color);
-            for poly in &fp.svg_strokes {
+            for poly in strokes {
                 let pts: Vec<egui::Pos2> = poly.points.iter().copied().map(to_screen).collect();
                 for seg in pts.windows(2) {
                     painter.line_segment([seg[0], seg[1]], svg_stroke);
@@ -2157,18 +2193,7 @@ pub fn draw_fixture_thumbnail(
 
     let gdtf_fp = if use_gdtf_symbols {
         preview.gdtf.as_deref().and_then(|g| {
-            let cache_key = (g.to_string(), proj_cache_idx(proj));
-            if !footprint_cache.contains_key(&cache_key) {
-                let model = fixture_models
-                    .get(&(g.to_string(), model_quality))
-                    .or_else(|| {
-                        fixture_models.get(&(g.to_string(), FixtureModelQuality::Standard))
-                    });
-                if let Some(m) = model {
-                    footprint_cache.insert(cache_key.clone(), compute_model_footprint(m, proj));
-                }
-            }
-            footprint_cache.get(&cache_key).and_then(|opt| opt.as_ref())
+            resolve_cached_footprint(footprint_cache, fixture_models, g, model_quality, proj)
         })
     } else {
         None
@@ -6274,6 +6299,7 @@ mod tests {
                 points: vec![[0.1, 0.2], [-0.15, 0.05]],
                 closed: false,
             }],
+            thumb_strokes: Vec::new(),
             min_u: -0.2,
             max_u: 0.2,
             min_v: -0.2,

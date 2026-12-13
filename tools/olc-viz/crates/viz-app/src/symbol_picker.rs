@@ -48,7 +48,7 @@ impl SymbolCategory {
     }
 }
 
-/// Persistent UI state for the 2D Symbol Selector.
+/// Persistent UI state for the 2D Symbol Selector (with patch-versioned cache).
 #[derive(Debug, Clone, Default)]
 pub struct SymbolPickerState {
     pub open: bool,
@@ -56,6 +56,59 @@ pub struct SymbolPickerState {
     pub category: SymbolCategory,
     pub filter: String,
     pub compact_list: bool,
+    cache_patch_version: Option<u64>,
+    cache_catalog_len: usize,
+    cached_in_plan: HashMap<String, usize>,
+    cached_cat_counts: [usize; 7],
+    cached_filter_key: (SymbolCategory, String),
+    cached_filtered: Vec<usize>,
+}
+
+impl SymbolPickerState {
+    /// Ensure in-plan counts, per-category counts, and filtered indices are up to date.
+    fn sync_cache(&mut self, patch_version: u64, catalog: &[CatalogEntry], fixtures: &[Fixture]) {
+        let base_dirty = self.cache_patch_version != Some(patch_version)
+            || self.cache_catalog_len != catalog.len();
+        if base_dirty {
+            self.cached_in_plan = count_models_in_plan(fixtures);
+            let mut counts = [0usize; 7];
+            counts[1] = catalog.len(); // All
+            for entry in catalog {
+                if self
+                    .cached_in_plan
+                    .get(&entry.model.trim().to_ascii_lowercase())
+                    .is_some_and(|&c| c > 0)
+                {
+                    counts[0] += 1; // InPlan
+                }
+                if !entry.gdtf.is_empty() {
+                    counts[6] += 1; // Gdtf
+                }
+                match classify_catalog_entry(entry) {
+                    SymbolCategory::Conventional => counts[2] += 1,
+                    SymbolCategory::LedWash => counts[3] += 1,
+                    SymbolCategory::MovingHead => counts[4] += 1,
+                    SymbolCategory::Effects => counts[5] += 1,
+                    _ => {}
+                }
+            }
+            self.cached_cat_counts = counts;
+            self.cache_patch_version = Some(patch_version);
+            self.cache_catalog_len = catalog.len();
+        }
+        if base_dirty
+            || self.cached_filter_key.0 != self.category
+            || self.cached_filter_key.1 != self.filter
+        {
+            self.cached_filtered = filter_catalog_entries(
+                catalog,
+                self.category,
+                &self.filter,
+                &self.cached_in_plan,
+            );
+            self.cached_filter_key = (self.category, self.filter.clone());
+        }
+    }
 }
 
 /// Count how many fixtures of each model (lowercased) exist in the active plan.
@@ -239,6 +292,7 @@ pub fn show_active_symbol_button(
 pub fn show_symbol_picker_contents(
     ui: &mut egui::Ui,
     state: &mut SymbolPickerState,
+    patch_version: u64,
     catalog: &[CatalogEntry],
     fixtures: &[Fixture],
     selected_idx: usize,
@@ -248,68 +302,71 @@ pub fn show_symbol_picker_contents(
     use_gdtf_symbols: bool,
     narrow_dock: bool,
 ) -> Option<usize> {
-    let in_plan = count_models_in_plan(fixtures);
     let mut chosen: Option<usize> = None;
 
-    // Top bar: search + view toggle + pin toggle
+    // Top bar: search + view toggle + pin toggle (right-to-left prevents horizontal growth loops)
     ui.horizontal(|ui| {
-        let search_w = (ui.available_width() - 92.0).max(90.0);
-        ui.add(
-            egui::TextEdit::singleline(&mut state.filter)
-                .hint_text("Search (PAR, PC, 614SX, GDTF…)")
-                .desired_width(search_w),
-        );
-        if !state.filter.is_empty() && ui.small_button("×").clicked() {
-            state.filter.clear();
-        }
-        if ui
-            .selectable_label(!state.compact_list, "▦")
-            .on_hover_text("Thumbnail grid")
-            .clicked()
-        {
-            state.compact_list = false;
-        }
-        if ui
-            .selectable_label(state.compact_list, "☰")
-            .on_hover_text("Compact list")
-            .clicked()
-        {
-            state.compact_list = true;
-        }
-        let pin_lbl = if state.pinned { "📌" } else { "📍" };
-        if ui
-            .selectable_label(state.pinned, pin_lbl)
-            .on_hover_text(if state.pinned {
-                "Unpin (switch back to floating selector)"
-            } else {
-                "Pin as side panel (Resource Manager mode)"
-            })
-            .clicked()
-        {
-            state.pinned = !state.pinned;
-        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let pin_lbl = if state.pinned { "📌" } else { "📍" };
+            if ui
+                .selectable_label(state.pinned, pin_lbl)
+                .on_hover_text(if state.pinned {
+                    "Unpin (switch back to floating selector)"
+                } else {
+                    "Pin as side panel (Resource Manager mode)"
+                })
+                .clicked()
+            {
+                state.pinned = !state.pinned;
+            }
+            if ui
+                .selectable_label(state.compact_list, "☰")
+                .on_hover_text("Compact list")
+                .clicked()
+            {
+                state.compact_list = true;
+            }
+            if ui
+                .selectable_label(!state.compact_list, "▦")
+                .on_hover_text("Thumbnail grid")
+                .clicked()
+            {
+                state.compact_list = false;
+            }
+            if !state.filter.is_empty() && ui.small_button("×").clicked() {
+                state.filter.clear();
+            }
+            let search_w = ui.available_width().max(48.0);
+            ui.add_sized(
+                [search_w, 20.0],
+                egui::TextEdit::singleline(&mut state.filter)
+                    .hint_text("Search (PAR, PC, 614SX, GDTF…)"),
+            );
+        });
     });
     ui.separator();
 
-    let filtered = filter_catalog_entries(catalog, state.category, &state.filter, &in_plan);
+    state.sync_cache(patch_version, catalog, fixtures);
+    let cat_counts = state.cached_cat_counts;
 
     if narrow_dock {
         // Compact wrapped category pills on top for pinned side panel
         ui.horizontal_wrapped(|ui| {
-            for cat in SymbolCategory::ALL {
-                let count = filter_catalog_entries(catalog, cat, "", &in_plan).len();
+            for (ci, cat) in SymbolCategory::ALL.into_iter().enumerate() {
+                let count = cat_counts[ci];
                 let lbl = format!("{} ({count})", cat.label());
                 if ui.selectable_label(state.category == cat, lbl).clicked() {
                     state.category = cat;
                 }
             }
         });
+        state.sync_cache(patch_version, catalog, fixtures);
         ui.separator();
         chosen = show_entries_body(
             ui,
-            &filtered,
+            &state.cached_filtered,
             catalog,
-            &in_plan,
+            &state.cached_in_plan,
             selected_idx,
             state.compact_list,
             footprint_cache,
@@ -318,15 +375,21 @@ pub fn show_symbol_picker_contents(
             use_gdtf_symbols,
         );
     } else {
-        // Two-column layout: category sidebar on left + visual grid on right
-        let avail_h = ui.available_height().max(220.0);
+        // Two-column layout: category sidebar on left + visual grid on right.
+        // Strictly bound both columns to the window's available rect so egui::Window
+        // opens immediately at default_size without frame-by-frame layout expansion.
+        let total_w = ui.available_width().max(320.0);
+        let avail_h = ui.available_height().max(200.0);
+        let sidebar_w = 132.0;
+        let sep_w = ui.spacing().item_spacing.x * 2.0 + 6.0;
+        let right_w = (total_w - sidebar_w - sep_w).max(160.0);
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(
-                egui::vec2(132.0, avail_h),
+                egui::vec2(sidebar_w, avail_h),
                 egui::Layout::top_down_justified(egui::Align::LEFT),
                 |ui| {
-                    for cat in SymbolCategory::ALL {
-                        let count = filter_catalog_entries(catalog, cat, "", &in_plan).len();
+                    for (ci, cat) in SymbolCategory::ALL.into_iter().enumerate() {
+                        let count = cat_counts[ci];
                         let lbl = format!("{} ({count})", cat.label());
                         if ui.selectable_label(state.category == cat, lbl).clicked() {
                             state.category = cat;
@@ -337,26 +400,31 @@ pub fn show_symbol_picker_contents(
                     }
                 },
             );
+            state.sync_cache(patch_version, catalog, fixtures);
             ui.separator();
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new(format!("{} symbols", filtered.len()))
-                        .small()
-                        .weak(),
-                );
-                chosen = show_entries_body(
-                    ui,
-                    &filtered,
-                    catalog,
-                    &in_plan,
-                    selected_idx,
-                    state.compact_list,
-                    footprint_cache,
-                    fixture_models,
-                    model_quality,
-                    use_gdtf_symbols,
-                );
-            });
+            ui.allocate_ui_with_layout(
+                egui::vec2(right_w, avail_h),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{} symbols", state.cached_filtered.len()))
+                            .small()
+                            .weak(),
+                    );
+                    chosen = show_entries_body(
+                        ui,
+                        &state.cached_filtered,
+                        catalog,
+                        &state.cached_in_plan,
+                        selected_idx,
+                        state.compact_list,
+                        footprint_cache,
+                        fixture_models,
+                        model_quality,
+                        use_gdtf_symbols,
+                    );
+                },
+            );
         });
     }
 
@@ -392,21 +460,24 @@ fn show_entries_body(
     let sym_fill = egui::Color32::from_rgba_unmultiplied(50, 145, 165, 58);
     let sym_stroke = egui::Stroke::new(1.25, ui.visuals().text_color());
 
-    egui::ScrollArea::vertical()
-        .id_salt("symbol_picker_scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            if compact_list {
-                for &idx in indices {
+    if compact_list {
+        let row_h = 30.0;
+        let scroll_max_h = ui.available_height().max(120.0);
+        let row_w = (ui.available_width() - 16.0).max(120.0);
+        egui::ScrollArea::vertical()
+            .id_salt("symbol_picker_scroll")
+            .max_height(scroll_max_h)
+            .auto_shrink([false, false])
+            .show_rows(ui, row_h, indices.len(), |ui, row_range| {
+                for &idx in &indices[row_range] {
                     let entry = &catalog[idx];
                     let is_sel = idx == selected_idx;
                     let used = in_plan
                         .get(&entry.model.trim().to_ascii_lowercase())
                         .copied()
                         .unwrap_or(0);
-                    let row_w = ui.available_width().max(160.0);
                     let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(row_w, 30.0), egui::Sense::click());
+                        ui.allocate_exact_size(egui::vec2(row_w, row_h), egui::Sense::click());
                     let bg = if is_sel {
                         egui::Color32::from_rgba_unmultiplied(50, 145, 165, 45)
                     } else if resp.hovered() {
@@ -467,14 +538,30 @@ fn show_entries_body(
                         chosen = Some(idx);
                     }
                 }
-            } else {
-                let avail_w = ui.available_width().max(120.0);
-                let spacing = 6.0;
-                let cols = ((avail_w + spacing) / (112.0 + spacing)).floor().max(2.0) as usize;
-                let card_w = ((avail_w - spacing * (cols as f32 - 1.0)) / cols as f32).max(92.0);
-                let card_h = 104.0;
+            });
+    } else {
+        let avail_w = (ui.available_width() - 18.0).max(120.0);
+        let spacing = 6.0;
+        let cols = ((avail_w + spacing) / (112.0 + spacing)).floor().max(2.0) as usize;
+        let card_w = ((avail_w - spacing * (cols as f32 - 1.0)) / cols as f32)
+            .floor()
+            .max(72.0);
+        let card_h = 104.0;
+        let num_rows = indices.len().div_ceil(cols);
 
-                for chunk in indices.chunks(cols) {
+        let scroll_max_h = ui.available_height().max(120.0);
+        ui.scope(|ui| {
+            // Set item_spacing.y BEFORE show_rows so ScrollArea's row height calculation matches exactly
+            ui.spacing_mut().item_spacing.y = spacing;
+            egui::ScrollArea::vertical()
+                .id_salt("symbol_picker_scroll")
+                .max_height(scroll_max_h)
+                .auto_shrink([false, false])
+                .show_rows(ui, card_h, num_rows, |ui, row_range| {
+                    for row in row_range {
+                    let start = row * cols;
+                    let end = (start + cols).min(indices.len());
+                    let chunk = &indices[start..end];
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = spacing;
                         for &idx in chunk {
@@ -573,10 +660,10 @@ fn show_entries_body(
                             }
                         }
                     });
-                    ui.add_space(spacing);
                 }
-            }
+            });
         });
+    }
 
     chosen
 }
