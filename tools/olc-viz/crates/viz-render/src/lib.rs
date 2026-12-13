@@ -24,7 +24,7 @@ use crate::gobo::{
     decode_png_to_gobo_layer, generate_builtin_layer, generate_mipmaps, resolve_builtin_index,
     BUILTIN_COUNT, GOBO_MIP_LEVELS, GOBO_SIZE, MAX_GOBO_LAYERS,
 };
-use crate::math::{cross3, normalize3, parse_hex_color, spot_light_view_proj};
+use crate::math::{cross3, mat4_invert, normalize3, parse_hex_color, spot_light_view_proj};
 use crate::mesh::{
     append_pipes_mesh, build_beams_mesh, build_fixture_instances, build_fixtures_mesh_subset,
     resolve_beam_origin_and_radius, BeamVertex, FixtureInstance, FixtureVertex, StaticMeshVertex,
@@ -62,6 +62,51 @@ impl ShadowQuality {
     }
 }
 
+/// Volumetric beam rendering mode in 3D view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum VolumetricQuality {
+    /// Disable volumetric beams (surface lighting only).
+    Off,
+    /// Legacy additive surface cones (lowest GPU cost for older iGPUs).
+    Simple,
+    /// Quarter-resolution ray-marched volumetric beams (12 steps + bilateral upsample).
+    #[default]
+    Medium,
+    /// Half-resolution ray-marched volumetric beams (24 steps + bilateral upsample).
+    High,
+}
+
+impl VolumetricQuality {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Simple => "Simple",
+            Self::Medium => "Med",
+            Self::High => "High",
+        }
+    }
+
+    pub fn is_raymarched(self) -> bool {
+        matches!(self, Self::Medium | Self::High)
+    }
+
+    pub fn steps(self) -> u32 {
+        match self {
+            Self::Medium => 12,
+            Self::High => 24,
+            _ => 0,
+        }
+    }
+
+    pub fn divisor(self) -> u32 {
+        match self {
+            Self::Medium => 4,
+            Self::High => 2,
+            _ => 4,
+        }
+    }
+}
+
 /// Data passed to the `wgpu` callback to render a frame.
 #[derive(Clone)]
 pub struct RenderScene {
@@ -77,6 +122,8 @@ pub struct RenderScene {
     pub model_quality: FixtureModelQuality,
     pub pipes: Arc<Vec<viz_core::LightingPipe>>,
     pub shadow_quality: ShadowQuality,
+    /// Volumetric beam rendering quality (`Off`, `Simple`, `Medium`, `High`).
+    pub volumetric_quality: VolumetricQuality,
     /// HDR exposure multiplier (1.0 = neutral).
     pub exposure: f32,
     /// Additive dual-filter Kawase bloom intensity (0.0 disables bloom passes).
@@ -125,6 +172,54 @@ struct SpotLightGpu {
     rot_blur: [f32; 4],         // cos(rot1), sin(rot1), blur_lod, beam_ratio
     gobo2_rot_layer: [f32; 4],  // cos(rot2), sin(rot2), gobo2_layer, cyc_flag
     shadow_meta: [f32; 4],      // shadow_layer (<0 if unshadowed), 0, 0, 0
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable)]
+struct VolUniform {
+    inv_view_proj: [[f32; 4]; 4],
+    cam_eye_fog: [f32; 4], // xyz = cam_eye, w = fog_density
+    params: [f32; 4],      // x = steps, y = shadows_active, z = full_w, w = full_h
+}
+
+/// Compute low-res volumetric buffer dimensions for `quality` (clamped to `>= 1×1`).
+pub(crate) fn volumetric_target_size(
+    width: u32,
+    height: u32,
+    quality: VolumetricQuality,
+) -> [u32; 2] {
+    let div = quality.divisor().max(1);
+    [(width.max(1) / div).max(1), (height.max(1) / div).max(1)]
+}
+
+/// Build a closed 16-sided unit bounding cone (apex at `(0,0,0)`, base at `z = -1`, radius `1`).
+pub(crate) fn build_unit_cone_mesh() -> (Vec<[f32; 3]>, Vec<u16>) {
+    const SIDES: usize = 16;
+    let mut verts = Vec::with_capacity(SIDES + 2);
+    verts.push([0.0, 0.0, 0.0]); // 0: apex
+    verts.push([0.0, 0.0, -1.0]); // 1: base center
+    for i in 0..SIDES {
+        let a = (i as f32) * std::f32::consts::TAU / (SIDES as f32);
+        verts.push([a.cos(), a.sin(), -1.0]);
+    }
+    let mut indices = Vec::with_capacity(SIDES * 6);
+    for i in 0..SIDES {
+        let a = (2 + i) as u16;
+        let b = (2 + (i + 1) % SIDES) as u16;
+        // Side triangle (outward normal with CCW winding when viewed from outside)
+        indices.extend_from_slice(&[0, a, b]);
+        // Base cap triangle (outward normal along -Z)
+        indices.extend_from_slice(&[1, b, a]);
+    }
+    (verts, indices)
+}
+
+/// Henyey-Greenstein atmospheric phase function (CPU mirror of WGSL `phase_hg`).
+#[cfg(test)]
+pub(crate) fn henyey_greenstein_cpu(cos_theta: f32, g: f32) -> f32 {
+    let g2 = g * g;
+    let denom = (1.0 + g2 - 2.0 * g * cos_theta).max(1e-4);
+    (1.0 - g2) / (4.0 * std::f32::consts::PI * denom * denom.sqrt())
 }
 
 #[repr(C)]
@@ -818,6 +913,390 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+const VOL_SHADER: &str = r#"
+struct SceneUniform {
+    view_proj: mat4x4<f32>,
+    stage_size_grid: vec4<f32>,
+    stage_color_count: vec4<f32>,
+    cam_eye: vec4<f32>,
+};
+
+struct SpotLight {
+    pos_intensity: vec4<f32>,
+    dir_cos_outer: vec4<f32>,
+    color_cos_inner: vec4<f32>,
+    right_gobo: vec4<f32>,
+    rot_blur: vec4<f32>,
+    gobo2_rot_layer: vec4<f32>,
+    shadow_meta: vec4<f32>,
+};
+
+struct ShutterPlanes {
+    p0: vec4<f32>,
+    p1: vec4<f32>,
+    p2: vec4<f32>,
+    p3: vec4<f32>,
+};
+
+struct VolUniform {
+    inv_view_proj: mat4x4<f32>,
+    cam_eye_fog: vec4<f32>,
+    params: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u_scene: SceneUniform;
+@group(0) @binding(1) var<storage, read> u_lights: array<SpotLight>;
+@group(0) @binding(2) var t_gobos: texture_2d_array<f32>;
+@group(0) @binding(3) var s_gobos: sampler;
+@group(0) @binding(4) var<storage, read> u_shutters: array<ShutterPlanes>;
+@group(0) @binding(5) var<storage, read> u_shadow_vps: array<mat4x4<f32>>;
+@group(0) @binding(6) var t_shadows: texture_depth_2d_array;
+@group(0) @binding(7) var s_shadows: sampler_comparison;
+
+@group(1) @binding(0) var<uniform> u_vol: VolUniform;
+@group(1) @binding(1) var t_depth: texture_depth_2d;
+
+const MAX_BEAM_RANGE: f32 = 32.0;
+
+struct VsIn {
+    @location(0) local_pos: vec3<f32>,
+};
+
+struct VsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world_pos: vec3<f32>,
+    @location(1) @interpolate(flat) light_idx: u32,
+    @location(2) @interpolate(flat) cos_bound: f32,
+};
+
+@vertex
+fn vs_main(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
+    let l = u_lights[inst];
+    let dir = normalize(l.dir_cos_outer.xyz);
+    let right0 = normalize(l.right_gobo.xyz);
+    let up0 = normalize(cross(dir, right0));
+    let cos_o = clamp(l.dir_cos_outer.w, 0.08, 0.999);
+    let tan_o = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
+    let ratio = max(l.rot_blur.w, 1.0);
+    // Conservative bounding cone radius covering elliptical/cyc beams and 16-gon chord error
+    let tan_bound = min(tan_o * ratio * 1.12, 3.2);
+    let cos_bound = 1.0 / sqrt(1.0 + tan_bound * tan_bound);
+    let radius = MAX_BEAM_RANGE * tan_bound;
+
+    // Unit cone has apex at (0,0,0) and base at z = -1; map -z -> +dir
+    let z_dist = -in.local_pos.z * MAX_BEAM_RANGE;
+    let wp = l.pos_intensity.xyz
+        - dir * 0.05
+        + dir * z_dist
+        + right0 * (in.local_pos.x * radius)
+        + up0 * (in.local_pos.y * radius);
+
+    var out: VsOut;
+    out.clip = u_scene.view_proj * vec4<f32>(wp, 1.0);
+    out.world_pos = wp;
+    out.light_idx = inst;
+    out.cos_bound = cos_bound;
+    return out;
+}
+
+fn phase_hg(cos_theta: f32, g: f32) -> f32 {
+    let g2 = g * g;
+    let denom = max(1.0 + g2 - 2.0 * g * cos_theta, 1e-4);
+    return (1.0 - g2) / (12.5663706 * denom * sqrt(denom));
+}
+
+fn sample_vol_shadow(shadow_idx: i32, world_pos: vec3<f32>) -> f32 {
+    if (u_vol.params.y < 0.5 || shadow_idx < 0) {
+        return 1.0;
+    }
+    let clip = u_shadow_vps[u32(shadow_idx)] * vec4<f32>(world_pos, 1.0);
+    if (clip.w <= 0.001) {
+        return 1.0;
+    }
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
+        return 1.0;
+    }
+    return textureSampleCompareLevel(t_shadows, s_shadows, uv, shadow_idx, ndc.z - 0.0015);
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let fog = u_vol.cam_eye_fog.w;
+    if (fog <= 0.002) {
+        discard;
+    }
+    let l = u_lights[in.light_idx];
+    let cam_eye = u_vol.cam_eye_fog.xyz;
+    let to_back = in.world_pos - cam_eye;
+    let t_back = length(to_back);
+    if (t_back <= 0.05) {
+        discard;
+    }
+    let rd = to_back / t_back;
+
+    // Sample full-res scene depth at the matching pixel to stop beams cleanly on scenery/floor
+    let depth_dim = vec2<f32>(textureDimensions(t_depth));
+    let vol_dim = max(u_vol.params.zw, vec2<f32>(1.0));
+    let uv = clamp(in.clip.xy / vol_dim, vec2<f32>(0.0), vec2<f32>(1.0));
+    let px = clamp(vec2<i32>(uv * depth_dim), vec2<i32>(0), vec2<i32>(depth_dim) - vec2<i32>(1));
+    let depth_z = textureLoad(t_depth, px, 0);
+    var t_scene = 1000.0;
+    if (depth_z < 0.99999) {
+        let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth_z, 1.0);
+        let wp_h = u_vol.inv_view_proj * ndc;
+        if (abs(wp_h.w) > 1e-5) {
+            t_scene = length(wp_h.xyz / wp_h.w - cam_eye);
+        }
+    }
+
+    // Analytic ray-cone entry distance t_enter (handles camera both outside and inside the cone)
+    let apex = l.pos_intensity.xyz - l.dir_cos_outer.xyz * 0.05;
+    let dir = normalize(l.dir_cos_outer.xyz);
+    let co = cam_eye - apex;
+    let cov = dot(co, dir);
+    let dv = dot(rd, dir);
+    let cos2 = in.cos_bound * in.cos_bound;
+    let cam_len = length(co);
+    let cam_inside = (cov > 0.0) && (cov < MAX_BEAM_RANGE)
+        && (cam_len < 0.05 || dot(co / max(cam_len, 1e-4), dir) >= in.cos_bound);
+
+    var t_enter = 0.05;
+    if (!cam_inside) {
+        let a = dv * dv - cos2;
+        let b = 2.0 * (dv * cov - dot(rd, co) * cos2);
+        let c = cov * cov - dot(co, co) * cos2;
+        let disc = b * b - 4.0 * a * c;
+        var best = t_back;
+        if (disc >= 0.0 && abs(a) > 1e-5) {
+            let sd = sqrt(disc);
+            let r1 = (-b - sd) / (2.0 * a);
+            let r2 = (-b + sd) / (2.0 * a);
+            if (r1 >= 0.05 && r1 < best) {
+                let h1 = cov + dv * r1;
+                if (h1 >= 0.0 && h1 <= MAX_BEAM_RANGE) {
+                    best = r1;
+                }
+            }
+            if (r2 >= 0.05 && r2 < best) {
+                let h2 = cov + dv * r2;
+                if (h2 >= 0.0 && h2 <= MAX_BEAM_RANGE) {
+                    best = r2;
+                }
+            }
+        }
+        // Check entry through the far base cap
+        if (abs(dv) > 1e-4) {
+            let t_cap = (MAX_BEAM_RANGE - cov) / dv;
+            if (t_cap >= 0.05 && t_cap < best) {
+                let pc = co + rd * t_cap;
+                let radial = pc - dir * MAX_BEAM_RANGE;
+                let max_r = MAX_BEAM_RANGE * sqrt(max(1.0 - cos2, 0.0)) / max(in.cos_bound, 0.05);
+                if (dot(radial, radial) <= max_r * max_r * 1.02) {
+                    best = t_cap;
+                }
+            }
+        }
+        t_enter = select(0.05, best, best < t_back);
+    }
+
+    let t_far = min(t_back, t_scene);
+    if (t_far <= t_enter + 0.01) {
+        discard;
+    }
+
+    let steps = u32(max(u_vol.params.x, 4.0));
+    let march_len = t_far - t_enter;
+    let step_len = march_len / f32(steps);
+    // Interleaved Gradient Noise jitter eliminates visible stepping bands
+    let jitter = fract(52.9829189 * fract(dot(in.clip.xy, vec2<f32>(0.06711056, 0.00583715))));
+
+    let right0 = l.right_gobo.xyz;
+    let up0 = cross(dir, right0);
+    let cos_o = clamp(l.dir_cos_outer.w, 0.05, 0.999);
+    let tan_o = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
+    let beam_ratio = max(l.rot_blur.w, 1.0);
+    let is_cyc = l.gobo2_rot_layer.w > 0.5;
+    let sh = u_shutters[in.light_idx];
+    let has_shutters = (sh.p0.w + sh.p1.w + sh.p2.w + sh.p3.w) > 0.5;
+    let g_layer1 = i32(l.right_gobo.w + 0.5);
+    let g_layer2 = i32(l.gobo2_rot_layer.z + 0.5);
+    let shadow_idx = select(-1, i32(l.shadow_meta.x + 0.5), l.shadow_meta.x >= -0.5);
+    let lin_col = pow(max(l.color_cos_inner.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+    // Soften intensity scaling so bright fixtures don't overpower delicate shafts
+    let power = pow(max(l.pos_intensity.w, 0.0), 0.72);
+
+    var accum = vec3<f32>(0.0);
+    for (var s = 0u; s < steps; s = s + 1u) {
+        let t = t_enter + (f32(s) + jitter) * step_len;
+        let p = cam_eye + rd * t;
+        let to_p = p - l.pos_intensity.xyz;
+        let dist = length(to_p);
+        if (dist < 0.08 || dist > MAX_BEAM_RANGE) {
+            continue;
+        }
+        let ldir = to_p / dist;
+        let z_proj = dot(ldir, dir);
+        if (z_proj <= 0.05) {
+            continue;
+        }
+
+        var cone = 0.0;
+        if (is_cyc) {
+            let tan_y = tan_o;
+            let tan_x = tan_y * beam_ratio;
+            let nx = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
+            let ny = dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
+            let mx = 1.0 - smoothstep(0.62, 1.0, abs(nx));
+            let my_sharp = 1.0 - smoothstep(0.78, 0.94, ny);
+            let my_soft = smoothstep(-1.05, 0.25, ny);
+            cone = mx * my_sharp * my_soft;
+        } else if (beam_ratio > 1.01) {
+            let tan_x = tan_o;
+            let tan_y = tan_x * beam_ratio;
+            let eu = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
+            let ev = dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
+            cone = 1.0 - smoothstep(0.64, 1.0, sqrt(eu * eu + ev * ev));
+        } else {
+            cone = smoothstep(l.dir_cos_outer.w, l.color_cos_inner.w, z_proj);
+        }
+        if (cone <= 0.002) {
+            continue;
+        }
+
+        if (has_shutters) {
+            let tan_x = tan_o;
+            let tan_y = tan_x * beam_ratio;
+            let su = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
+            let sv = dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
+            if (sh.p0.w > 0.5) {
+                cone = cone * smoothstep(-0.025, 0.025, sh.p0.z - (su * sh.p0.x + sv * sh.p0.y));
+            }
+            if (sh.p1.w > 0.5) {
+                cone = cone * smoothstep(-0.025, 0.025, sh.p1.z - (su * sh.p1.x + sv * sh.p1.y));
+            }
+            if (sh.p2.w > 0.5) {
+                cone = cone * smoothstep(-0.025, 0.025, sh.p2.z - (su * sh.p2.x + sv * sh.p2.y));
+            }
+            if (sh.p3.w > 0.5) {
+                cone = cone * smoothstep(-0.025, 0.025, sh.p3.z - (su * sh.p3.x + sv * sh.p3.y));
+            }
+            if (cone <= 0.002) {
+                continue;
+            }
+        }
+
+        let vis = sample_vol_shadow(shadow_idx, p);
+        if (vis <= 0.002) {
+            continue;
+        }
+
+        var gobo = 1.0;
+        if (g_layer1 > 0 || g_layer2 > 0) {
+            let denom = z_proj * max(tan_o, 0.02);
+            let dx = dot(ldir, right0) / denom * 0.5;
+            let dy = dot(ldir, up0) / denom * 0.5;
+            if (g_layer1 > 0) {
+                let u1 = dx * l.rot_blur.x + dy * l.rot_blur.y + 0.5;
+                let v1 = dy * l.rot_blur.x - dx * l.rot_blur.y + 0.5;
+                if (u1 >= 0.0 && u1 <= 1.0 && v1 >= 0.0 && v1 <= 1.0) {
+                    gobo = gobo * (0.18 + 0.82 * textureSampleLevel(t_gobos, s_gobos, vec2<f32>(u1, v1), g_layer1, 1.0).r);
+                } else {
+                    gobo = 0.0;
+                }
+            }
+            if (g_layer2 > 0) {
+                let u2 = dx * l.gobo2_rot_layer.x + dy * l.gobo2_rot_layer.y + 0.5;
+                let v2 = dy * l.gobo2_rot_layer.x - dx * l.gobo2_rot_layer.y + 0.5;
+                if (u2 >= 0.0 && u2 <= 1.0 && v2 >= 0.0 && v2 <= 1.0) {
+                    gobo = gobo * (0.18 + 0.82 * textureSampleLevel(t_gobos, s_gobos, vec2<f32>(u2, v2), g_layer2, 1.0).r);
+                } else {
+                    gobo = 0.0;
+                }
+            }
+        }
+
+        let atten = 1.0 / (1.0 + 0.055 * dist * dist);
+        // Blend isotropic haze + forward Henyey-Greenstein scatter (g = 0.55)
+        let phase = 0.35 + 2.4 * phase_hg(dot(rd, ldir), 0.55);
+        accum = accum + lin_col * power * cone * vis * gobo * atten * phase * fog * step_len * 0.28;
+    }
+
+    return vec4<f32>(accum, 1.0);
+}
+"#;
+
+const VOL_UPSAMPLE_SHADER: &str = r#"
+struct VolUniform {
+    inv_view_proj: mat4x4<f32>,
+    cam_eye_fog: vec4<f32>,
+    params: vec4<f32>,
+};
+
+@group(0) @binding(0) var t_vol: texture_2d<f32>;
+@group(0) @binding(1) var s_vol: sampler;
+@group(0) @binding(2) var t_depth: texture_depth_2d;
+@group(0) @binding(3) var<uniform> u_vol: VolUniform;
+
+struct VsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+    var pos = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>( 1.0, -1.0),
+        vec2<f32>( 1.0,  1.0),
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>( 1.0,  1.0),
+        vec2<f32>(-1.0,  1.0),
+    );
+    var uvs = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 1.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(0.0, 0.0),
+    );
+    var out: VsOut;
+    out.clip = vec4<f32>(pos[vid], 0.0, 1.0);
+    out.uv = uvs[vid];
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let depth_dim = vec2<f32>(textureDimensions(t_depth));
+    let vol_dim = max(vec2<f32>(textureDimensions(t_vol)), vec2<f32>(1.0));
+    let texel = 1.0 / vol_dim;
+    let center_px = clamp(vec2<i32>(in.uv * depth_dim), vec2<i32>(0), vec2<i32>(depth_dim) - vec2<i32>(1));
+    let center_d = textureLoad(t_depth, center_px, 0);
+
+    // 4-tap depth-aware bilateral upsample keeps crisp silhouettes around drapes & scenery
+    let offsets = array<vec2<f32>, 4>(
+        vec2<f32>(-0.5, -0.5),
+        vec2<f32>( 0.5, -0.5),
+        vec2<f32>(-0.5,  0.5),
+        vec2<f32>( 0.5,  0.5),
+    );
+    var sum = vec3<f32>(0.0);
+    var w_sum = 0.0;
+    for (var i = 0; i < 4; i = i + 1) {
+        let suv = clamp(in.uv + offsets[i] * texel, vec2<f32>(0.0), vec2<f32>(1.0));
+        let spx = clamp(vec2<i32>(suv * depth_dim), vec2<i32>(0), vec2<i32>(depth_dim) - vec2<i32>(1));
+        let sd = textureLoad(t_depth, spx, 0);
+        let w = 1.0 / (0.0005 + abs(center_d - sd) * 40.0);
+        sum = sum + textureSample(t_vol, s_vol, suv).rgb * w;
+        w_sum = w_sum + w;
+    }
+    return vec4<f32>(sum / max(w_sum, 1e-4), 1.0);
+}
+"#;
+
 const BLOOM_SHADER: &str = r#"
 struct PostUniform {
     exposure: f32,
@@ -992,6 +1471,18 @@ struct GpuResources {
     fixture_pipeline: wgpu::RenderPipeline,
     instanced_fixture_pipeline: wgpu::RenderPipeline,
     beam_pipeline: wgpu::RenderPipeline,
+    vol_pipeline: wgpu::RenderPipeline,
+    vol_bgl: wgpu::BindGroupLayout,
+    vol_upsample_pipeline: wgpu::RenderPipeline,
+    vol_upsample_bgl: wgpu::BindGroupLayout,
+    vol_buf: wgpu::Buffer,
+    unit_cone_vbuf: wgpu::Buffer,
+    unit_cone_ibuf: wgpu::Buffer,
+    unit_cone_icount: u32,
+    vol_view: Option<wgpu::TextureView>,
+    vol_bind_group: Option<wgpu::BindGroup>,
+    vol_upsample_bg: Option<wgpu::BindGroup>,
+    vol_size: [u32; 2],
     bloom_prefilter_pipeline: wgpu::RenderPipeline,
     bloom_down_pipeline: wgpu::RenderPipeline,
     bloom_up_pipeline: wgpu::RenderPipeline,
@@ -1056,6 +1547,38 @@ impl GpuResources {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let vol_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("viz_vol_uniform"),
+            size: std::mem::size_of::<VolUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let (cone_verts, cone_indices) = build_unit_cone_mesh();
+        let unit_cone_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("viz_unit_cone_vbuf"),
+            size: std::mem::size_of_val(cone_verts.as_slice()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: true,
+        });
+        unit_cone_vbuf
+            .slice(..)
+            .get_mapped_range_mut()
+            .expect("unit cone vbuf mapped")
+            .copy_from_slice(bytemuck::cast_slice(&cone_verts));
+        unit_cone_vbuf.unmap();
+        let unit_cone_ibuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("viz_unit_cone_ibuf"),
+            size: std::mem::size_of_val(cone_indices.as_slice()) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: true,
+        });
+        unit_cone_ibuf
+            .slice(..)
+            .get_mapped_range_mut()
+            .expect("unit cone ibuf mapped")
+            .copy_from_slice(bytemuck::cast_slice(&cone_indices));
+        unit_cone_ibuf.unmap();
+        let unit_cone_icount = cone_indices.len() as u32;
         let lights_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("viz_spot_lights"),
             size: (std::mem::size_of::<SpotLightGpu>() * MAX_LIGHTS) as u64,
@@ -1151,7 +1674,7 @@ impl GpuResources {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
@@ -1782,6 +2305,155 @@ impl GpuResources {
             mk_bloom_pipe("viz_bloom_down", "fs_down", wgpu::BlendState::REPLACE);
         let bloom_up_pipeline = mk_bloom_pipe("viz_bloom_up", "fs_up", additive_blend);
 
+        let vol_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("viz_vol_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let vol_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("viz_vol_shader"),
+            source: wgpu::ShaderSource::Wgsl(VOL_SHADER.into()),
+        });
+        let vol_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("viz_vol_layout"),
+            bind_group_layouts: &[Some(&floor_bgl), Some(&vol_bgl)],
+            immediate_size: 0,
+        });
+        let vol_vbuf_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<[f32; 3]>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[wgpu::VertexAttribute {
+                offset: 0,
+                shader_location: 0,
+                format: wgpu::VertexFormat::Float32x3,
+            }],
+        };
+        let vol_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("viz_vol_pipeline"),
+            layout: Some(&vol_layout),
+            vertex: wgpu::VertexState {
+                module: &vol_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(vol_vbuf_layout)],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &vol_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(additive_blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Front), // Back-faces only so camera inside beam still renders
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let vol_upsample_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("viz_vol_upsample_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let vol_upsample_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("viz_vol_upsample_shader"),
+            source: wgpu::ShaderSource::Wgsl(VOL_UPSAMPLE_SHADER.into()),
+        });
+        let vol_upsample_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("viz_vol_upsample_layout"),
+            bind_group_layouts: &[Some(&vol_upsample_bgl)],
+            immediate_size: 0,
+        });
+        let vol_upsample_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("viz_vol_upsample_pipeline"),
+                layout: Some(&vol_upsample_layout),
+                vertex: wgpu::VertexState {
+                    module: &vol_upsample_shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &vol_upsample_shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: Some(additive_blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+
         let blit_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("viz_blit_bgl"),
             entries: &[
@@ -1873,6 +2545,18 @@ impl GpuResources {
             fixture_pipeline,
             instanced_fixture_pipeline,
             beam_pipeline,
+            vol_pipeline,
+            vol_bgl,
+            vol_upsample_pipeline,
+            vol_upsample_bgl,
+            vol_buf,
+            unit_cone_vbuf,
+            unit_cone_ibuf,
+            unit_cone_icount,
+            vol_view: None,
+            vol_bind_group: None,
+            vol_upsample_bg: None,
+            vol_size: [0, 0],
             bloom_prefilter_pipeline,
             bloom_down_pipeline,
             bloom_up_pipeline,
@@ -2246,10 +2930,24 @@ impl GpuResources {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let vol_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("viz_vol_bg"),
+            layout: &self.vol_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.vol_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&depth_view),
+                },
+            ],
+        });
 
         let blit_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("viz_blit_bg"),
@@ -2276,11 +2974,63 @@ impl GpuResources {
 
         self.color_view = Some(color_view);
         self.depth_view = Some(depth_view);
+        self.vol_bind_group = Some(vol_bind_group);
+        self.vol_size = [0, 0]; // force vol_upsample_bg rebuild with new depth_view
         self.bloom_views = bloom_views;
         self.bloom_prefilter_bg = Some(bloom_prefilter_bg);
         self.bloom_mip_bgs = bloom_mip_bgs;
         self.blit_bind_group = Some(blit_bg);
         self.rt_size = [w, h];
+    }
+
+    fn ensure_vol_target(&mut self, device: &wgpu::Device, quality: VolumetricQuality) {
+        let [vw, vh] = volumetric_target_size(self.rt_size[0], self.rt_size[1], quality);
+        if self.vol_size == [vw, vh] && self.vol_view.is_some() && self.vol_upsample_bg.is_some() {
+            return;
+        }
+        let Some(depth_view) = &self.depth_view else {
+            return;
+        };
+        let vol_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("viz_vol_rt"),
+            size: wgpu::Extent3d {
+                width: vw,
+                height: vh,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let vol_view = vol_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let vol_upsample_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("viz_vol_upsample_bg"),
+            layout: &self.vol_upsample_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&vol_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.blit_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(depth_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.vol_buf.as_entire_binding(),
+                },
+            ],
+        });
+        self.vol_view = Some(vol_view);
+        self.vol_upsample_bg = Some(vol_upsample_bg);
+        self.vol_size = [vw, vh];
     }
 }
 
@@ -2811,22 +3561,26 @@ impl egui_wgpu::CallbackTrait for StageCallback {
             }
         }
 
-        let beam_verts = build_beams_mesh(
-            &self.scene.fixtures,
-            self.scene.stage.fog_density,
-            &self.scene.fixture_models,
-            self.scene.model_quality,
-            |g| res.resolve_gobo_layer(g),
-            |fi, sub| {
-                let (base, cnt) = fixture_shadow_slots.get(fi).copied().unwrap_or((-1, 0));
-                if base < 0 || cnt == 0 {
-                    -1
-                } else {
-                    let mapped = (sub * cnt) / 4;
-                    base + mapped.min(cnt - 1) as i32
-                }
-            },
-        );
+        let beam_verts = if self.scene.volumetric_quality == VolumetricQuality::Simple {
+            build_beams_mesh(
+                &self.scene.fixtures,
+                self.scene.stage.fog_density,
+                &self.scene.fixture_models,
+                self.scene.model_quality,
+                |g| res.resolve_gobo_layer(g),
+                |fi, sub| {
+                    let (base, cnt) = fixture_shadow_slots.get(fi).copied().unwrap_or((-1, 0));
+                    if base < 0 || cnt == 0 {
+                        -1
+                    } else {
+                        let mapped = (sub * cnt) / 4;
+                        base + mapped.min(cnt - 1) as i32
+                    }
+                },
+            )
+        } else {
+            Vec::new()
+        };
         res.beam_vcount = beam_verts.len() as u32;
         if !beam_verts.is_empty() {
             let bytes = bytemuck::cast_slice(&beam_verts);
@@ -2935,12 +3689,93 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                 }
             }
 
-            if res.beam_vcount > 0 {
+            if self.scene.volumetric_quality == VolumetricQuality::Simple && res.beam_vcount > 0 {
                 if let Some(vbuf) = &res.beam_vbuf {
                     pass.set_pipeline(&res.beam_pipeline);
                     pass.set_bind_group(0, &res.beam_bind_group, &[]);
                     pass.set_vertex_buffer(0, vbuf.slice(..));
                     pass.draw(0..res.beam_vcount, 0..1);
+                }
+            }
+        }
+
+        // Ray-marched volumetric fog & god rays pass (Medium / High), composited into color_hdr
+        if self.scene.volumetric_quality.is_raymarched()
+            && !lights.is_empty()
+            && self.scene.stage.fog_density > 0.002
+        {
+            res.ensure_vol_target(device, self.scene.volumetric_quality);
+            if let (Some(vol_view), Some(vol_bg), Some(upsample_bg), Some(color_view)) = (
+                &res.vol_view,
+                &res.vol_bind_group,
+                &res.vol_upsample_bg,
+                &res.color_view,
+            ) {
+                let inv_vp = mat4_invert(vp).unwrap_or([
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ]);
+                let vol_uni = VolUniform {
+                    inv_view_proj: inv_vp,
+                    cam_eye_fog: [eye[0], eye[1], eye[2], self.scene.stage.fog_density],
+                    params: [
+                        self.scene.volumetric_quality.steps() as f32,
+                        if shadows_active { 1.0 } else { 0.0 },
+                        res.vol_size[0] as f32,
+                        res.vol_size[1] as f32,
+                    ],
+                };
+                queue.write_buffer(&res.vol_buf, 0, bytemuck::bytes_of(&vol_uni));
+
+                // 3a. Ray-march bounding cones (back-faces) into low-res vol_view
+                {
+                    let mut vpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("viz_vol_raymarch_pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: vol_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    vpass.set_pipeline(&res.vol_pipeline);
+                    vpass.set_bind_group(0, &res.floor_bind_group, &[]);
+                    vpass.set_bind_group(1, vol_bg, &[]);
+                    vpass.set_vertex_buffer(0, res.unit_cone_vbuf.slice(..));
+                    vpass.set_index_buffer(res.unit_cone_ibuf.slice(..), wgpu::IndexFormat::Uint16);
+                    vpass.draw_indexed(0..res.unit_cone_icount, 0, 0..lights.len() as u32);
+                }
+
+                // 3b. Depth-aware bilateral upsample onto color_hdr (additive, before Bloom)
+                {
+                    let mut upass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("viz_vol_upsample_pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: color_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    upass.set_pipeline(&res.vol_upsample_pipeline);
+                    upass.set_bind_group(0, upsample_bg, &[]);
+                    upass.draw(0..6, 0..1);
                 }
             }
         }
@@ -3335,5 +4170,36 @@ mod tests {
         // Saturated HDR blue (e.g. L181 Congo at 3x) stays clearly blue rather than clipping flat white
         let congo = aces_filmic_cpu([0.06, 0.03, 3.0]);
         assert!(congo[2] > 0.85 && congo[0] < 0.25 && congo[1] < 0.20);
+    }
+
+    #[test]
+    fn volumetric_uniform_unit_cone_target_sizes_and_phase_invariants() {
+        assert_eq!(std::mem::size_of::<VolUniform>(), 96);
+
+        let (verts, indices) = build_unit_cone_mesh();
+        assert_eq!(verts.len(), 18);
+        assert_eq!(indices.len(), 96);
+        assert_eq!(verts[0], [0.0, 0.0, 0.0]);
+        assert_eq!(verts[1], [0.0, 0.0, -1.0]);
+        assert!(indices.iter().all(|&i| (i as usize) < verts.len()));
+
+        assert_eq!(
+            volumetric_target_size(1920, 1080, VolumetricQuality::Medium),
+            [480, 270]
+        );
+        assert_eq!(
+            volumetric_target_size(1920, 1080, VolumetricQuality::High),
+            [960, 540]
+        );
+        assert_eq!(
+            volumetric_target_size(1, 1, VolumetricQuality::Medium),
+            [1, 1]
+        );
+
+        // Henyey-Greenstein forward scatter (g=0.55) peaks strongly toward backlight
+        let fwd = henyey_greenstein_cpu(0.95, 0.55);
+        let side = henyey_greenstein_cpu(0.0, 0.55);
+        let back = henyey_greenstein_cpu(-0.95, 0.55);
+        assert!(fwd > side && side > back && back > 0.0);
     }
 }

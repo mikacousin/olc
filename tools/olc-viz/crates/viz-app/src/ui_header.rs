@@ -102,6 +102,29 @@ impl VizApp {
                         .on_hover_text(tip);
                 }
                 ui.separator();
+                ui.label(egui::RichText::new("Beams").small().weak());
+                for vq in [
+                    viz_render::VolumetricQuality::Off,
+                    viz_render::VolumetricQuality::Simple,
+                    viz_render::VolumetricQuality::Medium,
+                    viz_render::VolumetricQuality::High,
+                ] {
+                    let tip = match vq {
+                        viz_render::VolumetricQuality::Off => "Hide volumetric beams",
+                        viz_render::VolumetricQuality::Simple => {
+                            "Fast additive surface cones (lowest GPU cost)"
+                        }
+                        viz_render::VolumetricQuality::Medium => {
+                            "Ray-marched volumetric fog & god rays (1/4 res, 12 steps)"
+                        }
+                        viz_render::VolumetricQuality::High => {
+                            "High-quality ray-marched volumetric fog & god rays (1/2 res, 24 steps)"
+                        }
+                    };
+                    ui.selectable_value(&mut self.volumetric_quality, vq, vq.label())
+                        .on_hover_text(tip);
+                }
+                ui.separator();
                 ui.toggle_value(&mut self.bloom_enabled, "Bloom")
                     .on_hover_text("Toggle HDR Kawase bloom halo on bright lenses and beams");
                 let exp_resp = ui
