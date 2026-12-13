@@ -146,7 +146,7 @@ class _PlotSnapshotAction(Action):
         if self.supports_drag and not commit:
             drag_cache.setdefault(drag_key, current_before)
 
-        handler = getattr(self.app, self.handler_name)
+        handler = getattr(self.app.viz_commands, self.handler_name)
         result: dict[str, typing.Any] = handler(self._payload)
 
         if not result.get("ok"):
