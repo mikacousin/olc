@@ -974,7 +974,8 @@ fn vs_main(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
     let l = u_lights[inst];
     let dir = normalize(l.dir_cos_outer.xyz);
     let right0 = normalize(l.right_gobo.xyz);
-    let up0 = normalize(cross(dir, right0));
+    // Right-handed basis (right0, up0, -dir) so unit-cone CCW winding is preserved
+    let up0 = normalize(cross(right0, dir));
     let cos_o = clamp(l.dir_cos_outer.w, 0.08, 0.999);
     let tan_o = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
     let ratio = max(l.rot_blur.w, 1.0);
@@ -1220,7 +1221,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let atten = 1.0 / (1.0 + 0.055 * dist * dist);
         // Blend isotropic haze + forward Henyey-Greenstein scatter (g = 0.55)
         let phase = 0.35 + 2.4 * phase_hg(dot(rd, ldir), 0.55);
-        accum = accum + lin_col * power * cone * vis * gobo * atten * phase * fog * step_len * 0.10;
+        accum = accum + lin_col * power * cone * vis * gobo * atten * phase * fog * step_len * 0.22;
     }
 
     return vec4<f32>(accum, 1.0);
