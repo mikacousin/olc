@@ -7480,6 +7480,31 @@ impl VizApp {
         self.plan_state.drapery_insert_anchor = None;
     }
 
+    fn handle_undo_redo_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let action = ctx.input(|i| {
+            if !i.modifiers.command || i.modifiers.alt {
+                return None;
+            }
+            if i.key_pressed(egui::Key::Z) {
+                if i.modifiers.shift {
+                    Some(VizCommand::Redo)
+                } else {
+                    Some(VizCommand::Undo)
+                }
+            } else if i.key_pressed(egui::Key::Y) && !i.modifiers.shift {
+                Some(VizCommand::Redo)
+            } else {
+                None
+            }
+        });
+        if let Some(cmd) = action {
+            self.source.send_command(cmd);
+        }
+    }
+
     fn handle_plan_tool_shortcuts(&mut self, ctx: &egui::Context) {
         if self.view_mode != ViewMode::Plan2D || ctx.egui_wants_keyboard_input() {
             return;
@@ -8073,6 +8098,7 @@ impl VizApp {
 impl eframe::App for VizApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.sync_from_source();
+        self.handle_undo_redo_shortcuts(ui.ctx());
         self.handle_plan_tool_shortcuts(ui.ctx());
         egui::Panel::top("header").show(ui, |ui| self.header(ui));
         if self.view_mode == ViewMode::Plan2D {

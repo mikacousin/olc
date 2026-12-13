@@ -217,6 +217,7 @@ from olc.actions.playback import (
     SequenceMinusAction,
     SequencePlusAction,
 )
+from olc.actions.plot import PLOT_ACTION_CLASSES
 from olc.actions.sequence import (
     SequenceAssertAction,
     SequenceDeleteAction,
@@ -449,6 +450,7 @@ def register_all_actions(registry: ActionRegistry) -> None:
         EffectApplyAction,
         EffectStopAction,
         EffectTapTempoAction,
+        *PLOT_ACTION_CLASSES,
     ]
 
     for action_class in actions_to_register:

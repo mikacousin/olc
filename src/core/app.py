@@ -103,6 +103,7 @@ class CoreApplication(EventDispatcher):
         self.blackout_active = False
         self.main_fader_level = 1.0
         self._viz_lock = threading.RLock()
+        self._viz_drag_snapshots: dict[str, dict[str, typing.Any]] = {}
         self.viz_command_dispatch: typing.Optional[
             typing.Callable[[typing.Callable[[], typing.Any]], typing.Any]
         ] = None
@@ -640,73 +641,66 @@ class CoreApplication(EventDispatcher):
 
             return self._run_viz_action(_do_stage)
 
-        if cmd == "plot_add":
-            return self._run_viz_action(lambda: self._viz_plot_add(payload))
+        viz_plot_actions: dict[str, str] = {
+            "plot_add": "plot.add",
+            "plot_add_batch": "plot.add_batch",
+            "plot_update": "plot.update",
+            "plot_delete": "plot.delete",
+            "plot_assign_channel": "plot.assign_channel",
+            "plot_assign_batch": "plot.assign_batch",
+            "pipe_add": "pipe.add",
+            "pipe_update": "pipe.update",
+            "pipe_delete": "pipe.delete",
+            "drapery_add": "drapery.add",
+            "drapery_update": "drapery.update",
+            "drapery_delete": "drapery.delete",
+            "focus_point_add": "focus_point.add",
+            "focus_point_update": "focus_point.update",
+            "focus_point_delete": "focus_point.delete",
+            "annotation_add": "annotation.add",
+            "annotation_update": "annotation.update",
+            "annotation_delete": "annotation.delete",
+            "layer_upsert": "layer.upsert",
+            "layer_delete": "layer.delete",
+            "underlay_set": "underlay.set",
+        }
+        action_name = viz_plot_actions.get(cmd)
+        if action_name is not None:
+            return self._run_viz_action(
+                lambda: typing.cast(
+                    dict[str, typing.Any],
+                    self.action_registry.execute(action_name, payload),
+                )
+            )
 
-        if cmd == "plot_add_batch":
-            return self._run_viz_action(lambda: self._viz_plot_add_batch(payload))
+        if cmd == "undo":
+            return self._run_viz_action(self._viz_undo)
 
-        if cmd == "plot_update":
-            return self._run_viz_action(lambda: self._viz_plot_update(payload))
-
-        if cmd == "plot_delete":
-            return self._run_viz_action(lambda: self._viz_plot_delete(payload))
-
-        if cmd == "plot_assign_channel":
-            return self._run_viz_action(lambda: self._viz_plot_assign_channel(payload))
-
-        if cmd == "plot_assign_batch":
-            return self._run_viz_action(lambda: self._viz_plot_assign_batch(payload))
-
-        if cmd == "pipe_add":
-            return self._run_viz_action(lambda: self._viz_pipe_add(payload))
-
-        if cmd == "pipe_update":
-            return self._run_viz_action(lambda: self._viz_pipe_update(payload))
-
-        if cmd == "pipe_delete":
-            return self._run_viz_action(lambda: self._viz_pipe_delete(payload))
-
-        if cmd == "drapery_add":
-            return self._run_viz_action(lambda: self._viz_drapery_add(payload))
-
-        if cmd == "drapery_update":
-            return self._run_viz_action(lambda: self._viz_drapery_update(payload))
-
-        if cmd == "drapery_delete":
-            return self._run_viz_action(lambda: self._viz_drapery_delete(payload))
-
-        if cmd == "focus_point_add":
-            return self._run_viz_action(lambda: self._viz_focus_point_add(payload))
-
-        if cmd == "focus_point_update":
-            return self._run_viz_action(lambda: self._viz_focus_point_update(payload))
-
-        if cmd == "focus_point_delete":
-            return self._run_viz_action(lambda: self._viz_focus_point_delete(payload))
-
-        if cmd == "annotation_add":
-            return self._run_viz_action(lambda: self._viz_annotation_add(payload))
-
-        if cmd == "annotation_update":
-            return self._run_viz_action(lambda: self._viz_annotation_update(payload))
-
-        if cmd == "annotation_delete":
-            return self._run_viz_action(lambda: self._viz_annotation_delete(payload))
-
-        if cmd == "layer_upsert":
-            return self._run_viz_action(lambda: self._viz_layer_upsert(payload))
-
-        if cmd == "layer_delete":
-            return self._run_viz_action(lambda: self._viz_layer_delete(payload))
-
-        if cmd == "underlay_set":
-            return self._run_viz_action(lambda: self._viz_underlay_set(payload))
+        if cmd == "redo":
+            return self._run_viz_action(self._viz_redo)
 
         if cmd == "import_mvr":
             return self._run_viz_action(lambda: self._viz_import_mvr(payload))
 
         return {"ok": False, "error": f"Unknown command: {cmd}"}
+
+    def _viz_undo(self) -> dict[str, typing.Any]:
+        """Undo the last reversible action on behalf of the visualizer."""
+        before = len(self.history.undo_stack)
+        self.action_registry.execute("edit.undo")
+        changed = len(self.history.undo_stack) != before
+        if changed:
+            self.publish_patch()
+        return {"ok": True, "changed": changed}
+
+    def _viz_redo(self) -> dict[str, typing.Any]:
+        """Redo the last undone action on behalf of the visualizer."""
+        before = len(self.history.redo_stack)
+        self.action_registry.execute("edit.redo")
+        changed = len(self.history.redo_stack) != before
+        if changed:
+            self.publish_patch()
+        return {"ok": True, "changed": changed}
 
     def _viz_pipe_add(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
         """Add an explicit lighting pipe segment to ``lightshow.lighting_pipes``."""

@@ -344,6 +344,10 @@ pub enum VizCommand {
         step: u32,
         skip_occupied: bool,
     },
+    /// Undo the last reversible action in OLC's ActionRegistry.
+    Undo,
+    /// Redo the last undone action in OLC's ActionRegistry.
+    Redo,
     /// Internal visualizer request to fetch GDTF 3D models for the chosen quality.
     #[serde(skip)]
     FetchGdtfModels { quality: FixtureModelQuality },
@@ -1924,6 +1928,8 @@ pub mod zmq {
                                     | VizCommand::LayerUpsert { .. }
                                     | VizCommand::LayerDelete { .. }
                                     | VizCommand::UnderlaySet { .. }
+                                    | VizCommand::Undo
+                                    | VizCommand::Redo
                             );
                             match send_viz_command(&endpoint, &other, CMD_TIMEOUT).await {
                                 Ok(reply) if !reply.ok => {
