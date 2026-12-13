@@ -43,7 +43,7 @@ impl VizApp {
         });
 
         if self.view_mode == ViewMode::Stage3D {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Camera:");
                 if ui.button("Iso").clicked() {
                     self.camera_transition = None;
@@ -62,102 +62,120 @@ impl VizApp {
                     self.camera = OrbitCamera::side();
                 }
                 ui.separator();
-                ui.checkbox(&mut self.show_labels, "Labels #id");
-                ui.checkbox(&mut self.show_scenery, "Scenery");
-                ui.checkbox(&mut self.plan_settings.show_drapery, "Drapery");
-                ui.separator();
-                ui.label("Models:");
-                let prev_q = self.model_quality;
-                ui.selectable_value(
-                    &mut self.model_quality,
-                    FixtureModelQuality::Procedural,
-                    "Proc",
-                );
-                ui.selectable_value(
-                    &mut self.model_quality,
-                    FixtureModelQuality::Standard,
-                    "GDTF",
-                );
-                ui.selectable_value(
-                    &mut self.model_quality,
-                    FixtureModelQuality::High,
-                    "High",
-                );
-                if self.model_quality != prev_q {
-                    self.source.set_model_quality(self.model_quality);
-                }
-                ui.separator();
-                ui.label("Shadows:");
-                for sq in [
-                    viz_render::ShadowQuality::Off,
-                    viz_render::ShadowQuality::Low,
-                    viz_render::ShadowQuality::High,
-                ] {
-                    let tip = match sq {
-                        viz_render::ShadowQuality::Off => "Disable real-time shadows",
-                        viz_render::ShadowQuality::Low => "256×256 shadow maps (fast)",
-                        viz_render::ShadowQuality::High => "512×512 shadow maps (sharper)",
-                    };
-                    ui.selectable_value(&mut self.shadow_quality, sq, sq.label())
-                        .on_hover_text(tip);
-                }
-                ui.separator();
-                ui.label(egui::RichText::new("Beams").small().weak());
-                for vq in [
-                    viz_render::VolumetricQuality::Off,
-                    viz_render::VolumetricQuality::Simple,
-                    viz_render::VolumetricQuality::Medium,
-                    viz_render::VolumetricQuality::High,
-                ] {
-                    let tip = match vq {
-                        viz_render::VolumetricQuality::Off => "Hide volumetric beams",
-                        viz_render::VolumetricQuality::Simple => {
-                            "Fast additive surface cones (lowest GPU cost)"
+
+                ui.menu_button("Display ▾", |ui| {
+                    ui.checkbox(&mut self.show_labels, "Labels #id");
+                    ui.checkbox(&mut self.show_scenery, "Scenery");
+                    ui.checkbox(&mut self.plan_settings.show_drapery, "Drapery");
+                    if ui.checkbox(&mut self.local_stage_enabled, "Stage").changed() {
+                        self.send_throttled(
+                            VizCommand::SetStage {
+                                enabled: Some(self.local_stage_enabled),
+                                width: None,
+                                depth: None,
+                                color: None,
+                                grid_spacing: None,
+                                fog_density: None,
+                                commit: true,
+                            },
+                            true,
+                        );
+                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label("Nav:");
+                        ui.selectable_value(&mut self.nav_mode, NavMode::Mouse, "Mouse")
+                            .on_hover_text("Wheel: zoom · Drag: orbit · Right/Shift+Drag: pan");
+                        ui.selectable_value(&mut self.nav_mode, NavMode::Touchpad, "Pad")
+                            .on_hover_text(
+                                "2-finger: orbit · Shift+2-finger: pan · Pinch/Ctrl+2-finger: zoom",
+                            );
+                    });
+                });
+
+                ui.menu_button("Render ▾", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Models:");
+                        let prev_q = self.model_quality;
+                        ui.selectable_value(
+                            &mut self.model_quality,
+                            FixtureModelQuality::Procedural,
+                            "Proc",
+                        );
+                        ui.selectable_value(
+                            &mut self.model_quality,
+                            FixtureModelQuality::Standard,
+                            "GDTF",
+                        );
+                        ui.selectable_value(
+                            &mut self.model_quality,
+                            FixtureModelQuality::High,
+                            "High",
+                        );
+                        if self.model_quality != prev_q {
+                            self.source.set_model_quality(self.model_quality);
                         }
-                        viz_render::VolumetricQuality::Medium => {
-                            "Ray-marched volumetric fog & god rays (1/4 res, 12 steps)"
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Shadows:");
+                        for sq in [
+                            viz_render::ShadowQuality::Off,
+                            viz_render::ShadowQuality::Low,
+                            viz_render::ShadowQuality::High,
+                        ] {
+                            let tip = match sq {
+                                viz_render::ShadowQuality::Off => "Disable real-time shadows",
+                                viz_render::ShadowQuality::Low => "256×256 shadow maps (fast)",
+                                viz_render::ShadowQuality::High => "512×512 shadow maps (sharper)",
+                            };
+                            ui.selectable_value(&mut self.shadow_quality, sq, sq.label())
+                                .on_hover_text(tip);
                         }
-                        viz_render::VolumetricQuality::High => {
-                            "High-quality ray-marched volumetric fog & god rays (1/2 res, 24 steps)"
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Beams:");
+                        for vq in [
+                            viz_render::VolumetricQuality::Off,
+                            viz_render::VolumetricQuality::Simple,
+                            viz_render::VolumetricQuality::Medium,
+                            viz_render::VolumetricQuality::High,
+                        ] {
+                            let tip = match vq {
+                                viz_render::VolumetricQuality::Off => "Hide volumetric beams",
+                                viz_render::VolumetricQuality::Simple => {
+                                    "Fast additive surface cones (lowest GPU cost)"
+                                }
+                                viz_render::VolumetricQuality::Medium => {
+                                    "Ray-marched volumetric fog & god rays (1/4 res, 12 steps)"
+                                }
+                                viz_render::VolumetricQuality::High => {
+                                    "High-quality ray-marched volumetric fog & god rays (1/2 res, 24 steps)"
+                                }
+                            };
+                            ui.selectable_value(&mut self.volumetric_quality, vq, vq.label())
+                                .on_hover_text(tip);
                         }
-                    };
-                    ui.selectable_value(&mut self.volumetric_quality, vq, vq.label())
-                        .on_hover_text(tip);
-                }
-                ui.separator();
-                ui.toggle_value(&mut self.bloom_enabled, "Bloom")
-                    .on_hover_text("Toggle HDR Kawase bloom halo on bright lenses and beams");
-                let exp_resp = ui
-                    .add(
-                        egui::DragValue::new(&mut self.hdr_exposure)
-                            .speed(0.02)
-                            .range(0.4..=2.5)
-                            .fixed_decimals(2)
-                            .prefix("Exp "),
-                    )
-                    .on_hover_text("HDR ACES Filmic exposure (double-click to reset to 1.00)");
-                if exp_resp.double_clicked() {
-                    self.hdr_exposure = 1.0;
-                }
-                ui.separator();
-                ui.selectable_value(&mut self.nav_mode, NavMode::Mouse, "Mouse")
-                    .on_hover_text("Wheel: zoom · Drag: orbit · Right/Shift+Drag: pan");
-                ui.selectable_value(&mut self.nav_mode, NavMode::Touchpad, "Pad")
-                    .on_hover_text("2-finger: orbit · Shift+2-finger: pan · Pinch/Ctrl+2-finger: zoom");
-                if ui.checkbox(&mut self.local_stage_enabled, "Stage").changed() {
-                    self.send_throttled(
-                        VizCommand::SetStage {
-                            enabled: Some(self.local_stage_enabled),
-                            width: None,
-                            depth: None,
-                            color: None,
-                            grid_spacing: None,
-                            fog_density: None,
-                            commit: true,
-                        },
-                        true,
-                    );
-                }
+                    });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.bloom_enabled, "Bloom")
+                            .on_hover_text("Toggle HDR Kawase bloom halo on bright lenses and beams");
+                        let exp_resp = ui
+                            .add(
+                                egui::DragValue::new(&mut self.hdr_exposure)
+                                    .speed(0.02)
+                                    .range(0.4..=2.5)
+                                    .fixed_decimals(2)
+                                    .prefix("Exp "),
+                            )
+                            .on_hover_text(
+                                "HDR ACES Filmic exposure (double-click to reset to 1.00)",
+                            );
+                        if exp_resp.double_clicked() {
+                            self.hdr_exposure = 1.0;
+                        }
+                    });
+                });
                 ui.separator();
 
                 ui.label("Fog:");
