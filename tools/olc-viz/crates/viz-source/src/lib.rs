@@ -779,6 +779,12 @@ impl SharedState {
         }
     }
 
+    pub fn clear_unavailable_models(&self) {
+        if let Ok(mut s) = self.0.write() {
+            s.unavailable_models.clear();
+        }
+    }
+
     pub fn model_quality(&self) -> FixtureModelQuality {
         self.0
             .read()
@@ -1655,12 +1661,26 @@ pub mod zmq {
         thumbnail_svg: Option<String>,
     }
 
+    const GDTF_FETCH_TIMEOUT: Duration = Duration::from_secs(12);
+    const GDTF_RETRY_BASE_DELAY: Duration = Duration::from_secs(3);
+    const GDTF_MAX_RETRIES: u32 = 4;
+
+    #[derive(Debug)]
+    pub(crate) enum GdtfFetchResult {
+        Loaded(Box<FixtureModel3D>),
+        /// Server confirmed the model does not exist or its geometry is invalid.
+        Unavailable,
+        /// Timeout, ZMQ transport error, or temporary unavailability — worth retrying.
+        TransientError,
+    }
+
     /// Request a GDTF 3D geometry bundle from OLC and parse it into a [`FixtureModel3D`].
     async fn fetch_gdtf_model(
         endpoint: &str,
         gdtf_id: &str,
         quality: FixtureModelQuality,
-    ) -> Option<FixtureModel3D> {
+        timeout: Duration,
+    ) -> GdtfFetchResult {
         use ::zeromq::{ReqSocket, Socket, SocketRecv, SocketSend, ZmqMessage};
 
         let req_json = serde_json::json!({
@@ -1671,14 +1691,25 @@ pub mod zmq {
         .to_string();
         let attempt = async {
             let mut req = ReqSocket::new();
-            req.connect(endpoint).await.ok()?;
-            req.send(ZmqMessage::from(req_json)).await.ok()?;
-            let reply = req.recv().await.ok()?;
-            let raw = reply.get(0)?.to_vec();
-            tokio::task::spawn_blocking(move || {
-                let parsed: GdtfGeometryReply = serde_json::from_slice(&raw).ok()?;
+            if req.connect(endpoint).await.is_err() {
+                return GdtfFetchResult::TransientError;
+            }
+            if req.send(ZmqMessage::from(req_json)).await.is_err() {
+                return GdtfFetchResult::TransientError;
+            }
+            let Ok(reply) = req.recv().await else {
+                return GdtfFetchResult::TransientError;
+            };
+            let Some(frame) = reply.get(0) else {
+                return GdtfFetchResult::TransientError;
+            };
+            let raw = frame.to_vec();
+            match tokio::task::spawn_blocking(move || {
+                let Ok(parsed) = serde_json::from_slice::<GdtfGeometryReply>(&raw) else {
+                    return GdtfFetchResult::Unavailable;
+                };
                 if !parsed.ok || parsed.description_xml.is_empty() {
-                    return None;
+                    return GdtfFetchResult::Unavailable;
                 }
                 let mut blobs = HashMap::with_capacity(parsed.models_glb.len());
                 for (stem, b64) in parsed.models_glb {
@@ -1686,23 +1717,44 @@ pub mod zmq {
                         blobs.insert(stem, bytes);
                     }
                 }
-                viz_mvr::parse_gdtf_model_with_svg(
+                match viz_mvr::parse_gdtf_model_with_svg(
                     &parsed.description_xml,
                     &blobs,
                     &parsed.models_svg,
                     parsed.thumbnail_svg.as_deref(),
                     viz_mvr::MAX_TRIANGLES_PER_FIXTURE,
-                )
-                .ok()
+                ) {
+                    Ok(model) => GdtfFetchResult::Loaded(Box::new(model)),
+                    Err(_) => GdtfFetchResult::Unavailable,
+                }
             })
             .await
-            .ok()
-            .flatten()
+            {
+                Ok(res) => res,
+                Err(_) => GdtfFetchResult::TransientError,
+            }
         };
-        tokio::time::timeout(Duration::from_secs(5), attempt)
-            .await
-            .ok()
-            .flatten()
+        match tokio::time::timeout(timeout, attempt).await {
+            Ok(res) => res,
+            Err(_) => GdtfFetchResult::TransientError,
+        }
+    }
+
+    fn schedule_gdtf_retry(
+        retries: &mut HashMap<(String, FixtureModelQuality), (u32, Instant)>,
+        gdtf_id: String,
+        quality: FixtureModelQuality,
+        base_delay: Duration,
+    ) {
+        let key = (gdtf_id, quality);
+        let next_attempt = retries.get(&key).map(|&(a, _)| a + 1).unwrap_or(1);
+        if next_attempt <= GDTF_MAX_RETRIES {
+            let factor = 1u32 << (next_attempt - 1).min(4);
+            let due = Instant::now() + base_delay * factor;
+            retries.insert(key, (next_attempt, due));
+        } else {
+            retries.remove(&key);
+        }
     }
 
     async fn fetch_missing_gdtf_models(
@@ -1710,6 +1762,7 @@ pub mod zmq {
         endpoint: &str,
         patch: &Patch,
         quality: FixtureModelQuality,
+        retries: &mut HashMap<(String, FixtureModelQuality), (u32, Instant)>,
     ) {
         if quality == FixtureModelQuality::Procedural {
             return;
@@ -1721,13 +1774,27 @@ pub mod zmq {
             .collect();
         ids.sort();
         ids.dedup();
+        let now = Instant::now();
         for gdtf_id in ids {
             if state.has_or_failed_fixture_model(&gdtf_id, quality) {
                 continue;
             }
-            match fetch_gdtf_model(endpoint, &gdtf_id, quality).await {
-                Some(model) => state.insert_fixture_model(gdtf_id, quality, model),
-                None => state.mark_fixture_model_unavailable(gdtf_id, quality),
+            let key = (gdtf_id.clone(), quality);
+            if retries.get(&key).is_some_and(|&(_, due)| due > now) {
+                continue;
+            }
+            match fetch_gdtf_model(endpoint, &gdtf_id, quality, GDTF_FETCH_TIMEOUT).await {
+                GdtfFetchResult::Loaded(model) => {
+                    retries.remove(&key);
+                    state.insert_fixture_model(gdtf_id, quality, *model);
+                }
+                GdtfFetchResult::Unavailable => {
+                    retries.remove(&key);
+                    state.mark_fixture_model_unavailable(gdtf_id, quality);
+                }
+                GdtfFetchResult::TransientError => {
+                    schedule_gdtf_retry(retries, gdtf_id, quality, GDTF_RETRY_BASE_DELAY);
+                }
             }
         }
     }
@@ -1772,6 +1839,8 @@ pub mod zmq {
     ) {
         let mut patch_seen: Option<u64> = None;
         let mut last_patch_try: Option<Instant> = None;
+        let mut gdtf_retries: HashMap<(String, FixtureModelQuality), (u32, Instant)> =
+            HashMap::new();
 
         loop {
             let wanted = *patch_ver_rx.borrow();
@@ -1786,6 +1855,18 @@ pub mod zmq {
                     }
                 }
             };
+            let next_gdtf_due = gdtf_retries.values().map(|&(_, due)| due).min();
+            let gdtf_retry_sleep = async {
+                match next_gdtf_due {
+                    None => std::future::pending::<()>().await,
+                    Some(due) => {
+                        let now = Instant::now();
+                        if due > now {
+                            tokio::time::sleep(due - now).await;
+                        }
+                    }
+                }
+            };
 
             tokio::select! {
                 biased;
@@ -1796,7 +1877,7 @@ pub mod zmq {
                     match cmd {
                         VizCommand::FetchGdtfModels { quality } => {
                             let patch = state.patch();
-                            fetch_missing_gdtf_models(&state, &endpoint, &patch, quality).await;
+                            fetch_missing_gdtf_models(&state, &endpoint, &patch, quality, &mut gdtf_retries).await;
                         }
                         other => {
                             let is_plot_cmd = matches!(
@@ -1840,7 +1921,7 @@ pub mod zmq {
                                             patch_seen = Some(patch.version);
                                             let quality = state.model_quality();
                                             state.set_patch(patch.clone());
-                                            fetch_missing_gdtf_models(&state, &endpoint, &patch, quality).await;
+                                            fetch_missing_gdtf_models(&state, &endpoint, &patch, quality, &mut gdtf_retries).await;
                                         }
                                     }
                                 }
@@ -1855,6 +1936,8 @@ pub mod zmq {
                     if patch_ver_rx.borrow_and_update().is_none() {
                         patch_seen = None;
                         last_patch_try = None;
+                        gdtf_retries.clear();
+                        state.clear_unavailable_models();
                     }
                 }
                 _ = retry_sleep => {
@@ -1866,13 +1949,40 @@ pub mod zmq {
                         state.set_patch(patch.clone());
                         fetch_missing_gobos(&state, &endpoint, &patch).await;
                         let quality = state.model_quality();
-                        fetch_missing_gdtf_models(&state, &endpoint, &patch, quality).await;
+                        fetch_missing_gdtf_models(&state, &endpoint, &patch, quality, &mut gdtf_retries).await;
                         if scenery_count > 0 {
                             if let Some(meshes) = fetch_scenery(&endpoint).await {
                                 state.set_scenery(meshes);
                             }
                         } else {
                             state.set_scenery(Vec::new());
+                        }
+                    }
+                }
+                _ = gdtf_retry_sleep => {
+                    let now = Instant::now();
+                    let due_key = gdtf_retries
+                        .iter()
+                        .filter(|(_, &(_, due))| due <= now)
+                        .min_by_key(|(_, &(_, due))| due)
+                        .map(|(k, _)| k.clone());
+                    if let Some((gdtf_id, quality)) = due_key {
+                        if state.has_or_failed_fixture_model(&gdtf_id, quality) {
+                            gdtf_retries.remove(&(gdtf_id, quality));
+                        } else {
+                            match fetch_gdtf_model(&endpoint, &gdtf_id, quality, GDTF_FETCH_TIMEOUT).await {
+                                GdtfFetchResult::Loaded(model) => {
+                                    gdtf_retries.remove(&(gdtf_id.clone(), quality));
+                                    state.insert_fixture_model(gdtf_id, quality, *model);
+                                }
+                                GdtfFetchResult::Unavailable => {
+                                    gdtf_retries.remove(&(gdtf_id.clone(), quality));
+                                    state.mark_fixture_model_unavailable(gdtf_id, quality);
+                                }
+                                GdtfFetchResult::TransientError => {
+                                    schedule_gdtf_retry(&mut gdtf_retries, gdtf_id, quality, GDTF_RETRY_BASE_DELAY);
+                                }
+                            }
                         }
                     }
                 }
@@ -2336,6 +2446,80 @@ pub mod zmq {
             })
             .expect("serialize DraperyDelete");
             assert!(del.contains("\"cmd\":\"drapery_delete\""));
+        }
+
+        #[test]
+        fn gdtf_fetch_distinguishes_timeout_from_unavailable_and_schedules_backoff() {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+
+            rt.block_on(async {
+                use ::zeromq::{RepSocket, Socket, SocketRecv, SocketSend, ZmqMessage};
+
+                const TEST_REP: &str = "tcp://127.0.0.1:55579";
+                let mut rep = RepSocket::new();
+                rep.bind(TEST_REP).await.expect("bind rep");
+                tokio::spawn(async move {
+                    // 1st request: stall 250 ms -> triggers 80 ms client timeout (TransientError)
+                    if let Ok(_req) = rep.recv().await {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        let _ = rep.send(ZmqMessage::from(r#"{"ok":false}"#)).await;
+                    }
+                    // 2nd request: immediate {"ok":false} -> permanent Unavailable
+                    if let Ok(_req) = rep.recv().await {
+                        let _ = rep
+                            .send(ZmqMessage::from(
+                                r#"{"ok":false,"error":"No GDTF geometry"}"#,
+                            ))
+                            .await;
+                    }
+                });
+
+                let res1 = fetch_gdtf_model(
+                    TEST_REP,
+                    "Robe@Slow",
+                    FixtureModelQuality::Standard,
+                    Duration::from_millis(80),
+                )
+                .await;
+                assert!(matches!(res1, GdtfFetchResult::TransientError));
+
+                // Wait for server to finish sending its late reply and move to 2nd recv
+                tokio::time::sleep(Duration::from_millis(220)).await;
+
+                let res2 = fetch_gdtf_model(
+                    TEST_REP,
+                    "Robe@Missing",
+                    FixtureModelQuality::Standard,
+                    Duration::from_millis(500),
+                )
+                .await;
+                assert!(matches!(res2, GdtfFetchResult::Unavailable));
+            });
+
+            // Verify exponential backoff scheduling and max-retry cap
+            let mut retries = HashMap::new();
+            let q = FixtureModelQuality::Standard;
+            for attempt in 1..=GDTF_MAX_RETRIES {
+                let before = Instant::now();
+                schedule_gdtf_retry(&mut retries, "Robe@Slow".into(), q, Duration::from_millis(10));
+                let &(count, due) = retries.get(&("Robe@Slow".into(), q)).unwrap();
+                assert_eq!(count, attempt);
+                let expected_min = Duration::from_millis(10 * (1u64 << (attempt - 1)));
+                assert!(due >= before + expected_min);
+            }
+            // One more failure beyond GDTF_MAX_RETRIES stops retrying without banning permanently
+            schedule_gdtf_retry(&mut retries, "Robe@Slow".into(), q, Duration::from_millis(10));
+            assert!(!retries.contains_key(&("Robe@Slow".into(), q)));
+
+            // Reconnect clears unavailable models
+            let state = SharedState::new();
+            state.mark_fixture_model_unavailable("Robe@Missing".into(), q);
+            assert!(state.has_or_failed_fixture_model("Robe@Missing", q));
+            state.clear_unavailable_models();
+            assert!(!state.has_or_failed_fixture_model("Robe@Missing", q));
         }
     }
 }
