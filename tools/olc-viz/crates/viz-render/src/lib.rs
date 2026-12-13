@@ -30,7 +30,8 @@ use crate::mesh::{
     resolve_beam_origin_and_radius, BeamVertex, FixtureInstance, FixtureVertex, StaticMeshVertex,
 };
 
-pub const MAX_LIGHTS: usize = 64;
+pub const MAX_LIGHTS: usize = 128;
+pub const MAX_SHADOW_LIGHTS: usize = 64;
 
 /// Shadow map quality for real-time 3D light occlusion against opaque scenery & drapery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -116,7 +117,8 @@ struct SpotLightGpu {
     color_cos_inner: [f32; 4],  // r, g, b, cos(inner_half)
     right_gobo: [f32; 4],       // rx, ry, rz, gobo1_layer
     rot_blur: [f32; 4],         // cos(rot1), sin(rot1), blur_lod, beam_ratio
-    gobo2_rot_layer: [f32; 4],  // cos(rot2), sin(rot2), gobo2_layer, 0
+    gobo2_rot_layer: [f32; 4],  // cos(rot2), sin(rot2), gobo2_layer, cyc_flag
+    shadow_meta: [f32; 4],      // shadow_layer (<0 if unshadowed), 0, 0, 0
 }
 
 #[repr(C)]
@@ -154,6 +156,7 @@ struct SpotLight {
     right_gobo: vec4<f32>,
     rot_blur: vec4<f32>,
     gobo2_rot_layer: vec4<f32>,
+    shadow_meta: vec4<f32>,
 };
 
 struct ShutterPlanes {
@@ -172,12 +175,12 @@ struct ShutterPlanes {
 @group(0) @binding(6) var t_shadows: texture_depth_2d_array;
 @group(0) @binding(7) var s_shadows: sampler_comparison;
 
-fn sample_shadow(light_idx: u32, world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
-    if (u_scene.cam_eye.w < 0.5) {
+fn sample_shadow(shadow_idx: i32, world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if (u_scene.cam_eye.w < 0.5 || shadow_idx < 0) {
         return 1.0;
     }
     let biased_pos = world_pos + normal * 0.025;
-    let clip = u_shadow_vps[light_idx] * vec4<f32>(biased_pos, 1.0);
+    let clip = u_shadow_vps[u32(shadow_idx)] * vec4<f32>(biased_pos, 1.0);
     if (clip.w <= 0.001) {
         return 1.0;
     }
@@ -186,7 +189,7 @@ fn sample_shadow(light_idx: u32, world_pos: vec3<f32>, normal: vec3<f32>) -> f32
     if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
         return 1.0;
     }
-    let layer = i32(light_idx);
+    let layer = shadow_idx;
     let dim = vec2<f32>(textureDimensions(t_shadows));
     let texel = 1.0 / max(dim, vec2<f32>(1.0));
     let depth = ndc.z - 0.0018;
@@ -340,7 +343,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 }
             }
 
-            let shadow = sample_shadow(i, in.world_pos, n);
+            var shadow = 1.0;
+            let shadow_idx = select(-1, i32(l.shadow_meta.x + 0.5), l.shadow_meta.x >= -0.5);
+            if (cone > 0.001 && shadow_idx >= 0) {
+                shadow = sample_shadow(shadow_idx, in.world_pos, n);
+            }
             let contrib = l.color_cos_inner.rgb * l.pos_intensity.w * cone * shadow * ndotl * atten * gobo_mask * 2.8;
             accum = accum + contrib * (base * 1.4 + vec3<f32>(0.12));
         }
@@ -365,6 +372,7 @@ struct SpotLight {
     right_gobo: vec4<f32>,
     rot_blur: vec4<f32>,
     gobo2_rot_layer: vec4<f32>,
+    shadow_meta: vec4<f32>,
 };
 
 struct ShutterPlanes {
@@ -383,12 +391,12 @@ struct ShutterPlanes {
 @group(0) @binding(6) var t_shadows: texture_depth_2d_array;
 @group(0) @binding(7) var s_shadows: sampler_comparison;
 
-fn sample_shadow(light_idx: u32, world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
-    if (u_scene.cam_eye.w < 0.5) {
+fn sample_shadow(shadow_idx: i32, world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if (u_scene.cam_eye.w < 0.5 || shadow_idx < 0) {
         return 1.0;
     }
     let biased_pos = world_pos + normal * 0.03;
-    let clip = u_shadow_vps[light_idx] * vec4<f32>(biased_pos, 1.0);
+    let clip = u_shadow_vps[u32(shadow_idx)] * vec4<f32>(biased_pos, 1.0);
     if (clip.w <= 0.001) {
         return 1.0;
     }
@@ -397,7 +405,7 @@ fn sample_shadow(light_idx: u32, world_pos: vec3<f32>, normal: vec3<f32>) -> f32
     if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
         return 1.0;
     }
-    let layer = i32(light_idx);
+    let layer = shadow_idx;
     let dim = vec2<f32>(textureDimensions(t_shadows));
     let texel = 1.0 / max(dim, vec2<f32>(1.0));
     let depth = ndc.z - 0.0022;
@@ -560,7 +568,11 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
             let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(half_vec, view_dir), 0.0), 5.0);
             let spec = fresnel * pow(ndoth, spec_pow) * spec_norm * 0.35;
             let shadow_n = select(-n, n, dot(n, -ldir) >= 0.0);
-            let shadow = sample_shadow(i, in.world_pos, shadow_n);
+            var shadow = 1.0;
+            let shadow_idx = select(-1, i32(l.shadow_meta.x + 0.5), l.shadow_meta.x >= -0.5);
+            if (cone > 0.001 && shadow_idx >= 0) {
+                shadow = sample_shadow(shadow_idx, in.world_pos, shadow_n);
+            }
             let light_rad = l.color_cos_inner.rgb * l.pos_intensity.w * cone * shadow * ndotl * atten * gobo_mask * 2.5;
             accum = accum + light_rad * (diffuse_albedo * 1.4 + spec + vec3<f32>(0.08 * (1.0 - metallic)));
         }
@@ -831,7 +843,7 @@ struct GpuResources {
     shadow_layer_views: Vec<wgpu::TextureView>,
     shadow_sampler: wgpu::Sampler,
     shadow_res: u32,
-    shadow_hashes: [u64; MAX_LIGHTS],
+    shadow_hashes: [u64; MAX_SHADOW_LIGHTS],
     shadow_scenery_key: (usize, usize),
     floor_bgl: wgpu::BindGroupLayout,
     floor_bind_group: wgpu::BindGroup,
@@ -882,7 +894,7 @@ impl GpuResources {
         });
         let shadow_vps_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("viz_shadow_vps"),
-            size: (std::mem::size_of::<[[f32; 4]; 4]>() * MAX_LIGHTS) as u64,
+            size: (std::mem::size_of::<[[f32; 4]; 4]>() * MAX_SHADOW_LIGHTS) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1603,7 +1615,7 @@ impl GpuResources {
             shadow_layer_views,
             shadow_sampler,
             shadow_res,
-            shadow_hashes: [0; MAX_LIGHTS],
+            shadow_hashes: [0; MAX_SHADOW_LIGHTS],
             shadow_scenery_key: (0, 0),
             floor_bgl,
             floor_bind_group,
@@ -1643,7 +1655,7 @@ impl GpuResources {
             size: wgpu::Extent3d {
                 width: size,
                 height: size,
-                depth_or_array_layers: MAX_LIGHTS as u32,
+                depth_or_array_layers: MAX_SHADOW_LIGHTS as u32,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -1656,7 +1668,7 @@ impl GpuResources {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        let layer_views = (0..MAX_LIGHTS as u32)
+        let layer_views = (0..MAX_SHADOW_LIGHTS as u32)
             .map(|layer| {
                 tex.create_view(&wgpu::TextureViewDescriptor {
                     dimension: Some(wgpu::TextureViewDimension::D2),
@@ -1773,7 +1785,7 @@ impl GpuResources {
         self.shadow_tex = tex;
         self.shadow_layer_views = layer_views;
         self.shadow_res = target_res;
-        self.shadow_hashes = [0; MAX_LIGHTS];
+        self.shadow_hashes = [0; MAX_SHADOW_LIGHTS];
         self.floor_bind_group = Self::create_floor_bind_group(
             device,
             &self.floor_bgl,
@@ -1955,10 +1967,12 @@ impl egui_wgpu::CallbackTrait for StageCallback {
 
         let mut lights = Vec::with_capacity(MAX_LIGHTS);
         let mut shutters = Vec::with_capacity(MAX_LIGHTS);
-        let mut shadow_vps: Vec<[[f32; 4]; 4]> = Vec::with_capacity(MAX_LIGHTS);
+        let mut shadow_vps: Vec<[[f32; 4]; 4]> = Vec::with_capacity(MAX_SHADOW_LIGHTS);
         let mut fixture_shadow_slots: Vec<(i32, usize)> = vec![(-1, 0); self.scene.fixtures.len()];
         let selected_lights = select_active_light_fixtures(&self.scene.fixtures, MAX_LIGHTS);
-        for (fi, alloc_slots) in selected_lights {
+        let shadow_allocs =
+            select_shadow_allocations(&self.scene.fixtures, &selected_lights, MAX_SHADOW_LIGHTS);
+        for (&(fi, alloc_slots), &shadow_alloc) in selected_lights.iter().zip(shadow_allocs.iter()) {
             let f = &self.scene.fixtures[fi];
             let dir = normalize3(f.direction);
             let back = [-dir[0], -dir[1], -dir[2]];
@@ -1999,13 +2013,43 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                     2..=3 => (&[-0.25, 0.25], 0.65),
                     _ => (&[0.0], 1.0),
                 };
-                let base_slot = lights.len() as i32;
-                let mut emitted = 0usize;
-                for &off in offsets {
-                    if lights.len() >= MAX_LIGHTS {
+                let shadow_offsets: &[f32] = match shadow_alloc {
+                    0 => &[],
+                    1 => &[0.0],
+                    2..=3 => &[-0.25, 0.25],
+                    _ => &[-0.36, -0.12, 0.12, 0.36],
+                };
+                let base_shadow = shadow_vps.len() as i32;
+                let mut emitted_shadows = 0usize;
+                let fov = (f.beam_angle_deg * 1.15).clamp(12.0, 145.0).to_radians();
+                for &soff in shadow_offsets {
+                    if shadow_vps.len() >= MAX_SHADOW_LIGHTS {
                         break;
                     }
-                    emitted += 1;
+                    emitted_shadows += 1;
+                    let sx = beam_origin[0] + right0[0] * soff;
+                    let sy = beam_origin[1] + right0[1] * soff;
+                    let sz = beam_origin[2] + right0[2] * soff;
+                    shadow_vps.push(spot_light_view_proj(
+                        [sx, sy, sz],
+                        dir,
+                        up0,
+                        fov,
+                        0.25,
+                        45.0,
+                    ));
+                }
+                if emitted_shadows > 0 {
+                    fixture_shadow_slots[fi] = (base_shadow, emitted_shadows);
+                }
+                let max_emit = offsets.len().min(MAX_LIGHTS.saturating_sub(lights.len()));
+                for (sub_idx, &off) in offsets.iter().take(max_emit).enumerate() {
+                    let shadow_layer = if emitted_shadows > 0 {
+                        let mapped = (sub_idx * emitted_shadows) / max_emit.max(1);
+                        (base_shadow + mapped.min(emitted_shadows - 1) as i32) as f32
+                    } else {
+                        -1.0
+                    };
                     let px = beam_origin[0] + right0[0] * off;
                     let py = beam_origin[1] + right0[1] * off;
                     let pz = beam_origin[2] + right0[2] * off;
@@ -2016,25 +2060,30 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                         right_gobo: [right[0], right[1], right[2], 0.0],
                         rot_blur: [1.0, 0.0, 0.0, 1.0],
                         gobo2_rot_layer: [1.0, 0.0, 0.0, 0.0],
+                        shadow_meta: [shadow_layer, 0.0, 0.0, 0.0],
                     });
                     shutters.push(ShutterGpu {
                         planes: [[0.0; 4]; 4],
                     });
-                    let fov = (f.beam_angle_deg * 1.15).clamp(12.0, 145.0).to_radians();
+                }
+            } else if lights.len() < MAX_LIGHTS {
+                let shadow_layer = if shadow_alloc > 0 && shadow_vps.len() < MAX_SHADOW_LIGHTS {
+                    let sl = shadow_vps.len() as i32;
+                    let max_fov_deg = (f.beam_angle_deg * f.beam_ratio.clamp(1.0, 4.0) * 1.12)
+                        .clamp(12.0, 145.0);
                     shadow_vps.push(spot_light_view_proj(
-                        [px, py, pz],
+                        beam_origin,
                         dir,
                         up0,
-                        fov,
+                        max_fov_deg.to_radians(),
                         0.25,
                         45.0,
                     ));
-                }
-                if emitted > 0 {
-                    fixture_shadow_slots[fi] = (base_slot, emitted);
-                }
-            } else if lights.len() < MAX_LIGHTS {
-                fixture_shadow_slots[fi] = (lights.len() as i32, 1);
+                    fixture_shadow_slots[fi] = (sl, 1);
+                    sl as f32
+                } else {
+                    -1.0
+                };
                 let cyc_flag = if f.shape == viz_core::FixtureShape::Cyc { 1.0 } else { 0.0 };
                 lights.push(SpotLightGpu {
                     pos_intensity: [
@@ -2048,26 +2097,19 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                     right_gobo: [right[0], right[1], right[2], gobo_layer1],
                     rot_blur: [rc1, rs1, f.gobo_blur_lod, f.beam_ratio.clamp(1.0, 4.0)],
                     gobo2_rot_layer: [rc2, rs2, gobo_layer2, cyc_flag],
+                    shadow_meta: [shadow_layer, 0.0, 0.0, 0.0],
                 });
                 shutters.push(ShutterGpu {
                     planes: f.shutters.half_planes(),
                 });
-                let max_fov_deg = (f.beam_angle_deg * f.beam_ratio.clamp(1.0, 4.0) * 1.12)
-                    .clamp(12.0, 145.0);
-                shadow_vps.push(spot_light_view_proj(
-                    beam_origin,
-                    dir,
-                    up0,
-                    max_fov_deg.to_radians(),
-                    0.25,
-                    45.0,
-                ));
             }
         }
         let light_count = lights.len() as f32;
         if !lights.is_empty() {
             queue.write_buffer(&res.lights_buf, 0, bytemuck::cast_slice(&lights));
             queue.write_buffer(&res.shutters_buf, 0, bytemuck::cast_slice(&shutters));
+        }
+        if !shadow_vps.is_empty() {
             queue.write_buffer(&res.shadow_vps_buf, 0, bytemuck::cast_slice(&shadow_vps));
         }
 
@@ -2245,7 +2287,7 @@ impl egui_wgpu::CallbackTrait for StageCallback {
             res.ensure_shadow_res(device, target_shadow_res);
             if res.shadow_scenery_key != scenery_key {
                 res.shadow_scenery_key = scenery_key;
-                res.shadow_hashes = [0; MAX_LIGHTS];
+                res.shadow_hashes = [0; MAX_SHADOW_LIGHTS];
             }
             for (i, mat) in shadow_vps.iter().enumerate() {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -2430,7 +2472,8 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                 if base < 0 || cnt == 0 {
                     -1
                 } else {
-                    base + (sub.min(cnt - 1) as i32)
+                    let mapped = (sub * cnt) / 4;
+                    base + mapped.min(cnt - 1) as i32
                 }
             },
         );
@@ -2658,6 +2701,69 @@ pub(crate) fn select_active_light_fixtures(
     chosen
 }
 
+/// Allocate up to `max_shadow_slots` shadow map layers among `selected_lights`.
+///
+/// Returns a parallel `Vec<usize>` (same order as `selected_lights`, which is already sorted by
+/// fixture index `fi`) so assigned shadow layer indices stay stable during DMX fades.
+/// When total active light slots exceed `max_shadow_slots`, LED bars cap at 2 symmetric shadow
+/// maps (saving layers for spots) and fixtures are prioritized by photometric contribution.
+pub(crate) fn select_shadow_allocations(
+    fixtures: &[ResolvedFixture],
+    selected_lights: &[(usize, usize)],
+    max_shadow_slots: usize,
+) -> Vec<usize> {
+    let mut allocs = vec![0usize; selected_lights.len()];
+    if max_shadow_slots == 0 || selected_lights.is_empty() {
+        return allocs;
+    }
+
+    let total_light_slots: usize = selected_lights.iter().map(|&(_, s)| s).sum();
+    if total_light_slots <= max_shadow_slots {
+        for (dst, &(_, s)) in allocs.iter_mut().zip(selected_lights.iter()) {
+            *dst = s;
+        }
+        return allocs;
+    }
+
+    // Overflow: cap LED bars at 2 symmetric shadow maps first to free layers for spotlights.
+    let mut desired: Vec<(usize, usize, f32)> = Vec::with_capacity(selected_lights.len());
+    let mut total_capped = 0usize;
+    for (idx, &(fi, light_slots)) in selected_lights.iter().enumerate() {
+        let f = &fixtures[fi];
+        let want = if f.shape == viz_core::FixtureShape::LedBar {
+            light_slots.min(2)
+        } else {
+            light_slots.min(1)
+        };
+        let luma = (0.299 * f.color[0] + 0.587 * f.color[1] + 0.114 * f.color[2]).max(0.15);
+        let score = f.intensity * f.photometric_gain.max(0.01) * luma;
+        total_capped += want;
+        desired.push((idx, want, score));
+    }
+    if total_capped <= max_shadow_slots {
+        for (idx, want, _) in desired {
+            allocs[idx] = want;
+        }
+        return allocs;
+    }
+
+    desired.sort_by(|a, b| {
+        b.2.total_cmp(&a.2)
+            .then_with(|| selected_lights[a.0].0.cmp(&selected_lights[b.0].0))
+    });
+    let mut used = 0usize;
+    for (idx, want, _) in desired {
+        let rem = max_shadow_slots.saturating_sub(used);
+        if rem == 0 {
+            break;
+        }
+        let give = want.min(rem);
+        allocs[idx] = give;
+        used += give;
+    }
+    allocs
+}
+
 /// Build the `egui::PaintCallback` to display the 3D scene in `rect`.
 pub fn paint_callback(rect: egui::Rect, scene: RenderScene) -> egui::PaintCallback {
     egui_wgpu::Callback::new_paint_callback(rect, StageCallback { scene })
@@ -2719,37 +2825,61 @@ mod tests {
             gobo_blur_lod: 0.0,
         };
 
-        // Case 1: first 64 fixtures are off, 65th (index 64) is lit -> MUST be selected
-        let mut fixtures: Vec<ResolvedFixture> = (0..64)
+        assert_eq!(std::mem::size_of::<SpotLightGpu>(), 112);
+
+        // Case 1: first 128 fixtures are off, 129th (index 128) is lit -> MUST be selected
+        let mut fixtures: Vec<ResolvedFixture> = (0..MAX_LIGHTS)
             .map(|i| mk(i, 0.0, viz_core::FixtureShape::Profile))
             .collect();
-        fixtures.push(mk(64, 0.85, viz_core::FixtureShape::Profile));
+        fixtures.push(mk(MAX_LIGHTS, 0.85, viz_core::FixtureShape::Profile));
         let sel = select_active_light_fixtures(&fixtures, MAX_LIGHTS);
-        assert_eq!(sel, vec![(64, 1)]);
+        assert_eq!(sel, vec![(MAX_LIGHTS, 1)]);
 
-        // Case 2: 70 lit fixtures -> top 64 by contribution chosen, returned in stable index order
-        let mut crowded: Vec<ResolvedFixture> = (0..70)
+        // Case 2: 140 lit fixtures -> top 128 by contribution chosen, returned in stable index order
+        let mut crowded: Vec<ResolvedFixture> = (0..140)
             .map(|i| {
-                // Make indices 0..6 dim (0.1), indices 6..70 bright (0.5..1.0)
-                let inten = if i < 6 { 0.1 } else { 0.5 + (i as f32) * 0.005 };
+                // Make indices 0..12 dim (0.1), indices 12..140 bright (0.5..1.0)
+                let inten = if i < 12 { 0.1 } else { 0.5 + (i as f32) * 0.003 };
                 mk(i, inten, viz_core::FixtureShape::Profile)
             })
             .collect();
         let sel2 = select_active_light_fixtures(&crowded, MAX_LIGHTS);
         assert_eq!(sel2.len(), MAX_LIGHTS);
-        assert_eq!(sel2[0].0, 6);
-        assert_eq!(sel2.last().unwrap().0, 69);
+        assert_eq!(sel2[0].0, 12);
+        assert_eq!(sel2.last().unwrap().0, 139);
         assert!(sel2.windows(2).all(|w| w[0].0 < w[1].0));
 
-        // Case 3: LedBar degrades symmetrically (2 slots) when only 2 slots remain
+        // Case 3: LedBar degrades symmetrically (2 slots) when only 2 light slots remain
         crowded.clear();
-        for i in 0..62 {
+        for i in 0..(MAX_LIGHTS - 2) {
             crowded.push(mk(i, 1.0, viz_core::FixtureShape::Profile));
         }
-        crowded.push(mk(62, 0.5, viz_core::FixtureShape::LedBar));
+        crowded.push(mk(MAX_LIGHTS - 2, 0.5, viz_core::FixtureShape::LedBar));
         let sel3 = select_active_light_fixtures(&crowded, MAX_LIGHTS);
         let total_slots: usize = sel3.iter().map(|&(_, s)| s).sum();
         assert_eq!(total_slots, MAX_LIGHTS);
-        assert_eq!(sel3.last(), Some(&(62, 2)));
+        assert_eq!(sel3.last(), Some(&(MAX_LIGHTS - 2, 2)));
+
+        // Case 4: 100 lit fixtures -> all 100 illuminate, top 64 get shadow maps (LedBar capped at 2)
+        let mut mixed: Vec<ResolvedFixture> = (0..96)
+            .map(|i| {
+                let inten = if i < 36 { 0.2 } else { 0.8 + (i as f32) * 0.001 };
+                mk(i, inten, viz_core::FixtureShape::Profile)
+            })
+            .collect();
+        // Add 2 bright LED bars (4 light slots each -> 104 total light slots <= 128, > 64 shadows)
+        mixed.push(mk(96, 1.0, viz_core::FixtureShape::LedBar));
+        mixed.push(mk(97, 1.0, viz_core::FixtureShape::LedBar));
+        let sel4 = select_active_light_fixtures(&mixed, MAX_LIGHTS);
+        assert_eq!(sel4.len(), 98);
+        let shadows = select_shadow_allocations(&mixed, &sel4, MAX_SHADOW_LIGHTS);
+        let total_shadows: usize = shadows.iter().sum();
+        assert_eq!(total_shadows, MAX_SHADOW_LIGHTS);
+        // Both bright LED bars get capped at 2 shadow layers each (instead of 4), freeing 4 for spots
+        assert_eq!(shadows[96], 2);
+        assert_eq!(shadows[97], 2);
+        // The 60 brightest profiles (indices 36..96) get 1 shadow layer; dim 0..36 get 0
+        assert_eq!(shadows[0..36].iter().sum::<usize>(), 0);
+        assert_eq!(shadows[36..96].iter().sum::<usize>(), 60);
     }
 }
