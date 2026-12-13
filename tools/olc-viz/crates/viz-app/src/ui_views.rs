@@ -361,7 +361,7 @@ impl VizApp {
             shadow_quality: self.shadow_quality,
             volumetric_quality: self.volumetric_quality,
             exposure: self.hdr_exposure,
-            bloom_intensity: if self.bloom_enabled { 0.22 } else { 0.0 },
+            bloom_intensity: if self.bloom_enabled { 0.14 } else { 0.0 },
         };
         ui.painter().add(paint_callback(rect, scene));
 

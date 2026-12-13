@@ -365,15 +365,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let coord = in.world_pos.xy / spacing;
         let grid = abs(fract(coord - 0.5) - 0.5) / max(fwidth(coord), vec2<f32>(0.0005));
         let line = 1.0 - min(min(grid.x, grid.y), 1.0);
-        base = mix(base, base + vec3<f32>(0.035, 0.035, 0.045), line * 0.65);
+        base = mix(base, base + vec3<f32>(0.015, 0.015, 0.020), line * 0.6);
 
         let ax_x = 1.0 - min(abs(in.world_pos.y) / max(fwidth(in.world_pos.y), 0.001), 1.0);
         let ax_y = 1.0 - min(abs(in.world_pos.x) / max(fwidth(in.world_pos.x), 0.001), 1.0);
-        base = mix(base, vec3<f32>(0.22, 0.03, 0.03), ax_x * 0.5);
-        base = mix(base, vec3<f32>(0.03, 0.20, 0.04), ax_y * 0.5);
+        base = mix(base, vec3<f32>(0.12, 0.015, 0.015), ax_x * 0.45);
+        base = mix(base, vec3<f32>(0.015, 0.11, 0.02), ax_y * 0.45);
     }
 
-    var accum = base * 0.28;
+    var accum = base * 0.12;
     let count = u32(u_scene.stage_color_count.w);
     let n = vec3<f32>(0.0, 0.0, 1.0);
     for (var i = 0u; i < count; i = i + 1u) {
@@ -482,8 +482,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 shadow = sample_shadow(shadow_idx, in.world_pos, n);
             }
             let lcol = pow(max(l.color_cos_inner.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
-            let contrib = lcol * l.pos_intensity.w * cone * shadow * ndotl * atten * gobo_mask * 3.4;
-            accum = accum + contrib * (base * 1.4 + vec3<f32>(0.06));
+            let contrib = lcol * l.pos_intensity.w * cone * shadow * ndotl * atten * gobo_mask * 1.35;
+            accum = accum + contrib * (base * 1.3 + vec3<f32>(0.02));
         }
     }
     return vec4<f32>(accum, 1.0);
@@ -594,8 +594,8 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let spec_pow = mix(96.0, 4.0, roughness * roughness);
     let spec_norm = (spec_pow + 8.0) / 25.13274;
-    let emissive_lin = pow(max(mat.emissive.rgb, vec3<f32>(0.0)), vec3<f32>(2.2)) * 2.0;
-    var accum = diffuse_albedo * 0.28 + emissive_lin;
+    let emissive_lin = pow(max(mat.emissive.rgb, vec3<f32>(0.0)), vec3<f32>(2.2)) * 1.4;
+    var accum = diffuse_albedo * 0.12 + emissive_lin;
     let count = u32(u_scene.stage_color_count.w);
     for (var i = 0u; i < count; i = i + 1u) {
         let l = u_lights[i];
@@ -708,8 +708,8 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
                 shadow = sample_shadow(shadow_idx, in.world_pos, shadow_n);
             }
             let lcol = pow(max(l.color_cos_inner.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
-            let light_rad = lcol * l.pos_intensity.w * cone * shadow * ndotl * atten * gobo_mask * 3.0;
-            accum = accum + light_rad * (diffuse_albedo * 1.4 + spec + vec3<f32>(0.04 * (1.0 - metallic)));
+            let light_rad = lcol * l.pos_intensity.w * cone * shadow * ndotl * atten * gobo_mask * 1.2;
+            accum = accum + light_rad * (diffuse_albedo * 1.3 + spec + vec3<f32>(0.015 * (1.0 - metallic)));
         }
     }
     return vec4<f32>(accum, opacity);
@@ -755,7 +755,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let key = normalize(vec3<f32>(0.4, -0.5, 0.8));
     let ndotl = max(dot(normalize(in.normal), key), 0.0);
     let col = pow(max(in.color, vec3<f32>(0.0)), vec3<f32>(2.2));
-    let lit = col * (0.28 + 0.65 * ndotl) + col * in.emissive * 2.2;
+    let lit = col * (0.08 + 0.30 * ndotl) + col * in.emissive * 1.6;
     return vec4<f32>(lit, 1.0);
 }
 "#;
@@ -806,7 +806,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let key = normalize(vec3<f32>(0.4, -0.5, 0.8));
     let ndotl = max(dot(normalize(in.normal), key), 0.0);
     let col = pow(max(in.color, vec3<f32>(0.0)), vec3<f32>(2.2));
-    let lit = col * (0.28 + 0.65 * ndotl) + col * in.emissive * 2.2;
+    let lit = col * (0.08 + 0.30 * ndotl) + col * in.emissive * 1.6;
     return vec4<f32>(lit, 1.0);
 }
 "#;
@@ -908,7 +908,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let lidx = select(-1, i32(in.light_idx + 0.5), in.light_idx >= -0.5);
     let beam_vis = sample_beam_shadow(lidx, in.world_pos);
     let lin_col = pow(max(in.color, vec3<f32>(0.0)), vec3<f32>(2.2));
-    let rgb = lin_col * in.alpha * edge * streak * beam_vis * 0.65;
+    let rgb = lin_col * in.alpha * edge * streak * beam_vis * 0.25;
     return vec4<f32>(rgb, 1.0);
 }
 "#;
@@ -1220,7 +1220,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let atten = 1.0 / (1.0 + 0.055 * dist * dist);
         // Blend isotropic haze + forward Henyey-Greenstein scatter (g = 0.55)
         let phase = 0.35 + 2.4 * phase_hg(dot(rd, ldir), 0.55);
-        accum = accum + lin_col * power * cone * vis * gobo * atten * phase * fog * step_len * 0.28;
+        accum = accum + lin_col * power * cone * vis * gobo * atten * phase * fog * step_len * 0.10;
     }
 
     return vec4<f32>(accum, 1.0);
@@ -3610,9 +3610,9 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.008,
-                            g: 0.009,
-                            b: 0.013,
+                            r: 0.0018,
+                            g: 0.0020,
+                            b: 0.0030,
                             a: 1.0,
                         }),
                         store: wgpu::StoreOp::Store,
@@ -3784,7 +3784,7 @@ impl egui_wgpu::CallbackTrait for StageCallback {
         let post_uni = PostUniform {
             exposure: self.scene.exposure.clamp(0.1, 4.0),
             bloom_intensity,
-            bloom_threshold: 1.0,
+            bloom_threshold: 1.25,
             encode_srgb: if res.target_format.is_srgb() { 0.0 } else { 1.0 },
         };
         queue.write_buffer(&res.post_buf, 0, bytemuck::bytes_of(&post_uni));
