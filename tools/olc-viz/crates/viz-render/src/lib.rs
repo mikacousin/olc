@@ -1957,10 +1957,9 @@ impl egui_wgpu::CallbackTrait for StageCallback {
         let mut shutters = Vec::with_capacity(MAX_LIGHTS);
         let mut shadow_vps: Vec<[[f32; 4]; 4]> = Vec::with_capacity(MAX_LIGHTS);
         let mut fixture_shadow_slots: Vec<(i32, usize)> = vec![(-1, 0); self.scene.fixtures.len()];
-        for (fi, f) in self.scene.fixtures.iter().take(MAX_LIGHTS).enumerate() {
-            if f.intensity <= 0.005 {
-                continue;
-            }
+        let selected_lights = select_active_light_fixtures(&self.scene.fixtures, MAX_LIGHTS);
+        for (fi, alloc_slots) in selected_lights {
+            let f = &self.scene.fixtures[fi];
             let dir = normalize3(f.direction);
             let back = [-dir[0], -dir[1], -dir[2]];
             let orient_rot = crate::math::orientation_matrix(f.orientation);
@@ -1994,10 +1993,15 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                 self.scene.model_quality,
             );
             if f.shape == viz_core::FixtureShape::LedBar {
-                // Emit 4 linear sub-spots along the 1 m bar for a realistic linear floor/wall wash
+                // Emit symmetric linear sub-spots along the 1 m bar (4, 2, or 1 depending on remaining budget)
+                let (offsets, gain_mul): (&[f32], f32) = match alloc_slots {
+                    4.. => (&[-0.36, -0.12, 0.12, 0.36], 0.36),
+                    2..=3 => (&[-0.25, 0.25], 0.65),
+                    _ => (&[0.0], 1.0),
+                };
                 let base_slot = lights.len() as i32;
                 let mut emitted = 0usize;
-                for off in [-0.36f32, -0.12, 0.12, 0.36] {
+                for &off in offsets {
                     if lights.len() >= MAX_LIGHTS {
                         break;
                     }
@@ -2006,7 +2010,7 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                     let py = beam_origin[1] + right0[1] * off;
                     let pz = beam_origin[2] + right0[2] * off;
                     lights.push(SpotLightGpu {
-                        pos_intensity: [px, py, pz, f.intensity * f.photometric_gain * 0.36],
+                        pos_intensity: [px, py, pz, f.intensity * f.photometric_gain * gain_mul],
                         dir_cos_outer: [dir[0], dir[1], dir[2], outer],
                         color_cos_inner: [f.color[0], f.color[1], f.color[2], inner],
                         right_gobo: [right[0], right[1], right[2], 0.0],
@@ -2592,6 +2596,68 @@ pub(crate) fn max_vertices_per_buffer_chunk(
     max_prims * verts_per_primitive.max(1)
 }
 
+/// Select lit fixtures (intensity > 0.005) fitting within `max_slots` GPU light slots.
+///
+/// Filters lit fixtures across the ENTIRE patch first (so fixture #65 lights up when #0..#63 are off).
+/// Only ranks by photometric contribution when lit slots exceed `max_slots`, then re-sorts the
+/// chosen fixtures by original patch index so `shadow_hashes[slot]` remains stable during DMX fades.
+/// LED bars gracefully degrade symmetrically (4 -> 2 -> 1 slots) instead of clipping one side.
+pub(crate) fn select_active_light_fixtures(
+    fixtures: &[ResolvedFixture],
+    max_slots: usize,
+) -> Vec<(usize, usize)> {
+    if max_slots == 0 {
+        return Vec::new();
+    }
+    let mut candidates: Vec<(usize, usize, f32)> = Vec::new();
+    let mut total_desired = 0usize;
+    for (fi, f) in fixtures.iter().enumerate() {
+        if f.intensity <= 0.005 {
+            continue;
+        }
+        let desired = if f.shape == viz_core::FixtureShape::LedBar {
+            4
+        } else {
+            1
+        };
+        let luma = (0.299 * f.color[0] + 0.587 * f.color[1] + 0.114 * f.color[2]).max(0.15);
+        let score = f.intensity * f.photometric_gain.max(0.01) * luma;
+        total_desired += desired;
+        candidates.push((fi, desired, score));
+    }
+    if total_desired <= max_slots {
+        return candidates
+            .into_iter()
+            .map(|(fi, desired, _)| (fi, desired))
+            .collect();
+    }
+
+    candidates.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    let mut chosen: Vec<(usize, usize)> = Vec::new();
+    let mut used = 0usize;
+    for (fi, desired, _) in candidates {
+        let rem = max_slots.saturating_sub(used);
+        if rem == 0 {
+            break;
+        }
+        let alloc = if desired == 4 {
+            if rem >= 4 {
+                4
+            } else if rem >= 2 {
+                2
+            } else {
+                1
+            }
+        } else {
+            1
+        };
+        chosen.push((fi, alloc));
+        used += alloc;
+    }
+    chosen.sort_by_key(|&(fi, _)| fi);
+    chosen
+}
+
 /// Build the `egui::PaintCallback` to display the 3D scene in `rect`.
 pub fn paint_callback(rect: egui::Rect, scene: RenderScene) -> egui::PaintCallback {
     egui_wgpu::Callback::new_paint_callback(rect, StageCallback { scene })
@@ -2621,5 +2687,69 @@ mod tests {
         let line_verts = max_vertices_per_buffer_chunk(16 * 1024 * 1024, line_stride, 2);
         assert_eq!(line_verts % 2, 0);
         assert!((line_verts * line_stride) as u64 <= 16 * 1024 * 1024);
+    }
+
+    #[test]
+    fn select_active_lights_filters_before_limit_ranks_by_contribution_and_keeps_stable_order() {
+        let mk = |idx: usize, intensity: f32, shape: viz_core::FixtureShape| ResolvedFixture {
+            id: format!("f{idx}"),
+            channel_id: Some(idx as u32 + 1),
+            name: format!("Fix {idx}"),
+            shape,
+            physical_scale: (1.0, 1.0),
+            fog_output: 0.0,
+            luminous_flux: 10000.0,
+            photometric_gain: 1.0,
+            fixture_type: viz_core::FixtureType::Generic,
+            gdtf: None,
+            position: [0.0, 0.0, 5.0],
+            focus_point: [0.0, 0.0, 0.0],
+            orientation: viz_core::Orientation::default(),
+            direction: [0.0, 0.0, -1.0],
+            pan_deg: 0.0,
+            tilt_deg: 0.0,
+            intensity,
+            color: [1.0, 1.0, 1.0],
+            beam_angle_deg: 25.0,
+            beam_inner_ratio: 0.4,
+            beam_ratio: 1.0,
+            beam_rotation_deg: 0.0,
+            shutters: viz_core::Shutters::default(),
+            gobos: Default::default(),
+            gobo_blur_lod: 0.0,
+        };
+
+        // Case 1: first 64 fixtures are off, 65th (index 64) is lit -> MUST be selected
+        let mut fixtures: Vec<ResolvedFixture> = (0..64)
+            .map(|i| mk(i, 0.0, viz_core::FixtureShape::Profile))
+            .collect();
+        fixtures.push(mk(64, 0.85, viz_core::FixtureShape::Profile));
+        let sel = select_active_light_fixtures(&fixtures, MAX_LIGHTS);
+        assert_eq!(sel, vec![(64, 1)]);
+
+        // Case 2: 70 lit fixtures -> top 64 by contribution chosen, returned in stable index order
+        let mut crowded: Vec<ResolvedFixture> = (0..70)
+            .map(|i| {
+                // Make indices 0..6 dim (0.1), indices 6..70 bright (0.5..1.0)
+                let inten = if i < 6 { 0.1 } else { 0.5 + (i as f32) * 0.005 };
+                mk(i, inten, viz_core::FixtureShape::Profile)
+            })
+            .collect();
+        let sel2 = select_active_light_fixtures(&crowded, MAX_LIGHTS);
+        assert_eq!(sel2.len(), MAX_LIGHTS);
+        assert_eq!(sel2[0].0, 6);
+        assert_eq!(sel2.last().unwrap().0, 69);
+        assert!(sel2.windows(2).all(|w| w[0].0 < w[1].0));
+
+        // Case 3: LedBar degrades symmetrically (2 slots) when only 2 slots remain
+        crowded.clear();
+        for i in 0..62 {
+            crowded.push(mk(i, 1.0, viz_core::FixtureShape::Profile));
+        }
+        crowded.push(mk(62, 0.5, viz_core::FixtureShape::LedBar));
+        let sel3 = select_active_light_fixtures(&crowded, MAX_LIGHTS);
+        let total_slots: usize = sel3.iter().map(|&(_, s)| s).sum();
+        assert_eq!(total_slots, MAX_LIGHTS);
+        assert_eq!(sel3.last(), Some(&(62, 2)));
     }
 }
