@@ -1717,16 +1717,16 @@ pub mod zmq {
                 }
                 let mut blobs = HashMap::with_capacity(parsed.models_glb.len());
                 for (stem, b64) in parsed.models_glb {
-                    if let Some(bytes) = viz_mvr::decode_base64(&b64) {
+                    if let Some(bytes) = viz_gdtf::decode_base64(&b64) {
                         blobs.insert(stem, bytes);
                     }
                 }
-                match viz_mvr::parse_gdtf_model_with_svg(
+                match viz_gdtf::parse_gdtf_model_with_svg(
                     &parsed.description_xml,
                     &blobs,
                     &parsed.models_svg,
                     parsed.thumbnail_svg.as_deref(),
-                    viz_mvr::MAX_TRIANGLES_PER_FIXTURE,
+                    viz_gdtf::MAX_TRIANGLES_PER_FIXTURE,
                 ) {
                     Ok(model) => GdtfFetchResult::Loaded(Box::new(model)),
                     Err(_) => GdtfFetchResult::Unavailable,

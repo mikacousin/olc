@@ -3894,7 +3894,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "viz-mvr"
+name = "viz-gdtf"
 version = "0.1.0"
 dependencies = [
  "quick-xml",
@@ -3923,7 +3923,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "viz-core",
- "viz-mvr",
+ "viz-gdtf",
  "zeromq",
 ]
 

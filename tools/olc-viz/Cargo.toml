@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
     "crates/viz-core",
-    "crates/viz-mvr",
+    "crates/viz-gdtf",
     "crates/viz-source",
     "crates/viz-render",
     "crates/viz-export",
@@ -16,7 +16,7 @@ license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 viz-core = { path = "crates/viz-core" }
-viz-mvr = { path = "crates/viz-mvr" }
+viz-gdtf = { path = "crates/viz-gdtf" }
 viz-source = { path = "crates/viz-source" }
 viz-render = { path = "crates/viz-render" }
 viz-export = { path = "crates/viz-export" }
