@@ -4270,6 +4270,8 @@ pub fn show_plan_2d(
                             }
                         }
                     }
+                } else if response.dragged_by(egui::PointerButton::Primary) {
+                    camera.pan_px(response.drag_delta());
                 }
             }
             PlanTool::InsertPipe => {
@@ -4298,6 +4300,8 @@ pub fn show_plan_2d(
                             state.pipe_insert_anchor = Some(world_pos);
                         }
                     }
+                } else if response.dragged_by(egui::PointerButton::Primary) {
+                    camera.pan_px(response.drag_delta());
                 }
             }
             PlanTool::InsertDrapery => {
@@ -4358,6 +4362,8 @@ pub fn show_plan_2d(
                             state.drapery_insert_anchor = Some(snapped);
                         }
                     }
+                } else if response.dragged_by(egui::PointerButton::Primary) {
+                    camera.pan_px(response.drag_delta());
                 }
             }
             PlanTool::Number => {
@@ -4371,6 +4377,8 @@ pub fn show_plan_2d(
                             }
                         }
                     }
+                } else if response.dragged_by(egui::PointerButton::Primary) {
+                    camera.pan_px(response.drag_delta());
                 }
             }
             PlanTool::Focus => {
@@ -4673,6 +4681,8 @@ pub fn show_plan_2d(
                             }
                         }
                     }
+                } else if response.dragged_by(egui::PointerButton::Primary) {
+                    camera.pan_px(response.drag_delta());
                 }
             }
         }
