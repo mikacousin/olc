@@ -1,0 +1,1116 @@
+//! Left Navigation sidebar (Fixtures, Pipes, Drapery, Focus Points, Layers).
+
+use super::*;
+
+impl VizApp {
+    pub(crate) fn navigation_sidebar(&mut self, ui: &mut egui::Ui) {
+        let patch = self.source.patch();
+        ui.horizontal(|ui| {
+            ui.strong("Navigation");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Hide Navigation panel")
+                    .clicked()
+                {
+                    self.show_nav_panel = false;
+                }
+                if self.nav_tab == NavTab::Fixtures {
+                    if !self.selected_fixtures.is_empty()
+                        && ui
+                            .small_button("None")
+                            .on_hover_text("Clear selection (Esc)")
+                            .clicked()
+                    {
+                        self.selected_fixtures.clear();
+                        self.oip_synced_id = None;
+                    }
+                    if !patch.fixtures.is_empty()
+                        && ui
+                            .small_button("All")
+                            .on_hover_text("Select all interactive fixtures (Ctrl+A)")
+                            .clicked()
+                    {
+                        self.selected_fixtures = patch
+                            .fixtures
+                            .iter()
+                            .filter(|f| {
+                                patch
+                                    .resolve_layer(
+                                        f.effective_layer(),
+                                        &self.plan_settings.active_layer,
+                                        self.plan_settings.layer_options,
+                                    )
+                                    .interactive
+                            })
+                            .map(|f| f.id.clone())
+                            .collect();
+                        self.selected_pipe_uid = None;
+                        self.oip_synced_id = None;
+                    }
+                }
+            });
+        });
+
+        let layers = patch.effective_layers();
+        let auto_pipes: Vec<plan_view::DetectedPipe> =
+            self.plan_state.uncovered_auto_pipes_cached(&patch).to_vec();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.selectable_value(
+                &mut self.nav_tab,
+                NavTab::Fixtures,
+                format!("Fix ({})", patch.fixtures.len()),
+            );
+            ui.selectable_value(
+                &mut self.nav_tab,
+                NavTab::Pipes,
+                format!("Pipes ({})", patch.pipes.len() + auto_pipes.len()),
+            );
+            ui.selectable_value(
+                &mut self.nav_tab,
+                NavTab::Drapery,
+                format!("Drapes ({})", patch.draperies.len()),
+            );
+            ui.selectable_value(
+                &mut self.nav_tab,
+                NavTab::FocusPoints,
+                format!("Focus ({})", patch.focus_points.len()),
+            );
+            ui.selectable_value(
+                &mut self.nav_tab,
+                NavTab::Layers,
+                format!("Layers ({})", layers.len()),
+            );
+        });
+        ui.separator();
+
+        match self.nav_tab {
+            NavTab::Fixtures => {
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - 24.0).max(80.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.nav_filter)
+                            .hint_text("Filter fixtures…")
+                            .desired_width(w),
+                    );
+                    if !self.nav_filter.is_empty() && ui.small_button("×").clicked() {
+                        self.nav_filter.clear();
+                    }
+                });
+                ui.add_space(2.0);
+                if self.focus_mode && self.selected_fixtures.is_empty() {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(245, 190, 80),
+                        "Select a fixture to use Focus 3D",
+                    );
+                    ui.separator();
+                }
+                let q = self.nav_filter.trim().to_ascii_lowercase();
+                let (shift_held, cmd_held) =
+                    ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+                egui::ScrollArea::vertical()
+                    .id_salt("nav_fixtures_scroll")
+                    .show(ui, |ui| {
+                        if patch.fixtures.is_empty() {
+                            ui.label("No fixtures");
+                        }
+                        for (row_idx, f) in patch.fixtures.iter().enumerate() {
+                            let text = match f.channel {
+                                Some(ch) => format!("#{ch} {}", f.name),
+                                None => format!("[Plan] {}", f.name),
+                            };
+                            if !q.is_empty() && !text.to_ascii_lowercase().contains(&q) {
+                                continue;
+                            }
+                            let selected = self.selected_fixtures.iter().any(|id| id == &f.id);
+                            if ui.selectable_label(selected, text).clicked() {
+                                self.selected_pipe_uid = None;
+                                if shift_held {
+                                    let anchor_idx = self
+                                        .selected_fixtures
+                                        .last()
+                                        .and_then(|last_id| {
+                                            patch.fixtures.iter().position(|x| &x.id == last_id)
+                                        })
+                                        .unwrap_or(row_idx);
+                                    let (lo, hi) = if anchor_idx <= row_idx {
+                                        (anchor_idx, row_idx)
+                                    } else {
+                                        (row_idx, anchor_idx)
+                                    };
+                                    for item in &patch.fixtures[lo..=hi] {
+                                        if !self.selected_fixtures.contains(&item.id) {
+                                            self.selected_fixtures.push(item.id.clone());
+                                        }
+                                    }
+                                } else if cmd_held {
+                                    if let Some(pos) =
+                                        self.selected_fixtures.iter().position(|id| id == &f.id)
+                                    {
+                                        self.selected_fixtures.remove(pos);
+                                    } else {
+                                        self.selected_fixtures.push(f.id.clone());
+                                    }
+                                } else if selected && self.selected_fixtures.len() == 1 {
+                                    self.selected_fixtures.clear();
+                                } else {
+                                    self.selected_fixtures.clear();
+                                    self.selected_fixtures.push(f.id.clone());
+                                }
+                                self.oip_synced_id = None;
+                            }
+                        }
+                    });
+            }
+            NavTab::Pipes => {
+                ui.horizontal(|ui| {
+                    if ui
+                        .small_button("+ Add Pipe")
+                        .on_hover_text("Activate interactive pipe placement tool (P)")
+                        .clicked()
+                    {
+                        self.view_mode = ViewMode::Plan2D;
+                        self.activate_insert_pipe_tool();
+                    }
+                    if !auto_pipes.is_empty()
+                        && ui
+                            .small_button("Convert all")
+                            .on_hover_text(
+                                "Convert all auto-detected pipes into editable explicit pipes",
+                            )
+                            .clicked()
+                    {
+                        let base = patch.pipes.len();
+                        for (idx, dp) in auto_pipes.iter().enumerate() {
+                            self.source.send_command(VizCommand::PipeAdd {
+                                name: Some(format!("LX {}", base + idx + 1)),
+                                x_min: dp.x_min,
+                                x_max: dp.x_max,
+                                y: dp.y,
+                                z: dp.z,
+                                y2: None,
+                                z2: None,
+                                layer: Some(viz_core::LAYER_RIGGING.to_string()),
+                            });
+                        }
+                    }
+                });
+                ui.add_space(2.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("nav_pipes_scroll")
+                    .show(ui, |ui| {
+                        if patch.pipes.is_empty() && auto_pipes.is_empty() {
+                            ui.weak("No pipes");
+                        }
+                        for p in &patch.pipes {
+                            let is_sel = self.selected_pipe_uid.as_deref() == Some(p.uid.as_str());
+                            let lbl = format!("{}  (Y={:.1}m, Z={:.2}m)", p.name, p.y, p.z);
+                            if ui.selectable_label(is_sel, lbl).clicked() {
+                                self.selected_fixtures.clear();
+                                self.selected_pipe_uid = Some(p.uid.clone());
+                                self.pipe_synced_uid = None;
+                                self.oip_synced_id = None;
+                            }
+                        }
+                        if !auto_pipes.is_empty() {
+                            if !patch.pipes.is_empty() {
+                                ui.separator();
+                            }
+                            ui.weak(format!("Auto-detected ({})", auto_pipes.len()));
+                            for (idx, dp) in auto_pipes.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    let lbl = format!(
+                                        "Auto #{}  (Y={:.1}m, Z={:.2}m · {} fix)",
+                                        idx + 1,
+                                        dp.y,
+                                        dp.z,
+                                        dp.count
+                                    );
+                                    if ui
+                                        .selectable_label(false, lbl)
+                                        .on_hover_text("Click to select fixtures on this auto pipe")
+                                        .clicked()
+                                    {
+                                        self.selected_pipe_uid = None;
+                                        self.selected_fixtures =
+                                            plan_view::fixtures_on_detected_pipe(&patch, dp);
+                                        self.oip_synced_id = None;
+                                    }
+                                    if ui
+                                        .small_button("Convert")
+                                        .on_hover_text(
+                                            "Convert to an editable explicit pipe saved in the show",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.source.send_command(VizCommand::PipeAdd {
+                                            name: Some(format!(
+                                                "LX {}",
+                                                patch.pipes.len() + idx + 1
+                                            )),
+                                            x_min: dp.x_min,
+                                            x_max: dp.x_max,
+                                            y: dp.y,
+                                            z: dp.z,
+                                            y2: None,
+                                            z2: None,
+                                            layer: Some(viz_core::LAYER_RIGGING.to_string()),
+                                        });
+                                    }
+                                });
+                            }
+                        }
+                    });
+            }
+            NavTab::Drapery => {
+                ui.horizontal(|ui| {
+                    if ui
+                        .small_button("+ Add Drapery")
+                        .on_hover_text("Activate interactive drapery placement tool (D)")
+                        .clicked()
+                    {
+                        self.view_mode = ViewMode::Plan2D;
+                        self.activate_insert_drapery_tool();
+                    }
+                    if ui
+                        .small_button("Black Box…")
+                        .on_hover_text("Generate symmetric legs, borders & backdrop/cyc kit")
+                        .clicked()
+                    {
+                        self.black_box_open = true;
+                    }
+                });
+                ui.add_space(2.0);
+                let mut sorted_drapes: Vec<&viz_core::Drapery> = patch.draperies.iter().collect();
+                sorted_drapes.sort_by(|a, b| {
+                    let rank = |k: viz_core::DraperyKind| match k {
+                        viz_core::DraperyKind::Leg => 0u8,
+                        viz_core::DraperyKind::Border => 1,
+                        viz_core::DraperyKind::Curtain => 2,
+                        viz_core::DraperyKind::Cyc => 3,
+                        viz_core::DraperyKind::Scrim => 4,
+                    };
+                    rank(a.kind)
+                        .cmp(&rank(b.kind))
+                        .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+                });
+                let mut delete_uid: Option<String> = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("nav_drapery_scroll")
+                    .show(ui, |ui| {
+                        if sorted_drapes.is_empty() {
+                            ui.weak("No drapery");
+                        }
+                        for d in sorted_drapes {
+                            let is_sel =
+                                self.selected_drapery_uid.as_deref() == Some(d.uid.as_str());
+                            ui.horizontal(|ui| {
+                                let rgb = viz_render::math::parse_hex_color(&d.color);
+                                let swatch = egui::Color32::from_rgb(
+                                    (rgb[0] * 255.0) as u8,
+                                    (rgb[1] * 255.0) as u8,
+                                    (rgb[2] * 255.0) as u8,
+                                );
+                                let (sr, _) = ui.allocate_exact_size(
+                                    egui::vec2(10.0, 10.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect(
+                                    sr,
+                                    2.0,
+                                    swatch,
+                                    egui::Stroke::new(0.8, ui.visuals().weak_text_color()),
+                                    egui::StrokeKind::Inside,
+                                );
+                                let display = if d.name.trim().is_empty() {
+                                    d.kind.label().to_string()
+                                } else {
+                                    d.name.clone()
+                                };
+                                let lbl = format!(
+                                    "{}  ({:.1}×{:.1}m · Z={:.1}m)",
+                                    display,
+                                    d.length(),
+                                    d.height,
+                                    d.z_top
+                                );
+                                let avail = (ui.available_width() - 22.0).max(80.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(avail, 18.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .selectable_label(is_sel, lbl)
+                                            .on_hover_text(format!(
+                                                "{} · Layer: {}",
+                                                d.kind.label(),
+                                                d.effective_layer()
+                                            ))
+                                            .clicked()
+                                        {
+                                            self.selected_fixtures.clear();
+                                            self.selected_pipe_uid = None;
+                                            self.selected_drapery_uid = Some(d.uid.clone());
+                                            self.drapery_synced_uid = None;
+                                            self.oip_synced_id = None;
+                                        }
+                                    },
+                                );
+                                if ui
+                                    .small_button("×")
+                                    .on_hover_text("Delete drapery")
+                                    .clicked()
+                                {
+                                    delete_uid = Some(d.uid.clone());
+                                }
+                            });
+                        }
+                    });
+                if let Some(uid) = delete_uid {
+                    self.source.apply_drapery_delete_local(&uid);
+                    self.source
+                        .send_command(VizCommand::DraperyDelete { uid: uid.clone() });
+                    if self.selected_drapery_uid.as_deref() == Some(uid.as_str()) {
+                        self.selected_drapery_uid = None;
+                        self.drapery_synced_uid = None;
+                    }
+                }
+            }
+            NavTab::FocusPoints => {
+                ui.horizontal(|ui| {
+                    if ui
+                        .small_button("+ Add Focus Point")
+                        .on_hover_text("Activate Focus tool in + New Focus Point placement mode")
+                        .clicked()
+                    {
+                        self.view_mode = ViewMode::Plan2D;
+                        self.select_plan_tool(PlanTool::Focus);
+                        self.plan_state.focus_create_mode = true;
+                    }
+                });
+                ui.add_space(2.0);
+                let mut sorted_fps: Vec<&viz_core::FocusPoint> =
+                    patch.focus_points.iter().collect();
+                sorted_fps.sort_by(|a, b| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                });
+                let mut delete_uid: Option<String> = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("nav_focus_points_scroll")
+                    .show(ui, |ui| {
+                        if sorted_fps.is_empty() {
+                            ui.weak("No named focus points");
+                        }
+                        for fp in sorted_fps {
+                            let is_sel =
+                                self.selected_focus_point_uid.as_deref() == Some(fp.uid.as_str());
+                            let linked_cnt = patch
+                                .fixtures
+                                .iter()
+                                .filter(|f| f.focus_point_uid == fp.uid)
+                                .count();
+                            ui.horizontal(|ui| {
+                                let rgb = viz_render::math::parse_hex_color(&fp.color);
+                                let swatch = egui::Color32::from_rgb(
+                                    (rgb[0] * 255.0) as u8,
+                                    (rgb[1] * 255.0) as u8,
+                                    (rgb[2] * 255.0) as u8,
+                                );
+                                let (sr, _) = ui.allocate_exact_size(
+                                    egui::vec2(10.0, 10.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().circle_filled(sr.center(), 4.5, swatch);
+                                let lbl = format!(
+                                    "{}  (Z={:.1}m · {} fix)",
+                                    fp.name, fp.z, linked_cnt
+                                );
+                                let avail = (ui.available_width() - 22.0).max(80.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(avail, 18.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .selectable_label(is_sel, lbl)
+                                            .on_hover_text(format!(
+                                                "({:.2}, {:.2}, {:.2}) m · Layer: {}",
+                                                fp.x,
+                                                fp.y,
+                                                fp.z,
+                                                fp.effective_layer()
+                                            ))
+                                            .clicked()
+                                        {
+                                            self.selected_fixtures.clear();
+                                            self.selected_pipe_uid = None;
+                                            self.selected_drapery_uid = None;
+                                            self.selected_focus_point_uid = Some(fp.uid.clone());
+                                            self.fp_synced_uid = None;
+                                            self.oip_synced_id = None;
+                                        }
+                                    },
+                                );
+                                if ui
+                                    .small_button("×")
+                                    .on_hover_text("Delete focus point (detaches linked fixtures)")
+                                    .clicked()
+                                {
+                                    delete_uid = Some(fp.uid.clone());
+                                }
+                            });
+                        }
+                    });
+                if let Some(uid) = delete_uid {
+                    self.source.apply_focus_point_delete_local(&uid);
+                    self.source
+                        .send_command(VizCommand::FocusPointDelete { uid: uid.clone() });
+                    if self.selected_focus_point_uid.as_deref() == Some(uid.as_str()) {
+                        self.selected_focus_point_uid = None;
+                        self.fp_synced_uid = None;
+                    }
+                }
+            }
+            NavTab::Layers => {
+                ui.horizontal(|ui| {
+                    ui.label("Options:");
+                    egui::ComboBox::from_id_salt("nav_layer_options")
+                        .selected_text(self.plan_settings.layer_options.label())
+                        .width(128.0)
+                        .show_ui(ui, |ui| {
+                            for opt in [
+                                viz_core::LayerOptions::ActiveOnly,
+                                viz_core::LayerOptions::GraySnapOthers,
+                                viz_core::LayerOptions::ShowSnapOthers,
+                                viz_core::LayerOptions::ShowSnapModifyOthers,
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.plan_settings.layer_options,
+                                    opt,
+                                    opt.label(),
+                                );
+                            }
+                        });
+                });
+                ui.add_space(3.0);
+
+                // Display layers top-to-bottom (highest stacking order first)
+                let mut rev_layers = layers.clone();
+                rev_layers.reverse();
+                let mut layer_to_upsert: Option<viz_core::PlanLayer> = None;
+                let mut swap_orders: Option<(viz_core::PlanLayer, viz_core::PlanLayer)> = None;
+
+                egui::ScrollArea::vertical()
+                    .id_salt("nav_layers_scroll")
+                    .max_height((ui.available_height() - 155.0).max(110.0))
+                    .show(ui, |ui| {
+                        for l in &rev_layers {
+                            let is_active = self.plan_settings.active_layer == l.id;
+                            let is_selected = self.selected_layer_id == l.id;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                // Active layer indicator
+                                let act_lbl = if is_active { "✓" } else { "·" };
+                                if ui
+                                    .selectable_label(is_active, act_lbl)
+                                    .on_hover_text("Set as Active Layer")
+                                    .clicked()
+                                {
+                                    self.plan_settings.active_layer = l.id.clone();
+                                    if let Some(dz) = l.default_z {
+                                        self.plan_state.insert_height_z = dz;
+                                    }
+                                }
+                                // 3-state visibility cycle: V / G / H
+                                let vis_col = match l.visibility {
+                                    viz_core::LayerVisibility::Visible => {
+                                        egui::Color32::from_rgb(100, 210, 130)
+                                    }
+                                    viz_core::LayerVisibility::Gray => {
+                                        egui::Color32::from_rgb(235, 185, 80)
+                                    }
+                                    viz_core::LayerVisibility::Hidden => {
+                                        egui::Color32::from_rgb(150, 85, 85)
+                                    }
+                                };
+                                if ui
+                                    .small_button(
+                                        egui::RichText::new(l.visibility.short_label())
+                                            .monospace()
+                                            .color(vis_col),
+                                    )
+                                    .on_hover_text(
+                                        "Cycle visibility: Visible (V) → Gray (G) → Hidden (H)",
+                                    )
+                                    .clicked()
+                                {
+                                    let mut updated = l.clone();
+                                    updated.visibility = updated.visibility.cycle();
+                                    layer_to_upsert = Some(updated);
+                                }
+                                // Lock toggle
+                                let lock_col = if l.locked {
+                                    egui::Color32::from_rgb(235, 130, 80)
+                                } else {
+                                    egui::Color32::from_gray(115)
+                                };
+                                if ui
+                                    .small_button(
+                                        egui::RichText::new("L").monospace().color(lock_col),
+                                    )
+                                    .on_hover_text("Lock / Unlock layer")
+                                    .clicked()
+                                {
+                                    let mut updated = l.clone();
+                                    updated.locked = !updated.locked;
+                                    layer_to_upsert = Some(updated);
+                                }
+                                // Print toggle
+                                let print_col = if l.printable {
+                                    egui::Color32::from_rgb(120, 185, 235)
+                                } else {
+                                    egui::Color32::from_gray(100)
+                                };
+                                if ui
+                                    .small_button(
+                                        egui::RichText::new("P").monospace().color(print_col),
+                                    )
+                                    .on_hover_text("Include / Exclude in PDF/SVG Export")
+                                    .clicked()
+                                {
+                                    let mut updated = l.clone();
+                                    updated.printable = !updated.printable;
+                                    layer_to_upsert = Some(updated);
+                                }
+                                if ui.selectable_label(is_selected, &l.name).clicked() {
+                                    self.selected_layer_id = l.id.clone();
+                                    self.layer_synced_id = None;
+                                }
+                            });
+                        }
+                    });
+
+                // Selected layer properties editor
+                if let Some(sel_idx) = layers.iter().position(|l| l.id == self.selected_layer_id) {
+                    let sel = layers[sel_idx].clone();
+                    if self.layer_synced_id.as_deref() != Some(sel.id.as_str()) {
+                        self.layer_synced_id = Some(sel.id.clone());
+                        self.layer_name_buf = sel.name.clone();
+                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.strong(&sel.name);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if !sel.builtin
+                                && ui
+                                    .small_button("Del")
+                                    .on_hover_text("Delete user layer (reassigns objects)")
+                                    .clicked()
+                            {
+                                self.delete_layer(&sel.id);
+                            }
+                            if sel_idx > 0
+                                && ui
+                                    .small_button("↓")
+                                    .on_hover_text("Send layer lower in stacking order")
+                                    .clicked()
+                            {
+                                let mut a = sel.clone();
+                                let mut b = layers[sel_idx - 1].clone();
+                                if a.order == b.order {
+                                    a.order -= 1;
+                                } else {
+                                    std::mem::swap(&mut a.order, &mut b.order);
+                                }
+                                swap_orders = Some((a, b));
+                            }
+                            if sel_idx + 1 < layers.len()
+                                && ui
+                                    .small_button("↑")
+                                    .on_hover_text("Bring layer higher in stacking order")
+                                    .clicked()
+                            {
+                                let mut a = sel.clone();
+                                let mut b = layers[sel_idx + 1].clone();
+                                if a.order == b.order {
+                                    a.order += 1;
+                                } else {
+                                    std::mem::swap(&mut a.order, &mut b.order);
+                                }
+                                swap_orders = Some((a, b));
+                            }
+                        });
+                    });
+                    if !sel.builtin {
+                        ui.horizontal(|ui| {
+                            ui.label("Name:");
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut self.layer_name_buf)
+                                    .desired_width(120.0),
+                            );
+                            if (r.lost_focus()
+                                || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
+                                && !self.layer_name_buf.trim().is_empty()
+                                && self.layer_name_buf.trim() != sel.name
+                            {
+                                let mut updated = sel.clone();
+                                updated.name = self.layer_name_buf.trim().to_string();
+                                layer_to_upsert = Some(updated);
+                            }
+                        });
+                    }
+                    let mut op_pct = (sel.opacity * 100.0).round();
+                    ui.horizontal(|ui| {
+                        ui.label("Opacity:");
+                        let r = ui.add(
+                            egui::Slider::new(&mut op_pct, 10.0..=100.0)
+                                .fixed_decimals(0)
+                                .suffix("%"),
+                        );
+                        if r.changed() {
+                            let mut updated = sel.clone();
+                            updated.opacity = (op_pct / 100.0).clamp(0.1, 1.0);
+                            layer_to_upsert = Some(updated);
+                        }
+                    });
+                    let mut has_z = sel.default_z.is_some();
+                    let mut dz = sel.default_z.unwrap_or(self.plan_state.insert_height_z);
+                    ui.horizontal(|ui| {
+                        if ui.checkbox(&mut has_z, "Default Z:").changed() {
+                            let mut updated = sel.clone();
+                            updated.default_z = has_z.then_some(dz);
+                            layer_to_upsert = Some(updated);
+                        }
+                        if has_z {
+                            let r = ui.add(
+                                egui::DragValue::new(&mut dz)
+                                    .speed(0.1)
+                                    .range(0.0..=15.0)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                            if r.changed() {
+                                let mut updated = sel.clone();
+                                updated.default_z = Some(dz);
+                                if self.plan_settings.active_layer == sel.id {
+                                    self.plan_state.insert_height_z = dz;
+                                }
+                                layer_to_upsert = Some(updated);
+                            }
+                        }
+                    });
+
+                    // Dedicated Underlay controls when the Underlay layer is selected
+                    if sel.id == viz_core::LAYER_UNDERLAY {
+                        ui.separator();
+                        ui.strong("Floorplan Underlay");
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button("Import Plan…")
+                                .on_hover_text("Load a theatre floorplan (PDF, DXF, DWG, PNG or JPEG)")
+                                .clicked()
+                            {
+                                self.open_underlay_file_picker();
+                            }
+                            if patch.underlay.is_some()
+                                && ui
+                                    .small_button("Clear")
+                                    .on_hover_text("Remove background underlay")
+                                    .clicked()
+                            {
+                                self.plan_state.underlay_calib = None;
+                                self.underlay_calib_dialog = None;
+                                self.underlay_rt.clear();
+                                self.set_underlay(None);
+                            }
+                        });
+                        if self.underlay_rt.is_loading() {
+                            ui.label(egui::RichText::new("Loading floorplan…").small().weak());
+                        }
+                        if let Some(err) = &self.underlay_rt.last_error {
+                            ui.colored_label(egui::Color32::from_rgb(230, 95, 95), err);
+                        }
+                        if let Some(mut ul) = patch.underlay.clone() {
+                            let fname = std::path::Path::new(&ul.path)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or(&ul.path);
+                            ui.label(egui::RichText::new(fname).small().weak());
+                            let mut ul_changed = false;
+
+                            // PDF page & DPI selectors
+                            if ul.path.to_ascii_lowercase().ends_with(".pdf") {
+                                ui.horizontal(|ui| {
+                                    let max_p = self.underlay_rt.page_count.max(1);
+                                    if max_p > 1 {
+                                        ui.label("Page:");
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut ul.page)
+                                                    .speed(0.1)
+                                                    .range(1..=max_p),
+                                            )
+                                            .changed()
+                                        {
+                                            ul_changed = true;
+                                        }
+                                        ui.weak(format!("/ {max_p}"));
+                                    }
+                                    ui.label("DPI:");
+                                    for d in [150u32, 200, 300] {
+                                        if ui.selectable_label(ul.dpi == d, format!("{d}")).clicked()
+                                            && ul.dpi != d
+                                        {
+                                            ul.dpi = d;
+                                            ul_changed = true;
+                                        }
+                                    }
+                                });
+                            }
+
+                            // Interactive calibration buttons
+                            ui.horizontal(|ui| {
+                                let cal_active = matches!(
+                                    self.plan_state.underlay_calib,
+                                    Some(UnderlayCalibMode::CalibrateScale { .. })
+                                );
+                                if ui
+                                    .selectable_label(cal_active, "Calibrate 2 pts")
+                                    .on_hover_text(
+                                        "Click 2 points of a known dimension to set exact scale",
+                                    )
+                                    .clicked()
+                                {
+                                    self.plan_settings.projection = PlanProjection::Top;
+                                    self.plan_state.underlay_calib = (!cal_active).then_some(
+                                        UnderlayCalibMode::CalibrateScale { p1: None },
+                                    );
+                                }
+                                let ah_active = matches!(
+                                    self.plan_state.underlay_calib,
+                                    Some(UnderlayCalibMode::AlignHorizontal { .. })
+                                );
+                                if ui
+                                    .selectable_label(ah_active, "Align Horiz")
+                                    .on_hover_text(
+                                        "Click 2 points along stage edge/pipe to level a skewed scan",
+                                    )
+                                    .clicked()
+                                {
+                                    self.plan_settings.projection = PlanProjection::Top;
+                                    self.plan_state.underlay_calib = (!ah_active).then_some(
+                                        UnderlayCalibMode::AlignHorizontal { p1: None },
+                                    );
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                let orig_active = matches!(
+                                    self.plan_state.underlay_calib,
+                                    Some(UnderlayCalibMode::SetOrigin)
+                                );
+                                if ui
+                                    .selectable_label(orig_active, "Origin (0,0)")
+                                    .on_hover_text("Click stage center point to align with (0, 0)")
+                                    .clicked()
+                                {
+                                    self.plan_settings.projection = PlanProjection::Top;
+                                    self.plan_state.underlay_calib =
+                                        (!orig_active).then_some(UnderlayCalibMode::SetOrigin);
+                                }
+                                let move_active = matches!(
+                                    self.plan_state.underlay_calib,
+                                    Some(UnderlayCalibMode::Move { .. })
+                                );
+                                if ui
+                                    .selectable_label(move_active, "Move")
+                                    .on_hover_text(
+                                        "Drag underlay with mouse · OSnap grab · snaps to X=0, Y=0, stage edges & grid",
+                                    )
+                                    .clicked()
+                                {
+                                    self.plan_settings.projection = PlanProjection::Top;
+                                    self.plan_state.underlay_calib = (!move_active).then_some(
+                                        UnderlayCalibMode::Move {
+                                            grab_world: None,
+                                            start_origin: [0.0, 0.0],
+                                            snap_x: None,
+                                            snap_y: None,
+                                        },
+                                    );
+                                }
+                                if ui.small_button("-90°").clicked() {
+                                    ul.rotation_deg = wrap_deg_180(ul.rotation_deg - 90.0);
+                                    ul_changed = true;
+                                }
+                                if ui.small_button("+90°").clicked() {
+                                    ul.rotation_deg = wrap_deg_180(ul.rotation_deg + 90.0);
+                                    ul_changed = true;
+                                }
+                            });
+
+                            // Fine transform & visual filters
+                            ui.horizontal(|ui| {
+                                ui.label("X:");
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut ul.origin[0])
+                                            .speed(0.05)
+                                            .fixed_decimals(2)
+                                            .suffix("m"),
+                                    )
+                                    .changed()
+                                {
+                                    ul_changed = true;
+                                }
+                                ui.label("Y:");
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut ul.origin[1])
+                                            .speed(0.05)
+                                            .fixed_decimals(2)
+                                            .suffix("m"),
+                                    )
+                                    .changed()
+                                {
+                                    ul_changed = true;
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Rot:");
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut ul.rotation_deg)
+                                            .speed(0.2)
+                                            .range(-180.0..=180.0)
+                                            .fixed_decimals(1)
+                                            .suffix("°"),
+                                    )
+                                    .changed()
+                                {
+                                    ul_changed = true;
+                                }
+                                if ui.checkbox(&mut ul.invert, "Invert").changed() {
+                                    ul_changed = true;
+                                }
+                                if ui.checkbox(&mut ul.grayscale, "Gray").changed() {
+                                    ul_changed = true;
+                                }
+                            });
+
+                            // Collapsible DXF/DWG sub-layers panel (toggle individual CAD layers)
+                            if let Some(dxf) = self.underlay_rt.dxf_plan().cloned() {
+                                ui.add_space(3.0);
+                                // 1-click CAD unit presets + live world span readout
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new("Units:").small().weak());
+                                    for (lbl, factor) in [
+                                        ("mm", 0.001f32),
+                                        ("cm", 0.01),
+                                        ("m", 1.0),
+                                        ("in", 0.0254),
+                                        ("ft", 0.3048),
+                                    ] {
+                                        let active = (ul.scale_x - factor).abs() / factor < 0.02
+                                            && (ul.scale_y - factor).abs() / factor < 0.02;
+                                        if ui
+                                            .selectable_label(active, egui::RichText::new(lbl).small())
+                                            .on_hover_text(format!(
+                                                "Set underlay scale to 1 CAD unit = 1 {lbl} ({factor} m)"
+                                            ))
+                                            .clicked()
+                                        {
+                                            ul.scale_x = factor;
+                                            ul.scale_y = factor;
+                                            ul_changed = true;
+                                        }
+                                    }
+                                });
+                                let span_m_x = dxf.span_native[0] * ul.scale_x;
+                                let span_m_y = dxf.span_native[1] * ul.scale_y;
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Span: {span_m_x:.1} × {span_m_y:.1} m  (file: {})",
+                                        dxf.units_label
+                                    ))
+                                    .monospace()
+                                    .small()
+                                    .weak(),
+                                );
+                                ui.add_space(2.0);
+                                let vis_cnt = dxf
+                                    .layers
+                                    .iter()
+                                    .filter(|g| !ul.hidden_dxf_layers.contains(&g.name))
+                                    .count();
+                                egui::CollapsingHeader::new(format!(
+                                    "DXF Layers ({vis_cnt}/{}) · {} seg · {}",
+                                    dxf.layers.len(),
+                                    dxf.total_segments,
+                                    dxf.units_label
+                                ))
+                                .id_salt("underlay_dxf_layers_hdr")
+                                .default_open(true)
+                                .show(ui, |ui| {
+                                    if !dxf.skipped_entities.is_empty() {
+                                        let skipped_total: usize =
+                                            dxf.skipped_entities.iter().map(|(_, c)| *c).sum();
+                                        let tip = dxf
+                                            .skipped_entities
+                                            .iter()
+                                            .map(|(k, c)| format!("{k}: {c}"))
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        ui.colored_label(
+                                            theme::DARK.warning,
+                                            format!("⚠ {skipped_total} skipped entities"),
+                                        )
+                                        .on_hover_text(format!(
+                                            "Non-segment CAD entities ignored:\n{tip}"
+                                        ));
+                                    }
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.dxf_layer_filter)
+                                                .hint_text("Filter…")
+                                                .desired_width(82.0),
+                                        );
+                                        if ui.small_button("All").clicked() {
+                                            ul.hidden_dxf_layers.clear();
+                                            ul_changed = true;
+                                        }
+                                        if ui.small_button("None").clicked() {
+                                            ul.hidden_dxf_layers =
+                                                dxf.layers.iter().map(|g| g.name.clone()).collect();
+                                            ul_changed = true;
+                                        }
+                                        if ui
+                                            .small_button("CAD")
+                                            .on_hover_text(
+                                                "Restore original DWG/DXF layer visibility (off/frozen)",
+                                            )
+                                            .clicked()
+                                        {
+                                            ul.hidden_dxf_layers = dxf.default_hidden_layers();
+                                            ul_changed = true;
+                                        }
+                                    });
+                                    let q = self.dxf_layer_filter.trim().to_ascii_lowercase();
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("underlay_dxf_layers_scroll")
+                                        .max_height(130.0)
+                                        .show(ui, |ui| {
+                                            for grp in &dxf.layers {
+                                                if !q.is_empty()
+                                                    && !grp.name.to_ascii_lowercase().contains(&q)
+                                                {
+                                                    continue;
+                                                }
+                                                let mut shown =
+                                                    !ul.hidden_dxf_layers.contains(&grp.name);
+                                                let lbl = if grp.locked {
+                                                    format!(
+                                                        "{} ({}) [L]",
+                                                        grp.name,
+                                                        grp.segments.len()
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "{} ({})",
+                                                        grp.name,
+                                                        grp.segments.len()
+                                                    )
+                                                };
+                                                let cb = ui.checkbox(&mut shown, lbl);
+                                                let cb = if grp.locked {
+                                                    cb.on_hover_text("Locked in source CAD file")
+                                                } else {
+                                                    cb
+                                                };
+                                                if cb.changed() {
+                                                    if shown {
+                                                        ul.hidden_dxf_layers
+                                                            .retain(|h| h != &grp.name);
+                                                    } else if !ul
+                                                        .hidden_dxf_layers
+                                                        .contains(&grp.name)
+                                                    {
+                                                        ul.hidden_dxf_layers
+                                                            .push(grp.name.clone());
+                                                    }
+                                                    ul_changed = true;
+                                                }
+                                            }
+                                        });
+                                });
+                            }
+
+                            if ul_changed {
+                                self.set_underlay(Some(ul));
+                            }
+                        }
+                    }
+                }
+
+                if let Some(updated) = layer_to_upsert {
+                    self.upsert_layer(updated);
+                }
+                if let Some((a, b)) = swap_orders {
+                    self.upsert_layer(a);
+                    self.upsert_layer(b);
+                }
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.new_layer_name_buf)
+                            .hint_text("New layer (Face, Sol…)")
+                            .desired_width((ui.available_width() - 34.0).max(80.0)),
+                    );
+                    let create = (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                        || ui.small_button("+").on_hover_text("Create user layer").clicked();
+                    if create {
+                        let clean = self.new_layer_name_buf.trim().to_string();
+                        if !clean.is_empty() {
+                            let base_slug: String = clean
+                                .to_ascii_lowercase()
+                                .chars()
+                                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                                .collect::<String>()
+                                .trim_matches('_')
+                                .to_string();
+                            let mut slug = if base_slug.is_empty() {
+                                "layer".to_string()
+                            } else {
+                                base_slug
+                            };
+                            let mut suffix = 2u32;
+                            while layers.iter().any(|l| l.id == slug) {
+                                slug = format!("{slug}_{suffix}");
+                                suffix += 1;
+                            }
+                            let max_ord = layers.iter().map(|l| l.order).max().unwrap_or(40);
+                            let new_layer = viz_core::PlanLayer {
+                                id: slug.clone(),
+                                name: clean,
+                                visibility: viz_core::LayerVisibility::Visible,
+                                locked: false,
+                                printable: true,
+                                opacity: 1.0,
+                                default_z: None,
+                                order: max_ord + 5,
+                                builtin: false,
+                            };
+                            self.upsert_layer(new_layer);
+                            self.plan_settings.active_layer = slug.clone();
+                            self.selected_layer_id = slug;
+                            self.layer_synced_id = None;
+                            self.new_layer_name_buf.clear();
+                        }
+                    }
+                });
+            }
+        }
+    }
+}

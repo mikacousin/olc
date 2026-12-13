@@ -1,0 +1,682 @@
+//! Top header bar and quick controls.
+
+use super::*;
+
+impl VizApp {
+    pub(crate) fn header(&mut self, ui: &mut egui::Ui) {
+        let status = self.source.status();
+        let patch = self.source.patch();
+        ui.horizontal(|ui| {
+            let (color, label) = if status.connected {
+                (theme::DARK.success, "connected")
+            } else {
+                (theme::DARK.danger, "disconnected")
+            };
+            ui.colored_label(color, label);
+            ui.separator();
+            ui.label(&self.endpoint);
+            ui.separator();
+            if status.hz > 0.0 {
+                ui.label(format!("{:.0} Hz", status.hz));
+                ui.separator();
+            }
+            ui.label(format!("{} frames", status.frames));
+            ui.separator();
+            ui.label(format!(
+                "patch v{} · {} fixtures",
+                patch.version,
+                patch.fixtures.len()
+            ));
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if matches!(self.view_mode, ViewMode::Stage3D | ViewMode::Plan2D) {
+                    ui.toggle_value(&mut self.show_oip_panel, "OIP")
+                        .on_hover_text("Toggle Object Info Palette (right panel)");
+                    ui.toggle_value(&mut self.show_nav_panel, "Nav")
+                        .on_hover_text("Toggle Navigation panel (Fixtures & Pipes)");
+                    ui.separator();
+                }
+                ui.selectable_value(&mut self.view_mode, ViewMode::DmxGrid, "DMX");
+                ui.selectable_value(&mut self.view_mode, ViewMode::Plan2D, "Plan");
+                ui.selectable_value(&mut self.view_mode, ViewMode::Stage3D, "3D");
+            });
+        });
+
+        if self.view_mode == ViewMode::Stage3D {
+            ui.horizontal(|ui| {
+                ui.label("Camera:");
+                if ui.button("Iso").clicked() {
+                    self.camera_transition = None;
+                    self.camera = OrbitCamera::iso();
+                }
+                if ui.button("Front").clicked() {
+                    self.camera_transition = None;
+                    self.camera = OrbitCamera::front();
+                }
+                if ui.button("Top").clicked() {
+                    self.camera_transition = None;
+                    self.camera = OrbitCamera::top();
+                }
+                if ui.button("Side").clicked() {
+                    self.camera_transition = None;
+                    self.camera = OrbitCamera::side();
+                }
+                ui.separator();
+                ui.checkbox(&mut self.show_labels, "Labels #id");
+                ui.checkbox(&mut self.show_scenery, "Scenery");
+                ui.checkbox(&mut self.plan_settings.show_drapery, "Drapery");
+                ui.separator();
+                ui.label("Models:");
+                let prev_q = self.model_quality;
+                ui.selectable_value(
+                    &mut self.model_quality,
+                    FixtureModelQuality::Procedural,
+                    "Proc",
+                );
+                ui.selectable_value(
+                    &mut self.model_quality,
+                    FixtureModelQuality::Standard,
+                    "GDTF",
+                );
+                ui.selectable_value(
+                    &mut self.model_quality,
+                    FixtureModelQuality::High,
+                    "High",
+                );
+                if self.model_quality != prev_q {
+                    self.source.set_model_quality(self.model_quality);
+                }
+                ui.separator();
+                ui.label("Shadows:");
+                for sq in [
+                    viz_render::ShadowQuality::Off,
+                    viz_render::ShadowQuality::Low,
+                    viz_render::ShadowQuality::High,
+                ] {
+                    let tip = match sq {
+                        viz_render::ShadowQuality::Off => "Disable real-time shadows",
+                        viz_render::ShadowQuality::Low => "256×256 shadow maps (fast)",
+                        viz_render::ShadowQuality::High => "512×512 shadow maps (sharper)",
+                    };
+                    ui.selectable_value(&mut self.shadow_quality, sq, sq.label())
+                        .on_hover_text(tip);
+                }
+                ui.separator();
+                ui.selectable_value(&mut self.nav_mode, NavMode::Mouse, "Mouse")
+                    .on_hover_text("Wheel: zoom · Drag: orbit · Right/Shift+Drag: pan");
+                ui.selectable_value(&mut self.nav_mode, NavMode::Touchpad, "Pad")
+                    .on_hover_text("2-finger: orbit · Shift+2-finger: pan · Pinch/Ctrl+2-finger: zoom");
+                if ui.checkbox(&mut self.local_stage_enabled, "Stage").changed() {
+                    self.send_throttled(
+                        VizCommand::SetStage {
+                            enabled: Some(self.local_stage_enabled),
+                            width: None,
+                            depth: None,
+                            color: None,
+                            grid_spacing: None,
+                            fog_density: None,
+                            commit: true,
+                        },
+                        true,
+                    );
+                }
+                ui.separator();
+
+                ui.label("Fog:");
+                let fog_resp = ui.add(
+                    egui::Slider::new(&mut self.local_fog, 0.0..=1.0)
+                        .fixed_decimals(2)
+                        .show_value(true),
+                );
+                if fog_resp.changed() {
+                    self.send_throttled(
+                        VizCommand::SetStage {
+                            enabled: None,
+                            width: None,
+                            depth: None,
+                            color: None,
+                            grid_spacing: None,
+                            fog_density: Some(self.local_fog),
+                            commit: false,
+                        },
+                        false,
+                    );
+                }
+                if fog_resp.drag_stopped() || (fog_resp.lost_focus() && fog_resp.changed()) {
+                    self.send_throttled(
+                        VizCommand::SetStage {
+                            enabled: None,
+                            width: None,
+                            depth: None,
+                            color: None,
+                            grid_spacing: None,
+                            fog_density: Some(self.local_fog),
+                            commit: true,
+                        },
+                        true,
+                    );
+                }
+
+                ui.separator();
+                ui.toggle_value(&mut self.focus_mode, "Focus 3D")
+                    .on_hover_text("Click/drag on stage to aim the selected fixture(s)");
+                if self.focus_mode {
+                    let cur_3d = match self.plan_state.focus_mode {
+                        FocusMode::Parallel => FocusMode::Parallel,
+                        _ => FocusMode::Point,
+                    };
+                    for mode in [FocusMode::Point, FocusMode::Parallel] {
+                        let tip = match mode {
+                            FocusMode::Point => "All selected fixtures converge on one point",
+                            FocusMode::Parallel => {
+                                "Selected fixtures stay parallel relative to their centroid"
+                            }
+                            FocusMode::Spread => "",
+                        };
+                        if ui
+                            .selectable_label(cur_3d == mode, mode.label())
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            self.plan_state.focus_mode = mode;
+                        }
+                    }
+                    ui.label("Z:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.focus_height_z)
+                            .speed(0.05)
+                            .range(0.0..=4.0)
+                            .suffix(" m"),
+                    );
+                    if ui.button("Floor").clicked() {
+                        self.focus_height_z = 0.0;
+                    }
+                    if ui.button("Face").clicked() {
+                        self.focus_height_z = 1.6;
+                    }
+                }
+            });
+        } else if self.view_mode == ViewMode::Plan2D {
+            ui.horizontal_wrapped(|ui| {
+                let prev_proj = self.plan_settings.projection;
+                for proj in [
+                    PlanProjection::Top,
+                    PlanProjection::Front,
+                    PlanProjection::Side,
+                ] {
+                    ui.selectable_value(
+                        &mut self.plan_settings.projection,
+                        proj,
+                        proj.label(),
+                    );
+                }
+                if self.plan_settings.projection != prev_proj {
+                    self.plan_fit_requested = true;
+                    self.plan_state.ruler = None;
+                }
+                if ui
+                    .button("Fit")
+                    .on_hover_text("Frame stage and all fixtures in view")
+                    .clicked()
+                {
+                    self.plan_fit_requested = true;
+                }
+                ui.separator();
+                ui.selectable_value(&mut self.plan_settings.paper_theme, true, "Paper")
+                    .on_hover_text("Drafting sheet theme");
+                ui.selectable_value(&mut self.plan_settings.paper_theme, false, "Dark")
+                    .on_hover_text("Dark technical theme");
+                ui.separator();
+                ui.menu_button("Display ▾", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Symbols:");
+                        ui.selectable_value(
+                            &mut self.plan_settings.use_gdtf_symbols,
+                            false,
+                            "Schem",
+                        )
+                        .on_hover_text("Normalized schematic symbols");
+                        ui.selectable_value(&mut self.plan_settings.use_gdtf_symbols, true, "GDTF")
+                            .on_hover_text("Real-scale 2D footprints projected from GDTF 3D models");
+                    });
+                    ui.separator();
+                    ui.strong("Labels");
+                    ui.checkbox(&mut self.plan_settings.show_channel, "Channel (#id)");
+                    ui.checkbox(&mut self.plan_settings.show_address, "DMX Address");
+                    ui.checkbox(&mut self.plan_settings.show_gel, "Gel / Color");
+                    ui.checkbox(&mut self.plan_settings.show_z_height, "Trim Height (Z)");
+                    ui.checkbox(&mut self.plan_settings.show_angles, "Rigging Tilt Angle");
+                    ui.separator();
+                    ui.strong("Overlays");
+                    ui.checkbox(&mut self.plan_settings.show_focus_lines, "Focus Vectors");
+                    ui.checkbox(&mut self.plan_settings.show_pipes, "Lighting Pipes");
+                    ui.checkbox(&mut self.plan_settings.show_drapery, "Drapery");
+                    ui.checkbox(&mut self.plan_settings.show_live_fill, "Live DMX Fill");
+                    ui.checkbox(&mut self.plan_settings.show_scenery, "Scenery Wireframe");
+                    ui.checkbox(&mut self.plan_settings.show_summary, "Instrument Summary");
+                    if ui.button("Gel Cut List…").clicked() {
+                        self.plan_state.gel_cut_list_open = true;
+                        ui.close();
+                    }
+                    ui.checkbox(&mut self.plan_settings.show_page_frame, "Page Boundary");
+                });
+                ui.separator();
+                if ui
+                    .button("Underlay…")
+                    .on_hover_text("Import & calibrate PDF / DXF / DWG / PNG / JPG floorplan")
+                    .clicked()
+                {
+                    self.show_nav_panel = true;
+                    self.nav_tab = NavTab::Layers;
+                    self.selected_layer_id = viz_core::LAYER_UNDERLAY.to_string();
+                    self.layer_synced_id = None;
+                }
+                if ui
+                    .button("Export…")
+                    .on_hover_text("Export scaled PDF or SVG lighting plot with title block")
+                    .clicked()
+                {
+                    self.export_dialog_open = true;
+                    self.export_status = None;
+                }
+            });
+
+            // Dedicated contextual sub-bar for Insert / InsertPipe / InsertDrapery / Number / Focus (never clipped)
+            if matches!(
+                self.plan_settings.tool,
+                PlanTool::Insert
+                    | PlanTool::InsertPipe
+                    | PlanTool::InsertDrapery
+                    | PlanTool::Number
+                    | PlanTool::Focus
+                    | PlanTool::Annotate
+            ) {
+                ui.horizontal(|ui| match self.plan_settings.tool {
+                    PlanTool::Insert => {
+                        ui.label("Symbol:");
+                        if !patch.catalog.is_empty() && self.insert_catalog_idx >= patch.catalog.len()
+                        {
+                            self.insert_catalog_idx = 0;
+                        }
+                        let active_entry = patch.catalog.get(self.insert_catalog_idx);
+                        let fixture_models = self.source.fixture_models();
+                        if show_active_symbol_button(
+                            ui,
+                            active_entry,
+                            self.symbol_picker.open,
+                            &mut self.plan_state.footprint_cache,
+                            &fixture_models,
+                            self.model_quality,
+                            self.plan_settings.use_gdtf_symbols,
+                        )
+                        .clicked()
+                        {
+                            self.symbol_picker.open = !self.symbol_picker.open;
+                            ui.ctx().request_repaint();
+                        }
+                        ui.separator();
+                        ui.label("Mode:");
+                        for mode in [InsertMode::Single, InsertMode::Orient, InsertMode::Line] {
+                            let tip = match mode {
+                                InsertMode::Single => "1 click places a single fixture",
+                                InsertMode::Orient => {
+                                    "2 clicks: 1st fixes position, 2nd aims orientation / focus"
+                                }
+                                InsertMode::Line => {
+                                    "2 clicks: distributes N fixtures evenly along a line / pipe"
+                                }
+                            };
+                            if ui
+                                .selectable_label(self.plan_state.insert_mode == mode, mode.label())
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                self.plan_state.insert_mode = mode;
+                                self.plan_state.insert_anchor = None;
+                            }
+                        }
+                        if self.plan_state.insert_mode == InsertMode::Line {
+                            ui.label("Qty:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.plan_state.insert_line_count)
+                                    .speed(0.2)
+                                    .range(2..=32),
+                            );
+                        }
+                        ui.separator();
+                        ui.label("Z:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.insert_height_z)
+                                .speed(0.1)
+                                .range(0.0..=15.0)
+                                .fixed_decimals(1)
+                                .suffix(" m"),
+                        );
+                    }
+                    PlanTool::InsertPipe => {
+                        ui.label("Pipe Mode:");
+                        for mode in [PipeInsertMode::Fixed, PipeInsertMode::Span] {
+                            let tip = match mode {
+                                PipeInsertMode::Fixed => {
+                                    "1 click places a horizontal pipe of fixed length centered on cursor"
+                                }
+                                PipeInsertMode::Span => {
+                                    "2 clicks: 1st fixes one end, 2nd fixes the opposite end"
+                                }
+                            };
+                            if ui
+                                .selectable_label(
+                                    self.plan_state.pipe_insert_mode == mode,
+                                    mode.label(),
+                                )
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                self.plan_state.pipe_insert_mode = mode;
+                                self.plan_state.pipe_insert_anchor = None;
+                            }
+                        }
+                        if self.plan_state.pipe_insert_mode == PipeInsertMode::Fixed {
+                            ui.separator();
+                            ui.label("Length:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.plan_state.pipe_insert_length)
+                                    .speed(0.25)
+                                    .range(1.0..=40.0)
+                                    .fixed_decimals(1)
+                                    .suffix(" m"),
+                            );
+                            ui.label("Angle:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.plan_state.pipe_insert_angle_deg)
+                                    .speed(1.0)
+                                    .range(-180.0..=180.0)
+                                    .fixed_decimals(0)
+                                    .suffix("°"),
+                            );
+                            if ui
+                                .selectable_label(
+                                    self.plan_state.pipe_insert_angle_deg.abs() < 0.5,
+                                    "0°",
+                                )
+                                .on_hover_text("Cour-Jardin (X)")
+                                .clicked()
+                            {
+                                self.plan_state.pipe_insert_angle_deg = 0.0;
+                            }
+                            if ui
+                                .selectable_label(
+                                    (self.plan_state.pipe_insert_angle_deg.abs() - 90.0).abs()
+                                        < 0.5,
+                                    "90°",
+                                )
+                                .on_hover_text("Face-Lointain (Y)")
+                                .clicked()
+                            {
+                                self.plan_state.pipe_insert_angle_deg = 90.0;
+                            }
+                        }
+                        ui.separator();
+                        ui.label("Z:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.insert_height_z)
+                                .speed(0.1)
+                                .range(0.0..=25.0)
+                                .fixed_decimals(1)
+                                .suffix(" m"),
+                        );
+                    }
+                    PlanTool::InsertDrapery => {
+                        ui.label("Type:");
+                        for kind in [
+                            viz_core::DraperyKind::Leg,
+                            viz_core::DraperyKind::Border,
+                            viz_core::DraperyKind::Curtain,
+                            viz_core::DraperyKind::Cyc,
+                            viz_core::DraperyKind::Scrim,
+                        ] {
+                            if ui
+                                .selectable_label(
+                                    self.plan_state.drapery_insert_kind == kind,
+                                    kind.label(),
+                                )
+                                .clicked()
+                            {
+                                self.plan_state.apply_drapery_preset(kind);
+                            }
+                        }
+                        ui.separator();
+                        for mode in [PipeInsertMode::Fixed, PipeInsertMode::Span] {
+                            if ui
+                                .selectable_label(
+                                    self.plan_state.drapery_insert_mode == mode,
+                                    mode.label(),
+                                )
+                                .clicked()
+                            {
+                                self.plan_state.drapery_insert_mode = mode;
+                                self.plan_state.drapery_insert_anchor = None;
+                            }
+                        }
+                        if self.plan_state.drapery_insert_mode == PipeInsertMode::Fixed {
+                            ui.label("L:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.plan_state.drapery_insert_length)
+                                    .speed(0.25)
+                                    .range(0.5..=40.0)
+                                    .fixed_decimals(1)
+                                    .suffix(" m"),
+                            );
+                            ui.label("Ang:");
+                            ui.add(
+                                egui::DragValue::new(
+                                    &mut self.plan_state.drapery_insert_angle_deg,
+                                )
+                                .speed(1.0)
+                                .range(-180.0..=180.0)
+                                .fixed_decimals(0)
+                                .suffix("°"),
+                            );
+                        }
+                        ui.separator();
+                        ui.label("Trim Z:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.drapery_insert_z_top)
+                                .speed(0.1)
+                                .range(0.5..=25.0)
+                                .fixed_decimals(1)
+                                .suffix(" m"),
+                        );
+                        ui.label("Drop:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.drapery_insert_height)
+                                .speed(0.1)
+                                .range(0.2..=25.0)
+                                .fixed_decimals(1)
+                                .suffix(" m"),
+                        );
+                        ui.checkbox(&mut self.plan_state.drapery_insert_pleated, "Pleated");
+                        if self.plan_state.drapery_insert_kind == viz_core::DraperyKind::Leg {
+                            ui.checkbox(
+                                &mut self.plan_state.drapery_insert_mirror_pair,
+                                "Mirror Pair",
+                            )
+                            .on_hover_text("Place symmetric SL & SR leg pair around X = 0");
+                        }
+                        ui.separator();
+                        if ui
+                            .button("Black Box…")
+                            .on_hover_text("Generate a complete legs + borders + backdrop/cyc masking kit")
+                            .clicked()
+                        {
+                            self.black_box_open = true;
+                        }
+                    }
+                    PlanTool::Number => {
+                        ui.label("Next Ch:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.number_next)
+                                .speed(1)
+                                .range(1..=9999),
+                        );
+                        ui.label("Step:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.number_step)
+                                .speed(1)
+                                .range(1..=100),
+                        );
+                        ui.checkbox(&mut self.plan_state.number_skip_occupied, "Skip used");
+                    }
+                    PlanTool::Focus => {
+                        ui.label("Mode:");
+                        for mode in [FocusMode::Point, FocusMode::Parallel, FocusMode::Spread] {
+                            let tip = match mode {
+                                FocusMode::Point => {
+                                    "Click/drag: all selected fixtures converge on one point"
+                                }
+                                FocusMode::Parallel => {
+                                    "Click/drag: selected fixtures stay parallel (ideal for a pipe)"
+                                }
+                                FocusMode::Spread => {
+                                    "2 clicks (start -> end): spread focus points evenly along a line"
+                                }
+                            };
+                            if ui
+                                .selectable_label(self.plan_state.focus_mode == mode, mode.label())
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                self.plan_state.focus_mode = mode;
+                                self.plan_state.focus_spread_anchor = None;
+                            }
+                        }
+                        ui.separator();
+                        ui.label("Focus Z:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.focus_height_z)
+                                .speed(0.05)
+                                .range(0.0..=6.0)
+                                .suffix(" m"),
+                        );
+                        if ui.button("Floor").clicked() {
+                            self.plan_state.focus_height_z = 0.0;
+                        }
+                        if ui.button("Face").clicked() {
+                            self.plan_state.focus_height_z = 1.6;
+                        }
+                        ui.separator();
+                        if ui
+                            .selectable_label(
+                                self.plan_state.focus_create_mode,
+                                "+ New Focus Point",
+                            )
+                            .on_hover_text(
+                                "Click on the 2D plan to place a named Focus Point at Focus Z",
+                            )
+                            .clicked()
+                        {
+                            self.plan_state.focus_create_mode = !self.plan_state.focus_create_mode;
+                            self.plan_state.focus_spread_anchor = None;
+                        }
+                        if !self.selected_fixtures.is_empty() {
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} sel",
+                                    self.selected_fixtures.len()
+                                ))
+                                .small()
+                                .weak(),
+                            );
+                        }
+                    }
+                    PlanTool::Annotate => {
+                        use viz_core::AnnotationKind;
+                        for (idx, kind) in AnnotationKind::ALL.into_iter().enumerate() {
+                            if idx == 7 || idx == 10 {
+                                ui.separator();
+                            }
+                            if ui
+                                .selectable_label(
+                                    self.plan_state.annotate_kind == kind,
+                                    kind.short_label(),
+                                )
+                                .on_hover_text(format!("{} (U: cycle)", kind.full_label()))
+                                .clicked()
+                            {
+                                self.plan_state.annotate_kind = kind;
+                                self.plan_state.annotate_points.clear();
+                            }
+                        }
+                        ui.separator();
+                        let k = self.plan_state.annotate_kind;
+                        if k.uses_offset() {
+                            ui.label("Offset:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.plan_state.annotate_offset)
+                                    .speed(0.05)
+                                    .range(-10.0..=10.0)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                            if ui
+                                .small_button("Flip")
+                                .on_hover_text("Flip dimension offset side (O)")
+                                .clicked()
+                            {
+                                self.plan_state.annotate_offset = -self.plan_state.annotate_offset;
+                            }
+                        } else if k == AnnotationKind::DimRadial {
+                            ui.checkbox(&mut self.plan_state.annotate_diameter, "Ø Diameter")
+                                .on_hover_text("Toggle Radius (R) vs Diameter (Ø) (O)");
+                        } else if k == AnnotationKind::DimElevation
+                            && self.plan_settings.projection == PlanProjection::Top
+                        {
+                            ui.label("Z:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.plan_state.annotate_elevation_z)
+                                    .speed(0.1)
+                                    .range(-10.0..=30.0)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                        }
+                        if matches!(
+                            k,
+                            AnnotationKind::CenterLine
+                                | AnnotationKind::PlasterLine
+                                | AnnotationKind::RefMarker
+                                | AnnotationKind::Callout
+                                | AnnotationKind::Note
+                        ) {
+                            ui.label("Text:");
+                            let hint = match k {
+                                AnnotationKind::CenterLine => "CL",
+                                AnnotationKind::PlasterLine => "PL",
+                                AnnotationKind::RefMarker => "A-A",
+                                _ => "Note…",
+                            };
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.plan_state.annotate_text)
+                                    .hint_text(hint)
+                                    .desired_width(110.0),
+                            );
+                        }
+                    }
+                    _ => {}
+                });
+            }
+        } else {
+            ui.horizontal(|ui| {
+                ui.label("Universes:");
+                let universes = self.source.universes();
+                if universes.is_empty() {
+                    ui.label("none");
+                }
+                for u in universes {
+                    ui.selectable_value(&mut self.selected_universe, u, u.to_string());
+                }
+            });
+        }
+    }
+}

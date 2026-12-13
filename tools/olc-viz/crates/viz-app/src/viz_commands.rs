@@ -1,0 +1,517 @@
+//! Throttled OLC ZMQ command helpers and fixture actions.
+
+use super::*;
+
+impl VizApp {
+    pub(crate) fn clear_object_selection(&mut self) {
+        self.selected_pipe_uid = None;
+        self.pipe_synced_uid = None;
+        self.selected_drapery_uid = None;
+        self.drapery_synced_uid = None;
+        self.selected_focus_point_uid = None;
+        self.fp_synced_uid = None;
+        self.selected_annotation_uid = None;
+        self.ann_synced_uid = None;
+    }
+
+    pub(crate) fn send_fixture_focus_link(
+        &mut self,
+        f: &viz_core::Fixture,
+        focus_point_uid: String,
+        focus_pos: Option<[f32; 3]>,
+    ) {
+        self.source
+            .apply_fixture_focus_link_local(&f.id, &focus_point_uid, focus_pos);
+        if let Some(ch) = f.channel {
+            self.source.send_command(VizCommand::Set3D {
+                device_id: ch,
+                position: None,
+                focus_point: focus_pos,
+                focus_point_uid: Some(focus_point_uid),
+                orientation: None,
+                beam_angle: None,
+                beam_ratio: None,
+                beam_rotation: None,
+                shutters: None,
+                gel: None,
+                layer: None,
+                commit: true,
+            });
+        } else if let Some(uid) = f.plot_uid() {
+            self.source.send_command(VizCommand::PlotUpdate {
+                uid: uid.to_string(),
+                position: None,
+                focus_point: focus_pos,
+                focus_point_uid: Some(focus_point_uid),
+                orientation: None,
+                beam_angle: None,
+                beam_ratio: None,
+                beam_rotation: None,
+                shutters: None,
+                label: None,
+                gel: None,
+                manufacturer: None,
+                model: None,
+                mode: None,
+                layer: None,
+                commit: true,
+            });
+        }
+    }
+
+    pub(crate) fn batch_throttle_ok(&mut self, commit: bool) -> bool {
+        let now = Instant::now();
+        if !commit && now.duration_since(self.last_cmd_sent) < Duration::from_millis(33) {
+            return false;
+        }
+        self.last_cmd_sent = now;
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_fixture_update_raw(
+        &self,
+        f: &viz_core::Fixture,
+        position: Option<[f32; 3]>,
+        focus_point: Option<[f32; 3]>,
+        orientation: Option<[f32; 3]>,
+        beam_angle: Option<f32>,
+        beam_ratio: Option<f32>,
+        beam_rotation: Option<f32>,
+        shutters: Option<Shutters>,
+        commit: bool,
+    ) {
+        if let Some(ch) = f.channel {
+            self.source.send_command(VizCommand::Set3D {
+                device_id: ch,
+                position,
+                focus_point,
+                focus_point_uid: None,
+                orientation,
+                beam_angle,
+                beam_ratio,
+                beam_rotation,
+                shutters,
+                gel: None,
+                layer: None,
+                commit,
+            });
+        } else if let Some(uid) = f.plot_uid() {
+            self.source.send_command(VizCommand::PlotUpdate {
+                uid: uid.to_string(),
+                position,
+                focus_point,
+                focus_point_uid: None,
+                orientation,
+                beam_angle,
+                beam_ratio,
+                beam_rotation,
+                shutters,
+                label: None,
+                gel: None,
+                manufacturer: None,
+                model: None,
+                mode: None,
+                layer: None,
+                commit,
+            });
+        }
+    }
+
+    pub(crate) fn send_z_batch(&mut self, fixtures: &[viz_core::Fixture], z: f32, commit: bool) {
+        if fixtures.is_empty() || !self.batch_throttle_ok(commit) {
+            return;
+        }
+        for f in fixtures {
+            let pos = [f.position.x, f.position.y, z];
+            self.send_fixture_update_raw(
+                f,
+                Some(pos),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                commit,
+            );
+        }
+    }
+
+    pub(crate) fn send_focus_batch(
+        &mut self,
+        patch: &viz_core::Patch,
+        updates: &[(String, [f32; 3])],
+        commit: bool,
+    ) {
+        if updates.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        if !commit && now.duration_since(self.last_cmd_sent) < Duration::from_millis(33) {
+            return;
+        }
+        self.last_cmd_sent = now;
+        for (fixture_id, target) in updates {
+            if let Some(f) = patch.fixtures.iter().find(|f| &f.id == fixture_id) {
+                if let Some(ch) = f.channel {
+                    self.source.send_command(VizCommand::SetFocus {
+                        device_id: ch,
+                        target: *target,
+                        commit,
+                    });
+                } else if let Some(uid) = f.plot_uid() {
+                    self.source.send_command(VizCommand::PlotUpdate {
+                        uid: uid.to_string(),
+                        position: None,
+                        focus_point: Some(*target),
+                        focus_point_uid: None,
+                        orientation: None,
+                        beam_angle: None,
+                        beam_ratio: None,
+                        beam_rotation: None,
+                        shutters: None,
+                        label: None,
+                        gel: None,
+                        manufacturer: None,
+                        model: None,
+                        mode: None,
+                        layer: None,
+                        commit,
+                    });
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_fixture_transform(
+        &mut self,
+        f: &viz_core::Fixture,
+        position: Option<[f32; 3]>,
+        focus_point: Option<[f32; 3]>,
+        orientation: Option<[f32; 3]>,
+        beam_angle: Option<f32>,
+        beam_ratio: Option<f32>,
+        beam_rotation: Option<f32>,
+        commit: bool,
+    ) {
+        if let Some(ch) = f.channel {
+            if let (None, Some(target), None, None, None, None) = (
+                position,
+                focus_point,
+                orientation,
+                beam_angle,
+                beam_ratio,
+                beam_rotation,
+            ) {
+                self.send_throttled(
+                    VizCommand::SetFocus {
+                        device_id: ch,
+                        target,
+                        commit,
+                    },
+                    commit,
+                );
+            } else {
+                self.send_throttled(
+                    VizCommand::Set3D {
+                        device_id: ch,
+                        position,
+                        focus_point,
+                        focus_point_uid: None,
+                        orientation,
+                        beam_angle,
+                        beam_ratio,
+                        beam_rotation,
+                        shutters: None,
+                        gel: None,
+                        layer: None,
+                        commit,
+                    },
+                    commit,
+                );
+            }
+        } else if let Some(uid) = f.plot_uid() {
+            self.send_throttled(
+                VizCommand::PlotUpdate {
+                    uid: uid.to_string(),
+                    position,
+                    focus_point,
+                    focus_point_uid: None,
+                    orientation,
+                    beam_angle,
+                    beam_ratio,
+                    beam_rotation,
+                    shutters: None,
+                    label: None,
+                    gel: None,
+                    manufacturer: None,
+                    model: None,
+                    mode: None,
+                    layer: None,
+                    commit,
+                },
+                commit,
+            );
+        }
+    }
+
+    pub(crate) fn send_fixture_shutters(
+        &mut self,
+        f: &viz_core::Fixture,
+        shutters: Shutters,
+        commit: bool,
+    ) {
+        if let Some(ch) = f.channel {
+            self.send_throttled(
+                VizCommand::Set3D {
+                    device_id: ch,
+                    position: None,
+                    focus_point: None,
+                    focus_point_uid: None,
+                    orientation: None,
+                    beam_angle: None,
+                    beam_ratio: None,
+                    beam_rotation: None,
+                    shutters: Some(shutters),
+                    gel: None,
+                    layer: None,
+                    commit,
+                },
+                commit,
+            );
+        } else if let Some(uid) = f.plot_uid() {
+            self.send_throttled(
+                VizCommand::PlotUpdate {
+                    uid: uid.to_string(),
+                    position: None,
+                    focus_point: None,
+                    focus_point_uid: None,
+                    orientation: None,
+                    beam_angle: None,
+                    beam_ratio: None,
+                    beam_rotation: None,
+                    shutters: Some(shutters),
+                    label: None,
+                    gel: None,
+                    manufacturer: None,
+                    model: None,
+                    mode: None,
+                    layer: None,
+                    commit,
+                },
+                commit,
+            );
+        }
+    }
+
+    pub(crate) fn send_fixture_gel(&mut self, f: &viz_core::Fixture, gel: String) {
+        if let Some(ch) = f.channel {
+            self.source.send_command(VizCommand::Set3D {
+                device_id: ch,
+                position: None,
+                focus_point: None,
+                focus_point_uid: None,
+                orientation: None,
+                beam_angle: None,
+                beam_ratio: None,
+                beam_rotation: None,
+                shutters: None,
+                gel: Some(gel),
+                layer: None,
+                commit: true,
+            });
+        } else if let Some(uid) = f.plot_uid() {
+            self.source.send_command(VizCommand::PlotUpdate {
+                uid: uid.to_string(),
+                position: None,
+                focus_point: None,
+                focus_point_uid: None,
+                orientation: None,
+                beam_angle: None,
+                beam_ratio: None,
+                beam_rotation: None,
+                shutters: None,
+                label: None,
+                gel: Some(gel),
+                manufacturer: None,
+                model: None,
+                mode: None,
+                layer: None,
+                commit: true,
+            });
+        }
+    }
+
+    pub(crate) fn send_fixture_layer(&self, f: &viz_core::Fixture, layer: String) {
+        self.source.apply_fixture_layer_local(&f.id, &layer);
+        if let Some(ch) = f.channel {
+            self.source.send_command(VizCommand::Set3D {
+                device_id: ch,
+                position: None,
+                focus_point: None,
+                focus_point_uid: None,
+                orientation: None,
+                beam_angle: None,
+                beam_ratio: None,
+                beam_rotation: None,
+                shutters: None,
+                gel: None,
+                layer: Some(layer),
+                commit: true,
+            });
+        } else if let Some(uid) = f.plot_uid() {
+            self.source.send_command(VizCommand::PlotUpdate {
+                uid: uid.to_string(),
+                position: None,
+                focus_point: None,
+                focus_point_uid: None,
+                orientation: None,
+                beam_angle: None,
+                beam_ratio: None,
+                beam_rotation: None,
+                shutters: None,
+                label: None,
+                gel: None,
+                manufacturer: None,
+                model: None,
+                mode: None,
+                layer: Some(layer),
+                commit: true,
+            });
+        }
+    }
+
+    pub(crate) fn upsert_layer(&self, layer: viz_core::PlanLayer) {
+        self.source.apply_layer_local(layer.clone());
+        self.source.send_command(VizCommand::LayerUpsert { layer });
+    }
+
+    pub(crate) fn delete_layer(&mut self, id: &str) {
+        self.source.apply_layer_delete_local(id);
+        self.source
+            .send_command(VizCommand::LayerDelete { id: id.to_string() });
+        if self.plan_settings.active_layer == id {
+            self.plan_settings.active_layer = viz_core::LAYER_LIGHTING.to_string();
+        }
+        if self.selected_layer_id == id {
+            self.selected_layer_id = viz_core::LAYER_LIGHTING.to_string();
+            self.layer_synced_id = None;
+        }
+    }
+
+    pub(crate) fn set_underlay(&self, underlay: Option<viz_core::PlanUnderlay>) {
+        self.source.apply_underlay_local(underlay.clone());
+        self.source.send_command(VizCommand::UnderlaySet { underlay });
+    }
+
+    pub(crate) fn open_underlay_file_picker(&mut self) {
+        if self.underlay_pick_rx.is_some() {
+            return;
+        }
+        let initial_dir = self.export_last_dir.clone();
+        let (tx, rx) = mpsc::channel();
+        self.underlay_pick_rx = Some(rx);
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new()
+                .set_title("Import Floorplan Underlay (PDF / DXF / DWG / PNG / JPG)")
+                .add_filter("Floorplans", &["pdf", "dxf", "dwg", "png", "jpg", "jpeg"]);
+            if let Some(dir) = initial_dir {
+                dialog = dialog.set_directory(dir);
+            }
+            let _ = tx.send(dialog.pick_file());
+        });
+    }
+
+    pub(crate) fn active_layer_for_new_fixture(&self) -> Option<String> {
+        let id = self.plan_settings.active_layer.as_str();
+        if matches!(
+            id,
+            "" | viz_core::LAYER_LIGHTING
+                | viz_core::LAYER_UNDERLAY
+                | viz_core::LAYER_STAGE
+                | viz_core::LAYER_SCENERY
+                | viz_core::LAYER_RIGGING
+                | viz_core::LAYER_ANNOTATIONS
+        ) {
+            None
+        } else {
+            Some(id.to_string())
+        }
+    }
+
+    pub(crate) fn duplicate_fixture_as_plot(&mut self, f: &viz_core::Fixture) {
+        let mfr = if f.model.is_empty() {
+            "Generic".to_string()
+        } else {
+            self.source
+                .patch()
+                .catalog
+                .iter()
+                .find(|c| c.model == f.model)
+                .map(|c| c.manufacturer.clone())
+                .unwrap_or_else(|| "Generic".to_string())
+        };
+        let model = if f.model.is_empty() {
+            "Dimmer".to_string()
+        } else {
+            f.model.clone()
+        };
+        self.source.send_command(VizCommand::PlotAdd {
+            manufacturer: mfr,
+            model,
+            mode: f.mode.clone(),
+            label: Some(f.name.clone()),
+            position: [f.position.x + 0.5, f.position.y, f.position.z],
+            focus_point: Some([f.focus_point.x + 0.5, f.focus_point.y, f.focus_point.z]),
+            focus_point_uid: None,
+            orientation: Some([f.orientation.yaw, f.orientation.pitch, f.orientation.roll]),
+            beam_angle: Some(f.beam_angle),
+            beam_ratio: Some(f.beam_ratio),
+            beam_rotation: Some(f.beam_rotation),
+            gel: (!f.gel.is_empty()).then(|| f.gel.clone()),
+            layer: (!f.layer.is_empty()).then(|| f.layer.clone()),
+        });
+    }
+
+    pub(crate) fn mirror_fixture_x_as_plot(&mut self, f: &viz_core::Fixture) {
+        let mfr = if f.model.is_empty() {
+            "Generic".to_string()
+        } else {
+            self.source
+                .patch()
+                .catalog
+                .iter()
+                .find(|c| c.model == f.model)
+                .map(|c| c.manufacturer.clone())
+                .unwrap_or_else(|| "Generic".to_string())
+        };
+        let model = if f.model.is_empty() {
+            "Dimmer".to_string()
+        } else {
+            f.model.clone()
+        };
+        let (m_pos, m_focus, m_ori, m_rot) = mirror_x_transform(
+            [f.position.x, f.position.y, f.position.z],
+            [f.focus_point.x, f.focus_point.y, f.focus_point.z],
+            [f.orientation.yaw, f.orientation.pitch, f.orientation.roll],
+            f.beam_rotation,
+        );
+        self.source.send_command(VizCommand::PlotAdd {
+            manufacturer: mfr,
+            model,
+            mode: f.mode.clone(),
+            label: Some(f.name.clone()),
+            position: m_pos,
+            focus_point: Some(m_focus),
+            focus_point_uid: None,
+            orientation: Some(m_ori),
+            beam_angle: Some(f.beam_angle),
+            beam_ratio: Some(f.beam_ratio),
+            beam_rotation: Some(m_rot),
+            gel: (!f.gel.is_empty()).then(|| f.gel.clone()),
+            layer: (!f.layer.is_empty()).then(|| f.layer.clone()),
+        });
+    }
+}

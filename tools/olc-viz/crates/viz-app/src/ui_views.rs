@@ -1,0 +1,1062 @@
+//! Main 3D Stage, 2D Plan, and DMX Grid views.
+
+use super::*;
+
+impl VizApp {
+    pub(crate) fn stage_3d(&mut self, ui: &mut egui::Ui) {
+        let patch = self.source.patch();
+        let mut stage = patch.stage.clone();
+        stage.fog_density = self.local_fog;
+        stage.enabled = self.local_stage_enabled;
+        let mut resolved_vec = evaluate_fixtures(
+            &patch,
+            self.start_time.elapsed().as_secs_f32(),
+            |u| self.source.universe(u),
+        );
+        // Atmospheric DMX machines (Fogger / Hazer) dynamically contribute to 3D stage haze
+        let dmx_fog = resolved_vec
+            .iter()
+            .map(|rf| rf.fog_output)
+            .fold(0.0f32, f32::max);
+        stage.fog_density = (self.local_fog + dmx_fog * 0.75).clamp(0.0, 1.0);
+
+        // Step smooth ViewCube camera transition if active
+        if let Some(tr) = self.camera_transition {
+            let dt = ui.input(|i| i.stable_dt);
+            if tr.step(&mut self.camera, dt) {
+                self.camera_transition = None;
+            }
+        }
+
+        let avail = ui.available_size();
+        let (rect, response) = ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
+        let aspect = (rect.width() / rect.height().max(1.0)).max(0.1);
+        let vp = self.camera.view_proj(aspect);
+
+        let on_viewcube = ui
+            .input(|i| i.pointer.hover_pos().or(i.pointer.interact_pos()))
+            .is_some_and(|p| viewcube::viewcube_bounds(rect).contains(p));
+
+        // Cancel smooth camera transition if user manually drags/orbits the viewport
+        if !on_viewcube && response.dragged() {
+            self.camera_transition = None;
+        }
+
+        // Keyboard shortcuts in 3D view (Ctrl+A select all, Esc clear)
+        if !ui.ctx().egui_wants_keyboard_input() {
+            let (esc_pressed, select_all) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::Escape),
+                    i.modifiers.command && i.key_pressed(egui::Key::A),
+                )
+            });
+            if esc_pressed {
+                self.selected_fixtures.clear();
+                self.clear_object_selection();
+                self.focus_preview.clear();
+            } else if select_all {
+                self.clear_object_selection();
+                self.selected_fixtures = patch.fixtures.iter().map(|f| f.id.clone()).collect();
+            }
+        }
+        let multi_mod = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+
+        // 3D interactions: Focus 3D when active with selected fixture(s), otherwise camera / selection
+        let focus_selected: Vec<(String, [f32; 3])> = if self.focus_mode {
+            self.selected_fixtures
+                .iter()
+                .filter_map(|sel| {
+                    patch
+                        .fixtures
+                        .iter()
+                        .find(|f| f.id == *sel)
+                        .map(|f| (f.id.clone(), [f.position.x, f.position.y, f.position.z]))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let pick_3d_fixture = |pos: egui::Pos2| -> Option<String> {
+            let mut best: Option<(String, f32)> = None;
+            for f in &resolved_vec {
+                if let Some(sp) = project_world_to_screen(vp, f.position, rect) {
+                    let d = sp.distance(pos);
+                    if d < 24.0 && best.as_ref().is_none_or(|(_, bd)| d < *bd) {
+                        best = Some((f.id.clone(), d));
+                    }
+                }
+            }
+            best.map(|(id, _)| id)
+        };
+
+        if !focus_selected.is_empty() {
+            let mode_3d = match self.plan_state.focus_mode {
+                FocusMode::Parallel => FocusMode::Parallel,
+                _ => FocusMode::Point,
+            };
+            let pointer_pos = response.interact_pointer_pos();
+            if response.clicked_by(egui::PointerButton::Primary) && multi_mod {
+                if let Some(id) = pointer_pos.and_then(pick_3d_fixture) {
+                    if let Some(i) = self.selected_fixtures.iter().position(|s| s == &id) {
+                        self.selected_fixtures.remove(i);
+                    } else {
+                        self.selected_fixtures.push(id);
+                    }
+                }
+            } else if response.dragged_by(egui::PointerButton::Primary) {
+                if let Some(pos) = pointer_pos {
+                    if let Some((orig, dir)) = self.camera.screen_ray(pos, rect) {
+                        if let Some(hit) = ray_plane_z(orig, dir, self.focus_height_z) {
+                            let updates =
+                                compute_multi_focus_targets(&focus_selected, mode_3d, hit, None);
+                            self.focus_preview = updates.clone();
+                            self.send_focus_batch(&patch, &updates, false);
+                        }
+                    }
+                }
+            } else if response.drag_stopped_by(egui::PointerButton::Primary)
+                || response.clicked_by(egui::PointerButton::Primary)
+            {
+                if let Some(pos) = pointer_pos {
+                    if let Some((orig, dir)) = self.camera.screen_ray(pos, rect) {
+                        if let Some(hit) = ray_plane_z(orig, dir, self.focus_height_z) {
+                            let updates =
+                                compute_multi_focus_targets(&focus_selected, mode_3d, hit, None);
+                            self.focus_preview = updates.clone();
+                            self.send_focus_batch(&patch, &updates, true);
+                        }
+                    }
+                }
+            }
+
+            if response.dragged_by(egui::PointerButton::Secondary) {
+                let d = response.drag_delta();
+                if ui.input(|i| i.modifiers.shift) {
+                    self.camera.pan([d.x, d.y]);
+                } else {
+                    self.camera.orbit([d.x, d.y]);
+                }
+            } else if response.dragged_by(egui::PointerButton::Middle) {
+                let d = response.drag_delta();
+                self.camera.pan([d.x, d.y]);
+            }
+        } else if !on_viewcube {
+            if response.clicked_by(egui::PointerButton::Primary) {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let picked = pick_3d_fixture(pos);
+                    if multi_mod {
+                        if let Some(id) = picked {
+                            if let Some(i) = self.selected_fixtures.iter().position(|s| s == &id) {
+                                self.selected_fixtures.remove(i);
+                            } else {
+                                self.selected_fixtures.push(id);
+                            }
+                        }
+                    } else {
+                        self.selected_fixtures.clear();
+                        if let Some(id) = picked {
+                            self.selected_fixtures.push(id);
+                        }
+                    }
+                }
+            }
+            if response.dragged_by(egui::PointerButton::Primary) {
+                let d = response.drag_delta();
+                if ui.input(|i| i.modifiers.shift) {
+                    self.camera.pan([d.x, d.y]);
+                } else {
+                    self.camera.orbit([d.x, d.y]);
+                }
+            } else if response.dragged_by(egui::PointerButton::Middle)
+                || response.dragged_by(egui::PointerButton::Secondary)
+            {
+                let d = response.drag_delta();
+                self.camera.pan([d.x, d.y]);
+            }
+        }
+
+        if response.hovered() {
+            let (scroll, zoom_delta, modifiers) =
+                ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers));
+            if (zoom_delta - 1.0).abs() > 1e-4 {
+                self.camera.zoom_scale(zoom_delta);
+            } else if scroll.length_sq() > 1e-4 {
+                if modifiers.shift {
+                    self.camera.pan([scroll.x, scroll.y]);
+                } else if modifiers.ctrl || modifiers.command {
+                    self.camera.zoom(scroll.y);
+                } else if self.nav_mode == NavMode::Touchpad {
+                    self.camera.orbit([scroll.x, scroll.y]);
+                } else if scroll.y.abs() > 0.01 {
+                    self.camera.zoom(scroll.y);
+                }
+            }
+        }
+
+        // Apply live Focus 3D preview & worklight beams so the user can aim any selected
+        // fixture (patched or plot-only) even when DMX dimmer/shutter/RGB is at zero.
+        for rf in &mut resolved_vec {
+            if let Some((_, target)) = self.focus_preview.iter().find(|(id, _)| id == &rf.id) {
+                rf.focus_point = *target;
+                let dx = target[0] - rf.position[0];
+                let dy = target[1] - rf.position[1];
+                let dz = target[2] - rf.position[2];
+                let len = (dx * dx + dy * dy + dz * dz).sqrt();
+                if len > 1e-4 {
+                    rf.direction = [dx / len, dy / len, dz / len];
+                }
+            }
+            if !matches!(rf.shape, FixtureShape::Fogger | FixtureShape::Hazer)
+                && self.selected_fixtures.iter().any(|s| s == &rf.id)
+            {
+                if self.focus_mode {
+                    rf.intensity = rf.intensity.max(0.65);
+                    if rf.color[0].max(rf.color[1]).max(rf.color[2]) < 0.05 {
+                        rf.color = [1.0, 0.96, 0.88];
+                    }
+                } else if rf.channel_id.is_none() {
+                    rf.intensity = rf.intensity.max(0.35);
+                }
+            }
+        }
+        if self.focus_mode && !self.selected_fixtures.is_empty() {
+            stage.fog_density = stage.fog_density.max(0.25);
+        }
+        let resolved = Arc::new(resolved_vec);
+
+        let selected_channel = self
+            .selected_fixtures
+            .last()
+            .and_then(|sel| patch.fixtures.iter().find(|f| f.id == *sel))
+            .and_then(|f| f.channel);
+        let raw_scenery = self.source.scenery();
+        let scenery_master_st = patch.resolve_layer(
+            viz_core::LAYER_SCENERY,
+            &self.plan_settings.active_layer,
+            self.plan_settings.layer_options,
+        );
+        let include_mvr = self.show_scenery && scenery_master_st.visible;
+        let visible_draperies: Vec<&viz_core::Drapery> = if self.plan_settings.show_drapery {
+            patch
+                .draperies
+                .iter()
+                .filter(|d| {
+                    patch
+                        .resolve_layer(
+                            d.effective_layer(),
+                            &self.plan_settings.active_layer,
+                            self.plan_settings.layer_options,
+                        )
+                        .visible
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let filtered_scenery = if !include_mvr && visible_draperies.is_empty() {
+            let empty_key = 0u64;
+            match &self.scenery_3d_cache {
+                Some((k, cached)) if *k == empty_key => Arc::clone(cached),
+                _ => {
+                    let empty = Arc::new(Vec::new());
+                    self.scenery_3d_cache = Some((empty_key, Arc::clone(&empty)));
+                    empty
+                }
+            }
+        } else {
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            include_mvr.hash(&mut h);
+            (Arc::as_ptr(&raw_scenery) as usize).hash(&mut h);
+            raw_scenery.len().hash(&mut h);
+            let mut all_mvr_visible = include_mvr;
+            if include_mvr {
+                for m in raw_scenery.iter() {
+                    let lid = m.effective_layer();
+                    let vis = if lid == viz_core::LAYER_SCENERY {
+                        true
+                    } else {
+                        patch
+                            .resolve_layer(
+                                lid,
+                                &self.plan_settings.active_layer,
+                                self.plan_settings.layer_options,
+                            )
+                            .visible
+                    };
+                    vis.hash(&mut h);
+                    if !vis {
+                        all_mvr_visible = false;
+                    }
+                }
+            }
+            visible_draperies.len().hash(&mut h);
+            for d in &visible_draperies {
+                d.uid.hash(&mut h);
+                d.kind.hash(&mut h);
+                d.x1.to_bits().hash(&mut h);
+                d.y1.to_bits().hash(&mut h);
+                d.x2.to_bits().hash(&mut h);
+                d.y2.to_bits().hash(&mut h);
+                d.z_top.to_bits().hash(&mut h);
+                d.height.to_bits().hash(&mut h);
+                d.pleated.hash(&mut h);
+                d.pleat_depth.to_bits().hash(&mut h);
+                d.opening.to_bits().hash(&mut h);
+                d.color.hash(&mut h);
+                d.opacity.to_bits().hash(&mut h);
+            }
+            if all_mvr_visible && visible_draperies.is_empty() {
+                self.scenery_3d_cache = None;
+                raw_scenery
+            } else {
+                let key = h.finish().max(1);
+                match &self.scenery_3d_cache {
+                    Some((k, cached)) if *k == key => Arc::clone(cached),
+                    _ => {
+                        let mut kept: Vec<viz_core::SceneryMesh> = if include_mvr {
+                            raw_scenery
+                                .iter()
+                                .filter(|m| {
+                                    let lid = m.effective_layer();
+                                    lid == viz_core::LAYER_SCENERY
+                                        || patch
+                                            .resolve_layer(
+                                                lid,
+                                                &self.plan_settings.active_layer,
+                                                self.plan_settings.layer_options,
+                                            )
+                                            .visible
+                                })
+                                .cloned()
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        for d in &visible_draperies {
+                            kept.push(viz_render::mesh::build_drapery_mesh(d));
+                        }
+                        let arc = Arc::new(kept);
+                        self.scenery_3d_cache = Some((key, Arc::clone(&arc)));
+                        arc
+                    }
+                }
+            }
+        };
+        let has_3d_scenery = !filtered_scenery.is_empty();
+        let scene = RenderScene {
+            camera: self.camera.clone(),
+            stage,
+            fixtures: resolved.clone(),
+            selected_channel,
+            aspect,
+            gobo_images: self.source.gobo_images(),
+            scenery: filtered_scenery,
+            show_scenery: has_3d_scenery,
+            fixture_models: self.source.fixture_models(),
+            model_quality: self.model_quality,
+            pipes: Arc::new(all_3d_pipes(&patch)),
+            shadow_quality: self.shadow_quality,
+        };
+        ui.painter().add(paint_callback(rect, scene));
+
+        let painter = ui.painter_at(rect);
+        if self.show_labels {
+            for f in resolved.iter() {
+                let pos = [f.position[0], f.position[1], f.position[2] + 0.35];
+                if let Some(sp) = project_world_to_screen(vp, pos, rect) {
+                    let is_sel = self.selected_fixtures.iter().any(|s| s == &f.id);
+                    let color = if is_sel {
+                        egui::Color32::from_rgb(130, 195, 255)
+                    } else if f.channel_id.is_none() {
+                        egui::Color32::from_rgb(120, 200, 215)
+                    } else {
+                        egui::Color32::from_gray(220)
+                    };
+                    let lbl = match f.channel_id {
+                        Some(ch) => format!("#{ch}"),
+                        None => f.name.clone(),
+                    };
+                    painter.text(
+                        sp,
+                        egui::Align2::CENTER_BOTTOM,
+                        lbl,
+                        egui::FontId::monospace(11.0),
+                        color,
+                    );
+                }
+            }
+            for fp in &patch.focus_points {
+                if let Some(sp) = project_world_to_screen(vp, fp.pos(), rect) {
+                    let rgb = viz_render::math::parse_hex_color(&fp.color);
+                    let col = egui::Color32::from_rgb(
+                        (rgb[0] * 255.0) as u8,
+                        (rgb[1] * 255.0) as u8,
+                        (rgb[2] * 255.0) as u8,
+                    );
+                    let st = egui::Stroke::new(1.4, col);
+                    painter.circle_stroke(sp, 6.0, st);
+                    painter.line_segment(
+                        [sp + egui::vec2(-8.0, 0.0), sp + egui::vec2(8.0, 0.0)],
+                        st,
+                    );
+                    painter.line_segment(
+                        [sp + egui::vec2(0.0, -8.0), sp + egui::vec2(0.0, 8.0)],
+                        st,
+                    );
+                    painter.text(
+                        sp + egui::vec2(0.0, -9.0),
+                        egui::Align2::CENTER_BOTTOM,
+                        &fp.name,
+                        egui::FontId::proportional(10.5),
+                        col,
+                    );
+                }
+            }
+        }
+
+        // Visual markers for all selected fixtures' focus targets
+        let multi_sel = self.selected_fixtures.len() > 1;
+        for sel_id in &self.selected_fixtures {
+            if let Some(f) = resolved.iter().find(|f| f.id == *sel_id) {
+                let target = self
+                    .focus_preview
+                    .iter()
+                    .find(|(id, _)| id == sel_id)
+                    .map(|(_, p)| *p)
+                    .unwrap_or(f.focus_point);
+                if let (Some(p_src), Some(p_tgt)) = (
+                    project_world_to_screen(vp, f.position, rect),
+                    project_world_to_screen(vp, target, rect),
+                ) {
+                    let accent = egui::Color32::from_rgb(255, 200, 80);
+                    painter.line_segment([p_src, p_tgt], egui::Stroke::new(1.5, accent));
+                    painter.circle_stroke(p_tgt, 6.0, egui::Stroke::new(1.8, accent));
+                    if !multi_sel || self.selected_fixtures.last() == Some(sel_id) {
+                        painter.text(
+                            p_tgt + egui::vec2(10.0, -8.0),
+                            egui::Align2::LEFT_BOTTOM,
+                            format!("({:.2}, {:.2}, {:.2})", target[0], target[1], target[2]),
+                            egui::FontId::monospace(10.5),
+                            accent,
+                        );
+                    }
+                }
+            }
+        }
+        // Interactive 3D ViewCube overlay (top-right corner)
+        viewcube::show_viewcube(ui, rect, &mut self.camera, &mut self.camera_transition);
+    }
+
+    pub(crate) fn plan_2d(&mut self, ui: &mut egui::Ui) {
+        self.plan_settings.page_paper = self.export_paper;
+        self.plan_settings.page_scale_denom = match self.export_scale {
+            ExportScale::Auto => None,
+            ExportScale::Fixed(d) => Some(d),
+        };
+        let patch = self.source.patch();
+        // Poll async file picker for underlay import
+        if let Some(rx) = &self.underlay_pick_rx {
+            if let Ok(picked) = rx.try_recv() {
+                self.underlay_pick_rx = None;
+                if let Some(path) = picked {
+                    if let Some(parent) = path.parent() {
+                        self.export_last_dir = Some(parent.to_path_buf());
+                    }
+                    let path_str = path.to_string_lossy().into_owned();
+                    let is_vec = is_cad_vector_path(&path_str);
+                    let ul = viz_core::PlanUnderlay {
+                        path: path_str,
+                        page: 1,
+                        dpi: 200,
+                        origin: [0.0, 0.0],
+                        scale_x: if is_vec { 1.0 } else { 0.01 },
+                        scale_y: if is_vec { 1.0 } else { 0.01 },
+                        rotation_deg: 0.0,
+                        invert: !is_vec && !self.plan_settings.paper_theme,
+                        grayscale: !is_vec,
+                        hidden_dxf_layers: Vec::new(),
+                    };
+                    self.underlay_auto_fit_pending = true;
+                    self.set_underlay(Some(ul));
+                }
+            }
+        }
+        // Sync underlay texture / vector cache with current patch config
+        if let Some(info) = self.underlay_rt.sync(ui.ctx(), patch.underlay.as_ref()) {
+            if self.underlay_auto_fit_pending {
+                self.underlay_auto_fit_pending = false;
+                if let Some(mut ul) = patch.underlay.clone() {
+                    let s = match info {
+                        UnderlayLoadInfo::Raster { width, .. } => {
+                            initial_scale_for_stage(width, patch.stage.width)
+                        }
+                        UnderlayLoadInfo::Vector {
+                            meters_per_unit,
+                            default_hidden_layers,
+                        } => {
+                            ul.hidden_dxf_layers = default_hidden_layers;
+                            meters_per_unit
+                        }
+                    };
+                    ul.scale_x = s;
+                    ul.scale_y = s;
+                    self.set_underlay(Some(ul));
+                }
+            }
+        }
+        let patch = self.source.patch();
+        let dxf_gpu_cache = patch.underlay.as_ref().and_then(|ul| {
+            let base_ink = if ul.invert {
+                if self.plan_settings.paper_theme {
+                    egui::Color32::from_rgb(195, 200, 210)
+                } else {
+                    egui::Color32::from_rgb(45, 50, 58)
+                }
+            } else if self.plan_settings.paper_theme {
+                egui::Color32::from_rgb(70, 74, 82)
+            } else {
+                egui::Color32::from_rgb(150, 158, 175)
+            };
+            self.underlay_rt
+                .sync_dxf_display_list(ul, self.plan_settings.paper_theme, base_ink)
+        });
+        let underlay_tex = self.underlay_rt.texture.as_ref().and_then(|t| {
+            self.underlay_rt
+                .image_size()
+                .map(|(w, h)| (t.id(), [w, h]))
+        });
+        let underlay_dxf = self.underlay_rt.dxf_plan();
+        let scenery = self.source.scenery();
+        let fixture_models = self.source.fixture_models();
+        let resolved = if self.plan_settings.show_live_fill {
+            evaluate_fixtures(
+                &patch,
+                self.start_time.elapsed().as_secs_f32(),
+                |u| self.source.universe(u),
+            )
+        } else {
+            Vec::new()
+        };
+        let insert_entry = patch
+            .catalog
+            .get(self.insert_catalog_idx)
+            .or_else(|| patch.catalog.first());
+        let plan_action = show_plan_2d(
+            ui,
+            &mut self.plan_camera,
+            &self.plan_settings,
+            &mut self.plan_state,
+            &patch,
+            &resolved,
+            &scenery,
+            &fixture_models,
+            self.model_quality,
+            insert_entry,
+            self.selected_pipe_uid.as_deref(),
+            self.selected_drapery_uid.as_deref(),
+            self.selected_focus_point_uid.as_deref(),
+            self.selected_annotation_uid.as_deref(),
+            underlay_tex,
+            underlay_dxf,
+            dxf_gpu_cache,
+            &mut self.selected_fixtures,
+            &mut self.plan_fit_requested,
+        );
+        if !self.selected_fixtures.is_empty() {
+            self.clear_object_selection();
+        }
+        if let Some(action) = plan_action {
+            match action {
+                PlanAction::SetPositions { updates, commit } => {
+                    for (fixture_id, position) in updates {
+                        if let Some(f) = patch.fixtures.iter().find(|f| f.id == fixture_id).cloned()
+                        {
+                            self.send_fixture_transform(
+                                &f,
+                                Some(position),
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                commit,
+                            );
+                        }
+                    }
+                }
+                PlanAction::SetFocus { updates, commit } => {
+                    self.send_focus_batch(&patch, &updates, commit);
+                }
+                PlanAction::InsertFixture {
+                    position,
+                    focus_point,
+                    orientation,
+                } => {
+                    let entry = patch
+                        .catalog
+                        .get(self.insert_catalog_idx)
+                        .or_else(|| patch.catalog.first());
+                    let (mfr, model, mode, beam_angle, beam_ratio) = match entry {
+                        Some(c) => (
+                            c.manufacturer.clone(),
+                            c.model.clone(),
+                            (!c.mode.is_empty()).then(|| c.mode.clone()),
+                            Some(c.beam_angle),
+                            Some(c.beam_ratio),
+                        ),
+                        None => (
+                            "Generic".to_string(),
+                            "PAR 64 CP62 (MFL)".to_string(),
+                            Some("8-bit".to_string()),
+                            Some(11.0),
+                            Some(2.18),
+                        ),
+                    };
+                    self.source.send_command(VizCommand::PlotAdd {
+                        manufacturer: mfr,
+                        model,
+                        mode,
+                        label: None,
+                        position,
+                        focus_point,
+                        focus_point_uid: None,
+                        orientation,
+                        beam_angle,
+                        beam_ratio,
+                        beam_rotation: None,
+                        gel: None,
+                        layer: self.active_layer_for_new_fixture(),
+                    });
+                }
+                PlanAction::InsertFixturesBatch { positions } => {
+                    if !positions.is_empty() {
+                        let entry = patch
+                            .catalog
+                            .get(self.insert_catalog_idx)
+                            .or_else(|| patch.catalog.first());
+                        let (mfr, model, mode, beam_angle, beam_ratio) = match entry {
+                            Some(c) => (
+                                c.manufacturer.clone(),
+                                c.model.clone(),
+                                (!c.mode.is_empty()).then(|| c.mode.clone()),
+                                Some(c.beam_angle),
+                                Some(c.beam_ratio),
+                            ),
+                            None => (
+                                "Generic".to_string(),
+                                "PAR 64 CP62 (MFL)".to_string(),
+                                Some("8-bit".to_string()),
+                                Some(11.0),
+                                Some(2.18),
+                            ),
+                        };
+                        self.source.send_command(VizCommand::PlotAddBatch {
+                            manufacturer: mfr,
+                            model,
+                            mode,
+                            positions,
+                            beam_angle,
+                            beam_ratio,
+                            gel: None,
+                            layer: self.active_layer_for_new_fixture(),
+                        });
+                    }
+                }
+                PlanAction::InsertPipe { p0, p1 } => {
+                    let idx = patch.pipes.len() + 1;
+                    self.source.send_command(VizCommand::PipeAdd {
+                        name: Some(format!("Pipe {idx}")),
+                        x_min: p0[0],
+                        x_max: p1[0],
+                        y: p0[1],
+                        z: p0[2],
+                        y2: ((p1[1] - p0[1]).abs() > 1e-4).then_some(p1[1]),
+                        z2: ((p1[2] - p0[2]).abs() > 1e-4).then_some(p1[2]),
+                        layer: self.active_layer_for_new_fixture(),
+                    });
+                    self.plan_settings.show_pipes = true;
+                }
+                PlanAction::InsertDrapery {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    kind,
+                    z_top,
+                    height,
+                    pleated,
+                    color,
+                    opacity,
+                    mirror_pair,
+                } => {
+                    let idx = patch.draperies.len() + 1;
+                    let layer = if self.plan_settings.active_layer == viz_core::LAYER_DRAPERY {
+                        None
+                    } else {
+                        patch
+                            .effective_layers()
+                            .iter()
+                            .find(|l| {
+                                l.id == self.plan_settings.active_layer
+                                    && !l.locked
+                                    && !l.builtin
+                            })
+                            .map(|l| l.id.clone())
+                    };
+                    let base_name = if mirror_pair {
+                        format!("{} SL {idx}", kind.label())
+                    } else {
+                        format!("{} {idx}", kind.label())
+                    };
+                    self.source.send_command(VizCommand::DraperyAdd {
+                        name: Some(base_name),
+                        kind: Some(kind),
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        z_top: Some(z_top),
+                        height: Some(height),
+                        pleated: Some(pleated),
+                        pleat_depth: None,
+                        opening: None,
+                        color: Some(color.clone()),
+                        opacity: Some(opacity),
+                        layer: layer.clone(),
+                    });
+                    if mirror_pair {
+                        self.source.send_command(VizCommand::DraperyAdd {
+                            name: Some(format!("{} SR {idx}", kind.label())),
+                            kind: Some(kind),
+                            x1: -x2,
+                            y1: y2,
+                            x2: -x1,
+                            y2: y1,
+                            z_top: Some(z_top),
+                            height: Some(height),
+                            pleated: Some(pleated),
+                            pleat_depth: None,
+                            opening: None,
+                            color: Some(color),
+                            opacity: Some(opacity),
+                            layer,
+                        });
+                    }
+                    self.plan_settings.show_drapery = true;
+                }
+                PlanAction::SelectDrapery { uid } => {
+                    self.clear_object_selection();
+                    self.selected_drapery_uid = uid;
+                }
+                PlanAction::MoveDrapery {
+                    uid,
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    commit,
+                } => {
+                    self.selected_drapery_uid = Some(uid.clone());
+                    self.selected_pipe_uid = None;
+                    if let Some(mut cur) = patch.draperies.iter().find(|d| d.uid == uid).cloned() {
+                        cur.x1 = x1;
+                        cur.y1 = y1;
+                        cur.x2 = x2;
+                        cur.y2 = y2;
+                        self.source.apply_drapery_local(cur);
+                    }
+                    self.send_throttled(
+                        VizCommand::DraperyUpdate {
+                            uid,
+                            name: None,
+                            kind: None,
+                            x1: Some(x1),
+                            y1: Some(y1),
+                            x2: Some(x2),
+                            y2: Some(y2),
+                            z_top: None,
+                            height: None,
+                            pleated: None,
+                            pleat_depth: None,
+                            opening: None,
+                            color: None,
+                            opacity: None,
+                            layer: None,
+                            commit,
+                        },
+                        commit,
+                    );
+                }
+                PlanAction::DeleteDrapery { uid } => {
+                    self.source.apply_drapery_delete_local(&uid);
+                    self.source.send_command(VizCommand::DraperyDelete { uid });
+                    self.selected_drapery_uid = None;
+                    self.drapery_synced_uid = None;
+                }
+                PlanAction::InsertFocusPoint { pos } => {
+                    let next_name = format!("FP {}", patch.focus_points.len() + 1);
+                    self.source.send_command(VizCommand::FocusPointAdd {
+                        name: Some(next_name),
+                        x: pos[0],
+                        y: pos[1],
+                        z: pos[2].max(0.0),
+                        radius: None,
+                        color: None,
+                        layer: Some(viz_core::LAYER_LIGHTING.to_string()),
+                    });
+                }
+                PlanAction::SelectFocusPoint { uid } => {
+                    self.clear_object_selection();
+                    self.selected_focus_point_uid = uid;
+                }
+                PlanAction::MoveFocusPoint { uid, pos, commit } => {
+                    self.selected_focus_point_uid = Some(uid.clone());
+                    self.selected_pipe_uid = None;
+                    self.selected_drapery_uid = None;
+                    if let Some(mut cur) =
+                        patch.focus_points.iter().find(|fp| fp.uid == uid).cloned()
+                    {
+                        cur.x = pos[0];
+                        cur.y = pos[1];
+                        cur.z = pos[2].max(0.0);
+                        self.source.apply_focus_point_local(cur);
+                    }
+                    self.send_throttled(
+                        VizCommand::FocusPointUpdate {
+                            uid,
+                            name: None,
+                            x: Some(pos[0]),
+                            y: Some(pos[1]),
+                            z: Some(pos[2].max(0.0)),
+                            radius: None,
+                            color: None,
+                            layer: None,
+                            commit,
+                        },
+                        commit,
+                    );
+                }
+                PlanAction::DeleteFocusPoint { uid } => {
+                    self.source.apply_focus_point_delete_local(&uid);
+                    self.source
+                        .send_command(VizCommand::FocusPointDelete { uid });
+                    self.selected_focus_point_uid = None;
+                    self.fp_synced_uid = None;
+                }
+                PlanAction::LinkFixturesToFocusPoint {
+                    fixture_ids,
+                    focus_point_uid,
+                    focus_pos,
+                } => {
+                    for fid in fixture_ids {
+                        if let Some(f) = patch.fixtures.iter().find(|f| f.id == fid).cloned() {
+                            self.send_fixture_focus_link(
+                                &f,
+                                focus_point_uid.clone(),
+                                Some(focus_pos),
+                            );
+                        }
+                    }
+                }
+                PlanAction::InsertAnnotation {
+                    kind,
+                    points,
+                    offset,
+                    diameter,
+                    elevation_z,
+                    text,
+                    projection,
+                } => {
+                    self.source.send_command(VizCommand::AnnotationAdd {
+                        kind,
+                        points,
+                        offset: Some(offset),
+                        diameter: Some(diameter),
+                        elevation_z,
+                        text: (!text.is_empty()).then_some(text),
+                        projection,
+                        color: None,
+                        layer: Some(viz_core::LAYER_ANNOTATIONS.to_string()),
+                    });
+                }
+                PlanAction::SelectAnnotation { uid } => {
+                    self.clear_object_selection();
+                    self.selected_annotation_uid = uid;
+                }
+                PlanAction::MoveAnnotation {
+                    uid,
+                    points,
+                    commit,
+                } => {
+                    self.selected_annotation_uid = Some(uid.clone());
+                    self.selected_pipe_uid = None;
+                    self.selected_drapery_uid = None;
+                    self.selected_focus_point_uid = None;
+                    if let Some(mut cur) =
+                        patch.annotations.iter().find(|a| a.uid == uid).cloned()
+                    {
+                        cur.points = points.clone();
+                        self.source.apply_annotation_local(cur);
+                    }
+                    self.send_throttled(
+                        VizCommand::AnnotationUpdate {
+                            uid,
+                            points: Some(points),
+                            offset: None,
+                            diameter: None,
+                            elevation_z: None,
+                            text: None,
+                            color: None,
+                            layer: None,
+                            commit,
+                        },
+                        commit,
+                    );
+                }
+                PlanAction::DeleteAnnotation { uid } => {
+                    self.source.apply_annotation_delete_local(&uid);
+                    self.source
+                        .send_command(VizCommand::AnnotationDelete { uid });
+                    self.selected_annotation_uid = None;
+                    self.ann_synced_uid = None;
+                }
+                PlanAction::ClearSelection => {
+                    self.selected_fixtures.clear();
+                    self.clear_object_selection();
+                    self.oip_synced_id = None;
+                }
+                PlanAction::NumberFixture { fixture_id } => {
+                    if let Some(uid) = fixture_id.strip_prefix("plot:") {
+                        let ch = self.plan_state.number_next.max(1);
+                        let step = self.plan_state.number_step.max(1);
+                        self.source.send_command(VizCommand::PlotAssignBatch {
+                            uids: vec![uid.to_string()],
+                            start: ch,
+                            step,
+                            skip_occupied: self.plan_state.number_skip_occupied,
+                        });
+                        self.plan_state.number_next = ch.saturating_add(step);
+                    }
+                }
+                PlanAction::DuplicateSelected { fixture_ids } => {
+                    for fid in fixture_ids {
+                        if let Some(f) = patch.fixtures.iter().find(|f| f.id == fid).cloned() {
+                            self.duplicate_fixture_as_plot(&f);
+                        }
+                    }
+                }
+                PlanAction::DeleteSelected { fixture_ids } => {
+                    for fid in &fixture_ids {
+                        if let Some(uid) = fid.strip_prefix("plot:") {
+                            self.source.send_command(VizCommand::PlotDelete {
+                                uid: uid.to_string(),
+                            });
+                        }
+                    }
+                    self.selected_fixtures
+                        .retain(|id| !fixture_ids.iter().any(|del| del == id));
+                }
+                PlanAction::SelectPipe { uid } => {
+                    self.clear_object_selection();
+                    self.selected_pipe_uid = uid;
+                }
+                PlanAction::MovePipe {
+                    uid,
+                    p0,
+                    p1,
+                    commit,
+                } => {
+                    self.selected_pipe_uid = Some(uid.clone());
+                    self.source
+                        .apply_pipe_local(&uid, p0, p1, self.pipe_move_fixtures);
+                    self.send_throttled(
+                        VizCommand::PipeUpdate {
+                            uid,
+                            name: None,
+                            x_min: Some(p0[0]),
+                            x_max: Some(p1[0]),
+                            y: Some(p0[1]),
+                            z: Some(p0[2]),
+                            y2: Some(p1[1]),
+                            z2: Some(p1[2]),
+                            layer: None,
+                            move_fixtures: self.pipe_move_fixtures,
+                            commit,
+                        },
+                        commit,
+                    );
+                }
+                PlanAction::UnderlayCalibratePoints { p1, p2 } => {
+                    let measured = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
+                    self.underlay_calib_dist_m = (measured * 100.0).round() / 100.0;
+                    if self.underlay_calib_dist_m < 0.05 {
+                        self.underlay_calib_dist_m = 10.0;
+                    }
+                    self.underlay_calib_dialog = Some((p1, p2));
+                }
+                PlanAction::UnderlayAlignHorizontal { p1, p2 } => {
+                    if let Some(mut ul) = patch.underlay.clone() {
+                        ul.rotation_deg = align_horizontal_from_two_points(&ul, p1, p2);
+                        self.set_underlay(Some(ul));
+                    }
+                }
+                PlanAction::UnderlaySetOrigin { point } => {
+                    if let Some(mut ul) = patch.underlay.clone() {
+                        ul.origin = shift_origin_to_world_zero(&ul, point);
+                        self.set_underlay(Some(ul));
+                    }
+                }
+                PlanAction::UnderlayMove { origin, commit } => {
+                    if let Some(mut ul) = patch.underlay.clone() {
+                        ul.origin = origin;
+                        if commit {
+                            self.set_underlay(Some(ul));
+                        } else {
+                            self.source.apply_underlay_local(Some(ul));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn levels(&self, ui: &mut egui::Ui) {
+        let Some(frame) = self.source.universe(self.selected_universe) else {
+            ui.label("Waiting for data…");
+            return;
+        };
+        let avail = ui.available_width();
+        let cell = (avail / COLUMNS as f32).clamp(10.0, 40.0);
+        let rows = DMX_CHANNELS / COLUMNS;
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(cell * COLUMNS as f32, cell * rows as f32),
+            egui::Sense::hover(),
+        );
+        let painter = ui.painter_at(rect);
+        for (i, &v) in frame.iter().enumerate() {
+            let (col, row) = (i % COLUMNS, i / COLUMNS);
+            let r = egui::Rect::from_min_size(
+                rect.min + egui::vec2(col as f32 * cell, row as f32 * cell),
+                egui::vec2(cell - 1.0, cell - 1.0),
+            );
+            painter.rect_filled(r, 1.0, egui::Color32::from_gray(v));
+            if cell >= 24.0 {
+                let text_color = if v > 127 {
+                    egui::Color32::BLACK
+                } else {
+                    egui::Color32::WHITE
+                };
+                painter.text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    v.to_string(),
+                    egui::FontId::monospace(10.0),
+                    text_color,
+                );
+            }
+        }
+    }
+}
