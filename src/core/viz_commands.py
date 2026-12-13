@@ -269,6 +269,9 @@ class VizCommandHandler:
                 )
             )
 
+        if cmd == "device_delete":
+            return self.app._run_viz_action(lambda: self._viz_device_delete(payload))
+
         if cmd == "undo":
             return self.app._run_viz_action(self._viz_undo)
 
@@ -279,6 +282,40 @@ class VizCommandHandler:
             return self.app._run_viz_action(lambda: self._viz_import_mvr(payload))
 
         return {"ok": False, "error": f"Unknown command: {cmd}"}
+
+    def _viz_device_delete(
+        self, payload: dict[str, typing.Any]
+    ) -> dict[str, typing.Any]:
+        """Unpatch and remove one or more patched devices via undoable patch actions."""
+        raw_channels = payload.get("channels")
+        candidates: list[int] = []
+        if isinstance(raw_channels, list):
+            for item in raw_channels:
+                try:
+                    ch = int(item)
+                except (TypeError, ValueError):
+                    continue
+                if ch > 0 and ch not in candidates:
+                    candidates.append(ch)
+        elif payload.get("channel") is not None:
+            try:
+                ch = int(payload["channel"])
+                if ch > 0:
+                    candidates.append(ch)
+            except (TypeError, ValueError):
+                pass
+
+        patch = self.app.lightshow.patch
+        existing = [ch for ch in candidates if ch in patch.devices]
+        if not existing:
+            return {"ok": False, "error": "No matching patched fixtures to delete"}
+
+        if len(existing) == 1:
+            self.app.action_registry.execute("patch.unpatch_device", existing[0])
+        else:
+            self.app.action_registry.execute("patch.unpatch_batch", device_ids=existing)
+        self.app.publish_patch()
+        return {"ok": True, "deleted": existing}
 
     def _viz_undo(self) -> dict[str, typing.Any]:
         """Undo the last reversible action on behalf of the visualizer."""

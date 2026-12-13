@@ -215,6 +215,9 @@ fn golden_viz_commands_match_rust_serialization_exactly() {
             commit: true,
         },
         VizCommand::PlotDelete { uid: "pf_1".into() },
+        VizCommand::DeviceDelete {
+            channels: vec![1, 2],
+        },
         VizCommand::PlotAssignChannel {
             uid: "pf_1".into(),
             channel: 10,

@@ -258,3 +258,35 @@ def test_failed_viz_command_is_not_pushed_to_history() -> None:
     assert res["ok"] is False
     assert len(app.history.undo_stack) == 0
     assert _cmd(app, {"cmd": "undo"}) == {"ok": True, "changed": False}
+
+
+def test_device_delete_single_and_batch_with_undo() -> None:
+    app = CoreApplication(settings=None)
+    ls = app.lightshow
+    for ch in (1, 2, 3):
+        ls.patch.devices[ch] = LightingDevice(
+            fixture_id=ch,
+            label=f"Spot {ch}",
+            fixture_type=FixtureType.DIMMER,
+            channels=[Channel(ChannelType.INTENSITY, universe=1, address=ch)],
+            position=(float(ch), 0.0, 5.0),
+        )
+
+    # Single device delete + undo
+    res1 = _cmd(app, {"cmd": "device_delete", "channels": [1]})
+    assert res1 == {"ok": True, "deleted": [1]}
+    assert 1 not in ls.patch.devices
+    assert _cmd(app, {"cmd": "undo"}) == {"ok": True, "changed": True}
+    assert 1 in ls.patch.devices
+    assert ls.patch.devices[1].position == (1.0, 0.0, 5.0)
+
+    # Batch device delete + undo
+    res2 = _cmd(app, {"cmd": "device_delete", "channels": [2, 3, 999]})
+    assert res2 == {"ok": True, "deleted": [2, 3]}
+    assert 2 not in ls.patch.devices and 3 not in ls.patch.devices
+    assert _cmd(app, {"cmd": "undo"}) == {"ok": True, "changed": True}
+    assert 2 in ls.patch.devices and 3 in ls.patch.devices
+
+    # Deleting non-existent channel returns ok=False
+    res3 = _cmd(app, {"cmd": "device_delete", "channels": [999]})
+    assert res3["ok"] is False

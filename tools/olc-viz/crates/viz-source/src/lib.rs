@@ -335,6 +335,8 @@ pub enum VizCommand {
     },
     /// Delete a plot-only fixture by UID.
     PlotDelete { uid: String },
+    /// Unpatch and delete one or more patched OLC devices by channel number (undoable).
+    DeviceDelete { channels: Vec<u32> },
     /// Promote a plot-only fixture to an OLC console channel.
     PlotAssignChannel { uid: String, channel: u32 },
     /// Promote multiple plot-only fixtures to sequential OLC console channels atomically.
@@ -1911,6 +1913,7 @@ pub mod zmq {
                                     | VizCommand::PlotAddBatch { .. }
                                     | VizCommand::PlotUpdate { .. }
                                     | VizCommand::PlotDelete { .. }
+                                    | VizCommand::DeviceDelete { .. }
                                     | VizCommand::PlotAssignChannel { .. }
                                     | VizCommand::PlotAssignBatch { .. }
                                     | VizCommand::PipeAdd { .. }

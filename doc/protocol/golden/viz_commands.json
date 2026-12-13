@@ -130,6 +130,13 @@
       "uid": "pf_1"
     },
     {
+      "channels": [
+        1,
+        2
+      ],
+      "cmd": "device_delete"
+    },
+    {
       "channel": 10,
       "cmd": "plot_assign_channel",
       "uid": "pf_1"

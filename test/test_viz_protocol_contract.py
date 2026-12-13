@@ -349,7 +349,7 @@ def test_golden_scenery_bin_matches_python_encoder() -> None:
 def test_golden_viz_commands_are_all_dispatched_by_olc() -> None:
     doc = json.loads((GOLDEN_DIR / "viz_commands.json").read_text("utf-8"))
     commands = doc["commands"]
-    assert len(commands) == 26
+    assert len(commands) == 27
 
     app = CoreApplication(settings=None)
     for payload in commands:

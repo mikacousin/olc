@@ -401,16 +401,9 @@ pub fn show_plan_2d(
                     fixture_ids: selected_fixtures.clone(),
                 });
             } else if del_pressed {
-                let plot_ids: Vec<String> = selected_fixtures
-                    .iter()
-                    .filter(|id| id.starts_with("plot:"))
-                    .cloned()
-                    .collect();
-                if !plot_ids.is_empty() {
-                    action = Some(PlanAction::DeleteSelected {
-                        fixture_ids: plot_ids,
-                    });
-                }
+                action = Some(PlanAction::DeleteSelected {
+                    fixture_ids: selected_fixtures.clone(),
+                });
             }
         } else if del_pressed {
             if let Some(duid) = selected_drapery {

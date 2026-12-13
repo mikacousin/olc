@@ -952,12 +952,27 @@ impl VizApp {
                     }
                 }
                 PlanAction::DeleteSelected { fixture_ids } => {
+                    let mut patched_channels: Vec<u32> = Vec::new();
                     for fid in &fixture_ids {
                         if let Some(uid) = fid.strip_prefix("plot:") {
                             self.source.send_command(VizCommand::PlotDelete {
                                 uid: uid.to_string(),
                             });
+                        } else if let Some(ch) = patch
+                            .fixtures
+                            .iter()
+                            .find(|f| f.id == *fid)
+                            .and_then(|f| f.channel)
+                        {
+                            if ch > 0 && !patched_channels.contains(&ch) {
+                                patched_channels.push(ch);
+                            }
                         }
+                    }
+                    if !patched_channels.is_empty() {
+                        self.source.send_command(VizCommand::DeviceDelete {
+                            channels: patched_channels,
+                        });
                     }
                     self.selected_fixtures
                         .retain(|id| !fixture_ids.iter().any(|del| del == id));

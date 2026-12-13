@@ -1201,12 +1201,34 @@ impl VizApp {
                                 self.duplicate_fixture_as_plot(f);
                             }
                         }
-                        if !plot_items.is_empty() && ui.button("Del plot").clicked() {
+                        let mut patched_channels: Vec<u32> = Vec::new();
+                        for f in &selected_list {
+                            if f.plot_uid().is_none() {
+                                if let Some(ch) = f.channel {
+                                    if ch > 0 && !patched_channels.contains(&ch) {
+                                        patched_channels.push(ch);
+                                    }
+                                }
+                            }
+                        }
+                        if (!plot_items.is_empty() || !patched_channels.is_empty())
+                            && ui
+                                .button("Del all")
+                                .on_hover_text(
+                                    "Delete selected fixtures (unpatches OLC channels — Ctrl+Z to undo)",
+                                )
+                                .clicked()
+                        {
                             for (uid, _) in &plot_items {
                                 self.source
                                     .send_command(VizCommand::PlotDelete { uid: uid.clone() });
                             }
-                            self.selected_fixtures.retain(|id| !id.starts_with("plot:"));
+                            if !patched_channels.is_empty() {
+                                self.source.send_command(VizCommand::DeviceDelete {
+                                    channels: patched_channels,
+                                });
+                            }
+                            self.selected_fixtures.clear();
                         }
                     });
 
@@ -2728,6 +2750,36 @@ impl VizApp {
                             if let Some(err) = self.source.last_command_error() {
                                 ui.colored_label(egui::Color32::from_rgb(230, 95, 95), err);
                             }
+                        } else if let Some(ch) = f.channel {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button("Dup")
+                                    .on_hover_text("Duplicate as plot-only fixture (Ctrl+D)")
+                                    .clicked()
+                                {
+                                    self.duplicate_fixture_as_plot(&f);
+                                }
+                                if ui
+                                    .button("Mirror")
+                                    .on_hover_text("Duplicate mirrored across X=0 (plot-only)")
+                                    .clicked()
+                                {
+                                    self.mirror_fixture_x_as_plot(&f);
+                                }
+                                if ui
+                                    .button("Del")
+                                    .on_hover_text(
+                                        "Unpatch and remove fixture from show (Del — Ctrl+Z to undo)",
+                                    )
+                                    .clicked()
+                                {
+                                    self.source.send_command(VizCommand::DeviceDelete {
+                                        channels: vec![ch],
+                                    });
+                                    self.selected_fixtures.clear();
+                                }
+                            });
                         }
                     });
 
