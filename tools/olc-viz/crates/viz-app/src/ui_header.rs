@@ -102,6 +102,21 @@ impl VizApp {
                         .on_hover_text(tip);
                 }
                 ui.separator();
+                ui.toggle_value(&mut self.bloom_enabled, "Bloom")
+                    .on_hover_text("Toggle HDR Kawase bloom halo on bright lenses and beams");
+                let exp_resp = ui
+                    .add(
+                        egui::DragValue::new(&mut self.hdr_exposure)
+                            .speed(0.02)
+                            .range(0.4..=2.5)
+                            .fixed_decimals(2)
+                            .prefix("Exp "),
+                    )
+                    .on_hover_text("HDR ACES Filmic exposure (double-click to reset to 1.00)");
+                if exp_resp.double_clicked() {
+                    self.hdr_exposure = 1.0;
+                }
+                ui.separator();
                 ui.selectable_value(&mut self.nav_mode, NavMode::Mouse, "Mouse")
                     .on_hover_text("Wheel: zoom · Drag: orbit · Right/Shift+Drag: pan");
                 ui.selectable_value(&mut self.nav_mode, NavMode::Touchpad, "Pad")

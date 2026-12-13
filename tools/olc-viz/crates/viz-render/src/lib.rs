@@ -32,6 +32,8 @@ use crate::mesh::{
 
 pub const MAX_LIGHTS: usize = 128;
 pub const MAX_SHADOW_LIGHTS: usize = 64;
+const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const BLOOM_MIP_COUNT: usize = 4;
 
 /// Shadow map quality for real-time 3D light occlusion against opaque scenery & drapery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -75,6 +77,10 @@ pub struct RenderScene {
     pub model_quality: FixtureModelQuality,
     pub pipes: Arc<Vec<viz_core::LightingPipe>>,
     pub shadow_quality: ShadowQuality,
+    /// HDR exposure multiplier (1.0 = neutral).
+    pub exposure: f32,
+    /// Additive dual-filter Kawase bloom intensity (0.0 disables bloom passes).
+    pub bloom_intensity: f32,
 }
 
 #[repr(C)]
@@ -119,6 +125,38 @@ struct SpotLightGpu {
     rot_blur: [f32; 4],         // cos(rot1), sin(rot1), blur_lod, beam_ratio
     gobo2_rot_layer: [f32; 4],  // cos(rot2), sin(rot2), gobo2_layer, cyc_flag
     shadow_meta: [f32; 4],      // shadow_layer (<0 if unshadowed), 0, 0, 0
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable)]
+struct PostUniform {
+    exposure: f32,
+    bloom_intensity: f32,
+    bloom_threshold: f32,
+    encode_srgb: f32,
+}
+
+/// Compute the 4 half-res Kawase bloom pyramid dimensions (`w/2` .. `w/16`, clamped to `>= 1`).
+pub(crate) fn bloom_mip_sizes(width: u32, height: u32) -> [[u32; 2]; BLOOM_MIP_COUNT] {
+    let mut out = [[1u32; 2]; BLOOM_MIP_COUNT];
+    let mut w = width.max(1);
+    let mut h = height.max(1);
+    for slot in &mut out {
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+        *slot = [w, h];
+    }
+    out
+}
+
+/// Narkowicz ACES Filmic tone mapping curve (CPU mirror of WGSL `aces_filmic`).
+#[cfg(test)]
+pub(crate) fn aces_filmic_cpu(x: [f32; 3]) -> [f32; 3] {
+    let map = |v: f32| {
+        let v = v.max(0.0);
+        ((v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14)).clamp(0.0, 1.0)
+    };
+    [map(x[0]), map(x[1]), map(x[2])]
 }
 
 #[repr(C)]
@@ -226,18 +264,18 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    var base = u_scene.stage_color_count.rgb;
+    var base = pow(max(u_scene.stage_color_count.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
     let spacing = u_scene.stage_size_grid.z;
     if (spacing > 0.01) {
         let coord = in.world_pos.xy / spacing;
         let grid = abs(fract(coord - 0.5) - 0.5) / max(fwidth(coord), vec2<f32>(0.0005));
         let line = 1.0 - min(min(grid.x, grid.y), 1.0);
-        base = mix(base, base + vec3<f32>(0.09, 0.09, 0.11), line * 0.6);
+        base = mix(base, base + vec3<f32>(0.035, 0.035, 0.045), line * 0.65);
 
         let ax_x = 1.0 - min(abs(in.world_pos.y) / max(fwidth(in.world_pos.y), 0.001), 1.0);
         let ax_y = 1.0 - min(abs(in.world_pos.x) / max(fwidth(in.world_pos.x), 0.001), 1.0);
-        base = mix(base, vec3<f32>(0.45, 0.14, 0.14), ax_x * 0.45);
-        base = mix(base, vec3<f32>(0.14, 0.42, 0.18), ax_y * 0.45);
+        base = mix(base, vec3<f32>(0.22, 0.03, 0.03), ax_x * 0.5);
+        base = mix(base, vec3<f32>(0.03, 0.20, 0.04), ax_y * 0.5);
     }
 
     var accum = base * 0.28;
@@ -348,12 +386,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             if (cone > 0.001 && shadow_idx >= 0) {
                 shadow = sample_shadow(shadow_idx, in.world_pos, n);
             }
-            let contrib = l.color_cos_inner.rgb * l.pos_intensity.w * cone * shadow * ndotl * atten * gobo_mask * 2.8;
-            accum = accum + contrib * (base * 1.4 + vec3<f32>(0.12));
+            let lcol = pow(max(l.color_cos_inner.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+            let contrib = lcol * l.pos_intensity.w * cone * shadow * ndotl * atten * gobo_mask * 3.4;
+            accum = accum + contrib * (base * 1.4 + vec3<f32>(0.06));
         }
     }
-    let mapped = accum / (accum + vec3<f32>(1.0));
-    return vec4<f32>(mapped, 1.0);
+    return vec4<f32>(accum, 1.0);
 }
 "#;
 
@@ -450,7 +488,7 @@ fn vs_main(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
 @fragment
 fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
     let mat = u_materials[in.mat_idx];
-    let base = mat.color.rgb;
+    let base = pow(max(mat.color.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
     let metallic = clamp(mat.pbr.x, 0.0, 1.0);
     let roughness = clamp(mat.pbr.y, 0.04, 1.0);
     let opacity = clamp(mat.pbr.z, 0.0, 1.0);
@@ -461,7 +499,8 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let spec_pow = mix(96.0, 4.0, roughness * roughness);
     let spec_norm = (spec_pow + 8.0) / 25.13274;
-    var accum = diffuse_albedo * 0.28 + mat.emissive.rgb;
+    let emissive_lin = pow(max(mat.emissive.rgb, vec3<f32>(0.0)), vec3<f32>(2.2)) * 2.0;
+    var accum = diffuse_albedo * 0.28 + emissive_lin;
     let count = u32(u_scene.stage_color_count.w);
     for (var i = 0u; i < count; i = i + 1u) {
         let l = u_lights[i];
@@ -573,12 +612,12 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
             if (cone > 0.001 && shadow_idx >= 0) {
                 shadow = sample_shadow(shadow_idx, in.world_pos, shadow_n);
             }
-            let light_rad = l.color_cos_inner.rgb * l.pos_intensity.w * cone * shadow * ndotl * atten * gobo_mask * 2.5;
-            accum = accum + light_rad * (diffuse_albedo * 1.4 + spec + vec3<f32>(0.08 * (1.0 - metallic)));
+            let lcol = pow(max(l.color_cos_inner.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+            let light_rad = lcol * l.pos_intensity.w * cone * shadow * ndotl * atten * gobo_mask * 3.0;
+            accum = accum + light_rad * (diffuse_albedo * 1.4 + spec + vec3<f32>(0.04 * (1.0 - metallic)));
         }
     }
-    let mapped = accum / (accum + vec3<f32>(1.0));
-    return vec4<f32>(mapped, opacity);
+    return vec4<f32>(accum, opacity);
 }
 "#;
 
@@ -620,9 +659,9 @@ fn vs_main(in: VsIn) -> VsOut {
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let key = normalize(vec3<f32>(0.4, -0.5, 0.8));
     let ndotl = max(dot(normalize(in.normal), key), 0.0);
-    let lit = in.color * (0.35 + 0.65 * ndotl) + in.color * in.emissive;
-    let mapped = lit / (lit + vec3<f32>(1.0));
-    return vec4<f32>(mapped, 1.0);
+    let col = pow(max(in.color, vec3<f32>(0.0)), vec3<f32>(2.2));
+    let lit = col * (0.28 + 0.65 * ndotl) + col * in.emissive * 2.2;
+    return vec4<f32>(lit, 1.0);
 }
 "#;
 
@@ -671,9 +710,9 @@ fn vs_main(in: VsIn) -> VsOut {
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let key = normalize(vec3<f32>(0.4, -0.5, 0.8));
     let ndotl = max(dot(normalize(in.normal), key), 0.0);
-    let lit = in.color * (0.35 + 0.65 * ndotl) + in.color * in.emissive;
-    let mapped = lit / (lit + vec3<f32>(1.0));
-    return vec4<f32>(mapped, 1.0);
+    let col = pow(max(in.color, vec3<f32>(0.0)), vec3<f32>(2.2));
+    let lit = col * (0.28 + 0.65 * ndotl) + col * in.emissive * 2.2;
+    return vec4<f32>(lit, 1.0);
 }
 "#;
 
@@ -773,14 +812,23 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     let lidx = select(-1, i32(in.light_idx + 0.5), in.light_idx >= -0.5);
     let beam_vis = sample_beam_shadow(lidx, in.world_pos);
-    let rgb = in.color * in.alpha * edge * streak * beam_vis * 0.52;
+    let lin_col = pow(max(in.color, vec3<f32>(0.0)), vec3<f32>(2.2));
+    let rgb = lin_col * in.alpha * edge * streak * beam_vis * 0.65;
     return vec4<f32>(rgb, 1.0);
 }
 "#;
 
-const BLIT_SHADER: &str = r#"
-@group(0) @binding(0) var t_color: texture_2d<f32>;
-@group(0) @binding(1) var s_color: sampler;
+const BLOOM_SHADER: &str = r#"
+struct PostUniform {
+    exposure: f32,
+    bloom_intensity: f32,
+    bloom_threshold: f32,
+    encode_srgb: f32,
+};
+
+@group(0) @binding(0) var t_src: texture_2d<f32>;
+@group(0) @binding(1) var s_src: sampler;
+@group(0) @binding(2) var<uniform> u_post: PostUniform;
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -811,9 +859,123 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     return out;
 }
 
+fn soft_threshold(c: vec3<f32>, threshold: f32) -> vec3<f32> {
+    let clamped = min(c, vec3<f32>(12.0));
+    let br = max(max(clamped.r, clamped.g), clamped.b);
+    let knee = threshold * 0.5;
+    let soft = clamp(br - threshold + knee, 0.0, 2.0 * knee);
+    let soft_contrib = (soft * soft) / max(4.0 * knee, 1e-4);
+    let contrib = max(soft_contrib, br - threshold) / max(br, 1e-4);
+    return clamped * max(contrib, 0.0);
+}
+
+@fragment
+fn fs_prefilter(in: VsOut) -> @location(0) vec4<f32> {
+    let texel = 1.0 / max(vec2<f32>(textureDimensions(t_src)), vec2<f32>(1.0));
+    let c0 = textureSample(t_src, s_src, in.uv).rgb;
+    let c1 = textureSample(t_src, s_src, in.uv + vec2<f32>(-texel.x, -texel.y)).rgb;
+    let c2 = textureSample(t_src, s_src, in.uv + vec2<f32>( texel.x, -texel.y)).rgb;
+    let c3 = textureSample(t_src, s_src, in.uv + vec2<f32>(-texel.x,  texel.y)).rgb;
+    let c4 = textureSample(t_src, s_src, in.uv + vec2<f32>( texel.x,  texel.y)).rgb;
+    let avg = c0 * 0.5 + (c1 + c2 + c3 + c4) * 0.125;
+    return vec4<f32>(soft_threshold(avg, u_post.bloom_threshold), 1.0);
+}
+
+@fragment
+fn fs_down(in: VsOut) -> @location(0) vec4<f32> {
+    let texel = 1.0 / max(vec2<f32>(textureDimensions(t_src)), vec2<f32>(1.0));
+    let c0 = textureSample(t_src, s_src, in.uv).rgb;
+    let c1 = textureSample(t_src, s_src, in.uv + vec2<f32>(-texel.x, -texel.y)).rgb;
+    let c2 = textureSample(t_src, s_src, in.uv + vec2<f32>( texel.x, -texel.y)).rgb;
+    let c3 = textureSample(t_src, s_src, in.uv + vec2<f32>(-texel.x,  texel.y)).rgb;
+    let c4 = textureSample(t_src, s_src, in.uv + vec2<f32>( texel.x,  texel.y)).rgb;
+    return vec4<f32>(c0 * 0.5 + (c1 + c2 + c3 + c4) * 0.125, 1.0);
+}
+
+@fragment
+fn fs_up(in: VsOut) -> @location(0) vec4<f32> {
+    let d = 1.0 / max(vec2<f32>(textureDimensions(t_src)), vec2<f32>(1.0));
+    var s = textureSample(t_src, s_src, in.uv).rgb * 4.0;
+    s = s + (textureSample(t_src, s_src, in.uv + vec2<f32>( d.x,  0.0)).rgb
+           + textureSample(t_src, s_src, in.uv + vec2<f32>(-d.x,  0.0)).rgb
+           + textureSample(t_src, s_src, in.uv + vec2<f32>( 0.0,  d.y)).rgb
+           + textureSample(t_src, s_src, in.uv + vec2<f32>( 0.0, -d.y)).rgb) * 2.0;
+    s = s + (textureSample(t_src, s_src, in.uv + vec2<f32>( d.x,  d.y)).rgb
+           + textureSample(t_src, s_src, in.uv + vec2<f32>(-d.x,  d.y)).rgb
+           + textureSample(t_src, s_src, in.uv + vec2<f32>( d.x, -d.y)).rgb
+           + textureSample(t_src, s_src, in.uv + vec2<f32>(-d.x, -d.y)).rgb);
+    return vec4<f32>(s * (1.0 / 16.0), 1.0);
+}
+"#;
+
+const BLIT_SHADER: &str = r#"
+struct PostUniform {
+    exposure: f32,
+    bloom_intensity: f32,
+    bloom_threshold: f32,
+    encode_srgb: f32,
+};
+
+@group(0) @binding(0) var t_color: texture_2d<f32>;
+@group(0) @binding(1) var s_color: sampler;
+@group(0) @binding(2) var t_bloom: texture_2d<f32>;
+@group(0) @binding(3) var<uniform> u_post: PostUniform;
+
+struct VsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+    var pos = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>( 1.0, -1.0),
+        vec2<f32>( 1.0,  1.0),
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>( 1.0,  1.0),
+        vec2<f32>(-1.0,  1.0),
+    );
+    var uvs = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 1.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(0.0, 0.0),
+    );
+    var out: VsOut;
+    out.clip = vec4<f32>(pos[vid], 0.0, 1.0);
+    out.uv = uvs[vid];
+    return out;
+}
+
+fn aces_filmic(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let lo = c * 12.92;
+    let hi = 1.055 * pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, c <= vec3<f32>(0.0031308));
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    return textureSample(t_color, s_color, in.uv);
+    var hdr = textureSample(t_color, s_color, in.uv).rgb;
+    if (u_post.bloom_intensity > 0.001) {
+        hdr = hdr + textureSample(t_bloom, s_color, in.uv).rgb * u_post.bloom_intensity;
+    }
+    var out_rgb = aces_filmic(max(hdr * u_post.exposure, vec3<f32>(0.0)));
+    if (u_post.encode_srgb > 0.5) {
+        out_rgb = linear_to_srgb(out_rgb);
+    }
+    return vec4<f32>(out_rgb, 1.0);
 }
 "#;
 
@@ -830,10 +992,18 @@ struct GpuResources {
     fixture_pipeline: wgpu::RenderPipeline,
     instanced_fixture_pipeline: wgpu::RenderPipeline,
     beam_pipeline: wgpu::RenderPipeline,
+    bloom_prefilter_pipeline: wgpu::RenderPipeline,
+    bloom_down_pipeline: wgpu::RenderPipeline,
+    bloom_up_pipeline: wgpu::RenderPipeline,
+    bloom_bgl: wgpu::BindGroupLayout,
     blit_pipeline: wgpu::RenderPipeline,
     blit_bgl: wgpu::BindGroupLayout,
     blit_sampler: wgpu::Sampler,
     blit_bind_group: Option<wgpu::BindGroup>,
+    post_buf: wgpu::Buffer,
+    bloom_views: Vec<wgpu::TextureView>,
+    bloom_prefilter_bg: Option<wgpu::BindGroup>,
+    bloom_mip_bgs: Vec<wgpu::BindGroup>,
     uniform_buf: wgpu::Buffer,
     lights_buf: wgpu::Buffer,
     shutters_buf: wgpu::Buffer,
@@ -877,6 +1047,12 @@ impl GpuResources {
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("viz_scene_uniform"),
             size: std::mem::size_of::<SceneUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let post_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("viz_post_uniform"),
+            size: std::mem::size_of::<PostUniform>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1102,7 +1278,7 @@ impl GpuResources {
                 module: &floor_shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
+                    format: HDR_FORMAT,
                     blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -1166,7 +1342,7 @@ impl GpuResources {
                 module: &scenery_shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
+                    format: HDR_FORMAT,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -1269,7 +1445,7 @@ impl GpuResources {
                 module: &fixture_shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
+                    format: HDR_FORMAT,
                     blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -1352,7 +1528,7 @@ impl GpuResources {
                     module: &instanced_shader,
                     entry_point: Some("fs_main"),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: target_format,
+                        format: HDR_FORMAT,
                         blend: Some(wgpu::BlendState::REPLACE),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
@@ -1511,7 +1687,7 @@ impl GpuResources {
                 module: &beam_shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
+                    format: HDR_FORMAT,
                     blend: Some(additive_blend),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -1533,6 +1709,79 @@ impl GpuResources {
             cache: None,
         });
 
+        let bloom_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("viz_bloom_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let bloom_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("viz_bloom_shader"),
+            source: wgpu::ShaderSource::Wgsl(BLOOM_SHADER.into()),
+        });
+        let bloom_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("viz_bloom_layout"),
+            bind_group_layouts: &[Some(&bloom_bgl)],
+            immediate_size: 0,
+        });
+        let mk_bloom_pipe = |label: &str, entry: &str, blend: wgpu::BlendState| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&bloom_layout),
+                vertex: wgpu::VertexState {
+                    module: &bloom_shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &bloom_shader,
+                    entry_point: Some(entry),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let bloom_prefilter_pipeline =
+            mk_bloom_pipe("viz_bloom_prefilter", "fs_prefilter", wgpu::BlendState::REPLACE);
+        let bloom_down_pipeline =
+            mk_bloom_pipe("viz_bloom_down", "fs_down", wgpu::BlendState::REPLACE);
+        let bloom_up_pipeline = mk_bloom_pipe("viz_bloom_up", "fs_up", additive_blend);
+
         let blit_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("viz_blit_bgl"),
             entries: &[
@@ -1552,12 +1801,34 @@ impl GpuResources {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let blit_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("viz_blit_sampler"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
             ..Default::default()
         });
         let blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1602,10 +1873,18 @@ impl GpuResources {
             fixture_pipeline,
             instanced_fixture_pipeline,
             beam_pipeline,
+            bloom_prefilter_pipeline,
+            bloom_down_pipeline,
+            bloom_up_pipeline,
+            bloom_bgl,
             blit_pipeline,
             blit_bgl,
             blit_sampler,
             blit_bind_group: None,
+            post_buf,
+            bloom_views: Vec::new(),
+            bloom_prefilter_bg: None,
+            bloom_mip_bgs: Vec::new(),
             uniform_buf,
             lights_buf,
             shutters_buf,
@@ -1881,7 +2160,7 @@ impl GpuResources {
             return;
         }
         let color_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("viz_color_rt"),
+            label: Some("viz_color_hdr_rt"),
             size: wgpu::Extent3d {
                 width: w,
                 height: h,
@@ -1890,11 +2169,71 @@ impl GpuResources {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: self.target_format,
+            format: HDR_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let mip_sizes = bloom_mip_sizes(w, h);
+        let mut bloom_views = Vec::with_capacity(BLOOM_MIP_COUNT);
+        let mut bloom_mip_bgs = Vec::with_capacity(BLOOM_MIP_COUNT);
+        for (lvl, [bw, bh]) in mip_sizes.iter().enumerate() {
+            let btex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("viz_bloom_mip"),
+                size: wgpu::Extent3d {
+                    width: *bw,
+                    height: *bh,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: HDR_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let bview = btex.create_view(&wgpu::TextureViewDescriptor::default());
+            let bbg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(if lvl == 0 { "viz_bloom_mip0_bg" } else { "viz_bloom_mip_bg" }),
+                layout: &self.bloom_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&bview),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.blit_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.post_buf.as_entire_binding(),
+                    },
+                ],
+            });
+            bloom_views.push(bview);
+            bloom_mip_bgs.push(bbg);
+        }
+        let bloom_prefilter_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("viz_bloom_prefilter_bg"),
+            layout: &self.bloom_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&color_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.blit_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.post_buf.as_entire_binding(),
+                },
+            ],
+        });
 
         let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("viz_depth_rt"),
@@ -1924,11 +2263,22 @@ impl GpuResources {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&self.blit_sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&bloom_views[0]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.post_buf.as_entire_binding(),
+                },
             ],
         });
 
         self.color_view = Some(color_view);
         self.depth_view = Some(depth_view);
+        self.bloom_views = bloom_views;
+        self.bloom_prefilter_bg = Some(bloom_prefilter_bg);
+        self.bloom_mip_bgs = bloom_mip_bgs;
         self.blit_bind_group = Some(blit_bg);
         self.rt_size = [w, h];
     }
@@ -2506,9 +2856,9 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.025,
-                            g: 0.027,
-                            b: 0.035,
+                            r: 0.008,
+                            g: 0.009,
+                            b: 0.013,
                             a: 1.0,
                         }),
                         store: wgpu::StoreOp::Store,
@@ -2592,6 +2942,87 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                     pass.set_vertex_buffer(0, vbuf.slice(..));
                     pass.draw(0..res.beam_vcount, 0..1);
                 }
+            }
+        }
+
+        let bloom_intensity = self.scene.bloom_intensity.clamp(0.0, 1.5);
+        let post_uni = PostUniform {
+            exposure: self.scene.exposure.clamp(0.1, 4.0),
+            bloom_intensity,
+            bloom_threshold: 1.0,
+            encode_srgb: if res.target_format.is_srgb() { 0.0 } else { 1.0 },
+        };
+        queue.write_buffer(&res.post_buf, 0, bytemuck::bytes_of(&post_uni));
+
+        if bloom_intensity > 0.001
+            && res.bloom_views.len() == BLOOM_MIP_COUNT
+            && res.bloom_mip_bgs.len() == BLOOM_MIP_COUNT
+        {
+            if let Some(prefilter_bg) = &res.bloom_prefilter_bg {
+                // 1. Prefilter color_hdr -> bloom mip 0 (1/2 res)
+                let mut bp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("viz_bloom_prefilter_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &res.bloom_views[0],
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                bp.set_pipeline(&res.bloom_prefilter_pipeline);
+                bp.set_bind_group(0, prefilter_bg, &[]);
+                bp.draw(0..6, 0..1);
+            }
+            // 2. Downsample pyramid: mip 0 -> 1 -> 2 -> 3
+            for i in 1..BLOOM_MIP_COUNT {
+                let mut bp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("viz_bloom_down_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &res.bloom_views[i],
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                bp.set_pipeline(&res.bloom_down_pipeline);
+                bp.set_bind_group(0, &res.bloom_mip_bgs[i - 1], &[]);
+                bp.draw(0..6, 0..1);
+            }
+            // 3. Additive tent upsample: mip 3 -> 2 -> 1 -> 0
+            for i in (1..BLOOM_MIP_COUNT).rev() {
+                let mut bp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("viz_bloom_up_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &res.bloom_views[i - 1],
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                bp.set_pipeline(&res.bloom_up_pipeline);
+                bp.set_bind_group(0, &res.bloom_mip_bgs[i], &[]);
+                bp.draw(0..6, 0..1);
             }
         }
 
@@ -2881,5 +3312,28 @@ mod tests {
         // The 60 brightest profiles (indices 36..96) get 1 shadow layer; dim 0..36 get 0
         assert_eq!(shadows[0..36].iter().sum::<usize>(), 0);
         assert_eq!(shadows[36..96].iter().sum::<usize>(), 60);
+    }
+
+    #[test]
+    fn hdr_post_uniform_bloom_pyramid_and_aces_filmic_invariants() {
+        assert_eq!(std::mem::size_of::<PostUniform>(), 16);
+
+        // 1080p bloom pyramid halves cleanly across 4 mips
+        assert_eq!(
+            bloom_mip_sizes(1920, 1080),
+            [[960, 540], [480, 270], [240, 135], [120, 67]]
+        );
+        // Tiny viewports never produce 0-sized textures
+        assert_eq!(bloom_mip_sizes(1, 1), [[1, 1], [1, 1], [1, 1], [1, 1]]);
+        assert_eq!(bloom_mip_sizes(3, 5), [[1, 2], [1, 1], [1, 1], [1, 1]]);
+
+        // ACES Filmic: 0 -> 0, strictly monotonic, bounded in [0, 1], preserves HDR highlight saturation
+        let zero = aces_filmic_cpu([0.0, 0.0, 0.0]);
+        assert!(zero.iter().all(|&v| v == 0.0));
+        let mid = aces_filmic_cpu([0.5, 1.0, 4.0]);
+        assert!(mid[0] > 0.0 && mid[0] < mid[1] && mid[1] < mid[2] && mid[2] < 1.0);
+        // Saturated HDR blue (e.g. L181 Congo at 3x) stays clearly blue rather than clipping flat white
+        let congo = aces_filmic_cpu([0.06, 0.03, 3.0]);
+        assert!(congo[2] > 0.85 && congo[0] < 0.25 && congo[1] < 0.20);
     }
 }

@@ -359,6 +359,8 @@ impl VizApp {
             model_quality: self.model_quality,
             pipes: Arc::new(all_3d_pipes(&patch)),
             shadow_quality: self.shadow_quality,
+            exposure: self.hdr_exposure,
+            bloom_intensity: if self.bloom_enabled { 0.22 } else { 0.0 },
         };
         ui.painter().add(paint_callback(rect, scene));
 
