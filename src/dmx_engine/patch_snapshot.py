@@ -299,6 +299,7 @@ def build_snapshot(
     lighting_pipes: Iterable[Any] = (),
     draperies: Iterable[Any] = (),
     focus_points: Iterable[Any] = (),
+    annotations: Iterable[Any] = (),
     plan_layers: Iterable[Any] = (),
     plan_underlay: object = None,
 ) -> bytes:
@@ -334,6 +335,9 @@ def build_snapshot(
     ]
     if fp_rows:
         payload["focus_points"] = fp_rows
+    ann_rows = [a.to_dict() if hasattr(a, "to_dict") else dict(a) for a in annotations]
+    if ann_rows:
+        payload["annotations"] = ann_rows
     layer_rows = [
         layer.to_dict() if hasattr(layer, "to_dict") else dict(layer)
         for layer in plan_layers
@@ -410,6 +414,7 @@ class PatchSnapshotServer:
         lighting_pipes: Iterable[Any] = (),
         draperies: Iterable[Any] = (),
         focus_points: Iterable[Any] = (),
+        annotations: Iterable[Any] = (),
         plan_layers: Iterable[Any] = (),
         plan_underlay: object = None,
     ) -> int:
@@ -438,6 +443,7 @@ class PatchSnapshotServer:
                 lighting_pipes=lighting_pipes,
                 draperies=draperies,
                 focus_points=focus_points,
+                annotations=annotations,
                 plan_layers=plan_layers,
                 plan_underlay=plan_underlay,
             ),

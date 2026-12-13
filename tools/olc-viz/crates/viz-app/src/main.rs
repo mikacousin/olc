@@ -88,7 +88,7 @@ impl ToolSet {
             PlanTool::Insert | PlanTool::Focus | PlanTool::Number => Some(Self::Lighting),
             PlanTool::InsertPipe => Some(Self::Rigging),
             PlanTool::InsertDrapery => Some(Self::Stage),
-            PlanTool::SelectMove | PlanTool::Ruler => None,
+            PlanTool::SelectMove | PlanTool::Ruler | PlanTool::Annotate => None,
         }
     }
 }
@@ -133,6 +133,11 @@ fn cycle_primary_tool_mode(tool: PlanTool, state: &mut PlanInteractionState) -> 
             state.focus_spread_anchor = None;
             true
         }
+        PlanTool::Annotate => {
+            state.annotate_kind = state.annotate_kind.next();
+            state.annotate_points.clear();
+            true
+        }
         PlanTool::SelectMove | PlanTool::Number | PlanTool::Ruler => false,
     }
 }
@@ -163,6 +168,17 @@ fn cycle_secondary_tool_mode(
                 1.6
             };
             true
+        }
+        PlanTool::Annotate => {
+            if state.annotate_kind == viz_core::AnnotationKind::DimRadial {
+                state.annotate_diameter = !state.annotate_diameter;
+                true
+            } else if state.annotate_kind.uses_offset() {
+                state.annotate_offset = -state.annotate_offset;
+                true
+            } else {
+                false
+            }
         }
         PlanTool::SelectMove | PlanTool::InsertPipe | PlanTool::Number | PlanTool::Ruler => false,
     }
@@ -234,6 +250,10 @@ struct VizApp {
     fp_synced_uid: Option<String>,
     fp_name_buf: String,
     fp_color_buf: String,
+    selected_annotation_uid: Option<String>,
+    ann_synced_uid: Option<String>,
+    ann_text_buf: String,
+    ann_color_buf: String,
     black_box_open: bool,
     black_box_pairs: usize,
     black_box_leg_w: f32,
@@ -329,6 +349,10 @@ impl VizApp {
             fp_synced_uid: None,
             fp_name_buf: String::new(),
             fp_color_buf: String::new(),
+            selected_annotation_uid: None,
+            ann_synced_uid: None,
+            ann_text_buf: String::new(),
+            ann_color_buf: String::new(),
             black_box_open: false,
             black_box_pairs: 3,
             black_box_leg_w: 2.0,
@@ -682,6 +706,7 @@ impl VizApp {
                     | PlanTool::InsertDrapery
                     | PlanTool::Number
                     | PlanTool::Focus
+                    | PlanTool::Annotate
             ) {
                 ui.horizontal(|ui| match self.plan_settings.tool {
                     PlanTool::Insert => {
@@ -979,6 +1004,79 @@ impl VizApp {
                                 ))
                                 .small()
                                 .weak(),
+                            );
+                        }
+                    }
+                    PlanTool::Annotate => {
+                        use viz_core::AnnotationKind;
+                        for (idx, kind) in AnnotationKind::ALL.into_iter().enumerate() {
+                            if idx == 7 || idx == 10 {
+                                ui.separator();
+                            }
+                            if ui
+                                .selectable_label(
+                                    self.plan_state.annotate_kind == kind,
+                                    kind.short_label(),
+                                )
+                                .on_hover_text(format!("{} (U: cycle)", kind.full_label()))
+                                .clicked()
+                            {
+                                self.plan_state.annotate_kind = kind;
+                                self.plan_state.annotate_points.clear();
+                            }
+                        }
+                        ui.separator();
+                        let k = self.plan_state.annotate_kind;
+                        if k.uses_offset() {
+                            ui.label("Offset:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.plan_state.annotate_offset)
+                                    .speed(0.05)
+                                    .range(-10.0..=10.0)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                            if ui
+                                .small_button("Flip")
+                                .on_hover_text("Flip dimension offset side (O)")
+                                .clicked()
+                            {
+                                self.plan_state.annotate_offset = -self.plan_state.annotate_offset;
+                            }
+                        } else if k == AnnotationKind::DimRadial {
+                            ui.checkbox(&mut self.plan_state.annotate_diameter, "Ø Diameter")
+                                .on_hover_text("Toggle Radius (R) vs Diameter (Ø) (O)");
+                        } else if k == AnnotationKind::DimElevation
+                            && self.plan_settings.projection == PlanProjection::Top
+                        {
+                            ui.label("Z:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.plan_state.annotate_elevation_z)
+                                    .speed(0.1)
+                                    .range(-10.0..=30.0)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                        }
+                        if matches!(
+                            k,
+                            AnnotationKind::CenterLine
+                                | AnnotationKind::PlasterLine
+                                | AnnotationKind::RefMarker
+                                | AnnotationKind::Callout
+                                | AnnotationKind::Note
+                        ) {
+                            ui.label("Text:");
+                            let hint = match k {
+                                AnnotationKind::CenterLine => "CL",
+                                AnnotationKind::PlasterLine => "PL",
+                                AnnotationKind::RefMarker => "A-A",
+                                _ => "Note…",
+                            };
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.plan_state.annotate_text)
+                                    .hint_text(hint)
+                                    .desired_width(110.0),
                             );
                         }
                     }
@@ -2638,6 +2736,7 @@ impl VizApp {
             && self.selected_pipe_uid.is_none()
             && self.selected_drapery_uid.is_none()
             && self.selected_focus_point_uid.is_none()
+            && self.selected_annotation_uid.is_none()
         {
             ui.add_space(6.0);
             ui.label(
@@ -2662,6 +2761,175 @@ impl VizApp {
                     .weak(),
             );
             return;
+        }
+
+        // Annotation OIP (when a persistent dimension / axis / callout / note is selected)
+        if oip_active && selected_list.is_empty() {
+            if let Some(sel_ann_uid) = self.selected_annotation_uid.clone() {
+                if let Some(ann) = patch
+                    .annotations
+                    .iter()
+                    .find(|item| item.uid == sel_ann_uid)
+                    .cloned()
+                {
+                    if self.ann_synced_uid.as_deref() != Some(ann.uid.as_str()) {
+                        self.ann_text_buf = ann.text.clone();
+                        self.ann_color_buf = ann.color.clone();
+                        self.ann_synced_uid = Some(ann.uid.clone());
+                    }
+                    ui.strong(ann.kind.full_label());
+                    ui.separator();
+                    let mut offset = ann.offset;
+                    let mut diameter = ann.diameter;
+                    let mut elev_z = ann.elevation_z.unwrap_or(0.0);
+                    let mut changed = false;
+                    let mut commit = false;
+                    ui.horizontal(|ui| {
+                        ui.label("Text:");
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut self.ann_text_buf)
+                                .hint_text("(auto)")
+                                .desired_width(145.0),
+                        );
+                        if r.lost_focus()
+                            && (ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                || self.ann_text_buf != ann.text)
+                        {
+                            changed = true;
+                            commit = true;
+                        }
+                    });
+                    if ann.kind.uses_offset() {
+                        ui.horizontal(|ui| {
+                            ui.label("Offset:");
+                            let ro = ui.add(
+                                egui::DragValue::new(&mut offset)
+                                    .speed(0.05)
+                                    .range(-10.0..=10.0)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                            if ro.changed() {
+                                changed = true;
+                            }
+                            if ro.drag_stopped() || ro.lost_focus() {
+                                commit = true;
+                            }
+                            if ui.small_button("Flip").clicked() {
+                                offset = -offset;
+                                changed = true;
+                                commit = true;
+                            }
+                        });
+                    }
+                    if ann.kind == viz_core::AnnotationKind::DimRadial
+                        && ui.checkbox(&mut diameter, "Ø Diameter").changed()
+                    {
+                        changed = true;
+                        commit = true;
+                    }
+                    if ann.kind == viz_core::AnnotationKind::DimElevation {
+                        ui.horizontal(|ui| {
+                            ui.label("Elev Z:");
+                            let rz = ui.add(
+                                egui::DragValue::new(&mut elev_z)
+                                    .speed(0.1)
+                                    .range(-10.0..=30.0)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                            if rz.changed() {
+                                changed = true;
+                            }
+                            if rz.drag_stopped() || rz.lost_focus() {
+                                commit = true;
+                            }
+                        });
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Color:");
+                        let rc = ui.add(
+                            egui::TextEdit::singleline(&mut self.ann_color_buf)
+                                .hint_text("(auto)")
+                                .desired_width(82.0),
+                        );
+                        if rc.lost_focus() && self.ann_color_buf.trim() != ann.color {
+                            changed = true;
+                            commit = true;
+                        }
+                    });
+                    let mut next_layer: Option<String> = None;
+                    let layers = patch.effective_layers();
+                    let cur_layer = ann.effective_layer();
+                    let cur_layer_name = layers
+                        .iter()
+                        .find(|l| l.id == cur_layer)
+                        .map(|l| l.name.as_str())
+                        .unwrap_or(cur_layer);
+                    ui.horizontal(|ui| {
+                        ui.label("Layer:");
+                        egui::ComboBox::from_id_salt("oip_ann_layer")
+                            .selected_text(cur_layer_name)
+                            .width(145.0)
+                            .show_ui(ui, |ui| {
+                                for l in &layers {
+                                    if ui
+                                        .selectable_label(cur_layer == l.id, &l.name)
+                                        .clicked()
+                                    {
+                                        next_layer = Some(l.id.clone());
+                                    }
+                                }
+                            });
+                    });
+                    if next_layer.is_some() {
+                        changed = true;
+                        commit = true;
+                    }
+                    if changed {
+                        let new_text = self.ann_text_buf.clone();
+                        let new_color = self.ann_color_buf.trim().to_string();
+                        let mut updated = ann.clone();
+                        updated.text = new_text.clone();
+                        updated.offset = offset;
+                        updated.diameter = diameter;
+                        if ann.kind == viz_core::AnnotationKind::DimElevation {
+                            updated.elevation_z = Some(elev_z);
+                        }
+                        updated.color = new_color.clone();
+                        if let Some(ref lid) = next_layer {
+                            updated.layer = lid.clone();
+                        }
+                        self.source.apply_annotation_local(updated);
+                        self.send_throttled(
+                            VizCommand::AnnotationUpdate {
+                                uid: ann.uid.clone(),
+                                points: None,
+                                offset: Some(offset),
+                                diameter: Some(diameter),
+                                elevation_z: (ann.kind
+                                    == viz_core::AnnotationKind::DimElevation)
+                                    .then_some(elev_z),
+                                text: Some(new_text),
+                                color: Some(new_color),
+                                layer: next_layer,
+                                commit,
+                            },
+                            commit,
+                        );
+                    }
+                    ui.add_space(6.0);
+                    if ui.button("Delete Annotation").clicked() {
+                        let uid = ann.uid.clone();
+                        self.source.apply_annotation_delete_local(&uid);
+                        self.source
+                            .send_command(VizCommand::AnnotationDelete { uid });
+                        self.selected_annotation_uid = None;
+                        self.ann_synced_uid = None;
+                    }
+                    return;
+                }
+            }
         }
 
         // Focus Point OIP (when a named Focus Point is selected)
@@ -5828,6 +6096,7 @@ impl VizApp {
             self.selected_pipe_uid.as_deref(),
             self.selected_drapery_uid.as_deref(),
             self.selected_focus_point_uid.as_deref(),
+            self.selected_annotation_uid.as_deref(),
             underlay_tex,
             underlay_dxf,
             dxf_gpu_cache,
@@ -6135,6 +6404,76 @@ impl VizApp {
                             );
                         }
                     }
+                }
+                PlanAction::InsertAnnotation {
+                    kind,
+                    points,
+                    offset,
+                    diameter,
+                    elevation_z,
+                    text,
+                    projection,
+                } => {
+                    self.source.send_command(VizCommand::AnnotationAdd {
+                        kind,
+                        points,
+                        offset: Some(offset),
+                        diameter: Some(diameter),
+                        elevation_z,
+                        text: (!text.is_empty()).then_some(text),
+                        projection,
+                        color: None,
+                        layer: Some(viz_core::LAYER_ANNOTATIONS.to_string()),
+                    });
+                }
+                PlanAction::SelectAnnotation { uid } => {
+                    self.selected_annotation_uid = uid;
+                    self.ann_synced_uid = None;
+                    if self.selected_annotation_uid.is_some() {
+                        self.selected_pipe_uid = None;
+                        self.pipe_synced_uid = None;
+                        self.selected_drapery_uid = None;
+                        self.drapery_synced_uid = None;
+                        self.selected_focus_point_uid = None;
+                        self.fp_synced_uid = None;
+                    }
+                }
+                PlanAction::MoveAnnotation {
+                    uid,
+                    points,
+                    commit,
+                } => {
+                    self.selected_annotation_uid = Some(uid.clone());
+                    self.selected_pipe_uid = None;
+                    self.selected_drapery_uid = None;
+                    self.selected_focus_point_uid = None;
+                    if let Some(mut cur) =
+                        patch.annotations.iter().find(|a| a.uid == uid).cloned()
+                    {
+                        cur.points = points.clone();
+                        self.source.apply_annotation_local(cur);
+                    }
+                    self.send_throttled(
+                        VizCommand::AnnotationUpdate {
+                            uid,
+                            points: Some(points),
+                            offset: None,
+                            diameter: None,
+                            elevation_z: None,
+                            text: None,
+                            color: None,
+                            layer: None,
+                            commit,
+                        },
+                        commit,
+                    );
+                }
+                PlanAction::DeleteAnnotation { uid } => {
+                    self.source.apply_annotation_delete_local(&uid);
+                    self.source
+                        .send_command(VizCommand::AnnotationDelete { uid });
+                    self.selected_annotation_uid = None;
+                    self.ann_synced_uid = None;
                 }
                 PlanAction::NumberFixture { fixture_id } => {
                     if let Some(uid) = fixture_id.strip_prefix("plot:") {
@@ -7157,6 +7496,8 @@ impl VizApp {
                 Some('n')
             } else if i.key_pressed(egui::Key::M) {
                 Some('m')
+            } else if i.key_pressed(egui::Key::T) {
+                Some('t')
             } else if i.key_pressed(egui::Key::P) {
                 Some('p')
             } else if i.key_pressed(egui::Key::D) {
@@ -7175,6 +7516,10 @@ impl VizApp {
             Some('f') => self.select_plan_tool(PlanTool::Focus),
             Some('n') => self.select_plan_tool(PlanTool::Number),
             Some('m') => self.select_plan_tool(PlanTool::Ruler),
+            Some('t') => {
+                self.select_plan_tool(PlanTool::Annotate);
+                self.plan_state.annotate_points.clear();
+            }
             Some('p') => self.activate_insert_pipe_tool(),
             Some('d') => self.activate_insert_drapery_tool(),
             Some('u') if cycle_primary_tool_mode(self.plan_settings.tool, &mut self.plan_state) => {
@@ -7288,6 +7633,32 @@ impl VizApp {
                 },
             ) {
                 self.select_plan_tool(PlanTool::Ruler);
+            }
+            ui.add_space(3.0);
+
+            // Dimensions, Stage Axes & Annotations (T)
+            if draw_btn(
+                ui,
+                self.plan_settings.tool == PlanTool::Annotate,
+                "T",
+                "Dimensions, Stage Axes & Notes (T)\nH/V, Aligned, Chain, Baseline, Angle, Radius/Ø, Elev Z, CL, PL, Ref, Callout, Note (U: cycle · O: flip/Ø)",
+                &|p, r, c| {
+                    let s = egui::Stroke::new(1.5, c);
+                    let y = r.center().y + 3.0;
+                    p.line_segment([egui::pos2(r.left() + 2.0, y), egui::pos2(r.right() - 2.0, y)], s);
+                    p.line_segment([egui::pos2(r.left() + 2.0, y - 4.0), egui::pos2(r.left() + 2.0, y + 4.0)], s);
+                    p.line_segment([egui::pos2(r.right() - 2.0, y - 4.0), egui::pos2(r.right() - 2.0, y + 4.0)], s);
+                    p.text(
+                        egui::pos2(r.center().x, r.top() + 5.0),
+                        egui::Align2::CENTER_CENTER,
+                        "↔",
+                        egui::FontId::proportional(10.0),
+                        c,
+                    );
+                },
+            ) {
+                self.select_plan_tool(PlanTool::Annotate);
+                self.plan_state.annotate_points.clear();
             }
 
             ui.add_space(4.0);
@@ -7650,6 +8021,9 @@ impl VizApp {
                     }
                     PlanTool::Number => "Click plot-only fixtures to assign sequential channels",
                     PlanTool::Ruler => "Drag between two points · Alt: free",
+                    PlanTool::Annotate => {
+                        "U: cycle type · O: flip offset / Ø · R-click or Enter: finish chain · Esc: cancel"
+                    }
                 };
                 ui.label(egui::RichText::new(hint).small().weak());
             });

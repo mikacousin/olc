@@ -59,6 +59,7 @@ class OlcParser(ReadFile):
         self.data["lighting_pipes"] = contents.get("lighting_pipes") or []
         self.data["draperies"] = contents.get("draperies") or []
         self.data["focus_points"] = contents.get("focus_points") or []
+        self.data["annotations"] = contents.get("annotations") or []
         self.data["plan_layers"] = contents.get("plan_layers") or []
         self.data["plan_underlay"] = contents.get("plan_underlay") or None
         self.data["sequences"] = contents.get("sequences") or {}

@@ -1486,6 +1486,167 @@ impl FocusPoint {
     }
 }
 
+fn default_ann_offset() -> f32 {
+    0.6
+}
+fn default_ann_proj() -> String {
+    "top".to_string()
+}
+
+/// Kind of persistent 2D dimension, stage axis/reference marker, callout, or note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnotationKind {
+    /// Constrained horizontal/vertical linear dimension (2 points).
+    #[default]
+    DimLinear,
+    /// Aligned linear dimension parallel to [A, B] (2 points).
+    DimAligned,
+    /// Continuous chained dimensions along N >= 2 points.
+    DimChain,
+    /// Running / baseline dimensions stacked from origin P0 across N >= 2 points.
+    DimBaseline,
+    /// Angular dimension in degrees across 3 points [vertex, ray1, ray2].
+    DimAngular,
+    /// Radial (`R`) or diameter (`Ø`) dimension across 2 points [center, rim].
+    DimRadial,
+    /// Elevation benchmark (`Z = +6.50 m`) at 1 point.
+    DimElevation,
+    /// Stage Center Line (`CL`) dash-dot axis across 2 points.
+    CenterLine,
+    /// Stage Plaster Line (`PL`) dash-double-dot reference axis across 2 points.
+    PlasterLine,
+    /// Reference / section-elevation marker across 2 points [origin, dir].
+    RefMarker,
+    /// Leader arrow from P0 to text box at P1.
+    Callout,
+    /// Free text note at P0.
+    Note,
+}
+
+impl AnnotationKind {
+    pub const ALL: [Self; 12] = [
+        Self::DimLinear,
+        Self::DimAligned,
+        Self::DimChain,
+        Self::DimBaseline,
+        Self::DimAngular,
+        Self::DimRadial,
+        Self::DimElevation,
+        Self::CenterLine,
+        Self::PlasterLine,
+        Self::RefMarker,
+        Self::Callout,
+        Self::Note,
+    ];
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::DimLinear => "H/V",
+            Self::DimAligned => "Aligned",
+            Self::DimChain => "Chain",
+            Self::DimBaseline => "Base",
+            Self::DimAngular => "Angle",
+            Self::DimRadial => "Rad/Ø",
+            Self::DimElevation => "Elev Z",
+            Self::CenterLine => "CL",
+            Self::PlasterLine => "PL",
+            Self::RefMarker => "Ref",
+            Self::Callout => "Callout",
+            Self::Note => "Note",
+        }
+    }
+
+    pub fn full_label(self) -> &'static str {
+        match self {
+            Self::DimLinear => "Linear Dimension (H/V)",
+            Self::DimAligned => "Aligned Dimension",
+            Self::DimChain => "Chain Dimension",
+            Self::DimBaseline => "Baseline Dimension",
+            Self::DimAngular => "Angular Dimension",
+            Self::DimRadial => "Radial / Diameter Dimension",
+            Self::DimElevation => "Elevation Benchmark (Z)",
+            Self::CenterLine => "Center Line (CL)",
+            Self::PlasterLine => "Plaster Line (PL)",
+            Self::RefMarker => "Reference / Section Marker",
+            Self::Callout => "Callout",
+            Self::Note => "Note",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|&k| k == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    pub fn uses_offset(self) -> bool {
+        matches!(
+            self,
+            Self::DimLinear
+                | Self::DimAligned
+                | Self::DimChain
+                | Self::DimBaseline
+                | Self::DimAngular
+        )
+    }
+
+    pub fn is_multi_point(self) -> bool {
+        matches!(self, Self::DimChain | Self::DimBaseline)
+    }
+
+    pub fn required_clicks(self) -> usize {
+        match self {
+            Self::DimElevation | Self::Note => 1,
+            Self::DimAngular => 3,
+            _ => 2,
+        }
+    }
+}
+
+/// Persistent 2D dimension, stage axis, reference marker, callout, or note.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanAnnotation {
+    pub uid: String,
+    #[serde(default)]
+    pub kind: AnnotationKind,
+    #[serde(default)]
+    pub points: Vec<[f32; 2]>,
+    #[serde(default = "default_ann_offset")]
+    pub offset: f32,
+    #[serde(default)]
+    pub diameter: bool,
+    #[serde(default)]
+    pub elevation_z: Option<f32>,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default = "default_ann_proj")]
+    pub projection: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub layer: String,
+}
+
+impl PlanAnnotation {
+    /// Effective plan layer id (defaults to `"annotations"` when unspecified).
+    pub fn effective_layer(&self) -> &str {
+        if self.layer.is_empty() {
+            LAYER_ANNOTATIONS
+        } else {
+            &self.layer
+        }
+    }
+
+    /// True if this annotation belongs to projection `"top"`, `"front"`, or `"side"`.
+    pub fn matches_projection(&self, proj_str: &str) -> bool {
+        if self.projection.is_empty() {
+            proj_str == "top"
+        } else {
+            self.projection.eq_ignore_ascii_case(proj_str)
+        }
+    }
+}
+
 /// Complete versioned patch received from OLC (stage + fixtures).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Patch {
@@ -1503,6 +1664,8 @@ pub struct Patch {
     pub draperies: Vec<Drapery>,
     #[serde(default)]
     pub focus_points: Vec<FocusPoint>,
+    #[serde(default)]
+    pub annotations: Vec<PlanAnnotation>,
     #[serde(default)]
     pub layers: Vec<PlanLayer>,
     #[serde(default)]

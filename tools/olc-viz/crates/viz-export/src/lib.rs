@@ -1315,6 +1315,21 @@ fn draw_plan_sheet<C: VectorCanvas>(
     }
     canvas.end_layer();
 
+    // 4d. Persistent 2D Dimensions, Stage Axes, Reference Markers, Callouts & Notes
+    canvas.begin_layer("layer-annotations");
+    let proj_tag = match opts.projection {
+        PlanProjection::Top => "top",
+        PlanProjection::Front => "front",
+        PlanProjection::Side => "side",
+    };
+    for ann in &patch.annotations {
+        if !ann.matches_projection(proj_tag) || !layer_is_printable(ann.effective_layer()) {
+            continue;
+        }
+        draw_annotation_export(canvas, ann, &to_mm, opts.projection);
+    }
+    canvas.end_layer();
+
     // 5. Explicit (any orientation) + auto-detected horizontal pipes
     canvas.begin_layer("layer-pipes");
     if opts.show_pipes {
@@ -2214,6 +2229,284 @@ pub fn render_plan_pdf_pages(
     build_pdf_document(pages)
 }
 
+fn draw_dim_segment_export<C: VectorCanvas + ?Sized>(
+    canvas: &mut C,
+    a_mm: (f32, f32),
+    b_mm: (f32, f32),
+    da_mm: (f32, f32),
+    db_mm: (f32, f32),
+    label: &str,
+    col: &str,
+) {
+    // Extension lines
+    canvas.line(a_mm.0, a_mm.1, da_mm.0, da_mm.1, col, 0.18, false);
+    canvas.line(b_mm.0, b_mm.1, db_mm.0, db_mm.1, col, 0.18, false);
+    // Dimension line
+    canvas.line(da_mm.0, da_mm.1, db_mm.0, db_mm.1, col, 0.28, false);
+    // 45° architectural ticks
+    let dx = db_mm.0 - da_mm.0;
+    let dy = db_mm.1 - da_mm.1;
+    let len = dx.hypot(dy).max(1e-4);
+    let ux = dx / len;
+    let uy = dy / len;
+    let nx = -uy;
+    let ny = ux;
+    let t = 1.1;
+    for p in [da_mm, db_mm] {
+        let tx = (ux + nx) * std::f32::consts::FRAC_1_SQRT_2 * t;
+        let ty = (uy + ny) * std::f32::consts::FRAC_1_SQRT_2 * t;
+        canvas.line(p.0 - tx, p.1 - ty, p.0 + tx, p.1 + ty, col, 0.35, false);
+    }
+    let mx = 0.5 * (da_mm.0 + db_mm.0) + nx * 1.4;
+    let my = 0.5 * (da_mm.1 + db_mm.1) + ny * 1.4;
+    canvas.text(mx, my, label, FontKind::Mono, 2.3, TextAlign::Center, col);
+}
+
+fn draw_annotation_export<C: VectorCanvas + ?Sized, F: Fn([f32; 2]) -> (f32, f32)>(
+    canvas: &mut C,
+    ann: &viz_core::PlanAnnotation,
+    to_mm: &F,
+    proj: PlanProjection,
+) {
+    use viz_core::AnnotationKind;
+    let col = if ann.color.trim().is_empty() {
+        match ann.kind {
+            AnnotationKind::CenterLine | AnnotationKind::PlasterLine => "#0f766e",
+            AnnotationKind::RefMarker => "#7c3aed",
+            AnnotationKind::Callout | AnnotationKind::Note => "#1e293b",
+            _ => "#1d4ed8",
+        }
+    } else {
+        ann.color.as_str()
+    };
+
+    match ann.kind {
+        AnnotationKind::DimLinear if ann.points.len() >= 2 => {
+            let p0 = ann.points[0];
+            let p1 = ann.points[1];
+            let horiz = (p1[0] - p0[0]).abs() >= (p1[1] - p0[1]).abs();
+            let (d0, d1, dist) = if horiz {
+                let y_ref = if ann.offset >= 0.0 {
+                    p0[1].max(p1[1]) + ann.offset
+                } else {
+                    p0[1].min(p1[1]) + ann.offset
+                };
+                ([p0[0], y_ref], [p1[0], y_ref], (p1[0] - p0[0]).abs())
+            } else {
+                let x_ref = if ann.offset >= 0.0 {
+                    p0[0].max(p1[0]) + ann.offset
+                } else {
+                    p0[0].min(p1[0]) + ann.offset
+                };
+                ([x_ref, p0[1]], [x_ref, p1[1]], (p1[1] - p0[1]).abs())
+            };
+            let lbl = if ann.text.is_empty() {
+                format!("{dist:.2} m")
+            } else {
+                ann.text.clone()
+            };
+            draw_dim_segment_export(canvas, to_mm(p0), to_mm(p1), to_mm(d0), to_mm(d1), &lbl, col);
+        }
+        AnnotationKind::DimAligned if ann.points.len() >= 2 => {
+            let p0 = ann.points[0];
+            let p1 = ann.points[1];
+            let dx = p1[0] - p0[0];
+            let dy = p1[1] - p0[1];
+            let dist = dx.hypot(dy).max(1e-4);
+            let nx = -dy / dist * ann.offset;
+            let ny = dx / dist * ann.offset;
+            let d0 = [p0[0] + nx, p0[1] + ny];
+            let d1 = [p1[0] + nx, p1[1] + ny];
+            let lbl = if ann.text.is_empty() {
+                format!("{dist:.2} m")
+            } else {
+                ann.text.clone()
+            };
+            draw_dim_segment_export(canvas, to_mm(p0), to_mm(p1), to_mm(d0), to_mm(d1), &lbl, col);
+        }
+        AnnotationKind::DimChain if ann.points.len() >= 2 => {
+            let first = ann.points[0];
+            let last = *ann.points.last().unwrap();
+            let horiz = (last[0] - first[0]).abs() >= (last[1] - first[1]).abs();
+            let ref_coord = if horiz {
+                if ann.offset >= 0.0 {
+                    ann.points.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max) + ann.offset
+                } else {
+                    ann.points.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min) + ann.offset
+                }
+            } else if ann.offset >= 0.0 {
+                ann.points.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max) + ann.offset
+            } else {
+                ann.points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min) + ann.offset
+            };
+            for seg in ann.points.windows(2) {
+                let (p0, p1) = (seg[0], seg[1]);
+                let (d0, d1, dist) = if horiz {
+                    ([p0[0], ref_coord], [p1[0], ref_coord], (p1[0] - p0[0]).abs())
+                } else {
+                    ([ref_coord, p0[1]], [ref_coord, p1[1]], (p1[1] - p0[1]).abs())
+                };
+                draw_dim_segment_export(
+                    canvas,
+                    to_mm(p0),
+                    to_mm(p1),
+                    to_mm(d0),
+                    to_mm(d1),
+                    &format!("{dist:.2} m"),
+                    col,
+                );
+            }
+        }
+        AnnotationKind::DimBaseline if ann.points.len() >= 2 => {
+            let p0 = ann.points[0];
+            let last = *ann.points.last().unwrap();
+            let horiz = (last[0] - p0[0]).abs() >= (last[1] - p0[1]).abs();
+            let sign = if ann.offset >= 0.0 { 1.0 } else { -1.0 };
+            let step = ann.offset.abs().max(0.45);
+            for (idx, &pi) in ann.points.iter().enumerate().skip(1) {
+                let off = sign * (ann.offset.abs() + (idx as f32 - 1.0) * step * 0.75);
+                let (d0, d1, dist) = if horiz {
+                    let y = p0[1] + off;
+                    ([p0[0], y], [pi[0], y], (pi[0] - p0[0]).abs())
+                } else {
+                    let x = p0[0] + off;
+                    ([x, p0[1]], [x, pi[1]], (pi[1] - p0[1]).abs())
+                };
+                draw_dim_segment_export(
+                    canvas,
+                    to_mm(p0),
+                    to_mm(pi),
+                    to_mm(d0),
+                    to_mm(d1),
+                    &format!("{dist:.2} m"),
+                    col,
+                );
+            }
+        }
+        AnnotationKind::DimAngular if ann.points.len() >= 3 => {
+            let v = ann.points[0];
+            let r1 = ann.points[1];
+            let r2 = ann.points[2];
+            let a1 = (r1[1] - v[1]).atan2(r1[0] - v[0]);
+            let a2 = (r2[1] - v[1]).atan2(r2[0] - v[0]);
+            let mut sweep = a2 - a1;
+            while sweep <= -std::f32::consts::PI {
+                sweep += std::f32::consts::TAU;
+            }
+            while sweep > std::f32::consts::PI {
+                sweep -= std::f32::consts::TAU;
+            }
+            let r = ann.offset.abs().max(0.4);
+            let vm = to_mm(v);
+            let e1 = to_mm([v[0] + a1.cos() * r * 1.15, v[1] + a1.sin() * r * 1.15]);
+            let e2 = to_mm([v[0] + a2.cos() * r * 1.15, v[1] + a2.sin() * r * 1.15]);
+            canvas.line(vm.0, vm.1, e1.0, e1.1, col, 0.2, false);
+            canvas.line(vm.0, vm.1, e2.0, e2.1, col, 0.2, false);
+            let segs = 20usize;
+            for i in 0..segs {
+                let t0 = a1 + sweep * (i as f32 / segs as f32);
+                let t1 = a1 + sweep * ((i + 1) as f32 / segs as f32);
+                let p0m = to_mm([v[0] + t0.cos() * r, v[1] + t0.sin() * r]);
+                let p1m = to_mm([v[0] + t1.cos() * r, v[1] + t1.sin() * r]);
+                canvas.line(p0m.0, p0m.1, p1m.0, p1m.1, col, 0.28, false);
+            }
+            let mid_a = a1 + sweep * 0.5;
+            let lm = to_mm([v[0] + mid_a.cos() * (r * 1.28), v[1] + mid_a.sin() * (r * 1.28)]);
+            let lbl = if ann.text.is_empty() {
+                format!("{:.1}°", sweep.abs().to_degrees())
+            } else {
+                ann.text.clone()
+            };
+            canvas.text(lm.0, lm.1, &lbl, FontKind::Mono, 2.3, TextAlign::Center, col);
+        }
+        AnnotationKind::DimRadial if ann.points.len() >= 2 => {
+            let c = ann.points[0];
+            let rim = ann.points[1];
+            let radius = (rim[0] - c[0]).hypot(rim[1] - c[1]);
+            let cm = to_mm(c);
+            let rm = to_mm(rim);
+            canvas.circle(cm.0, cm.1, 0.7, Some(col), None, false);
+            if ann.diameter {
+                let opp = to_mm([2.0 * c[0] - rim[0], 2.0 * c[1] - rim[1]]);
+                canvas.line(opp.0, opp.1, rm.0, rm.1, col, 0.28, false);
+            } else {
+                canvas.line(cm.0, cm.1, rm.0, rm.1, col, 0.28, false);
+            }
+            let lbl = if ann.text.is_empty() {
+                if ann.diameter {
+                    format!("Ø {:.2} m", radius * 2.0)
+                } else {
+                    format!("R {:.2} m", radius)
+                }
+            } else {
+                ann.text.clone()
+            };
+            canvas.text(rm.0 + 1.8, rm.1 - 1.2, &lbl, FontKind::Mono, 2.3, TextAlign::Start, col);
+        }
+        AnnotationKind::DimElevation if !ann.points.is_empty() => {
+            let p = ann.points[0];
+            let pm = to_mm(p);
+            let r = 2.0;
+            canvas.circle(pm.0, pm.1, r, None, Some((col, 0.3)), false);
+            canvas.line(pm.0 - r * 1.4, pm.1, pm.0 + r * 3.0, pm.1, col, 0.25, false);
+            canvas.line(pm.0, pm.1 - r * 1.4, pm.0, pm.1 + r * 1.4, col, 0.25, false);
+            let z_val = if proj == PlanProjection::Top {
+                ann.elevation_z.unwrap_or(0.0)
+            } else {
+                p[1]
+            };
+            let lbl = if ann.text.is_empty() {
+                if z_val.abs() < 0.005 {
+                    "±0.00 m".to_string()
+                } else {
+                    format!("{z_val:+.2} m")
+                }
+            } else {
+                ann.text.clone()
+            };
+            canvas.text(pm.0 + r * 1.5, pm.1 - 1.0, &lbl, FontKind::Mono, 2.3, TextAlign::Start, col);
+        }
+        AnnotationKind::CenterLine | AnnotationKind::PlasterLine if ann.points.len() >= 2 => {
+            let p0 = to_mm(ann.points[0]);
+            let p1 = to_mm(ann.points[1]);
+            canvas.line(p0.0, p0.1, p1.0, p1.1, col, 0.32, true);
+            let tag = if !ann.text.is_empty() {
+                ann.text.as_str()
+            } else if ann.kind == AnnotationKind::CenterLine {
+                "CL"
+            } else {
+                "PL"
+            };
+            for end in [p0, p1] {
+                canvas.circle(end.0, end.1, 2.5, Some("#ffffff"), Some((col, 0.3)), false);
+                canvas.text(end.0, end.1 + 0.8, tag, FontKind::Sans, 2.2, TextAlign::Center, col);
+            }
+        }
+        AnnotationKind::RefMarker if ann.points.len() >= 2 => {
+            let p0 = to_mm(ann.points[0]);
+            let p1 = to_mm(ann.points[1]);
+            canvas.line(p0.0, p0.1, p1.0, p1.1, col, 0.32, false);
+            canvas.circle(p0.0, p0.1, 2.8, Some("#ffffff"), Some((col, 0.35)), false);
+            let tag = if ann.text.is_empty() { "A-A" } else { ann.text.as_str() };
+            canvas.text(p0.0, p0.1 + 0.9, tag, FontKind::Sans, 2.3, TextAlign::Center, col);
+        }
+        AnnotationKind::Callout if ann.points.len() >= 2 => {
+            let p0 = to_mm(ann.points[0]);
+            let p1 = to_mm(ann.points[1]);
+            canvas.line(p0.0, p0.1, p1.0, p1.1, col, 0.25, false);
+            canvas.circle(p0.0, p0.1, 0.8, Some(col), None, false);
+            let lbl = if ann.text.is_empty() { "Note" } else { ann.text.as_str() };
+            canvas.text(p1.0 + 1.2, p1.1 - 0.6, lbl, FontKind::Sans, 2.5, TextAlign::Start, col);
+        }
+        AnnotationKind::Note if !ann.points.is_empty() => {
+            let p0 = to_mm(ann.points[0]);
+            let lbl = if ann.text.is_empty() { "Note" } else { ann.text.as_str() };
+            canvas.text(p0.0, p0.1, lbl, FontKind::Sans, 2.6, TextAlign::Start, col);
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2228,6 +2521,7 @@ mod tests {
             pipes: Vec::new(),
             draperies: Vec::new(),
             focus_points: Vec::new(),
+            annotations: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![

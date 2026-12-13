@@ -247,6 +247,47 @@ pub enum VizCommand {
     FocusPointDelete {
         uid: String,
     },
+    /// Add a persistent 2D dimension, stage axis, reference marker, callout, or note.
+    AnnotationAdd {
+        kind: viz_core::AnnotationKind,
+        points: Vec<[f32; 2]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        offset: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        diameter: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        elevation_z: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        projection: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+    },
+    /// Update points or properties of a persistent 2D annotation.
+    AnnotationUpdate {
+        uid: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        points: Option<Vec<[f32; 2]>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        offset: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        diameter: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        elevation_z: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        commit: bool,
+    },
+    /// Delete a persistent 2D annotation by UID.
+    AnnotationDelete {
+        uid: String,
+    },
     /// Create or update a plan layer in the show.
     LayerUpsert {
         layer: viz_core::PlanLayer,
@@ -535,6 +576,29 @@ impl SharedState {
         }
     }
 
+    /// Optimistically update a persistent 2D annotation locally for smooth dragging.
+    pub fn apply_annotation_local(&self, updated: viz_core::PlanAnnotation) {
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            if let Some(a) = next.annotations.iter_mut().find(|a| a.uid == updated.uid) {
+                *a = updated;
+                s.patch = Arc::new(next);
+            }
+        }
+    }
+
+    /// Optimistically remove a persistent 2D annotation locally.
+    pub fn apply_annotation_delete_local(&self, uid: &str) {
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            let before = next.annotations.len();
+            next.annotations.retain(|a| a.uid != uid);
+            if next.annotations.len() != before {
+                s.patch = Arc::new(next);
+            }
+        }
+    }
+
     /// Optimistically link or unlink a fixture to a named focus point locally.
     pub fn apply_fixture_focus_link_local(
         &self,
@@ -744,6 +808,7 @@ impl SharedState {
             pipes: Vec::new(),
             draperies: Vec::new(),
             focus_points: Vec::new(),
+            annotations: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![
@@ -1104,6 +1169,8 @@ pub mod zmq {
         #[serde(default)]
         focus_points: Vec<viz_core::FocusPoint>,
         #[serde(default)]
+        annotations: Vec<viz_core::PlanAnnotation>,
+        #[serde(default)]
         layers: Vec<viz_core::PlanLayer>,
         #[serde(default)]
         underlay: Option<viz_core::PlanUnderlay>,
@@ -1334,6 +1401,7 @@ pub mod zmq {
             pipes: wire.lighting_pipes,
             draperies: wire.draperies,
             focus_points: wire.focus_points,
+            annotations: wire.annotations,
             layers: wire.layers,
             underlay: wire.underlay,
         })
@@ -1708,6 +1776,9 @@ pub mod zmq {
                                         | VizCommand::FocusPointAdd { .. }
                                         | VizCommand::FocusPointUpdate { .. }
                                         | VizCommand::FocusPointDelete { .. }
+                                        | VizCommand::AnnotationAdd { .. }
+                                        | VizCommand::AnnotationUpdate { .. }
+                                        | VizCommand::AnnotationDelete { .. }
                                         | VizCommand::LayerUpsert { .. }
                                         | VizCommand::LayerDelete { .. }
                                         | VizCommand::UnderlaySet { .. }

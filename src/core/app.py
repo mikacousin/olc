@@ -418,6 +418,7 @@ class CoreApplication(EventDispatcher):
                 lighting_pipes=getattr(self.lightshow, "lighting_pipes", ()),
                 draperies=getattr(self.lightshow, "draperies", ()),
                 focus_points=getattr(self.lightshow, "focus_points", ()),
+                annotations=getattr(self.lightshow, "annotations", ()),
                 plan_layers=getattr(self.lightshow, "plan_layers", ()),
                 plan_underlay=getattr(self.lightshow, "plan_underlay", None),
             )
@@ -683,6 +684,15 @@ class CoreApplication(EventDispatcher):
 
         if cmd == "focus_point_delete":
             return self._run_viz_action(lambda: self._viz_focus_point_delete(payload))
+
+        if cmd == "annotation_add":
+            return self._run_viz_action(lambda: self._viz_annotation_add(payload))
+
+        if cmd == "annotation_update":
+            return self._run_viz_action(lambda: self._viz_annotation_update(payload))
+
+        if cmd == "annotation_delete":
+            return self._run_viz_action(lambda: self._viz_annotation_delete(payload))
 
         if cmd == "layer_upsert":
             return self._run_viz_action(lambda: self._viz_layer_upsert(payload))
@@ -1019,6 +1029,80 @@ class CoreApplication(EventDispatcher):
         for pf in self.lightshow.plot_fixtures:
             if getattr(pf, "focus_point_uid", "") == uid:
                 pf.focus_point_uid = ""
+        self.lightshow.set_modified()
+        self.publish_patch()
+        return {"ok": True}
+
+    def _viz_annotation_add(
+        self, payload: dict[str, typing.Any]
+    ) -> dict[str, typing.Any]:
+        """Add a persistent 2D dimension, stage axis, callout, or note."""
+        from olc.show.lightshow import (  # pylint: disable=import-outside-toplevel
+            PlanAnnotation,
+        )
+
+        ann = PlanAnnotation.from_dict(payload)
+        self.lightshow.annotations.append(ann)
+        self.lightshow.set_modified()
+        self.publish_patch()
+        return {"ok": True, "uid": ann.uid}
+
+    def _viz_annotation_update(
+        self, payload: dict[str, typing.Any]
+    ) -> dict[str, typing.Any]:
+        """Update properties or points of a persistent 2D annotation."""
+        from olc.show.lightshow import (  # pylint: disable=import-outside-toplevel
+            ANNOTATION_KINDS,
+        )
+
+        uid = str(payload.get("uid") or "")
+        ann = next((a for a in self.lightshow.annotations if a.uid == uid), None)
+        if ann is None:
+            return {"ok": False, "error": f"Unknown annotation: {uid}"}
+        if "kind" in payload and payload["kind"] is not None:
+            rk = str(payload["kind"]).strip().lower()
+            if rk in ANNOTATION_KINDS:
+                ann.kind = rk
+        if "points" in payload and isinstance(payload["points"], (list, tuple)):
+            pts: list[tuple[float, float]] = []
+            for p in payload["points"]:
+                if isinstance(p, (list, tuple)) and len(p) >= 2:
+                    pts.append((float(p[0]), float(p[1])))
+            if pts:
+                ann.points = pts
+        if "offset" in payload and payload["offset"] is not None:
+            ann.offset = float(payload["offset"])
+        if "diameter" in payload and payload["diameter"] is not None:
+            ann.diameter = bool(payload["diameter"])
+        if "elevation_z" in payload:
+            raw_ez = payload["elevation_z"]
+            ann.elevation_z = float(raw_ez) if raw_ez is not None else None
+        if "text" in payload and payload["text"] is not None:
+            ann.text = str(payload["text"])
+        if "projection" in payload and payload["projection"] is not None:
+            rp = str(payload["projection"]).strip().lower()
+            if rp in ("top", "front", "side"):
+                ann.projection = rp
+        if "color" in payload and payload["color"] is not None:
+            ann.color = str(payload["color"]).strip()
+        if "layer" in payload and payload["layer"] is not None:
+            ann.layer = str(payload["layer"]).strip() or "annotations"
+        if bool(payload.get("commit", True)):
+            self.lightshow.set_modified()
+        self.publish_patch()
+        return {"ok": True}
+
+    def _viz_annotation_delete(
+        self, payload: dict[str, typing.Any]
+    ) -> dict[str, typing.Any]:
+        """Delete a persistent 2D annotation by UID."""
+        uid = str(payload.get("uid") or "")
+        before = len(self.lightshow.annotations)
+        self.lightshow.annotations = [
+            a for a in self.lightshow.annotations if a.uid != uid
+        ]
+        if len(self.lightshow.annotations) == before:
+            return {"ok": False, "error": f"Unknown annotation: {uid}"}
         self.lightshow.set_modified()
         self.publish_patch()
         return {"ok": True}

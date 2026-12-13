@@ -60,6 +60,7 @@ class OlcWriter(WriteFile):
         self._lighting_pipes()
         self._draperies()
         self._focus_points()
+        self._annotations()
         self._plan_layers()
         self._plan_underlay()
         self._curves()
@@ -124,6 +125,11 @@ class OlcWriter(WriteFile):
         focus_points = getattr(self.lightshow, "focus_points", None)
         if focus_points:
             self.data["focus_points"] = [fp.to_dict() for fp in focus_points]
+
+    def _annotations(self) -> None:
+        annotations = getattr(self.lightshow, "annotations", None)
+        if annotations:
+            self.data["annotations"] = [a.to_dict() for a in annotations]
 
     def _plan_layers(self) -> None:
         layers = getattr(self.lightshow, "plan_layers", None)

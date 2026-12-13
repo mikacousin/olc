@@ -646,6 +646,18 @@ class ParsedData:
                 FocusPoint.from_dict(item) for item in raw if isinstance(item, dict)
             ]
 
+    def import_annotations(self) -> None:
+        """Load persistent 2D dimensions, axes, and callouts into lightshow."""
+        raw = self.data.get("annotations")
+        if isinstance(raw, list) and raw:
+            from olc.show.lightshow import (  # pylint: disable=import-outside-toplevel
+                PlanAnnotation,
+            )
+
+            self.lightshow.annotations = [
+                PlanAnnotation.from_dict(item) for item in raw if isinstance(item, dict)
+            ]
+
     def import_plan_layers(self) -> None:
         """Load 2D plan layers into lightshow."""
         raw = self.data.get("plan_layers")

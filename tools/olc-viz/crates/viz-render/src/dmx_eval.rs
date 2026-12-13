@@ -622,6 +622,7 @@ mod tests {
             pipes: Vec::new(),
             draperies: Vec::new(),
             focus_points: Vec::new(),
+            annotations: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![Fixture {
@@ -759,6 +760,7 @@ mod tests {
             pipes: Vec::new(),
             draperies: Vec::new(),
             focus_points: Vec::new(),
+            annotations: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![Fixture {
@@ -840,6 +842,7 @@ mod tests {
             pipes: Vec::new(),
             draperies: Vec::new(),
             focus_points: Vec::new(),
+            annotations: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![Fixture {
@@ -932,6 +935,7 @@ mod tests {
             pipes: Vec::new(),
             draperies: Vec::new(),
             focus_points: Vec::new(),
+            annotations: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![
@@ -999,6 +1003,7 @@ mod tests {
             pipes: vec![],
             draperies: vec![],
             focus_points: vec![],
+            annotations: vec![],
             layers: vec![],
             underlay: None,
             scenery_count: 0,
@@ -1054,6 +1059,7 @@ mod tests {
             pipes: Vec::new(),
             draperies: Vec::new(),
             focus_points: Vec::new(),
+            annotations: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![Fixture {
@@ -1196,6 +1202,7 @@ mod tests {
             pipes: Vec::new(),
             draperies: Vec::new(),
             focus_points: Vec::new(),
+            annotations: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![make_fixture(10), make_fixture(11)],
@@ -1259,6 +1266,7 @@ mod tests {
             pipes: Vec::new(),
             draperies: Vec::new(),
             focus_points: Vec::new(),
+            annotations: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![Fixture {
@@ -1331,6 +1339,7 @@ mod tests {
             pipes: Vec::new(),
             draperies: Vec::new(),
             focus_points: Vec::new(),
+            annotations: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![

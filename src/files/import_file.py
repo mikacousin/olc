@@ -242,6 +242,7 @@ class ImportFile:
         self.data.import_lighting_pipes()
         self.data.import_draperies()
         self.data.import_focus_points()
+        self.data.import_annotations()
         self.data.import_plan_layers()
         self.data.import_plan_underlay()
         self.data.import_gobo_library()

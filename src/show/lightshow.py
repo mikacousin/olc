@@ -225,6 +225,88 @@ class PlotFixture:
         )
 
 
+ANNOTATION_KINDS: tuple[str, ...] = (
+    "dim_linear",
+    "dim_aligned",
+    "dim_chain",
+    "dim_baseline",
+    "dim_angular",
+    "dim_radial",
+    "dim_elevation",
+    "center_line",
+    "plaster_line",
+    "ref_marker",
+    "callout",
+    "note",
+)
+
+
+@dataclass
+class PlanAnnotation:
+    """Persistent 2D dimension, stage axis/reference marker, callout, or note."""
+
+    uid: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    kind: str = "dim_linear"
+    points: list[tuple[float, float]] = field(default_factory=list)
+    offset: float = 0.6
+    diameter: bool = False
+    elevation_z: float | None = None
+    text: str = ""
+    projection: str = "top"
+    color: str = ""
+    layer: str = "annotations"
+
+    def to_dict(self) -> dict[str, typing.Any]:
+        """Serialize annotation to a JSON-safe dictionary."""
+        kind = self.kind if self.kind in ANNOTATION_KINDS else "dim_linear"
+        proj = self.projection if self.projection in ("top", "front", "side") else "top"
+        out: dict[str, typing.Any] = {
+            "uid": str(self.uid),
+            "kind": kind,
+            "points": [[float(p[0]), float(p[1])] for p in self.points],
+            "offset": float(self.offset),
+            "projection": proj,
+            "layer": str(self.layer or "annotations"),
+        }
+        if self.diameter:
+            out["diameter"] = True
+        if self.elevation_z is not None:
+            out["elevation_z"] = float(self.elevation_z)
+        if self.text:
+            out["text"] = str(self.text)
+        if self.color:
+            out["color"] = str(self.color)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: dict[str, typing.Any]) -> PlanAnnotation:
+        """Instantiate PlanAnnotation from a dictionary with safe defaults."""
+        raw_kind = str(data.get("kind") or "dim_linear").strip().lower()
+        kind = raw_kind if raw_kind in ANNOTATION_KINDS else "dim_linear"
+        raw_proj = str(data.get("projection") or "top").strip().lower()
+        proj = raw_proj if raw_proj in ("top", "front", "side") else "top"
+        raw_pts = data.get("points")
+        pts: list[tuple[float, float]] = []
+        if isinstance(raw_pts, (list, tuple)):
+            for p in raw_pts:
+                if isinstance(p, (list, tuple)) and len(p) >= 2:
+                    pts.append((float(p[0]), float(p[1])))
+        raw_ez = data.get("elevation_z")
+        elev_z = float(raw_ez) if raw_ez is not None else None
+        return cls(
+            uid=str(data.get("uid") or uuid.uuid4().hex[:12]),
+            kind=kind,
+            points=pts,
+            offset=float(data.get("offset", 0.6)),
+            diameter=bool(data.get("diameter", False)),
+            elevation_z=elev_z,
+            text=str(data.get("text", "")),
+            projection=proj,
+            color=str(data.get("color", "")),
+            layer=str(data.get("layer") or "annotations"),
+        )
+
+
 @dataclass
 class FocusPoint:
     """Named 3D focus target (Vectorworks Spotlight style) shared by linked fixtures."""
@@ -598,6 +680,7 @@ class LightShow(ShowFile):
     lighting_pipes: list[LightingPipe]
     draperies: list[Drapery]
     focus_points: list[FocusPoint]
+    annotations: list[PlanAnnotation]
     plan_layers: list[PlanLayer]
     plan_underlay: PlanUnderlay | None
     title: str
@@ -613,6 +696,7 @@ class LightShow(ShowFile):
         self.lighting_pipes = []
         self.draperies = []
         self.focus_points = []
+        self.annotations = []
         self.plan_layers = []
         self.plan_underlay = None
         self.title = ""
@@ -717,6 +801,7 @@ class LightShow(ShowFile):
         self.lighting_pipes = []
         self.draperies = []
         self.focus_points = []
+        self.annotations = []
         self.plan_layers = []
         self.plan_underlay = None
         self.fixture_library = populate_builtin_library()
