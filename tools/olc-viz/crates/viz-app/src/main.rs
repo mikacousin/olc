@@ -53,6 +53,7 @@ enum NavTab {
     Fixtures,
     Pipes,
     Drapery,
+    FocusPoints,
     Layers,
 }
 
@@ -229,6 +230,10 @@ struct VizApp {
     drapery_synced_uid: Option<String>,
     drapery_name_buf: String,
     drapery_color_buf: String,
+    selected_focus_point_uid: Option<String>,
+    fp_synced_uid: Option<String>,
+    fp_name_buf: String,
+    fp_color_buf: String,
     black_box_open: bool,
     black_box_pairs: usize,
     black_box_leg_w: f32,
@@ -320,6 +325,10 @@ impl VizApp {
             drapery_synced_uid: None,
             drapery_name_buf: String::new(),
             drapery_color_buf: String::new(),
+            selected_focus_point_uid: None,
+            fp_synced_uid: None,
+            fp_name_buf: String::new(),
+            fp_color_buf: String::new(),
             black_box_open: false,
             black_box_pairs: 3,
             black_box_leg_w: 2.0,
@@ -947,6 +956,20 @@ impl VizApp {
                         if ui.button("Face").clicked() {
                             self.plan_state.focus_height_z = 1.6;
                         }
+                        ui.separator();
+                        if ui
+                            .selectable_label(
+                                self.plan_state.focus_create_mode,
+                                "+ New Focus Point",
+                            )
+                            .on_hover_text(
+                                "Click on the 2D plan to place a named Focus Point at Focus Z",
+                            )
+                            .clicked()
+                        {
+                            self.plan_state.focus_create_mode = !self.plan_state.focus_create_mode;
+                            self.plan_state.focus_spread_anchor = None;
+                        }
                         if !self.selected_fixtures.is_empty() {
                             ui.separator();
                             ui.label(
@@ -972,6 +995,51 @@ impl VizApp {
                 for u in universes {
                     ui.selectable_value(&mut self.selected_universe, u, u.to_string());
                 }
+            });
+        }
+    }
+
+    fn send_fixture_focus_link(
+        &mut self,
+        f: &viz_core::Fixture,
+        focus_point_uid: String,
+        focus_pos: Option<[f32; 3]>,
+    ) {
+        self.source
+            .apply_fixture_focus_link_local(&f.id, &focus_point_uid, focus_pos);
+        if let Some(ch) = f.channel {
+            self.source.send_command(VizCommand::Set3D {
+                device_id: ch,
+                position: None,
+                focus_point: focus_pos,
+                focus_point_uid: Some(focus_point_uid),
+                orientation: None,
+                beam_angle: None,
+                beam_ratio: None,
+                beam_rotation: None,
+                shutters: None,
+                gel: None,
+                layer: None,
+                commit: true,
+            });
+        } else if let Some(uid) = f.plot_uid() {
+            self.source.send_command(VizCommand::PlotUpdate {
+                uid: uid.to_string(),
+                position: None,
+                focus_point: focus_pos,
+                focus_point_uid: Some(focus_point_uid),
+                orientation: None,
+                beam_angle: None,
+                beam_ratio: None,
+                beam_rotation: None,
+                shutters: None,
+                label: None,
+                gel: None,
+                manufacturer: None,
+                model: None,
+                mode: None,
+                layer: None,
+                commit: true,
             });
         }
     }
@@ -1003,6 +1071,7 @@ impl VizApp {
                 device_id: ch,
                 position,
                 focus_point,
+                focus_point_uid: None,
                 orientation,
                 beam_angle,
                 beam_ratio,
@@ -1017,6 +1086,7 @@ impl VizApp {
                 uid: uid.to_string(),
                 position,
                 focus_point,
+                focus_point_uid: None,
                 orientation,
                 beam_angle,
                 beam_ratio,
@@ -1080,6 +1150,7 @@ impl VizApp {
                         uid: uid.to_string(),
                         position: None,
                         focus_point: Some(*target),
+                        focus_point_uid: None,
                         orientation: None,
                         beam_angle: None,
                         beam_ratio: None,
@@ -1133,6 +1204,7 @@ impl VizApp {
                         device_id: ch,
                         position,
                         focus_point,
+                        focus_point_uid: None,
                         orientation,
                         beam_angle,
                         beam_ratio,
@@ -1151,6 +1223,7 @@ impl VizApp {
                     uid: uid.to_string(),
                     position,
                     focus_point,
+                    focus_point_uid: None,
                     orientation,
                     beam_angle,
                     beam_ratio,
@@ -1181,6 +1254,7 @@ impl VizApp {
                     device_id: ch,
                     position: None,
                     focus_point: None,
+                    focus_point_uid: None,
                     orientation: None,
                     beam_angle: None,
                     beam_ratio: None,
@@ -1198,6 +1272,7 @@ impl VizApp {
                     uid: uid.to_string(),
                     position: None,
                     focus_point: None,
+                    focus_point_uid: None,
                     orientation: None,
                     beam_angle: None,
                     beam_ratio: None,
@@ -1222,6 +1297,7 @@ impl VizApp {
                 device_id: ch,
                 position: None,
                 focus_point: None,
+                focus_point_uid: None,
                 orientation: None,
                 beam_angle: None,
                 beam_ratio: None,
@@ -1236,6 +1312,7 @@ impl VizApp {
                 uid: uid.to_string(),
                 position: None,
                 focus_point: None,
+                focus_point_uid: None,
                 orientation: None,
                 beam_angle: None,
                 beam_ratio: None,
@@ -1259,6 +1336,7 @@ impl VizApp {
                 device_id: ch,
                 position: None,
                 focus_point: None,
+                focus_point_uid: None,
                 orientation: None,
                 beam_angle: None,
                 beam_ratio: None,
@@ -1273,6 +1351,7 @@ impl VizApp {
                 uid: uid.to_string(),
                 position: None,
                 focus_point: None,
+                focus_point_uid: None,
                 orientation: None,
                 beam_angle: None,
                 beam_ratio: None,
@@ -1371,6 +1450,7 @@ impl VizApp {
             label: Some(f.name.clone()),
             position: [f.position.x + 0.5, f.position.y, f.position.z],
             focus_point: Some([f.focus_point.x + 0.5, f.focus_point.y, f.focus_point.z]),
+            focus_point_uid: None,
             orientation: Some([f.orientation.yaw, f.orientation.pitch, f.orientation.roll]),
             beam_angle: Some(f.beam_angle),
             beam_ratio: Some(f.beam_ratio),
@@ -1410,6 +1490,7 @@ impl VizApp {
             label: Some(f.name.clone()),
             position: m_pos,
             focus_point: Some(m_focus),
+            focus_point_uid: None,
             orientation: Some(m_ori),
             beam_angle: Some(f.beam_angle),
             beam_ratio: Some(f.beam_ratio),
@@ -1487,6 +1568,11 @@ impl VizApp {
                 &mut self.nav_tab,
                 NavTab::Drapery,
                 format!("Drapes ({})", patch.draperies.len()),
+            );
+            ui.selectable_value(
+                &mut self.nav_tab,
+                NavTab::FocusPoints,
+                format!("Focus ({})", patch.focus_points.len()),
             );
             ui.selectable_value(
                 &mut self.nav_tab,
@@ -1785,6 +1871,102 @@ impl VizApp {
                     if self.selected_drapery_uid.as_deref() == Some(uid.as_str()) {
                         self.selected_drapery_uid = None;
                         self.drapery_synced_uid = None;
+                    }
+                }
+            }
+            NavTab::FocusPoints => {
+                ui.horizontal(|ui| {
+                    if ui
+                        .small_button("+ Add Focus Point")
+                        .on_hover_text("Activate Focus tool in + New Focus Point placement mode")
+                        .clicked()
+                    {
+                        self.view_mode = ViewMode::Plan2D;
+                        self.select_plan_tool(PlanTool::Focus);
+                        self.plan_state.focus_create_mode = true;
+                    }
+                });
+                ui.add_space(2.0);
+                let mut sorted_fps: Vec<&viz_core::FocusPoint> =
+                    patch.focus_points.iter().collect();
+                sorted_fps.sort_by(|a, b| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                });
+                let mut delete_uid: Option<String> = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("nav_focus_points_scroll")
+                    .show(ui, |ui| {
+                        if sorted_fps.is_empty() {
+                            ui.weak("No named focus points");
+                        }
+                        for fp in sorted_fps {
+                            let is_sel =
+                                self.selected_focus_point_uid.as_deref() == Some(fp.uid.as_str());
+                            let linked_cnt = patch
+                                .fixtures
+                                .iter()
+                                .filter(|f| f.focus_point_uid == fp.uid)
+                                .count();
+                            ui.horizontal(|ui| {
+                                let rgb = viz_render::math::parse_hex_color(&fp.color);
+                                let swatch = egui::Color32::from_rgb(
+                                    (rgb[0] * 255.0) as u8,
+                                    (rgb[1] * 255.0) as u8,
+                                    (rgb[2] * 255.0) as u8,
+                                );
+                                let (sr, _) = ui.allocate_exact_size(
+                                    egui::vec2(10.0, 10.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().circle_filled(sr.center(), 4.5, swatch);
+                                let lbl = format!(
+                                    "{}  (Z={:.1}m · {} fix)",
+                                    fp.name, fp.z, linked_cnt
+                                );
+                                let avail = (ui.available_width() - 22.0).max(80.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(avail, 18.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .selectable_label(is_sel, lbl)
+                                            .on_hover_text(format!(
+                                                "({:.2}, {:.2}, {:.2}) m · Layer: {}",
+                                                fp.x,
+                                                fp.y,
+                                                fp.z,
+                                                fp.effective_layer()
+                                            ))
+                                            .clicked()
+                                        {
+                                            self.selected_fixtures.clear();
+                                            self.selected_pipe_uid = None;
+                                            self.selected_drapery_uid = None;
+                                            self.selected_focus_point_uid = Some(fp.uid.clone());
+                                            self.fp_synced_uid = None;
+                                            self.oip_synced_id = None;
+                                        }
+                                    },
+                                );
+                                if ui
+                                    .small_button("×")
+                                    .on_hover_text("Delete focus point (detaches linked fixtures)")
+                                    .clicked()
+                                {
+                                    delete_uid = Some(fp.uid.clone());
+                                }
+                            });
+                        }
+                    });
+                if let Some(uid) = delete_uid {
+                    self.source.apply_focus_point_delete_local(&uid);
+                    self.source
+                        .send_command(VizCommand::FocusPointDelete { uid: uid.clone() });
+                    if self.selected_focus_point_uid.as_deref() == Some(uid.as_str()) {
+                        self.selected_focus_point_uid = None;
+                        self.fp_synced_uid = None;
                     }
                 }
             }
@@ -2455,6 +2637,7 @@ impl VizApp {
         if selected_list.is_empty()
             && self.selected_pipe_uid.is_none()
             && self.selected_drapery_uid.is_none()
+            && self.selected_focus_point_uid.is_none()
         {
             ui.add_space(6.0);
             ui.label(
@@ -2464,20 +2647,225 @@ impl VizApp {
             );
             ui.label(
                 egui::RichText::new(format!(
-                    "{} fixtures · {} pipes",
+                    "{} fixtures · {} pipes · {} focus pts",
                     patch.fixtures.len(),
-                    patch.pipes.len()
+                    patch.pipes.len(),
+                    patch.focus_points.len()
                 ))
                 .small()
                 .weak(),
             );
             ui.add_space(4.0);
             ui.label(
-                egui::RichText::new("Click a fixture or pipe to inspect its properties.")
+                egui::RichText::new("Click a fixture, pipe, drapery or focus point to inspect.")
                     .small()
                     .weak(),
             );
             return;
+        }
+
+        // Focus Point OIP (when a named Focus Point is selected)
+        if oip_active && selected_list.is_empty() {
+            if let Some(sel_fp_uid) = self.selected_focus_point_uid.clone() {
+                if let Some(fp) = patch
+                    .focus_points
+                    .iter()
+                    .find(|item| item.uid == sel_fp_uid)
+                    .cloned()
+                {
+                    if self.fp_synced_uid.as_deref() != Some(fp.uid.as_str()) {
+                        self.fp_name_buf = fp.name.clone();
+                        self.fp_color_buf = fp.color.clone();
+                        self.fp_synced_uid = Some(fp.uid.clone());
+                    }
+                    ui.strong(format!("Focus Point: {}", fp.name));
+                    ui.separator();
+                    let mut x = fp.x;
+                    let mut y = fp.y;
+                    let mut z = fp.z;
+                    let mut radius = fp.radius;
+                    let mut changed = false;
+                    let mut commit = false;
+                    ui.horizontal(|ui| {
+                        ui.label("Name:");
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut self.fp_name_buf)
+                                .desired_width(140.0),
+                        );
+                        if r.lost_focus()
+                            && (ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                || self.fp_name_buf.trim() != fp.name)
+                        {
+                            changed = true;
+                            commit = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("X:");
+                        let rx = ui.add(
+                            egui::DragValue::new(&mut x)
+                                .speed(0.05)
+                                .fixed_decimals(2)
+                                .suffix(" m"),
+                        );
+                        ui.label("Y:");
+                        let ry = ui.add(
+                            egui::DragValue::new(&mut y)
+                                .speed(0.05)
+                                .fixed_decimals(2)
+                                .suffix(" m"),
+                        );
+                        if rx.changed() || ry.changed() {
+                            changed = true;
+                        }
+                        if rx.drag_stopped() || ry.drag_stopped() || rx.lost_focus() || ry.lost_focus() {
+                            commit = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Z:");
+                        let rz = ui.add(
+                            egui::DragValue::new(&mut z)
+                                .speed(0.05)
+                                .range(0.0..=12.0)
+                                .fixed_decimals(2)
+                                .suffix(" m"),
+                        );
+                        if rz.changed() {
+                            changed = true;
+                        }
+                        if rz.drag_stopped() || rz.lost_focus() {
+                            commit = true;
+                        }
+                        if ui.small_button("Floor").clicked() {
+                            z = 0.0;
+                            changed = true;
+                            commit = true;
+                        }
+                        if ui.small_button("Face").clicked() {
+                            z = 1.6;
+                            changed = true;
+                            commit = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Radius:");
+                        let rr = ui.add(
+                            egui::DragValue::new(&mut radius)
+                                .speed(0.02)
+                                .range(0.15..=3.0)
+                                .fixed_decimals(2)
+                                .suffix(" m"),
+                        );
+                        if rr.changed() {
+                            changed = true;
+                        }
+                        if rr.drag_stopped() || rr.lost_focus() {
+                            commit = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Color:");
+                        let rc = ui.add(
+                            egui::TextEdit::singleline(&mut self.fp_color_buf)
+                                .desired_width(82.0),
+                        );
+                        if rc.lost_focus() && self.fp_color_buf.trim() != fp.color {
+                            changed = true;
+                            commit = true;
+                        }
+                    });
+                    let mut next_layer: Option<String> = None;
+                    let layers = patch.effective_layers();
+                    let cur_layer = fp.effective_layer();
+                    let cur_layer_name = layers
+                        .iter()
+                        .find(|l| l.id == cur_layer)
+                        .map(|l| l.name.as_str())
+                        .unwrap_or(cur_layer);
+                    ui.horizontal(|ui| {
+                        ui.label("Layer:");
+                        egui::ComboBox::from_id_salt("oip_fp_layer")
+                            .selected_text(cur_layer_name)
+                            .width(145.0)
+                            .show_ui(ui, |ui| {
+                                for l in &layers {
+                                    if ui
+                                        .selectable_label(cur_layer == l.id, &l.name)
+                                        .clicked()
+                                    {
+                                        next_layer = Some(l.id.clone());
+                                    }
+                                }
+                            });
+                    });
+                    if next_layer.is_some() {
+                        changed = true;
+                        commit = true;
+                    }
+                    if changed {
+                        let new_name = self.fp_name_buf.trim().to_string();
+                        let new_color = self.fp_color_buf.trim().to_string();
+                        let mut updated = fp.clone();
+                        if !new_name.is_empty() {
+                            updated.name = new_name.clone();
+                        }
+                        updated.x = x;
+                        updated.y = y;
+                        updated.z = z.max(0.0);
+                        updated.radius = radius.clamp(0.15, 3.0);
+                        if !new_color.is_empty() {
+                            updated.color = new_color.clone();
+                        }
+                        if let Some(ref lid) = next_layer {
+                            updated.layer = lid.clone();
+                        }
+                        self.source.apply_focus_point_local(updated);
+                        self.send_throttled(
+                            VizCommand::FocusPointUpdate {
+                                uid: fp.uid.clone(),
+                                name: (!new_name.is_empty()).then_some(new_name),
+                                x: Some(x),
+                                y: Some(y),
+                                z: Some(z.max(0.0)),
+                                radius: Some(radius.clamp(0.15, 3.0)),
+                                color: (!new_color.is_empty()).then_some(new_color),
+                                layer: next_layer,
+                                commit,
+                            },
+                            commit,
+                        );
+                    }
+                    ui.separator();
+                    let linked_ids: Vec<String> = patch
+                        .fixtures
+                        .iter()
+                        .filter(|f| f.focus_point_uid == fp.uid)
+                        .map(|f| f.id.clone())
+                        .collect();
+                    ui.horizontal(|ui| {
+                        ui.label(format!("Linked: {} fixtures", linked_ids.len()));
+                        if !linked_ids.is_empty()
+                            && ui.small_button("Select Linked").clicked()
+                        {
+                            self.selected_focus_point_uid = None;
+                            self.fp_synced_uid = None;
+                            self.selected_fixtures = linked_ids;
+                            self.oip_synced_id = None;
+                        }
+                    });
+                    ui.add_space(4.0);
+                    if ui.button("Delete Focus Point").clicked() {
+                        let uid = fp.uid.clone();
+                        self.source.apply_focus_point_delete_local(&uid);
+                        self.source
+                            .send_command(VizCommand::FocusPointDelete { uid });
+                        self.selected_focus_point_uid = None;
+                        self.fp_synced_uid = None;
+                    }
+                    return;
+                }
+            }
         }
 
         // Object Info Palette (OIP) in Plan 2D and 3D modes
@@ -3135,6 +3523,53 @@ impl VizApp {
             egui::ScrollArea::vertical()
                 .id_salt("batch_oip_scroll")
                 .show(ui, |ui| {
+                    // Named Focus Point batch link
+                    if !patch.focus_points.is_empty() {
+                        let common_uid = selected_list
+                            .first()
+                            .map(|f| f.focus_point_uid.as_str())
+                            .filter(|u| {
+                                !u.is_empty()
+                                    && selected_list.iter().all(|f| f.focus_point_uid == *u)
+                            });
+                        let cur_lbl = common_uid
+                            .and_then(|u| patch.focus_points.iter().find(|fp| fp.uid == u))
+                            .map(|fp| fp.name.as_str())
+                            .unwrap_or("None (Free)");
+                        ui.horizontal(|ui| {
+                            ui.label("Focus Pt:");
+                            egui::ComboBox::from_id_salt("batch_oip_focus_pt")
+                                .selected_text(cur_lbl)
+                                .width(150.0)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(common_uid.is_none(), "None (Free)")
+                                        .clicked()
+                                    {
+                                        for f in &selected_list {
+                                            self.send_fixture_focus_link(f, String::new(), None);
+                                        }
+                                    }
+                                    for fp in &patch.focus_points {
+                                        if ui
+                                            .selectable_label(
+                                                common_uid == Some(fp.uid.as_str()),
+                                                format!("{} (Z={:.1}m)", fp.name, fp.z),
+                                            )
+                                            .clicked()
+                                        {
+                                            for f in &selected_list {
+                                                self.send_fixture_focus_link(
+                                                    f,
+                                                    fp.uid.clone(),
+                                                    Some(fp.pos()),
+                                                );
+                                            }
+                                        }
+                                    }
+                                });
+                        });
+                    }
                     // CAD Align & Distribute
                     ui.horizontal(|ui| {
                         ui.label("Align:");
@@ -3442,6 +3877,7 @@ impl VizApp {
                                                             uid: (*uid).to_string(),
                                                             position: None,
                                                             focus_point: None,
+                                                            focus_point_uid: None,
                                                             orientation: None,
                                                             beam_angle: None,
                                                             beam_ratio: None,
@@ -4057,6 +4493,7 @@ impl VizApp {
                                                     uid: uid.to_string(),
                                                     position: None,
                                                     focus_point: None,
+                                                    focus_point_uid: None,
                                                     orientation: None,
                                                     beam_angle: None,
                                                     beam_ratio: None,
@@ -4382,6 +4819,50 @@ impl VizApp {
                                     .small()
                                     .weak(),
                             );
+                            if !patch.focus_points.is_empty() {
+                                let cur_fp_lbl = patch
+                                    .focus_points
+                                    .iter()
+                                    .find(|fp| fp.uid == f.focus_point_uid)
+                                    .map(|fp| fp.name.as_str())
+                                    .unwrap_or("None (Free)");
+                                ui.horizontal(|ui| {
+                                    ui.label("Focus Pt:");
+                                    egui::ComboBox::from_id_salt("single_oip_focus_pt")
+                                        .selected_text(cur_fp_lbl)
+                                        .width(145.0)
+                                        .show_ui(ui, |ui| {
+                                            if ui
+                                                .selectable_label(
+                                                    f.focus_point_uid.is_empty(),
+                                                    "None (Free)",
+                                                )
+                                                .clicked()
+                                            {
+                                                self.send_fixture_focus_link(
+                                                    &f,
+                                                    String::new(),
+                                                    None,
+                                                );
+                                            }
+                                            for fp in &patch.focus_points {
+                                                if ui
+                                                    .selectable_label(
+                                                        f.focus_point_uid == fp.uid,
+                                                        format!("{} (Z={:.1}m)", fp.name, fp.z),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.send_fixture_focus_link(
+                                                        &f,
+                                                        fp.uid.clone(),
+                                                        Some(fp.pos()),
+                                                    );
+                                                }
+                                            }
+                                        });
+                                });
+                            }
                             if aim_changed || aim_commit {
                                 let fp = focus_point_from_rigging_angles(
                                     pos,
@@ -4454,6 +4935,7 @@ impl VizApp {
                                                     uid: uid.to_string(),
                                                     position: None,
                                                     focus_point: None,
+                                                    focus_point_uid: None,
                                                     orientation: None,
                                                     beam_angle: None,
                                                     beam_ratio: None,
@@ -4773,6 +5255,7 @@ impl VizApp {
                             uid: uid.to_string(),
                             position: None,
                             focus_point: None,
+                            focus_point_uid: None,
                             orientation: None,
                             beam_angle: None,
                             beam_ratio: None,
@@ -5175,6 +5658,33 @@ impl VizApp {
                     );
                 }
             }
+            for fp in &patch.focus_points {
+                if let Some(sp) = project_world_to_screen(vp, fp.pos(), rect) {
+                    let rgb = viz_render::math::parse_hex_color(&fp.color);
+                    let col = egui::Color32::from_rgb(
+                        (rgb[0] * 255.0) as u8,
+                        (rgb[1] * 255.0) as u8,
+                        (rgb[2] * 255.0) as u8,
+                    );
+                    let st = egui::Stroke::new(1.4, col);
+                    painter.circle_stroke(sp, 6.0, st);
+                    painter.line_segment(
+                        [sp + egui::vec2(-8.0, 0.0), sp + egui::vec2(8.0, 0.0)],
+                        st,
+                    );
+                    painter.line_segment(
+                        [sp + egui::vec2(0.0, -8.0), sp + egui::vec2(0.0, 8.0)],
+                        st,
+                    );
+                    painter.text(
+                        sp + egui::vec2(0.0, -9.0),
+                        egui::Align2::CENTER_BOTTOM,
+                        &fp.name,
+                        egui::FontId::proportional(10.5),
+                        col,
+                    );
+                }
+            }
         }
 
         // Visual markers for all selected fixtures' focus targets
@@ -5317,6 +5827,7 @@ impl VizApp {
             insert_entry,
             self.selected_pipe_uid.as_deref(),
             self.selected_drapery_uid.as_deref(),
+            self.selected_focus_point_uid.as_deref(),
             underlay_tex,
             underlay_dxf,
             dxf_gpu_cache,
@@ -5376,6 +5887,7 @@ impl VizApp {
                         label: None,
                         position,
                         focus_point,
+                        focus_point_uid: None,
                         orientation,
                         beam_angle,
                         beam_ratio,
@@ -5552,6 +6064,77 @@ impl VizApp {
                     self.source.send_command(VizCommand::DraperyDelete { uid });
                     self.selected_drapery_uid = None;
                     self.drapery_synced_uid = None;
+                }
+                PlanAction::InsertFocusPoint { pos } => {
+                    let next_name = format!("FP {}", patch.focus_points.len() + 1);
+                    self.source.send_command(VizCommand::FocusPointAdd {
+                        name: Some(next_name),
+                        x: pos[0],
+                        y: pos[1],
+                        z: pos[2].max(0.0),
+                        radius: None,
+                        color: None,
+                        layer: Some(viz_core::LAYER_LIGHTING.to_string()),
+                    });
+                }
+                PlanAction::SelectFocusPoint { uid } => {
+                    self.selected_focus_point_uid = uid;
+                    self.fp_synced_uid = None;
+                    if self.selected_focus_point_uid.is_some() {
+                        self.selected_pipe_uid = None;
+                        self.pipe_synced_uid = None;
+                        self.selected_drapery_uid = None;
+                        self.drapery_synced_uid = None;
+                    }
+                }
+                PlanAction::MoveFocusPoint { uid, pos, commit } => {
+                    self.selected_focus_point_uid = Some(uid.clone());
+                    self.selected_pipe_uid = None;
+                    self.selected_drapery_uid = None;
+                    if let Some(mut cur) =
+                        patch.focus_points.iter().find(|fp| fp.uid == uid).cloned()
+                    {
+                        cur.x = pos[0];
+                        cur.y = pos[1];
+                        cur.z = pos[2].max(0.0);
+                        self.source.apply_focus_point_local(cur);
+                    }
+                    self.send_throttled(
+                        VizCommand::FocusPointUpdate {
+                            uid,
+                            name: None,
+                            x: Some(pos[0]),
+                            y: Some(pos[1]),
+                            z: Some(pos[2].max(0.0)),
+                            radius: None,
+                            color: None,
+                            layer: None,
+                            commit,
+                        },
+                        commit,
+                    );
+                }
+                PlanAction::DeleteFocusPoint { uid } => {
+                    self.source.apply_focus_point_delete_local(&uid);
+                    self.source
+                        .send_command(VizCommand::FocusPointDelete { uid });
+                    self.selected_focus_point_uid = None;
+                    self.fp_synced_uid = None;
+                }
+                PlanAction::LinkFixturesToFocusPoint {
+                    fixture_ids,
+                    focus_point_uid,
+                    focus_pos,
+                } => {
+                    for fid in fixture_ids {
+                        if let Some(f) = patch.fixtures.iter().find(|f| f.id == fid).cloned() {
+                            self.send_fixture_focus_link(
+                                &f,
+                                focus_point_uid.clone(),
+                                Some(focus_pos),
+                            );
+                        }
+                    }
                 }
                 PlanAction::NumberFixture { fixture_id } => {
                     if let Some(uid) = fixture_id.strip_prefix("plot:") {

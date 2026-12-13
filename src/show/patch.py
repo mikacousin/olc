@@ -673,6 +673,7 @@ class PatchManager:
         if old_dev is not None:
             new_dev.position = old_dev.position
             new_dev.focus_point = old_dev.focus_point
+            new_dev.focus_point_uid = old_dev.focus_point_uid
             new_dev.orientation = old_dev.orientation
             new_dev.beam_rotation = old_dev.beam_rotation
             if (

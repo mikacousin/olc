@@ -417,6 +417,7 @@ class CoreApplication(EventDispatcher):
                 catalog=catalog,
                 lighting_pipes=getattr(self.lightshow, "lighting_pipes", ()),
                 draperies=getattr(self.lightshow, "draperies", ()),
+                focus_points=getattr(self.lightshow, "focus_points", ()),
                 plan_layers=getattr(self.lightshow, "plan_layers", ()),
                 plan_underlay=getattr(self.lightshow, "plan_underlay", None),
             )
@@ -547,8 +548,30 @@ class CoreApplication(EventDispatcher):
             new_gel = str(payload["gel"]).strip() if has_gel else ""
             has_layer = "layer" in payload and payload["layer"] is not None
             new_layer = str(payload["layer"]).strip() if has_layer else ""
+            has_fp_uid = (
+                "focus_point_uid" in payload and payload["focus_point_uid"] is not None
+            )
+            new_fp_uid = str(payload["focus_point_uid"]).strip() if has_fp_uid else ""
+            has_explicit_fp = (
+                "focus_point" in payload and payload["focus_point"] is not None
+            )
 
             def _do_3d() -> dict[str, typing.Any]:
+                if has_fp_uid and new_fp_uid and not has_explicit_fp:
+                    target_fp = next(
+                        (
+                            fp
+                            for fp in getattr(self.lightshow, "focus_points", ())
+                            if fp.uid == new_fp_uid
+                        ),
+                        None,
+                    )
+                    if target_fp is not None:
+                        kwargs_3d["focus_point"] = (
+                            float(target_fp.x),
+                            float(target_fp.y),
+                            float(target_fp.z),
+                        )
                 if len(kwargs_3d) > 1:
                     self.action_registry.execute(
                         "device.set_3d", device_id, **kwargs_3d
@@ -568,6 +591,12 @@ class CoreApplication(EventDispatcher):
                 if has_layer:
                     dev.layer = new_layer
                     extra_changed = True
+                if has_fp_uid:
+                    dev.focus_point_uid = new_fp_uid
+                    extra_changed = True
+                elif has_explicit_fp and dev.focus_point_uid:
+                    dev.focus_point_uid = ""
+                    extra_changed = True
                 if extra_changed:
                     if commit:
                         self.lightshow.set_modified()
@@ -577,6 +606,7 @@ class CoreApplication(EventDispatcher):
                     "ok": True,
                     "position": list(dev.position),
                     "focus_point": list(dev.focus_point),
+                    "focus_point_uid": dev.focus_point_uid,
                     "orientation": list(dev.orientation),
                     "beam_angle": float(dev.beam_angle),
                     "beam_ratio": float(dev.beam_ratio),
@@ -644,6 +674,15 @@ class CoreApplication(EventDispatcher):
 
         if cmd == "drapery_delete":
             return self._run_viz_action(lambda: self._viz_drapery_delete(payload))
+
+        if cmd == "focus_point_add":
+            return self._run_viz_action(lambda: self._viz_focus_point_add(payload))
+
+        if cmd == "focus_point_update":
+            return self._run_viz_action(lambda: self._viz_focus_point_update(payload))
+
+        if cmd == "focus_point_delete":
+            return self._run_viz_action(lambda: self._viz_focus_point_delete(payload))
 
         if cmd == "layer_upsert":
             return self._run_viz_action(lambda: self._viz_layer_upsert(payload))
@@ -890,6 +929,96 @@ class CoreApplication(EventDispatcher):
         self.lightshow.draperies = [d for d in self.lightshow.draperies if d.uid != uid]
         if len(self.lightshow.draperies) == before:
             return {"ok": False, "error": f"Unknown drapery: {uid}"}
+        self.lightshow.set_modified()
+        self.publish_patch()
+        return {"ok": True}
+
+    def _viz_focus_point_add(
+        self, payload: dict[str, typing.Any]
+    ) -> dict[str, typing.Any]:
+        """Add a named focus point to ``lightshow.focus_points``."""
+        from olc.show.lightshow import (  # pylint: disable=import-outside-toplevel
+            FocusPoint,
+        )
+
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            name = f"FP {len(self.lightshow.focus_points) + 1}"
+        fp = FocusPoint(
+            name=name,
+            x=float(payload.get("x", 0.0)),
+            y=float(payload.get("y", 0.0)),
+            z=max(0.0, float(payload.get("z", 1.6))),
+            radius=max(0.15, min(3.0, float(payload.get("radius", 0.45)))),
+            color=str(payload.get("color") or "#f0a030"),
+            layer=str(payload.get("layer") or "lighting"),
+        )
+        self.lightshow.focus_points.append(fp)
+        self.lightshow.set_modified()
+        self.publish_patch()
+        return {"ok": True, "uid": fp.uid}
+
+    def _viz_focus_point_update(
+        self, payload: dict[str, typing.Any]
+    ) -> dict[str, typing.Any]:
+        """Update a named focus point and re-aim all linked fixtures automatically."""
+        uid = str(payload.get("uid") or "")
+        fp = next(
+            (item for item in self.lightshow.focus_points if item.uid == uid), None
+        )
+        if fp is None:
+            return {"ok": False, "error": f"Unknown focus point: {uid}"}
+        if "name" in payload and payload["name"] is not None:
+            new_name = str(payload["name"]).strip()
+            if new_name:
+                fp.name = new_name
+        moved = False
+        for coord in ("x", "y"):
+            if coord in payload and payload[coord] is not None:
+                setattr(fp, coord, float(payload[coord]))
+                moved = True
+        if "z" in payload and payload["z"] is not None:
+            fp.z = max(0.0, float(payload["z"]))
+            moved = True
+        if "radius" in payload and payload["radius"] is not None:
+            fp.radius = max(0.15, min(3.0, float(payload["radius"])))
+        if "color" in payload and payload["color"] is not None:
+            new_color = str(payload["color"]).strip()
+            if new_color:
+                fp.color = new_color
+        if "layer" in payload and payload["layer"] is not None:
+            fp.layer = str(payload["layer"]).strip() or "lighting"
+        if moved:
+            new_pt = (fp.x, fp.y, fp.z)
+            for dev in self.lightshow.patch.devices.values():
+                if getattr(dev, "focus_point_uid", "") == uid:
+                    dev.focus_point = new_pt
+            for pf in self.lightshow.plot_fixtures:
+                if getattr(pf, "focus_point_uid", "") == uid:
+                    pf.focus_point = new_pt
+        if bool(payload.get("commit", True)):
+            self.lightshow.set_modified()
+        self.publish_patch()
+        return {"ok": True}
+
+    def _viz_focus_point_delete(
+        self, payload: dict[str, typing.Any]
+    ) -> dict[str, typing.Any]:
+        """Remove a named focus point and detach linked fixtures (keeping their
+        coordinates)."""
+        uid = str(payload.get("uid") or "")
+        before = len(self.lightshow.focus_points)
+        self.lightshow.focus_points = [
+            fp for fp in self.lightshow.focus_points if fp.uid != uid
+        ]
+        if len(self.lightshow.focus_points) == before:
+            return {"ok": False, "error": f"Unknown focus point: {uid}"}
+        for dev in self.lightshow.patch.devices.values():
+            if getattr(dev, "focus_point_uid", "") == uid:
+                dev.focus_point_uid = ""
+        for pf in self.lightshow.plot_fixtures:
+            if getattr(pf, "focus_point_uid", "") == uid:
+                pf.focus_point_uid = ""
         self.lightshow.set_modified()
         self.publish_patch()
         return {"ok": True}
@@ -1198,12 +1327,15 @@ class CoreApplication(EventDispatcher):
         has_pos = "position" in payload and payload["position"] is not None
         has_fp = "focus_point" in payload and payload["focus_point"] is not None
         has_ori = "orientation" in payload and payload["orientation"] is not None
+        has_fp_uid = (
+            "focus_point_uid" in payload and payload["focus_point_uid"] is not None
+        )
 
         if has_pos:
             old_pos = pf.position
             raw = payload["position"]
             pf.position = (float(raw[0]), float(raw[1]), float(raw[2]))
-            if not has_fp and not has_ori:
+            if not has_fp and not has_ori and not pf.focus_point_uid:
                 dx = pf.position[0] - old_pos[0]
                 dy = pf.position[1] - old_pos[1]
                 pf.focus_point = (
@@ -1211,9 +1343,29 @@ class CoreApplication(EventDispatcher):
                     pf.focus_point[1] + dy,
                     pf.focus_point[2],
                 )
+        if has_fp_uid:
+            new_fp_uid = str(payload["focus_point_uid"]).strip()
+            pf.focus_point_uid = new_fp_uid
+            if new_fp_uid and not has_fp:
+                target_fp = next(
+                    (
+                        fp
+                        for fp in getattr(self.lightshow, "focus_points", ())
+                        if fp.uid == new_fp_uid
+                    ),
+                    None,
+                )
+                if target_fp is not None:
+                    pf.focus_point = (
+                        float(target_fp.x),
+                        float(target_fp.y),
+                        float(target_fp.z),
+                    )
         if has_fp:
             raw = payload["focus_point"]
             pf.focus_point = (float(raw[0]), float(raw[1]), float(raw[2]))
+            if not has_fp_uid:
+                pf.focus_point_uid = ""
         if has_ori:
             raw = payload["orientation"]
             pf.orientation = (float(raw[0]), float(raw[1]), float(raw[2]))
@@ -1337,6 +1489,7 @@ class CoreApplication(EventDispatcher):
         )
         dev.position = pf.position
         dev.focus_point = pf.focus_point
+        dev.focus_point_uid = pf.focus_point_uid
         dev.orientation = pf.orientation
         dev.beam_angle = pf.beam_angle
         dev.beam_angle_min = pf.beam_angle_min
@@ -1413,6 +1566,7 @@ class CoreApplication(EventDispatcher):
             )
             dev.position = pf.position
             dev.focus_point = pf.focus_point
+            dev.focus_point_uid = pf.focus_point_uid
             dev.orientation = pf.orientation
             dev.beam_angle = pf.beam_angle
             dev.beam_angle_min = pf.beam_angle_min

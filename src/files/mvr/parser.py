@@ -45,6 +45,7 @@ from olc.files.mvr.glb import DecodedPrimitive, decode_glb, decode_gltf
 from olc.files.mvr.mesh3ds import decode_3ds
 from olc.show.lightshow import (
     Drapery,
+    FocusPoint,
     LightingPipe,
     PlanLayer,
     PlotFixture,
@@ -1277,7 +1278,7 @@ def parse_mvr_archive(
                 if uid and cname:
                     classes_by_uuid[uid] = cname
 
-        focus_points: dict[str, tuple[float, float, float]] = {}
+        focus_points: dict[str, tuple[str, tuple[float, float, float]]] = {}
         raw_fixtures: list[_RawMvrFixture] = []
         raw_scene_objs: list[_RawMvrSceneObj] = []
         raw_trusses: list[_RawMvrTruss] = []
@@ -1311,9 +1312,10 @@ def parse_mvr_archive(
 
             if tag == "FocusPoint":
                 uid = (el.attrib.get("uuid") or "").strip().lower()
+                fp_name = (el.attrib.get("name") or "").strip()
                 pos, _ = matrix_to_pos_ori(world_mat)
                 if uid:
-                    focus_points[uid] = pos
+                    focus_points[uid] = (fp_name, pos)
                 return
 
             if tag in ("SceneObject", "VideoScreen", "Projector"):
@@ -1574,11 +1576,25 @@ def parse_mvr_archive(
     vw_synthetic_0ch_models: set[str] = set()
     vw_synthetic_4ch_warnings: set[str] = set()
 
+    focus_points_list: list[dict[str, typing.Any]] = []
+    for fp_idx, (fp_uid, (fp_name, fp_raw)) in enumerate(focus_points.items(), start=1):
+        focus_points_list.append(
+            FocusPoint(
+                uid=fp_uid,
+                name=fp_name or f"FP {fp_idx}",
+                x=fp_raw[0] + dx,
+                y=fp_raw[1] + dy,
+                z=max(0.0, fp_raw[2]),
+            ).to_dict()
+        )
+
     for rf in raw_fixtures:
         pos = (rf.pos[0] + dx, rf.pos[1] + dy, max(0.0, rf.pos[2]))
+        linked_fp_uid = ""
         if rf.focus_uuid and rf.focus_uuid in focus_points:
-            fp_raw = focus_points[rf.focus_uuid]
-            focus_pt = (fp_raw[0] + dx, fp_raw[1] + dy, fp_raw[2])
+            _fp_name, fp_raw = focus_points[rf.focus_uuid]
+            focus_pt = (fp_raw[0] + dx, fp_raw[1] + dy, max(0.0, fp_raw[2]))
+            linked_fp_uid = rf.focus_uuid
         elif rf.align_dir is not None:
             focus_pt = _focus_from_alignment(pos, rf.world_mat, rf.align_dir)
         else:
@@ -1641,6 +1657,7 @@ def parse_mvr_archive(
                 gdtf_id=gdtf_id,
                 position=pos,
                 focus_point=focus_pt,
+                focus_point_uid=linked_fp_uid,
                 orientation=rf.ori,
                 beam_angle=beam_angle,
                 beam_angle_min=beam_min,
@@ -1673,6 +1690,7 @@ def parse_mvr_archive(
                 fixture_type=ftype.value if hasattr(ftype, "value") else str(ftype),
                 position=pos,
                 focus_point=focus_pt,
+                focus_point_uid=linked_fp_uid,
                 orientation=rf.ori,
                 beam_angle=beam_angle,
                 beam_angle_min=beam_min,
@@ -1700,6 +1718,7 @@ def parse_mvr_archive(
         "plot_fixtures": plot_fixtures_list,
         "lighting_pipes": lighting_pipes_list,
         "draperies": draperies_list,
+        "focus_points": focus_points_list,
         "scenery": scenery_meshes,
         "protocols": protocol_entries,
         "summary": {
@@ -1960,6 +1979,7 @@ def import_mvr_into_lightshow(
     pd.data["plot_fixtures"] = parsed_dict["plot_fixtures"]
     pd.data["lighting_pipes"] = parsed_dict["lighting_pipes"]
     pd.data["draperies"] = parsed_dict["draperies"]
+    pd.data["focus_points"] = parsed_dict.get("focus_points") or []
     pd.data["scenery"] = parsed_dict["scenery"]
     # Append MVR Function groups after existing show groups to avoid overwriting them
     raw_groups = parsed_dict.get("groups") or {}
@@ -1974,6 +1994,7 @@ def import_mvr_into_lightshow(
     pd.import_plan_layers()
     pd.import_lighting_pipes()
     pd.import_draperies()
+    pd.import_focus_points()
     pd.import_scenery()
     pd.import_plot_fixtures()
     pd.import_patch()
@@ -2159,6 +2180,7 @@ class MvrParser:
         data["plot_fixtures"] = parsed["plot_fixtures"]
         data["lighting_pipes"] = parsed["lighting_pipes"]
         data["draperies"] = parsed["draperies"]
+        data["focus_points"] = parsed.get("focus_points") or []
         data["scenery"] = parsed["scenery"]
         data["mvr_summary"] = parsed["summary"]
         if auto_import:

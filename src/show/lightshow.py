@@ -127,6 +127,7 @@ class PlotFixture:
     fixture_type: str = "dimmer"
     position: tuple[float, float, float] = (0.0, 0.0, 5.0)
     focus_point: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    focus_point_uid: str = ""
     orientation: tuple[float, float, float] = (0.0, 0.0, 0.0)
     beam_angle: float = 25.0
     beam_angle_min: float | None = None
@@ -168,6 +169,8 @@ class PlotFixture:
             out["shutters"] = self.shutters
         if self.layer:
             out["layer"] = str(self.layer)
+        if self.focus_point_uid:
+            out["focus_point_uid"] = str(self.focus_point_uid)
         if self.mvr_uuid:
             out["mvr_uuid"] = str(self.mvr_uuid)
         return out
@@ -196,6 +199,7 @@ class PlotFixture:
             fixture_type=str(data.get("fixture_type", "dimmer")),
             position=_vec3(data.get("position"), (0.0, 0.0, 5.0)),
             focus_point=_vec3(data.get("focus_point"), (0.0, 0.0, 0.0)),
+            focus_point_uid=str(data.get("focus_point_uid", "")),
             orientation=_vec3(data.get("orientation"), (0.0, 0.0, 0.0)),
             beam_angle=max(1.0, min(170.0, float(data.get("beam_angle", 25.0)))),
             beam_angle_min=(
@@ -218,6 +222,47 @@ class PlotFixture:
             static_gobo=str(data.get("static_gobo", "")),
             layer=str(data.get("layer", "")),
             mvr_uuid=str(data.get("mvr_uuid", "")),
+        )
+
+
+@dataclass
+class FocusPoint:
+    """Named 3D focus target (Vectorworks Spotlight style) shared by linked fixtures."""
+
+    uid: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    name: str = "FP 1"
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 1.6
+    radius: float = 0.45
+    color: str = "#f0a030"
+    layer: str = "lighting"
+
+    def to_dict(self) -> dict[str, typing.Any]:
+        """Serialize named focus point to a JSON-safe dictionary."""
+        return {
+            "uid": str(self.uid),
+            "name": str(self.name),
+            "x": float(self.x),
+            "y": float(self.y),
+            "z": max(0.0, float(self.z)),
+            "radius": max(0.15, min(3.0, float(self.radius))),
+            "color": str(self.color or "#f0a030"),
+            "layer": str(self.layer or "lighting"),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, typing.Any]) -> FocusPoint:
+        """Instantiate FocusPoint from a dictionary with safe defaults."""
+        return cls(
+            uid=str(data.get("uid") or uuid.uuid4().hex[:12]),
+            name=str(data.get("name") or "FP 1"),
+            x=float(data.get("x", 0.0)),
+            y=float(data.get("y", 0.0)),
+            z=max(0.0, float(data.get("z", 1.6))),
+            radius=max(0.15, min(3.0, float(data.get("radius", 0.45)))),
+            color=str(data.get("color") or "#f0a030"),
+            layer=str(data.get("layer") or "lighting"),
         )
 
 
@@ -552,6 +597,7 @@ class LightShow(ShowFile):
     plot_fixtures: list[PlotFixture]
     lighting_pipes: list[LightingPipe]
     draperies: list[Drapery]
+    focus_points: list[FocusPoint]
     plan_layers: list[PlanLayer]
     plan_underlay: PlanUnderlay | None
     title: str
@@ -566,6 +612,7 @@ class LightShow(ShowFile):
         self.plot_fixtures = []
         self.lighting_pipes = []
         self.draperies = []
+        self.focus_points = []
         self.plan_layers = []
         self.plan_underlay = None
         self.title = ""
@@ -669,6 +716,7 @@ class LightShow(ShowFile):
         self.plot_fixtures = []
         self.lighting_pipes = []
         self.draperies = []
+        self.focus_points = []
         self.plan_layers = []
         self.plan_underlay = None
         self.fixture_library = populate_builtin_library()

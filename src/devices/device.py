@@ -200,6 +200,7 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
         gdtf_id: str = "",
         position: tuple[float, float, float] = (0.0, 0.0, 4.0),
         focus_point: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        focus_point_uid: str = "",
         orientation: tuple[float, float, float] = (0.0, 0.0, 0.0),
         beam_angle: float = 25.0,
         beam_angle_min: float | None = None,
@@ -236,6 +237,7 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             float(focus_point[1]),
             float(focus_point[2]),
         )
+        self.focus_point_uid: str = str(focus_point_uid)
         self.orientation: tuple[float, float, float] = (
             float(orientation[0]),
             float(orientation[1]),
@@ -1827,6 +1829,8 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             result["shutters"] = self.shutters
         if self.layer:
             result["layer"] = self.layer
+        if self.focus_point_uid:
+            result["focus_point_uid"] = self.focus_point_uid
         if self.mvr_uuid:
             result["mvr_uuid"] = self.mvr_uuid
         return result
@@ -1880,6 +1884,7 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             gdtf_id=str(data.get("gdtf_id", "")),
             position=_parse_vec3(data.get("position"), (0.0, 0.0, 4.0)),
             focus_point=_parse_vec3(data.get("focus_point"), (0.0, 0.0, 0.0)),
+            focus_point_uid=str(data.get("focus_point_uid", "")),
             orientation=_parse_vec3(data.get("orientation"), (0.0, 0.0, 0.0)),
             beam_angle=float(data.get("beam_angle", 25.0)),
             beam_angle_min=(

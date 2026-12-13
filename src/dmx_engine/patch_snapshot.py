@@ -240,6 +240,9 @@ def _device_row(
     layer = str(getattr(device, "layer", "") or "")
     if layer:
         row["layer"] = layer
+    fp_uid = str(getattr(device, "focus_point_uid", "") or "")
+    if fp_uid:
+        row["focus_point_uid"] = fp_uid
     return row
 
 
@@ -295,6 +298,7 @@ def build_snapshot(
     catalog: Iterable[Any] = (),
     lighting_pipes: Iterable[Any] = (),
     draperies: Iterable[Any] = (),
+    focus_points: Iterable[Any] = (),
     plan_layers: Iterable[Any] = (),
     plan_underlay: object = None,
 ) -> bytes:
@@ -325,6 +329,11 @@ def build_snapshot(
     ]
     if drapery_rows:
         payload["draperies"] = drapery_rows
+    fp_rows = [
+        fp.to_dict() if hasattr(fp, "to_dict") else dict(fp) for fp in focus_points
+    ]
+    if fp_rows:
+        payload["focus_points"] = fp_rows
     layer_rows = [
         layer.to_dict() if hasattr(layer, "to_dict") else dict(layer)
         for layer in plan_layers
@@ -400,6 +409,7 @@ class PatchSnapshotServer:
         catalog: Iterable[Any] = (),
         lighting_pipes: Iterable[Any] = (),
         draperies: Iterable[Any] = (),
+        focus_points: Iterable[Any] = (),
         plan_layers: Iterable[Any] = (),
         plan_underlay: object = None,
     ) -> int:
@@ -427,6 +437,7 @@ class PatchSnapshotServer:
                 catalog=catalog,
                 lighting_pipes=lighting_pipes,
                 draperies=draperies,
+                focus_points=focus_points,
                 plan_layers=plan_layers,
                 plan_underlay=plan_underlay,
             ),

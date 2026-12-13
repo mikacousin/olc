@@ -441,15 +441,24 @@ pub struct CachedFixtureLabels {
     pub angles: Option<Arc<egui::Galley>>,
 }
 
+/// Active drag state for a named 3D Focus Point in the 2D plan.
+#[derive(Debug, Clone)]
+pub struct DragFocusPointState {
+    pub uid: String,
+    pub cur_pos: [f32; 3],
+}
+
 /// Ephemeral interaction state for dragging, focusing, inserting, numbering, and measuring in 2D.
 #[derive(Debug)]
 pub struct PlanInteractionState {
     pub dragging_group: Option<DragGroupState>,
     pub dragging_pipe: Option<DragPipeState>,
     pub dragging_drapery: Option<DragDraperyState>,
+    pub dragging_focus_point: Option<DragFocusPointState>,
     pub marquee: Option<(egui::Pos2, egui::Pos2)>,
     pub focus_preview: Vec<(String, [f32; 3])>,
     pub focus_mode: FocusMode,
+    pub focus_create_mode: bool,
     pub focus_spread_anchor: Option<[f32; 3]>,
     pub ruler: Option<([f32; 2], [f32; 2])>,
     pub align_guides: (Option<f32>, Option<f32>),
@@ -567,9 +576,11 @@ impl Default for PlanInteractionState {
             dragging_group: None,
             dragging_pipe: None,
             dragging_drapery: None,
+            dragging_focus_point: None,
             marquee: None,
             focus_preview: Vec::new(),
             focus_mode: FocusMode::Point,
+            focus_create_mode: false,
             focus_spread_anchor: None,
             ruler: None,
             align_guides: (None, None),
@@ -672,6 +683,25 @@ pub enum PlanAction {
     },
     DeleteDrapery {
         uid: String,
+    },
+    InsertFocusPoint {
+        pos: [f32; 3],
+    },
+    SelectFocusPoint {
+        uid: Option<String>,
+    },
+    MoveFocusPoint {
+        uid: String,
+        pos: [f32; 3],
+        commit: bool,
+    },
+    DeleteFocusPoint {
+        uid: String,
+    },
+    LinkFixturesToFocusPoint {
+        fixture_ids: Vec<String>,
+        focus_point_uid: String,
+        focus_pos: [f32; 3],
     },
     NumberFixture {
         fixture_id: String,
@@ -1133,6 +1163,25 @@ fn pick_explicit_pipe_at(
 }
 
 /// Hit-test parametric draperies in screen space (supports Top/Front/Side).
+fn pick_focus_point_at(
+    cursor: egui::Pos2,
+    camera: &PlanCamera,
+    rect: egui::Rect,
+    focus_points: &[viz_core::FocusPoint],
+    proj: PlanProjection,
+    max_px: f32,
+) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for (idx, fp) in focus_points.iter().enumerate() {
+        let sp = camera.world_to_screen(proj.project(fp.pos()), rect);
+        let d = (sp - cursor).length();
+        if d <= max_px && best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((idx, d));
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
 fn pick_drapery_at(
     pos: egui::Pos2,
     camera: &PlanCamera,
@@ -2577,6 +2626,7 @@ pub fn show_plan_2d(
     insert_entry: Option<&CatalogEntry>,
     selected_pipe: Option<&str>,
     selected_drapery: Option<&str>,
+    selected_focus_point: Option<&str>,
     underlay_tex: Option<(egui::TextureId, [u32; 2])>,
     underlay_dxf: Option<&crate::dxf_loader::LoadedDxfPlan>,
     dxf_gpu_cache: Option<(u64, Arc<Vec<viz_render::PlanLineVertex>>)>,
@@ -2731,6 +2781,12 @@ pub fn show_plan_2d(
         .filter(|d| get_layer_state(d.effective_layer()).interactive)
         .cloned()
         .collect();
+    let interactive_focus_points: Vec<viz_core::FocusPoint> = patch
+        .focus_points
+        .iter()
+        .filter(|fp| get_layer_state(fp.effective_layer()).interactive)
+        .cloned()
+        .collect();
 
     let detected_pipes = if (!patch.fixtures.is_empty() || !patch.pipes.is_empty())
         && (settings.show_pipes
@@ -2830,6 +2886,10 @@ pub fn show_plan_2d(
             if let Some(duid) = selected_drapery {
                 action = Some(PlanAction::DeleteDrapery {
                     uid: duid.to_string(),
+                });
+            } else if let Some(fp_uid) = selected_focus_point {
+                action = Some(PlanAction::DeleteFocusPoint {
+                    uid: fp_uid.to_string(),
                 });
             }
         }
@@ -2974,6 +3034,23 @@ pub fn show_plan_2d(
                             });
                         } else if multi_mod {
                             state.marquee = Some((pos, pos));
+                        } else if let Some(fp_idx) = pick_focus_point_at(
+                            pos,
+                            camera,
+                            rect,
+                            &interactive_focus_points,
+                            proj,
+                            18.0,
+                        ) {
+                            let fp = &interactive_focus_points[fp_idx];
+                            selected_fixtures.clear();
+                            state.dragging_focus_point = Some(DragFocusPointState {
+                                uid: fp.uid.clone(),
+                                cur_pos: fp.pos(),
+                            });
+                            action = Some(PlanAction::SelectFocusPoint {
+                                uid: Some(fp.uid.clone()),
+                            });
                         } else if let Some((pidx, handle)) =
                             pick_explicit_pipe_at(pos, camera, rect, &interactive_pipes, proj)
                         {
@@ -3226,6 +3303,19 @@ pub fn show_plan_2d(
                             }
                             state.dragging_drapery = Some(dd);
                         }
+                    } else if let Some(mut dfp) = state.dragging_focus_point.clone() {
+                        if let Some(pos) = response.interact_pointer_pos() {
+                            let snapped = resolve_point(camera, pos);
+                            let mut next = proj.unproject(snapped, dfp.cur_pos);
+                            next[2] = next[2].max(0.0);
+                            dfp.cur_pos = next;
+                            action = Some(PlanAction::MoveFocusPoint {
+                                uid: dfp.uid.clone(),
+                                pos: next,
+                                commit: false,
+                            });
+                            state.dragging_focus_point = Some(dfp);
+                        }
                     } else if let Some((start, _)) = state.marquee {
                         if let Some(pos) = response.interact_pointer_pos() {
                             state.marquee = Some((start, pos));
@@ -3255,6 +3345,12 @@ pub fn show_plan_2d(
                             y1: dd.cur_p0[1],
                             x2: dd.cur_p1[0],
                             y2: dd.cur_p1[1],
+                            commit: true,
+                        });
+                    } else if let Some(dfp) = state.dragging_focus_point.take() {
+                        action = Some(PlanAction::MoveFocusPoint {
+                            uid: dfp.uid,
+                            pos: dfp.cur_pos,
                             commit: true,
                         });
                     } else if let Some((a, b)) = state.marquee.take() {
@@ -3310,30 +3406,45 @@ pub fn show_plan_2d(
                             None => {
                                 if !multi_mod {
                                     selected_fixtures.clear();
-                                    let hit_explicit = pick_explicit_pipe_at(
+                                    let hit_fp = pick_focus_point_at(
                                         pos,
                                         camera,
                                         rect,
-                                        &interactive_pipes,
+                                        &interactive_focus_points,
                                         proj,
+                                        18.0,
                                     )
-                                    .map(|(pidx, _)| interactive_pipes[pidx].uid.clone());
-                                    if hit_explicit.is_some() {
-                                        action = Some(PlanAction::SelectPipe { uid: hit_explicit });
+                                    .map(|i| interactive_focus_points[i].uid.clone());
+                                    if hit_fp.is_some() {
+                                        action = Some(PlanAction::SelectFocusPoint { uid: hit_fp });
                                     } else {
-                                        let hit_drap = pick_drapery_at(
+                                        let hit_explicit = pick_explicit_pipe_at(
                                             pos,
                                             camera,
                                             rect,
-                                            &interactive_draperies,
+                                            &interactive_pipes,
                                             proj,
                                         )
-                                        .map(|(didx, _)| interactive_draperies[didx].uid.clone());
-                                        if hit_drap.is_some() {
+                                        .map(|(pidx, _)| interactive_pipes[pidx].uid.clone());
+                                        if hit_explicit.is_some() {
                                             action =
-                                                Some(PlanAction::SelectDrapery { uid: hit_drap });
+                                                Some(PlanAction::SelectPipe { uid: hit_explicit });
                                         } else {
-                                            action = Some(PlanAction::SelectPipe { uid: None });
+                                            let hit_drap = pick_drapery_at(
+                                                pos,
+                                                camera,
+                                                rect,
+                                                &interactive_draperies,
+                                                proj,
+                                            )
+                                            .map(|(didx, _)| interactive_draperies[didx].uid.clone());
+                                            if hit_drap.is_some() {
+                                                action = Some(PlanAction::SelectDrapery {
+                                                    uid: hit_drap,
+                                                });
+                                            } else {
+                                                action = Some(PlanAction::SelectPipe { uid: None });
+                                            }
                                         }
                                     }
                                 }
@@ -3542,6 +3653,17 @@ pub fn show_plan_2d(
                 if response.clicked_by(egui::PointerButton::Secondary) {
                     state.focus_spread_anchor = None;
                     state.focus_preview.clear();
+                    state.focus_create_mode = false;
+                } else if state.focus_create_mode {
+                    if response.clicked_by(egui::PointerButton::Primary) {
+                        if let Some(pos) = response.interact_pointer_pos() {
+                            let raw = camera.screen_to_world(pos, rect);
+                            let pt = snap_world_point(raw, settings.snap, alt_held);
+                            let mut target = proj.unproject(pt, [0.0, 0.0, state.focus_height_z]);
+                            target[2] = target[2].max(0.0);
+                            action = Some(PlanAction::InsertFocusPoint { pos: target });
+                        }
+                    }
                 } else if response.double_clicked_by(egui::PointerButton::Primary)
                     && proj == PlanProjection::Top
                 {
@@ -3659,6 +3781,24 @@ pub fn show_plan_2d(
                                     selected_fixtures.push(picked);
                                 }
                                 state.focus_preview.clear();
+                            } else if let Some(fp_idx) = pick_focus_point_at(
+                                pos,
+                                camera,
+                                rect,
+                                &interactive_focus_points,
+                                proj,
+                                18.0,
+                            ) {
+                                let fp = &interactive_focus_points[fp_idx];
+                                state.focus_preview.clear();
+                                action = Some(PlanAction::LinkFixturesToFocusPoint {
+                                    fixture_ids: selected_items
+                                        .iter()
+                                        .map(|(id, _)| id.clone())
+                                        .collect(),
+                                    focus_point_uid: fp.uid.clone(),
+                                    focus_pos: fp.pos(),
+                                });
                             } else {
                                 let raw = camera.screen_to_world(pos, rect);
                                 let pt = snap_world_point(raw, settings.snap, alt_held);
@@ -4365,6 +4505,84 @@ pub fn show_plan_2d(
                 g_stroke,
                 6.0,
                 4.0,
+            );
+        }
+    }
+
+    // 2c. Named Focus Points (Vectorworks Spotlight crosshair target + label)
+    if !patch.focus_points.is_empty() {
+        let sel_accent = egui::Color32::from_rgb(245, 190, 65);
+        for fp in &patch.focus_points {
+            let fp_st = get_layer_state(fp.effective_layer());
+            if !fp_st.visible {
+                continue;
+            }
+            let eff_pos = state
+                .dragging_focus_point
+                .as_ref()
+                .filter(|d| d.uid == fp.uid)
+                .map(|d| d.cur_pos)
+                .unwrap_or_else(|| fp.pos());
+            let sp = camera.world_to_screen(proj.project(eff_pos), rect);
+            let is_sel = selected_focus_point == Some(fp.uid.as_str());
+            let base_col = if is_sel {
+                sel_accent
+            } else {
+                let rgb = parse_hex_color(&fp.color);
+                egui::Color32::from_rgb(
+                    (rgb[0] * 255.0) as u8,
+                    (rgb[1] * 255.0) as u8,
+                    (rgb[2] * 255.0) as u8,
+                )
+                .gamma_multiply(fp_st.alpha)
+            };
+            let r_px = (fp.radius * camera.pixels_per_meter).clamp(7.0, 22.0);
+            let stroke = egui::Stroke::new(if is_sel { 2.2 } else { 1.4 }, base_col);
+            painter.circle_filled(sp, r_px, base_col.gamma_multiply(if is_sel { 0.22 } else { 0.10 }));
+            painter.circle_stroke(sp, r_px, stroke);
+            let arm = r_px * 1.35;
+            painter.line_segment(
+                [sp + egui::vec2(-arm, 0.0), sp + egui::vec2(arm, 0.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [sp + egui::vec2(0.0, -arm), sp + egui::vec2(0.0, arm)],
+                stroke,
+            );
+            painter.circle_filled(sp, 2.2, base_col);
+            if !fp.name.is_empty() {
+                let lbl = if proj == PlanProjection::Top {
+                    fp.name.clone()
+                } else {
+                    format!("{} · Z={:.1}m", fp.name, eff_pos[2])
+                };
+                painter.text(
+                    sp + egui::vec2(0.0, -(r_px + 4.0)),
+                    egui::Align2::CENTER_BOTTOM,
+                    lbl,
+                    egui::FontId::proportional(if is_sel { 11.0 } else { 10.0 }),
+                    base_col,
+                );
+            }
+        }
+    }
+    if settings.tool == PlanTool::Focus && state.focus_create_mode {
+        if let Some(hp) = response.hover_pos().filter(|p| rect.contains(*p)) {
+            let raw = camera.screen_to_world(hp, rect);
+            let pt = snap_world_point(raw, settings.snap, alt_held);
+            let target = proj.unproject(pt, [0.0, 0.0, state.focus_height_z]);
+            let sp = camera.world_to_screen(proj.project(target), rect);
+            let ghost_col = egui::Color32::from_rgb(240, 160, 48).gamma_multiply(0.8);
+            let gs = egui::Stroke::new(1.4, ghost_col);
+            painter.circle_stroke(sp, 11.0, gs);
+            painter.line_segment([sp + egui::vec2(-15.0, 0.0), sp + egui::vec2(15.0, 0.0)], gs);
+            painter.line_segment([sp + egui::vec2(0.0, -15.0), sp + egui::vec2(0.0, 15.0)], gs);
+            painter.text(
+                sp + egui::vec2(0.0, -16.0),
+                egui::Align2::CENTER_BOTTOM,
+                format!("+ FP (Z={:.1}m)", target[2]),
+                egui::FontId::monospace(9.5),
+                ghost_col,
             );
         }
     }
@@ -5842,6 +6060,7 @@ mod tests {
             footprint: fp,
             position: Vec3::new(pos[0], pos[1], pos[2]),
             focus_point: Vec3::ZERO,
+            focus_point_uid: String::new(),
             orientation: Orientation::default(),
             beam_angle: 25.0,
             beam_angle_min: None,
@@ -6288,6 +6507,7 @@ mod tests {
             catalog: Vec::new(),
             pipes: Vec::new(),
             draperies: Vec::new(),
+            focus_points: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![f1.clone(), f2],

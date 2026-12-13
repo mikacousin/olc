@@ -636,6 +636,16 @@ class ParsedData:
                 Drapery.from_dict(item) for item in raw if isinstance(item, dict)
             ]
 
+    def import_focus_points(self) -> None:
+        """Load named focus points into lightshow."""
+        raw = self.data.get("focus_points")
+        if isinstance(raw, list) and raw:
+            from olc.show.lightshow import FocusPoint  # pylint: disable=import-outside-toplevel
+
+            self.lightshow.focus_points = [
+                FocusPoint.from_dict(item) for item in raw if isinstance(item, dict)
+            ]
+
     def import_plan_layers(self) -> None:
         """Load 2D plan layers into lightshow."""
         raw = self.data.get("plan_layers")

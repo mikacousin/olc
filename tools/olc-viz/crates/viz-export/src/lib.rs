@@ -1280,6 +1280,41 @@ fn draw_plan_sheet<C: VectorCanvas>(
     }
     canvas.end_layer();
 
+    // 4c. Named Focus Points (crosshair target + label)
+    canvas.begin_layer("layer-focus-points");
+    for fp in &patch.focus_points {
+        if !layer_is_printable(fp.effective_layer()) {
+            continue;
+        }
+        let (cx, cy) = to_mm(opts.projection.project(fp.pos()));
+        let r_mm = (fp.radius * 1000.0 / scale as f32).clamp(2.2, 7.5);
+        let fp_col = if fp.color.trim().is_empty() {
+            "#b45309"
+        } else {
+            fp.color.as_str()
+        };
+        canvas.circle(cx, cy, r_mm, None, Some((fp_col, 0.35)), false);
+        canvas.line(cx - r_mm * 1.3, cy, cx + r_mm * 1.3, cy, fp_col, 0.30, false);
+        canvas.line(cx, cy - r_mm * 1.3, cx, cy + r_mm * 1.3, fp_col, 0.30, false);
+        if !fp.name.is_empty() {
+            let lbl = if opts.projection == PlanProjection::Top {
+                fp.name.clone()
+            } else {
+                format!("{} (Z={:.1}m)", fp.name, fp.z)
+            };
+            canvas.text(
+                cx,
+                cy - r_mm - 1.2,
+                &lbl,
+                FontKind::Sans,
+                2.5,
+                TextAlign::Center,
+                fp_col,
+            );
+        }
+    }
+    canvas.end_layer();
+
     // 5. Explicit (any orientation) + auto-detected horizontal pipes
     canvas.begin_layer("layer-pipes");
     if opts.show_pipes {
@@ -2192,6 +2227,7 @@ mod tests {
             catalog: Vec::new(),
             pipes: Vec::new(),
             draperies: Vec::new(),
+            focus_points: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![
@@ -2208,6 +2244,7 @@ mod tests {
                     footprint: Some(49),
                     position: Vec3::new(-2.0, 2.0, 6.0),
                     focus_point: Vec3::new(0.0, 0.0, 0.0),
+                    focus_point_uid: String::new(),
                     orientation: Orientation::default(),
                     beam_angle: 25.0,
                     beam_angle_min: None,
@@ -2236,6 +2273,7 @@ mod tests {
                     footprint: Some(49),
                     position: Vec3::new(2.0, 2.0, 6.0),
                     focus_point: Vec3::new(0.0, 0.0, 0.0),
+                    focus_point_uid: String::new(),
                     orientation: Orientation::default(),
                     beam_angle: 25.0,
                     beam_angle_min: None,

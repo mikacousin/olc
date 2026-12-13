@@ -31,6 +31,8 @@ pub enum VizCommand {
         #[serde(skip_serializing_if = "Option::is_none")]
         focus_point: Option<[f32; 3]>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        focus_point_uid: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         orientation: Option<[f32; 3]>,
         #[serde(skip_serializing_if = "Option::is_none")]
         beam_angle: Option<f32>,
@@ -72,6 +74,8 @@ pub enum VizCommand {
         position: [f32; 3],
         #[serde(skip_serializing_if = "Option::is_none")]
         focus_point: Option<[f32; 3]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        focus_point_uid: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         orientation: Option<[f32; 3]>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -206,6 +210,43 @@ pub enum VizCommand {
     DraperyDelete {
         uid: String,
     },
+    /// Add a named 3D focus point to the show.
+    FocusPointAdd {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        x: f32,
+        y: f32,
+        z: f32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        radius: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+    },
+    /// Update a named focus point (automatically re-aims all linked fixtures).
+    FocusPointUpdate {
+        uid: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        x: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        y: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        z: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        radius: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        commit: bool,
+    },
+    /// Delete a named focus point (detaches linked fixtures while keeping their coordinates).
+    FocusPointDelete {
+        uid: String,
+    },
     /// Create or update a plan layer in the show.
     LayerUpsert {
         layer: viz_core::PlanLayer,
@@ -225,6 +266,8 @@ pub enum VizCommand {
         position: Option<[f32; 3]>,
         #[serde(skip_serializing_if = "Option::is_none")]
         focus_point: Option<[f32; 3]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        focus_point_uid: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         orientation: Option<[f32; 3]>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -457,6 +500,60 @@ impl SharedState {
         }
     }
 
+    /// Optimistically update a named focus point and re-aim all linked fixtures locally.
+    pub fn apply_focus_point_local(&self, updated: viz_core::FocusPoint) {
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            if let Some(fp) = next.focus_points.iter_mut().find(|fp| fp.uid == updated.uid) {
+                let new_pos = viz_core::Vec3::new(updated.x, updated.y, updated.z);
+                let uid = updated.uid.clone();
+                *fp = updated;
+                for f in &mut next.fixtures {
+                    if f.focus_point_uid == uid {
+                        f.focus_point = new_pos;
+                    }
+                }
+                s.patch = Arc::new(next);
+            }
+        }
+    }
+
+    /// Optimistically delete a named focus point and detach linked fixtures locally.
+    pub fn apply_focus_point_delete_local(&self, uid: &str) {
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            let before = next.focus_points.len();
+            next.focus_points.retain(|fp| fp.uid != uid);
+            if next.focus_points.len() != before {
+                for f in &mut next.fixtures {
+                    if f.focus_point_uid == uid {
+                        f.focus_point_uid.clear();
+                    }
+                }
+                s.patch = Arc::new(next);
+            }
+        }
+    }
+
+    /// Optimistically link or unlink a fixture to a named focus point locally.
+    pub fn apply_fixture_focus_link_local(
+        &self,
+        fixture_id: &str,
+        focus_point_uid: &str,
+        focus_pos: Option<[f32; 3]>,
+    ) {
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            if let Some(f) = next.fixtures.iter_mut().find(|f| f.id == fixture_id) {
+                f.focus_point_uid = focus_point_uid.to_string();
+                if let Some(p) = focus_pos {
+                    f.focus_point = viz_core::Vec3::new(p[0], p[1], p[2]);
+                }
+                s.patch = Arc::new(next);
+            }
+        }
+    }
+
     /// Optimistically update an explicit lighting pipe (and optionally rigged fixtures)
     /// in the local cached `Patch` so 2D/3D UI never snaps back while waiting for ZMQ.
     pub fn apply_pipe_local(
@@ -646,6 +743,7 @@ impl SharedState {
             catalog: Vec::new(),
             pipes: Vec::new(),
             draperies: Vec::new(),
+            focus_points: Vec::new(),
             layers: Vec::new(),
             underlay: None,
             fixtures: vec![
@@ -662,6 +760,7 @@ impl SharedState {
                     footprint: Some(6),
                     position: Vec3::new(-3.5, 2.0, 5.0),
                     focus_point: Vec3::new(-1.0, 0.0, 0.0),
+                    focus_point_uid: String::new(),
                     orientation: Orientation::default(),
                     beam_angle: 22.0,
                     beam_angle_min: None,
@@ -712,6 +811,7 @@ impl SharedState {
                     footprint: Some(6),
                     position: Vec3::new(3.5, 2.0, 5.0),
                     focus_point: Vec3::new(1.0, 0.0, 0.0),
+                    focus_point_uid: String::new(),
                     orientation: Orientation::default(),
                     beam_angle: 22.0,
                     beam_angle_min: None,
@@ -747,6 +847,7 @@ impl SharedState {
                     footprint: Some(4),
                     position: Vec3::new(0.0, -4.0, 4.5),
                     focus_point: Vec3::new(0.0, 0.0, 0.0),
+                    focus_point_uid: String::new(),
                     orientation: Orientation::default(),
                     beam_angle: 32.0,
                     beam_angle_min: None,
@@ -780,6 +881,7 @@ impl SharedState {
                     footprint: Some(1),
                     position: Vec3::new(-2.5, 0.0, 5.5),
                     focus_point: Vec3::new(-2.5, 0.0, 0.0),
+                    focus_point_uid: String::new(),
                     orientation: Orientation::default(),
                     beam_angle: 28.0,
                     beam_angle_min: None,
@@ -1000,6 +1102,8 @@ pub mod zmq {
         #[serde(default)]
         draperies: Vec<viz_core::Drapery>,
         #[serde(default)]
+        focus_points: Vec<viz_core::FocusPoint>,
+        #[serde(default)]
         layers: Vec<viz_core::PlanLayer>,
         #[serde(default)]
         underlay: Option<viz_core::PlanUnderlay>,
@@ -1024,6 +1128,8 @@ pub mod zmq {
         position: [f32; 3],
         #[serde(default)]
         focus_point: [f32; 3],
+        #[serde(default)]
+        focus_point_uid: String,
         #[serde(default)]
         orientation: [f32; 3],
         #[serde(default = "default_beam_angle")]
@@ -1073,6 +1179,8 @@ pub mod zmq {
         position: [f32; 3],
         #[serde(default)]
         focus_point: [f32; 3],
+        #[serde(default)]
+        focus_point_uid: String,
         #[serde(default)]
         orientation: [f32; 3],
         #[serde(default = "default_beam_angle")]
@@ -1151,6 +1259,7 @@ pub mod zmq {
                         d.focus_point[1],
                         d.focus_point[2],
                     ),
+                    focus_point_uid: d.focus_point_uid,
                     orientation: Orientation {
                         yaw: d.orientation[0],
                         pitch: d.orientation[1],
@@ -1195,6 +1304,7 @@ pub mod zmq {
                     pf.focus_point[1],
                     pf.focus_point[2],
                 ),
+                focus_point_uid: pf.focus_point_uid,
                 orientation: Orientation {
                     yaw: pf.orientation[0],
                     pitch: pf.orientation[1],
@@ -1223,6 +1333,7 @@ pub mod zmq {
             catalog: wire.catalog,
             pipes: wire.lighting_pipes,
             draperies: wire.draperies,
+            focus_points: wire.focus_points,
             layers: wire.layers,
             underlay: wire.underlay,
         })
@@ -1594,6 +1705,9 @@ pub mod zmq {
                                         | VizCommand::DraperyAdd { .. }
                                         | VizCommand::DraperyUpdate { .. }
                                         | VizCommand::DraperyDelete { .. }
+                                        | VizCommand::FocusPointAdd { .. }
+                                        | VizCommand::FocusPointUpdate { .. }
+                                        | VizCommand::FocusPointDelete { .. }
                                         | VizCommand::LayerUpsert { .. }
                                         | VizCommand::LayerDelete { .. }
                                         | VizCommand::UnderlaySet { .. }
@@ -1840,6 +1954,7 @@ pub mod zmq {
                 device_id: 12,
                 position: Some([1.5, -2.0, 5.5]),
                 focus_point: None,
+                focus_point_uid: None,
                 orientation: Some([45.0, 0.0, 0.0]),
                 beam_angle: None,
                 beam_ratio: Some(2.18),
@@ -1906,6 +2021,7 @@ pub mod zmq {
                 label: None,
                 position: [1.0, 2.0, 5.0],
                 focus_point: None,
+                focus_point_uid: None,
                 orientation: None,
                 beam_angle: Some(11.0),
                 beam_ratio: Some(2.18),

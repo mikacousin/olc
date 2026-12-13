@@ -183,6 +183,8 @@ pub struct Fixture {
     pub position: Vec3,
     #[serde(default)]
     pub focus_point: Vec3,
+    #[serde(default)]
+    pub focus_point_uid: String,
     pub orientation: Orientation,
     #[serde(default = "default_beam_angle")]
     pub beam_angle: f32,
@@ -686,6 +688,7 @@ impl CatalogEntry {
             footprint: None,
             position: Vec3::ZERO,
             focus_point: Vec3::ZERO,
+            focus_point_uid: String::new(),
             orientation: Orientation::default(),
             beam_angle: self.beam_angle,
             beam_angle_min: self.beam_angle_min,
@@ -1440,6 +1443,49 @@ impl Default for PlanUnderlay {
     }
 }
 
+fn default_fp_z() -> f32 {
+    1.6
+}
+fn default_fp_radius() -> f32 {
+    0.45
+}
+fn default_fp_color() -> String {
+    "#f0a030".to_string()
+}
+
+/// Named 3D focus target shared by linked lighting fixtures (Vectorworks Spotlight style).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FocusPoint {
+    pub uid: String,
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+    #[serde(default = "default_fp_z")]
+    pub z: f32,
+    #[serde(default = "default_fp_radius")]
+    pub radius: f32,
+    #[serde(default = "default_fp_color")]
+    pub color: String,
+    #[serde(default)]
+    pub layer: String,
+}
+
+impl FocusPoint {
+    /// Effective plan layer id (defaults to `"lighting"` when unspecified).
+    pub fn effective_layer(&self) -> &str {
+        if self.layer.is_empty() {
+            LAYER_LIGHTING
+        } else {
+            &self.layer
+        }
+    }
+
+    /// World-space 3D coordinates `[x, y, z]` in meters.
+    pub fn pos(&self) -> [f32; 3] {
+        [self.x, self.y, self.z]
+    }
+}
+
 /// Complete versioned patch received from OLC (stage + fixtures).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Patch {
@@ -1455,6 +1501,8 @@ pub struct Patch {
     pub pipes: Vec<LightingPipe>,
     #[serde(default)]
     pub draperies: Vec<Drapery>,
+    #[serde(default)]
+    pub focus_points: Vec<FocusPoint>,
     #[serde(default)]
     pub layers: Vec<PlanLayer>,
     #[serde(default)]
@@ -1711,6 +1759,7 @@ mod tests {
             footprint: None,
             position: Vec3::ZERO,
             focus_point: Vec3::ZERO,
+            focus_point_uid: String::new(),
             orientation: Orientation::default(),
             beam_angle: 25.0,
             beam_angle_min: None,
