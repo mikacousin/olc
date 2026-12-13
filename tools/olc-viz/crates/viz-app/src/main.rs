@@ -52,7 +52,119 @@ enum ViewMode {
 enum NavTab {
     Fixtures,
     Pipes,
+    Drapery,
     Layers,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolSet {
+    Lighting,
+    Rigging,
+    Stage,
+}
+
+impl ToolSet {
+    const ALL: [Self; 3] = [Self::Lighting, Self::Rigging, Self::Stage];
+
+    fn short_label(self) -> &'static str {
+        match self {
+            Self::Lighting => "Light",
+            Self::Rigging => "Rig",
+            Self::Stage => "Stage",
+        }
+    }
+
+    fn tooltip(self) -> &'static str {
+        match self {
+            Self::Lighting => "Lighting Tool Set (Insert Fixture, Focus, Auto-Number)",
+            Self::Rigging => "Rigging Tool Set (Lighting Pipes)",
+            Self::Stage => "Stage / Soft Goods Tool Set (Drapery, Black Box)",
+        }
+    }
+
+    fn for_tool(tool: PlanTool) -> Option<Self> {
+        match tool {
+            PlanTool::Insert | PlanTool::Focus | PlanTool::Number => Some(Self::Lighting),
+            PlanTool::InsertPipe => Some(Self::Rigging),
+            PlanTool::InsertDrapery => Some(Self::Stage),
+            PlanTool::SelectMove | PlanTool::Ruler => None,
+        }
+    }
+}
+
+/// Cycle the primary Tool Mode Bar group for the active Plan 2D tool (Vectorworks `U` shortcut).
+fn cycle_primary_tool_mode(tool: PlanTool, state: &mut PlanInteractionState) -> bool {
+    match tool {
+        PlanTool::Insert => {
+            state.insert_mode = match state.insert_mode {
+                InsertMode::Single => InsertMode::Orient,
+                InsertMode::Orient => InsertMode::Line,
+                InsertMode::Line => InsertMode::Single,
+            };
+            state.insert_anchor = None;
+            true
+        }
+        PlanTool::InsertPipe => {
+            state.pipe_insert_mode = match state.pipe_insert_mode {
+                PipeInsertMode::Fixed => PipeInsertMode::Span,
+                PipeInsertMode::Span => PipeInsertMode::Fixed,
+            };
+            state.pipe_insert_anchor = None;
+            true
+        }
+        PlanTool::InsertDrapery => {
+            let next = match state.drapery_insert_kind {
+                viz_core::DraperyKind::Leg => viz_core::DraperyKind::Border,
+                viz_core::DraperyKind::Border => viz_core::DraperyKind::Curtain,
+                viz_core::DraperyKind::Curtain => viz_core::DraperyKind::Cyc,
+                viz_core::DraperyKind::Cyc => viz_core::DraperyKind::Scrim,
+                viz_core::DraperyKind::Scrim => viz_core::DraperyKind::Leg,
+            };
+            state.apply_drapery_preset(next);
+            true
+        }
+        PlanTool::Focus => {
+            state.focus_mode = match state.focus_mode {
+                FocusMode::Point => FocusMode::Parallel,
+                FocusMode::Parallel => FocusMode::Spread,
+                FocusMode::Spread => FocusMode::Point,
+            };
+            state.focus_spread_anchor = None;
+            true
+        }
+        PlanTool::SelectMove | PlanTool::Number | PlanTool::Ruler => false,
+    }
+}
+
+/// Cycle the secondary Tool Mode Bar group / contextual action (Vectorworks `O` shortcut).
+fn cycle_secondary_tool_mode(
+    tool: PlanTool,
+    state: &mut PlanInteractionState,
+    symbol_picker_open: &mut bool,
+) -> bool {
+    match tool {
+        PlanTool::Insert => {
+            *symbol_picker_open = !*symbol_picker_open;
+            true
+        }
+        PlanTool::InsertDrapery => {
+            state.drapery_insert_mode = match state.drapery_insert_mode {
+                PipeInsertMode::Fixed => PipeInsertMode::Span,
+                PipeInsertMode::Span => PipeInsertMode::Fixed,
+            };
+            state.drapery_insert_anchor = None;
+            true
+        }
+        PlanTool::Focus => {
+            state.focus_height_z = if (state.focus_height_z - 1.6).abs() < 0.05 {
+                0.0
+            } else {
+                1.6
+            };
+            true
+        }
+        PlanTool::SelectMove | PlanTool::InsertPipe | PlanTool::Number | PlanTool::Ruler => false,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +238,7 @@ struct VizApp {
     black_box_cyc: bool,
     show_nav_panel: bool,
     show_oip_panel: bool,
+    active_tool_set: ToolSet,
     nav_tab: NavTab,
     nav_filter: String,
     selected_layer_id: String,
@@ -216,6 +329,7 @@ impl VizApp {
             black_box_cyc: false,
             show_nav_panel: true,
             show_oip_panel: true,
+            active_tool_set: ToolSet::Lighting,
             nav_tab: NavTab::Fixtures,
             nav_filter: String::new(),
             selected_layer_id: viz_core::LAYER_LIGHTING.to_string(),
@@ -1357,7 +1471,8 @@ impl VizApp {
         let layers = patch.effective_layers();
         let auto_pipes: Vec<plan_view::DetectedPipe> =
             self.plan_state.uncovered_auto_pipes_cached(&patch).to_vec();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             ui.selectable_value(
                 &mut self.nav_tab,
                 NavTab::Fixtures,
@@ -1367,6 +1482,11 @@ impl VizApp {
                 &mut self.nav_tab,
                 NavTab::Pipes,
                 format!("Pipes ({})", patch.pipes.len() + auto_pipes.len()),
+            );
+            ui.selectable_value(
+                &mut self.nav_tab,
+                NavTab::Drapery,
+                format!("Drapes ({})", patch.draperies.len()),
             );
             ui.selectable_value(
                 &mut self.nav_tab,
@@ -1553,6 +1673,120 @@ impl VizApp {
                             }
                         }
                     });
+            }
+            NavTab::Drapery => {
+                ui.horizontal(|ui| {
+                    if ui
+                        .small_button("+ Add Drapery")
+                        .on_hover_text("Activate interactive drapery placement tool (D)")
+                        .clicked()
+                    {
+                        self.view_mode = ViewMode::Plan2D;
+                        self.activate_insert_drapery_tool();
+                    }
+                    if ui
+                        .small_button("Black Box…")
+                        .on_hover_text("Generate symmetric legs, borders & backdrop/cyc kit")
+                        .clicked()
+                    {
+                        self.black_box_open = true;
+                    }
+                });
+                ui.add_space(2.0);
+                let mut sorted_drapes: Vec<&viz_core::Drapery> = patch.draperies.iter().collect();
+                sorted_drapes.sort_by(|a, b| {
+                    let rank = |k: viz_core::DraperyKind| match k {
+                        viz_core::DraperyKind::Leg => 0u8,
+                        viz_core::DraperyKind::Border => 1,
+                        viz_core::DraperyKind::Curtain => 2,
+                        viz_core::DraperyKind::Cyc => 3,
+                        viz_core::DraperyKind::Scrim => 4,
+                    };
+                    rank(a.kind)
+                        .cmp(&rank(b.kind))
+                        .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+                });
+                let mut delete_uid: Option<String> = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("nav_drapery_scroll")
+                    .show(ui, |ui| {
+                        if sorted_drapes.is_empty() {
+                            ui.weak("No drapery");
+                        }
+                        for d in sorted_drapes {
+                            let is_sel =
+                                self.selected_drapery_uid.as_deref() == Some(d.uid.as_str());
+                            ui.horizontal(|ui| {
+                                let rgb = viz_render::math::parse_hex_color(&d.color);
+                                let swatch = egui::Color32::from_rgb(
+                                    (rgb[0] * 255.0) as u8,
+                                    (rgb[1] * 255.0) as u8,
+                                    (rgb[2] * 255.0) as u8,
+                                );
+                                let (sr, _) = ui.allocate_exact_size(
+                                    egui::vec2(10.0, 10.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect(
+                                    sr,
+                                    2.0,
+                                    swatch,
+                                    egui::Stroke::new(0.8, ui.visuals().weak_text_color()),
+                                    egui::StrokeKind::Inside,
+                                );
+                                let display = if d.name.trim().is_empty() {
+                                    d.kind.label().to_string()
+                                } else {
+                                    d.name.clone()
+                                };
+                                let lbl = format!(
+                                    "{}  ({:.1}×{:.1}m · Z={:.1}m)",
+                                    display,
+                                    d.length(),
+                                    d.height,
+                                    d.z_top
+                                );
+                                let avail = (ui.available_width() - 22.0).max(80.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(avail, 18.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .selectable_label(is_sel, lbl)
+                                            .on_hover_text(format!(
+                                                "{} · Layer: {}",
+                                                d.kind.label(),
+                                                d.effective_layer()
+                                            ))
+                                            .clicked()
+                                        {
+                                            self.selected_fixtures.clear();
+                                            self.selected_pipe_uid = None;
+                                            self.selected_drapery_uid = Some(d.uid.clone());
+                                            self.drapery_synced_uid = None;
+                                            self.oip_synced_id = None;
+                                        }
+                                    },
+                                );
+                                if ui
+                                    .small_button("×")
+                                    .on_hover_text("Delete drapery")
+                                    .clicked()
+                                {
+                                    delete_uid = Some(d.uid.clone());
+                                }
+                            });
+                        }
+                    });
+                if let Some(uid) = delete_uid {
+                    self.source.apply_drapery_delete_local(&uid);
+                    self.source
+                        .send_command(VizCommand::DraperyDelete { uid: uid.clone() });
+                    if self.selected_drapery_uid.as_deref() == Some(uid.as_str()) {
+                        self.selected_drapery_uid = None;
+                        self.drapery_synced_uid = None;
+                    }
+                }
             }
             NavTab::Layers => {
                 ui.horizontal(|ui| {
@@ -6303,14 +6537,21 @@ impl VizApp {
         self.symbol_picker.open = open;
     }
 
+    fn select_plan_tool(&mut self, tool: PlanTool) {
+        self.plan_settings.tool = tool;
+        if let Some(ts) = ToolSet::for_tool(tool) {
+            self.active_tool_set = ts;
+        }
+    }
+
     fn activate_insert_pipe_tool(&mut self) {
-        self.plan_settings.tool = PlanTool::InsertPipe;
+        self.select_plan_tool(PlanTool::InsertPipe);
         self.plan_settings.show_pipes = true;
         self.plan_state.pipe_insert_anchor = None;
     }
 
     fn activate_insert_drapery_tool(&mut self) {
-        self.plan_settings.tool = PlanTool::InsertDrapery;
+        self.select_plan_tool(PlanTool::InsertDrapery);
         self.plan_settings.show_drapery = true;
         self.plan_state.drapery_insert_anchor = None;
     }
@@ -6337,18 +6578,34 @@ impl VizApp {
                 Some('p')
             } else if i.key_pressed(egui::Key::D) {
                 Some('d')
+            } else if i.key_pressed(egui::Key::U) {
+                Some('u')
+            } else if i.key_pressed(egui::Key::O) {
+                Some('o')
             } else {
                 None
             }
         });
         match key {
-            Some('v') => self.plan_settings.tool = PlanTool::SelectMove,
-            Some('i') => self.plan_settings.tool = PlanTool::Insert,
-            Some('f') => self.plan_settings.tool = PlanTool::Focus,
-            Some('n') => self.plan_settings.tool = PlanTool::Number,
-            Some('m') => self.plan_settings.tool = PlanTool::Ruler,
+            Some('v') => self.select_plan_tool(PlanTool::SelectMove),
+            Some('i') => self.select_plan_tool(PlanTool::Insert),
+            Some('f') => self.select_plan_tool(PlanTool::Focus),
+            Some('n') => self.select_plan_tool(PlanTool::Number),
+            Some('m') => self.select_plan_tool(PlanTool::Ruler),
             Some('p') => self.activate_insert_pipe_tool(),
             Some('d') => self.activate_insert_drapery_tool(),
+            Some('u') if cycle_primary_tool_mode(self.plan_settings.tool, &mut self.plan_state) => {
+                ctx.request_repaint();
+            }
+            Some('o')
+                if cycle_secondary_tool_mode(
+                    self.plan_settings.tool,
+                    &mut self.plan_state,
+                    &mut self.symbol_picker.open,
+                ) =>
+            {
+                ctx.request_repaint();
+            }
             _ => {}
         }
     }
@@ -6398,12 +6655,21 @@ impl VizApp {
                 resp.on_hover_text(tip).clicked()
             };
 
+            // ── BASIC PALETTE (always visible) ───────────────────────────────
+            ui.label(
+                egui::RichText::new("BASIC")
+                    .size(8.0)
+                    .strong()
+                    .color(ui.visuals().weak_text_color()),
+            );
+            ui.add_space(2.0);
+
             // Select / Move (V)
             if draw_btn(
                 ui,
                 self.plan_settings.tool == PlanTool::SelectMove,
                 "V",
-                "Select / Move (V)\nClick/drag fixtures or pipes · Shift/Ctrl multi-select · Double-click pipe",
+                "Select / Move (V)\nClick/drag fixtures, pipes or drapery · Shift/Ctrl multi-select · Double-click pipe",
                 &|p, r, c| {
                     let s = egui::Stroke::new(1.5, c);
                     let tip = r.left_top() + egui::vec2(3.0, 1.0);
@@ -6419,114 +6685,7 @@ impl VizApp {
                     p.add(egui::Shape::closed_line(pts, s));
                 },
             ) {
-                self.plan_settings.tool = PlanTool::SelectMove;
-            }
-            ui.add_space(3.0);
-
-            // Insert Fixture (I)
-            if draw_btn(
-                ui,
-                self.plan_settings.tool == PlanTool::Insert,
-                "I",
-                "Insert Lighting Device (I)\n1× / Orient / Line N× · Auto-snaps to pipes",
-                &|p, r, c| {
-                    let s = egui::Stroke::new(1.5, c);
-                    let ctr = r.center() + egui::vec2(-2.0, 1.0);
-                    p.circle_stroke(ctr, 6.5, s);
-                    let plus = r.right_top() + egui::vec2(-3.0, 3.0);
-                    p.line_segment([plus + egui::vec2(-3.5, 0.0), plus + egui::vec2(3.5, 0.0)], s);
-                    p.line_segment([plus + egui::vec2(0.0, -3.5), plus + egui::vec2(0.0, 3.5)], s);
-                },
-            ) {
-                self.plan_settings.tool = PlanTool::Insert;
-            }
-            ui.add_space(3.0);
-
-            // Add Pipe (P)
-            if draw_btn(
-                ui,
-                self.plan_settings.tool == PlanTool::InsertPipe,
-                "P",
-                "Insert Lighting Pipe (P)\nClick on the 2D plan to position a pipe (1× Fixed or 2-Click Span)",
-                &|p, r, c| {
-                    let s = egui::Stroke::new(1.6, c);
-                    let y = r.center().y + 2.0;
-                    p.line_segment([egui::pos2(r.left() + 1.0, y - 1.5), egui::pos2(r.right() - 1.0, y - 1.5)], s);
-                    p.line_segment([egui::pos2(r.left() + 1.0, y + 1.5), egui::pos2(r.right() - 1.0, y + 1.5)], s);
-                    p.line_segment([egui::pos2(r.left() + 1.0, y - 4.0), egui::pos2(r.left() + 1.0, y + 4.0)], s);
-                    p.line_segment([egui::pos2(r.right() - 1.0, y - 4.0), egui::pos2(r.right() - 1.0, y + 4.0)], s);
-                    let plus = r.right_top() + egui::vec2(-3.0, 2.5);
-                    p.line_segment([plus + egui::vec2(-3.0, 0.0), plus + egui::vec2(3.0, 0.0)], s);
-                    p.line_segment([plus + egui::vec2(0.0, -3.0), plus + egui::vec2(0.0, 3.0)], s);
-                },
-            ) {
-                self.activate_insert_pipe_tool();
-            }
-            ui.add_space(3.0);
-
-            // Add Drapery (D)
-            if draw_btn(
-                ui,
-                self.plan_settings.tool == PlanTool::InsertDrapery,
-                "D",
-                "Insert Drapery / Soft Goods (D)\nLegs, borders, curtains, cycloramas & scrims",
-                &|p, r, c| {
-                    let s = egui::Stroke::new(1.5, c);
-                    let y = r.center().y + 1.0;
-                    let mut pts = Vec::with_capacity(9);
-                    for i in 0..=8 {
-                        let t = i as f32 / 8.0;
-                        let x = r.left() + 1.5 + t * (r.width() - 3.0);
-                        let dy = (t * std::f32::consts::TAU * 1.5).sin() * 3.0;
-                        pts.push(egui::pos2(x, y + dy));
-                    }
-                    p.add(egui::Shape::line(pts, s));
-                    let plus = r.right_top() + egui::vec2(-3.0, 2.5);
-                    p.line_segment([plus + egui::vec2(-3.0, 0.0), plus + egui::vec2(3.0, 0.0)], s);
-                    p.line_segment([plus + egui::vec2(0.0, -3.0), plus + egui::vec2(0.0, 3.0)], s);
-                },
-            ) {
-                self.activate_insert_drapery_tool();
-            }
-            ui.add_space(3.0);
-
-            // Focus (F)
-            if draw_btn(
-                ui,
-                self.plan_settings.tool == PlanTool::Focus,
-                "F",
-                "Focus Instruments (F)\nPoint / Parallel / Spread multi-selection focus",
-                &|p, r, c| {
-                    let s = egui::Stroke::new(1.5, c);
-                    let ctr = r.center();
-                    p.circle_stroke(ctr, 6.5, s);
-                    p.line_segment([ctr + egui::vec2(-9.5, 0.0), ctr + egui::vec2(-3.5, 0.0)], s);
-                    p.line_segment([ctr + egui::vec2(3.5, 0.0), ctr + egui::vec2(9.5, 0.0)], s);
-                    p.line_segment([ctr + egui::vec2(0.0, -9.5), ctr + egui::vec2(0.0, -3.5)], s);
-                    p.line_segment([ctr + egui::vec2(0.0, 3.5), ctr + egui::vec2(0.0, 9.5)], s);
-                },
-            ) {
-                self.plan_settings.tool = PlanTool::Focus;
-            }
-            ui.add_space(3.0);
-
-            // Auto-Number (N)
-            if draw_btn(
-                ui,
-                self.plan_settings.tool == PlanTool::Number,
-                "N",
-                "Auto-Numbering (N)\nClick plot-only fixtures to assign sequential OLC channels",
-                &|p, r, c| {
-                    p.text(
-                        r.center() + egui::vec2(-1.0, -1.0),
-                        egui::Align2::CENTER_CENTER,
-                        "#",
-                        egui::FontId::monospace(17.0),
-                        c,
-                    );
-                },
-            ) {
-                self.plan_settings.tool = PlanTool::Number;
+                self.select_plan_tool(PlanTool::SelectMove);
             }
             ui.add_space(3.0);
 
@@ -6545,7 +6704,249 @@ impl VizApp {
                     p.circle_filled(b, 2.2, c);
                 },
             ) {
-                self.plan_settings.tool = PlanTool::Ruler;
+                self.select_plan_tool(PlanTool::Ruler);
+            }
+
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(2.0);
+
+            // ── TOOL SETS (Vectorworks Spotlight style: Lighting / Rigging / Stage) ──
+            let active_tool_owner = ToolSet::for_tool(self.plan_settings.tool);
+            for ts in ToolSet::ALL {
+                let is_open = self.active_tool_set == ts;
+                let has_active_tool = active_tool_owner == Some(ts);
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(38.0, 17.0), egui::Sense::click());
+                let bg = if is_open {
+                    theme::DARK.accent_soft
+                } else if resp.hovered() {
+                    ui.style().interact(&resp).bg_fill
+                } else {
+                    egui::Color32::TRANSPARENT
+                };
+                let border = if is_open {
+                    egui::Stroke::new(1.0, accent)
+                } else {
+                    egui::Stroke::NONE
+                };
+                let p = ui.painter();
+                p.rect(rect, 3.0, bg, border, egui::StrokeKind::Inside);
+                let txt_col = if is_open {
+                    accent
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                p.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    ts.short_label(),
+                    egui::FontId::proportional(9.5),
+                    txt_col,
+                );
+                if has_active_tool && !is_open {
+                    p.circle_filled(rect.right_top() + egui::vec2(-3.0, 3.0), 2.0, accent);
+                }
+                if resp.on_hover_text(ts.tooltip()).clicked() {
+                    self.active_tool_set = ts;
+                }
+                ui.add_space(2.0);
+            }
+            ui.separator();
+            ui.add_space(3.0);
+
+            match self.active_tool_set {
+                ToolSet::Lighting => {
+                    // Insert Fixture (I)
+                    if draw_btn(
+                        ui,
+                        self.plan_settings.tool == PlanTool::Insert,
+                        "I",
+                        "Insert Lighting Device (I)\n1× / Orient / Line N× (U: cycle mode · O: Symbol Selector)",
+                        &|p, r, c| {
+                            let s = egui::Stroke::new(1.5, c);
+                            let ctr = r.center() + egui::vec2(-2.0, 1.0);
+                            p.circle_stroke(ctr, 6.5, s);
+                            let plus = r.right_top() + egui::vec2(-3.0, 3.0);
+                            p.line_segment(
+                                [plus + egui::vec2(-3.5, 0.0), plus + egui::vec2(3.5, 0.0)],
+                                s,
+                            );
+                            p.line_segment(
+                                [plus + egui::vec2(0.0, -3.5), plus + egui::vec2(0.0, 3.5)],
+                                s,
+                            );
+                        },
+                    ) {
+                        self.select_plan_tool(PlanTool::Insert);
+                    }
+                    ui.add_space(3.0);
+
+                    // Focus (F)
+                    if draw_btn(
+                        ui,
+                        self.plan_settings.tool == PlanTool::Focus,
+                        "F",
+                        "Focus Instruments (F)\nPoint / Parallel / Spread (U: cycle mode · O: Floor/Face Z)",
+                        &|p, r, c| {
+                            let s = egui::Stroke::new(1.5, c);
+                            let ctr = r.center();
+                            p.circle_stroke(ctr, 6.5, s);
+                            p.line_segment(
+                                [ctr + egui::vec2(-9.5, 0.0), ctr + egui::vec2(-3.5, 0.0)],
+                                s,
+                            );
+                            p.line_segment(
+                                [ctr + egui::vec2(3.5, 0.0), ctr + egui::vec2(9.5, 0.0)],
+                                s,
+                            );
+                            p.line_segment(
+                                [ctr + egui::vec2(0.0, -9.5), ctr + egui::vec2(0.0, -3.5)],
+                                s,
+                            );
+                            p.line_segment(
+                                [ctr + egui::vec2(0.0, 3.5), ctr + egui::vec2(0.0, 9.5)],
+                                s,
+                            );
+                        },
+                    ) {
+                        self.select_plan_tool(PlanTool::Focus);
+                    }
+                    ui.add_space(3.0);
+
+                    // Auto-Number (N)
+                    if draw_btn(
+                        ui,
+                        self.plan_settings.tool == PlanTool::Number,
+                        "N",
+                        "Auto-Numbering (N)\nClick plot-only fixtures to assign sequential OLC channels",
+                        &|p, r, c| {
+                            p.text(
+                                r.center() + egui::vec2(-1.0, -1.0),
+                                egui::Align2::CENTER_CENTER,
+                                "#",
+                                egui::FontId::monospace(17.0),
+                                c,
+                            );
+                        },
+                    ) {
+                        self.select_plan_tool(PlanTool::Number);
+                    }
+                }
+                ToolSet::Rigging => {
+                    // Add Pipe (P)
+                    if draw_btn(
+                        ui,
+                        self.plan_settings.tool == PlanTool::InsertPipe,
+                        "P",
+                        "Insert Lighting Pipe (P)\nFixed or 2-Click Span (U: cycle mode)",
+                        &|p, r, c| {
+                            let s = egui::Stroke::new(1.6, c);
+                            let y = r.center().y + 2.0;
+                            p.line_segment(
+                                [
+                                    egui::pos2(r.left() + 1.0, y - 1.5),
+                                    egui::pos2(r.right() - 1.0, y - 1.5),
+                                ],
+                                s,
+                            );
+                            p.line_segment(
+                                [
+                                    egui::pos2(r.left() + 1.0, y + 1.5),
+                                    egui::pos2(r.right() - 1.0, y + 1.5),
+                                ],
+                                s,
+                            );
+                            p.line_segment(
+                                [
+                                    egui::pos2(r.left() + 1.0, y - 4.0),
+                                    egui::pos2(r.left() + 1.0, y + 4.0),
+                                ],
+                                s,
+                            );
+                            p.line_segment(
+                                [
+                                    egui::pos2(r.right() - 1.0, y - 4.0),
+                                    egui::pos2(r.right() - 1.0, y + 4.0),
+                                ],
+                                s,
+                            );
+                            let plus = r.right_top() + egui::vec2(-3.0, 2.5);
+                            p.line_segment(
+                                [plus + egui::vec2(-3.0, 0.0), plus + egui::vec2(3.0, 0.0)],
+                                s,
+                            );
+                            p.line_segment(
+                                [plus + egui::vec2(0.0, -3.0), plus + egui::vec2(0.0, 3.0)],
+                                s,
+                            );
+                        },
+                    ) {
+                        self.activate_insert_pipe_tool();
+                    }
+                }
+                ToolSet::Stage => {
+                    // Add Drapery (D)
+                    if draw_btn(
+                        ui,
+                        self.plan_settings.tool == PlanTool::InsertDrapery,
+                        "D",
+                        "Insert Drapery / Soft Goods (D)\nLegs, borders, curtains, cycs & scrims (U: type · O: Fixed/Span)",
+                        &|p, r, c| {
+                            let s = egui::Stroke::new(1.5, c);
+                            let y = r.center().y + 1.0;
+                            let mut pts = Vec::with_capacity(9);
+                            for i in 0..=8 {
+                                let t = i as f32 / 8.0;
+                                let x = r.left() + 1.5 + t * (r.width() - 3.0);
+                                let dy = (t * std::f32::consts::TAU * 1.5).sin() * 3.0;
+                                pts.push(egui::pos2(x, y + dy));
+                            }
+                            p.add(egui::Shape::line(pts, s));
+                            let plus = r.right_top() + egui::vec2(-3.0, 2.5);
+                            p.line_segment(
+                                [plus + egui::vec2(-3.0, 0.0), plus + egui::vec2(3.0, 0.0)],
+                                s,
+                            );
+                            p.line_segment(
+                                [plus + egui::vec2(0.0, -3.0), plus + egui::vec2(0.0, 3.0)],
+                                s,
+                            );
+                        },
+                    ) {
+                        self.activate_insert_drapery_tool();
+                    }
+                    ui.add_space(3.0);
+
+                    // Quick action: Black Box masking kit generator
+                    if draw_btn(
+                        ui,
+                        self.black_box_open,
+                        "BB",
+                        "Generate Black Box Masking Kit…\nCreates symmetric legs, borders & backdrop/cyc",
+                        &|p, r, c| {
+                            let s = egui::Stroke::new(1.5, c);
+                            // U-shaped stage masking frame (backdrop + SL/SR legs)
+                            let tl = r.left_top() + egui::vec2(2.0, 3.0);
+                            let tr = r.right_top() + egui::vec2(-2.0, 3.0);
+                            let bl = r.left_bottom() + egui::vec2(2.0, -3.0);
+                            let br = r.right_bottom() + egui::vec2(-2.0, -3.0);
+                            p.line_segment([tl, tr], s);
+                            p.line_segment([tl, bl], s);
+                            p.line_segment([tr, br], s);
+                            p.line_segment(
+                                [tl + egui::vec2(0.0, 5.0), tl + egui::vec2(4.0, 5.0)],
+                                s,
+                            );
+                            p.line_segment(
+                                [tr + egui::vec2(0.0, 5.0), tr + egui::vec2(-4.0, 5.0)],
+                                s,
+                            );
+                        },
+                    ) {
+                        self.black_box_open = true;
+                    }
+                }
             }
         });
     }
@@ -6652,14 +7053,18 @@ impl VizApp {
                     PlanTool::SelectMove => {
                         "Alt: free · Shift/Ctrl: multi · Dbl-click pipe: select row"
                     }
-                    PlanTool::Insert => "Alt: disable snap · Esc / Right-click: cancel anchor",
+                    PlanTool::Insert => {
+                        "U: mode · O: Symbol Selector · Alt: free · Esc/R-click: cancel"
+                    }
                     PlanTool::InsertPipe => {
-                        "Click to place pipe · Alt: disable snap · Esc / Right-click: cancel"
+                        "U: Fixed/Span · Alt: free · Esc/R-click: cancel"
                     }
                     PlanTool::InsertDrapery => {
-                        "Click to place drapery (Top view) · Alt: free · Esc / Right-click: cancel"
+                        "U: type · O: Fixed/Span · Alt: free · Esc/R-click: cancel"
                     }
-                    PlanTool::Focus => "Shift/Ctrl+click: multi · Esc: cancel spread",
+                    PlanTool::Focus => {
+                        "U: mode · O: Floor/Face Z · Shift/Ctrl+click: multi · Esc: cancel"
+                    }
                     PlanTool::Number => "Click plot-only fixtures to assign sequential channels",
                     PlanTool::Ruler => "Drag between two points · Alt: free",
                 };
@@ -6721,7 +7126,7 @@ impl eframe::App for VizApp {
             if self.view_mode == ViewMode::Plan2D {
                 egui::Panel::left("plan_tools")
                     .resizable(false)
-                    .exact_size(44.0)
+                    .exact_size(48.0)
                     .show(ui, |ui| self.plan_tool_palette(ui));
             }
             if self.show_nav_panel {
@@ -7103,5 +7508,78 @@ mod tests {
         assert_eq!(default_export_filename("Hamlet Acte I", "pdf"), "hamlet_acte_i.pdf");
         assert_eq!(default_export_filename("   ", "svg"), "lighting_plot.svg");
         assert_eq!(default_export_filename("Plan / Scène 1", "pdf"), "plan_sc_ne_1.pdf");
+    }
+
+    #[test]
+    fn tool_set_maps_specialty_tools_and_keeps_basic_independent() {
+        assert_eq!(ToolSet::for_tool(PlanTool::SelectMove), None);
+        assert_eq!(ToolSet::for_tool(PlanTool::Ruler), None);
+        assert_eq!(ToolSet::for_tool(PlanTool::Insert), Some(ToolSet::Lighting));
+        assert_eq!(ToolSet::for_tool(PlanTool::Focus), Some(ToolSet::Lighting));
+        assert_eq!(ToolSet::for_tool(PlanTool::Number), Some(ToolSet::Lighting));
+        assert_eq!(ToolSet::for_tool(PlanTool::InsertPipe), Some(ToolSet::Rigging));
+        assert_eq!(ToolSet::for_tool(PlanTool::InsertDrapery), Some(ToolSet::Stage));
+    }
+
+    #[test]
+    fn cycle_tool_modes_u_and_o_cover_all_interactive_tools() {
+        let mut st = PlanInteractionState::default();
+        let mut picker_open = false;
+
+        // Insert: U cycles Single -> Orient -> Line -> Single; O toggles Symbol Selector
+        assert_eq!(st.insert_mode, InsertMode::Single);
+        assert!(cycle_primary_tool_mode(PlanTool::Insert, &mut st));
+        assert_eq!(st.insert_mode, InsertMode::Orient);
+        assert!(cycle_primary_tool_mode(PlanTool::Insert, &mut st));
+        assert_eq!(st.insert_mode, InsertMode::Line);
+        assert!(cycle_primary_tool_mode(PlanTool::Insert, &mut st));
+        assert_eq!(st.insert_mode, InsertMode::Single);
+
+        assert!(cycle_secondary_tool_mode(PlanTool::Insert, &mut st, &mut picker_open));
+        assert!(picker_open);
+        assert!(cycle_secondary_tool_mode(PlanTool::Insert, &mut st, &mut picker_open));
+        assert!(!picker_open);
+
+        // InsertPipe: U toggles Fixed <-> Span
+        let start_pipe = st.pipe_insert_mode;
+        assert!(cycle_primary_tool_mode(PlanTool::InsertPipe, &mut st));
+        assert_ne!(st.pipe_insert_mode, start_pipe);
+        assert!(cycle_primary_tool_mode(PlanTool::InsertPipe, &mut st));
+        assert_eq!(st.pipe_insert_mode, start_pipe);
+
+        // InsertDrapery: U cycles Leg -> Border -> Curtain -> Cyc -> Scrim -> Leg; O toggles Fixed/Span
+        st.apply_drapery_preset(viz_core::DraperyKind::Leg);
+        for expected in [
+            viz_core::DraperyKind::Border,
+            viz_core::DraperyKind::Curtain,
+            viz_core::DraperyKind::Cyc,
+            viz_core::DraperyKind::Scrim,
+            viz_core::DraperyKind::Leg,
+        ] {
+            assert!(cycle_primary_tool_mode(PlanTool::InsertDrapery, &mut st));
+            assert_eq!(st.drapery_insert_kind, expected);
+        }
+        let start_dm = st.drapery_insert_mode;
+        assert!(cycle_secondary_tool_mode(PlanTool::InsertDrapery, &mut st, &mut picker_open));
+        assert_ne!(st.drapery_insert_mode, start_dm);
+
+        // Focus: U cycles Point -> Parallel -> Spread -> Point; O toggles Floor (0.0) <-> Face (1.6)
+        st.focus_mode = FocusMode::Point;
+        assert!(cycle_primary_tool_mode(PlanTool::Focus, &mut st));
+        assert_eq!(st.focus_mode, FocusMode::Parallel);
+        assert!(cycle_primary_tool_mode(PlanTool::Focus, &mut st));
+        assert_eq!(st.focus_mode, FocusMode::Spread);
+        assert!(cycle_primary_tool_mode(PlanTool::Focus, &mut st));
+        assert_eq!(st.focus_mode, FocusMode::Point);
+
+        st.focus_height_z = 1.6;
+        assert!(cycle_secondary_tool_mode(PlanTool::Focus, &mut st, &mut picker_open));
+        assert!((st.focus_height_z - 0.0).abs() < 1e-4);
+        assert!(cycle_secondary_tool_mode(PlanTool::Focus, &mut st, &mut picker_open));
+        assert!((st.focus_height_z - 1.6).abs() < 1e-4);
+
+        // Non-modal tools return false
+        assert!(!cycle_primary_tool_mode(PlanTool::SelectMove, &mut st));
+        assert!(!cycle_secondary_tool_mode(PlanTool::Ruler, &mut st, &mut picker_open));
     }
 }
