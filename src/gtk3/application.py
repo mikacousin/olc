@@ -281,14 +281,28 @@ class Application(Gtk.Application):
     @staticmethod
     def _dispatch_on_main_thread(
         fn: typing.Callable[[], dict[str, typing.Any]],
+        *,
+        timeout: float = 1.5,
+        grace_timeout: float = 1.5,
     ) -> dict[str, typing.Any]:
-        """Run a CoreApplication viz command on the GTK main thread."""
+        """Run a CoreApplication viz command on the GTK main thread.
+
+        If the GTK main loop does not start the callback within ``timeout`` s,
+        the pending idle callback is cancelled atomically so ``fn`` will never
+        execute after the caller has already received an error.
+        """
         if threading.current_thread() is threading.main_thread():
             return fn()
         done = threading.Event()
+        lock = threading.Lock()
+        state = {"started": False, "cancelled": False}
         holder: dict[str, typing.Any] = {}
 
         def _invoke() -> bool:
+            with lock:
+                if state["cancelled"]:
+                    return False
+                state["started"] = True
             try:
                 holder["result"] = fn()
             except Exception as err:  # pylint: disable=broad-exception-caught
@@ -297,10 +311,19 @@ class Application(Gtk.Application):
                 done.set()
             return False
 
-        GLib.idle_add(_invoke)
-        if not done.wait(timeout=1.5):
-            return {"ok": False, "error": "UI busy"}
-        return dict(holder.get("result", {"ok": False}))
+        source_id = GLib.idle_add(_invoke)
+        if not done.wait(timeout=timeout):
+            with lock:
+                if not state["started"]:
+                    state["cancelled"] = True
+                    try:
+                        GLib.source_remove(source_id)
+                    except Exception:  # pylint: disable=broad-exception-caught
+                        pass
+                    return {"ok": False, "error": "UI busy (command cancelled)"}
+            if not done.wait(timeout=grace_timeout):
+                return {"ok": False, "error": "Command timed out while executing"}
+        return dict(holder.get("result", {"ok": False, "error": "Command failed"}))
 
     def on_backend_notification(self, title: str, body: str) -> None:
         """Handle notifications triggered by backend (Dmx)."""

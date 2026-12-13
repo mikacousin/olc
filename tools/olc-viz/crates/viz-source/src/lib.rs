@@ -1811,22 +1811,43 @@ pub mod zmq {
         channel: Option<u32>,
     }
 
-    /// Envoie une commande JSON sur le socket REQ/REP (port `monitor_port + 1`).
-    async fn send_viz_command(endpoint: &str, cmd: &VizCommand) -> Option<CmdReply> {
+    const CMD_TIMEOUT: Duration = Duration::from_millis(3500);
+
+    /// Send a JSON command over REQ/REP (port `monitor_port + 1`).
+    ///
+    /// Returns `Err(message)` on timeout, transport failure, or malformed reply so
+    /// the UI always surfaces an explicit error instead of failing silently.
+    async fn send_viz_command(
+        endpoint: &str,
+        cmd: &VizCommand,
+        timeout: Duration,
+    ) -> Result<CmdReply, String> {
         use ::zeromq::{ReqSocket, Socket, SocketRecv, SocketSend, ZmqMessage};
 
-        let json = serde_json::to_string(cmd).ok()?;
+        let json = serde_json::to_string(cmd)
+            .map_err(|_| "Failed to serialize command".to_string())?;
         let attempt = async {
             let mut req = ReqSocket::new();
-            req.connect(endpoint).await.ok()?;
-            req.send(ZmqMessage::from(json)).await.ok()?;
-            let reply = req.recv().await.ok()?;
-            serde_json::from_slice::<CmdReply>(reply.get(0)?).ok()
+            req.connect(endpoint)
+                .await
+                .map_err(|_| "Cannot connect to OLC command socket".to_string())?;
+            req.send(ZmqMessage::from(json))
+                .await
+                .map_err(|_| "Failed to send command to OLC".to_string())?;
+            let reply = req
+                .recv()
+                .await
+                .map_err(|_| "Failed to receive command reply from OLC".to_string())?;
+            let frame = reply
+                .get(0)
+                .ok_or_else(|| "Empty command reply from OLC".to_string())?;
+            serde_json::from_slice::<CmdReply>(frame)
+                .map_err(|_| "Invalid command reply from OLC".to_string())
         };
-        tokio::time::timeout(Duration::from_secs(2), attempt)
-            .await
-            .ok()
-            .flatten()
+        match tokio::time::timeout(timeout, attempt).await {
+            Ok(res) => res,
+            Err(_) => Err("Command timed out (OLC did not reply)".to_string()),
+        }
     }
 
     /// Dedicated REQ/REP worker: handles UI commands and coalesced patch/asset
@@ -1904,10 +1925,15 @@ pub mod zmq {
                                     | VizCommand::LayerDelete { .. }
                                     | VizCommand::UnderlaySet { .. }
                             );
-                            if let Some(reply) = send_viz_command(&endpoint, &other).await {
-                                if !reply.ok {
-                                    state.set_command_error(reply.error);
-                                } else {
+                            match send_viz_command(&endpoint, &other, CMD_TIMEOUT).await {
+                                Ok(reply) if !reply.ok => {
+                                    state.set_command_error(Some(
+                                        reply
+                                            .error
+                                            .unwrap_or_else(|| "Command failed".to_string()),
+                                    ));
+                                }
+                                Ok(reply) => {
                                     state.set_command_error(None);
                                     if let Some(ch) = reply.channel {
                                         state.set_pending_select_id(Some(format!("olc:{ch}")));
@@ -1924,6 +1950,9 @@ pub mod zmq {
                                             fetch_missing_gdtf_models(&state, &endpoint, &patch, quality, &mut gdtf_retries).await;
                                         }
                                     }
+                                }
+                                Err(err_msg) => {
+                                    state.set_command_error(Some(err_msg));
                                 }
                             }
                         }
@@ -2520,6 +2549,50 @@ pub mod zmq {
             assert!(state.has_or_failed_fixture_model("Robe@Missing", q));
             state.clear_unavailable_models();
             assert!(!state.has_or_failed_fixture_model("Robe@Missing", q));
+        }
+
+        #[test]
+        fn send_viz_command_reports_explicit_error_on_timeout_and_malformed_reply() {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+
+            rt.block_on(async {
+                use ::zeromq::{RepSocket, Socket, SocketRecv, SocketSend, ZmqMessage};
+
+                const TEST_CMD_REP: &str = "tcp://127.0.0.1:55581";
+                let mut rep = RepSocket::new();
+                rep.bind(TEST_CMD_REP).await.expect("bind rep");
+                tokio::spawn(async move {
+                    // 1st request: stall 250 ms -> triggers 60 ms timeout
+                    if let Ok(_req) = rep.recv().await {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        let _ = rep.send(ZmqMessage::from(r#"{"ok":true}"#)).await;
+                    }
+                    // 2nd request: invalid JSON
+                    if let Ok(_req) = rep.recv().await {
+                        let _ = rep.send(ZmqMessage::from("not-json")).await;
+                    }
+                });
+
+                let cmd = VizCommand::SetFocus {
+                    device_id: 1,
+                    target: [0.0, 0.0, 0.0],
+                    commit: true,
+                };
+                let err1 = send_viz_command(TEST_CMD_REP, &cmd, Duration::from_millis(60))
+                    .await
+                    .expect_err("timeout must return explicit Err");
+                assert!(err1.contains("timed out"), "unexpected error: {err1}");
+
+                tokio::time::sleep(Duration::from_millis(230)).await;
+
+                let err2 = send_viz_command(TEST_CMD_REP, &cmd, Duration::from_millis(500))
+                    .await
+                    .expect_err("malformed JSON must return explicit Err");
+                assert!(err2.contains("Invalid"), "unexpected error: {err2}");
+            });
         }
     }
 }
