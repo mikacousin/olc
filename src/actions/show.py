@@ -600,8 +600,16 @@ class ShowImportAction(Action):
                     imported.actions["mvr_normalize_drapery_heights"] = bool(
                         self.options["mvr_normalize_drapery_heights"]
                     )
+                if "auto_disable_duplicate_stage" in self.options:
+                    imported.actions["auto_disable_duplicate_stage"] = bool(
+                        self.options["auto_disable_duplicate_stage"]
+                    )
             imported.parse_sync(auto_import=False)
         _apply_import_options(imported, self.options)
+        if self.options and "auto_disable_duplicate_stage" in self.options:
+            imported.actions["auto_disable_duplicate_stage"] = bool(
+                self.options["auto_disable_duplicate_stage"]
+            )
 
         # Execute import (or incremental MVR UUID merge)
         merge_by_uuid = file_type is FileType.MVR and bool(
@@ -626,6 +634,11 @@ class ShowImportAction(Action):
             self.app.last_mvr_summary = _merge_mvr_by_uuid(
                 lightshow, parsed_dict, include_scenery=inc_scenery
             )
+            if inc_scenery and imported.actions.get(
+                "auto_disable_duplicate_stage", True
+            ):
+                imported._maybe_disable_duplicate_stage()  # pylint: disable=protected-access
+                imported.data.import_stage()
         else:
             imported.do_import()
             if file_type is FileType.MVR:

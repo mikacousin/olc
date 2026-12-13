@@ -124,6 +124,7 @@ class ImportFile:
             "mvr_normalize_vw_synthetic_gdtf": True,
             "mvr_detect_drapery": True,
             "mvr_normalize_drapery_heights": True,
+            "auto_disable_duplicate_stage": True,
         }
 
         if self.file_type is FileType.ASCII:
@@ -210,8 +211,31 @@ class ImportFile:
                 return res
         return dict(self.data.data.get("gdtf_matches") or {})
 
+    def _maybe_disable_duplicate_stage(self) -> None:
+        """Disable OLC's default stage floor when imported 3D scenery already includes
+        one."""
+        if self.file_type is FileType.OLC:
+            return
+        if not self.actions.get("auto_disable_duplicate_stage", True):
+            return
+        if self.data.data.get("stage"):
+            return
+        scenery = self.data.data.get("scenery")
+        if not isinstance(scenery, list) or not scenery:
+            return
+        from olc.files.stage_detect import (  # pylint: disable=import-outside-toplevel
+            resolve_stage_from_scenery,
+        )
+
+        cur_stage = getattr(self.lightshow, "stage", None)
+        cur_dict = cur_stage.to_dict() if hasattr(cur_stage, "to_dict") else None
+        updated, _info = resolve_stage_from_scenery(scenery, cur_dict)
+        if updated is not None:
+            self.data.data["stage"] = updated
+
     def _do_import(self) -> None:
         self.data.import_show_metadata()
+        self._maybe_disable_duplicate_stage()
         self.data.import_stage()
         self.data.import_scenery()
         self.data.import_plot_fixtures()

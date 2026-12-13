@@ -565,6 +565,7 @@ class Application(Gtk.Application):
                         "mvr_normalize_vw_synthetic_gdtf",
                         "mvr_detect_drapery",
                         "mvr_normalize_drapery_heights",
+                        "auto_disable_duplicate_stage",
                     ):
                         if opt_key in selected_actions:
                             final_imp.actions[opt_key] = selected_actions[opt_key]

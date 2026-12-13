@@ -88,6 +88,8 @@ class DialogData(Gtk.Dialog):
             self._faders(act, box)
         if data.get("mvr_summary"):
             self._mvr_scenery_options(box)
+        if data.get("mvr_summary") or (data.get("scenery") and not data.get("stage")):
+            self._stage_duplicate_option(box, data)
         self.show_all()
 
     def _curves(self, actions: list, box: Gtk.Box) -> None:
@@ -442,6 +444,43 @@ class DialogData(Gtk.Dialog):
 
     def _on_mvr_normalize_drapery_toggled(self, widget: Gtk.CheckButton) -> None:
         self.actions["mvr_normalize_drapery_heights"] = widget.get_active()
+
+    def _stage_duplicate_option(self, box: Gtk.Box, data: dict) -> None:
+        scenery = data.get("scenery")
+        is_mvr = bool(data.get("mvr_summary"))
+        detected_suffix = ""
+        if isinstance(scenery, list) and scenery:
+            from olc.files.stage_detect import (  # pylint: disable=import-outside-toplevel
+                detect_scenery_stage_floor,
+            )
+
+            info = detect_scenery_stage_floor(scenery)
+            if not info.detected and not is_mvr:
+                return
+            if info.detected:
+                detected_suffix = f" ({info.width:.1f} × {info.depth:.1f} m)"
+        if not is_mvr:
+            box.add(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        label = (
+            _("Auto-disable default stage floor if scenery includes one")
+            + detected_suffix
+        )
+        stage_check = Gtk.CheckButton(label=label)
+        stage_check.set_tooltip_text(
+            _(
+                "Automatically disable OLC's default 12 × 10 m stage floor when "
+                "the imported 3D scenery already contains a floor at Z ≈ 0, "
+                "preventing 3D Z-fighting and duplicate 2D outlines."
+            )
+        )
+        stage_check.set_active(
+            bool(self.actions.get("auto_disable_duplicate_stage", True))
+        )
+        stage_check.connect("toggled", self._on_auto_disable_stage_toggled)
+        box.add(stage_check)
+
+    def _on_auto_disable_stage_toggled(self, widget: Gtk.CheckButton) -> None:
+        self.actions["auto_disable_duplicate_stage"] = widget.get_active()
 
     def _gdtf_matches(self, box: Gtk.Box, data: dict) -> None:
         matches: dict[int, dict[str, typing.Any]] = data.get("gdtf_matches") or {}
