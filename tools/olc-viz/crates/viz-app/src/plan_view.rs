@@ -748,6 +748,7 @@ pub enum PlanAction {
     DeleteAnnotation {
         uid: String,
     },
+    ClearSelection,
     NumberFixture {
         fixture_id: String,
     },
@@ -1225,29 +1226,167 @@ fn pick_annotation_at(
     annotations: &[viz_core::PlanAnnotation],
     max_px: f32,
 ) -> Option<(usize, Option<usize>)> {
+    use viz_core::AnnotationKind;
+    let to_sc = |pt: [f32; 2]| camera.world_to_screen(pt, rect);
     let mut best: Option<(usize, Option<usize>, f32)> = None;
+    let mut consider = |idx: usize, handle: Option<usize>, d: f32, limit: f32| {
+        if d <= limit && best.is_none_or(|(_, _, bd)| d < bd) {
+            best = Some((idx, handle, d));
+        }
+    };
+
     for (idx, ann) in annotations.iter().enumerate() {
-        let spts: Vec<egui::Pos2> = ann
-            .points
-            .iter()
-            .map(|&pt| camera.world_to_screen(pt, rect))
-            .collect();
+        let spts: Vec<egui::Pos2> = ann.points.iter().map(|&pt| to_sc(pt)).collect();
+        // 1. Vertex handles first (tighter radius)
         for (hi, &sp) in spts.iter().enumerate() {
-            let d = (sp - cursor).length();
-            if d <= max_px * 0.75 && best.is_none_or(|(_, _, bd)| d < bd) {
-                best = Some((idx, Some(hi), d));
-            }
+            consider(idx, Some(hi), (sp - cursor).length(), max_px * 0.75);
         }
-        for pair in spts.windows(2) {
-            let d = dist_point_to_seg_px(cursor, pair[0], pair[1]);
-            if d <= max_px && best.is_none_or(|(_, _, bd)| d < bd) {
-                best = Some((idx, None, d));
+
+        // 2. Actual drawn geometry (offset dim lines, extension lines, arcs, callout/note labels)
+        match ann.kind {
+            AnnotationKind::DimLinear if ann.points.len() >= 2 => {
+                let (p0, p1) = (ann.points[0], ann.points[1]);
+                let horiz = (p1[0] - p0[0]).abs() >= (p1[1] - p0[1]).abs();
+                let (d0, d1) = if horiz {
+                    let y = if ann.offset >= 0.0 {
+                        p0[1].max(p1[1]) + ann.offset
+                    } else {
+                        p0[1].min(p1[1]) + ann.offset
+                    };
+                    ([p0[0], y], [p1[0], y])
+                } else {
+                    let x = if ann.offset >= 0.0 {
+                        p0[0].max(p1[0]) + ann.offset
+                    } else {
+                        p0[0].min(p1[0]) + ann.offset
+                    };
+                    ([x, p0[1]], [x, p1[1]])
+                };
+                let (a, b, da, db) = (to_sc(p0), to_sc(p1), to_sc(d0), to_sc(d1));
+                consider(idx, None, dist_point_to_seg_px(cursor, da, db), max_px);
+                consider(idx, None, dist_point_to_seg_px(cursor, a, da), max_px * 0.85);
+                consider(idx, None, dist_point_to_seg_px(cursor, b, db), max_px * 0.85);
             }
-        }
-        if spts.len() == 1 {
-            let d = (spts[0] - cursor).length();
-            if d <= max_px * 1.2 && best.is_none_or(|(_, _, bd)| d < bd) {
-                best = Some((idx, None, d));
+            AnnotationKind::DimAligned if ann.points.len() >= 2 => {
+                let (p0, p1) = (ann.points[0], ann.points[1]);
+                let dx = p1[0] - p0[0];
+                let dy = p1[1] - p0[1];
+                let dist = dx.hypot(dy).max(1e-4);
+                let nx = -dy / dist * ann.offset;
+                let ny = dx / dist * ann.offset;
+                let (d0, d1) = ([p0[0] + nx, p0[1] + ny], [p1[0] + nx, p1[1] + ny]);
+                let (a, b, da, db) = (to_sc(p0), to_sc(p1), to_sc(d0), to_sc(d1));
+                consider(idx, None, dist_point_to_seg_px(cursor, da, db), max_px);
+                consider(idx, None, dist_point_to_seg_px(cursor, a, da), max_px * 0.85);
+                consider(idx, None, dist_point_to_seg_px(cursor, b, db), max_px * 0.85);
+            }
+            AnnotationKind::DimChain if ann.points.len() >= 2 => {
+                let first = ann.points[0];
+                let last = *ann.points.last().unwrap();
+                let horiz = (last[0] - first[0]).abs() >= (last[1] - first[1]).abs();
+                let ref_c = if horiz {
+                    if ann.offset >= 0.0 {
+                        ann.points.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max) + ann.offset
+                    } else {
+                        ann.points.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min) + ann.offset
+                    }
+                } else if ann.offset >= 0.0 {
+                    ann.points.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max) + ann.offset
+                } else {
+                    ann.points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min) + ann.offset
+                };
+                for seg in ann.points.windows(2) {
+                    let (p0, p1) = (seg[0], seg[1]);
+                    let (d0, d1) = if horiz {
+                        ([p0[0], ref_c], [p1[0], ref_c])
+                    } else {
+                        ([ref_c, p0[1]], [ref_c, p1[1]])
+                    };
+                    let (a, b, da, db) = (to_sc(p0), to_sc(p1), to_sc(d0), to_sc(d1));
+                    consider(idx, None, dist_point_to_seg_px(cursor, da, db), max_px);
+                    consider(idx, None, dist_point_to_seg_px(cursor, a, da), max_px * 0.85);
+                    consider(idx, None, dist_point_to_seg_px(cursor, b, db), max_px * 0.85);
+                }
+            }
+            AnnotationKind::DimBaseline if ann.points.len() >= 2 => {
+                let p0 = ann.points[0];
+                let last = *ann.points.last().unwrap();
+                let horiz = (last[0] - p0[0]).abs() >= (last[1] - p0[1]).abs();
+                let sign = if ann.offset >= 0.0 { 1.0 } else { -1.0 };
+                let step = ann.offset.abs().max(0.45);
+                for (i, &pi) in ann.points.iter().enumerate().skip(1) {
+                    let off = sign * (ann.offset.abs() + (i as f32 - 1.0) * step * 0.75);
+                    let (d0, d1) = if horiz {
+                        ([p0[0], p0[1] + off], [pi[0], p0[1] + off])
+                    } else {
+                        ([p0[0] + off, p0[1]], [p0[0] + off, pi[1]])
+                    };
+                    let (a, b, da, db) = (to_sc(p0), to_sc(pi), to_sc(d0), to_sc(d1));
+                    consider(idx, None, dist_point_to_seg_px(cursor, da, db), max_px);
+                    consider(idx, None, dist_point_to_seg_px(cursor, a, da), max_px * 0.85);
+                    consider(idx, None, dist_point_to_seg_px(cursor, b, db), max_px * 0.85);
+                }
+            }
+            AnnotationKind::DimAngular if ann.points.len() >= 3 => {
+                let (v, r1, r2) = (ann.points[0], ann.points[1], ann.points[2]);
+                let a1 = (r1[1] - v[1]).atan2(r1[0] - v[0]);
+                let a2 = (r2[1] - v[1]).atan2(r2[0] - v[0]);
+                let mut sweep = a2 - a1;
+                while sweep <= -std::f32::consts::PI {
+                    sweep += std::f32::consts::TAU;
+                }
+                while sweep > std::f32::consts::PI {
+                    sweep -= std::f32::consts::TAU;
+                }
+                let r = ann.offset.abs().max(0.4);
+                let d1 = (r1[0] - v[0]).hypot(r1[1] - v[1]).max(r * 1.15);
+                let d2 = (r2[0] - v[0]).hypot(r2[1] - v[1]).max(r * 1.15);
+                let vs = to_sc(v);
+                let e1 = to_sc([v[0] + a1.cos() * d1, v[1] + a1.sin() * d1]);
+                let e2 = to_sc([v[0] + a2.cos() * d2, v[1] + a2.sin() * d2]);
+                consider(idx, None, dist_point_to_seg_px(cursor, vs, e1), max_px);
+                consider(idx, None, dist_point_to_seg_px(cursor, vs, e2), max_px);
+                let arc_pts: Vec<egui::Pos2> = (0..=16)
+                    .map(|i| {
+                        let a = a1 + sweep * (i as f32 / 16.0);
+                        to_sc([v[0] + a.cos() * r, v[1] + a.sin() * r])
+                    })
+                    .collect();
+                for pair in arc_pts.windows(2) {
+                    consider(idx, None, dist_point_to_seg_px(cursor, pair[0], pair[1]), max_px);
+                }
+            }
+            AnnotationKind::DimRadial if ann.points.len() >= 2 => {
+                let (c, rim) = (ann.points[0], ann.points[1]);
+                let p_start = if ann.diameter {
+                    to_sc([2.0 * c[0] - rim[0], 2.0 * c[1] - rim[1]])
+                } else {
+                    to_sc(c)
+                };
+                consider(idx, None, dist_point_to_seg_px(cursor, p_start, to_sc(rim)), max_px);
+            }
+            AnnotationKind::DimElevation | AnnotationKind::Note if !spts.is_empty() => {
+                let p0 = spts[0];
+                consider(
+                    idx,
+                    None,
+                    dist_point_to_seg_px(cursor, p0, p0 + egui::vec2(64.0, 0.0)),
+                    max_px * 1.2,
+                );
+            }
+            AnnotationKind::Callout if spts.len() >= 2 => {
+                consider(idx, None, dist_point_to_seg_px(cursor, spts[0], spts[1]), max_px);
+                consider(
+                    idx,
+                    None,
+                    dist_point_to_seg_px(cursor, spts[1], spts[1] + egui::vec2(72.0, 0.0)),
+                    max_px * 1.2,
+                );
+            }
+            _ => {
+                for pair in spts.windows(2) {
+                    consider(idx, None, dist_point_to_seg_px(cursor, pair[0], pair[1]), max_px);
+                }
             }
         }
     }
@@ -3384,13 +3523,20 @@ pub fn show_plan_2d(
                 state.insert_anchor = None;
             } else if state.pipe_insert_anchor.is_some() {
                 state.pipe_insert_anchor = None;
+            } else if state.drapery_insert_anchor.is_some() {
+                state.drapery_insert_anchor = None;
             } else if state.focus_spread_anchor.is_some() {
                 state.focus_spread_anchor = None;
                 state.focus_preview.clear();
+            } else if state.focus_create_mode {
+                state.focus_create_mode = false;
+            } else if !state.annotate_points.is_empty() {
+                state.annotate_points.clear();
             } else {
                 selected_fixtures.clear();
                 state.marquee = None;
                 state.focus_preview.clear();
+                action = Some(PlanAction::ClearSelection);
             }
         } else if select_all {
             *selected_fixtures = interactive_fixtures.iter().map(|f| f.id.clone()).collect();
@@ -4039,7 +4185,7 @@ pub fn show_plan_2d(
                                                     ),
                                                 });
                                             } else {
-                                                action = Some(PlanAction::SelectPipe { uid: None });
+                                                action = Some(PlanAction::ClearSelection);
                                             }
                                         }
                                     }

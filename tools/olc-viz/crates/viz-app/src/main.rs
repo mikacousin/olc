@@ -1097,6 +1097,17 @@ impl VizApp {
         }
     }
 
+    fn clear_object_selection(&mut self) {
+        self.selected_pipe_uid = None;
+        self.pipe_synced_uid = None;
+        self.selected_drapery_uid = None;
+        self.drapery_synced_uid = None;
+        self.selected_focus_point_uid = None;
+        self.fp_synced_uid = None;
+        self.selected_annotation_uid = None;
+        self.ann_synced_uid = None;
+    }
+
     fn send_fixture_focus_link(
         &mut self,
         f: &viz_core::Fixture,
@@ -5592,8 +5603,10 @@ impl VizApp {
             });
             if esc_pressed {
                 self.selected_fixtures.clear();
+                self.clear_object_selection();
                 self.focus_preview.clear();
             } else if select_all {
+                self.clear_object_selection();
                 self.selected_fixtures = patch.fixtures.iter().map(|f| f.id.clone()).collect();
             }
         }
@@ -6082,7 +6095,7 @@ impl VizApp {
             .catalog
             .get(self.insert_catalog_idx)
             .or_else(|| patch.catalog.first());
-        if let Some(action) = show_plan_2d(
+        let plan_action = show_plan_2d(
             ui,
             &mut self.plan_camera,
             &self.plan_settings,
@@ -6102,7 +6115,11 @@ impl VizApp {
             dxf_gpu_cache,
             &mut self.selected_fixtures,
             &mut self.plan_fit_requested,
-        ) {
+        );
+        if !self.selected_fixtures.is_empty() {
+            self.clear_object_selection();
+        }
+        if let Some(action) = plan_action {
             match action {
                 PlanAction::SetPositions { updates, commit } => {
                     for (fixture_id, position) in updates {
@@ -6282,12 +6299,8 @@ impl VizApp {
                     self.plan_settings.show_drapery = true;
                 }
                 PlanAction::SelectDrapery { uid } => {
+                    self.clear_object_selection();
                     self.selected_drapery_uid = uid;
-                    self.drapery_synced_uid = None;
-                    if self.selected_drapery_uid.is_some() {
-                        self.selected_pipe_uid = None;
-                        self.pipe_synced_uid = None;
-                    }
                 }
                 PlanAction::MoveDrapery {
                     uid,
@@ -6347,14 +6360,8 @@ impl VizApp {
                     });
                 }
                 PlanAction::SelectFocusPoint { uid } => {
+                    self.clear_object_selection();
                     self.selected_focus_point_uid = uid;
-                    self.fp_synced_uid = None;
-                    if self.selected_focus_point_uid.is_some() {
-                        self.selected_pipe_uid = None;
-                        self.pipe_synced_uid = None;
-                        self.selected_drapery_uid = None;
-                        self.drapery_synced_uid = None;
-                    }
                 }
                 PlanAction::MoveFocusPoint { uid, pos, commit } => {
                     self.selected_focus_point_uid = Some(uid.clone());
@@ -6427,16 +6434,8 @@ impl VizApp {
                     });
                 }
                 PlanAction::SelectAnnotation { uid } => {
+                    self.clear_object_selection();
                     self.selected_annotation_uid = uid;
-                    self.ann_synced_uid = None;
-                    if self.selected_annotation_uid.is_some() {
-                        self.selected_pipe_uid = None;
-                        self.pipe_synced_uid = None;
-                        self.selected_drapery_uid = None;
-                        self.drapery_synced_uid = None;
-                        self.selected_focus_point_uid = None;
-                        self.fp_synced_uid = None;
-                    }
                 }
                 PlanAction::MoveAnnotation {
                     uid,
@@ -6475,6 +6474,11 @@ impl VizApp {
                     self.selected_annotation_uid = None;
                     self.ann_synced_uid = None;
                 }
+                PlanAction::ClearSelection => {
+                    self.selected_fixtures.clear();
+                    self.clear_object_selection();
+                    self.oip_synced_id = None;
+                }
                 PlanAction::NumberFixture { fixture_id } => {
                     if let Some(uid) = fixture_id.strip_prefix("plot:") {
                         let ch = self.plan_state.number_next.max(1);
@@ -6507,10 +6511,8 @@ impl VizApp {
                         .retain(|id| !fixture_ids.iter().any(|del| del == id));
                 }
                 PlanAction::SelectPipe { uid } => {
+                    self.clear_object_selection();
                     self.selected_pipe_uid = uid;
-                    self.pipe_synced_uid = None;
-                    self.selected_drapery_uid = None;
-                    self.drapery_synced_uid = None;
                 }
                 PlanAction::MovePipe {
                     uid,
