@@ -183,3 +183,87 @@ fn receives_levels_and_patch_from_olc_format() {
     assert!(cmds[0].contains(r#""cmd":"set_focus""#));
     assert!(cmds[0].contains(r#""device_id":101"#));
 }
+
+#[test]
+fn dmx_levels_keep_flowing_while_rep_endpoint_stalls() {
+    const STALL_PUB: &str = "tcp://127.0.0.1:55573";
+    const STALL_REP: &str = "tcp://127.0.0.1:55574";
+
+    let state = SharedState::new();
+    zmq::spawn(
+        state.clone(),
+        zmq::ZmqConfig {
+            endpoint: STALL_PUB.to_string(),
+            patch_endpoint: Some(STALL_REP.to_string()),
+        },
+    );
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let rep_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let rep_started_clone = rep_started.clone();
+
+    rt.block_on(async {
+        let mut publisher = PubSocket::new();
+        publisher.bind(STALL_PUB).await.expect("bind pub");
+
+        let mut rep = RepSocket::new();
+        rep.bind(STALL_REP).await.expect("bind rep");
+        tokio::spawn(async move {
+            if let Ok(_req) = rep.recv().await {
+                rep_started_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+                // Deliberately stall REQ/REP for 1.5 s (simulating slow GDTF/scenery fetch)
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                let _ = rep.send(ZmqMessage::from(patch_json(7))).await;
+            }
+        });
+
+        // Wait for the subscriber to connect and trigger the stalled patch REQ
+        let connect_deadline = Instant::now() + Duration::from_secs(3);
+        let mut frames = 0u64;
+        while !rep_started.load(std::sync::atomic::Ordering::SeqCst)
+            && Instant::now() < connect_deadline
+        {
+            publisher
+                .send(universe_message(1, frames, 10, 7))
+                .await
+                .expect("send");
+            frames += 1;
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        assert!(
+            rep_started.load(std::sync::atomic::Ordering::SeqCst),
+            "REQ worker must have initiated the patch request"
+        );
+
+        // Now REP is stalled for 1.5 s; send fresh DMX levels over 400 ms and verify
+        // they arrive immediately without waiting for REQ/REP to unblock.
+        let mut observed_new_level = false;
+        let stall_check_start = Instant::now();
+        for lvl in 50u8..70u8 {
+            publisher
+                .send(universe_message(1, frames, lvl, 7))
+                .await
+                .expect("send during stall");
+            frames += 1;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            if let Some(frame) = state.universe(1) {
+                if frame[0] >= 55 {
+                    observed_new_level = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            observed_new_level,
+            "DMX levels froze while REQ/REP was stalled"
+        );
+        assert!(
+            stall_check_start.elapsed() < Duration::from_millis(1000),
+            "DMX levels arrived only after REP unblocked"
+        );
+    });
+}

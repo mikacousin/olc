@@ -1055,6 +1055,7 @@ pub mod zmq {
     use serde::Deserialize;
     use std::time::{Duration, Instant};
     use tokio::sync::mpsc::{self, UnboundedReceiver};
+    use tokio::sync::watch;
     use viz_core::{DmxAddress, DmxChannel, Fixture, FixtureType, Orientation, Stage, Vec3};
 
     /// Default `monitor_port` endpoint used by the OLC application.
@@ -1408,8 +1409,12 @@ pub mod zmq {
     }
 
     /// Start the receiver thread; reconnects automatically on error.
+    ///
+    /// DMX reception (`SUB`) and patch/asset/command RPCs (`REQ/REP`) run in
+    /// separate Tokio tasks so slow or timed-out `REQ/REP` exchanges (patch,
+    /// gobos, GDTF models, scenery, UI commands) never stall incoming DMX levels.
     pub fn spawn(state: SharedState, cfg: ZmqConfig) -> std::thread::JoinHandle<()> {
-        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         state.set_command_sender(Some(cmd_tx));
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -1417,11 +1422,21 @@ pub mod zmq {
                 .build()
                 .expect("runtime tokio");
             rt.block_on(async move {
+                let (patch_ver_tx, patch_ver_rx) = watch::channel::<Option<u64>>(None);
+                if let Some(patch_endpoint) = cfg.patch_endpoint.clone() {
+                    let req_state = state.clone();
+                    tokio::spawn(async move {
+                        req_worker(req_state, patch_endpoint, cmd_rx, patch_ver_rx).await;
+                    });
+                } else {
+                    drop(cmd_rx);
+                }
                 loop {
-                    if let Err(e) = session(&state, &cfg, &mut cmd_rx).await {
+                    if let Err(e) = dmx_session(&state, &cfg.endpoint, &patch_ver_tx).await {
                         eprintln!("zeromq: {e}");
                     }
                     state.set_connected(false);
+                    let _ = patch_ver_tx.send(None);
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
             });
@@ -1556,15 +1571,24 @@ pub mod zmq {
             req.connect(endpoint).await.ok()?;
             req.send(ZmqMessage::from(req_bin)).await.ok()?;
             let reply = req.recv().await.ok()?;
-            let bytes: &[u8] = reply.get(0)?;
-            if let Some(meshes) = decode_scenery_bin(bytes) {
+            let raw = reply.get(0)?.to_vec();
+            if let Some(meshes) = tokio::task::spawn_blocking(move || decode_scenery_bin(&raw))
+                .await
+                .ok()
+                .flatten()
+            {
                 return Some(meshes);
             }
             // Fallback for older OLC instances that do not implement `get_scenery_bin`
             let req_json = serde_json::json!({ "cmd": "get_scenery" }).to_string();
             req.send(ZmqMessage::from(req_json)).await.ok()?;
             let reply2 = req.recv().await.ok()?;
-            let parsed: SceneryReply = serde_json::from_slice(reply2.get(0)?).ok()?;
+            let raw2 = reply2.get(0)?.to_vec();
+            let parsed: SceneryReply =
+                tokio::task::spawn_blocking(move || serde_json::from_slice(&raw2).ok())
+                    .await
+                    .ok()
+                    .flatten()?;
             Some(parsed.scenery)
         };
         tokio::time::timeout(Duration::from_secs(30), attempt)
@@ -1650,24 +1674,30 @@ pub mod zmq {
             req.connect(endpoint).await.ok()?;
             req.send(ZmqMessage::from(req_json)).await.ok()?;
             let reply = req.recv().await.ok()?;
-            let parsed: GdtfGeometryReply = serde_json::from_slice(reply.get(0)?).ok()?;
-            if !parsed.ok || parsed.description_xml.is_empty() {
-                return None;
-            }
-            let mut blobs = HashMap::with_capacity(parsed.models_glb.len());
-            for (stem, b64) in parsed.models_glb {
-                if let Some(bytes) = viz_mvr::decode_base64(&b64) {
-                    blobs.insert(stem, bytes);
+            let raw = reply.get(0)?.to_vec();
+            tokio::task::spawn_blocking(move || {
+                let parsed: GdtfGeometryReply = serde_json::from_slice(&raw).ok()?;
+                if !parsed.ok || parsed.description_xml.is_empty() {
+                    return None;
                 }
-            }
-            viz_mvr::parse_gdtf_model_with_svg(
-                &parsed.description_xml,
-                &blobs,
-                &parsed.models_svg,
-                parsed.thumbnail_svg.as_deref(),
-                viz_mvr::MAX_TRIANGLES_PER_FIXTURE,
-            )
+                let mut blobs = HashMap::with_capacity(parsed.models_glb.len());
+                for (stem, b64) in parsed.models_glb {
+                    if let Some(bytes) = viz_mvr::decode_base64(&b64) {
+                        blobs.insert(stem, bytes);
+                    }
+                }
+                viz_mvr::parse_gdtf_model_with_svg(
+                    &parsed.description_xml,
+                    &blobs,
+                    &parsed.models_svg,
+                    parsed.thumbnail_svg.as_deref(),
+                    viz_mvr::MAX_TRIANGLES_PER_FIXTURE,
+                )
+                .ok()
+            })
+            .await
             .ok()
+            .flatten()
         };
         tokio::time::timeout(Duration::from_secs(5), attempt)
             .await
@@ -1732,76 +1762,85 @@ pub mod zmq {
             .flatten()
     }
 
-    async fn session(
-        state: &SharedState,
-        cfg: &ZmqConfig,
-        cmd_rx: &mut UnboundedReceiver<VizCommand>,
-    ) -> Result<(), ::zeromq::ZmqError> {
-        use ::zeromq::{Socket, SocketRecv};
-
-        let mut sock = ::zeromq::SubSocket::new();
-        sock.connect(&cfg.endpoint).await?;
-        sock.subscribe("universe:").await?;
-        sock.subscribe("viz_universe:").await?;
-        sock.subscribe("system").await?;
-
+    /// Dedicated REQ/REP worker: handles UI commands and coalesced patch/asset
+    /// synchronization without ever blocking the DMX `SUB` receiver loop.
+    async fn req_worker(
+        state: SharedState,
+        endpoint: String,
+        mut cmd_rx: UnboundedReceiver<VizCommand>,
+        mut patch_ver_rx: watch::Receiver<Option<u64>>,
+    ) {
         let mut patch_seen: Option<u64> = None;
         let mut last_patch_try: Option<Instant> = None;
 
         loop {
+            let wanted = *patch_ver_rx.borrow();
+            let need_sync = wanted.is_some() && patch_seen != wanted;
+            let retry_sleep = async {
+                if !need_sync {
+                    std::future::pending::<()>().await;
+                } else if let Some(last) = last_patch_try {
+                    let elapsed = last.elapsed();
+                    if elapsed < Duration::from_secs(2) {
+                        tokio::time::sleep(Duration::from_secs(2) - elapsed).await;
+                    }
+                }
+            };
+
             tokio::select! {
                 biased;
-                Some(cmd) = cmd_rx.recv() => {
-                    if let Some(endpoint) = cfg.patch_endpoint.as_deref() {
-                        match cmd {
-                            VizCommand::FetchGdtfModels { quality } => {
-                                let patch = state.patch();
-                                fetch_missing_gdtf_models(state, endpoint, &patch, quality).await;
-                            }
-                            other => {
-                                let is_plot_cmd = matches!(
-                                    other,
-                                    VizCommand::PlotAdd { .. }
-                                        | VizCommand::PlotAddBatch { .. }
-                                        | VizCommand::PlotUpdate { .. }
-                                        | VizCommand::PlotDelete { .. }
-                                        | VizCommand::PlotAssignChannel { .. }
-                                        | VizCommand::PlotAssignBatch { .. }
-                                        | VizCommand::PipeAdd { .. }
-                                        | VizCommand::PipeUpdate { .. }
-                                        | VizCommand::PipeDelete { .. }
-                                        | VizCommand::DraperyAdd { .. }
-                                        | VizCommand::DraperyUpdate { .. }
-                                        | VizCommand::DraperyDelete { .. }
-                                        | VizCommand::FocusPointAdd { .. }
-                                        | VizCommand::FocusPointUpdate { .. }
-                                        | VizCommand::FocusPointDelete { .. }
-                                        | VizCommand::AnnotationAdd { .. }
-                                        | VizCommand::AnnotationUpdate { .. }
-                                        | VizCommand::AnnotationDelete { .. }
-                                        | VizCommand::LayerUpsert { .. }
-                                        | VizCommand::LayerDelete { .. }
-                                        | VizCommand::UnderlaySet { .. }
-                                );
-                                if let Some(reply) = send_viz_command(endpoint, &other).await {
-                                    if !reply.ok {
-                                        state.set_command_error(reply.error);
-                                    } else {
-                                        state.set_command_error(None);
-                                        if let Some(ch) = reply.channel {
-                                            state.set_pending_select_id(Some(format!("olc:{ch}")));
-                                        } else if matches!(other, VizCommand::PlotAdd { .. }) {
-                                            if let Some(uid) = reply.uid {
-                                                state.set_pending_select_id(Some(format!("plot:{uid}")));
-                                            }
+                maybe_cmd = cmd_rx.recv() => {
+                    let Some(cmd) = maybe_cmd else {
+                        break;
+                    };
+                    match cmd {
+                        VizCommand::FetchGdtfModels { quality } => {
+                            let patch = state.patch();
+                            fetch_missing_gdtf_models(&state, &endpoint, &patch, quality).await;
+                        }
+                        other => {
+                            let is_plot_cmd = matches!(
+                                other,
+                                VizCommand::PlotAdd { .. }
+                                    | VizCommand::PlotAddBatch { .. }
+                                    | VizCommand::PlotUpdate { .. }
+                                    | VizCommand::PlotDelete { .. }
+                                    | VizCommand::PlotAssignChannel { .. }
+                                    | VizCommand::PlotAssignBatch { .. }
+                                    | VizCommand::PipeAdd { .. }
+                                    | VizCommand::PipeUpdate { .. }
+                                    | VizCommand::PipeDelete { .. }
+                                    | VizCommand::DraperyAdd { .. }
+                                    | VizCommand::DraperyUpdate { .. }
+                                    | VizCommand::DraperyDelete { .. }
+                                    | VizCommand::FocusPointAdd { .. }
+                                    | VizCommand::FocusPointUpdate { .. }
+                                    | VizCommand::FocusPointDelete { .. }
+                                    | VizCommand::AnnotationAdd { .. }
+                                    | VizCommand::AnnotationUpdate { .. }
+                                    | VizCommand::AnnotationDelete { .. }
+                                    | VizCommand::LayerUpsert { .. }
+                                    | VizCommand::LayerDelete { .. }
+                                    | VizCommand::UnderlaySet { .. }
+                            );
+                            if let Some(reply) = send_viz_command(&endpoint, &other).await {
+                                if !reply.ok {
+                                    state.set_command_error(reply.error);
+                                } else {
+                                    state.set_command_error(None);
+                                    if let Some(ch) = reply.channel {
+                                        state.set_pending_select_id(Some(format!("olc:{ch}")));
+                                    } else if matches!(other, VizCommand::PlotAdd { .. }) {
+                                        if let Some(uid) = reply.uid {
+                                            state.set_pending_select_id(Some(format!("plot:{uid}")));
                                         }
-                                        if is_plot_cmd {
-                                            if let Some(patch) = fetch_patch(endpoint).await {
-                                                patch_seen = Some(patch.version);
-                                                let quality = state.model_quality();
-                                                fetch_missing_gdtf_models(state, endpoint, &patch, quality).await;
-                                                state.set_patch(patch);
-                                            }
+                                    }
+                                    if is_plot_cmd {
+                                        if let Some(patch) = fetch_patch(&endpoint).await {
+                                            patch_seen = Some(patch.version);
+                                            let quality = state.model_quality();
+                                            state.set_patch(patch.clone());
+                                            fetch_missing_gdtf_models(&state, &endpoint, &patch, quality).await;
                                         }
                                     }
                                 }
@@ -1809,72 +1848,111 @@ pub mod zmq {
                         }
                     }
                 }
-                recv_res = tokio::time::timeout(Duration::from_secs(3), sock.recv()) => {
-                    let msg = match recv_res {
-                        Ok(received) => received?,
-                        Err(_) => {
-                            state.set_connected(false);
-                            patch_seen = None;
-                            continue;
-                        }
-                    };
-                    let (Some(topic), Some(meta), Some(data)) = (msg.get(0), msg.get(1), msg.get(2))
-                    else {
-                        continue;
-                    };
-
-                    match parse(topic, meta, data) {
-                        Some(Message::Frame {
-                            universe,
-                            frame,
-                            meta,
-                        }) => {
-                            state.set_connected(true);
-                            state.set_hz(meta.hz);
-                            state.set_universe(universe, frame);
-                            if !meta.active_universes.is_empty()
-                                || !meta.virtual_universes.is_empty()
-                            {
-                                let mut keep = meta.active_universes.clone();
-                                keep.extend_from_slice(&meta.virtual_universes);
-                                state.retain_universes(&keep);
-                            }
-
-                            let wanted = meta.patch_version;
-                            let retry_ok = last_patch_try
-                                .map(|t| t.elapsed() >= Duration::from_secs(2))
-                                .unwrap_or(true);
-                            if let (Some(version), Some(endpoint)) =
-                                (wanted, cfg.patch_endpoint.as_deref())
-                            {
-                                if patch_seen != Some(version) && retry_ok {
-                                    last_patch_try = Some(Instant::now());
-                                    if let Some(patch) = fetch_patch(endpoint).await {
-                                        patch_seen = Some(patch.version);
-                                        fetch_missing_gobos(state, endpoint, &patch).await;
-                                        let quality = state.model_quality();
-                                        fetch_missing_gdtf_models(state, endpoint, &patch, quality).await;
-                                        if patch.scenery_count > 0 {
-                                            if let Some(meshes) = fetch_scenery(endpoint).await {
-                                                state.set_scenery(meshes);
-                                            }
-                                        } else {
-                                            state.set_scenery(Vec::new());
-                                        }
-                                        state.set_patch(patch);
-                                    }
-                                }
-                            }
-                        }
-                        Some(Message::UniverseDeleted { universe }) => state.remove_universe(universe),
-                        Some(Message::Shutdown) => {
-                            state.set_connected(false);
-                            state.clear_universes();
-                            patch_seen = None;
-                        }
-                        None => {}
+                changed = patch_ver_rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    if patch_ver_rx.borrow_and_update().is_none() {
+                        patch_seen = None;
+                        last_patch_try = None;
                     }
                 }
+                _ = retry_sleep => {
+                    last_patch_try = Some(Instant::now());
+                    if let Some(patch) = fetch_patch(&endpoint).await {
+                        patch_seen = Some(patch.version);
+                        let scenery_count = patch.scenery_count;
+                        // Publish patch immediately so UI updates before heavy asset fetches complete.
+                        state.set_patch(patch.clone());
+                        fetch_missing_gobos(&state, &endpoint, &patch).await;
+                        let quality = state.model_quality();
+                        fetch_missing_gdtf_models(&state, &endpoint, &patch, quality).await;
+                        if scenery_count > 0 {
+                            if let Some(meshes) = fetch_scenery(&endpoint).await {
+                                state.set_scenery(meshes);
+                            }
+                        } else {
+                            state.set_scenery(Vec::new());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Dedicated DMX `SUB` receiver loop: never awaits any REQ/REP call.
+    async fn dmx_session(
+        state: &SharedState,
+        endpoint: &str,
+        patch_ver_tx: &watch::Sender<Option<u64>>,
+    ) -> Result<(), ::zeromq::ZmqError> {
+        use ::zeromq::{Socket, SocketRecv};
+
+        let mut sock = ::zeromq::SubSocket::new();
+        sock.connect(endpoint).await?;
+        sock.subscribe("universe:").await?;
+        sock.subscribe("viz_universe:").await?;
+        sock.subscribe("system").await?;
+
+        loop {
+            let msg = match tokio::time::timeout(Duration::from_secs(3), sock.recv()).await {
+                Ok(received) => received?,
+                Err(_) => {
+                    state.set_connected(false);
+                    patch_ver_tx.send_if_modified(|cur| {
+                        if cur.is_some() {
+                            *cur = None;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    continue;
+                }
+            };
+            let (Some(topic), Some(meta), Some(data)) = (msg.get(0), msg.get(1), msg.get(2)) else {
+                continue;
+            };
+
+            match parse(topic, meta, data) {
+                Some(Message::Frame {
+                    universe,
+                    frame,
+                    meta,
+                }) => {
+                    state.set_connected(true);
+                    state.set_hz(meta.hz);
+                    state.set_universe(universe, frame);
+                    if !meta.active_universes.is_empty() || !meta.virtual_universes.is_empty() {
+                        let mut keep = meta.active_universes.clone();
+                        keep.extend_from_slice(&meta.virtual_universes);
+                        state.retain_universes(&keep);
+                    }
+                    if let Some(version) = meta.patch_version {
+                        patch_ver_tx.send_if_modified(|cur| {
+                            if *cur != Some(version) {
+                                *cur = Some(version);
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                    }
+                }
+                Some(Message::UniverseDeleted { universe }) => state.remove_universe(universe),
+                Some(Message::Shutdown) => {
+                    state.set_connected(false);
+                    state.clear_universes();
+                    patch_ver_tx.send_if_modified(|cur| {
+                        if cur.is_some() {
+                            *cur = None;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                }
+                None => {}
             }
         }
     }
