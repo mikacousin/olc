@@ -4929,7 +4929,7 @@ pub fn show_plan_2d(
                 let top_left =
                     egui::pos2(summary_rect.left(), (summary_rect.top() - card_h - 6.0).max(rect.top() + 8.0));
                 egui::Area::new(ui.make_persistent_id("plan_gel_cut_list_overlay"))
-                    .order(egui::Order::Foreground)
+                    .order(egui::Order::Background)
                     .fixed_pos(top_left)
                     .show(ui.ctx(), |ui| {
                         egui::Frame::NONE
