@@ -1435,12 +1435,29 @@ fn draw_plan_sheet<C: VectorCanvas>(
             .and_then(|g| footprints.get(g))
             .map(|fp| (fp.max_extent_m() * mm_per_m).max(sym_r))
             .unwrap_or(sym_r);
+        let rad = fixture_angle_deg(f, opts.projection).to_radians();
+        let (s, c) = rad.sin_cos();
+        // Sheet space (Y-down): +Y local = FRONT (lens), -Y local = REAR (cap)
+        let fwd = (-s, -c);
+        let back = (s, c);
+        let side = (c, -s);
+        let place_mm = |dir: (f32, f32), base_r: f32, pad: f32, half_w: f32, half_h: f32| {
+            let dist = base_r + pad + dir.0.abs() * half_w + dir.1.abs() * half_h;
+            (cx + dir.0 * dist, cy + dir.1 * dist)
+        };
+
+        let mut rear_cursor = clearance;
         if opts.show_channel {
             if let Some(ch) = f.channel {
-                let by = cy - clearance - 2.3;
-                canvas.circle(cx, by, 2.1, Some("#ffffff"), Some(("#1c1e24", 0.25)), false);
+                let badge_r = 2.1f32;
+                let (bx, by) = (
+                    cx + back.0 * (rear_cursor + badge_r + 0.5),
+                    cy + back.1 * (rear_cursor + badge_r + 0.5),
+                );
+                rear_cursor += badge_r * 2.0 + 1.0;
+                canvas.circle(bx, by, badge_r, Some("#ffffff"), Some(("#1c1e24", 0.25)), false);
                 canvas.text(
-                    cx,
+                    bx,
                     by + 0.75,
                     &ch.to_string(),
                     FontKind::Mono,
@@ -1450,27 +1467,12 @@ fn draw_plan_sheet<C: VectorCanvas>(
                 );
             }
         }
-        let mut ly = cy + clearance + 2.4;
-        if opts.show_address {
-            if let Some(addr) = f.address {
-                if !f.virtual_patch {
-                    canvas.text(
-                        cx,
-                        ly,
-                        &format!("{}.{:03}", addr.universe, addr.channel),
-                        FontKind::Mono,
-                        2.0,
-                        TextAlign::Center,
-                        "#5a5f69",
-                    );
-                    ly += 2.4;
-                }
-            }
-        }
         if opts.show_gel && !f.gel.is_empty() {
+            let hw = (f.gel.chars().count() as f32 * 0.62).max(1.8);
+            let (gx, gy) = place_mm(fwd, clearance, 0.9, hw, 1.1);
             canvas.text(
-                cx,
-                ly,
+                gx,
+                gy + 0.7,
                 &f.gel,
                 FontKind::Mono,
                 2.0,
@@ -1478,16 +1480,35 @@ fn draw_plan_sheet<C: VectorCanvas>(
                 "#16181e",
             );
         }
+        if opts.show_address {
+            if let Some(addr) = f.address {
+                if !f.virtual_patch {
+                    let txt = format!("{}.{:03}", addr.universe, addr.channel);
+                    let hw = (txt.len() as f32 * 0.62).max(2.0);
+                    let (ax, ay) = place_mm(back, rear_cursor, 0.7, hw, 1.1);
+                    canvas.text(
+                        ax,
+                        ay + 0.7,
+                        &txt,
+                        FontKind::Mono,
+                        2.0,
+                        TextAlign::Center,
+                        "#5a5f69",
+                    );
+                }
+            }
+        }
         if f.fixture_type == viz_core::FixtureType::MovingHead
             && f.orientation.roll.abs() > 90.0
         {
+            let (fx, fy) = place_mm((-side.0, -side.1), clearance, 0.8, 1.5, 1.0);
             canvas.text(
-                cx - clearance - 1.2,
-                cy + 0.6,
+                fx,
+                fy + 0.6,
                 "FL",
                 FontKind::Mono,
                 1.9,
-                TextAlign::End,
+                TextAlign::Center,
                 "#c87814",
             );
         }
@@ -1500,24 +1521,29 @@ fn draw_plan_sheet<C: VectorCanvas>(
                 }
                 TiltConvention::FromVertical => format!("{:.0}°V", angles.tilt_from_vertical_deg),
             };
+            let hw = (lbl.chars().count() as f32 * 0.6).max(1.5);
+            let (ax, ay) = place_mm((-side.0, -side.1), clearance, 0.8, hw, 1.0);
             canvas.text(
-                cx - clearance - 1.2,
-                cy + 0.6,
+                ax,
+                ay + 0.6,
                 &lbl,
                 FontKind::Mono,
                 1.9,
-                TextAlign::End,
+                TextAlign::Center,
                 "#c87814",
             );
         }
         if opts.show_z_height {
+            let lbl = format!("Z{:.1}m", f.position.z);
+            let hw = (lbl.len() as f32 * 0.6).max(2.0);
+            let (zx, zy) = place_mm(side, clearance, 0.8, hw, 1.0);
             canvas.text(
-                cx + clearance + 1.2,
-                cy + 0.6,
-                &format!("Z{:.1}m", f.position.z),
+                zx,
+                zy + 0.6,
+                &lbl,
                 FontKind::Mono,
                 1.9,
-                TextAlign::Start,
+                TextAlign::Center,
                 "#5a5f69",
             );
         }

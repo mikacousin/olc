@@ -1441,6 +1441,29 @@ fn rot_pt(center: egui::Pos2, local: [f32; 2], angle: f32, scale: f32) -> egui::
     egui::pos2(center.x + wx * scale, center.y - wy * scale)
 }
 
+/// Unit vectors `(front, back, right_side)` in screen space (Y-down) for a fixture
+/// oriented by `angle` radians (`+Y` local = front/lens, `-Y` local = back/rear).
+fn fixture_label_axes(angle: f32) -> (egui::Vec2, egui::Vec2, egui::Vec2) {
+    let (s, c) = angle.sin_cos();
+    let fwd = egui::vec2(-s, -c);
+    let back = egui::vec2(s, c);
+    let side = egui::vec2(c, -s);
+    (fwd, back, side)
+}
+
+/// Place a horizontal label of `size` outside `clearance + pad` along unit `dir`
+/// using exact box support distance so it never overlaps the fixture at any angle.
+fn oriented_label_center(
+    pos: egui::Pos2,
+    dir: egui::Vec2,
+    clearance: f32,
+    pad: f32,
+    size: egui::Vec2,
+) -> egui::Pos2 {
+    let dist = clearance + pad + dir.x.abs() * (size.x * 0.5) + dir.y.abs() * (size.y * 0.5);
+    pos + dir * dist
+}
+
 /// Draw a normalized USITT/DIN 2D fixture symbol centered at `center`, oriented by `angle`.
 #[allow(clippy::too_many_arguments)]
 fn draw_fixture_symbol(
@@ -4610,11 +4633,15 @@ pub fn show_plan_2d(
         }
 
         // Label Legend (2-tier LOD using pre-shaped cached Arc<egui::Galley>)
+        // Oriented to fixture: channel badge (+ address) at REAR, gel(s) at FRONT, Z/angles on sides.
         if should_draw_primary_labels(camera.pixels_per_meter) {
             if let Some(labels) = state.cached_fixture_labels.get(idx) {
+                let (fwd, back, side) = fixture_label_axes(angle);
+                let mut rear_cursor = clearance;
                 if let (Some(ch), Some(ch_galley)) = (f.channel, &labels.channel) {
-                    let ch_pos = pos + egui::vec2(0.0, -(clearance + 8.0));
                     let badge_r = if ch >= 100 { 10.0 } else { 8.5 };
+                    let ch_pos = pos + back * (rear_cursor + badge_r + 2.0);
+                    rear_cursor += badge_r * 2.0 + 3.5;
                     painter.circle_filled(ch_pos, badge_r, pal.badge_bg);
                     painter.circle_stroke(
                         ch_pos,
@@ -4638,40 +4665,46 @@ pub fn show_plan_2d(
                 }
 
                 if should_draw_detail_labels(camera.pixels_per_meter, is_sel) {
-                    let mut bottom_y = pos.y + clearance + 3.0;
-                    if let Some(addr_galley) = &labels.address {
-                        paint_cached_galley(
-                            &painter,
-                            egui::pos2(pos.x, bottom_y),
-                            egui::Align2::CENTER_TOP,
-                            addr_galley,
-                            pal.text_muted,
-                        );
-                        bottom_y += 11.0;
-                    }
                     if let Some(gel_galley) = &labels.gel {
+                        let gel_pos =
+                            oriented_label_center(pos, fwd, clearance, 3.0, gel_galley.size());
                         paint_cached_galley(
                             &painter,
-                            egui::pos2(pos.x, bottom_y),
-                            egui::Align2::CENTER_TOP,
+                            gel_pos,
+                            egui::Align2::CENTER_CENTER,
                             gel_galley,
                             pal.text_primary,
                         );
                     }
-                    if let Some(z_galley) = &labels.z_height {
+                    if let Some(addr_galley) = &labels.address {
+                        let addr_pos =
+                            oriented_label_center(pos, back, rear_cursor, 2.5, addr_galley.size());
                         paint_cached_galley(
                             &painter,
-                            pos + egui::vec2(clearance + 4.0, 0.0),
-                            egui::Align2::LEFT_CENTER,
+                            addr_pos,
+                            egui::Align2::CENTER_CENTER,
+                            addr_galley,
+                            pal.text_muted,
+                        );
+                    }
+                    if let Some(z_galley) = &labels.z_height {
+                        let z_pos =
+                            oriented_label_center(pos, side, clearance, 3.0, z_galley.size());
+                        paint_cached_galley(
+                            &painter,
+                            z_pos,
+                            egui::Align2::CENTER_CENTER,
                             z_galley,
                             pal.text_muted,
                         );
                     }
                     if let Some(ang_galley) = &labels.angles {
+                        let ang_pos =
+                            oriented_label_center(pos, -side, clearance, 3.0, ang_galley.size());
                         paint_cached_galley(
                             &painter,
-                            pos + egui::vec2(-(clearance + 4.0), 0.0),
-                            egui::Align2::RIGHT_CENTER,
+                            ang_pos,
+                            egui::Align2::CENTER_CENTER,
                             ang_galley,
                             pal.focus_line,
                         );
@@ -6290,5 +6323,32 @@ mod tests {
         // Zoomed in (>= 32 ppm): all labels
         assert!(should_draw_primary_labels(32.0));
         assert!(should_draw_detail_labels(32.0, false));
+    }
+
+    #[test]
+    fn fixture_labels_place_gel_at_front_and_channel_at_rear() {
+        let pos = egui::pos2(100.0, 100.0);
+        let sz = egui::vec2(24.0, 10.0);
+        // 1. Face (angle=0, pointing up / -Y_screen): gel above (y<100), channel below (y>100)
+        let (fwd0, back0, _) = fixture_label_axes(0.0);
+        let gel0 = oriented_label_center(pos, fwd0, 12.0, 3.0, sz);
+        let ch0 = pos + back0 * (12.0 + 8.5 + 2.0);
+        assert!(gel0.y < pos.y - 15.0 && (gel0.x - pos.x).abs() < 1e-4);
+        assert!(ch0.y > pos.y + 15.0 && (ch0.x - pos.x).abs() < 1e-4);
+
+        // 2. Contre (angle=PI, pointing down / +Y_screen): gel below, channel above
+        let (fwd180, back180, _) = fixture_label_axes(std::f32::consts::PI);
+        let gel180 = oriented_label_center(pos, fwd180, 12.0, 3.0, sz);
+        let ch180 = pos + back180 * (12.0 + 8.5 + 2.0);
+        assert!(gel180.y > pos.y + 15.0);
+        assert!(ch180.y < pos.y - 15.0);
+
+        // 3. Side light (angle=PI/2, pointing left / -X_screen): gel left, channel right
+        let (fwd90, back90, _) = fixture_label_axes(std::f32::consts::FRAC_PI_2);
+        let gel90 = oriented_label_center(pos, fwd90, 12.0, 3.0, sz);
+        let ch90 = pos + back90 * (12.0 + 8.5 + 2.0);
+        // Horizontal clearance includes half label width (12.0) so it never overlaps symbol
+        assert!(gel90.x < pos.x - 25.0 && (gel90.y - pos.y).abs() < 1e-4);
+        assert!(ch90.x > pos.x + 20.0 && (ch90.y - pos.y).abs() < 1e-4);
     }
 }
