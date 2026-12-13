@@ -1,0 +1,339 @@
+{
+  "commands": [
+    {
+      "cmd": "set_focus",
+      "commit": true,
+      "device_id": 101,
+      "target": [
+        1.0,
+        2.0,
+        1.6
+      ]
+    },
+    {
+      "beam_angle": 22.0,
+      "beam_ratio": 1.25,
+      "beam_rotation": 15.0,
+      "cmd": "set_3d",
+      "commit": true,
+      "device_id": 101,
+      "focus_point": [
+        1.0,
+        2.0,
+        1.6
+      ],
+      "focus_point_uid": "fp_1",
+      "gel": "L201",
+      "layer": "custom_lx",
+      "orientation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "position": [
+        -2.5,
+        -3.0,
+        6.0
+      ]
+    },
+    {
+      "cmd": "set_stage",
+      "color": "#1c1d22",
+      "commit": true,
+      "depth": 10.0,
+      "enabled": true,
+      "fog_density": 0.45,
+      "grid_spacing": 1.0,
+      "width": 14.0
+    },
+    {
+      "beam_angle": 26.0,
+      "beam_ratio": 1.0,
+      "beam_rotation": 0.0,
+      "cmd": "plot_add",
+      "focus_point": [
+        1.0,
+        2.0,
+        1.6
+      ],
+      "focus_point_uid": "fp_1",
+      "gel": "R02",
+      "label": "Decoupe 1",
+      "layer": "custom_lx",
+      "manufacturer": "ETC",
+      "mode": "1ch",
+      "model": "Source Four 26",
+      "orientation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "position": [
+        2.0,
+        -3.5,
+        6.0
+      ]
+    },
+    {
+      "beam_angle": 25.0,
+      "beam_ratio": 1.0,
+      "cmd": "plot_add_batch",
+      "gel": "L201",
+      "layer": "lighting",
+      "manufacturer": "Generic",
+      "model": "Dimmer",
+      "positions": [
+        [
+          0.0,
+          0.0,
+          6.0
+        ],
+        [
+          1.0,
+          0.0,
+          6.0
+        ]
+      ]
+    },
+    {
+      "beam_angle": 26.0,
+      "beam_ratio": 1.0,
+      "beam_rotation": 0.0,
+      "cmd": "plot_update",
+      "commit": true,
+      "focus_point": [
+        1.0,
+        2.0,
+        1.6
+      ],
+      "focus_point_uid": "fp_1",
+      "gel": "R02",
+      "label": "Decoupe 1",
+      "layer": "custom_lx",
+      "manufacturer": "ETC",
+      "mode": "1ch",
+      "model": "Source Four 26",
+      "orientation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "position": [
+        2.5,
+        -3.5,
+        6.0
+      ],
+      "uid": "pf_1"
+    },
+    {
+      "cmd": "plot_delete",
+      "uid": "pf_1"
+    },
+    {
+      "channel": 10,
+      "cmd": "plot_assign_channel",
+      "uid": "pf_1"
+    },
+    {
+      "cmd": "plot_assign_batch",
+      "skip_occupied": true,
+      "start": 10,
+      "step": 1,
+      "uids": [
+        "pf_1"
+      ]
+    },
+    {
+      "cmd": "pipe_add",
+      "layer": "rigging",
+      "name": "LX 1",
+      "x_max": 5.0,
+      "x_min": -5.0,
+      "y": -2.0,
+      "y2": -2.0,
+      "z": 6.5,
+      "z2": 7.0
+    },
+    {
+      "cmd": "pipe_update",
+      "commit": true,
+      "layer": "rigging",
+      "move_fixtures": true,
+      "name": "LX 1",
+      "uid": "pipe_1",
+      "x_max": 5.0,
+      "x_min": -5.0,
+      "y": -1.5,
+      "y2": -1.5,
+      "z": 6.5,
+      "z2": 7.0
+    },
+    {
+      "cmd": "pipe_delete",
+      "uid": "pipe_1"
+    },
+    {
+      "cmd": "drapery_add",
+      "color": "#141418",
+      "height": 1.5,
+      "kind": "border",
+      "layer": "drapery",
+      "name": "Frise 1",
+      "opacity": 1.0,
+      "opening": 0.0,
+      "pleat_depth": 0.1,
+      "pleated": true,
+      "x1": -6.0,
+      "x2": 6.0,
+      "y1": 1.0,
+      "y2": 1.0,
+      "z_top": 7.5
+    },
+    {
+      "cmd": "drapery_update",
+      "color": "#141418",
+      "commit": true,
+      "height": 1.5,
+      "kind": "border",
+      "layer": "drapery",
+      "name": "Frise 1",
+      "opacity": 1.0,
+      "opening": 0.0,
+      "pleat_depth": 0.1,
+      "pleated": true,
+      "uid": "dr_border",
+      "x1": -6.0,
+      "x2": 6.0,
+      "y1": 1.5,
+      "y2": 1.5,
+      "z_top": 7.5
+    },
+    {
+      "cmd": "drapery_delete",
+      "uid": "dr_border"
+    },
+    {
+      "cmd": "focus_point_add",
+      "color": "#ffb84d",
+      "layer": "focus_points",
+      "name": "A1",
+      "radius": 0.4,
+      "x": 1.0,
+      "y": 2.0,
+      "z": 1.6
+    },
+    {
+      "cmd": "focus_point_update",
+      "color": "#ffb84d",
+      "commit": true,
+      "layer": "focus_points",
+      "name": "A1",
+      "radius": 0.4,
+      "uid": "fp_1",
+      "x": 1.5,
+      "y": 2.0,
+      "z": 1.6
+    },
+    {
+      "cmd": "focus_point_delete",
+      "uid": "fp_1"
+    },
+    {
+      "cmd": "annotation_add",
+      "color": "#f0c040",
+      "diameter": false,
+      "elevation_z": 6.5,
+      "kind": "dim_elevation",
+      "layer": "annotations",
+      "offset": 0.0,
+      "points": [
+        [
+          1.0,
+          -2.0
+        ]
+      ],
+      "projection": "top",
+      "text": ""
+    },
+    {
+      "cmd": "annotation_update",
+      "color": "#f0c040",
+      "commit": true,
+      "diameter": false,
+      "elevation_z": 7.0,
+      "layer": "annotations",
+      "offset": 0.0,
+      "points": [
+        [
+          1.5,
+          -2.0
+        ]
+      ],
+      "text": "",
+      "uid": "ann_07"
+    },
+    {
+      "cmd": "annotation_delete",
+      "uid": "ann_07"
+    },
+    {
+      "cmd": "layer_upsert",
+      "layer": {
+        "builtin": false,
+        "default_z": 6.5,
+        "id": "custom_lx",
+        "locked": false,
+        "name": "Custom LX",
+        "opacity": 0.85,
+        "order": 20,
+        "printable": true,
+        "visibility": "visible"
+      }
+    },
+    {
+      "cmd": "layer_delete",
+      "id": "custom_lx"
+    },
+    {
+      "cmd": "underlay_set",
+      "underlay": {
+        "dpi": 200,
+        "grayscale": true,
+        "hidden_dxf_layers": [
+          "GRID"
+        ],
+        "invert": false,
+        "origin": [
+          0.5,
+          -0.25
+        ],
+        "page": 1,
+        "path": "/tmp/theatre.pdf",
+        "rotation_deg": 2.5,
+        "scale_x": 0.01,
+        "scale_y": 0.01
+      }
+    },
+    {
+      "cmd": "undo"
+    },
+    {
+      "cmd": "redo"
+    }
+  ],
+  "replies": [
+    {
+      "ok": true,
+      "uid": "pf_1"
+    },
+    {
+      "channel": 10,
+      "ok": true,
+      "uid": "pf_1"
+    },
+    {
+      "error": "UI busy (command cancelled)",
+      "ok": false
+    }
+  ]
+}

@@ -1489,7 +1489,7 @@ pub mod zmq {
     }
 
     /// Decode compact little-endian `OLCS` v1 binary scenery payload from OLC.
-    pub(crate) fn decode_scenery_bin(data: &[u8]) -> Option<Vec<viz_core::SceneryMesh>> {
+    pub fn decode_scenery_bin(data: &[u8]) -> Option<Vec<viz_core::SceneryMesh>> {
         if data.len() < 12 || &data[0..4] != b"OLCS" {
             return None;
         }

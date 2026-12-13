@@ -1,0 +1,58 @@
+{
+  "active_frame": {
+    "meta": {
+      "active_universes": [
+        1
+      ],
+      "frames": 120,
+      "hz": 44.0,
+      "patch_version": 42,
+      "protocols": [
+        "Art-Net"
+      ],
+      "virtual_universes": [
+        60001
+      ]
+    },
+    "topic": "universe:1"
+  },
+  "deleted_universe": {
+    "meta": {
+      "active_universes": [
+        1
+      ],
+      "deleted": true,
+      "frames": 121,
+      "hz": 44.0,
+      "protocols": []
+    },
+    "topic": "universe:2"
+  },
+  "shutdown": {
+    "meta": {
+      "deleted": true,
+      "frames": 121,
+      "hz": 0.0,
+      "protocols": [],
+      "status": "shutdown"
+    },
+    "topic": "system"
+  },
+  "virtual_frame": {
+    "meta": {
+      "active_universes": [
+        1
+      ],
+      "frames": 120,
+      "hz": 44.0,
+      "patch_version": 42,
+      "protocols": [
+        "Art-Net"
+      ],
+      "virtual_universes": [
+        60001
+      ]
+    },
+    "topic": "viz_universe:60001"
+  }
+}
