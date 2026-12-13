@@ -1,35 +1,37 @@
 # olc-viz
 
-3D lighting visualizer POC for OLC (Rust, `eframe` + `wgpu`), decoupled from OLC and fed over ZeroMQ (without MVR/GDTF import).
+3D lighting visualizer and 2D CAD lighting plot editor for Open Lighting Console (Rust, `eframe` + `wgpu`), decoupled from OLC and synchronized in real time over ZeroMQ.
 
-## Status
+## Workspace Crates
 
 | Crate | Role | Status |
 |---|---|---|
-| `viz-core` | Pure Z-up model (meters/degrees): stage, floor/fog, 3D scenery (`SceneryMesh`), fixtures, DMX channels | working + tests |
-| `viz-source` | `DmxSource` trait, ZeroMQ receiver (levels + patch/stage/scenery/gobos), `set_focus`/`set_stage` feedback, `--demo` mode | working + tests |
-| `viz-render` | `wgpu` renderer: lit floor and 3D scenery (gobo projection, DMX shutter/strobe), procedural fixtures, volumetric beams, orbit camera | working + tests |
-| `viz-app` | `olc-viz` binary: interactive 3D viewport, `Scenery` toggle (checked by default), Focus 3D tool, fog slider, DMX grid view | working |
-| `viz-mvr` / `viz-export` | Reserved for future features (out of POC scope) | skeleton |
+| `viz-core` | Pure Z-up data model (meters/degrees): stage, 3D scenery (`SceneryMesh`), fixtures & DMX channels, lighting pipes, draperies, named focus points, 12 annotation/dimension types, design layers, calibrated underlay, gel & diffusion catalog, photometry | working + tests |
+| `viz-source` | `DmxSource` trait, isolated Tokio `SUB` (DMX levels & virtual `viz_universe:*`) and `REQ/REP` worker (patch, binary `OLCS` v1 scenery, gobos, GDTF geometry with backoff retries, 26 bidirectional commands including `undo`/`redo`), `--demo` mode | working + unit, roundtrip & golden contract tests |
+| `viz-mvr` | GDTF 3D geometry parser (`description.xml`, GLB/base64 meshes, 2D SVG symbols, triangle decimation) | working + tests |
+| `viz-render` | `wgpu` renderer: linear HDR (`Rgba16Float`) + ACES Filmic tone mapping + 4-level Kawase bloom, ray-marched volumetric beams (`Off`/`Simple`/`Med`/`High`) with god rays, Henyey-Greenstein phase & depth-aware bilateral upsample, 128 lights / 64 cached shadow maps, dual gobo wheels, 4-blade shutters, instanced GDTF 3D fixtures, GPU 2D plan lines (`plan_lines`) | working + tests |
+| `viz-export` | Vector 2D lighting plot exporter: SVG and multi-page PDF (architectural scales, title block, instrument legend, gel cut list, printable layers, dimensions/axes, draperies, focus points, 2D GDTF footprints) | working + tests |
+| `viz-app` | `olc-viz` binary: 3D Stage viewport (ViewCube, Focus 3D, HDR exposure/bloom/shadow/beam controls), Vectorworks-style 2D CAD Plan view (Basic + Light/Rig/Stage tool sets, OIP, Navigation tabs, Symbol Selector, Gel Picker & Cut List, native DXF/DWG & PDF/image underlay with OSnap), DMX grid view, `Ctrl+Z`/`Ctrl+Shift+Z` undo/redo | working + tests |
 
 ## Usage
 
 ```sh
-# Without OLC: demo 3D scene and DMX signal
+# Without OLC: built-in demo 3D scene and DMX signal
 cargo run -p viz-app -- --demo
 
-# With OLC (default monitor_port 5555)
+# Connected to OLC (default monitor_port 5555)
 cargo run -p viz-app -- --endpoint tcp://127.0.0.1:5555
 
-# Headless diagnostic: print received levels and patch
+# Headless diagnostic: print received DMX levels and patch
 cargo run -p viz-source --example dump -- tcp://127.0.0.1:5555 5
 
+# Run the full Rust test suite (including golden protocol contract tests)
 cargo test --workspace
 ```
 
-### 3D Controls
-- **Navigation**: left-drag = orbit, `Shift`+left-drag or middle/right-drag = pan, scroll wheel = zoom.
-- **Focus 3D**: select a fixture, enable *Focus 3D*, choose the `Z` height (`Floor` = 0 m, `Face` = 1.6 m), click/drag on the stage (right-drag for camera). The target is sent live to OLC (`device.set_focus`, with inverse Pan/Tilt kinematics on moving heads).
+### Controls & Shortcuts
+- **3D Stage**: left-drag = orbit, `Shift`+left-drag or middle/right-drag = pan, scroll = zoom, ViewCube for orthographic/isometric snaps. *Focus 3D* aims selected fixtures live in OLC (`device.set_focus`, inverse Pan/Tilt kinematics on moving heads).
+- **2D Plan**: `V` Select/Move, `I` Insert Fixture, `P` Insert Pipe, `D` Insert Drapery, `F` Focus, `N` Number, `M` Ruler, `T` Annotate/Dimensions; `U`/`O` cycle tool modes; `Alt` temporarily bypasses snap; `Ctrl+Z` / `Ctrl+Shift+Z` (`Ctrl+Y`) trigger OLC undo/redo.
 
 ## Building and Installing with Meson
 
@@ -43,10 +45,12 @@ sudo ninja -C _build install
 
 ## ZeroMQ Protocol
 
-- **Levels** (PUB on `monitor_port`, e.g. `5555`): multipart `[topic, JSON metadata, 512 bytes]`, `universe:<id>` or `system` (`status: "shutdown"`).
-- **Patch, Scenery & Commands** (REQ/REP on `monitor_port + 1`, e.g. `5556`):
-  - `patch` → full JSON snapshot (`version`, `stage` `{width, depth, color, grid_spacing, fog_density}`, `scenery_count`, `devices[]` with `fixture_type`, `position`, `focus_point`, `orientation`, `beam_angle`, `channels[]`).
-  - `{"cmd": "get_scenery"}` → `{"scenery": [...]}` (3D meshes `name`, `color`, `vertices`, `normals`, `indices` from Augment3d).
+Canonical wire-format fixtures tested in both Python (`test/test_viz_protocol_contract.py`) and Rust (`crates/viz-source/tests/protocol_contract.rs`) live in `../../doc/protocol/golden/`:
+
+- **Levels** (PUB on `monitor_port`, e.g. `5555`): multipart `[topic, JSON metadata, 512 bytes]` for `universe:<id>`, `viz_universe:<id>` (unpatched virtual channels), and `system` (`status: "shutdown"`).
+- **Snapshots, Assets & Commands** (REQ/REP on `monitor_port + 1`, e.g. `5556`):
+  - `patch` → full JSON snapshot (`version`, `stage`, `scenery_count`, `devices[]`, `plot_fixtures[]`, `catalog[]`, `lighting_pipes[]`, `draperies[]`, `focus_points[]`, `annotations[]`, `plan_layers[]`, `plan_underlay`).
+  - `{"cmd": "get_scenery_bin"}` → compact little-endian `OLCS` v1 binary meshes (with JSON `get_scenery` fallback).
   - `{"cmd": "get_gobo", "id": "..."}` → raw PNG bytes of a custom gobo.
-  - `{"cmd": "set_focus", "device_id": 101, "target": [x, y, z], "commit": true|false}` → updates focus on the OLC side.
-  - `{"cmd": "set_stage", "fog_density": 0.4, "commit": true|false}` → syncs fog / stage floor in OLC.
+  - `{"cmd": "get_gdtf_geometry", "gdtf_id": "...", "quality": "standard"|"high"}` → GDTF XML, base64 GLB meshes, and 2D SVG symbols.
+  - **Bidirectional undoable commands** (`ActionRegistry` in OLC): `set_focus`, `set_3d`, `set_stage`, `plot_add`/`add_batch`/`update`/`delete`/`assign_channel`/`assign_batch`, `pipe_add`/`update`/`delete`, `drapery_add`/`update`/`delete`, `focus_point_add`/`update`/`delete`, `annotation_add`/`update`/`delete`, `layer_upsert`/`delete`, `underlay_set`, `undo`, `redo`.
