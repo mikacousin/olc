@@ -104,6 +104,9 @@ class ImportFile:
         self.tabs = tabs
         self.on_select_data = on_select_data
         self.data = ParsedData(self.lightshow, self.midi)
+        has_existing_patch = bool(
+            getattr(getattr(self.lightshow, "patch", None), "devices", None)
+        )
         self.actions = {
             "curves": Action.REPLACE,
             "patch": Action.REPLACE,
@@ -120,7 +123,9 @@ class ImportFile:
             "mvr_recenter_xy": True,
             "mvr_skip_annotation_layers": True,
             "mvr_max_scenery_triangles": 45_000,
-            "mvr_merge_by_uuid": False,
+            "mvr_merge_by_uuid": (
+                self.file_type is FileType.MVR and has_existing_patch
+            ),
             "mvr_normalize_vw_synthetic_gdtf": True,
             "mvr_detect_drapery": True,
             "mvr_normalize_drapery_heights": True,

@@ -1753,18 +1753,37 @@ def parse_mvr_archive(
     }
 
 
+def _device_primary_dmx(dev: LightingDevice) -> tuple[int, int] | None:
+    """Return `(universe, address)` of the device's first patched DMX channel."""
+    for ch in getattr(dev, "channels", ()) or ():
+        u = int(getattr(ch, "universe", 0) or 0)
+        a = int(getattr(ch, "address", 0) or 0)
+        if u > 0 and a > 0:
+            return (u, a)
+    return None
+
+
 def _merge_mvr_by_uuid(
     lightshow: LightShow,
     parsed_dict: dict[str, typing.Any],
     include_scenery: bool,
 ) -> dict[str, typing.Any]:
-    """Incrementally merge parsed MVR data into `lightshow` by `mvr_uuid`.
+    """Incrementally merge parsed MVR data into `lightshow`.
+
+    Matches existing console devices in cascade order:
+    1. `mvr_uuid` (exact identity across re-exports)
+    2. `fixture_id` / channel number (when existing device has no conflicting UUID)
+    3. Primary DMX `(universe, address)` (when existing device has no conflicting UUID)
 
     Preserves cues, palettes, effects, existing groups, DMX patch of existing
     devices, and user layer visibility/lock settings.
     """
     from olc.devices.fixture import (  # pylint: disable=import-outside-toplevel
         FixtureDefinition,
+    )
+    from olc.show.lightshow import (  # pylint: disable=import-outside-toplevel
+        Drapery,
+        FocusPoint,
     )
 
     summary = dict(parsed_dict["summary"])
@@ -1774,7 +1793,9 @@ def _merge_mvr_by_uuid(
     if flib is not None:
         for fd_dict in parsed_dict.get("fixture_definitions") or ():
             fdef = FixtureDefinition.from_dict(fd_dict)
-            if flib.get(fdef.manufacturer, fdef.model) is None:
+            try:
+                flib.get(fdef.manufacturer, fdef.model)
+            except KeyError:
                 flib.register(fdef)
 
     # 2. Merge PlanLayers by mvr_uuid (or id), preserving visibility/locked/opacity
@@ -1827,27 +1848,133 @@ def _merge_mvr_by_uuid(
                 pipes_by_uuid[uid_k] = incoming
             added_pipes += 1
 
-    # 4. Merge patched LightingDevices by mvr_uuid (preserve DMX patch, cues, palettes)
+    # 3b. Merge FocusPoints by uid or case-insensitive name
+    fps_by_uid = {fp.uid: fp for fp in getattr(lightshow, "focus_points", ())}
+    fps_by_name = {
+        fp.name.strip().lower(): fp
+        for fp in getattr(lightshow, "focus_points", ())
+        if fp.name.strip()
+    }
+    fp_uid_remap: dict[str, str] = {}
+    updated_fps = 0
+    added_fps = 0
+    for fp_dict in parsed_dict.get("focus_points") or ():
+        incoming_fp = FocusPoint.from_dict(fp_dict)
+        name_k = incoming_fp.name.strip().lower()
+        existing_fp = fps_by_uid.get(incoming_fp.uid) or (
+            fps_by_name.get(name_k) if name_k else None
+        )
+        if existing_fp is not None:
+            existing_fp.x = incoming_fp.x
+            existing_fp.y = incoming_fp.y
+            existing_fp.z = incoming_fp.z
+            existing_fp.radius = incoming_fp.radius
+            if incoming_fp.color:
+                existing_fp.color = incoming_fp.color
+            if incoming_fp.layer:
+                existing_fp.layer = incoming_fp.layer
+            if incoming_fp.uid != existing_fp.uid:
+                fp_uid_remap[incoming_fp.uid] = existing_fp.uid
+            updated_fps += 1
+        else:
+            lightshow.focus_points.append(incoming_fp)
+            fps_by_uid[incoming_fp.uid] = incoming_fp
+            if name_k:
+                fps_by_name[name_k] = incoming_fp
+            added_fps += 1
+
+    # 3c. Merge detected Draperies by (name, kind) without deleting manual draperies
+    draps_by_key = {
+        (d.name.strip().lower(), d.kind): d
+        for d in getattr(lightshow, "draperies", ())
+        if d.name.strip()
+    }
+    updated_draps = 0
+    added_draps = 0
+    for dr_dict in parsed_dict.get("draperies") or ():
+        incoming_dr = Drapery.from_dict(dr_dict)
+        dr_key = (incoming_dr.name.strip().lower(), incoming_dr.kind)
+        existing_dr = draps_by_key.get(dr_key) if dr_key[0] else None
+        if existing_dr is not None:
+            existing_dr.x1 = incoming_dr.x1
+            existing_dr.y1 = incoming_dr.y1
+            existing_dr.x2 = incoming_dr.x2
+            existing_dr.y2 = incoming_dr.y2
+            existing_dr.z_top = incoming_dr.z_top
+            existing_dr.height = incoming_dr.height
+            existing_dr.layer = incoming_dr.layer
+            updated_draps += 1
+        else:
+            lightshow.draperies.append(incoming_dr)
+            if dr_key[0]:
+                draps_by_key[dr_key] = incoming_dr
+            added_draps += 1
+
+    # 4. Merge patched LightingDevices: cascade UUID -> channel -> DMX address
     devs_by_uuid = {
         dev.mvr_uuid.lower(): dev
         for dev in lightshow.patch.devices.values()
         if getattr(dev, "mvr_uuid", "")
     }
+    devs_by_dmx: dict[tuple[int, int], LightingDevice] = {}
+    for dev in lightshow.patch.devices.values():
+        dmx_k = _device_primary_dmx(dev)
+        if dmx_k is not None and dmx_k not in devs_by_dmx:
+            devs_by_dmx[dmx_k] = dev
+    matched_dev_ids: set[int] = set()
     seen_mvr_uuids: set[str] = set()
     updated_devices = 0
+    updated_by_uuid = 0
+    updated_by_channel = 0
+    updated_by_dmx = 0
     added_devices = 0
     extra_dup_ids = 0
 
     for dev_id, dev_dict in (parsed_dict.get("devices") or {}).items():
         incoming = LightingDevice.from_dict(dev_dict)
+        if incoming.focus_point_uid and incoming.focus_point_uid in fp_uid_remap:
+            incoming.focus_point_uid = fp_uid_remap[incoming.focus_point_uid]
         uid_k = incoming.mvr_uuid.lower()
         if uid_k:
             seen_mvr_uuids.add(uid_k)
-        existing = devs_by_uuid.get(uid_k) if uid_k else None
+
+        existing: LightingDevice | None = None
+        match_kind = ""
+        # 1. Exact MVR UUID match
+        if uid_k:
+            cand = devs_by_uuid.get(uid_k)
+            if cand is not None and cand.fixture_id not in matched_dev_ids:
+                existing = cand
+                match_kind = "uuid"
+        # 2. Fallback: match by channel / FixtureID if no conflicting UUID
+        if existing is None:
+            cand = lightshow.patch.devices.get(int(dev_id))
+            if cand is not None and cand.fixture_id not in matched_dev_ids:
+                cand_uid = getattr(cand, "mvr_uuid", "").lower()
+                if not cand_uid or (uid_k and cand_uid == uid_k):
+                    existing = cand
+                    match_kind = "channel"
+        # 3. Fallback: match by primary DMX (universe, address) if no conflicting UUID
+        if existing is None:
+            dmx_k = _device_primary_dmx(incoming)
+            if dmx_k is not None:
+                cand = devs_by_dmx.get(dmx_k)
+                if cand is not None and cand.fixture_id not in matched_dev_ids:
+                    cand_uid = getattr(cand, "mvr_uuid", "").lower()
+                    if not cand_uid or (uid_k and cand_uid == uid_k):
+                        existing = cand
+                        match_kind = "dmx"
+
         if existing is not None:
+            matched_dev_ids.add(existing.fixture_id)
             existing.position = incoming.position
             existing.focus_point = incoming.focus_point
+            if incoming.focus_point_uid:
+                existing.focus_point_uid = incoming.focus_point_uid
             existing.orientation = incoming.orientation
+            if incoming.mvr_uuid and not getattr(existing, "mvr_uuid", ""):
+                existing.mvr_uuid = incoming.mvr_uuid
+                devs_by_uuid[uid_k] = existing
             if incoming.layer:
                 existing.layer = incoming.layer
             if incoming.group:
@@ -1858,9 +1985,38 @@ def _merge_mvr_by_uuid(
                 existing.gel_color = incoming.gel_color
             if incoming.static_gobo:
                 existing.static_gobo = incoming.static_gobo
+            if incoming.gdtf_id and not getattr(existing, "gdtf_id", ""):
+                existing.gdtf_id = incoming.gdtf_id
+            if (
+                incoming.beam_angle
+                and abs(float(getattr(existing, "beam_angle", 25.0)) - 25.0) < 1e-3
+            ):
+                existing.beam_angle = incoming.beam_angle
+            if (
+                incoming.beam_angle_min is not None
+                and getattr(existing, "beam_angle_min", None) is None
+            ):
+                existing.beam_angle_min = incoming.beam_angle_min
+            if (
+                incoming.beam_angle_max is not None
+                and getattr(existing, "beam_angle_max", None) is None
+            ):
+                existing.beam_angle_max = incoming.beam_angle_max
+            if (
+                incoming.beam_ratio
+                and abs(float(getattr(existing, "beam_ratio", 1.0)) - 1.0) < 1e-3
+            ):
+                existing.beam_ratio = incoming.beam_ratio
             updated_devices += 1
+            if match_kind == "uuid":
+                updated_by_uuid += 1
+            elif match_kind == "channel":
+                updated_by_channel += 1
+            elif match_kind == "dmx":
+                updated_by_dmx += 1
         elif int(dev_id) not in lightshow.patch.devices:
             lightshow.patch.restore_device(incoming)
+            matched_dev_ids.add(incoming.fixture_id)
             if uid_k:
                 devs_by_uuid[uid_k] = incoming
             added_devices += 1
@@ -1902,28 +2058,28 @@ def _merge_mvr_by_uuid(
     updated_pfs = 0
     added_pfs = 0
     for pf_dict in parsed_dict.get("plot_fixtures") or ():
-        incoming = PlotFixture.from_dict(pf_dict)
-        uid_k = incoming.mvr_uuid.lower()
+        incoming_pf = PlotFixture.from_dict(pf_dict)
+        uid_k = incoming_pf.mvr_uuid.lower()
         if uid_k:
             seen_mvr_uuids.add(uid_k)
-        existing = pf_by_uuid.get(uid_k) if uid_k else None
-        if existing is not None:
-            existing.position = incoming.position
-            existing.focus_point = incoming.focus_point
-            existing.orientation = incoming.orientation
-            if incoming.layer:
-                existing.layer = incoming.layer
-            if incoming.gel:
-                existing.gel = incoming.gel
-            if incoming.gel_color:
-                existing.gel_color = incoming.gel_color
-            if incoming.static_gobo:
-                existing.static_gobo = incoming.static_gobo
+        existing_pf = pf_by_uuid.get(uid_k) if uid_k else None
+        if existing_pf is not None:
+            existing_pf.position = incoming_pf.position
+            existing_pf.focus_point = incoming_pf.focus_point
+            existing_pf.orientation = incoming_pf.orientation
+            if incoming_pf.layer:
+                existing_pf.layer = incoming_pf.layer
+            if incoming_pf.gel:
+                existing_pf.gel = incoming_pf.gel
+            if incoming_pf.gel_color:
+                existing_pf.gel_color = incoming_pf.gel_color
+            if incoming_pf.static_gobo:
+                existing_pf.static_gobo = incoming_pf.static_gobo
             updated_pfs += 1
         else:
-            lightshow.plot_fixtures.append(incoming)
+            lightshow.plot_fixtures.append(incoming_pf)
             if uid_k:
-                pf_by_uuid[uid_k] = incoming
+                pf_by_uuid[uid_k] = incoming_pf
             added_pfs += 1
 
     # 6. Replace scenery if requested and non-empty
@@ -1936,11 +2092,18 @@ def _merge_mvr_by_uuid(
         int(summary.get("duplicate_fixture_ids", 0)) + extra_dup_ids
     )
     summary["updated_devices"] = updated_devices
+    summary["updated_by_uuid"] = updated_by_uuid
+    summary["updated_by_channel"] = updated_by_channel
+    summary["updated_by_dmx"] = updated_by_dmx
     summary["added_devices"] = added_devices
     summary["updated_plot_fixtures"] = updated_pfs
     summary["added_plot_fixtures"] = added_pfs
     summary["updated_pipes"] = updated_pipes
     summary["added_pipes"] = added_pipes
+    summary["updated_focus_points"] = updated_fps
+    summary["added_focus_points"] = added_fps
+    summary["updated_draperies"] = updated_draps
+    summary["added_draperies"] = added_draps
     summary["missing_in_mvr"] = missing_in_mvr
     return summary
 
@@ -2094,8 +2257,19 @@ def format_mvr_summary(
     if overwrites > 0:
         lines.append(f"Overwrites applied: {overwrites}")
     if "updated_devices" in summary or "added_devices" in summary:
+        by_uuid = int(summary.get("updated_by_uuid") or 0)
+        by_ch = int(summary.get("updated_by_channel") or 0)
+        by_dmx = int(summary.get("updated_by_dmx") or 0)
+        breakdown_parts = []
+        if by_uuid:
+            breakdown_parts.append(f"{by_uuid} UUID")
+        if by_ch:
+            breakdown_parts.append(f"{by_ch} channel")
+        if by_dmx:
+            breakdown_parts.append(f"{by_dmx} DMX")
+        breakdown = f" ({', '.join(breakdown_parts)})" if breakdown_parts else ""
         lines.append(
-            f"UUID merge: {summary.get('updated_devices', 0)} updated, "
+            f"Patch merge: {summary.get('updated_devices', 0)} updated{breakdown}, "
             f"{summary.get('added_devices', 0)} added, "
             f"{missing_in_mvr} missing in MVR"
         )

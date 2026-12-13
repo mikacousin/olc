@@ -353,13 +353,15 @@ class DialogData(Gtk.Dialog):
         box.add(recenter_check)
 
         merge_check = Gtk.CheckButton(
-            label=_("Update existing show by MVR UUID (preserve DMX patch & cues)")
+            label=_(
+                "Merge with existing patch (update 3D coordinates, preserve DMX & cues)"
+            )
         )
         merge_check.set_tooltip_text(
             _(
-                "Match fixtures, pipes and layers by MVR UUID to update 3D positions, "
-                "focus, gels and scenery while keeping existing DMX patch, cues and "
-                "layer locks."
+                "Match existing fixtures by MVR UUID, channel number, or DMX address "
+                "to update 3D positions, focus, optics, gels, pipes, draperies, "
+                "focus points and scenery without overwriting DMX patch or cues."
             )
         )
         merge_check.set_active(bool(self.actions.get("mvr_merge_by_uuid", False)))

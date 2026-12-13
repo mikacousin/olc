@@ -1732,3 +1732,325 @@ def test_mvr_drapery_detection_and_height_normalization(
     assert parsed_off["draperies"] == []
     assert parsed_off["summary"]["draperies_detected"] == 0
     assert parsed_off["summary"]["scenery_triangles"] == 48
+
+
+def test_mvr_smart_merge_cascade_by_channel_and_dmx(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Smart merge matches existing fixtures by channel ID or primary DMX."""
+    from olc.devices.device import Channel, ChannelType, FixtureType, LightingDevice
+    from olc.files.mvr.parser import format_mvr_summary, update_mvr_in_lightshow
+
+    app = CoreApplication(settings=None)
+    # Manually patched show (no mvr_uuid on existing devices)
+    app.lightshow.patch.devices[10] = LightingDevice(
+        fixture_id=10,
+        label="Face Jardin",
+        fixture_type=FixtureType.DIMMER,
+        channels=[Channel(ChannelType.INTENSITY, universe=1, address=10)],
+        position=(0.0, 0.0, 0.0),
+    )
+    app.lightshow.patch.devices[20] = LightingDevice(
+        fixture_id=20,
+        label="Contre Cour",
+        fixture_type=FixtureType.DIMMER,
+        channels=[Channel(ChannelType.INTENSITY, universe=2, address=42)],
+        position=(0.0, 0.0, 0.0),
+    )
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer uuid="LAY-SM" name="LX 1">
+        <ChildList>
+          <FocusPoint uuid="FP-MVR-1" name="Center">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,1500}</Matrix>
+          </FocusPoint>
+          <Fixture uuid="FX-CH10" name="MVR Spot 10">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{-2000,3000,6500}</Matrix>
+            <FixtureIDNumeric>10</FixtureIDNumeric>
+            <Filter>L201</Filter>
+            <Focus>FP-MVR-1</Focus>
+            <Addresses><Address break="1">1.99</Address></Addresses>
+          </Fixture>
+          <Fixture uuid="FX-DMX20" name="MVR Spot 99">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{2000,-3000,7000}</Matrix>
+            <FixtureIDNumeric>99</FixtureIDNumeric>
+            <Addresses><Address break="1">2.42</Address></Addresses>
+          </Fixture>
+          <Fixture uuid="FX-NEW30" name="New Wash">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,5000}</Matrix>
+            <FixtureIDNumeric>30</FixtureIDNumeric>
+            <Addresses><Address break="1">1.30</Address></Addresses>
+          </Fixture>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "smart_merge.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+
+    summary = update_mvr_in_lightshow(
+        app.lightshow, mvr_path, recenter_xy=False, include_scenery=False
+    )
+    assert summary["updated_devices"] == 2
+    assert summary["updated_by_uuid"] == 0
+    assert summary["updated_by_channel"] == 1
+    assert summary["updated_by_dmx"] == 1
+    assert summary["added_devices"] == 1
+    assert summary["missing_in_mvr"] == 0
+
+    # Channel 10 matched by FixtureID: 3D/gel/focus updated, DMX & label preserved
+    d10 = app.lightshow.patch.devices[10]
+    assert d10.position == pytest.approx((-2.0, 3.0, 6.5))
+    assert d10.gel == "L201"
+    assert d10.mvr_uuid == "FX-CH10"
+    assert d10.focus_point == pytest.approx((0.0, 0.0, 1.5))
+    assert d10.focus_point_uid == "fp-mvr-1"
+    assert d10.label == "Face Jardin"
+    assert (d10.channels[0].universe, d10.channels[0].address) == (1, 10)
+
+    # Channel 20 matched by primary DMX U2.42 despite FixtureID=99: no duplicate 99
+    d20 = app.lightshow.patch.devices[20]
+    assert d20.position == pytest.approx((2.0, -3.0, 7.0))
+    assert d20.mvr_uuid == "FX-DMX20"
+    assert d20.label == "Contre Cour"
+    assert (d20.channels[0].universe, d20.channels[0].address) == (2, 42)
+    assert 99 not in app.lightshow.patch.devices
+
+    # Channel 30 added cleanly
+    assert 30 in app.lightshow.patch.devices
+
+    _title, body, _warn = format_mvr_summary(summary)
+    assert "Patch merge: 2 updated (1 channel, 1 DMX), 1 added" in body
+
+
+def test_mvr_smart_merge_conflicting_uuid_protection(
+    tmp_path: pathlib.Path,
+) -> None:
+    """An existing device with a different `mvr_uuid` is never overwritten."""
+    from olc.devices.device import Channel, ChannelType, FixtureType, LightingDevice
+    from olc.files.mvr.parser import update_mvr_in_lightshow
+
+    app = CoreApplication(settings=None)
+    app.lightshow.patch.devices[1] = LightingDevice(
+        fixture_id=1,
+        label="Original Spot",
+        fixture_type=FixtureType.DIMMER,
+        channels=[Channel(ChannelType.INTENSITY, universe=1, address=1)],
+        position=(1.0, 2.0, 5.0),
+        mvr_uuid="FX-ORIG-A",
+    )
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer name="LX 1">
+        <ChildList>
+          <Fixture uuid="FX-OTHER-B" name="Conflicting Spot">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{9000,9000,9000}</Matrix>
+            <FixtureIDNumeric>1</FixtureIDNumeric>
+            <Addresses><Address break="1">1.1</Address></Addresses>
+          </Fixture>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "conflict_uuid.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+
+    summary = update_mvr_in_lightshow(
+        app.lightshow, mvr_path, recenter_xy=False, include_scenery=False
+    )
+    assert summary["updated_devices"] == 0
+    assert summary["missing_in_mvr"] == 1
+    assert summary["added_devices"] == 0
+    assert summary["duplicate_fixture_ids"] == 1
+
+    # Existing device 1 untouched
+    d1 = app.lightshow.patch.devices[1]
+    assert d1.mvr_uuid == "FX-ORIG-A"
+    assert d1.position == pytest.approx((1.0, 2.0, 5.0))
+    # Incoming conflicting fixture safely demoted to plot_fixtures
+    assert len(app.lightshow.plot_fixtures) == 1
+    assert app.lightshow.plot_fixtures[0].mvr_uuid == "FX-OTHER-B"
+
+
+def test_mvr_smart_merge_focus_points_and_draperies_preserve_manual(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Smart merge updates matching focus points & draperies and keeps manual ones."""
+    from olc.devices.device import Channel, ChannelType, FixtureType, LightingDevice
+    from olc.files.mvr.parser import update_mvr_in_lightshow
+    from olc.show.lightshow import Drapery, FocusPoint
+
+    app = CoreApplication(settings=None)
+    app.lightshow.patch.devices[1] = LightingDevice(
+        fixture_id=1,
+        label="Face 1",
+        fixture_type=FixtureType.DIMMER,
+        channels=[Channel(ChannelType.INTENSITY, universe=1, address=1)],
+        position=(0.0, 0.0, 5.0),
+    )
+    app.lightshow.focus_points.extend(
+        [
+            FocusPoint(uid="fp-user-center", name="Center", x=0.0, y=0.0, z=1.0),
+            FocusPoint(uid="fp-manual", name="Manual Spot", x=3.0, y=1.0, z=1.2),
+        ]
+    )
+    app.lightshow.draperies.extend(
+        [
+            Drapery(
+                uid="drap-border",
+                name="Border 1",
+                kind="border",
+                x1=-5.0,
+                y1=-1.0,
+                x2=5.0,
+                y2=-1.0,
+                z_top=6.0,
+                height=1.5,
+            ),
+            Drapery(
+                uid="drap-manual",
+                name="Pendrillon Manuel",
+                kind="leg",
+                x1=-6.0,
+                y1=2.0,
+                x2=-4.0,
+                y2=2.0,
+                z_top=7.0,
+                height=7.0,
+            ),
+        ]
+    )
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer name="LUX">
+        <ChildList>
+          <FocusPoint uuid="FP-MVR-C" name="center">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{1000,2000,1600}</Matrix>
+          </FocusPoint>
+          <FocusPoint uuid="FP-MVR-2" name="Upstage">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,4000,1500}</Matrix>
+          </FocusPoint>
+          <Fixture uuid="FX-1" name="Spot 1">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,8000}</Matrix>
+            <FixtureIDNumeric>1</FixtureIDNumeric>
+            <Focus>FP-MVR-C</Focus>
+            <Addresses><Address break="1">1.1</Address></Addresses>
+          </Fixture>
+        </ChildList>
+      </Layer>
+      <Layer name="DRAPERIE">
+        <ChildList>
+          <SceneObject name="Rideau cintré">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{-6000,-1000,6500}</Matrix>
+            <Geometries><Geometry3D fileName="border.glb"/></Geometries>
+          </SceneObject>
+          <SceneObject name="Rideau Fond">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{-5000,5000,-2000}</Matrix>
+            <Geometries><Geometry3D fileName="backdrop.glb"/></Geometries>
+          </SceneObject>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "fp_drap_merge.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+        mz.writestr("border.glb", _make_box_glb(12.0, 0.14, 2.0))
+        mz.writestr("backdrop.glb", _make_box_glb(10.0, 0.14, 2.0))
+
+    summary = update_mvr_in_lightshow(
+        app.lightshow, mvr_path, recenter_xy=False, include_scenery=True
+    )
+    assert summary["updated_focus_points"] == 1
+    assert summary["added_focus_points"] == 1
+    assert summary["updated_draperies"] == 1
+    assert summary["added_draperies"] == 1
+
+    # Focus points: existing 'Center' updated in place, manual preserved, Upstage added
+    fp_by_uid = {fp.uid: fp for fp in app.lightshow.focus_points}
+    assert set(fp_by_uid.keys()) == {"fp-user-center", "fp-manual", "fp-mvr-2"}
+    assert (
+        fp_by_uid["fp-user-center"].x,
+        fp_by_uid["fp-user-center"].y,
+        fp_by_uid["fp-user-center"].z,
+    ) == pytest.approx((1.0, 2.0, 1.6))
+    # Device 1's focus_point_uid was remapped to existing UID 'fp-user-center'
+    assert app.lightshow.patch.devices[1].focus_point_uid == "fp-user-center"
+
+    # Draperies: existing border updated in place, manual preserved, backdrop added
+    drap_by_uid = {d.uid: d for d in app.lightshow.draperies}
+    assert "drap-border" in drap_by_uid
+    assert "drap-manual" in drap_by_uid
+    assert len(app.lightshow.draperies) == 3
+    assert drap_by_uid["drap-border"].z_top == pytest.approx(8.5, abs=0.05)
+
+
+def test_mvr_import_file_auto_enables_merge_on_patched_show(
+    tmp_path: pathlib.Path,
+) -> None:
+    """`ImportFile` auto-enables `mvr_merge_by_uuid` on an already-patched show."""
+    from olc.devices.device import Channel, ChannelType, FixtureType, LightingDevice
+    from olc.files.file_type import FileType
+    from olc.files.import_file import ImportFile
+
+    mvr_path = tmp_path / "dummy.mvr"
+    mvr_path.write_bytes(b"")
+
+    app_empty = CoreApplication(settings=None)
+    imp_empty = ImportFile(
+        app_empty.lightshow, mvr_path, FileType.MVR, importation=True
+    )
+    assert imp_empty.actions["mvr_merge_by_uuid"] is False
+
+    app_patched = CoreApplication(settings=None)
+    app_patched.lightshow.patch.devices[1] = LightingDevice(
+        fixture_id=1,
+        label="Face 1",
+        fixture_type=FixtureType.DIMMER,
+        channels=[Channel(ChannelType.INTENSITY, universe=1, address=1)],
+    )
+    imp_patched = ImportFile(
+        app_patched.lightshow, mvr_path, FileType.MVR, importation=True
+    )
+    assert imp_patched.actions["mvr_merge_by_uuid"] is True
+
+
+def test_mvr_smart_merge_registers_new_embedded_gdtf_definitions() -> None:
+    """Smart merge registers unseen embedded GDTF definitions without KeyError."""
+    from olc.devices.device import Channel, ChannelType, FixtureType, LightingDevice
+    from olc.files.mvr.parser import update_mvr_in_lightshow
+
+    app = CoreApplication(settings=None)
+    # Pre-patched channel 80 (no GDTF definition in fixture_library yet)
+    app.lightshow.patch.devices[80] = LightingDevice(
+        fixture_id=80,
+        label="Face 80",
+        fixture_type=FixtureType.DIMMER,
+        channels=[Channel(ChannelType.INTENSITY, universe=1, address=80)],
+        position=(0.0, 0.0, 0.0),
+    )
+
+    summary = update_mvr_in_lightshow(
+        app.lightshow, _SAMPLE_VW_MVR, recenter_xy=False, include_scenery=False
+    )
+    assert summary["updated_by_channel"] == 1
+    assert app.lightshow.fixture_library.get("Custom", "Fresnel 5KW") is not None
+    assert app.lightshow.patch.devices[80].gel == "154"
+    assert app.lightshow.patch.devices[80].label == "Face 80"
