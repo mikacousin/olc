@@ -1722,13 +1722,14 @@ fn draw_annotation_2d(
             } else {
                 ann.text.clone()
             };
-            painter.text(
-                ps + egui::vec2(r * 1.4, -3.0),
-                egui::Align2::LEFT_BOTTOM,
-                lbl,
-                egui::FontId::monospace(10.0),
-                base_col,
+            let galley =
+                painter.layout_no_wrap(lbl, egui::FontId::monospace(10.0), base_col);
+            let box_rect = egui::Rect::from_min_size(
+                ps + egui::vec2(r * 1.3, -galley.size().y - 4.0),
+                galley.size() + egui::vec2(6.0, 3.0),
             );
+            painter.rect_filled(box_rect, 2.5, pal.badge_bg.gamma_multiply(0.88));
+            painter.galley(box_rect.min + egui::vec2(3.0, 1.5), galley, base_col);
         }
         AnnotationKind::CenterLine | AnnotationKind::PlasterLine if ann.points.len() >= 2 => {
             let p0 = to_sc(ann.points[0]);
@@ -1798,7 +1799,17 @@ fn draw_annotation_2d(
         AnnotationKind::Note if !ann.points.is_empty() => {
             let p0 = to_sc(ann.points[0]);
             let lbl = if ann.text.is_empty() { "Note" } else { ann.text.as_str() };
-            painter.text(p0, egui::Align2::LEFT_CENTER, lbl, egui::FontId::proportional(11.5), base_col);
+            let galley = painter.layout_no_wrap(
+                lbl.to_string(),
+                egui::FontId::proportional(11.5),
+                base_col,
+            );
+            let box_rect = egui::Rect::from_min_size(
+                p0 + egui::vec2(-3.0, -galley.size().y * 0.5 - 2.0),
+                galley.size() + egui::vec2(6.0, 4.0),
+            );
+            painter.rect_filled(box_rect, 2.5, pal.badge_bg.gamma_multiply(0.86));
+            painter.galley(box_rect.min + egui::vec2(3.0, 2.0), galley, base_col);
         }
         _ => {}
     }
@@ -3461,7 +3472,7 @@ pub fn show_plan_2d(
         && (settings.show_pipes
             || matches!(
                 settings.tool,
-                PlanTool::Insert | PlanTool::SelectMove | PlanTool::Focus
+                PlanTool::Insert | PlanTool::SelectMove | PlanTool::Focus | PlanTool::Annotate
             ))
     {
         let mut combined: Vec<DetectedPipe> = patch
@@ -3505,6 +3516,123 @@ pub fn show_plan_2d(
     } else {
         None
     };
+
+    let snap_plan_object =
+        |cam: &PlanCamera, screen_pos: egui::Pos2| -> ([f32; 2], Option<f32>, Option<&'static str>) {
+            if !alt_held {
+                // 1. Fixtures (exact center + real Z)
+                if let Some((_, pos3)) =
+                    pick_fixture_at(screen_pos, cam, rect, &snappable_fixtures, proj, 16.0)
+                {
+                    return (proj.project(pos3), Some(pos3[2]), Some("Fixture"));
+                }
+                // 2. Named Focus Points (exact center + Z)
+                if let Some(fp_idx) = pick_focus_point_at(
+                    screen_pos,
+                    cam,
+                    rect,
+                    &interactive_focus_points,
+                    proj,
+                    14.0,
+                ) {
+                    let fp = &interactive_focus_points[fp_idx];
+                    return (proj.project(fp.pos()), Some(fp.z), Some("Focus Pt"));
+                }
+                // 3. Explicit lighting pipes (endpoints, midpoint, or closest point + interpolated Z)
+                let mut best_pipe: Option<([f32; 2], f32, f32)> = None;
+                for p in &snappable_pipes {
+                    let p0 = p.p0();
+                    let p1 = p.p1();
+                    let s0 = cam.world_to_screen(proj.project(p0), rect);
+                    let s1 = cam.world_to_screen(proj.project(p1), rect);
+                    let ab = s1 - s0;
+                    let len_sq = ab.length_sq();
+                    let t = if len_sq < 1e-4 {
+                        0.0
+                    } else {
+                        ((screen_pos - s0).dot(ab) / len_sq).clamp(0.0, 1.0)
+                    };
+                    // Snap cleanly to endpoints or midpoint when close
+                    let t_snap = if t < 0.08 {
+                        0.0
+                    } else if t > 0.92 {
+                        1.0
+                    } else if (t - 0.5).abs() < 0.06 {
+                        0.5
+                    } else {
+                        t
+                    };
+                    let w3 = [
+                        p0[0] + (p1[0] - p0[0]) * t_snap,
+                        p0[1] + (p1[1] - p0[1]) * t_snap,
+                        p0[2] + (p1[2] - p0[2]) * t_snap,
+                    ];
+                    let sp = cam.world_to_screen(proj.project(w3), rect);
+                    let d = (sp - screen_pos).length();
+                    if d <= 14.0 && best_pipe.is_none_or(|(_, _, bd)| d < bd) {
+                        best_pipe = Some((proj.project(w3), w3[2], d));
+                    }
+                }
+                if let Some((uv, z, _)) = best_pipe {
+                    return (uv, Some(z), Some("Pipe"));
+                }
+                // 4. Auto-detected horizontal pipes (Top view)
+                if proj == PlanProjection::Top {
+                    let raw = cam.screen_to_world(screen_pos, rect);
+                    if let Some((_, py, pz)) = snap_to_detected_pipe(raw, &detected_pipes, 0.25) {
+                        return ([raw[0], py], Some(pz), Some("Pipe"));
+                    }
+                }
+                // 5. Parametric draperies (endpoints or segment + trim Z)
+                if proj == PlanProjection::Top {
+                    let mut best_drap: Option<([f32; 2], f32, f32)> = None;
+                    for d in &interactive_draperies {
+                        let p0 = [d.x1, d.y1];
+                        let p1 = [d.x2, d.y2];
+                        let s0 = cam.world_to_screen(p0, rect);
+                        let s1 = cam.world_to_screen(p1, rect);
+                        let ab = s1 - s0;
+                        let len_sq = ab.length_sq();
+                        let t = if len_sq < 1e-4 {
+                            0.0
+                        } else {
+                            ((screen_pos - s0).dot(ab) / len_sq).clamp(0.0, 1.0)
+                        };
+                        let t_snap = if t < 0.08 {
+                            0.0
+                        } else if t > 0.92 {
+                            1.0
+                        } else {
+                            t
+                        };
+                        let uv = [
+                            p0[0] + (p1[0] - p0[0]) * t_snap,
+                            p0[1] + (p1[1] - p0[1]) * t_snap,
+                        ];
+                        let sp = cam.world_to_screen(uv, rect);
+                        let dist = (sp - screen_pos).length();
+                        if dist <= 13.0 && best_drap.is_none_or(|(_, _, bd)| dist < bd) {
+                            best_drap = Some((uv, d.z_top, dist));
+                        }
+                    }
+                    if let Some((uv, z, _)) = best_drap {
+                        return (uv, Some(z), Some("Drapery"));
+                    }
+                }
+                // 6. Stage corners & origin (0, 0) in Top view
+                if proj == PlanProjection::Top && patch.stage.enabled {
+                    let hw = patch.stage.width * 0.5;
+                    let hd = patch.stage.depth * 0.5;
+                    for corner in [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd], [0.0, 0.0]] {
+                        let sp = cam.world_to_screen(corner, rect);
+                        if (sp - screen_pos).length() <= 12.0 {
+                            return (corner, Some(0.0), Some("Stage"));
+                        }
+                    }
+                }
+            }
+            (resolve_point(cam, screen_pos), None, None)
+        };
 
     // Keyboard shortcuts when not editing a text input (Esc clear, Ctrl+A select all, Ctrl+D duplicate, Del remove plot-only)
     if !ui.ctx().egui_wants_keyboard_input() {
@@ -4018,12 +4146,13 @@ pub fn show_plan_2d(
                         }
                     } else if let Some(mut da) = state.dragging_annotation.clone() {
                         if let Some(pos) = response.interact_pointer_pos() {
-                            let cur = resolve_point(camera, pos);
                             match da.handle {
                                 Some(hi) if hi < da.cur_points.len() => {
-                                    da.cur_points[hi] = cur;
+                                    let (snapped_pt, _, _) = snap_plan_object(camera, pos);
+                                    da.cur_points[hi] = snapped_pt;
                                 }
                                 _ => {
+                                    let cur = resolve_point(camera, pos);
                                     let du = cur[0] - da.grab_world[0];
                                     let dv = cur[1] - da.grab_world[1];
                                     da.cur_points = da
@@ -4659,7 +4788,7 @@ pub fn show_plan_2d(
                     }
                 } else if response.clicked_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
-                        let pt = resolve_point(camera, pos);
+                        let (pt, snapped_z, _) = snap_plan_object(camera, pos);
                         if kind.is_multi_point() {
                             state.annotate_points.push(pt);
                         } else {
@@ -4668,7 +4797,7 @@ pub fn show_plan_2d(
                                 let pts = std::mem::take(&mut state.annotate_points);
                                 let elev_z = (kind == viz_core::AnnotationKind::DimElevation
                                     && proj == PlanProjection::Top)
-                                    .then_some(state.annotate_elevation_z);
+                                    .then_some(snapped_z.unwrap_or(state.annotate_elevation_z));
                                 action = Some(PlanAction::InsertAnnotation {
                                     kind,
                                     points: pts,
@@ -5384,51 +5513,6 @@ pub fn show_plan_2d(
         }
     }
 
-    // 2d. Persistent 2D Dimensions, Stage Axes, Reference Markers, Callouts & Notes
-    if !patch.annotations.is_empty() {
-        for ann in &patch.annotations {
-            if !ann.matches_projection(proj_str) {
-                continue;
-            }
-            let a_st = get_layer_state(ann.effective_layer());
-            if !a_st.visible {
-                continue;
-            }
-            let mut eff = ann.clone();
-            if let Some(da) = state
-                .dragging_annotation
-                .as_ref()
-                .filter(|da| da.uid == ann.uid)
-            {
-                eff.points = da.cur_points.clone();
-            }
-            let is_sel = selected_annotation == Some(ann.uid.as_str());
-            draw_annotation_2d(&painter, camera, rect, &eff, proj, is_sel, &pal, a_st.alpha);
-        }
-    }
-    if settings.tool == PlanTool::Annotate {
-        if let Some(hp) = response.hover_pos().filter(|p| rect.contains(*p)) {
-            let cur_pt = resolve_point(camera, hp);
-            let mut preview_pts = state.annotate_points.clone();
-            preview_pts.push(cur_pt);
-            let ghost = viz_core::PlanAnnotation {
-                uid: String::new(),
-                kind: state.annotate_kind,
-                points: preview_pts,
-                offset: state.annotate_offset,
-                diameter: state.annotate_diameter,
-                elevation_z: (state.annotate_kind == viz_core::AnnotationKind::DimElevation
-                    && proj == PlanProjection::Top)
-                    .then_some(state.annotate_elevation_z),
-                text: state.annotate_text.clone(),
-                projection: proj_str.to_string(),
-                color: String::new(),
-                layer: viz_core::LAYER_ANNOTATIONS.to_string(),
-            };
-            draw_annotation_2d(&painter, camera, rect, &ghost, proj, false, &pal, 0.72);
-        }
-    }
-
     // 3. Fixtures: focus lines, 2D symbols, and Vectorworks Label Legend
     let sym_size = (camera.pixels_per_meter * 0.24).clamp(7.0, 22.0);
     let hover_pos = response.hover_pos();
@@ -5846,6 +5930,71 @@ pub fn show_plan_2d(
                         alpha: 1.0,
                     },
                 ));
+            }
+        }
+    }
+
+    // 3b. Persistent 2D Dimensions, Stage Axes, Reference Markers, Callouts & Notes
+    // Drawn AFTER fixtures, pipes, draperies, and scenery so annotations & floating text stay readable.
+    if !patch.annotations.is_empty() {
+        for ann in &patch.annotations {
+            if !ann.matches_projection(proj_str) {
+                continue;
+            }
+            let a_st = get_layer_state(ann.effective_layer());
+            if !a_st.visible {
+                continue;
+            }
+            let mut eff = ann.clone();
+            if let Some(da) = state
+                .dragging_annotation
+                .as_ref()
+                .filter(|da| da.uid == ann.uid)
+            {
+                eff.points = da.cur_points.clone();
+            }
+            let is_sel = selected_annotation == Some(ann.uid.as_str());
+            draw_annotation_2d(&painter, camera, rect, &eff, proj, is_sel, &pal, a_st.alpha);
+        }
+    }
+    if settings.tool == PlanTool::Annotate {
+        if let Some(hp) = response.hover_pos().filter(|p| rect.contains(*p)) {
+            let (cur_pt, snapped_z, snap_tag) = snap_plan_object(camera, hp);
+            let mut preview_pts = state.annotate_points.clone();
+            preview_pts.push(cur_pt);
+            let ghost = viz_core::PlanAnnotation {
+                uid: String::new(),
+                kind: state.annotate_kind,
+                points: preview_pts,
+                offset: state.annotate_offset,
+                diameter: state.annotate_diameter,
+                elevation_z: (state.annotate_kind == viz_core::AnnotationKind::DimElevation
+                    && proj == PlanProjection::Top)
+                    .then_some(snapped_z.unwrap_or(state.annotate_elevation_z)),
+                text: state.annotate_text.clone(),
+                projection: proj_str.to_string(),
+                color: String::new(),
+                layer: viz_core::LAYER_ANNOTATIONS.to_string(),
+            };
+            draw_annotation_2d(&painter, camera, rect, &ghost, proj, false, &pal, 0.85);
+            if let Some(tag) = snap_tag {
+                let sp = camera.world_to_screen(cur_pt, rect);
+                let snap_col = egui::Color32::from_rgb(56, 189, 248);
+                let r = 5.5;
+                painter.add(egui::Shape::closed_line(
+                    vec![
+                        sp + egui::vec2(0.0, -r),
+                        sp + egui::vec2(r, 0.0),
+                        sp + egui::vec2(0.0, r),
+                        sp + egui::vec2(-r, 0.0),
+                    ],
+                    egui::Stroke::new(1.6, snap_col),
+                ));
+                let badge = match snapped_z {
+                    Some(z) => format!("{tag} · Z={z:.2}m"),
+                    None => tag.to_string(),
+                };
+                draw_cursor_hud(&painter, sp + egui::vec2(10.0, 12.0), badge, snap_col, &pal);
             }
         }
     }
