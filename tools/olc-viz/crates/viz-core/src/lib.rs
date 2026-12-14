@@ -219,6 +219,24 @@ pub fn clip_poly_halfplane(poly: &[(f32, f32)], nx: f32, ny: f32, d: f32) -> Vec
     out
 }
 
+/// Compute the focus-dependent central dark spot `(hole_radius, hole_depth)` for a
+/// parabolic low-voltage beamlight (e.g. BT 250W, DN 205, Svoboda).
+///
+/// Near minimum beam angle (`beam_min`, e.g. 6°–7°), the beam is tight with no dark spot (`[0.0, 0.0]`).
+/// As the fixture is flooded toward `beam_max` (e.g. 26°), the central lamp shield casts an
+/// increasingly pronounced dark core (`hole_radius` up to `0.38`, `hole_depth` up to `0.85`).
+pub fn parabolic_beam_hole(beam_angle_deg: f32, beam_min: f32, beam_max: f32) -> [f32; 2] {
+    let span = (beam_max - beam_min).max(1.0);
+    let t = ((beam_angle_deg - beam_min) / span).clamp(0.0, 1.0);
+    if t <= 0.05 {
+        return [0.0, 0.0];
+    }
+    let s = ((t - 0.05) / 0.95).clamp(0.0, 1.0);
+    let hole_radius = 0.08 + 0.30 * s;
+    let hole_depth = 0.85 * s.powf(0.8);
+    [hole_radius, hole_depth]
+}
+
 /// Project a fixture's real 3D beam (including oblique incidence, `beam_ratio`,
 /// `beam_rotation`, 4-blade `shutters`, and `FixtureShape`) onto the horizontal plane `z = plane_z`.
 ///
@@ -408,6 +426,7 @@ pub enum FixtureShape {
     Generic,
     Par64,
     Pinspot,
+    Beamlight,
     Pc,
     Fresnel,
     Profile,
@@ -451,6 +470,16 @@ impl Fixture {
         }
         if has("par 36") || has("par36") || has("pinspot") || m.starts_with("f1") || n.starts_with("f1") || has(" f1") {
             return FixtureShape::Pinspot;
+        }
+        if has("bt 250")
+            || has("bt250")
+            || has("bt-250")
+            || has("beamlight")
+            || has("dn 205")
+            || has("dn205")
+            || has("svoboda")
+        {
+            return FixtureShape::Beamlight;
         }
         if has("par 64") || has("par64") {
             return FixtureShape::Par64;
@@ -561,6 +590,7 @@ impl Fixture {
         match self.shape() {
             FixtureShape::Fogger | FixtureShape::Hazer => 0.0,
             FixtureShape::Pinspot => 500.0,
+            FixtureShape::Beamlight => 9000.0,
             FixtureShape::Pc => {
                 if bs < 0.85 {
                     6500.0
@@ -603,6 +633,24 @@ impl Fixture {
     /// True when this fixture represents a PAR 64 canister (by model or label).
     pub fn is_par64(&self) -> bool {
         self.shape() == FixtureShape::Par64
+    }
+
+    /// True when this fixture is a low-voltage parabolic beamlight (e.g. BT 250W / DN 205 / Svoboda)
+    /// whose central lamp shield produces a focus-dependent dark spot ("tache noire") when flooded.
+    pub fn is_parabolic_beamlight(&self) -> bool {
+        self.shape() == FixtureShape::Beamlight
+    }
+
+    /// Compute the central dark-spot `(hole_radius, hole_depth)` for a parabolic beamlight
+    /// at the given `beam_angle_deg`, both normalized in `[0.0, 1.0]`.
+    /// Returns `[0.0, 0.0]` for non-parabolic fixtures or when focused tightly near minimum beam angle.
+    pub fn parabolic_center_hole(&self, beam_angle_deg: f32) -> [f32; 2] {
+        if !self.is_parabolic_beamlight() {
+            return [0.0, 0.0];
+        }
+        let min_ang = self.beam_angle_min.unwrap_or(6.0);
+        let max_ang = self.beam_angle_max.unwrap_or(26.0);
+        parabolic_beam_hole(beam_angle_deg, min_ang, max_ang)
     }
 
     /// Return the plot-only UID when this fixture has no console channel (`id = "plot:<uid>"`).
@@ -2343,5 +2391,37 @@ mod tests {
         // 4 floor boundary edges + 3 remaining wall boundary edges = 7 edges total
         // (the shared crease at Y=10,Z=0 is kept once; both coplanar diagonals are stripped!)
         assert_eq!(edges.len(), 7);
+    }
+
+    #[test]
+    fn bt_250w_parabolic_center_hole_depends_on_beam_angle() {
+        let bt: Fixture = serde_json::from_str(
+            r#"{"id":"bt1","name":"BT 1","model":"BT 250W","position":{"x":0,"y":0,"z":5},"orientation":{"yaw":0,"pitch":0,"roll":0},"beam_angle":10.0,"beam_angle_min":6.0,"beam_angle_max":26.0}"#,
+        )
+        .unwrap();
+        assert!(bt.is_parabolic_beamlight());
+        assert!((bt.effective_luminous_flux() - 9000.0).abs() < 1e-3);
+
+        // Tight focus (6°-7°): no central dark spot
+        assert_eq!(bt.parabolic_center_hole(6.0), [0.0, 0.0]);
+        assert_eq!(bt.parabolic_center_hole(7.0), [0.0, 0.0]);
+
+        // Mid focus (16°): moderate dark spot
+        let [r_mid, d_mid] = bt.parabolic_center_hole(16.0);
+        assert!(r_mid > 0.15 && r_mid < 0.30, "unexpected mid hole radius: {r_mid}");
+        assert!(d_mid > 0.35 && d_mid < 0.70, "unexpected mid hole depth: {d_mid}");
+
+        // Wide flood (26°): pronounced dark spot
+        let [r_wide, d_wide] = bt.parabolic_center_hole(26.0);
+        assert!((r_wide - 0.38).abs() < 1e-4, "unexpected wide hole radius: {r_wide}");
+        assert!((d_wide - 0.85).abs() < 1e-4, "unexpected wide hole depth: {d_wide}");
+
+        // Non-parabolic fixture: never has a central dark spot
+        let pc: Fixture = serde_json::from_str(
+            r#"{"id":"pc1","name":"PC 1","model":"PC 1kW","position":{"x":0,"y":0,"z":5},"orientation":{"yaw":0,"pitch":0,"roll":0}}"#,
+        )
+        .unwrap();
+        assert!(!pc.is_parabolic_beamlight());
+        assert_eq!(pc.parabolic_center_hole(26.0), [0.0, 0.0]);
     }
 }

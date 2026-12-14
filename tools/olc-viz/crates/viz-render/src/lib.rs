@@ -415,6 +415,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 }
             } else {
                 cone = smoothstep(l.dir_cos_outer.w, l.color_cos_inner.w, cos_theta);
+                if (cone > 0.001 && z_proj > 0.05 && l.shadow_meta.y > 0.01 && l.shadow_meta.z > 0.01) {
+                    let cos_o = clamp(l.dir_cos_outer.w, 0.05, 0.999);
+                    let tan_o = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
+                    let sin_t = sqrt(max(1.0 - z_proj * z_proj, 0.0));
+                    let radial_norm = (sin_t / z_proj) / max(tan_o, 0.01);
+                    let hr = l.shadow_meta.y;
+                    let hd = l.shadow_meta.z;
+                    let hole_mask = mix(1.0 - hd, 1.0, smoothstep(hr * 0.45, hr * 1.15, radial_norm));
+                    cone = cone * hole_mask;
+                }
             }
             let sh = u_shutters[i];
             if (cone > 0.001 && z_proj > 0.05 && (sh.p0.w + sh.p1.w + sh.p2.w + sh.p3.w) > 0.5) {
@@ -653,6 +663,16 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
                 }
             } else {
                 cone = smoothstep(l.dir_cos_outer.w, l.color_cos_inner.w, cos_theta);
+                if (cone > 0.001 && z_proj > 0.05 && l.shadow_meta.y > 0.01 && l.shadow_meta.z > 0.01) {
+                    let cos_o = clamp(l.dir_cos_outer.w, 0.05, 0.999);
+                    let tan_o = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
+                    let sin_t = sqrt(max(1.0 - z_proj * z_proj, 0.0));
+                    let radial_norm = (sin_t / z_proj) / max(tan_o, 0.01);
+                    let hr = l.shadow_meta.y;
+                    let hd = l.shadow_meta.z;
+                    let hole_mask = mix(1.0 - hd, 1.0, smoothstep(hr * 0.45, hr * 1.15, radial_norm));
+                    cone = cone * hole_mask;
+                }
             }
             let sh = u_shutters[i];
             if (cone > 0.001 && z_proj > 0.05 && (sh.p0.w + sh.p1.w + sh.p2.w + sh.p3.w) > 0.5) {
@@ -1199,6 +1219,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             cone = 1.0 - smoothstep(0.64, 1.0, sqrt(eu * eu + ev * ev));
         } else {
             cone = smoothstep(l.dir_cos_outer.w, l.color_cos_inner.w, z_proj);
+            if (cone > 0.002 && l.shadow_meta.y > 0.01 && l.shadow_meta.z > 0.01) {
+                let sin_t = sqrt(max(1.0 - z_proj * z_proj, 0.0));
+                let radial_norm = (sin_t / z_proj) / max(tan_o, 0.01);
+                let hr = l.shadow_meta.y;
+                let hd = l.shadow_meta.z;
+                let hole_mask = mix(1.0 - hd, 1.0, smoothstep(hr * 0.45, hr * 1.15, radial_norm));
+                cone = cone * hole_mask;
+            }
         }
         if (cone <= 0.002) {
             continue;
@@ -3264,7 +3292,7 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                     right_gobo: [right[0], right[1], right[2], gobo_layer1],
                     rot_blur: [rc1, rs1, f.gobo_blur_lod, f.beam_ratio.clamp(1.0, 4.0)],
                     gobo2_rot_layer: [rc2, rs2, gobo_layer2, cyc_flag],
-                    shadow_meta: [shadow_layer, 0.0, 0.0, 0.0],
+                    shadow_meta: [shadow_layer, f.center_hole[0], f.center_hole[1], 0.0],
                 });
                 shutters.push(ShutterGpu {
                     planes: f.shutters.half_planes(),
@@ -4200,6 +4228,7 @@ mod tests {
             color: [1.0, 1.0, 1.0],
             beam_angle_deg: 25.0,
             beam_inner_ratio: 0.4,
+            center_hole: [0.0, 0.0],
             beam_ratio: 1.0,
             beam_rotation_deg: 0.0,
             shutters: viz_core::Shutters::default(),

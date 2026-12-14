@@ -951,6 +951,53 @@ pub(super) fn draw_plan_canvas(
                         fill_col,
                         beam_stroke,
                     ));
+                    // Parabolic beamlight (e.g. BT 250W) focus-dependent central dark spot
+                    let [hole_r, hole_d] = f.parabolic_center_hole(f.beam_angle);
+                    if hole_r > 0.08 && hole_d > 0.05 {
+                        let inv_n = 1.0 / (screen_pts.len() as f32);
+                        let center = screen_pts.iter().fold(egui::Vec2::ZERO, |acc, p| {
+                            acc + egui::vec2(p.x, p.y)
+                        }) * inv_n;
+                        let hole_pts: Vec<egui::Pos2> = screen_pts
+                            .iter()
+                            .map(|p| {
+                                egui::pos2(
+                                    center.x + (p.x - center.x) * hole_r,
+                                    center.y + (p.y - center.y) * hole_r,
+                                )
+                            })
+                            .collect();
+                        let hole_fill_a = (hole_d * (if is_sel { 0.34 } else { 0.22 }) * fix_st.alpha * 255.0) as u8;
+                        let hole_fill = if settings.paper_theme {
+                            egui::Color32::from_rgba_unmultiplied(40, 42, 48, hole_fill_a)
+                        } else {
+                            egui::Color32::from_rgba_unmultiplied(12, 14, 20, hole_fill_a)
+                        };
+                        painter.add(egui::Shape::convex_polygon(
+                            hole_pts.clone(),
+                            hole_fill,
+                            egui::Stroke::NONE,
+                        ));
+                        let hole_stroke = egui::Stroke::new(
+                            if is_sel { 1.1 } else { 0.8 },
+                            egui::Color32::from_rgba_unmultiplied(
+                                base_rgb[0],
+                                base_rgb[1],
+                                base_rgb[2],
+                                (stroke_alpha * 0.75 * 255.0) as u8,
+                            ),
+                        );
+                        for i in 0..hole_pts.len() {
+                            draw_dashed_line(
+                                &painter,
+                                hole_pts[i],
+                                hole_pts[(i + 1) % hole_pts.len()],
+                                hole_stroke,
+                                4.0,
+                                3.0,
+                            );
+                        }
+                    }
                     // Subtle outer cone tangent edges from fixture to footprint silhouette
                     let focus_screen = camera.world_to_screen(proj.project(eff_focus), rect);
                     let axis = focus_screen - fix_screen;

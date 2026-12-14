@@ -183,6 +183,54 @@ pub(super) fn draw_fixture_symbol(
             let f1 = rot_pt(center, [0.58, front_y], angle, s);
             painter.line_segment([f0, f1], bold);
         }
+        FixtureShape::Beamlight => {
+            // Vectorworks-style BT 250W / parabolic beamlight:
+            // wide flared parabolic dish + rear 24V transformer box + front gel frame + central lamp shield
+            let s = size * 1.04;
+            let front_y = 0.56f32;
+            let bowl_rx = 0.78f32;
+            let bowl_ry = 0.88f32;
+            let bowl_cy = front_y;
+            let mut dish = Vec::with_capacity(14);
+            for i in 0..=12 {
+                let theta = std::f32::consts::PI + (i as f32 / 12.0) * std::f32::consts::PI;
+                let px = theta.cos() * bowl_rx;
+                let py = bowl_cy + theta.sin() * bowl_ry;
+                dish.push(rot_pt(center, [px, py], angle, s));
+            }
+            painter.add(egui::Shape::convex_polygon(dish, fill, stroke));
+            // Rear 24V transformer housing
+            let tx = vec![
+                rot_pt(center, [-0.46, -0.78], angle, s),
+                rot_pt(center, [0.46, -0.78], angle, s),
+                rot_pt(center, [0.46, -0.26], angle, s),
+                rot_pt(center, [-0.46, -0.26], angle, s),
+            ];
+            painter.add(egui::Shape::convex_polygon(tx, fill, thin));
+            // Central lamp-shield cap (parabolic secondary reflector that casts the dark spot)
+            let cap_r = 0.22f32;
+            let cap_cy = 0.24f32;
+            let mut cap_prev = rot_pt(center, [-cap_r, cap_cy], angle, s);
+            for i in 1..=6 {
+                let t = i as f32 / 6.0;
+                let theta = std::f32::consts::PI * (1.0 - t);
+                let cur = rot_pt(
+                    center,
+                    [theta.cos() * cap_r, cap_cy + theta.sin() * cap_r * 0.75],
+                    angle,
+                    s,
+                );
+                painter.line_segment([cap_prev, cur], thin);
+                cap_prev = cur;
+            }
+            let stem_a = rot_pt(center, [0.0, -0.26], angle, s);
+            let stem_b = rot_pt(center, [0.0, cap_cy], angle, s);
+            painter.line_segment([stem_a, stem_b], thin);
+            // Front gel-frame bar
+            let f0 = rot_pt(center, [-0.88, front_y + 0.14], angle, s);
+            let f1 = rot_pt(center, [0.88, front_y + 0.14], angle, s);
+            painter.line_segment([f0, f1], bold);
+        }
         FixtureShape::Pc => {
             // USITT/DIN PC (scaled by wattage: 500W / 1kW / 2kW)
             let s = size * body_s;

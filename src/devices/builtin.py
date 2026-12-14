@@ -540,6 +540,14 @@ _THEATRICAL_CONVENTIONALS: dict[str, tuple[float, float, float, float, float, st
         500.0,
         "PAR 36 Pinspot 6V/30W narrow-beam spotlight (6°)",
     ),
+    "BT 250W": (
+        10.0,
+        6.0,
+        26.0,
+        1.0,
+        9000.0,
+        "24V/250W parabolic beamlight (6°–26°, central dark spot when flooded)",
+    ),
     "Blinder 4-Lite": (
         60.0,
         60.0,

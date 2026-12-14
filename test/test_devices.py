@@ -874,6 +874,19 @@ def test_moving_head_builtin_library() -> None:
     assert spot_def.default_mode().footprint() == 8
 
 
+def test_bt_250w_builtin_library() -> None:
+    lib = populate_builtin_library()
+    bt_def = lib.get("Generic", "BT 250W")
+    assert bt_def is not None
+    assert bt_def.fixture_type == FixtureType.DIMMER
+    assert bt_def.default_mode().footprint() == 1
+    assert bt_def.default_beam_angle == pytest.approx(10.0)
+    assert bt_def.beam_angle_min == pytest.approx(6.0)
+    assert bt_def.beam_angle_max == pytest.approx(26.0)
+    assert bt_def.default_beam_ratio == pytest.approx(1.0)
+    assert bt_def.luminous_flux == pytest.approx(9000.0)
+
+
 def test_physical_serialization() -> None:
     fix_def = create_moving_head_definition()
     dev = fix_def.instantiate(

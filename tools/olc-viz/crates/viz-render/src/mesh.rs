@@ -534,6 +534,67 @@ pub fn build_fixtures_mesh_subset(
                 push_box(&mut verts, yoke_m, [0.007, 0.012, 0.085], [-0.066, 0.0, 0.08], body_color, 0.0);
                 push_box(&mut verts, yoke_m, [0.073, 0.012, 0.008], [0.0, 0.0, 0.165], body_color, 0.0);
             }
+            FixtureShape::Beamlight => {
+                // Vectorworks-style BT 250W (24V/250W parabolic beamlight):
+                // wide flared parabolic dish (Ø260mm × L175mm) + central lamp-shield cap +
+                // rear 24V transformer box + front square gel frame + wide vertical U-yoke
+                let (yoke_m, m) =
+                    conventional_yoke_and_head_matrices(f.position, f.direction, f.orientation);
+                // Front parabolic flare (opening Ø260mm at z=-0.095 -> mid Ø205mm at z=0.015)
+                push_cylinder_z(
+                    &mut verts,
+                    m,
+                    -0.095,
+                    0.015,
+                    0.130,
+                    0.102,
+                    18,
+                    body_color,
+                    lens_color,
+                    lens_emissive,
+                );
+                // Rear parabolic taper (mid Ø205mm at z=0.015 -> back Ø116mm at z=0.080)
+                push_cylinder_z(
+                    &mut verts,
+                    m,
+                    0.015,
+                    0.080,
+                    0.102,
+                    0.058,
+                    16,
+                    body_color,
+                    body_color,
+                    0.0,
+                );
+                // Central lamp-shield cap in front of the emissive face (dark cup that causes the center dark spot)
+                let cap_color = [body_color[0] * 0.65, body_color[1] * 0.65, body_color[2] * 0.65];
+                push_cylinder_z(
+                    &mut verts,
+                    m,
+                    -0.108,
+                    -0.090,
+                    0.030,
+                    0.034,
+                    12,
+                    cap_color,
+                    cap_color,
+                    0.0,
+                );
+                // Rear 24V transformer housing
+                push_box(&mut verts, m, [0.068, 0.064, 0.048], [0.0, 0.0, 0.120], body_color, 0.0);
+                // Front square gel-frame holder (270mm × 270mm)
+                let fr = 0.138;
+                let bt = 0.012;
+                let fz = -0.100;
+                push_box(&mut verts, m, [fr, bt, 0.008], [0.0, fr - bt, fz], body_color, 0.0);
+                push_box(&mut verts, m, [fr, bt, 0.008], [0.0, -(fr - bt), fz], body_color, 0.0);
+                push_box(&mut verts, m, [bt, fr, 0.008], [fr - bt, 0.0, fz], body_color, 0.0);
+                push_box(&mut verts, m, [bt, fr, 0.008], [-(fr - bt), 0.0, fz], body_color, 0.0);
+                // Wide vertical U-yoke
+                push_box(&mut verts, yoke_m, [0.010, 0.018, 0.145], [0.146, 0.0, 0.125], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.010, 0.018, 0.145], [-0.146, 0.0, 0.125], body_color, 0.0);
+                push_box(&mut verts, yoke_m, [0.156, 0.018, 0.012], [0.0, 0.0, 0.275], body_color, 0.0);
+            }
             FixtureShape::Pc => {
                 // Pro 3D PC theatrical box (scaled for 500W / 1kW / 2kW) + top vent hood + vertical yoke + gel frame + convex lens
                 let (bs, _) = f.physical_scale;
@@ -1189,6 +1250,7 @@ mod tests {
             color: [1.0, 0.5, 0.25],
             beam_angle_deg: 25.0,
             beam_inner_ratio: 0.32,
+            center_hole: [0.0, 0.0],
             beam_ratio: 1.0,
             beam_rotation_deg: 0.0,
             shutters: Default::default(),
@@ -1402,6 +1464,7 @@ mod tests {
 
         for shape in [
             FixtureShape::Pinspot,
+            FixtureShape::Beamlight,
             FixtureShape::Pc,
             FixtureShape::Fresnel,
             FixtureShape::Profile,

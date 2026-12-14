@@ -39,6 +39,8 @@ pub struct ResolvedFixture {
     pub beam_angle_deg: f32,
     /// Inner-to-outer cone half-angle ratio (`0.32` sharp default, down to `0.03` for heavy frost).
     pub beam_inner_ratio: f32,
+    /// Parabolic beamlight central dark spot `(hole_radius, hole_depth)` in `[0.0, 1.0]`.
+    pub center_hole: [f32; 2],
     pub beam_ratio: f32,
     pub beam_rotation_deg: f32,
     pub shutters: Shutters,
@@ -651,8 +653,10 @@ fn evaluate_one(
     };
     let intensity = if is_atmo { 0.0 } else { intensity };
     let luminous_flux = f.effective_luminous_flux();
+    let [hole_r, mut hole_d] = f.parabolic_center_hole(beam_angle_deg);
     let (beam_angle_deg, beam_inner_ratio, gobo_blur_lod, beam_ratio) =
         if let Some(diff) = gel_stack.diffusion {
+            hole_d *= (1.0 - 0.75 * diff.softness).clamp(0.15, 1.0);
             (
                 (beam_angle_deg + diff.spread_deg).clamp(2.0, 120.0),
                 (0.32 * (1.0 - 0.88 * diff.softness)).clamp(0.03, 0.32),
@@ -691,6 +695,7 @@ fn evaluate_one(
         color,
         beam_angle_deg,
         beam_inner_ratio,
+        center_hole: [hole_r, hole_d],
         beam_ratio,
         beam_rotation_deg: f.beam_rotation,
         shutters: f.shutters,

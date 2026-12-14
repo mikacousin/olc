@@ -689,6 +689,49 @@ fn draw_symbol<C: VectorCanvas>(
             );
             canvas.local_line(-s * 0.58, front_y, s * 0.58, front_y, "#1c1e24", 0.45);
         }
+        FixtureShape::Beamlight => {
+            // Vectorworks-style BT 250W / parabolic beamlight
+            let s = r * 1.04;
+            let front_y = s * 0.56;
+            let bowl_rx = s * 0.78;
+            let bowl_ry = s * 0.88;
+            let mut dish = Vec::with_capacity(13);
+            for i in 0..=12 {
+                let theta = std::f32::consts::PI + (i as f32 / 12.0) * std::f32::consts::PI;
+                dish.push((theta.cos() * bowl_rx, front_y + theta.sin() * bowl_ry));
+            }
+            canvas.polygon(&dish, Some(fill), Some(("#1c1e24", 0.35)), true);
+            // Rear 24V transformer box
+            canvas.local_rect(
+                -s * 0.46,
+                -s * 0.78,
+                s * 0.92,
+                s * 0.52,
+                Some(fill),
+                Some(("#1c1e24", 0.24)),
+            );
+            // Central lamp-shield cap + stem
+            let cap_r = s * 0.22;
+            let cap_cy = s * 0.24;
+            let mut prev = (-cap_r, cap_cy);
+            for i in 1..=6 {
+                let t = i as f32 / 6.0;
+                let theta = std::f32::consts::PI * (1.0 - t);
+                let cur = (theta.cos() * cap_r, cap_cy + theta.sin() * cap_r * 0.75);
+                canvas.local_line(prev.0, prev.1, cur.0, cur.1, "#1c1e24", 0.24);
+                prev = cur;
+            }
+            canvas.local_line(0.0, -s * 0.26, 0.0, cap_cy, "#1c1e24", 0.22);
+            // Front gel-frame bar
+            canvas.local_line(
+                -s * 0.88,
+                front_y + s * 0.14,
+                s * 0.88,
+                front_y + s * 0.14,
+                "#1c1e24",
+                0.45,
+            );
+        }
         FixtureShape::Pc => {
             let s = r * body_s;
             canvas.polygon(
@@ -2799,6 +2842,7 @@ mod tests {
             ("Profile 713SX", FixtureType::Dimmer, FixtureShape::Profile),
             ("Profile 714SX", FixtureType::Dimmer, FixtureShape::Profile),
             ("F1 (PAR 36)", FixtureType::Dimmer, FixtureShape::Pinspot),
+            ("BT 250W", FixtureType::Dimmer, FixtureShape::Beamlight),
             ("Blinder 4-Lite", FixtureType::Dimmer, FixtureShape::Blinder4),
             ("LED Bar RGBW", FixtureType::LedPar, FixtureShape::LedBar),
             ("Strobe", FixtureType::Strobe, FixtureShape::Strobe),

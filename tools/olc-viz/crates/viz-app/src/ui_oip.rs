@@ -2942,6 +2942,7 @@ pub(crate) fn beam_angle_bounds(f: &viz_core::Fixture) -> (f32, f32, bool) {
         | FixtureShape::Fogger
         | FixtureShape::Hazer => (f.beam_angle, f.beam_angle, true),
         FixtureShape::Pc => (10.0, 55.0, false),
+        FixtureShape::Beamlight => (6.0, 26.0, false),
         FixtureShape::Fresnel => (12.0, 60.0, false),
         FixtureShape::Profile => (16.0, 35.0, false),
         _ => (5.0, 90.0, false),
