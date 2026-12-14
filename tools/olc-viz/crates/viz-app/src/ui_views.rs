@@ -575,6 +575,7 @@ impl VizApp {
         if let Some(action) = plan_action {
             match action {
                 PlanAction::SetPositions { updates, commit } => {
+                    self.source.apply_fixture_positions_local(&updates);
                     for (fixture_id, position) in updates {
                         if let Some(f) = patch.fixtures.iter().find(|f| f.id == fixture_id).cloned()
                         {
@@ -592,6 +593,7 @@ impl VizApp {
                     }
                 }
                 PlanAction::SetFocus { updates, commit } => {
+                    self.source.apply_fixture_focus_local(&updates);
                     self.send_focus_batch(&patch, &updates, commit);
                 }
                 PlanAction::InsertFixture {

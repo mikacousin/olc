@@ -476,6 +476,40 @@ impl SharedState {
         }
     }
 
+    /// Optimistically update fixture 3D positions in the local cached `Patch`
+    /// so drag-drop never snaps back while waiting for the async ZMQ snapshot.
+    pub fn apply_fixture_positions_local(&self, updates: &[(String, [f32; 3])]) {
+        if updates.is_empty() {
+            return;
+        }
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            for (fid, pos) in updates {
+                if let Some(f) = next.fixtures.iter_mut().find(|f| &f.id == fid) {
+                    f.position = viz_core::Vec3::new(pos[0], pos[1], pos[2]);
+                }
+            }
+            s.patch = Arc::new(next);
+        }
+    }
+
+    /// Optimistically update fixture focus points in the local cached `Patch`.
+    pub fn apply_fixture_focus_local(&self, updates: &[(String, [f32; 3])]) {
+        if updates.is_empty() {
+            return;
+        }
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            for (fid, fp) in updates {
+                if let Some(f) = next.fixtures.iter_mut().find(|f| &f.id == fid) {
+                    f.focus_point = viz_core::Vec3::new(fp[0], fp[1], fp[2]);
+                    f.focus_point_uid.clear();
+                }
+            }
+            s.patch = Arc::new(next);
+        }
+    }
+
     /// Optimistically upsert a plan layer in the local cached `Patch`.
     pub fn apply_layer_local(&self, layer: viz_core::PlanLayer) {
         if let Ok(mut s) = self.0.write() {
