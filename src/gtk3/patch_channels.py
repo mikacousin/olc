@@ -395,12 +395,18 @@ class PatchChannelsTab(Gtk.Box):
         self.devices_treeview.grab_focus()
 
     def populate_devices_store(self, restore_index: Optional[int] = None) -> None:
-        """Populate the devices ListStore according to sort_mode and scope_mode."""
+        """Populate devices ListStore while preserving scroll and multi-selection."""
         prev_idx = restore_index
         if prev_idx is None:
             curr_path, _ = self.devices_treeview.get_cursor()
             if curr_path is not None:
                 prev_idx = curr_path.get_indices()[0]
+
+        saved_selected_ids = (
+            set(self.get_selected_device_ids()) if restore_index is None else set()
+        )
+        vadj = self.devices_treeview.get_vadjustment()
+        saved_scroll = vadj.get_value() if vadj is not None else None
 
         self.devices_treeview.set_model(None)
         try:
@@ -415,13 +421,55 @@ class PatchChannelsTab(Gtk.Box):
         finally:
             self.devices_treeview.set_model(self.devices_store)
 
-        if len(self.devices_store) > 0:
+        if len(self.devices_store) == 0:
+            return
+
+        if restore_index is not None:
+            target_idx = restore_index if restore_index < len(self.devices_store) else 0
+            self.select_row_index(target_idx)
+            return
+
+        # Restore cursor and multi-selection without forcing a scroll jump
+        selection = self.devices_treeview.get_selection()
+        restored_paths: list[Gtk.TreePath] = []
+        if saved_selected_ids:
+            for row_idx in range(len(self.devices_store)):
+                row = self.devices_store[row_idx]
+                if bool(row[COL_IS_PATCHED]) and int(row[COL_RAW_ID]) in (
+                    saved_selected_ids
+                ):
+                    restored_paths.append(Gtk.TreePath.new_from_indices([row_idx]))
+
+        if restored_paths:
+            cursor_path = (
+                Gtk.TreePath.new_from_indices([prev_idx])
+                if (prev_idx is not None and prev_idx < len(self.devices_store))
+                else restored_paths[0]
+            )
+            self.devices_treeview.set_cursor(cursor_path, None, False)
+            selection.unselect_all()
+            for p in restored_paths:
+                selection.select_path(p)
+        else:
             target_idx = (
                 prev_idx
                 if (prev_idx is not None and prev_idx < len(self.devices_store))
                 else 0
             )
-            self.select_row_index(target_idx)
+            self.devices_treeview.set_cursor(
+                Gtk.TreePath.new_from_indices([target_idx]), None, False
+            )
+
+        if vadj is not None and saved_scroll is not None:
+            scroll_val = saved_scroll
+
+            def _restore_scroll() -> bool:
+                max_val = max(0.0, vadj.get_upper() - vadj.get_page_size())
+                vadj.set_value(min(scroll_val, max_val))
+                return False
+
+            _restore_scroll()
+            GLib.idle_add(_restore_scroll)
 
     @staticmethod
     def _gel_swatch_data_func(
@@ -1423,7 +1471,7 @@ class PatchChannelsTab(Gtk.Box):
             "Sort by Addresses" if is_phys else "Sort by Channels"
         )
         self._reorder_columns_for_mode(mode)
-        self.populate_devices_store()
+        self.populate_devices_store(restore_index=0)
 
     def toggle_sort_mode(self) -> str:
         """Toggle between logical and physical sort modes and return the new mode."""
@@ -1440,7 +1488,7 @@ class PatchChannelsTab(Gtk.Box):
         if self.scope_toggle_btn.get_active() != is_all:
             self.scope_toggle_btn.set_active(is_all)
         self.scope_toggle_btn.set_label("Show All" if is_all else "Patched only")
-        self.populate_devices_store()
+        self.populate_devices_store(restore_index=0)
 
     def toggle_scope_mode(self) -> str:
         """Toggle between patched and all scope modes and return the new mode."""
