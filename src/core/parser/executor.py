@@ -89,6 +89,8 @@ from olc.core.parser.ast_nodes import (
     SequenceControlCommandNode,
     SneakCommandNode,
     StopEffectCommandNode,
+    TargetedCueIntensityCommandNode,
+    TargetedIndependentIntensityCommandNode,
     UnblockCueCommandNode,
     UnpatchCommandNode,
     UpdateCueCommandNode,
@@ -209,6 +211,30 @@ class CommandExecutor:
 
         if isinstance(node, LabelIndependentCommandNode):
             return self._execute_label_independent(node)
+
+        if isinstance(node, TargetedCueIntensityCommandNode):
+            channels = self.resolve_selection(node.selection)
+            if not channels:
+                return CommandResult(False, "No channels selected")
+            return self._apply_blind_cue_intensity(
+                sequence_id=node.sequence_id,
+                cue_id=node.cue_id,
+                step_index=None,
+                channels=channels,
+                level=node.level,
+                is_relative=node.is_relative,
+            )
+
+        if isinstance(node, TargetedIndependentIntensityCommandNode):
+            channels = self.resolve_selection(node.selection)
+            if not channels:
+                return CommandResult(False, "No channels selected")
+            return self._apply_blind_independent_intensity(
+                number=node.number,
+                channels=channels,
+                level=node.level,
+                is_relative=node.is_relative,
+            )
 
         if isinstance(node, HomeCommandNode):
             return self._execute_home(node)
@@ -505,6 +531,32 @@ class CommandExecutor:
         if not channels:
             return CommandResult(False, "No channels selected")
 
+        ctx = getattr(self.app, "edit_context", None)
+        if ctx is not None and not ctx.is_live:
+            if ctx.mode == "blind_cue":
+                return self._apply_blind_cue_intensity(
+                    sequence_id=ctx.sequence_id,
+                    cue_id=ctx.cue_number,
+                    step_index=ctx.step_index,
+                    channels=channels,
+                    level=node.level,
+                    is_relative=node.is_relative,
+                )
+            if ctx.mode == "blind_independent":
+                if ctx.independent_number is None:
+                    return CommandResult(False, "No Independent selected.")
+                return self._apply_blind_independent_intensity(
+                    number=ctx.independent_number,
+                    channels=channels,
+                    level=node.level,
+                    is_relative=node.is_relative,
+                )
+            return CommandResult(
+                False,
+                "Cannot edit levels in this view (switch to Live, Sequences, "
+                "or Independents).",
+            )
+
         backend = getattr(self.app, "backend", None)
         levels_dict: dict[int, float] = {}
 
@@ -580,6 +632,35 @@ class CommandExecutor:
 
         if not channels:
             return CommandResult(False, "No channels selected")
+
+        ctx = getattr(self.app, "edit_context", None)
+        if ctx is not None and not ctx.is_live:
+            if ctx.mode == "blind_cue":
+                if node.intensity_level is not None:
+                    self._apply_blind_cue_intensity(
+                        sequence_id=ctx.sequence_id,
+                        cue_id=ctx.cue_number,
+                        step_index=ctx.step_index,
+                        channels=channels,
+                        level=node.intensity_level,
+                        is_relative=node.is_intensity_relative,
+                    )
+                if node.attributes:
+                    return self._apply_blind_cue_attributes(
+                        sequence_id=ctx.sequence_id,
+                        cue_id=ctx.cue_number,
+                        step_index=ctx.step_index,
+                        channels=channels,
+                        attributes=node.attributes,
+                    )
+                return CommandResult(
+                    True, f"Updated {len(channels)} channel(s) in Blind Cue"
+                )
+            return CommandResult(
+                False,
+                "Cannot edit fixture attributes in this view (switch to Live "
+                "or Sequences).",
+            )
 
         # Apply intensity first if specified
         if node.intensity_level is not None:
@@ -2686,3 +2767,182 @@ class CommandExecutor:
             self.app.emit("independent.text_changed", node.number, node.label)
 
         return CommandResult(True, f'Labeled Independent {node.number} "{node.label}"')
+
+    def _apply_blind_cue_intensity(  # pylint: disable=too-many-arguments,too-many-locals
+        self,
+        *,
+        sequence_id: int,
+        cue_id: float | None,
+        step_index: int | None,
+        channels: list[int],
+        level: float,
+        is_relative: bool,
+    ) -> CommandResult:
+        """Edit channel intensity directly in a Cue without touching Live DMX."""
+        lightshow = getattr(self.app, "lightshow", None)
+        if lightshow is None:
+            return CommandResult(False, "No active lightshow.")
+
+        target_seq = self._get_target_sequence(lightshow, sequence_id)
+        if target_seq is None:
+            return CommandResult(False, f"Sequence {sequence_id} not found.")
+
+        resolved_idx = (
+            self._find_step_index_for_cue(target_seq, cue_id)
+            if cue_id is not None
+            else step_index
+        )
+        if resolved_idx is None or not 0 <= resolved_idx < len(target_seq.steps):
+            return CommandResult(False, "No Cue selected for Blind editing.")
+
+        step_obj = target_seq.steps[resolved_idx]
+        cue = step_obj.cue
+        if cue is None:
+            return CommandResult(False, "Selected step has no Cue.")
+
+        tracking_mode = bool(getattr(target_seq, "tracking_mode", False))
+        new_channels = dict(cue.channels)
+        for ch in channels:
+            if is_relative:
+                curr_raw = float(new_channels.get(ch, 0.0))
+                new_pct = max(0.0, min(100.0, curr_raw * 100.0 + level))
+                target_lvl = new_pct / 100.0
+            else:
+                target_lvl = max(0.0, min(1.0, level / 100.0))
+
+            if target_lvl <= 0.0 and not tracking_mode:
+                new_channels.pop(ch, None)
+            else:
+                new_channels[ch] = target_lvl
+
+        registry = self._get_registry()
+        if registry is not None and "cue.update" in getattr(
+            registry, "_action_classes", {}
+        ):
+            registry.execute("cue.update", cue.number, cue.sequence, new_channels)
+        else:
+            cue.channels = new_channels
+            target_seq.update_channels()
+            lightshow.set_modified()
+            self.app.emit("cue.updated", sequence_id, cue.number)
+
+        lbl = self._format_cue_label(sequence_id, cue.number)
+        return CommandResult(
+            True,
+            f"Blind {lbl}: set {len(channels)} channel(s) to {level:.1f}%",
+            affected_channels=channels,
+        )
+
+    def _apply_blind_cue_attributes(  # pylint: disable=too-many-arguments,too-many-locals
+        self,
+        *,
+        sequence_id: int,
+        cue_id: float | None,
+        step_index: int | None,
+        channels: list[int],
+        attributes: dict[str, typing.Any],
+    ) -> CommandResult:
+        """Edit fixture attributes directly in a Cue without touching Live DMX."""
+        lightshow = getattr(self.app, "lightshow", None)
+        if lightshow is None:
+            return CommandResult(False, "No active lightshow.")
+
+        target_seq = self._get_target_sequence(lightshow, sequence_id)
+        if target_seq is None:
+            return CommandResult(False, f"Sequence {sequence_id} not found.")
+
+        resolved_idx = (
+            self._find_step_index_for_cue(target_seq, cue_id)
+            if cue_id is not None
+            else step_index
+        )
+        if resolved_idx is None or not 0 <= resolved_idx < len(target_seq.steps):
+            return CommandResult(False, "No Cue selected for Blind editing.")
+
+        cue = target_seq.steps[resolved_idx].cue
+        if cue is None:
+            return CommandResult(False, "Selected step has no Cue.")
+
+        new_dev_vals = {
+            int(dev_id): dict(vals) for dev_id, vals in cue.device_values.items()
+        }
+        for ch in channels:
+            ch_dict = new_dev_vals.setdefault(int(ch), {})
+            for attr_name, attr_val in attributes.items():
+                ch_dict[str(attr_name)] = attr_val
+
+        registry = self._get_registry()
+        if registry is not None and "cue.update" in getattr(
+            registry, "_action_classes", {}
+        ):
+            registry.execute(
+                "cue.update",
+                cue.number,
+                cue.sequence,
+                dict(cue.channels),
+                device_values=new_dev_vals,
+            )
+        else:
+            cue.device_values = new_dev_vals
+            target_seq.update_channels()
+            lightshow.set_modified()
+            self.app.emit("cue.updated", sequence_id, cue.number)
+
+        lbl = self._format_cue_label(sequence_id, cue.number)
+        return CommandResult(
+            True,
+            f"Blind {lbl}: updated attributes on {len(channels)} channel(s)",
+            affected_channels=channels,
+        )
+
+    def _apply_blind_independent_intensity(
+        self,
+        *,
+        number: int,
+        channels: list[int],
+        level: float,
+        is_relative: bool,
+    ) -> CommandResult:
+        """Edit channel intensity directly in an Independent without touching Live."""
+        lightshow = getattr(self.app, "lightshow", None)
+        if lightshow is None:
+            return CommandResult(False, "No active lightshow.")
+        independents = getattr(lightshow, "independents", None)
+        if independents is None or not 1 <= number <= len(independents.independents):
+            return CommandResult(False, f"Independent {number} does not exist.")
+
+        inde = independents.independents[number - 1]
+        new_levels: dict[int, float] = {
+            int(ch): float(lvl) for ch, lvl in inde.levels.items()
+        }
+        for ch in channels:
+            if is_relative:
+                curr_raw = float(new_levels.get(ch, 0.0))
+                new_pct = max(0.0, min(100.0, curr_raw * 100.0 + level))
+                target_lvl = new_pct / 100.0
+            else:
+                target_lvl = max(0.0, min(1.0, level / 100.0))
+
+            if target_lvl <= 0.0:
+                new_levels.pop(ch, None)
+            else:
+                new_levels[ch] = target_lvl
+
+        registry = self._get_registry()
+        if registry is not None and "independent.update_channels" in getattr(
+            registry, "_action_classes", {}
+        ):
+            registry.execute("independent.update_channels", number, new_levels)
+        else:
+            inde.set_levels(new_levels)
+            independents.update_channels()
+            inde.update_dmx()
+            lightshow.set_modified()
+            self.app.emit("independent.channels_changed", number)
+
+        return CommandResult(
+            True,
+            f"Blind Independent {number}: set {len(channels)} channel(s) "
+            f"to {level:.1f}%",
+            affected_channels=channels,
+        )

@@ -966,3 +966,42 @@ def test_parser_cue_timing_wait_label_and_independent_commands() -> None:
     # Out-of-range Independent number fails cleanly
     with pytest.raises(CommandSyntaxError):
         parser.parse("INDEPENDENT 10 AT 50")
+
+
+def test_parser_targeted_cue_and_independent_channel_intensity() -> None:
+    """Verify CUE <n> CHAN ... AT ... and INDEPENDENT <n> CHAN ... AT ... parsing."""
+    from olc.core.parser.ast_nodes import (
+        TargetedCueIntensityCommandNode,
+        TargetedIndependentIntensityCommandNode,
+    )
+
+    parser = CommandParser()
+
+    tc1 = parser.parse("CUE 12 CHAN 1 THRU 4 AT 50")
+    assert isinstance(tc1, TargetedCueIntensityCommandNode)
+    assert tc1.sequence_id == 1
+    assert tc1.cue_id == 12.0
+    assert tc1.level == 50.0
+    assert tc1.is_relative is False
+
+    tc2 = parser.parse("SEQ 2 CUE 5 CHAN 1 OUT")
+    assert isinstance(tc2, TargetedCueIntensityCommandNode)
+    assert tc2.sequence_id == 2
+    assert tc2.cue_id == 5.0
+    assert tc2.level == 0.0
+
+    tc3 = parser.parse("CUE 12 CHAN 3 AT +10")
+    assert isinstance(tc3, TargetedCueIntensityCommandNode)
+    assert tc3.level == 10.0
+    assert tc3.is_relative is True
+
+    ti1 = parser.parse("INDEPENDENT 1 CHAN 1 THRU 4 AT 80")
+    assert isinstance(ti1, TargetedIndependentIntensityCommandNode)
+    assert ti1.number == 1
+    assert ti1.level == 80.0
+    assert ti1.is_relative is False
+
+    ti2 = parser.parse("INDE 2 GROUP 1 FULL")
+    assert isinstance(ti2, TargetedIndependentIntensityCommandNode)
+    assert ti2.number == 2
+    assert ti2.level == 100.0

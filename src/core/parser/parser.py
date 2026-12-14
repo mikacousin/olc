@@ -68,6 +68,8 @@ from olc.core.parser.ast_nodes import (
     SequenceControlCommandNode,
     SneakCommandNode,
     StopEffectCommandNode,
+    TargetedCueIntensityCommandNode,
+    TargetedIndependentIntensityCommandNode,
     UnblockCueCommandNode,
     UnpatchCommandNode,
     UpdateCueCommandNode,
@@ -749,12 +751,38 @@ class CommandParser:
                 number=indes[0], label=" ".join(parts_txt).strip()
             )
 
+        if self._peek_is(TokenType.CHANNEL, TokenType.GROUP, TokenType.ALL):
+            if len(indes) != 1:
+                raise CommandSyntaxError(
+                    "Targeted channel edit requires a single independent number (1-9)",
+                    tok.position,
+                    tok,
+                )
+            sel = self._parse_selection()
+            level, is_rel = self._parse_targeted_intensity_clause()
+            return TargetedIndependentIntensityCommandNode(
+                number=indes[0],
+                selection=sel,
+                level=level,
+                is_relative=is_rel,
+            )
+
         peek_tok = self.peek()
         raise CommandSyntaxError(
-            "Expected SNEAK, AT, FULL, OUT, RECORD, UPDATE, or LABEL after INDEPENDENT",
+            "Expected SNEAK, AT, FULL, OUT, RECORD, UPDATE, LABEL, or CHANNEL "
+            "after INDEPENDENT",
             peek_tok.position,
             peek_tok,
         )
+
+    def _parse_targeted_intensity_clause(self) -> tuple[float, bool]:
+        """Parse `AT <lvl|FULL|OUT|+d|-d>` or direct `FULL` / `OUT`."""
+        if self.match(TokenType.FULL):
+            return (100.0, False)
+        if self.match(TokenType.OUT):
+            return (0.0, False)
+        self.expect(TokenType.AT, "Expected AT, FULL, or OUT after channel selection")
+        return self._parse_intensity_value()
 
     # --- Cue Commands ---
 
@@ -815,6 +843,16 @@ class CommandParser:
                 )
                 fade_time = float(tok_time.value)
             return GotoCueCommandNode(cue_id=cue_id, time=fade_time, sequence_id=seq_id)
+        if self._peek_is(TokenType.CHANNEL, TokenType.GROUP, TokenType.ALL):
+            sel = self._parse_selection()
+            level, is_rel = self._parse_targeted_intensity_clause()
+            return TargetedCueIntensityCommandNode(
+                cue_id=cue_id,
+                sequence_id=seq_id,
+                selection=sel,
+                level=level,
+                is_relative=is_rel,
+            )
         if self._peek_is(
             TokenType.TIME, TokenType.DELAY, TokenType.WAIT, TokenType.LABEL
         ):

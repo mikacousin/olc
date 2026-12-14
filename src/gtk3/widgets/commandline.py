@@ -98,6 +98,40 @@ class CommandLineWidget:
         self.app.core.subscribe("commandline.error", self.on_error)
         self.app.core.subscribe("commandline.executed", self.on_executed)
         self.app.core.subscribe("commandline.suggestions", self.on_suggestions)
+        self.app.core.subscribe("edit_context.changed", self._on_edit_context_changed)
+        self._apply_edit_context(getattr(self.app.core, "edit_context", None))
+
+    def _on_edit_context_changed(self, context: object) -> None:
+        """Update prompt badge on the GTK main loop when edit context changes."""
+        GLib.idle_add(self._apply_edit_context, context)
+
+    def _apply_edit_context(self, context: object) -> bool:
+        """Render the Live/Blind prompt badge from *context*."""
+        curr_text = self.app.core.commandline.get_string()
+        self._render_prompt(curr_text, context=context)
+        return False
+
+    def _render_prompt(self, text: str, context: object | None = None) -> None:
+        """Render the dynamic context prompt badge (with optional [ABC] indicator)."""
+        ctx = (
+            context
+            if context is not None
+            else getattr(self.app.core, "edit_context", None)
+        )
+        if ctx is not None and hasattr(ctx, "format_badge"):
+            label_txt, color_hex = typing.cast(typing.Any, ctx).format_badge()
+        else:
+            label_txt, color_hex = "Live", "#FFD54F"
+        if is_commandline_text_mode(text):
+            escaped = html.escape(f"{label_txt} [ABC] > ")
+            self.prompt_label.set_markup(
+                f'<span foreground="#81D4FA" weight="bold">{escaped}</span>'
+            )
+        else:
+            escaped = html.escape(f"{label_txt} > ")
+            self.prompt_label.set_markup(
+                f'<span foreground="{color_hex}" weight="bold">{escaped}</span>'
+            )
         self.app.core.subscribe("park.changed", self.on_park_changed)
 
         register_system_font_listener(
@@ -183,14 +217,7 @@ class CommandLineWidget:
 
     def _render_text(self, text: str) -> None:
         """Render command line text with syntax highlighting and trailing cursor."""
-        if is_commandline_text_mode(text):
-            self.prompt_label.set_markup(
-                '<span foreground="#81D4FA" weight="bold">Live [ABC] &gt; </span>'
-            )
-        else:
-            self.prompt_label.set_markup(
-                '<span foreground="#FFD54F" weight="bold">Live &gt; </span>'
-            )
+        self._render_prompt(text)
         cursor = '<span foreground="#888888">_</span>'
         family = get_system_font_family()
         font_family = f"{family}, monospace"

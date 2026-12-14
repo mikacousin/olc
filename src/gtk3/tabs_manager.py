@@ -127,6 +127,8 @@ class Tabs:
                 page = parent.page_num(tab)
                 parent.set_current_page(page)
                 parent.grab_focus()
+                if hasattr(self.window, "sync_edit_context"):
+                    self.window.sync_edit_context()
             return
 
         if tab_name not in self.tabs:
@@ -167,6 +169,8 @@ class Tabs:
             active_tab.grab_focus()
         else:
             notebook.grab_focus()
+        if hasattr(self.window, "sync_edit_context"):
+            self.window.sync_edit_context()
 
     def close(self, tab_name: str) -> None:
         """Close tab by executing Core Action.
@@ -207,6 +211,8 @@ class Tabs:
             if hasattr(tab, "destroy") and callable(tab.destroy):
                 tab.destroy()
             self.tabs[tab_name] = None
+            if self.window is not None and hasattr(self.window, "sync_edit_context"):
+                self.window.sync_edit_context()
 
     def move(self, tab_name: str, _from_nb: str, to_nb: str, new_index: int) -> None:
         """Physically move the tab widget between or within notebooks.

@@ -83,6 +83,11 @@ class VirtualConsoleWindow(Gtk.Window):
         self.header.props.title = "Virtual Console"
         self.set_titlebar(self.header)
 
+        self.edit_context_label = Gtk.Label()
+        self.header.pack_start(self.edit_context_label)
+        self.app.core.subscribe("edit_context.changed", self._on_edit_context_changed)
+        self._apply_edit_context(getattr(self.app.core, "edit_context", None))
+
         # Blackout toggle button
         self.blackout = Gtk.ToggleButton(label="BLACKOUT")
         self.blackout.get_style_context().add_class("olc-blackout-toggle")
@@ -2051,6 +2056,18 @@ class VirtualConsoleWindow(Gtk.Window):
         """
         if self.is_learning_midi:
             return
+        ctx = getattr(self.app.core, "edit_context", None)
+        if self.app.tabs and ctx is not None:
+            if ctx.mode == "blind_cue" and self.app.tabs.tabs.get("sequences"):
+                seq_cv = getattr(self.app.tabs.tabs["sequences"], "channels_view", None)
+                if seq_cv and hasattr(seq_cv, "wheel_level"):
+                    typing.cast(typing.Any, seq_cv).wheel_level(step, direction)
+                    return
+            if ctx.mode == "blind_independent" and self.app.tabs.tabs.get("indes"):
+                inde_cv = getattr(self.app.tabs.tabs["indes"], "channels_view", None)
+                if inde_cv and hasattr(inde_cv, "wheel_level"):
+                    typing.cast(typing.Any, inde_cv).wheel_level(step, direction)
+                    return
         child = self.app.window.get_active_tab() if self.app.window else None
         if self.app.tabs and child in (
             self.app.tabs.tabs["indes"],
@@ -2063,6 +2080,21 @@ class VirtualConsoleWindow(Gtk.Window):
                 return
         dir_val = 1 if direction == Gdk.ScrollDirection.UP else -1
         self.app.core.action_registry.execute("channel.wheel_adjust", step, dir_val)
+
+    def _on_edit_context_changed(self, context: object) -> None:
+        """Schedule Virtual Console header badge update on the GTK main loop."""
+        GLib.idle_add(self._apply_edit_context, context)
+
+    def _apply_edit_context(self, context: object) -> bool:
+        """Render the Live/Blind badge in the Virtual Console HeaderBar."""
+        if context is not None and hasattr(context, "format_badge"):
+            label_txt, color_hex = typing.cast(typing.Any, context).format_badge()
+        else:
+            label_txt, color_hex = "Live", "#FFD54F"
+        self.edit_context_label.set_markup(
+            f'<span foreground="{color_hex}" weight="bold">{label_txt}</span>'
+        )
+        return False
 
     def _inde_clicked(self, widget: KnobWidget | ToggleWidget) -> None:
         """Independent clicked

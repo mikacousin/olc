@@ -856,6 +856,8 @@ class SequenceTab(Gtk.Grid):
         """Select cue"""
         self._sync_flag_buttons()
         self.channels_view.update()
+        if self.window is not None and hasattr(self.window, "sync_edit_context"):
+            self.window.sync_edit_context()
 
     def on_sequence_changed(
         self, _selection: Gtk.TreeSelection | None = None, step_idx: int | None = None

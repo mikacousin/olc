@@ -22,6 +22,7 @@ from olc.core.binding import MidiBinding, OscBinding
 from olc.core.commandline import CoreCommandLine
 from olc.core.crossfade import CrossFade
 from olc.core.dmx_backend import DMXBackend
+from olc.core.edit_context import EditContext
 from olc.core.effects_engine import EffectsEngine
 from olc.core.event import EventDispatcher
 from olc.core.history import HistoryManager
@@ -67,6 +68,7 @@ class CoreApplication(EventDispatcher):
     playback_engine: PlaybackEngine
     selected_cue: typing.Optional[tuple[float, int]]
     selected_group: typing.Optional[float]
+    edit_context: EditContext
     tabs: CoreTabs
     dark_theme: bool
     blackout_active: bool
@@ -103,6 +105,7 @@ class CoreApplication(EventDispatcher):
         self.last_mvr_summary: dict[str, typing.Any] | None = None
         self.blackout_active = False
         self.main_fader_level = 1.0
+        self.edit_context = EditContext()
         self._viz_lock = threading.RLock()
         self._viz_drag_snapshots: dict[str, dict[str, typing.Any]] = {}
         self.viz_commands = VizCommandHandler(typing.cast(typing.Any, self))
@@ -602,3 +605,10 @@ class CoreApplication(EventDispatcher):
         if user_levels is not None and 0 <= channel_idx < len(user_levels):
             return float(user_levels[channel_idx])
         return -1.0
+
+    def set_edit_context(self, context: EditContext) -> None:
+        """Update the active editing context (Live vs Blind) and notify listeners."""
+        if self.edit_context == context:
+            return
+        self.edit_context = context
+        self.emit("edit_context.changed", context)

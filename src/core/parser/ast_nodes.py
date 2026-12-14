@@ -511,3 +511,24 @@ class LabelIndependentCommandNode(CommandNode):
 
     number: int
     label: str
+
+
+@dataclasses.dataclass
+class TargetedCueIntensityCommandNode(CommandNode):
+    """Edit channel intensity in a specific Cue (e.g. CUE 5 CHAN 1 AT 50)."""
+
+    cue_id: float
+    selection: SelectionNode
+    level: float
+    is_relative: bool = False
+    sequence_id: int = 1
+
+
+@dataclasses.dataclass
+class TargetedIndependentIntensityCommandNode(CommandNode):
+    """Edit channel intensity in a specific Independent (e.g. INDE 1 CHAN 1 AT 80)."""
+
+    number: int
+    selection: SelectionNode
+    level: float
+    is_relative: bool = False

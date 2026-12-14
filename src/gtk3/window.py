@@ -20,6 +20,7 @@ import typing
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk
 
 from olc.core.commandline import is_commandline_text_mode, toggle_patch_keyword
+from olc.core.edit_context import EditContext
 from olc.gtk3.dialog import ConfirmationDialog
 from olc.gtk3.widgets.commandline import CommandLineWidget
 from olc.gtk3.widgets.main_fader import MainFaderWidget
@@ -212,6 +213,7 @@ class Window(Gtk.ApplicationWindow):
             self.playback.grab_focus()
         else:
             self.live_view.grab_focus()
+        self.sync_edit_context()
 
     def _set_fullscreen_header_visible(self, visible: bool) -> None:
         """Move header controls between the CSD titlebar and the fullscreen bar."""
@@ -378,6 +380,7 @@ class Window(Gtk.ApplicationWindow):
 
         if self.app.core.tabs.active_tabs.get(notebook_id) != tab_name:
             self.app.core.action_registry.execute("gui.tab_open", tab_name, notebook_id)
+        self.sync_edit_context()
 
     def update_channels_display(self, step: int) -> None:
         """Update Channels levels display
@@ -436,6 +439,109 @@ class Window(Gtk.ApplicationWindow):
             self.live_view.channels_view,
             self.playback.grid,
         )
+
+    def sync_edit_context(self) -> None:
+        """Synchronize CoreApplication.edit_context with the active main-window tab."""
+        if not hasattr(self.app, "core") or self.app.core is None:
+            return
+        page = self._get_active_page()
+        tabs_dict = self.app.tabs.tabs if self.app.tabs else {}
+
+        if page is not None and page is tabs_dict.get("sequences"):
+            seq_tab = typing.cast(typing.Any, page)
+            seq = seq_tab.get_selected_sequence()
+            step_idx = seq_tab.get_selected_step()
+            seq_id = int(seq.index) if seq is not None else 1
+            cue_num: float | None = None
+            if (
+                seq is not None
+                and step_idx is not None
+                and 0 <= step_idx < len(seq.steps)
+                and seq.steps[step_idx].cue is not None
+            ):
+                cue_num = float(seq.steps[step_idx].cue.number)
+            self.app.core.set_edit_context(
+                EditContext(
+                    mode="blind_cue",
+                    sequence_id=seq_id,
+                    step_index=step_idx,
+                    cue_number=cue_num,
+                )
+            )
+            return
+
+        if page is not None and page is tabs_dict.get("indes"):
+            inde_tab = typing.cast(typing.Any, page)
+            path, _col = inde_tab.treeview.get_cursor()
+            inde_num: int | None = None
+            if path:
+                row = path.get_indices()[0]
+                if 0 <= row < len(inde_tab.liststore):
+                    inde_num = int(inde_tab.liststore[row][0])
+            self.app.core.set_edit_context(
+                EditContext(mode="blind_independent", independent_number=inde_num)
+            )
+            return
+
+        if page is not None and page is tabs_dict.get("channel_time"):
+            ct_tab = typing.cast(typing.Any, page)
+            cue_num = (
+                float(ct_tab.step.cue.number)
+                if getattr(ct_tab, "step", None) is not None
+                and ct_tab.step.cue is not None
+                else None
+            )
+            self.app.core.set_edit_context(
+                EditContext(
+                    mode="channel_time",
+                    sequence_id=int(ct_tab.sequence.index),
+                    step_index=int(ct_tab.position),
+                    cue_number=cue_num,
+                )
+            )
+            return
+
+        if page is not None and page is tabs_dict.get("groups"):
+            grp_tab = typing.cast(typing.Any, page)
+            grp = (
+                grp_tab.get_selected_group()
+                if hasattr(grp_tab, "get_selected_group")
+                else None
+            )
+            grp_num = float(grp.index) if grp is not None else None
+            self.app.core.set_edit_context(
+                EditContext(mode="group", group_number=grp_num)
+            )
+            return
+
+        if page is not None and page is tabs_dict.get("track_channels"):
+            tc_tab = typing.cast(typing.Any, page)
+            main_seq = tc_tab._get_main_sequence()
+            seq_id = int(main_seq.index) if main_seq is not None else 1
+            step_idx = (
+                int(tc_tab.last_step_selected)
+                if str(getattr(tc_tab, "last_step_selected", "")).isdigit()
+                else None
+            )
+            cue_num = None
+            if (
+                main_seq is not None
+                and step_idx is not None
+                and 0 <= step_idx < len(main_seq.steps)
+                and main_seq.steps[step_idx].cue is not None
+            ):
+                cue_num = float(main_seq.steps[step_idx].cue.number)
+            self.app.core.set_edit_context(
+                EditContext(
+                    mode="blind_cue",
+                    sequence_id=seq_id,
+                    step_index=step_idx,
+                    cue_number=cue_num,
+                )
+            )
+            return
+
+        self.app.core.set_edit_context(EditContext(mode="live"))
 
     def _append_console_keyword(
         self, keyword: str, trailing_space: bool = True

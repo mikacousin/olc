@@ -136,6 +136,8 @@ class IndependentsTab(Gtk.Paned):
         self.user_channels = np.full(MAX_CHANNELS, -1.0, dtype=np.float64)
         self.channels_view.invalidate_all_snapshots()
         self.channels_view.update()
+        if self.window is not None and hasattr(self.window, "sync_edit_context"):
+            self.window.sync_edit_context()
 
     def refresh(self) -> None:
         """Refresh display"""

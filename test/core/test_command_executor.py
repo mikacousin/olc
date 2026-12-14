@@ -1442,3 +1442,75 @@ def test_executor_independent_commands_and_undo_redo() -> None:
     assert inde1.text == "Haze"
     app.history.undo()
     assert inde1.text != "Haze"
+
+
+def test_executor_blind_edit_context_and_targeted_commands() -> None:
+    """Verify Blind EditContext routing and targeted CUE/INDE CHAN AT without Live."""
+    from olc.core.edit_context import EditContext
+
+    app = CoreApplication(MagicMock())
+    mock_backend = MagicMock()
+    mock_dmx = MagicMock()
+    mock_dmx.levels = {"user": [0.0] * 512}
+    mock_backend.dmx = mock_dmx
+    app.backend = mock_backend
+    parser = CommandParser()
+    executor = CommandExecutor(app)
+
+    # Record Cue 1 with Ch 1 @ 50%, then clear Live user level
+    mock_dmx.levels["user"][0] = 0.5
+    assert executor.execute(parser.parse("RECORD CUE 1")).success is True
+    mock_dmx.levels["user"][0] = 0.0
+    cue1 = app.lightshow.get_cue(1.0, 1)
+    assert cue1 is not None
+
+    # 1. Blind Cue context: `1 AT 80` and `2 AT 40` edit Cue 1 without touching Live!
+    app.set_edit_context(
+        EditContext(mode="blind_cue", sequence_id=1, step_index=1, cue_number=1.0)
+    )
+    assert executor.execute(parser.parse("1 AT 80")).success is True
+    assert cue1.channels[1] == pytest.approx(0.8)
+    assert mock_dmx.levels["user"][0] == 0.0  # Live untouched!
+
+    # Relative +10% in Blind Cue
+    assert executor.execute(parser.parse("1 AT +10")).success is True
+    assert cue1.channels[1] == pytest.approx(0.9)
+    app.history.undo()
+    assert cue1.channels[1] == pytest.approx(0.8)
+
+    # Blind Cue attribute edit
+    assert executor.execute(parser.parse("1 COLOR RED")).success is True
+    assert cue1.device_values[1]["color"] == "RED"
+
+    # 2. Blind Independent context: `1 AT 60` edits Inde 1 without touching Live!
+    app.set_edit_context(EditContext(mode="blind_independent", independent_number=1))
+    assert executor.execute(parser.parse("1 AT 60")).success is True
+    inde1 = app.lightshow.independents.independents[0]
+    assert inde1.levels[1] == pytest.approx(0.6)
+    assert mock_dmx.levels["user"][0] == 0.0
+    app.history.undo()
+    assert 1 not in inde1.levels
+
+    # 3. Channel Time context rejects level edits safely
+    app.set_edit_context(
+        EditContext(mode="channel_time", sequence_id=1, step_index=1, cue_number=1.0)
+    )
+    res_ct = executor.execute(parser.parse("1 AT 100"))
+    assert res_ct.success is False
+    assert mock_dmx.levels["user"][0] == 0.0
+
+    # 4. Back in Live: explicit targeted commands edit Cue/Inde without touching Live!
+    app.set_edit_context(EditContext(mode="live"))
+    assert executor.execute(parser.parse("CUE 1 CHAN 3 AT 75")).success is True
+    assert cue1.channels[3] == pytest.approx(0.75)
+    assert mock_dmx.levels["user"][2] == 0.0
+
+    assert executor.execute(parser.parse("INDEPENDENT 1 CHAN 4 AT 50")).success is True
+    assert inde1.levels[4] == pytest.approx(0.5)
+    assert mock_dmx.levels["user"][3] == 0.0
+
+    # Badge formatting sanity check
+    assert EditContext(mode="live").format_badge() == ("Live", "#FFD54F")
+    assert EditContext(
+        mode="blind_cue", sequence_id=1, step_index=1, cue_number=12.0
+    ).format_badge() == ("Blind · Seq 1 Cue 12", "#4FC3F7")

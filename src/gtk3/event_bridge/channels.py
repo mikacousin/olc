@@ -204,8 +204,15 @@ class ChannelBridgeHandler(BaseEventBridgeHandler):
         return False
 
     def _on_channels_selected_changed(self, selected_channels: list[int]) -> bool:
-        """Synchronize the logical channel selection to the GUI's FlowBox."""
+        """Synchronize the logical channel selection to the active GUI FlowBox."""
         if self.app.window and self.app.window.live_view:
+            ctx = getattr(self.app.core, "edit_context", None)
+            if ctx is not None and not ctx.is_live:
+                active_cv = self.app.window.get_active_channels_view()
+                if active_cv is not self.app.window.live_view.channels_view:
+                    active_cv.sync_selection_to_gui(selected_channels)
+                    return False
+
             channels_view = self.app.window.live_view.channels_view
             channels_view.sync_selection_to_gui(selected_channels)
 
