@@ -411,8 +411,8 @@ class PatchChannelsTab(Gtk.Box):
             if curr_path is not None:
                 prev_idx = curr_path.get_indices()[0]
 
-        saved_selected_ids = (
-            set(self.get_selected_device_ids()) if restore_index is None else set()
+        saved_selected_rows = (
+            set(self.get_selected_row_targets()) if restore_index is None else set()
         )
         vadj = self.devices_treeview.get_vadjustment()
         saved_scroll = vadj.get_value() if vadj is not None else None
@@ -441,11 +441,16 @@ class PatchChannelsTab(Gtk.Box):
         # Restore cursor and multi-selection without forcing a scroll jump
         selection = self.devices_treeview.get_selection()
         restored_paths: list[Gtk.TreePath] = []
-        if saved_selected_ids:
+        if saved_selected_rows:
             for row_idx in range(len(self.devices_store)):
                 row = self.devices_store[row_idx]
-                if bool(row[COL_IS_PATCHED]) and int(row[COL_RAW_ID]) in (
-                    saved_selected_ids
+                if (
+                    bool(row[COL_IS_PATCHED])
+                    and (
+                        int(row[COL_RAW_ID]),
+                        int(row[COL_PART_NUM]),
+                    )
+                    in saved_selected_rows
                 ):
                     restored_paths.append(Gtk.TreePath.new_from_indices([row_idx]))
 
@@ -850,11 +855,18 @@ class PatchChannelsTab(Gtk.Box):
         if not bool(model.get_value(treeiter, COL_IS_PATCHED)):
             return False
         device_id = int(model.get_value(treeiter, COL_RAW_ID))
+        part_num = int(model.get_value(treeiter, COL_PART_NUM))
         dev = self.patch.devices.get(device_id)
         if dev is None:
             return False
 
         self._active_curve_device_id = device_id
+        self._active_curve_part_num = part_num
+        active_curve = dev.curve_id
+        if part_num >= 2:
+            part = dev.get_part(part_num)
+            if part is not None:
+                active_curve = part.curve_id
         selection = treeview.get_selection()
         if not selection.path_is_selected(path):
             selection.unselect_all()
@@ -862,7 +874,7 @@ class PatchChannelsTab(Gtk.Box):
 
         pointing_rect = self._get_cell_pointing_rect(treeview, path, col)
         self.curve_popover.open_for_curve(
-            dev.curve_id, relative_to=treeview, pointing_to=pointing_rect
+            active_curve, relative_to=treeview, pointing_to=pointing_rect
         )
         return True
 
@@ -877,11 +889,16 @@ class PatchChannelsTab(Gtk.Box):
         if not bool(model.get_value(treeiter, COL_IS_PATCHED)):
             return False
         device_id = int(model.get_value(treeiter, COL_RAW_ID))
+        part_num = int(model.get_value(treeiter, COL_PART_NUM))
         dev = self.patch.devices.get(device_id)
         if dev is None or dev.has_color_capability:
             return False
 
         self._active_gel_device_id = device_id
+        self._active_gel_part_num = part_num
+        target_obj: Any = dev.get_part(part_num) if part_num >= 2 else dev
+        if target_obj is None:
+            target_obj = dev
         selection = treeview.get_selection()
         if not selection.path_is_selected(path):
             selection.unselect_all()
@@ -889,7 +906,7 @@ class PatchChannelsTab(Gtk.Box):
 
         pointing_rect = self._get_cell_pointing_rect(treeview, path, col)
         self.gel_popover.open_for_device(
-            dev, relative_to=treeview, pointing_to=pointing_rect
+            target_obj, relative_to=treeview, pointing_to=pointing_rect
         )
         return True
 
@@ -952,6 +969,16 @@ class PatchChannelsTab(Gtk.Box):
         if len(selected_ids) > 1 and device_id in selected_ids:
             return selected_ids
         return [device_id]
+
+    def _resolve_row_targets(
+        self, device_id: int, part_num: int
+    ) -> list[tuple[int, int]]:
+        """Return ``[(device_id, part_num), ...]`` for single or multi-row edits."""
+        key = (device_id, part_num)
+        selected = self.get_selected_row_targets()
+        if len(selected) > 1 and key in selected:
+            return selected
+        return [key]
 
     def _on_pt_option_toggled(self, widget: Gtk.CheckButton, option_key: str) -> None:
         """Apply Pan/Tilt option toggle across single or multi-selected devices."""
@@ -1065,27 +1092,42 @@ class PatchChannelsTab(Gtk.Box):
         """Handle curve selection from popover (single or multi-selection)."""
         if self._active_curve_device_id is None:
             return
-        targets = self._resolve_edit_targets(self._active_curve_device_id)
+        part_num = getattr(self, "_active_curve_part_num", 1)
+        targets = self._resolve_row_targets(self._active_curve_device_id, part_num)
         with self.app.core.history.batch(_("Set fixture curve")):
-            for dev_id in targets:
-                self.app.core.action_registry.execute(
-                    "patch.set_device_curve", dev_id, curve_id
-                )
+            for dev_id, pnum in targets:
+                if pnum >= 2:
+                    self.app.core.action_registry.execute(
+                        "patch.update_part", dev_id, pnum, {"curve_id": curve_id}
+                    )
+                else:
+                    self.app.core.action_registry.execute(
+                        "patch.set_device_curve", dev_id, curve_id
+                    )
         self.refresh()
 
     def _on_gel_selected(self, gel: str, gel_color: str) -> None:
         """Handle gel selection from popover (single or multi-selection)."""
         if self._active_gel_device_id is None:
             return
-        targets = self._resolve_edit_targets(self._active_gel_device_id)
+        part_num = getattr(self, "_active_gel_part_num", 1)
+        targets = self._resolve_row_targets(self._active_gel_device_id, part_num)
         with self.app.core.history.batch(_("Set fixture gel")):
-            for dev_id in targets:
+            for dev_id, pnum in targets:
                 dev = self.patch.devices.get(dev_id)
                 if dev is None or dev.has_color_capability:
                     continue
-                self.app.core.action_registry.execute(
-                    "patch.set_device_gel", dev_id, gel, gel_color
-                )
+                if pnum >= 2:
+                    self.app.core.action_registry.execute(
+                        "patch.update_part",
+                        dev_id,
+                        pnum,
+                        {"gel": gel, "gel_color": gel_color},
+                    )
+                else:
+                    self.app.core.action_registry.execute(
+                        "patch.set_device_gel", dev_id, gel, gel_color
+                    )
         self.refresh()
 
     def _on_mode_selected(self, mode_name: str) -> None:
@@ -1437,6 +1479,29 @@ class PatchChannelsTab(Gtk.Box):
             return default_universe, int(cleaned)
         return None
 
+    def _apply_move_part_address(
+        self, device_id: int, part_num: int, universe: int | None, address: int | None
+    ) -> None:
+        """Move a PatchPart (>= 2) DMX address (or switch to Two-fer if None/0)."""
+        try:
+            self.app.core.action_registry.execute(
+                "patch.update_part",
+                device_id,
+                part_num,
+                {"universe": universe, "address": address},
+            )
+        except PatchCollisionError as exc:
+            dlg = Gtk.MessageDialog(
+                transient_for=self.window,
+                modal=True,
+                message_type=Gtk.MessageType.WARNING,
+                buttons=Gtk.ButtonsType.OK,
+                text=_("Patch Collision"),
+            )
+            dlg.format_secondary_text(str(exc))
+            dlg.run()
+            dlg.destroy()
+
     def _on_label_edited(
         self, _renderer: Gtk.CellRendererText, path_str: str, new_text: str
     ) -> None:
@@ -1445,43 +1510,51 @@ class PatchChannelsTab(Gtk.Box):
         if not bool(self.devices_store.get_value(treeiter, COL_IS_PATCHED)):
             return
         device_id = int(self.devices_store.get_value(treeiter, COL_RAW_ID))
+        part_num = int(self.devices_store.get_value(treeiter, COL_PART_NUM))
         cleaned = new_text.strip()
         if not cleaned:
             return
 
-        targets = self._resolve_edit_targets(device_id)
-        if len(targets) > 1:
-            num_match = re.match(r"^(.*?)(\d+)$", cleaned)
-            with self.app.core.history.batch(_("Rename fixtures")):
-                for idx, dev_id in enumerate(targets):
-                    if num_match:
-                        prefix, digits = num_match.group(1), num_match.group(2)
-                        label = f"{prefix}{int(digits) + idx:0{len(digits)}d}"
-                    else:
-                        label = cleaned
+        targets = self._resolve_row_targets(device_id, part_num)
+        num_match = re.match(r"^(.*?)(\d+)$", cleaned) if len(targets) > 1 else None
+        with self.app.core.history.batch(_("Rename fixtures")):
+            for idx, (dev_id, pnum) in enumerate(targets):
+                if num_match:
+                    prefix, digits = num_match.group(1), num_match.group(2)
+                    label = f"{prefix}{int(digits) + idx:0{len(digits)}d}"
+                else:
+                    label = cleaned
+                if pnum >= 2:
+                    self.app.core.action_registry.execute(
+                        "patch.update_part", dev_id, pnum, {"label": label}
+                    )
+                else:
                     self.app.core.action_registry.execute(
                         "patch.set_device_label", dev_id, label
                     )
-        else:
-            self.app.core.action_registry.execute(
-                "patch.set_device_label", device_id, cleaned
-            )
+        self.refresh()
 
     def _on_notes_edited(
         self, _renderer: Gtk.CellRendererText, path_str: str, new_text: str
     ) -> None:
-        """Handle inline notes editing for single or multi-selected devices."""
+        """Handle inline notes editing for single or multi-selected devices/parts."""
         treeiter = self.devices_store.get_iter(Gtk.TreePath.new_from_string(path_str))
         if not bool(self.devices_store.get_value(treeiter, COL_IS_PATCHED)):
             return
         device_id = int(self.devices_store.get_value(treeiter, COL_RAW_ID))
+        part_num = int(self.devices_store.get_value(treeiter, COL_PART_NUM))
         cleaned = new_text.strip()
-        targets = self._resolve_edit_targets(device_id)
+        targets = self._resolve_row_targets(device_id, part_num)
         with self.app.core.history.batch(_("Edit fixture notes")):
-            for dev_id in targets:
-                self.app.core.action_registry.execute(
-                    "patch.set_device_notes", dev_id, cleaned
-                )
+            for dev_id, pnum in targets:
+                if pnum >= 2:
+                    self.app.core.action_registry.execute(
+                        "patch.update_part", dev_id, pnum, {"notes": cleaned}
+                    )
+                else:
+                    self.app.core.action_registry.execute(
+                        "patch.set_device_notes", dev_id, cleaned
+                    )
         self.refresh()
 
     def _on_universe_edited(
@@ -1496,24 +1569,36 @@ class PatchChannelsTab(Gtk.Box):
             return
         new_univ = int(cleaned)
         device_id = int(self.devices_store.get_value(treeiter, COL_RAW_ID))
-        targets = self._resolve_edit_targets(device_id)
+        part_num = int(self.devices_store.get_value(treeiter, COL_PART_NUM))
+        targets = self._resolve_row_targets(device_id, part_num)
         with self.app.core.history.batch(_("Move fixtures universe")):
-            for tid in targets:
+            for tid, pnum in targets:
                 dev = self.patch.get_device(tid)
-                addr = (
-                    int(dev.address)
-                    if dev is not None and dev.address > 0
-                    else int(self.devices_store.get_value(treeiter, COL_RAW_ADDR))
-                )
-                self._apply_move_address(tid, new_univ, addr)
+                if pnum >= 2 and dev is not None:
+                    part = dev.get_part(pnum)
+                    addr = (
+                        int(part.address)
+                        if part is not None and part.address
+                        else (dev.address if dev.address > 0 else 1)
+                    )
+                    self._apply_move_part_address(tid, pnum, new_univ, addr)
+                else:
+                    addr = (
+                        int(dev.address)
+                        if dev is not None and dev.address > 0
+                        else int(self.devices_store.get_value(treeiter, COL_RAW_ADDR))
+                    )
+                    self._apply_move_address(tid, new_univ, addr)
+        self.refresh()
 
     def _on_address_edited(
         self, _renderer: Gtk.CellRendererText, path_str: str, new_text: str
     ) -> None:
-        """Handle inline address editing (single, multi-select, or vacant)."""
+        """Handle inline address editing (single, multi-select, part, or vacant)."""
         treeiter = self.devices_store.get_iter(Gtk.TreePath.new_from_string(path_str))
         is_patched = bool(self.devices_store.get_value(treeiter, COL_IS_PATCHED))
         raw_id = int(self.devices_store.get_value(treeiter, COL_RAW_ID))
+        part_num = int(self.devices_store.get_value(treeiter, COL_PART_NUM))
         raw_univ = int(self.devices_store.get_value(treeiter, COL_RAW_UNIV))
         default_univ = (
             raw_univ
@@ -1522,10 +1607,14 @@ class PatchChannelsTab(Gtk.Box):
         )
 
         if is_patched and new_text.strip() in ("", "-", "0"):
-            targets = self._resolve_edit_targets(raw_id)
+            targets = self._resolve_row_targets(raw_id, part_num)
             with self.app.core.history.batch(_("Clear DMX addresses")):
-                for tid in targets:
-                    self._apply_move_address(tid, 0, 0)
+                for tid, pnum in targets:
+                    if pnum >= 2:
+                        self._apply_move_part_address(tid, pnum, None, None)
+                    else:
+                        self._apply_move_address(tid, 0, 0)
+            self.refresh()
             return
 
         parsed = self._parse_universe_address(new_text, default_univ)
@@ -1533,19 +1622,27 @@ class PatchChannelsTab(Gtk.Box):
             return
         univ, addr = parsed
         if is_patched:
-            targets = self._resolve_edit_targets(raw_id)
+            targets = self._resolve_row_targets(raw_id, part_num)
             if len(targets) > 1:
                 footprints: list[int] = []
-                for tid in targets:
+                for tid, _pnum in targets:
                     dev = self.patch.get_device(tid)
                     fp = len(dev.channels) if dev is not None and dev.channels else 1
                     footprints.append(fp)
                 seq_addrs = compute_sequential_dmx_addresses(footprints, univ, addr)
                 with self.app.core.history.batch(_("Repatch DMX addresses")):
-                    for tid, (t_univ, t_addr) in zip(targets, seq_addrs, strict=True):
-                        self._apply_move_address(tid, t_univ, t_addr)
+                    for (tid, pnum), (t_univ, t_addr) in zip(
+                        targets, seq_addrs, strict=True
+                    ):
+                        if pnum >= 2:
+                            self._apply_move_part_address(tid, pnum, t_univ, t_addr)
+                        else:
+                            self._apply_move_address(tid, t_univ, t_addr)
+            elif part_num >= 2:
+                self._apply_move_part_address(raw_id, part_num, univ, addr)
             else:
                 self._apply_move_address(raw_id, univ, addr)
+            self.refresh()
         elif raw_id > 0:
             self._patch_vacant_dimmer(raw_id, univ, addr)
 
@@ -1630,6 +1727,24 @@ class PatchChannelsTab(Gtk.Box):
         self.remove_device_btn.set_sensitive(patched_count > 0)
         self.add_part_btn.set_sensitive(patched_count >= 1)
         self.exchange_btn.set_sensitive(patched_count >= 1)
+
+    def get_selected_row_targets(self) -> list[tuple[int, int]]:
+        """Return ``[(device_id, part_num), ...]`` for selected patched rows."""
+        selection = self.devices_treeview.get_selection()
+        model, paths = selection.get_selected_rows()
+        if model is None or not paths:
+            return []
+        rows: list[tuple[int, int]] = []
+        for path in paths:
+            treeiter = model.get_iter(path)
+            if bool(model.get_value(treeiter, COL_IS_PATCHED)):
+                rows.append(
+                    (
+                        int(model.get_value(treeiter, COL_RAW_ID)),
+                        int(model.get_value(treeiter, COL_PART_NUM)),
+                    )
+                )
+        return rows
 
     def get_selected_parts(self) -> list[tuple[int, int]]:
         """Return ``(device_id, part_number)`` pairs for selected Part rows."""
@@ -2120,18 +2235,24 @@ class PatchChannelsTab(Gtk.Box):
 
     def _on_edit_3d_clicked(self, _button: Gtk.Button) -> None:  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
         """Open dialog to edit 3D position, focus point, orientation, and beam."""
-        targets = self.get_selected_device_ids()
-        if not targets:
+        row_targets = self.get_selected_row_targets()
+        if not row_targets:
             return
-        dev_id = targets[0]
+        dev_id, first_part_num = row_targets[0]
         dev = self.patch.devices.get(dev_id)
         if dev is None:
             return
-        is_multi = len(targets) > 1
+        first_src: Any = (
+            dev.get_part(first_part_num) if first_part_num >= 2 else dev
+        ) or dev
+        is_multi = len(row_targets) > 1
+        part_suffix = f" · P{first_part_num}" if first_part_num >= 2 else ""
         title = (
-            _("3D & Focus — {count} fixtures").format(count=len(targets))
+            _("3D & Focus — {count} fixtures").format(count=len(row_targets))
             if is_multi
-            else _("3D & Focus — #{id} {label}").format(id=dev_id, label=dev.label)
+            else _("3D & Focus — #{id}{part} {label}").format(
+                id=dev_id, part=part_suffix, label=first_src.label or dev.label
+            )
         )
         dialog = Gtk.Dialog(
             title=title,
@@ -2155,14 +2276,17 @@ class PatchChannelsTab(Gtk.Box):
             sb.set_value(val)
             return sb
 
-        pos_spins = [_make_spin(dev.position[i], -50.0, 50.0, 0.1, 2) for i in range(3)]
+        pos_spins = [
+            _make_spin(first_src.position[i], -50.0, 50.0, 0.1, 2) for i in range(3)
+        ]
         foc_spins = [
-            _make_spin(dev.focus_point[i], -50.0, 50.0, 0.1, 2) for i in range(3)
+            _make_spin(first_src.focus_point[i], -50.0, 50.0, 0.1, 2) for i in range(3)
         ]
         ori_spins = [
-            _make_spin(dev.orientation[i], -360.0, 360.0, 1.0, 1) for i in range(3)
+            _make_spin(first_src.orientation[i], -360.0, 360.0, 1.0, 1)
+            for i in range(3)
         ]
-        beam_spin = _make_spin(dev.beam_angle, 1.0, 180.0, 1.0, 1)
+        beam_spin = _make_spin(first_src.beam_angle, 1.0, 180.0, 1.0, 1)
 
         pos_dirty = [False, False, False]
         foc_dirty = [False, False, False]
@@ -2206,13 +2330,13 @@ class PatchChannelsTab(Gtk.Box):
         has_dimmer_target = any(
             (d := self.patch.devices.get(tid)) is not None
             and not d.has_color_capability
-            for tid in targets
+            for tid, _pnum in row_targets
         )
         if has_dimmer_target:
             gel_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
             gel_entry = Gtk.Entry()
             gel_entry.set_placeholder_text(_("L201, R80..."))
-            gel_entry.set_text(dev.gel)
+            gel_entry.set_text(first_src.gel)
 
             def _on_gel_entry_changed(_e: Gtk.Entry) -> None:
                 nonlocal gel_cleared, gel_text_dirty
@@ -2221,7 +2345,7 @@ class PatchChannelsTab(Gtk.Box):
 
             gel_entry.connect("changed", _on_gel_entry_changed)
             gel_rgba = Gdk.RGBA()
-            if not gel_rgba.parse(dev.effective_gel_color or "#ffffff"):
+            if not gel_rgba.parse(first_src.effective_gel_color or "#ffffff"):
                 gel_rgba.parse("#ffffff")
             gel_color_btn = Gtk.ColorButton.new_with_rgba(gel_rgba)
             clear_gel_btn = Gtk.Button(label=_("Clear"))
@@ -2269,35 +2393,84 @@ class PatchChannelsTab(Gtk.Box):
             new_beam = beam_spin.get_value()
 
             with self.app.core.history.batch(_("Edit 3D & Focus")):
-                for tid in targets:
+                for tid, pnum in row_targets:
                     tdev = self.patch.devices.get(tid)
                     if tdev is None:
                         continue
-                    if not is_multi:
-                        self.app.core.action_registry.execute(
-                            "device.set_3d",
-                            tid,
-                            position=tuple(new_pos_vals),
-                            focus_point=tuple(new_foc_vals),
-                            orientation=tuple(new_ori_vals),
-                            beam_angle=new_beam,
-                        )
-                    elif (
-                        any(pos_dirty) or any(foc_dirty) or any(ori_dirty) or beam_dirty
-                    ):
-                        pos_out = tuple(
-                            new_pos_vals[i] if pos_dirty[i] else tdev.position[i]
-                            for i in range(3)
-                        )
-                        foc_out = tuple(
-                            new_foc_vals[i] if foc_dirty[i] else tdev.focus_point[i]
-                            for i in range(3)
-                        )
-                        ori_out = tuple(
-                            new_ori_vals[i] if ori_dirty[i] else tdev.orientation[i]
-                            for i in range(3)
-                        )
-                        beam_out = new_beam if beam_dirty else tdev.beam_angle
+                    tsrc: Any = tdev.get_part(pnum) if pnum >= 2 else tdev
+                    if tsrc is None:
+                        continue
+                    pos_out = tuple(
+                        new_pos_vals[i]
+                        if (not is_multi or pos_dirty[i])
+                        else tsrc.position[i]
+                        for i in range(3)
+                    )
+                    foc_out = tuple(
+                        new_foc_vals[i]
+                        if (not is_multi or foc_dirty[i])
+                        else tsrc.focus_point[i]
+                        for i in range(3)
+                    )
+                    ori_out = tuple(
+                        new_ori_vals[i]
+                        if (not is_multi or ori_dirty[i])
+                        else tsrc.orientation[i]
+                        for i in range(3)
+                    )
+                    beam_out = (
+                        new_beam if (not is_multi or beam_dirty) else tsrc.beam_angle
+                    )
+                    geom_changed = (
+                        not is_multi
+                        or any(pos_dirty)
+                        or any(foc_dirty)
+                        or any(ori_dirty)
+                        or beam_dirty
+                    )
+                    if pnum >= 2:
+                        part_upd: dict[str, Any] = {}
+                        if geom_changed:
+                            part_upd.update(
+                                {
+                                    "position": pos_out,
+                                    "focus_point": foc_out,
+                                    "orientation": ori_out,
+                                    "beam_angle": beam_out,
+                                }
+                            )
+                        if (
+                            gel_entry is not None
+                            and gel_color_btn is not None
+                            and not tdev.has_color_capability
+                        ):
+                            new_gel = gel_entry.get_text().strip()
+                            if gel_cleared or (
+                                not is_multi and not new_gel and not color_picked
+                            ):
+                                if tsrc.gel or tsrc.gel_color:
+                                    part_upd["gel"] = ""
+                                    part_upd["gel_color"] = ""
+                            elif color_picked:
+                                chosen = gel_color_btn.get_rgba()
+                                new_color = (
+                                    f"#{round(chosen.red * 255):02x}"
+                                    f"{round(chosen.green * 255):02x}"
+                                    f"{round(chosen.blue * 255):02x}"
+                                )
+                                if new_gel != tsrc.gel or new_color != tsrc.gel_color:
+                                    part_upd["gel"] = new_gel
+                                    part_upd["gel_color"] = new_color
+                            elif gel_text_dirty and new_gel != tsrc.gel:
+                                part_upd["gel"] = new_gel
+                                part_upd["gel_color"] = resolve_gel_hex(new_gel)
+                        if part_upd:
+                            self.app.core.action_registry.execute(
+                                "patch.update_part", tid, pnum, part_upd
+                            )
+                        continue
+
+                    if geom_changed:
                         self.app.core.action_registry.execute(
                             "device.set_3d",
                             tid,

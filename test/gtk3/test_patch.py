@@ -442,3 +442,65 @@ def test_dmx_output_widget_draw_passive_curve(app_gui: Application) -> None:
     cr = cairo.Context(surface)
     # Verify do_draw runs smoothly with passive curve drawing
     assert w_dim.do_draw(cr) is False
+
+
+def test_patch_channels_edit_part_only_updates_part(app_gui: Application) -> None:
+    """Editing label/notes/address/universe/curve/gel on Part 2 leaves Part 1 intact."""
+    app_gui.activate_action("patch_channels", None)
+    process_events()
+    assert app_gui.tabs is not None
+    tab = app_gui.tabs.tabs.get("patch_channels")
+    assert isinstance(tab, PatchChannelsTab)
+
+    app_gui.core.action_registry.execute("patch.clear")
+    tab.add_patched_device(
+        device_id=1,
+        fixture_key="Generic:BT 250W",
+        universe=1,
+        address=10,
+        label="BT Principal",
+    )
+    tab.add_part_two_fer(1)
+    process_events()
+
+    assert len(tab.devices_store) == 2
+    dev = app_gui.core.lightshow.patch.get_device(1)
+    assert dev is not None and len(dev.parts) == 1
+    orig_notes = dev.notes
+
+    # Select Part 2 row (index 1)
+    tab.select_row_index(1)
+    process_events()
+
+    renderer = MagicMock()
+    tab._on_label_edited(renderer, "1", "BT Jardin")
+    tab._on_notes_edited(renderer, "1", "Contre jardin")
+    tab._on_address_edited(renderer, "1", "1.15")
+    tab._active_curve_device_id = 1
+    tab._active_curve_part_num = 2
+    tab._on_curve_selected(1)
+    tab._active_gel_device_id = 1
+    tab._active_gel_part_num = 2
+    tab._on_gel_selected("L201", "#b4d2ff")
+    process_events()
+
+    # Part 1 must be completely untouched
+    assert dev.label == "BT Principal"
+    assert dev.notes == orig_notes
+    assert (dev.universe, dev.address) == (1, 10)
+    assert dev.curve_id == 0
+    assert dev.gel == ""
+
+    # Part 2 must have all edits applied
+    p2 = dev.parts[0]
+    assert p2.label == "BT Jardin"
+    assert p2.notes == "Contre jardin"
+    assert (p2.universe, p2.address) == (1, 15)
+    assert p2.curve_id == 1
+    assert p2.gel == "L201"
+    assert p2.gel_color == "#b4d2ff"
+
+    # Clearing Part 2's address switches it back to Two-fer
+    tab._on_address_edited(renderer, "1", "")
+    assert p2.universe is None and p2.address is None
+    assert (dev.universe, dev.address) == (1, 10)
