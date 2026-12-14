@@ -49,7 +49,7 @@ class CueBridgeHandler(BaseEventBridgeHandler):
         self.app.core.subscribe(
             "cue.updated",
             lambda sequence, number: self._run_idle(
-                self._safe_refresh_cues, sequence, number
+                self._safe_refresh_cue_content, sequence, number
             ),
         )
         self.app.core.subscribe(
@@ -107,6 +107,33 @@ class CueBridgeHandler(BaseEventBridgeHandler):
             self.app.window.playback.update_sequence_display()
 
         # Update Live View if the modified cue is active
+        self._update_live_view_active_cue(sequence, number)
+        if self.app.window and self.app.window.live_view:
+            live_cv = self.app.window.live_view.channels_view
+            if live_cv.view_mode == VIEW_MODES["Manual"]:
+                live_cv.refresh_filter()
+        return False
+
+    def _safe_refresh_cue_content(self, sequence: int, number: float) -> bool:
+        """Refresh channel displays for an updated cue without rebuilding cue lists."""
+        if self.app.tabs:
+            if self.app.tabs.tabs.get("sequences") is not None:
+                sequences_tab = typing.cast(
+                    "SequenceTab", self.app.tabs.tabs["sequences"]
+                )
+                sequences_tab.channels_view.invalidate_all_snapshots()
+                sequences_tab.channels_view.update()
+            if self.app.tabs.tabs.get("channel_time") is not None:
+                ct_tab = typing.cast(typing.Any, self.app.tabs.tabs["channel_time"])
+                if hasattr(ct_tab, "channels_view"):
+                    ct_tab.channels_view.invalidate_all_snapshots()
+                    ct_tab.channels_view.update()
+            if self.app.tabs.tabs.get("track_channels") is not None:
+                track_tab = typing.cast(
+                    "TrackChannelsTab", self.app.tabs.tabs["track_channels"]
+                )
+                track_tab.update_display()
+
         self._update_live_view_active_cue(sequence, number)
         if self.app.window and self.app.window.live_view:
             live_cv = self.app.window.live_view.channels_view
