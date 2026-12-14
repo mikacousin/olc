@@ -44,6 +44,8 @@ def step_filter_func1(
     Returns:
         True, False or step
     """
+    if int(model[treeiter][23]) > 0:
+        return True
     if not view.app:
         return True
     main_seq = view._get_main_sequence()  # pylint: disable=protected-access
@@ -82,6 +84,8 @@ def step_filter_func2(
     Returns:
         True or False
     """
+    if int(model[treeiter][23]) > 0:
+        return True
     if not view.app:
         return True
     main_seq = view._get_main_sequence()  # pylint: disable=protected-access
@@ -123,6 +127,8 @@ def _empty_playback_row(
         None,
         False,
         "",
+        0,
+        -1,
     ]
 
 
@@ -178,8 +184,8 @@ class MainPlaybackView(Gtk.Notebook):
         )
 
     def _setup_treeviews(self) -> None:
-        """Init ListStores and TreeViews"""
-        self.cues_liststore1 = Gtk.ListStore(
+        """Init TreeStore and TreeViews (supports collapsible Cue Part rows)."""
+        self.cues_liststore1 = Gtk.TreeStore(
             str,
             str,
             str,
@@ -203,6 +209,8 @@ class MainPlaybackView(Gtk.Notebook):
             str,
             bool,
             str,
+            int,
+            int,
         )
         self.step_filter1 = self.cues_liststore1.filter_new()
         self.step_filter1.set_visible_func(step_filter_func1, self)
@@ -247,6 +255,7 @@ class MainPlaybackView(Gtk.Notebook):
         treeview.set_fixed_height_mode(True)
         treeview.set_has_tooltip(True)
         treeview.connect("query-tooltip", self._on_treeview_query_tooltip)
+        treeview.connect("button-press-event", self._on_treeview_button_press)
 
         columns = [
             (0, "Step", 55),
@@ -343,10 +352,12 @@ class MainPlaybackView(Gtk.Notebook):
         model = treeview.get_model()
         if path is None or col is None or model is None:
             return False
-        step_text = model[path][0]
-        if not step_text:
-            return False
-        step_idx = int(step_text)
+        step_idx = int(model[path][24])
+        if step_idx < 0:
+            step_text = model[path][0]
+            if not step_text:
+                return False
+            step_idx = int(step_text)
         main_seq = self._get_main_sequence()
         if main_seq is None:
             return False
@@ -363,6 +374,31 @@ class MainPlaybackView(Gtk.Notebook):
         tooltip.set_text(text)
         return True
 
+    def _on_treeview_button_press(
+        self, _treeview: Gtk.TreeView, event: Gdk.EventButton
+    ) -> bool:
+        """Show right-click menu to expand/collapse all Cue Parts in Main Playback."""
+        if event.button != 3:
+            return False
+        menu = Gtk.Menu()
+        item_expand = Gtk.MenuItem(label="Expand All Parts")
+        item_expand.connect("activate", lambda _w: self._set_parts_expanded(True))
+        menu.append(item_expand)
+        item_collapse = Gtk.MenuItem(label="Collapse All Parts")
+        item_collapse.connect("activate", lambda _w: self._set_parts_expanded(False))
+        menu.append(item_collapse)
+        menu.show_all()
+        menu.popup_at_pointer(event)
+        return True
+
+    def _set_parts_expanded(self, expanded: bool) -> None:
+        """Expand or collapse all Cue Part rows in both playback panes."""
+        for tv in (self.treeview1, self.treeview2):
+            if expanded:
+                tv.expand_all()
+            else:
+                tv.collapse_all()
+
     def populate_sequence(self) -> None:
         """Display main playback"""
         if not self.app:
@@ -370,8 +406,8 @@ class MainPlaybackView(Gtk.Notebook):
         main_seq = self._get_main_sequence()
         if main_seq is None:
             return
-        self.cues_liststore1.append(_empty_playback_row(sentinel=0))
-        self.cues_liststore1.append(_empty_playback_row(sentinel=1))
+        self.cues_liststore1.append(None, _empty_playback_row(sentinel=0))
+        self.cues_liststore1.append(None, _empty_playback_row(sentinel=1))
         for i in range(main_seq.last):
             step_obj = main_seq.steps[i]
             wait = time_to_string(step_obj.wait)
@@ -390,12 +426,13 @@ class MainPlaybackView(Gtk.Notebook):
             weight = Pango.Weight.HEAVY if i in (0, 1) else Pango.Weight.NORMAL
             if i == 0 or step_obj.cue is None or step_obj.cue.number == 0:
                 self.cues_liststore1.append(
+                    None,
                     _empty_playback_row(
                         step_str=str(i),
                         background=background,
                         weight=Pango.Weight.NORMAL,
                         sentinel=99,
-                    )
+                    ),
                 )
             else:
                 cue = step_obj.cue
@@ -426,7 +463,8 @@ class MainPlaybackView(Gtk.Notebook):
                 step_cid = int(getattr(step_obj, "curve_id", 0))
                 curve_text = f"C{step_cid}" if step_cid > 0 else ""
                 notes_text = cue.notes if cue is not None else ""
-                self.cues_liststore1.append(
+                parent_iter = self.cues_liststore1.append(
+                    None,
                     [
                         str(i),
                         cue_number,
@@ -451,12 +489,74 @@ class MainPlaybackView(Gtk.Notebook):
                         fx_color,
                         fx_color is not None,
                         curve_text,
-                    ]
+                        0,
+                        i,
+                    ],
                 )
+                step_parts = getattr(step_obj, "parts", None) or {}
+                for pnum in sorted(step_parts):
+                    part = step_parts[pnum]
+                    p_pos = SequenceTab._format_family_timing(  # pylint: disable=protected-access
+                        part.delay_position, part.time_position
+                    )
+                    p_col = SequenceTab._format_family_timing(  # pylint: disable=protected-access
+                        part.delay_color, part.time_color
+                    )
+                    p_bm = SequenceTab._format_family_timing(  # pylint: disable=protected-access
+                        part.delay_beam, part.time_beam
+                    )
+                    p_total = SequenceTab._format_family_time(part.max_end_time())  # pylint: disable=protected-access
+                    p_cid = int(getattr(part, "curve_id", 0))
+                    p_curve = f"C{p_cid}" if p_cid > 0 else ""
+                    p_ch = f"{len(part.channels)} ch" if part.channels else ""
+                    self.cues_liststore1.append(
+                        parent_iter,
+                        [
+                            "",
+                            f"P{pnum}",
+                            str(part.label),
+                            "",
+                            time_to_string(part.delay_out),
+                            time_to_string(part.time_out),
+                            time_to_string(part.delay_in),
+                            time_to_string(part.time_in),
+                            p_ch,
+                            background,
+                            Pango.Weight.NORMAL,
+                            99,
+                            p_pos,
+                            p_col,
+                            p_bm,
+                            "",
+                            "",
+                            p_total,
+                            "",
+                            "",
+                            None,
+                            False,
+                            p_curve,
+                            pnum,
+                            i,
+                        ],
+                    )
         if main_seq.last == 1:
-            self.cues_liststore1.append(_empty_playback_row(sentinel=1))
+            self.cues_liststore1.append(None, _empty_playback_row(sentinel=1))
         self.update_active_cues_display()
         self.grid.queue_draw()
+
+    def _set_row_and_parts_style(
+        self, row_idx: int, background: str, weight: int
+    ) -> None:
+        """Apply style to a top-level Step row and background to its child Parts."""
+        self.cues_liststore1[row_idx][9] = background
+        self.cues_liststore1[row_idx][10] = weight
+        parent_it = self.cues_liststore1.get_iter(
+            Gtk.TreePath.new_from_indices([row_idx])
+        )
+        child_it = self.cues_liststore1.iter_children(parent_it)
+        while child_it is not None:
+            self.cues_liststore1[child_it][9] = background
+            child_it = self.cues_liststore1.iter_next(child_it)
 
     def update_active_cues_display(self) -> None:
         """Update First part of sequential"""
@@ -468,17 +568,13 @@ class MainPlaybackView(Gtk.Notebook):
         n_rows = len(self.cues_liststore1)
         pos = main_seq.position
         if 0 <= pos < n_rows:
-            self.cues_liststore1[pos][9] = "#232729"
-            self.cues_liststore1[pos][10] = Pango.Weight.NORMAL
+            self._set_row_and_parts_style(pos, "#232729", Pango.Weight.NORMAL)
         if pos + 1 <= main_seq.last and pos + 1 < n_rows:
-            self.cues_liststore1[pos + 1][9] = "#232729"
-            self.cues_liststore1[pos + 1][10] = Pango.Weight.NORMAL
+            self._set_row_and_parts_style(pos + 1, "#232729", Pango.Weight.NORMAL)
         if pos + 2 <= main_seq.last and pos + 2 < n_rows:
-            self.cues_liststore1[pos + 2][9] = "#997004"
-            self.cues_liststore1[pos + 2][10] = Pango.Weight.HEAVY
+            self._set_row_and_parts_style(pos + 2, "#997004", Pango.Weight.HEAVY)
         if pos + 3 <= main_seq.last and pos + 3 < n_rows:
-            self.cues_liststore1[pos + 3][9] = "#555555"
-            self.cues_liststore1[pos + 3][10] = Pango.Weight.HEAVY
+            self._set_row_and_parts_style(pos + 3, "#555555", Pango.Weight.HEAVY)
         self.step_filter1.refilter()
         self.step_filter2.refilter()
         if 0 <= pos + 2 < n_rows:
