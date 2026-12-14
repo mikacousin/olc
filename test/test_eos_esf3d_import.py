@@ -822,7 +822,9 @@ def test_eos_separate_timings_ifcb_discrete_parts_and_hang(
     assert st1.delay_color == pytest.approx(1.5)
     assert st1.time_beam == pytest.approx(0.0)
     assert st1.delay_beam is None
-    assert st1.channel_time[2].time == pytest.approx(3.0)
+    assert st1.parts[2].time_in == pytest.approx(3.0)
+    assert 2 in st1.parts[2].channels
+    assert 2 not in st1.channel_time
     assert st1.channel_time[4].time == pytest.approx(12.0)
     assert st1.channel_time[4].delay == pytest.approx(1.0)
     assert st1.channel_time[5].time == pytest.approx(12.0)

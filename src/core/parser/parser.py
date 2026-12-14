@@ -38,7 +38,9 @@ from olc.core.parser.ast_nodes import (
     ChannelUnparkCommandNode,
     CommandNode,
     CreateSequenceCommandNode,
+    CuePartCommandNode,
     DeleteCueCommandNode,
+    DeleteCuePartCommandNode,
     DeleteEffectCommandNode,
     DeleteGroupCommandNode,
     DeletePaletteCommandNode,
@@ -714,6 +716,9 @@ class CommandParser:
         tok_num = self.expect(TokenType.NUMBER, "Expected Cue number after CUE")
         cue_id = float(tok_num.value)
 
+        if self.match(TokenType.PART):
+            return self._parse_cue_part_options(cue_id, sequence_id=seq_id)
+
         tok_action = self.peek()
         if self.match(TokenType.RECORD):
             return self._parse_record_cue_options(cue_id, sequence_id=seq_id)
@@ -773,6 +778,108 @@ class CommandParser:
                 fam_delay = float(tok_d.value)
 
         return fam_time, fam_delay
+
+    def _parse_cue_part_options(  # pylint: disable=too-many-locals,too-many-branches
+        self,
+        cue_id: float,
+        sequence_id: int = 1,
+        *,
+        assign_selected: bool = False,
+    ) -> CuePartCommandNode:
+        """Parse `<part_num> [TIME ...] [DELAY ...] [IFCB ...] [LABEL ...]`."""
+        tok_p = self.expect(TokenType.NUMBER, "Expected Part number after PART")
+        part_num = max(1, int(float(tok_p.value)))
+
+        time_in: float | None = None
+        time_out: float | None = None
+        delay: float | None = None
+        label: str | None = None
+        family_times: dict[TokenType, float | None] = {
+            TokenType.POSITION: None,
+            TokenType.COLOR: None,
+            TokenType.BEAM: None,
+        }
+        family_delays: dict[TokenType, float | None] = {
+            TokenType.POSITION: None,
+            TokenType.COLOR: None,
+            TokenType.BEAM: None,
+        }
+        family_tokens = (TokenType.POSITION, TokenType.COLOR, TokenType.BEAM)
+
+        while self.peek().type != TokenType.EOF:
+            if self.match(TokenType.TIME):
+                if self._peek_is(*family_tokens):
+                    fam_tok = self.advance().type
+                    tok_ft = self.expect(
+                        TokenType.NUMBER, "Expected family time value in seconds"
+                    )
+                    family_times[fam_tok] = float(tok_ft.value)
+                else:
+                    tok_t1 = self.expect(
+                        TokenType.NUMBER, "Expected time value in seconds"
+                    )
+                    time_in = float(tok_t1.value)
+                    if self.match(TokenType.SLASH):
+                        tok_t2 = self.expect(
+                            TokenType.NUMBER, "Expected out-fade time value after '/'"
+                        )
+                        time_out = float(tok_t2.value)
+                    else:
+                        time_out = time_in
+            elif self.match(TokenType.DELAY):
+                if self._peek_is(*family_tokens):
+                    fam_tok = self.advance().type
+                    tok_fd = self.expect(
+                        TokenType.NUMBER, "Expected family delay value in seconds"
+                    )
+                    family_delays[fam_tok] = float(tok_fd.value)
+                else:
+                    tok_del = self.expect(
+                        TokenType.NUMBER, "Expected delay value in seconds"
+                    )
+                    delay = float(tok_del.value)
+            elif self._peek_is(*family_tokens):
+                fam_tok = self.advance().type
+                f_time, f_delay = self._parse_family_timing_clause(fam_tok)
+                if f_time is not None:
+                    family_times[fam_tok] = f_time
+                if f_delay is not None:
+                    family_delays[fam_tok] = f_delay
+            elif self.match(TokenType.LABEL):
+                parts_txt: list[str] = []
+                while self.peek().type != TokenType.EOF:
+                    tok = self.advance()
+                    parts_txt.append(
+                        str(tok.value) if tok.type == TokenType.STRING else tok.raw_text
+                    )
+                label = " ".join(parts_txt).strip()
+                break
+            else:
+                break
+
+        self._record_expected(
+            TokenType.TIME,
+            TokenType.DELAY,
+            *family_tokens,
+            TokenType.LABEL,
+        )
+
+        return CuePartCommandNode(
+            cue_id=cue_id,
+            part_number=part_num,
+            sequence_id=sequence_id,
+            assign_selected=assign_selected,
+            time_in=time_in,
+            time_out=time_out,
+            delay=delay,
+            time_position=family_times[TokenType.POSITION],
+            delay_position=family_delays[TokenType.POSITION],
+            time_color=family_times[TokenType.COLOR],
+            delay_color=family_delays[TokenType.COLOR],
+            time_beam=family_times[TokenType.BEAM],
+            delay_beam=family_delays[TokenType.BEAM],
+            label=label,
+        )
 
     def _parse_record_cue_options(  # pylint: disable=too-many-locals,too-many-branches
         self, cue_id: float, sequence_id: int = 1
@@ -914,6 +1021,7 @@ class CommandParser:
         self,
     ) -> (
         RecordCueCommandNode
+        | CuePartCommandNode
         | RecordPaletteCommandNode
         | RecordGroupCommandNode
         | CreateSequenceCommandNode
@@ -937,11 +1045,20 @@ class CommandParser:
 
         tok_num = self.expect(TokenType.NUMBER, "Expected Cue number after RECORD")
         cue_id = float(tok_num.value)
+        if self.match(TokenType.PART):
+            return self._parse_cue_part_options(
+                cue_id, sequence_id=seq_id, assign_selected=True
+            )
         return self._parse_record_cue_options(cue_id, sequence_id=seq_id)
 
     def _parse_update_cue(
         self,
-    ) -> UpdateCueCommandNode | UpdatePaletteCommandNode | UpdateGroupCommandNode:
+    ) -> (
+        UpdateCueCommandNode
+        | CuePartCommandNode
+        | UpdatePaletteCommandNode
+        | UpdateGroupCommandNode
+    ):
         self.advance()  # Consume UPDATE
         if self.match(TokenType.GROUP):
             tok_num = self.expect(
@@ -962,6 +1079,10 @@ class CommandParser:
         cue_id: float | None = None
         if self._peek_is(TokenType.NUMBER):
             cue_id = float(self.advance().value)
+        if cue_id is not None and self.match(TokenType.PART):
+            return self._parse_cue_part_options(
+                cue_id, sequence_id=seq_id, assign_selected=True
+            )
 
         return UpdateCueCommandNode(cue_id=cue_id, sequence_id=seq_id)
 
@@ -1019,6 +1140,7 @@ class CommandParser:
         self,
     ) -> (
         DeleteCueCommandNode
+        | DeleteCuePartCommandNode
         | DeletePaletteCommandNode
         | DeleteEffectCommandNode
         | DeleteGroupCommandNode
@@ -1047,7 +1169,15 @@ class CommandParser:
             return DeleteSequenceCommandNode(sequence_id=seq_id)
         self.match(TokenType.CUE)  # Optional CUE keyword
         tok_num = self.expect(TokenType.NUMBER, "Expected Cue number after DELETE")
-        return DeleteCueCommandNode(cue_id=float(tok_num.value), sequence_id=seq_id)
+        cue_id = float(tok_num.value)
+        if self.match(TokenType.PART):
+            tok_p = self.expect(TokenType.NUMBER, "Expected Part number after PART")
+            return DeleteCuePartCommandNode(
+                cue_id=cue_id,
+                part_number=max(1, int(float(tok_p.value))),
+                sequence_id=seq_id,
+            )
+        return DeleteCueCommandNode(cue_id=cue_id, sequence_id=seq_id)
 
     # --- Effect Commands ---
 

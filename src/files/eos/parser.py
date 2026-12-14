@@ -698,18 +698,16 @@ def _parse_cue_discrete_times(
     return result
 
 
-def _parse_cue_part_timings(
-    cue25: object, default_time: float
-) -> dict[int, dict[str, float]]:
-    """Extract per-part ``(delay, time)`` for Parts > 1 from ``cue[25]``."""
-    timings: dict[int, dict[str, float]] = {}
+def _parse_cue_parts(cue25: object, default_time: float) -> dict[int, dict[str, Any]]:
+    """Extract Eos Cue Parts (1..20) with labels and IFCB timings from ``cue[25]``."""
+    parts: dict[int, dict[str, Any]] = {}
     if (
         not isinstance(cue25, list)
         or len(cue25) < 5
         or not isinstance(cue25[2], int)
         or cue25[2] <= 1
     ):
-        return timings
+        return parts
     i = 3
     n = len(cue25)
     while i + 1 < n:
@@ -717,19 +715,78 @@ def _parse_cue_part_timings(
         part_obj = cue25[i + 1]
         if (
             isinstance(part_num, int)
-            and part_num > 1
+            and part_num >= 1
             and isinstance(part_obj, list)
             and len(part_obj) > 8
             and isinstance(part_obj[8], list)
             and len(part_obj[8]) > 3
         ):
-            t_up, d_up = _extract_ms_time(part_obj[8][3], default_time)
-            timings[part_num] = {
-                "delay": d_up if d_up is not None else 0.0,
-                "time": t_up if t_up is not None else default_time,
+            t_block = part_obj[8]
+            t_up, d_up = _extract_ms_time(t_block[3], default_time)
+            t_in = t_up if t_up is not None else default_time
+            d_in = d_up if d_up is not None else 0.0
+            t_dn, d_dn = (
+                _extract_ms_time(t_block[4], t_in) if len(t_block) > 4 else (t_in, d_in)
+            )
+            t_pos, d_pos = (
+                _extract_ms_time(t_block[5], explicit_only=True)
+                if len(t_block) > 5
+                else (None, None)
+            )
+            t_col, d_col = (
+                _extract_ms_time(t_block[6], explicit_only=True)
+                if len(t_block) > 6
+                else (None, None)
+            )
+            t_bm, d_bm = (
+                _extract_ms_time(t_block[7], explicit_only=True)
+                if len(t_block) > 7
+                else (None, None)
+            )
+            p_label = ""
+            if (
+                len(part_obj) > 9
+                and isinstance(part_obj[9], list)
+                and len(part_obj[9]) > 3
+                and isinstance(part_obj[9][3], str)
+            ):
+                p_label = part_obj[9][3]
+            p_dict: dict[str, Any] = {
+                "part_number": part_num,
+                "label": p_label,
+                "time_in": t_in,
+                "time_out": t_dn if t_dn is not None else t_in,
+                "delay_in": d_in,
+                "delay_out": d_dn if d_dn is not None else d_in,
+                "channels": {},
             }
+            if t_pos is not None:
+                p_dict["time_position"] = t_pos
+            if d_pos is not None:
+                p_dict["delay_position"] = d_pos
+            if t_col is not None:
+                p_dict["time_color"] = t_col
+            if d_col is not None:
+                p_dict["delay_color"] = d_col
+            if t_bm is not None:
+                p_dict["time_beam"] = t_bm
+            if d_bm is not None:
+                p_dict["delay_beam"] = d_bm
+            parts[part_num] = p_dict
         i += 2
-    return timings
+    return parts
+
+
+def _parse_cue_part_timings(
+    cue25: object, default_time: float
+) -> dict[int, dict[str, float]]:
+    """Extract per-part ``(delay, time)`` for Parts > 1 from ``cue[25]``."""
+    parts = _parse_cue_parts(cue25, default_time)
+    return {
+        pnum: {"delay": float(p["delay_in"]), "time": float(p["time_in"])}
+        for pnum, p in parts.items()
+        if pnum > 1
+    }
 
 
 def _parse_cue_hang_sec(cue21: object) -> float | None:
@@ -1551,15 +1608,18 @@ class Esf3dParser:
                 if d_bm is not None:
                     step_dict["delay_beam"] = d_bm
 
-                ch_times: dict[int, dict[str, float]] = {}
-                part_timings = _parse_cue_part_timings(item[25], self.default_time)
-                if part_timings and ch_parts:
+                cue_parts = _parse_cue_parts(item[25], self.default_time)
+                if cue_parts:
                     for ch, pnum in ch_parts.items():
-                        if pnum in part_timings:
-                            ch_times[ch] = dict(part_timings[pnum])
-                discrete_times = _parse_cue_discrete_times(item[24], item[23])
-                if discrete_times:
-                    ch_times.update(discrete_times)
+                        if pnum in cue_parts:
+                            cue_parts[pnum]["channels"][str(ch)] = []
+                    if 1 in cue_parts:
+                        for ch in raw_p_by_ch:
+                            if ch not in ch_parts:
+                                cue_parts[1]["channels"][str(ch)] = []
+                    step_dict["parts"] = cue_parts
+
+                ch_times = _parse_cue_discrete_times(item[24], item[23])
                 if ch_times:
                     step_dict["channel_time"] = ch_times
 

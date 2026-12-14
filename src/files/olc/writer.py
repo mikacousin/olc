@@ -217,6 +217,11 @@ class OlcWriter(WriteFile):
                     self.data["sequences"][seq_index]["steps"][index]["channel_time"][
                         channel
                     ] = {"delay": times.delay, "time": times.time}
+            if step.parts:
+                self.data["sequences"][seq_index]["steps"][index]["parts"] = {
+                    str(pnum): part.to_dict()
+                    for pnum, part in sorted(step.parts.items())
+                }
             if step.text:
                 self.data["sequences"][seq_index]["steps"][index]["label"] = step.text
             if (link_val := getattr(step, "link_cue", None)) is not None:

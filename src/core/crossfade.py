@@ -341,6 +341,8 @@ class CrossFade:
 
         mib_factors: dict[int, float] = {}
         intensity_out_factors: dict[int, float] = {}
+        intensity_in_factors: dict[int, float] = {}
+        per_device_param_factors: dict[tuple[int, str], float] = {}
         mib_dur_ms = max(
             0.0,
             float(getattr(main_pb, "mib_fade_time", DEFAULT_MIB_FADE_TIME)) * 1000.0,
@@ -350,10 +352,38 @@ class CrossFade:
             if step.channel_time and dev_id in step.channel_time:
                 ct = step.channel_time[dev_id]
                 intensity_out_factors[dev_id] = _window_factor(pos_a, ct.delay, ct.time)
+                intensity_in_factors[dev_id] = _window_factor(pos_b, ct.delay, ct.time)
                 t_dark_ms = wait_ms + (ct.delay + ct.time) * 1000.0
+            elif step.parts:
+                part = step.get_part_for_channel(dev_id, "intensity")
+                if part is not None and part.part_number > 1:
+                    intensity_out_factors[dev_id] = _window_factor(
+                        pos_a, part.delay_out, part.time_out
+                    )
+                    intensity_in_factors[dev_id] = _window_factor(
+                        pos_b, part.delay_in, part.time_in
+                    )
+                    t_dark_ms = wait_ms + (part.delay_out + part.time_out) * 1000.0
+                else:
+                    intensity_out_factors[dev_id] = default_out_factor
+                    t_dark_ms = wait_ms + (step.delay_out + step.time_out) * 1000.0
             else:
                 intensity_out_factors[dev_id] = default_out_factor
                 t_dark_ms = wait_ms + (step.delay_out + step.time_out) * 1000.0
+
+            if step.parts:
+                for p_name in resolved.device_values.get(dev_id, {}):
+                    p_low = str(p_name).lower()
+                    if p_low == "intensity":
+                        continue
+                    part = step.get_part_for_channel(dev_id, p_low)
+                    if part is not None and part.part_number > 1:
+                        d_s, t_s, _cid = step.get_effective_timing_for(
+                            dev_id, p_low, is_down=False
+                        )
+                        per_device_param_factors[(dev_id, p_low)] = _window_factor(
+                            pos_b, d_s, t_s
+                        )
 
             if dev_id in resolved.mib_parameters and resolved.mib_parameters[dev_id]:
                 was_lit = (
@@ -383,8 +413,10 @@ class CrossFade:
             mib_factors=mib_factors,
             mib_parameters=resolved.mib_parameters,
             intensity_out_factors=intensity_out_factors,
+            intensity_in_factors=intensity_in_factors,
             family_factors=family_factors,
             explicit_families=explicit_families,
+            per_device_param_factors=per_device_param_factors,
             color_changed_out=color_changed,
         )
         _emit_device_changes(self.app, changed, color_changed)
@@ -417,25 +449,42 @@ class CrossFade:
         old_levels: np.ndarray | None = None,
         next_levels: np.ndarray | None = None,
     ) -> None:
-        """Apply individual channel times for decays."""
-        if not step.channel_time:
+        """Apply Cue Parts (Parts > 1) and discrete channel times for decays."""
+        has_parts = any(pnum > 1 for pnum in step.parts)
+        if not step.channel_time and not has_parts:
             return
         if old_levels is None or next_levels is None:
             old_levels, next_levels = self._resolve_endpoints()
 
-        wait = step.wait * 1000
-        for channel, ct in step.channel_time.items():
-            if next_levels[channel - 1] < old_levels[channel - 1]:
-                if position < ct.delay * 1000 + wait:
-                    lvl = old_levels[channel - 1]
-                elif position < ct.delay * 1000 + ct.time * 1000 + wait:
-                    factor = (position - ct.delay * 1000 - wait) / (ct.time * 1000)
-                    lvl = old_levels[channel - 1] - abs(
-                        (next_levels[channel - 1] - old_levels[channel - 1]) * factor
+        wait = step.wait * 1000.0
+
+        def _decay(ch: int, delay_s: float, time_s: float) -> None:
+            if ch < 1 or ch > len(lvls):
+                return
+            if next_levels[ch - 1] < old_levels[ch - 1]:
+                start_ms = delay_s * 1000.0 + wait
+                dur_ms = time_s * 1000.0
+                if position < start_ms:
+                    lvl = old_levels[ch - 1]
+                elif dur_ms > 0.0 and position < start_ms + dur_ms:
+                    factor = (position - start_ms) / dur_ms
+                    lvl = old_levels[ch - 1] - abs(
+                        (next_levels[ch - 1] - old_levels[ch - 1]) * factor
                     )
                 else:
-                    lvl = next_levels[channel - 1]
-                lvls[channel - 1] = lvl
+                    lvl = next_levels[ch - 1]
+                lvls[ch - 1] = lvl
+
+        for pnum in sorted(step.parts):
+            if pnum <= 1:
+                continue
+            part = step.parts[pnum]
+            for ch in part.channels:
+                if part.contains(ch, "intensity"):
+                    _decay(ch, part.delay_out, part.time_out)
+
+        for channel, ct in step.channel_time.items():
+            _decay(channel, ct.delay, ct.time)
 
     def _calculate_scale_a(
         self,
@@ -479,25 +528,42 @@ class CrossFade:
         old_levels: np.ndarray | None = None,
         next_levels: np.ndarray | None = None,
     ) -> None:
-        """Apply individual channel times for attacks."""
-        if not step.channel_time:
+        """Apply Cue Parts (Parts > 1) and discrete channel times for attacks."""
+        has_parts = any(pnum > 1 for pnum in step.parts)
+        if not step.channel_time and not has_parts:
             return
         if old_levels is None or next_levels is None:
             old_levels, next_levels = self._resolve_endpoints()
 
-        wait = step.wait * 1000
-        for channel, ct in step.channel_time.items():
-            if next_levels[channel - 1] > old_levels[channel - 1]:
-                if position < ct.delay * 1000 + wait:
-                    lvl = old_levels[channel - 1]
-                elif position < ct.delay * 1000 + ct.time * 1000 + wait:
-                    factor = (position - ct.delay * 1000 - wait) / (ct.time * 1000)
+        wait = step.wait * 1000.0
+
+        def _attack(ch: int, delay_s: float, time_s: float) -> None:
+            if ch < 1 or ch > len(lvls):
+                return
+            if next_levels[ch - 1] > old_levels[ch - 1]:
+                start_ms = delay_s * 1000.0 + wait
+                dur_ms = time_s * 1000.0
+                if position < start_ms:
+                    lvl = old_levels[ch - 1]
+                elif dur_ms > 0.0 and position < start_ms + dur_ms:
+                    factor = (position - start_ms) / dur_ms
                     lvl = (
-                        next_levels[channel - 1] - old_levels[channel - 1]
-                    ) * factor + old_levels[channel - 1]
+                        next_levels[ch - 1] - old_levels[ch - 1]
+                    ) * factor + old_levels[ch - 1]
                 else:
-                    lvl = next_levels[channel - 1]
-                lvls[channel - 1] = lvl
+                    lvl = next_levels[ch - 1]
+                lvls[ch - 1] = lvl
+
+        for pnum in sorted(step.parts):
+            if pnum <= 1:
+                continue
+            part = step.parts[pnum]
+            for ch in part.channels:
+                if part.contains(ch, "intensity"):
+                    _attack(ch, part.delay_in, part.time_in)
+
+        for channel, ct in step.channel_time.items():
+            _attack(channel, ct.delay, ct.time)
 
     def _calculate_scale_b(
         self,

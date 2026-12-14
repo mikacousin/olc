@@ -219,6 +219,35 @@ class DeleteCueCommandNode(CommandNode):
 
 
 @dataclasses.dataclass
+class CuePartCommandNode(CommandNode):  # pylint: disable=too-many-instance-attributes
+    """Command to create/update/assign channels to a Cue Part (Eos syntax)."""
+
+    cue_id: float
+    part_number: int
+    sequence_id: int = 1
+    assign_selected: bool = False
+    time_in: float | None = None
+    time_out: float | None = None
+    delay: float | None = None
+    time_position: float | None = None
+    delay_position: float | None = None
+    time_color: float | None = None
+    delay_color: float | None = None
+    time_beam: float | None = None
+    delay_beam: float | None = None
+    label: str | None = None
+
+
+@dataclasses.dataclass
+class DeleteCuePartCommandNode(CommandNode):
+    """Command to delete a Cue Part (e.g. DELETE CUE 62 PART 2)."""
+
+    cue_id: float
+    part_number: int
+    sequence_id: int = 1
+
+
+@dataclasses.dataclass
 class CreateSequenceCommandNode(CommandNode):
     """Command to create a new secondary sequence (e.g. RECORD SEQ 2)."""
 

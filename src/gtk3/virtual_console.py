@@ -367,6 +367,8 @@ class VirtualConsoleWindow(Gtk.Window):
         self.intensity.connect("clicked", self._on_intensity)
         self.effect = ButtonWidget(label="Effect", text="effect", shortcut_text="Alt+E")
         self.effect.connect("clicked", self._on_effect)
+        self.part = ButtonWidget(label="Part", text="part", shortcut_text="Alt+Q")
+        self.part.connect("clicked", self._on_part)
 
         # Attach Zone 3
         self.tools_pad.attach(self.home, 0, 0, 1, 1)
@@ -381,6 +383,7 @@ class VirtualConsoleWindow(Gtk.Window):
         self.tools_pad.attach(self.even, 1, 4, 1, 1)
         self.tools_pad.attach(self.intensity, 0, 5, 1, 1)
         self.tools_pad.attach(self.effect, 1, 5, 1, 1)
+        self.tools_pad.attach(self.part, 0, 6, 2, 1)
 
         # Navigation Pad (Up, Down, Left, Right)
         self.modify_pad = Gtk.Grid()
@@ -735,6 +738,7 @@ class VirtualConsoleWindow(Gtk.Window):
         ("slash", TokenType.SLASH),
         ("channel", TokenType.CHANNEL),
         ("cue", TokenType.CUE),
+        ("part", TokenType.PART),
         ("group", TokenType.GROUP),
         ("address", TokenType.ADDRESS),
         ("thru", TokenType.THRU),
@@ -1260,6 +1264,17 @@ class VirtualConsoleWindow(Gtk.Window):
             prefix = " " if (curr and not curr.endswith(" ")) else ""
             self.app.core.action_registry.execute(
                 "commandline.append_char", f"{prefix}SEQ "
+            )
+
+    def _on_part(self, _widget: Gtk.Widget) -> None:
+        """Part"""
+        if self.is_learning_midi:
+            self._select_midi_learn_target("part")
+        else:
+            curr = self.app.core.commandline.get_string()
+            prefix = " " if (curr and not curr.endswith(" ")) else ""
+            self.app.core.action_registry.execute(
+                "commandline.append_char", f"{prefix}PART "
             )
 
     def _on_group(self, _widget: Gtk.Widget) -> None:

@@ -465,16 +465,19 @@ def test_import_eos_show_groups_curves_and_faders(
     from olc.show.curve import SteppedCurve
     from olc.show.fader import FaderEffect
 
-    # Cue 19 Seq 3: Part 1 global fade (5s) + Part 2 channel_time on ch 41..44 (3s)
+    # Cue 19 Seq 3: Part 1 global fade (5s) + Part 2 on ch 41..44 (3s)
     seq3 = next(s for s in lightshow.sequences if s.index == 3)
     step19 = next(s for s in seq3.steps if s.cue is not None and s.cue.number == 19.0)
-    assert step19.text == "41Jusqu'à44"
+    assert step19.text == "Cue 19"
     assert step19.time_in == pytest.approx(5.0)
     assert step19.time_out == pytest.approx(5.0)
+    assert 2 in step19.parts
+    assert step19.parts[2].label == "41Jusqu'à44"
+    assert step19.parts[2].delay_in == pytest.approx(0.0)
+    assert step19.parts[2].time_in == pytest.approx(3.0)
     for ch in (41, 42, 43, 44):
-        assert ch in step19.channel_time
-        assert step19.channel_time[ch].delay == pytest.approx(0.0)
-        assert step19.channel_time[ch].time == pytest.approx(3.0)
+        assert ch in step19.parts[2].channels
+        assert step19.get_effective_timing_for(ch, "intensity") == (0.0, 3.0, 0)
 
     # $Patch dimmer labels (Text) & $$Options P (flip Pan on Diablo ch 4)
     for ch in range(21, 27):
@@ -2114,7 +2117,7 @@ EndData
     assert c910.get_level(0) == 255
     assert c910.get_level(255) == 0
 
-    # Cue Part 1 / Part 2 preservation & channel_time
+    # Cue Part 1 / Part 2 preservation
     step1 = next(
         s for s in show.main_playback.steps if s.cue is not None and s.cue.number == 1.0
     )
@@ -2122,11 +2125,21 @@ EndData
     assert step1.time_in == pytest.approx(5.0)
     assert step1.time_out == pytest.approx(4.0)
     assert step1.time_color == pytest.approx(6.0)
-    assert 21 not in step1.channel_time
-    assert step1.channel_time[1].delay == pytest.approx(1.0)
-    assert step1.channel_time[1].time == pytest.approx(2.0)
-    assert step1.channel_time[2].delay == pytest.approx(0.5)
-    assert step1.channel_time[2].time == pytest.approx(3.0)
+    assert not step1.channel_time
+    assert 2 in step1.parts
+    assert step1.parts[2].label == "Part Two"
+    assert step1.parts[2].time_color == pytest.approx(9.0)
+    assert 21 not in step1.parts[2].channels
+    assert step1.get_effective_timing_for(1, "intensity", is_down=False) == (
+        1.0,
+        2.0,
+        0,
+    )
+    assert step1.get_effective_timing_for(2, "intensity", is_down=True) == (
+        0.5,
+        3.0,
+        0,
+    )
 
     # Mixed effect fader + base_channels proportional scaling + clearing
     assert show.fader_bank.get_fader_type(1, 1) == FaderType.EFFECT

@@ -150,6 +150,7 @@ class PlaybackStepNavigateAction(Action):
             "next_wait": next_step.wait if next_step else 0.0,
             "next_curve_id": raw_curve if isinstance(raw_curve, int) else 0,
             "next_channel_time": next_step.channel_time if next_step else False,
+            "next_parts": getattr(next_step, "parts", {}) if next_step else {},
             "cue_number": get_cue(step).number if (step and get_cue(step)) else 0.0,
             "cue_text": step.text if step else "",
             "next_cue_number": (

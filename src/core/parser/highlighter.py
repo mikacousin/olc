@@ -113,6 +113,7 @@ ATTRIBUTE_KEYWORDS = frozenset(
         "GOBOWHEEL",
         "TIME",
         "DELAY",
+        "PART",
         "RATE",
         "SIZE",
         "GROUPS",

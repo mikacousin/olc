@@ -23,6 +23,7 @@ from olc.devices.fixture import FixtureDefinition
 from olc.files.import_types import Action
 from olc.show.channel_time import ChannelTime
 from olc.show.cue import Cue
+from olc.show.cue_part import CuePart
 from olc.show.curve import (
     InterpolateCurve,
     LimitCurve,
@@ -715,9 +716,19 @@ class ParsedData:
         ct_dict = values.get("channel_time")
         if isinstance(ct_dict, dict):
             for channel, times in ct_dict.items():
-                channel_time[channel] = ChannelTime(
+                channel_time[int(channel)] = ChannelTime(
                     times.get("delay", 0.0), times.get("time", 0.0)
                 )
+        parts: dict[int, CuePart] = {}
+        parts_dict = values.get("parts")
+        if isinstance(parts_dict, dict):
+            for p_key, p_val in parts_dict.items():
+                if isinstance(p_val, dict):
+                    try:
+                        p_num = int(p_key)
+                    except (TypeError, ValueError):
+                        continue
+                    parts[p_num] = CuePart.from_dict(p_val, part_number=p_num)
         raw_link = values.get("link_cue")
         return Step(
             sequence,
@@ -738,6 +749,7 @@ class ParsedData:
             link_cue=float(raw_link) if raw_link is not None else None,
             loop_count=max(0, int(values.get("loop_count", 0))),
             curve_id=max(0, int(values.get("curve_id", 0))),
+            parts=parts,
         )
 
     @staticmethod
@@ -764,6 +776,18 @@ class ParsedData:
                         times.get("delay", 0.0), times.get("time", 0.0)
                     )
             step.channel_time = channel_time
+        if "parts" in values:
+            parts: dict[int, CuePart] = {}
+            parts_dict = values["parts"]
+            if isinstance(parts_dict, dict):
+                for p_key, p_val in parts_dict.items():
+                    if isinstance(p_val, dict):
+                        try:
+                            p_num = int(p_key)
+                        except (TypeError, ValueError):
+                            continue
+                        parts[p_num] = CuePart.from_dict(p_val, part_number=p_num)
+            step.parts = parts
         ParsedData._update_step_ifcb_timings_from_dict(step, values)
 
     @staticmethod

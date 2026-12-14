@@ -396,6 +396,7 @@ def _copy_step(step: Step) -> Step:
         Copied Step object.
     """
     channel_time = copy.deepcopy(step.channel_time)
+    parts = copy.deepcopy(step.parts)
     return Step(
         sequence=step.sequence,
         cue=_copy_cue(step.cue),
@@ -412,6 +413,10 @@ def _copy_step(step: Step) -> Step:
         delay_color=step.delay_color,
         time_beam=step.time_beam,
         delay_beam=step.delay_beam,
+        link_cue=step.link_cue,
+        loop_count=step.loop_count,
+        curve_id=step.curve_id,
+        parts=parts,
     )
 
 

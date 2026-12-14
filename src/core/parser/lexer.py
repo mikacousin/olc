@@ -42,6 +42,7 @@ KEYWORDS: dict[str, TokenType] = {
     "REC": TokenType.RECORD,
     "UPDATE": TokenType.UPDATE,
     "CUE": TokenType.CUE,
+    "PART": TokenType.PART,
     "SEQUENCE": TokenType.SEQUENCE,
     "SEQ": TokenType.SEQUENCE,
     "GROUP": TokenType.GROUP,

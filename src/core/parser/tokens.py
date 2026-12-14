@@ -84,6 +84,7 @@ class TokenType(Enum):
     RECORD = auto()
     UPDATE = auto()
     CUE = auto()
+    PART = auto()
     SEQUENCE = auto()
     TIME = auto()
     DELAY = auto()

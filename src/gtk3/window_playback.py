@@ -19,7 +19,11 @@ import typing
 from gi.repository import Gdk, Gtk, Pango
 
 from olc.define import time_to_string
-from olc.gtk3.sequence import SequenceTab, format_step_tooltip
+from olc.gtk3.sequence import (
+    SequenceTab,
+    format_step_parts_and_ct_cell,
+    format_step_tooltip,
+)
 from olc.gtk3.widgets.sequential import SequentialWidget
 
 if typing.TYPE_CHECKING:
@@ -375,9 +379,7 @@ class MainPlaybackView(Gtk.Notebook):
             d_out = time_to_string(step_obj.delay_out)
             t_in = time_to_string(step_obj.time_in)
             d_in = time_to_string(step_obj.delay_in)
-            channel_time = str(len(step_obj.channel_time))
-            if channel_time == "0":
-                channel_time = ""
+            channel_time = format_step_parts_and_ct_cell(step_obj)
             if i == 0:
                 background = "#997004"
             elif i == 1:
@@ -723,4 +725,5 @@ class MainPlaybackView(Gtk.Notebook):
         self.sequential.wait = next_step.wait
         self.sequential.curve_id = int(getattr(next_step, "curve_id", 0))
         self.sequential.channel_time = next_step.channel_time
+        self.sequential.parts = getattr(next_step, "parts", {}) or {}
         self.sequential.queue_draw()

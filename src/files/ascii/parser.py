@@ -565,6 +565,7 @@ class AsciiParser(ReadFile):
             "delay_out": 0.0,
             "wait": wait_val,
             "channel_time": {},
+            "parts": {},
             "label": "",
         }
         self.data["sequences"][seq_number]["cues"][cue_number] = {
@@ -573,6 +574,8 @@ class AsciiParser(ReadFile):
         }
         self.current["cue"] = cue_number
         self.current["cue_part"] = 1
+        self.current["has_explicit_parts"] = False
+        self.current["part_saw_channels"] = False
         self.current["part_timing"] = {
             "time_in": None,
             "delay_in": 0.0,
@@ -585,27 +588,36 @@ class AsciiParser(ReadFile):
         self._cue_raw_refs[cue_key] = {}
         self.state = State.IN_CUE
 
+    def _ensure_cue_part(
+        self, step: dict[str, typing.Any], part_num: int
+    ) -> dict[str, typing.Any]:
+        """Ensure *part_num* exists in ``step['parts']`` and return its dict."""
+        parts = step.setdefault("parts", {})
+        if part_num not in parts:
+            parts[part_num] = {
+                "part_number": part_num,
+                "label": "",
+                "time_in": float(step.get("time_in", self.default_time)),
+                "time_out": float(step.get("time_out", self.default_time)),
+                "delay_in": float(step.get("delay_in", 0.0)),
+                "delay_out": float(step.get("delay_out", 0.0)),
+                "channels": {},
+            }
+        return parts[part_num]
+
     def _apply_part_channel_time(
         self,
         step: dict[str, typing.Any],
         channel: int,
-        level: float | None = None,
+        level: float | None = None,  # noqa: ARG002
     ) -> None:
-        """Record per-channel part time on *step* when inside Eos Part > 1."""
-        if int(self.current.get("cue_part", 1)) <= 1:
+        """Assign *channel* to the active Eos Part when explicit Parts are used."""
+        cue_part = int(self.current.get("cue_part", 1))
+        if not self.current.get("has_explicit_parts") and cue_part <= 1:
             return
-        pt = self.current["part_timing"]
-        t_in, d_in = pt.get("time_in"), float(pt.get("delay_in", 0.0))
-        t_out, d_out = pt.get("time_out"), float(pt.get("delay_out", 0.0))
-        if level == 0.0 and t_out is not None:
-            delay_val, time_val = d_out, float(t_out)
-        elif t_in is not None:
-            delay_val, time_val = d_in, float(t_in)
-        elif t_out is not None:
-            delay_val, time_val = d_out, float(t_out)
-        else:
-            return
-        step["channel_time"][channel] = {"delay": delay_val, "time": time_val}
+        part_dict = self._ensure_cue_part(step, cue_part)
+        part_dict["channels"][str(channel)] = []
+        self.current["part_saw_channels"] = True
 
     def _do_cue(self) -> None:
         # Missed keywords: link
@@ -616,9 +628,13 @@ class AsciiParser(ReadFile):
         cue_part = int(self.current.get("cue_part", 1))
         if self.keyword == "part" and self.args:
             try:
-                self.current["cue_part"] = max(1, int(self.args[0]))
+                pnum = max(1, int(self.args[0]))
             except ValueError:
                 return
+            self.current["cue_part"] = pnum
+            self.current["has_explicit_parts"] = True
+            self.current["part_saw_channels"] = False
+            self._ensure_cue_part(step, pnum)
             self.current["part_timing"] = {
                 "time_in": None,
                 "delay_in": 0.0,
@@ -638,10 +654,11 @@ class AsciiParser(ReadFile):
             if not time and self.keyword == "down":
                 time = self.default_time
             delay = string_to_time(self.args[1]) if len(self.args) > 1 else 0.0
-            if cue_part > 1:
-                self.current["part_timing"]["time_out"] = time
-                self.current["part_timing"]["delay_out"] = delay
-            else:
+            if self.current.get("has_explicit_parts") or cue_part > 1:
+                pdict = self._ensure_cue_part(step, cue_part)
+                pdict["time_out"] = time
+                pdict["delay_out"] = delay
+            if cue_part == 1:
                 step["time_out"] = time
                 step["delay_out"] = delay
         elif self.keyword in ("up", "$$timeup") and self.args:
@@ -649,32 +666,65 @@ class AsciiParser(ReadFile):
             if not time and self.keyword == "up":
                 time = self.default_time
             delay = string_to_time(self.args[1]) if len(self.args) > 1 else 0.0
-            if cue_part > 1:
-                self.current["part_timing"]["time_in"] = time
-                self.current["part_timing"]["delay_in"] = delay
-            else:
+            if self.current.get("has_explicit_parts") or cue_part > 1:
+                pdict = self._ensure_cue_part(step, cue_part)
+                pdict["time_in"] = time
+                pdict["delay_in"] = delay
+            if cue_part == 1:
                 step["time_in"] = time
                 step["delay_in"] = delay
         elif self.keyword == "$$timeposition" and self.args:
+            t_pos = string_to_time(self.args[0])
+            d_pos = string_to_time(self.args[1]) if len(self.args) > 1 else 0.0
+            if self.current.get("has_explicit_parts") or cue_part > 1:
+                pdict = self._ensure_cue_part(step, cue_part)
+                pdict["time_position"] = t_pos
+                pdict["delay_position"] = d_pos
             if cue_part == 1:
-                step["time_position"] = string_to_time(self.args[0])
-                step["delay_position"] = (
-                    string_to_time(self.args[1]) if len(self.args) > 1 else 0.0
-                )
+                step["time_position"] = t_pos
+                step["delay_position"] = d_pos
         elif self.keyword == "$$timecolor" and self.args:
+            t_col = string_to_time(self.args[0])
+            d_col = string_to_time(self.args[1]) if len(self.args) > 1 else 0.0
+            if self.current.get("has_explicit_parts") or cue_part > 1:
+                pdict = self._ensure_cue_part(step, cue_part)
+                pdict["time_color"] = t_col
+                pdict["delay_color"] = d_col
             if cue_part == 1:
-                step["time_color"] = string_to_time(self.args[0])
-                step["delay_color"] = (
-                    string_to_time(self.args[1]) if len(self.args) > 1 else 0.0
-                )
+                step["time_color"] = t_col
+                step["delay_color"] = d_col
         elif self.keyword == "$$timegraphic" and self.args:
+            t_bm = string_to_time(self.args[0])
+            d_bm = string_to_time(self.args[1]) if len(self.args) > 1 else 0.0
+            if self.current.get("has_explicit_parts") or cue_part > 1:
+                pdict = self._ensure_cue_part(step, cue_part)
+                pdict["time_beam"] = t_bm
+                pdict["delay_beam"] = d_bm
             if cue_part == 1:
-                step["time_beam"] = string_to_time(self.args[0])
-                step["delay_beam"] = (
-                    string_to_time(self.args[1]) if len(self.args) > 1 else 0.0
-                )
+                step["time_beam"] = t_bm
+                step["delay_beam"] = d_bm
         elif self.keyword in ("text", "$$text", "$$utext", "$$presettext"):
-            if cue_part == 1 or not step["label"]:
+            if self.current.get("has_explicit_parts"):
+                pdict = self._ensure_cue_part(step, cue_part)
+                if self.keyword == "$$text":
+                    self._apply_label(pdict)
+                    if cue_part == 1 and not step["label"]:
+                        step["label"] = pdict["label"]
+                        cue["label"] = pdict["label"]
+                elif self.keyword == "text":
+                    if cue_part > 1 and not self.current.get("part_saw_channels"):
+                        # Part-level Text appearing before Chan inside Part > 1
+                        self._apply_label(pdict)
+                    else:
+                        # Cue-level Text (in Part 1 or trailing after last Part's Chan)
+                        self._apply_label(step)
+                        cue["label"] = step["label"]
+                        if cue_part == 1 and not pdict["label"]:
+                            pdict["label"] = step["label"]
+                elif cue_part == 1 or not step["label"]:
+                    self._apply_label(step)
+                    cue["label"] = step["label"]
+            elif cue_part == 1 or not step["label"]:
                 self._apply_label(step)
                 cue["label"] = step["label"]
         elif self.keyword in ("$$wait", "$$dwell", "followon") and self.args:

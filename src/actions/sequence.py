@@ -20,6 +20,7 @@ import typing
 from olc.core.action import Action
 from olc.show.channel_time import ChannelTime
 from olc.show.cue import Cue
+from olc.show.cue_part import MAX_CUE_PARTS, CuePart
 from olc.show.sequence import Sequence
 from olc.show.step import Step
 
@@ -637,6 +638,322 @@ class StepUpdateChannelTimeAction(Action):
             step.update_total_time()
             lightshow.set_modified()
             self.app.emit("step.updated", self.sequence_index, self.step_index)
+
+
+class _BaseStepPartAction(Action):
+    """Shared helper for undoable Cue Part actions on a Step."""
+
+    can_undo = True
+
+    def __init__(self, app: CoreApplication) -> None:
+        super().__init__(app)
+        self.sequence_index: float = 1.0
+        self.step_index: int = 0
+        self._old_parts: dict[int, CuePart] = {}
+        self._old_main_timings: tuple[typing.Any, ...] | None = None
+
+    def _resolve_step(self) -> Step:
+        lightshow = self.app.lightshow
+        if self.sequence_index == 1.0:
+            sequence = lightshow.main_playback
+        else:
+            sequence = lightshow.get_sequence(self.sequence_index)
+            if not sequence:
+                raise ValueError(f"Sequence {self.sequence_index} does not exist.")
+        if self.step_index < 0 or self.step_index >= len(sequence.steps):
+            raise IndexError("Step index out of range.")
+        return sequence.steps[self.step_index]
+
+    def _snapshot(self, step: Step) -> None:
+        self._old_parts = copy.deepcopy(step.parts)
+        self._old_main_timings = (
+            step.time_in,
+            step.time_out,
+            step.delay_in,
+            step.delay_out,
+            step.time_position,
+            step.delay_position,
+            step.time_color,
+            step.delay_color,
+            step.time_beam,
+            step.delay_beam,
+            step.curve_id,
+        )
+
+    def undo(self) -> None:
+        step = self._resolve_step()
+        step.parts = copy.deepcopy(self._old_parts)
+        if self._old_main_timings is not None:
+            (
+                step.time_in,
+                step.time_out,
+                step.delay_in,
+                step.delay_out,
+                step.time_position,
+                step.delay_position,
+                step.time_color,
+                step.delay_color,
+                step.time_beam,
+                step.delay_beam,
+                step.curve_id,
+            ) = self._old_main_timings
+        step.update_total_time()
+        self.app.lightshow.set_modified()
+        self.app.emit("step.updated", self.sequence_index, self.step_index)
+
+
+class StepPartCreateAction(_BaseStepPartAction):
+    """Create a Cue Part (1..20) on a Step."""
+
+    name = "step.part.create"
+
+    def __init__(self, app: CoreApplication) -> None:
+        super().__init__(app)
+        self.part_number: int = 2
+        self.label: str = ""
+        self.time_in: float | None = None
+        self.time_out: float | None = None
+        self.delay_in: float | None = None
+        self.delay_out: float | None = None
+
+    # pylint: disable=too-many-arguments, too-many-positional-arguments
+    def configure(
+        self,
+        sequence_index: float,
+        step_index: int,
+        part_number: int,
+        label: str = "",
+        time_in: float | None = None,
+        time_out: float | None = None,
+        delay_in: float | None = None,
+        delay_out: float | None = None,
+    ) -> None:
+        """Configure Cue Part creation."""
+        self.sequence_index = sequence_index
+        self.step_index = step_index
+        self.part_number = max(1, min(MAX_CUE_PARTS, int(part_number)))
+        self.label = label
+        self.time_in = time_in
+        self.time_out = time_out
+        self.delay_in = delay_in
+        self.delay_out = delay_out
+
+    def execute(self) -> None:
+        step = self._resolve_step()
+        self._snapshot(step)
+        # Ensure Part 1 exists when adding Part > 1 so Eos hierarchy stays coherent
+        if self.part_number > 1 and 1 not in step.parts:
+            step.parts[1] = CuePart(
+                part_number=1,
+                time_in=step.time_in,
+                time_out=step.time_out,
+                delay_in=step.delay_in,
+                delay_out=step.delay_out,
+                time_position=step.time_position,
+                delay_position=step.delay_position,
+                time_color=step.time_color,
+                delay_color=step.delay_color,
+                time_beam=step.time_beam,
+                delay_beam=step.delay_beam,
+                curve_id=step.curve_id,
+            )
+        t_in = step.time_in if self.time_in is None else float(self.time_in)
+        t_out = (
+            (step.time_out if self.time_in is None else t_in)
+            if self.time_out is None
+            else float(self.time_out)
+        )
+        d_in = step.delay_in if self.delay_in is None else float(self.delay_in)
+        d_out = (
+            (step.delay_out if self.delay_in is None else d_in)
+            if self.delay_out is None
+            else float(self.delay_out)
+        )
+        if self.part_number not in step.parts:
+            step.parts[self.part_number] = CuePart(
+                part_number=self.part_number,
+                label=self.label,
+                time_in=t_in,
+                time_out=t_out,
+                delay_in=d_in,
+                delay_out=d_out,
+            )
+        else:
+            part = step.parts[self.part_number]
+            if self.label:
+                part.label = self.label
+            if self.time_in is not None:
+                part.time_in = t_in
+            if self.time_out is not None:
+                part.time_out = t_out
+            if self.delay_in is not None:
+                part.delay_in = d_in
+            if self.delay_out is not None:
+                part.delay_out = d_out
+        step.update_total_time()
+        self.app.lightshow.set_modified()
+        self.app.emit("step.updated", self.sequence_index, self.step_index)
+
+
+class StepPartDeleteAction(_BaseStepPartAction):
+    """Delete a Cue Part from a Step (its channels return to Part 1 / Step)."""
+
+    name = "step.part.delete"
+
+    def __init__(self, app: CoreApplication) -> None:
+        super().__init__(app)
+        self.part_number: int = 2
+
+    def configure(
+        self,
+        sequence_index: float,
+        step_index: int,
+        part_number: int,
+    ) -> None:
+        """Configure Cue Part deletion."""
+        self.sequence_index = sequence_index
+        self.step_index = step_index
+        self.part_number = int(part_number)
+
+    def execute(self) -> None:
+        step = self._resolve_step()
+        self._snapshot(step)
+        removed = step.parts.pop(self.part_number, None)
+        if removed is not None and 1 in step.parts and self.part_number > 1:
+            for ch in removed.channels:
+                step.parts[1].channels.setdefault(ch, set())
+        # If only an unlabeled Part 1 remains, collapse back to a plain Step
+        if list(step.parts.keys()) == [1] and not step.parts[1].label:
+            step.parts.clear()
+        step.update_total_time()
+        self.app.lightshow.set_modified()
+        self.app.emit("step.updated", self.sequence_index, self.step_index)
+
+
+class StepPartUpdateAction(_BaseStepPartAction):
+    """Update properties (label, timings, IFCB, curve) of a Cue Part."""
+
+    name = "step.part.update"
+
+    def __init__(self, app: CoreApplication) -> None:
+        super().__init__(app)
+        self.part_number: int = 1
+        self.updates: dict[str, typing.Any] = {}
+
+    def configure(
+        self,
+        sequence_index: float,
+        step_index: int,
+        part_number: int,
+        **updates: typing.Any,  # noqa: ANN401
+    ) -> None:
+        """Configure Cue Part field updates."""
+        self.sequence_index = sequence_index
+        self.step_index = step_index
+        self.part_number = max(1, min(MAX_CUE_PARTS, int(part_number)))
+        self.updates = dict(updates)
+
+    def execute(self) -> None:
+        step = self._resolve_step()
+        self._snapshot(step)
+        part = step.parts.get(self.part_number)
+        if part is None:
+            part = CuePart(
+                part_number=self.part_number,
+                time_in=step.time_in,
+                time_out=step.time_out,
+                delay_in=step.delay_in,
+                delay_out=step.delay_out,
+            )
+            step.parts[self.part_number] = part
+        allowed = {
+            "label",
+            "time_in",
+            "time_out",
+            "delay_in",
+            "delay_out",
+            "time_position",
+            "delay_position",
+            "time_color",
+            "delay_color",
+            "time_beam",
+            "delay_beam",
+            "curve_id",
+        }
+        for key, val in self.updates.items():
+            if key in allowed:
+                setattr(part, key, val)
+        # Keep Step main timings synchronized when Part 1 is edited
+        if self.part_number == 1:
+            for attr in (
+                "time_in",
+                "time_out",
+                "delay_in",
+                "delay_out",
+                "time_position",
+                "delay_position",
+                "time_color",
+                "delay_color",
+                "time_beam",
+                "delay_beam",
+                "curve_id",
+            ):
+                if attr in self.updates:
+                    setattr(step, attr, getattr(part, attr))
+        step.update_total_time()
+        self.app.lightshow.set_modified()
+        self.app.emit("step.updated", self.sequence_index, self.step_index)
+
+
+class StepPartAssignChannelsAction(_BaseStepPartAction):
+    """Assign channels (and optional parameter names) to a Cue Part."""
+
+    name = "step.part.assign_channels"
+
+    def __init__(self, app: CoreApplication) -> None:
+        super().__init__(app)
+        self.part_number: int = 2
+        self.channels: list[int] = []
+        self.params: set[str] | None = None
+
+    def configure(
+        self,
+        sequence_index: float,
+        step_index: int,
+        part_number: int,
+        channels: list[int],
+        params: set[str] | None = None,
+    ) -> None:
+        """Configure channel assignment to a Cue Part."""
+        self.sequence_index = sequence_index
+        self.step_index = step_index
+        self.part_number = max(1, min(MAX_CUE_PARTS, int(part_number)))
+        self.channels = [int(ch) for ch in channels]
+        self.params = set(params) if params else None
+
+    def execute(self) -> None:
+        step = self._resolve_step()
+        self._snapshot(step)
+        if self.part_number > 1 and 1 not in step.parts:
+            step.parts[1] = CuePart(
+                part_number=1,
+                time_in=step.time_in,
+                time_out=step.time_out,
+                delay_in=step.delay_in,
+                delay_out=step.delay_out,
+                time_position=step.time_position,
+                delay_position=step.delay_position,
+                time_color=step.time_color,
+                delay_color=step.delay_color,
+                time_beam=step.time_beam,
+                delay_beam=step.delay_beam,
+                curve_id=step.curve_id,
+            )
+        for ch in self.channels:
+            step.assign_to_part(self.part_number, ch, self.params)
+        step.update_total_time()
+        self.app.lightshow.set_modified()
+        self.app.emit("step.updated", self.sequence_index, self.step_index)
 
 
 class SequenceSetTrackingModeAction(Action):

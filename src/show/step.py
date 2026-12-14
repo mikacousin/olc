@@ -19,6 +19,7 @@ from typing import Optional
 
 if typing.TYPE_CHECKING:
     from olc.show.cue import Cue
+    from olc.show.cue_part import CuePart
 
 POSITION_PARAMETERS: frozenset[str] = frozenset({"pan", "tilt"})
 COLOR_PARAMETERS: frozenset[str] = frozenset(
@@ -82,6 +83,7 @@ class Step:
         link_cue: Optional[float] = None,
         loop_count: int = 0,
         curve_id: int = 0,
+        parts: Optional[dict[int, CuePart]] = None,
     ) -> None:
         self.sequence = sequence
         self.cue = cue
@@ -105,6 +107,7 @@ class Step:
         )
         self.loop_count: int = max(0, int(loop_count))
         self.curve_id: int = max(0, int(curve_id))
+        self.parts: dict[int, CuePart] = dict(parts) if parts is not None else {}
 
         self.update_total_time()
 
@@ -160,8 +163,144 @@ class Step:
             return self.effective_delay_beam, self.effective_time_beam
         return self.delay_in, self.time_in
 
+    def get_part_for_channel(
+        self, channel: int, param: str = "intensity"
+    ) -> Optional[CuePart]:
+        """Return the ``CuePart`` owning ``(channel, param)``, or ``None``.
+
+        Explicit Parts > 1 are checked first; if none matches, Part 1 is
+        returned if present and owning the channel (or as fallback when
+        multi-part metadata is present).
+        """
+        if not self.parts:
+            return None
+        p_low = param.lower()
+        for pnum in sorted(self.parts):
+            if pnum <= 1:
+                continue
+            part = self.parts[pnum]
+            if part.contains(channel, p_low):
+                return part
+        part1 = self.parts.get(1)
+        if part1 is not None and (not part1.channels or part1.contains(channel, p_low)):
+            return part1
+        return None
+
+    def get_effective_timing_for(
+        self,
+        channel: int,
+        param: str = "intensity",
+        *,
+        is_down: bool = False,
+    ) -> tuple[float, float, int]:
+        """Resolve ``(delay, time, curve_id)`` with Eos priority.
+
+        Priority:
+            1. Discrete ``step.channel_time[channel]``
+            2. Assigned ``CuePart`` (family IFCB or Up/Down)
+            3. Step main timing (family IFCB or Up/Down)
+        """
+        if self.channel_time and channel in self.channel_time:
+            ct = self.channel_time[channel]
+            return float(ct.delay), float(ct.time), self.curve_id
+
+        family = get_parameter_family(param)
+        part = self.get_part_for_channel(channel, param)
+        if part is not None:
+            cid = part.curve_id if part.curve_id > 0 else self.curve_id
+            if family == "position":
+                return part.effective_delay_position, part.effective_time_position, cid
+            if family == "color":
+                return part.effective_delay_color, part.effective_time_color, cid
+            if family == "beam":
+                return part.effective_delay_beam, part.effective_time_beam, cid
+            if is_down:
+                return part.delay_out, part.time_out, cid
+            return part.delay_in, part.time_in, cid
+
+        if family == "position":
+            return (
+                self.effective_delay_position,
+                self.effective_time_position,
+                self.curve_id,
+            )
+        if family == "color":
+            return self.effective_delay_color, self.effective_time_color, self.curve_id
+        if family == "beam":
+            return self.effective_delay_beam, self.effective_time_beam, self.curve_id
+        if is_down:
+            return self.delay_out, self.time_out, self.curve_id
+        return self.delay_in, self.time_in, self.curve_id
+
+    def assign_to_part(
+        self,
+        part_num: int,
+        channel: int,
+        params: Optional[set[str]] = None,
+    ) -> None:
+        """Assign ``(channel, params)`` to ``part_num``, removing it from other Parts.
+
+        ``params=None`` or empty set assigns the whole channel to ``part_num``.
+        """
+        from olc.show.cue_part import CuePart
+
+        norm_params = {p.lower() for p in params} if params else set()
+        for pnum, other in list(self.parts.items()):
+            if pnum == part_num or channel not in other.channels:
+                continue
+            existing = other.channels[channel]
+            if not norm_params:
+                del other.channels[channel]
+            elif not existing:
+                # Other part owned the whole channel; keep whole-channel ownership
+                # only on Part 1, otherwise drop from the previous Part.
+                if pnum != 1:
+                    del other.channels[channel]
+            else:
+                remaining = existing - norm_params
+                if remaining:
+                    other.channels[channel] = remaining
+                else:
+                    del other.channels[channel]
+
+        target = self.parts.get(part_num)
+        if target is None:
+            target = CuePart(
+                part_number=part_num,
+                time_in=self.time_in,
+                time_out=self.time_out,
+                delay_in=self.delay_in,
+                delay_out=self.delay_out,
+            )
+            self.parts[part_num] = target
+        if not norm_params:
+            target.channels[channel] = set()
+        elif channel in target.channels and not target.channels[channel]:
+            # Already owns whole channel
+            pass
+        else:
+            target.channels.setdefault(channel, set()).update(norm_params)
+        self.update_total_time()
+
+    def sync_part_one(self) -> None:
+        """Keep Part 1 timing aligned with the Step's main timing if Part 1 exists."""
+        part1 = self.parts.get(1)
+        if part1 is None:
+            return
+        part1.time_in = self.time_in
+        part1.time_out = self.time_out
+        part1.delay_in = self.delay_in
+        part1.delay_out = self.delay_out
+        part1.time_position = self.time_position
+        part1.delay_position = self.delay_position
+        part1.time_color = self.time_color
+        part1.delay_color = self.delay_color
+        part1.time_beam = self.time_beam
+        part1.delay_beam = self.delay_beam
+        part1.curve_id = self.curve_id
+
     def update_total_time(self) -> None:
-        """Calculate Total Time across Intensity, IFCB families, and ChannelTime."""
+        """Calculate Total Time across Intensity, IFCB, Parts, and ChannelTime."""
         max_end = max(
             self.time_in + self.delay_in,
             self.time_out + self.delay_out,
@@ -169,6 +308,8 @@ class Step:
             self.effective_time_color + self.effective_delay_color,
             self.effective_time_beam + self.effective_delay_beam,
         )
+        for part in self.parts.values():
+            max_end = max(max_end, part.max_end_time())
         self.total_time = max_end + self.wait
 
         for channel in self.channel_time.keys():

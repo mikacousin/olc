@@ -177,7 +177,47 @@ class AsciiWriter(WriteFile):
                     )
             if getattr(step, "curve_id", 0) > 0:
                 self.stream.write(bytes(f"$$CURVE {int(step.curve_id)}\n", "ascii"))
-            self._save_channels(step.cue.channels)
+            if getattr(step, "parts", None):
+                assigned: set[int] = set()
+                for pnum in sorted(step.parts):
+                    part = step.parts[pnum]
+                    self.stream.write(bytes(f"PART {pnum}\n", "ascii"))
+                    if part.label:
+                        self.stream.write(bytes(f"$$TEXT {part.label}\n", "utf8"))
+                    p_dn = self._float_to_str(part.time_out)
+                    p_ddn = self._float_to_str(part.delay_out)
+                    p_up = self._float_to_str(part.time_in)
+                    p_dup = self._float_to_str(part.delay_in)
+                    self.stream.write(bytes(f"DOWN {p_dn} {p_ddn}\n", "ascii"))
+                    self.stream.write(bytes(f"UP {p_up} {p_dup}\n", "ascii"))
+                    if part.time_position is not None:
+                        tp = self._float_to_str(part.time_position)
+                        dp = self._float_to_str(part.effective_delay_position)
+                        self.stream.write(bytes(f"$$TIMEPOSITION {tp} {dp}\n", "ascii"))
+                    if part.time_color is not None:
+                        tc = self._float_to_str(part.time_color)
+                        dc = self._float_to_str(part.effective_delay_color)
+                        self.stream.write(bytes(f"$$TIMECOLOR {tc} {dc}\n", "ascii"))
+                    if part.time_beam is not None:
+                        tb = self._float_to_str(part.time_beam)
+                        db = self._float_to_str(part.effective_delay_beam)
+                        self.stream.write(bytes(f"$$TIMEGRAPHIC {tb} {db}\n", "ascii"))
+                    part_chs = {
+                        ch: step.cue.channels[ch]
+                        for ch in part.channels
+                        if ch in step.cue.channels
+                    }
+                    assigned.update(part_chs.keys())
+                    self._save_channels(part_chs)
+                remaining = {
+                    ch: lvl
+                    for ch, lvl in step.cue.channels.items()
+                    if ch not in assigned
+                }
+                if remaining:
+                    self._save_channels(remaining)
+            else:
+                self._save_channels(step.cue.channels)
             self._save_effect_refs(step.cue.effect_refs)
             self.stream.write(bytes("\n", "ascii"))
 

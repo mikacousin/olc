@@ -59,7 +59,9 @@ from olc.core.parser.ast_nodes import (
     ChannelUnparkCommandNode,
     CommandNode,
     CreateSequenceCommandNode,
+    CuePartCommandNode,
     DeleteCueCommandNode,
+    DeleteCuePartCommandNode,
     DeleteEffectCommandNode,
     DeleteGroupCommandNode,
     DeletePaletteCommandNode,
@@ -182,6 +184,12 @@ class CommandExecutor:
 
         if isinstance(node, DeleteCueCommandNode):
             return self._execute_delete_cue(node)
+
+        if isinstance(node, CuePartCommandNode):
+            return self._execute_cue_part(node)
+
+        if isinstance(node, DeleteCuePartCommandNode):
+            return self._execute_delete_cue_part(node)
 
         if isinstance(node, SneakCommandNode):
             return self._execute_sneak(node)
@@ -1454,6 +1462,104 @@ class CommandExecutor:
             self.app.emit("cue.deleted", seq_id, node.cue_id)
 
         return CommandResult(True, f"Deleted {label}")
+
+    def _find_step_index_for_cue(
+        self,
+        target_seq: typing.Any,  # noqa: ANN401
+        cue_id: float,
+    ) -> int | None:
+        if target_seq is None:
+            return None
+        for idx, step in enumerate(target_seq.steps):
+            if step.cue is not None and step.cue.number == cue_id:
+                return idx
+        return None
+
+    def _execute_cue_part(self, node: CuePartCommandNode) -> CommandResult:
+        lightshow = getattr(self.app, "lightshow", None)
+        if not lightshow:
+            return CommandResult(False, "LightShow not available")
+        seq_id = float(node.sequence_id)
+        target_seq = self._get_target_sequence(lightshow, node.sequence_id)
+        step_idx = self._find_step_index_for_cue(target_seq, node.cue_id)
+        cue_lbl = self._format_cue_label(node.sequence_id, node.cue_id)
+        if step_idx is None:
+            return CommandResult(False, f"{cue_lbl} not found")
+
+        registry = self._get_registry()
+        step = target_seq.steps[step_idx]
+        pnum = node.part_number
+
+        updates: dict[str, typing.Any] = {}
+        if node.label is not None:
+            updates["label"] = node.label
+        if node.time_in is not None:
+            updates["time_in"] = node.time_in
+        if node.time_out is not None:
+            updates["time_out"] = node.time_out
+        if node.delay is not None:
+            updates["delay_in"] = node.delay
+            updates["delay_out"] = node.delay
+        if node.time_position is not None:
+            updates["time_position"] = node.time_position
+        if node.delay_position is not None:
+            updates["delay_position"] = node.delay_position
+        if node.time_color is not None:
+            updates["time_color"] = node.time_color
+        if node.delay_color is not None:
+            updates["delay_color"] = node.delay_color
+        if node.time_beam is not None:
+            updates["time_beam"] = node.time_beam
+        if node.delay_beam is not None:
+            updates["delay_beam"] = node.delay_beam
+
+        if pnum not in step.parts:
+            if registry is not None:
+                registry.execute(
+                    "step.part.create",
+                    seq_id,
+                    step_idx,
+                    pnum,
+                    label=node.label or "",
+                    time_in=node.time_in,
+                    time_out=node.time_out,
+                    delay_in=node.delay,
+                    delay_out=node.delay,
+                )
+        if updates:
+            if registry is not None:
+                registry.execute("step.part.update", seq_id, step_idx, pnum, **updates)
+
+        if node.assign_selected:
+            selected = list(getattr(self.app, "selected_channels", []) or [])
+            if selected and registry is not None:
+                registry.execute(
+                    "step.part.assign_channels", seq_id, step_idx, pnum, selected
+                )
+                return CommandResult(
+                    True,
+                    f"Assigned {len(selected)} channel(s) to {cue_lbl} Part {pnum}",
+                )
+
+        return CommandResult(True, f"Updated {cue_lbl} Part {pnum}")
+
+    def _execute_delete_cue_part(self, node: DeleteCuePartCommandNode) -> CommandResult:
+        lightshow = getattr(self.app, "lightshow", None)
+        if not lightshow:
+            return CommandResult(False, "LightShow not available")
+        seq_id = float(node.sequence_id)
+        target_seq = self._get_target_sequence(lightshow, node.sequence_id)
+        step_idx = self._find_step_index_for_cue(target_seq, node.cue_id)
+        cue_lbl = self._format_cue_label(node.sequence_id, node.cue_id)
+        if step_idx is None:
+            return CommandResult(False, f"{cue_lbl} not found")
+        step = target_seq.steps[step_idx]
+        if node.part_number not in step.parts:
+            return CommandResult(False, f"{cue_lbl} Part {node.part_number} not found")
+        registry = self._get_registry()
+        if registry is not None:
+            registry.execute("step.part.delete", seq_id, step_idx, node.part_number)
+        return CommandResult(True, f"Deleted {cue_lbl} Part {node.part_number}")
 
     @staticmethod
     def _is_channel_modified(dev: typing.Any, ch_type_val: str) -> bool:  # noqa: ANN401

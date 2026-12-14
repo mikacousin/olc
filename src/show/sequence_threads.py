@@ -648,8 +648,10 @@ def _interpolate_device_states(  # pylint: disable=too-many-locals, too-many-arg
     mib_factors: Optional[dict[int, float]] = None,
     mib_parameters: Optional[dict[int, set[str]]] = None,
     intensity_out_factors: Optional[dict[int, float]] = None,
+    intensity_in_factors: Optional[dict[int, float]] = None,
     family_factors: Optional[dict[str, float]] = None,
     explicit_families: Optional[set[str]] = None,
+    per_device_param_factors: Optional[dict[tuple[int, str], float]] = None,
     color_changed_out: Optional[set[int]] = None,
 ) -> set[int]:
     """Interpolate continuous physical device parameters at progress factor.
@@ -707,16 +709,31 @@ def _interpolate_device_states(  # pylint: disable=too-many-locals, too-many-arg
                     and dev_id in intensity_out_factors
                 ):
                     int_alpha = max(0.0, min(1.0, intensity_out_factors[dev_id]))
+                elif (
+                    t_val > s_val
+                    and intensity_in_factors is not None
+                    and dev_id in intensity_in_factors
+                ):
+                    int_alpha = max(0.0, min(1.0, intensity_in_factors[dev_id]))
                 dev.set_intensity(s_val + int_alpha * (t_val - s_val))
                 continue
 
             family = get_parameter_family(param_name)
-            param_alpha = (
-                max(0.0, min(1.0, family_factors.get(family, alpha)))
-                if family_factors is not None
-                else alpha
+            has_per_dev_factor = (
+                per_device_param_factors is not None
+                and (dev_id, p_lower) in per_device_param_factors
             )
-            is_explicit_family = (
+            if has_per_dev_factor and per_device_param_factors is not None:
+                param_alpha = max(
+                    0.0, min(1.0, per_device_param_factors[(dev_id, p_lower)])
+                )
+            else:
+                param_alpha = (
+                    max(0.0, min(1.0, family_factors.get(family, alpha)))
+                    if family_factors is not None
+                    else alpha
+                )
+            is_explicit_family = has_per_dev_factor or (
                 explicit_families is not None and family in explicit_families
             )
             if (
@@ -864,6 +881,7 @@ def _next_step(sequence: Sequence, target_step: int | None = None) -> int:
                 "delay_out": sequence.steps[next_step].delay_out,
                 "wait": sequence.steps[next_step].wait,
                 "channel_time": sequence.steps[next_step].channel_time,
+                "parts": getattr(sequence.steps[next_step], "parts", {}),
                 "curve_id": int(getattr(sequence.steps[next_step], "curve_id", 0)),
             },
         )
@@ -949,13 +967,11 @@ class ThreadGo(threading.Thread):
 
     def _get_device_dark_time_ms(self, step: Step, dev_id: int) -> float:
         """Return elapsed time (ms) when a fading-out device reaches 0% intensity."""
-        if (
-            self.override_time is None
-            and step.channel_time
-            and dev_id in step.channel_time
-        ):
-            ct = step.channel_time[dev_id]
-            return self.wait + (ct.delay + ct.time) * 1000.0
+        if self.override_time is None:
+            delay_s, time_s, _cid = step.get_effective_timing_for(
+                dev_id, "intensity", is_down=True
+            )
+            return self.wait + (delay_s + time_s) * 1000.0
         return self.wait + self.delay_out + self.time_out
 
     def _capture_start_levels(self) -> None:
@@ -1248,8 +1264,10 @@ class ThreadGo(threading.Thread):
         float,
         dict[int, float],
         dict[int, float],
+        dict[int, float],
         dict[str, float],
         set[str],
+        dict[tuple[int, str], float],
     ]:
         """Compute LTP, MIB, intensity-out, and IFCB family factors at elapsed ms i."""
 
@@ -1307,6 +1325,9 @@ class ThreadGo(threading.Thread):
 
         mib_factors: dict[int, float] = {}
         intensity_out_factors: dict[int, float] = {}
+        intensity_in_factors: dict[int, float] = {}
+        per_device_param_factors: dict[tuple[int, str], float] = {}
+        lightshow = getattr(self.sequence, "lightshow", None)
         mib_dur_ms = max(
             0.0,
             float(getattr(self.sequence, "mib_fade_time", DEFAULT_MIB_FADE_TIME))
@@ -1333,13 +1354,45 @@ class ThreadGo(threading.Thread):
             mib_factors[dev_id] = factor
 
         for dev_id in getattr(self.sequence.patch, "devices", {}):
-            if (
-                self.override_time is None
-                and step.channel_time
-                and dev_id in step.channel_time
-            ):
-                ct = step.channel_time[dev_id]
-                intensity_out_factors[dev_id] = _window_factor(ct.delay, ct.time)
+            if self.override_time is None:
+                if step.channel_time and dev_id in step.channel_time:
+                    ct = step.channel_time[dev_id]
+                    f_ct = _window_factor(ct.delay, ct.time)
+                    intensity_out_factors[dev_id] = f_ct
+                    intensity_in_factors[dev_id] = f_ct
+                elif step.parts:
+                    part = step.get_part_for_channel(dev_id, "intensity")
+                    if part is not None and part.part_number > 1:
+                        cid = part.curve_id if part.curve_id > 0 else step.curve_id
+                        intensity_out_factors[dev_id] = _apply_step_curve(
+                            lightshow,
+                            cid,
+                            _window_factor(part.delay_out, part.time_out),
+                        )
+                        intensity_in_factors[dev_id] = _apply_step_curve(
+                            lightshow, cid, _window_factor(part.delay_in, part.time_in)
+                        )
+                    else:
+                        intensity_out_factors[dev_id] = default_out_factor
+                else:
+                    intensity_out_factors[dev_id] = default_out_factor
+
+                if step.parts:
+                    dev_params = resolved.device_values.get(dev_id, {})
+                    for p_name in dev_params:
+                        p_low = str(p_name).lower()
+                        if p_low == "intensity":
+                            continue
+                        part = step.get_part_for_channel(dev_id, p_low)
+                        if part is not None and part.part_number > 1:
+                            d_s, t_s, cid = step.get_effective_timing_for(
+                                dev_id, p_low, is_down=False
+                            )
+                            per_device_param_factors[(dev_id, p_low)] = (
+                                _apply_step_curve(
+                                    lightshow, cid, _window_factor(d_s, t_s)
+                                )
+                            )
             else:
                 intensity_out_factors[dev_id] = default_out_factor
 
@@ -1347,8 +1400,10 @@ class ThreadGo(threading.Thread):
             ltp_factor,
             mib_factors,
             intensity_out_factors,
+            intensity_in_factors,
             family_factors,
             explicit_families,
+            per_device_param_factors,
         )
 
     def _calculate_transitions_go(  # pylint: disable=too-many-locals
@@ -1409,8 +1464,10 @@ class ThreadGo(threading.Thread):
                 ltp_factor,
                 mib_factors,
                 intensity_out_factors,
+                intensity_in_factors,
                 family_factors,
                 explicit_families,
+                per_device_param_factors,
             ) = self._compute_device_factors_go(i, step, resolved)
             color_changed: set[int] = set()
             changed = _interpolate_device_states(
@@ -1421,8 +1478,10 @@ class ThreadGo(threading.Thread):
                 mib_factors=mib_factors,
                 mib_parameters=resolved.mib_parameters,
                 intensity_out_factors=intensity_out_factors,
+                intensity_in_factors=intensity_in_factors,
                 family_factors=family_factors,
                 explicit_families=explicit_families,
+                per_device_param_factors=per_device_param_factors,
                 color_changed_out=color_changed,
             )
             _emit_device_changes(self.app, changed, color_changed)
@@ -1430,8 +1489,9 @@ class ThreadGo(threading.Thread):
         return lvls
 
     def _apply_channel_times_go(self, lvls: np.ndarray, i: float, step: Step) -> None:
-        """Apply individual channel times."""
-        if not step.channel_time or self.override_time is not None:
+        """Apply Cue Part timings (Parts > 1) and discrete channel times."""
+        has_parts = any(pnum > 1 for pnum in step.parts)
+        if (not step.channel_time and not has_parts) or self.override_time is not None:
             return
         old_levels = self.old_channels_levels.astype(np.float64)
         resolved = TrackingEngine.resolve_step_state(
@@ -1441,27 +1501,54 @@ class ThreadGo(threading.Thread):
             patch=self.sequence.patch,
         )
         next_levels = resolved.channels.astype(np.float64)
+        lightshow = getattr(self.sequence, "lightshow", None)
+
+        def _eval_channel(
+            ch: int,
+            delay_s: float,
+            time_s: float,
+            curve_id: int,
+        ) -> None:
+            if ch < 1 or ch > len(lvls):
+                return
+            o_lvl = old_levels[ch - 1]
+            n_lvl = next_levels[ch - 1]
+            if n_lvl == o_lvl:
+                return
+            start_ms = delay_s * 1000.0 + self.wait
+            dur_ms = time_s * 1000.0
+            if i < start_ms:
+                lvl = o_lvl
+            elif dur_ms <= 0.0 or i >= start_ms + dur_ms:
+                lvl = n_lvl
+            else:
+                raw_f = (i - start_ms) / dur_ms
+                factor = _apply_step_curve(lightshow, curve_id, raw_f)
+                lvl = o_lvl + (n_lvl - o_lvl) * factor
+            lvls[ch - 1] = lvl
+
+        # 1. Cue Parts > 1 (separate Up/Down delay & time + optional Part curve)
+        for pnum in sorted(step.parts):
+            if pnum <= 1:
+                continue
+            part = step.parts[pnum]
+            cid = part.curve_id if part.curve_id > 0 else step.curve_id
+            for ch in part.channels:
+                if not part.contains(ch, "intensity"):
+                    continue
+                if ch < 1 or ch > len(lvls):
+                    continue
+                is_down = next_levels[ch - 1] < old_levels[ch - 1]
+                _eval_channel(
+                    ch,
+                    part.delay_out if is_down else part.delay_in,
+                    part.time_out if is_down else part.time_in,
+                    cid,
+                )
+
+        # 2. Discrete channel times (Eos priority: override Cue Parts)
         for channel, ct in step.channel_time.items():
-            o_lvl = old_levels[channel - 1]
-            n_lvl = next_levels[channel - 1]
-            if n_lvl < o_lvl:  # Decay
-                if i < ct.delay * 1000 + self.wait:
-                    lvl = o_lvl
-                elif i < (ct.delay + ct.time) * 1000 + self.wait:
-                    factor = (i - ct.delay * 1000 - self.wait) / (ct.time * 1000)
-                    lvl = o_lvl - abs((n_lvl - o_lvl) * factor)
-                else:
-                    lvl = n_lvl
-                lvls[channel - 1] = lvl
-            elif n_lvl > o_lvl:  # Attack
-                if i < ct.delay * 1000 + self.wait:
-                    lvl = o_lvl
-                elif i < (ct.delay + ct.time) * 1000 + self.wait:
-                    factor = (i - ct.delay * 1000 - self.wait) / (ct.time * 1000)
-                    lvl = (n_lvl - o_lvl) * factor + o_lvl
-                else:
-                    lvl = n_lvl
-                lvls[channel - 1] = lvl
+            _eval_channel(channel, ct.delay, ct.time, step.curve_id)
 
 
 class ThreadGoBack(threading.Thread):
@@ -1614,6 +1701,7 @@ class ThreadGoBack(threading.Thread):
                     "wait": self.sequence.steps[prev_step + 1].wait,
                     "total_time": self.sequence.steps[prev_step + 1].total_time,
                     "channel_time": self.sequence.steps[prev_step + 1].channel_time,
+                    "parts": getattr(self.sequence.steps[prev_step + 1], "parts", {}),
                     "curve_id": int(
                         getattr(self.sequence.steps[prev_step + 1], "curve_id", 0)
                     ),

@@ -61,6 +61,7 @@ class SequentialWidget(Gtk.Widget):
         self.wait = 0.0
         self.curve_id: int = 0
         self.channel_time: dict[typing.Any, typing.Any] = {}
+        self.parts: dict[int, typing.Any] = {}
         self.sync_from_sequence(self._get_main_sequence(), redraw=False)
 
         Gtk.Widget.__init__(self)
@@ -95,6 +96,7 @@ class SequentialWidget(Gtk.Widget):
             self.wait = step.wait
             self.curve_id = int(getattr(step, "curve_id", 0))
             self.channel_time = step.channel_time
+            self.parts = getattr(step, "parts", {}) or {}
         else:
             self.total_time = 5.0
             self.time_in = 5.0
@@ -104,6 +106,7 @@ class SequentialWidget(Gtk.Widget):
             self.wait = 0.0
             self.curve_id = 0
             self.channel_time = {}
+            self.parts = {}
         self.position_a = 0
         self.position_b = 0
         if redraw:
@@ -123,11 +126,26 @@ class SequentialWidget(Gtk.Widget):
         return time_max, time_min
 
     # pylint: disable=too-many-locals
-    def _grouped_channel_times(self) -> list[tuple[float, float, list[int]]]:
-        """Return channel times grouped by ``(delay, time)`` within MAX_CHANNELS."""
-        if not self.channel_time:
-            return []
-        return group_channel_times(self.channel_time, max_channel=MAX_CHANNELS)
+    def _grouped_channel_times(
+        self,
+    ) -> list[tuple[float, float, list[int], str, bool]]:
+        """Return rows ``(delay, time, channels, label, is_part)`` for Parts & CTs."""
+        rows: list[tuple[float, float, list[int], str, bool]] = []
+        if self.parts:
+            for pnum in sorted(self.parts):
+                if pnum <= 1:
+                    continue
+                part = self.parts[pnum]
+                chs = sorted(ch for ch in part.channels if ch <= MAX_CHANNELS)
+                lbl = f"P{pnum}"
+                rows.append((float(part.delay_in), float(part.time_in), chs, lbl, True))
+        if self.channel_time:
+            for delay, time_val, channels in group_channel_times(
+                self.channel_time, max_channel=MAX_CHANNELS
+            ):
+                lbl = str(channels[0]) if len(channels) == 1 else f"{len(channels)}ch"
+                rows.append((delay, time_val, channels, lbl, False))
+        return rows
 
     def _channel_time_band_height(self, group_count: int | None = None) -> int:
         """Vertical space reserved at the bottom for grouped channel-time rows."""
@@ -335,13 +353,30 @@ class SequentialWidget(Gtk.Widget):
         if self.delay_out:
             drawn_times.add(round(self.delay_out + self.wait, 3))
 
-        for ct_nb, (delay, time, channels) in enumerate(reversed(groups)):
-            label = str(channels[0]) if len(channels) == 1 else f"{len(channels)}ch"
+        for ct_nb, (delay, time, channels, label, is_part) in enumerate(
+            reversed(groups)
+        ):
             self._draw_channel_info(
-                cr, allocation, inter, wait_x, ct_nb, label, delay, time
+                cr,
+                allocation,
+                inter,
+                wait_x,
+                ct_nb,
+                label,
+                delay,
+                time,
+                is_part=is_part,
             )
             self._draw_channel_cursor(
-                cr, allocation, inter, wait_x, ct_nb, channels, delay, time
+                cr,
+                allocation,
+                inter,
+                wait_x,
+                ct_nb,
+                channels,
+                delay,
+                time,
+                is_part=is_part,
             )
 
             t = delay + time + self.wait
@@ -374,7 +409,7 @@ class SequentialWidget(Gtk.Widget):
                         anchor=TextAnchor.BASELINE_LEFT,
                     )
 
-    def _draw_channel_info(
+    def _draw_channel_info(  # pylint: disable=too-many-arguments, too-many-positional-arguments
         self,
         cr: cairo.Context,
         allocation: Gdk.Rectangle,
@@ -384,8 +419,13 @@ class SequentialWidget(Gtk.Widget):
         label: str,
         delay: float,
         time: float,
+        *,
+        is_part: bool = False,
     ) -> None:
-        cr.set_source_rgb(0.9, 0.6, 0.2)
+        if is_part:
+            cr.set_source_rgb(0.35, 0.78, 0.95)
+        else:
+            cr.set_source_rgb(0.9, 0.6, 0.2)
         draw_cached_numeric_text(
             cr,
             (inter * delay) + wait_x,
@@ -413,7 +453,7 @@ class SequentialWidget(Gtk.Widget):
         cr.stroke()
         cr.set_dash([])
 
-    def _draw_channel_cursor(
+    def _draw_channel_cursor(  # pylint: disable=too-many-arguments, too-many-positional-arguments
         self,
         cr: cairo.Context,
         allocation: Gdk.Rectangle,
@@ -423,6 +463,8 @@ class SequentialWidget(Gtk.Widget):
         channels: list[int],
         delay: float,
         time: float,
+        *,
+        is_part: bool = False,
     ) -> None:
         main_seq = self._get_main_sequence()
         if main_seq is None:
@@ -444,12 +486,18 @@ class SequentialWidget(Gtk.Widget):
                 position_channeltime = (inter * delay) + (inter * time) + wait_x
             else:
                 position_channeltime = pos_time
-            cr.set_source_rgb(0.9, 0.6, 0.2)
+            if is_part:
+                cr.set_source_rgb(0.35, 0.78, 0.95)
+            else:
+                cr.set_source_rgb(0.9, 0.6, 0.2)
             cr.move_to(16 + position_channeltime, allocation.height - 12 - (ct_nb * 12))
             cr.line_to(16 + position_channeltime, allocation.height - 4 - (ct_nb * 12))
             cr.stroke()
         else:
-            cr.set_source_rgb(0.9, 0.6, 0.2)
+            if is_part:
+                cr.set_source_rgb(0.35, 0.78, 0.95)
+            else:
+                cr.set_source_rgb(0.9, 0.6, 0.2)
             cr.move_to(
                 16 + (inter * delay) + wait_x, allocation.height - 12 - (ct_nb * 12)
             )

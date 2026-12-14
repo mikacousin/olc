@@ -47,6 +47,7 @@ TOKEN_TO_KEYWORD: dict[TokenType, str] = {
     TokenType.RECORD: "RECORD",
     TokenType.UPDATE: "UPDATE",
     TokenType.CUE: "CUE",
+    TokenType.PART: "PART",
     TokenType.SEQUENCE: "SEQUENCE",
     TokenType.GROUP: "GROUP",
     TokenType.ALL: "ALL",
@@ -144,6 +145,7 @@ KEYWORD_PRIORITY: list[str] = [
     "GOBO_WHEEL",
     "TIME",
     "DELAY",
+    "PART",
 ]
 
 

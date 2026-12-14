@@ -55,14 +55,40 @@ __all__ = [
 ]
 
 
+def format_step_parts_and_ct_cell(step_obj: Step) -> str:
+    """Format the Channel Time / Parts cell label (e.g. '6P', '6P +2', '3', or '')."""
+    n_parts = len(getattr(step_obj, "parts", {}) or {})
+    n_ct = len(step_obj.channel_time) if step_obj.channel_time else 0
+    if n_parts and n_ct:
+        return f"{n_parts}P +{n_ct}"
+    if n_parts:
+        return f"{n_parts}P"
+    if n_ct:
+        return str(n_ct)
+    return ""
+
+
 def format_step_tooltip(
     step_obj: Step,
     title: str,
     lightshow: typing.Any = None,  # noqa: ANN401
 ) -> str | None:
     """Return detailed tooltip text for a step column, or None if not applicable."""
-    if title == "Channel Time" and step_obj.channel_time:
-        lines = []
+    step_parts = getattr(step_obj, "parts", None) or {}
+    if title == "Channel Time" and (step_parts or step_obj.channel_time):
+        lines: list[str] = []
+        for pnum in sorted(step_parts):
+            part = step_parts[pnum]
+            d_str = time_to_string(part.delay_in)
+            t_str = time_to_string(part.time_in)
+            timing = f"{d_str}/{t_str}s" if part.delay_in else f"{t_str}s"
+            lbl = f" ({part.label})" if part.label else ""
+            chs = sorted(part.channels)
+            if chs:
+                ranges = format_channel_ranges(chs, max_groups=6)
+                lines.append(f"Part {pnum}{lbl}: {timing} ({len(chs)} ch): {ranges}")
+            else:
+                lines.append(f"Part {pnum}{lbl}: {timing}")
         for delay, time_val, channels in group_channel_times(step_obj.channel_time):
             d_str = time_to_string(delay)
             t_str = time_to_string(time_val)
@@ -1139,9 +1165,7 @@ class SequenceTab(Gtk.Grid):
         )
         t_color = self._format_family_timing(step_obj.delay_color, step_obj.time_color)
         t_beam = self._format_family_timing(step_obj.delay_beam, step_obj.time_beam)
-        channel_time = str(len(step_obj.channel_time))
-        if channel_time == "0":
-            channel_time = ""
+        channel_time = format_step_parts_and_ct_cell(step_obj)
         cue = step_obj.cue
         cue_number = str(cue.number) if cue is not None else ""
         fx_text, fx_color = self._format_step_fx_status(sequence, step)

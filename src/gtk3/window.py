@@ -563,6 +563,9 @@ class Window(Gtk.ApplicationWindow):
             if keyval in (Gdk.KEY_s, Gdk.KEY_S):
                 self._append_console_keyword("STOP", trailing_space=True)
                 return True
+            if keyval in (Gdk.KEY_q, Gdk.KEY_Q):
+                self._append_console_keyword("PART", trailing_space=True)
+                return True
             if keyval == Gdk.KEY_Up:
                 if self._is_editing_tab_focused():
                     page = self._get_active_page()
@@ -602,6 +605,7 @@ class Window(Gtk.ApplicationWindow):
             pos_map = {
                 (Gdk.KEY_c, Gdk.KEY_C): ("CHANNEL", True),
                 (Gdk.KEY_q, Gdk.KEY_Q): ("CUE", True),
+                (Gdk.KEY_p, Gdk.KEY_P): ("PART", True),
                 (Gdk.KEY_a, Gdk.KEY_A): ("AT", True),
                 (Gdk.KEY_t, Gdk.KEY_T): ("THRU", True),
                 (Gdk.KEY_g, Gdk.KEY_G): ("GROUP", True),

@@ -526,6 +526,7 @@ class PlaybackBridgeHandler(BaseEventBridgeHandler):
             seq.wait = feedback.get("next_wait", 0.0)
             seq.curve_id = int(feedback.get("next_curve_id", 0))
             seq.channel_time = feedback.get("next_channel_time", False)
+            seq.parts = feedback.get("next_parts", {}) or {}
             seq.position_a = 0
             seq.position_b = 0
             seq.queue_draw()
@@ -593,6 +594,9 @@ class PlaybackBridgeHandler(BaseEventBridgeHandler):
                     getattr(step_obj, "curve_id", 0)
                 )
                 self.app.window.playback.sequential.channel_time = step_obj.channel_time
+                self.app.window.playback.sequential.parts = getattr(
+                    step_obj, "parts", {}
+                )
             self.app.window.playback.sequential.position_a = 0
             self.app.window.playback.sequential.position_b = 0
         update_ui(subtitle, typing.cast(typing.Any, self.app))
@@ -654,6 +658,7 @@ class PlaybackBridgeHandler(BaseEventBridgeHandler):
             seq.wait = data["wait"]
             seq.curve_id = int(data.get("curve_id", 0))
             seq.channel_time = data["channel_time"]
+            seq.parts = data.get("parts", {}) or {}
             seq.position_a = 0
             seq.position_b = 0
         update_ui(data["subtitle"], self.app)
@@ -679,6 +684,7 @@ class PlaybackBridgeHandler(BaseEventBridgeHandler):
             playback.sequential.wait = data["wait"]
             playback.sequential.curve_id = int(data.get("curve_id", 0))
             playback.sequential.channel_time = data["channel_time"]
+            playback.sequential.parts = data.get("parts", {}) or {}
             playback.sequential.position_a = 0
             playback.sequential.position_b = 0
 
@@ -707,6 +713,7 @@ class PlaybackBridgeHandler(BaseEventBridgeHandler):
             playback.sequential.wait = data["wait"]
             playback.sequential.curve_id = int(data.get("curve_id", 0))
             playback.sequential.channel_time = data["channel_time"]
+            playback.sequential.parts = data.get("parts", {}) or {}
             playback.sequential.position_a = 0
             playback.sequential.position_b = 0
 
@@ -737,6 +744,7 @@ class PlaybackBridgeHandler(BaseEventBridgeHandler):
             playback.sequential.wait = 0
             playback.sequential.curve_id = 0
             playback.sequential.channel_time = {}
+            playback.sequential.parts = {}
             playback.sequential.position_a = 0
             playback.sequential.position_b = 0
 
@@ -828,6 +836,7 @@ class PlaybackBridgeHandler(BaseEventBridgeHandler):
             playback.sequential.total_time = data["total_time"]
             playback.sequential.curve_id = int(data.get("curve_id", 0))
             playback.sequential.channel_time = data["channel_time"]
+            playback.sequential.parts = data.get("parts", {}) or {}
             playback.sequential.position_a = 0
             playback.sequential.position_b = 0
         update_ui(data["subtitle"], self.app)
