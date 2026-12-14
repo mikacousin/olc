@@ -15,10 +15,47 @@
 from __future__ import annotations
 
 import typing
+from contextlib import contextmanager
+
+from olc.core.action import Action
 
 if typing.TYPE_CHECKING:
-    from olc.core.action import Action
+    from collections.abc import Generator
+
     from olc.core.app import CoreApplication
+
+
+class BatchAction(Action):
+    """Composite undoable action grouping multiple actions into a single Undo step."""
+
+    name = "edit.batch"
+    can_undo = True
+
+    def __init__(
+        self,
+        app: CoreApplication,
+        actions: list[Action],
+        label: str = "Batch edit",
+    ) -> None:
+        super().__init__(app)
+        self.actions: list[Action] = list(actions)
+        self.label: str = label
+        self.display_name: str = label
+
+    def execute(self) -> None:
+        """Re-execute all grouped actions in order."""
+        for act in self.actions:
+            act.redo()
+
+    def undo(self) -> None:
+        """Undo all grouped actions in reverse order."""
+        for act in reversed(self.actions):
+            act.undo()
+
+    def redo(self) -> None:
+        """Redo all grouped actions in forward order."""
+        for act in self.actions:
+            act.redo()
 
 
 class HistoryManager:
@@ -33,6 +70,35 @@ class HistoryManager:
         self.app = app
         self._undo_stack: list[Action] = []
         self._redo_stack: list[Action] = []
+        self._batch_depth: int = 0
+        self._batch_actions: list[Action] = []
+        self._batch_label: str = "Batch edit"
+
+    @contextmanager
+    def batch(self, label: str = "Batch edit") -> Generator[None, None, None]:
+        """Group all undoable actions pushed inside this block into one Undo step."""
+        if self._batch_depth == 0:
+            self._batch_actions = []
+            self._batch_label = label
+        self._batch_depth += 1
+        try:
+            yield
+        finally:
+            self._batch_depth -= 1
+            if self._batch_depth == 0:
+                grouped = self._batch_actions
+                batch_lbl = self._batch_label
+                self._batch_actions = []
+                if len(grouped) == 1:
+                    self._undo_stack.append(grouped[0])
+                    self._redo_stack.clear()
+                    self.notify_ui_and_controllers()
+                elif len(grouped) > 1:
+                    self._undo_stack.append(
+                        BatchAction(self.app, grouped, label=batch_lbl)
+                    )
+                    self._redo_stack.clear()
+                    self.notify_ui_and_controllers()
 
     def push(self, action: Action) -> None:
         """Register a newly executed action and clear the redo history.
@@ -41,6 +107,9 @@ class HistoryManager:
             action: The executed action to store.
         """
         if action.can_undo:
+            if self._batch_depth > 0:
+                self._batch_actions.append(action)
+                return
             self._undo_stack.append(action)
             self._redo_stack.clear()
             self.notify_ui_and_controllers()

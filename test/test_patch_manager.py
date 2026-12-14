@@ -839,3 +839,48 @@ def test_patch_devices_batch_action_atomic_undo_redo() -> None:
         dev = app.lightshow.patch.get_device(10 + i)
         assert dev is not None
         assert dev.address == 1 + i * offset
+
+
+def test_history_manager_batch_atomic_undo_redo_and_sequential_dmx() -> None:
+    """Verify HistoryManager.batch() groups multi-fixture edits into 1 Undo step."""
+    from olc.gtk3.patch_channels import compute_sequential_dmx_addresses
+
+    # Sequential DMX addressing with universe rollover > 512
+    assert compute_sequential_dmx_addresses([1, 4, 10], 1, 1) == [
+        (1, 1),
+        (1, 2),
+        (1, 6),
+    ]
+    assert compute_sequential_dmx_addresses([8, 8, 8], 1, 505) == [
+        (1, 505),
+        (2, 1),
+        (2, 9),
+    ]
+
+    app = CoreApplication(MagicMock())
+    app.lightshow.patch.patch_empty()
+    app.lightshow.patch.patch_dimmer(1, 1, 1, label="A")
+    app.lightshow.patch.patch_dimmer(2, 1, 2, label="B")
+    app.lightshow.patch.patch_dimmer(3, 1, 3, label="C")
+
+    # Batch rename 3 fixtures -> single Undo entry!
+    with app.history.batch("Rename 3 fixtures"):
+        app.action_registry.execute("patch.set_device_label", 1, "Face 1")
+        app.action_registry.execute("patch.set_device_label", 2, "Face 2")
+        app.action_registry.execute("patch.set_device_label", 3, "Face 3")
+
+    assert len(app.history.undo_stack) == 1
+    assert app.lightshow.patch.devices[1].label == "Face 1"
+    assert app.lightshow.patch.devices[3].label == "Face 3"
+
+    # Single Undo reverts all 3
+    app.history.undo()
+    assert app.lightshow.patch.devices[1].label == "A"
+    assert app.lightshow.patch.devices[2].label == "B"
+    assert app.lightshow.patch.devices[3].label == "C"
+
+    # Single Redo reapplies all 3
+    app.history.redo()
+    assert app.lightshow.patch.devices[1].label == "Face 1"
+    assert app.lightshow.patch.devices[2].label == "Face 2"
+    assert app.lightshow.patch.devices[3].label == "Face 3"

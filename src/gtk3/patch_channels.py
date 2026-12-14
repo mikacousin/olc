@@ -100,6 +100,28 @@ _PHYSICAL_COL_ORDER = [
 
 
 # pylint: disable=too-many-instance-attributes, too-many-public-methods
+def compute_sequential_dmx_addresses(
+    footprints: list[int],
+    start_universe: int,
+    start_address: int,
+) -> list[tuple[int, int]]:
+    """Compute sequential (universe, address) pairs for a list of footprints.
+
+    Advances to `(universe + 1, 1)` whenever `cur_addr + fp - 1 > 512`.
+    """
+    result: list[tuple[int, int]] = []
+    cur_univ = max(1, int(start_universe))
+    cur_addr = max(1, min(512, int(start_address)))
+    for raw_fp in footprints:
+        fp = max(1, int(raw_fp))
+        if cur_addr + fp - 1 > 512:
+            cur_univ += 1
+            cur_addr = 1
+        result.append((cur_univ, cur_addr))
+        cur_addr += fp
+    return result
+
+
 class PatchChannelsTab(Gtk.Box):
     """Tab to patch lighting devices."""
 
@@ -761,24 +783,27 @@ class PatchChannelsTab(Gtk.Box):
         popover.popup()
         return True
 
+    def _resolve_edit_targets(self, device_id: int) -> list[int]:
+        """Return multi-selected device IDs if *device_id* is part of selection."""
+        selected_ids = self.get_selected_device_ids()
+        if len(selected_ids) > 1 and device_id in selected_ids:
+            return selected_ids
+        return [device_id]
+
     def _on_pt_option_toggled(self, widget: Gtk.CheckButton, option_key: str) -> None:
         """Apply Pan/Tilt option toggle across single or multi-selected devices."""
         if self._updating_pt_popover or self._active_pt_device_id is None:
             return
-        selected_ids = self.get_selected_device_ids()
-        targets = (
-            selected_ids
-            if len(selected_ids) > 1 and self._active_pt_device_id in selected_ids
-            else [self._active_pt_device_id]
-        )
+        targets = self._resolve_edit_targets(self._active_pt_device_id)
         val = widget.get_active()
-        for dev_id in targets:
-            dev = self.patch.devices.get(dev_id)
-            if dev is None or not dev.has_pan_tilt:
-                continue
-            self.app.core.action_registry.execute(
-                "patch.set_device_pan_tilt_options", dev_id, **{option_key: val}
-            )
+        with self.app.core.history.batch(_("Edit Pan/Tilt options")):
+            for dev_id in targets:
+                dev = self.patch.devices.get(dev_id)
+                if dev is None or not dev.has_pan_tilt:
+                    continue
+                self.app.core.action_registry.execute(
+                    "patch.set_device_pan_tilt_options", dev_id, **{option_key: val}
+                )
         self.refresh()
 
     def _open_mode_popover_at_cell(
@@ -877,54 +902,55 @@ class PatchChannelsTab(Gtk.Box):
         """Handle curve selection from popover (single or multi-selection)."""
         if self._active_curve_device_id is None:
             return
-        selected_ids = self.get_selected_device_ids()
-        targets = (
-            selected_ids
-            if len(selected_ids) > 1 and self._active_curve_device_id in selected_ids
-            else [self._active_curve_device_id]
-        )
-        for dev_id in targets:
-            self.app.core.action_registry.execute(
-                "patch.set_device_curve", dev_id, curve_id
-            )
+        targets = self._resolve_edit_targets(self._active_curve_device_id)
+        with self.app.core.history.batch(_("Set fixture curve")):
+            for dev_id in targets:
+                self.app.core.action_registry.execute(
+                    "patch.set_device_curve", dev_id, curve_id
+                )
         self.refresh()
 
     def _on_gel_selected(self, gel: str, gel_color: str) -> None:
         """Handle gel selection from popover (single or multi-selection)."""
         if self._active_gel_device_id is None:
             return
-        selected_ids = self.get_selected_device_ids()
-        targets = (
-            selected_ids
-            if len(selected_ids) > 1 and self._active_gel_device_id in selected_ids
-            else [self._active_gel_device_id]
-        )
-        for dev_id in targets:
-            dev = self.patch.devices.get(dev_id)
-            if dev is None or dev.has_color_capability:
-                continue
-            self.app.core.action_registry.execute(
-                "patch.set_device_gel", dev_id, gel, gel_color
-            )
+        targets = self._resolve_edit_targets(self._active_gel_device_id)
+        with self.app.core.history.batch(_("Set fixture gel")):
+            for dev_id in targets:
+                dev = self.patch.devices.get(dev_id)
+                if dev is None or dev.has_color_capability:
+                    continue
+                self.app.core.action_registry.execute(
+                    "patch.set_device_gel", dev_id, gel, gel_color
+                )
         self.refresh()
 
     def _on_mode_selected(self, mode_name: str) -> None:
-        """Handle mode selection from popover."""
+        """Handle mode selection from popover (single or multi-selection)."""
         dev_id = self._active_popover_device_id
         if dev_id is None:
             return
-        dev = self.patch.get_device(dev_id)
-        if dev is None or dev.mode_name == mode_name:
-            return
-        fixture_key = f"{dev.manufacturer}:{dev.model}"
-        self._apply_exchange_fixture(dev_id, fixture_key, mode_name)
+        targets = self._resolve_edit_targets(dev_id)
+        with self.app.core.history.batch(_("Change DMX mode")):
+            for tid in targets:
+                dev = self.patch.get_device(tid)
+                if dev is None or dev.mode_name == mode_name:
+                    continue
+                fixture_key = f"{dev.manufacturer}:{dev.model}"
+                fdef = self.fixture_library.get_by_key(fixture_key)
+                if fdef is not None and mode_name not in getattr(fdef, "modes", {}):
+                    continue
+                self._apply_exchange_fixture(tid, fixture_key, mode_name)
 
     def _on_fixture_selected(self, fixture_key: str) -> None:
-        """Handle fixture selection from popover."""
+        """Handle fixture selection from popover (single or multi-selection)."""
         dev_id = self._active_popover_device_id
         if dev_id is None:
             return
-        self._apply_exchange_fixture(dev_id, fixture_key, None)
+        targets = self._resolve_edit_targets(dev_id)
+        with self.app.core.history.batch(_("Exchange fixtures")):
+            for tid in targets:
+                self._apply_exchange_fixture(tid, fixture_key, None)
 
     def _on_fixture_advanced_selected(self) -> None:
         """Open FixtureExchangeDialog for the active popover device."""
@@ -1260,18 +1286,19 @@ class PatchChannelsTab(Gtk.Box):
         if not cleaned:
             return
 
-        selected_ids = self.get_selected_device_ids()
-        if len(selected_ids) > 1 and device_id in selected_ids:
+        targets = self._resolve_edit_targets(device_id)
+        if len(targets) > 1:
             num_match = re.match(r"^(.*?)(\d+)$", cleaned)
-            for idx, dev_id in enumerate(selected_ids):
-                if num_match:
-                    prefix, digits = num_match.group(1), num_match.group(2)
-                    label = f"{prefix}{int(digits) + idx:0{len(digits)}d}"
-                else:
-                    label = cleaned
-                self.app.core.action_registry.execute(
-                    "patch.set_device_label", dev_id, label
-                )
+            with self.app.core.history.batch(_("Rename fixtures")):
+                for idx, dev_id in enumerate(targets):
+                    if num_match:
+                        prefix, digits = num_match.group(1), num_match.group(2)
+                        label = f"{prefix}{int(digits) + idx:0{len(digits)}d}"
+                    else:
+                        label = cleaned
+                    self.app.core.action_registry.execute(
+                        "patch.set_device_label", dev_id, label
+                    )
         else:
             self.app.core.action_registry.execute(
                 "patch.set_device_label", device_id, cleaned
@@ -1286,36 +1313,41 @@ class PatchChannelsTab(Gtk.Box):
             return
         device_id = int(self.devices_store.get_value(treeiter, COL_RAW_ID))
         cleaned = new_text.strip()
-        selected_ids = self.get_selected_device_ids()
-        targets = (
-            selected_ids
-            if len(selected_ids) > 1 and device_id in selected_ids
-            else [device_id]
-        )
-        for dev_id in targets:
-            self.app.core.action_registry.execute(
-                "patch.set_device_notes", dev_id, cleaned
-            )
+        targets = self._resolve_edit_targets(device_id)
+        with self.app.core.history.batch(_("Edit fixture notes")):
+            for dev_id in targets:
+                self.app.core.action_registry.execute(
+                    "patch.set_device_notes", dev_id, cleaned
+                )
         self.refresh()
 
     def _on_universe_edited(
         self, _renderer: Gtk.CellRendererText, path_str: str, new_text: str
     ) -> None:
-        """Handle inline universe editing."""
+        """Handle inline universe editing (single or multi-selection)."""
         treeiter = self.devices_store.get_iter(Gtk.TreePath.new_from_string(path_str))
         if not bool(self.devices_store.get_value(treeiter, COL_IS_PATCHED)):
             return
         cleaned = new_text.strip()
         if not cleaned.isdigit():
             return
+        new_univ = int(cleaned)
         device_id = int(self.devices_store.get_value(treeiter, COL_RAW_ID))
-        address = int(self.devices_store.get_value(treeiter, COL_RAW_ADDR))
-        self._apply_move_address(device_id, int(cleaned), address)
+        targets = self._resolve_edit_targets(device_id)
+        with self.app.core.history.batch(_("Move fixtures universe")):
+            for tid in targets:
+                dev = self.patch.get_device(tid)
+                addr = (
+                    int(dev.address)
+                    if dev is not None and dev.address > 0
+                    else int(self.devices_store.get_value(treeiter, COL_RAW_ADDR))
+                )
+                self._apply_move_address(tid, new_univ, addr)
 
     def _on_address_edited(
         self, _renderer: Gtk.CellRendererText, path_str: str, new_text: str
     ) -> None:
-        """Handle inline address editing (or on-the-fly dimmer patch on vacant row)."""
+        """Handle inline address editing (single, multi-select, or vacant)."""
         treeiter = self.devices_store.get_iter(Gtk.TreePath.new_from_string(path_str))
         is_patched = bool(self.devices_store.get_value(treeiter, COL_IS_PATCHED))
         raw_id = int(self.devices_store.get_value(treeiter, COL_RAW_ID))
@@ -1327,7 +1359,10 @@ class PatchChannelsTab(Gtk.Box):
         )
 
         if is_patched and new_text.strip() in ("", "-", "0"):
-            self._apply_move_address(raw_id, 0, 0)
+            targets = self._resolve_edit_targets(raw_id)
+            with self.app.core.history.batch(_("Clear DMX addresses")):
+                for tid in targets:
+                    self._apply_move_address(tid, 0, 0)
             return
 
         parsed = self._parse_universe_address(new_text, default_univ)
@@ -1335,7 +1370,19 @@ class PatchChannelsTab(Gtk.Box):
             return
         univ, addr = parsed
         if is_patched:
-            self._apply_move_address(raw_id, univ, addr)
+            targets = self._resolve_edit_targets(raw_id)
+            if len(targets) > 1:
+                footprints: list[int] = []
+                for tid in targets:
+                    dev = self.patch.get_device(tid)
+                    fp = len(dev.channels) if dev is not None and dev.channels else 1
+                    footprints.append(fp)
+                seq_addrs = compute_sequential_dmx_addresses(footprints, univ, addr)
+                with self.app.core.history.batch(_("Repatch DMX addresses")):
+                    for tid, (t_univ, t_addr) in zip(targets, seq_addrs, strict=True):
+                        self._apply_move_address(tid, t_univ, t_addr)
+            else:
+                self._apply_move_address(raw_id, univ, addr)
         elif raw_id > 0:
             self._patch_vacant_dimmer(raw_id, univ, addr)
 
@@ -1417,7 +1464,7 @@ class PatchChannelsTab(Gtk.Box):
             1 for p in paths if bool(model.get_value(model.get_iter(p), COL_IS_PATCHED))
         )
         self.remove_device_btn.set_sensitive(patched_count > 0)
-        self.exchange_btn.set_sensitive(patched_count == 1)
+        self.exchange_btn.set_sensitive(patched_count >= 1)
 
     def get_selected_device_ids(self) -> list[int]:
         """Return list of currently selected patched device IDs in the TreeView."""
@@ -1620,30 +1667,75 @@ class PatchChannelsTab(Gtk.Box):
             self._remove_device_ids(ids)
 
     def _on_exchange_clicked(self, _button: Gtk.Button) -> None:
-        dev_id = self.get_selected_device_id()
-        if dev_id is None:
+        ids = self.get_selected_device_ids()
+        if not ids:
             return
+        first_id = ids[0]
+        first_dev = self.patch.get_device(first_id)
+        orig_univ = first_dev.universe if first_dev is not None else 1
+        orig_addr = first_dev.address if first_dev is not None else 1
         dialog = FixtureExchangeDialog(
             parent=self.window,
             patch=self.patch,
             library=self.fixture_library,
-            device_id=dev_id,
+            device_id=first_id,
         )
+        if len(ids) > 1:
+            dialog.set_title(_("Exchange {count} Fixtures").format(count=len(ids)))
         response = dialog.run()
         if response == Gtk.ResponseType.OK:
             vals = dialog.get_values()
+            all_warnings: list[Any] = []
             try:
-                self.exchange_device_fixture(
-                    device_id=vals["device_id"],
-                    new_fixture_key=vals["fixture_key"],
-                    new_mode_name=vals["mode_name"],
-                    universe=vals["universe"],
-                    address=vals["address"],
-                    force=vals["force"],
-                )
-                warnings = getattr(self.patch, "last_exchange_warnings", [])
-                if warnings:
-                    self._show_clamping_warning_dialog(warnings)
+                if len(ids) == 1:
+                    self.exchange_device_fixture(
+                        device_id=vals["device_id"],
+                        new_fixture_key=vals["fixture_key"],
+                        new_mode_name=vals["mode_name"],
+                        universe=vals["universe"],
+                        address=vals["address"],
+                        force=vals["force"],
+                    )
+                    all_warnings.extend(
+                        getattr(self.patch, "last_exchange_warnings", [])
+                    )
+                else:
+                    addr_changed = (
+                        vals["universe"] != orig_univ or vals["address"] != orig_addr
+                    )
+                    fdef = self.fixture_library.get_by_key(vals["fixture_key"])
+                    mode_fp = 1
+                    if fdef is not None:
+                        mname = vals["mode_name"] or getattr(fdef, "default_mode", "")
+                        mode_obj = getattr(fdef, "modes", {}).get(mname)
+                        if mode_obj is not None:
+                            mode_fp = max(1, int(getattr(mode_obj, "footprint", 1)))
+                    seq_addrs = (
+                        compute_sequential_dmx_addresses(
+                            [mode_fp] * len(ids),
+                            int(vals["universe"]),
+                            int(vals["address"]),
+                        )
+                        if addr_changed
+                        else None
+                    )
+                    with self.app.core.history.batch(_("Exchange fixtures")):
+                        for idx, tid in enumerate(ids):
+                            t_univ = seq_addrs[idx][0] if seq_addrs else None
+                            t_addr = seq_addrs[idx][1] if seq_addrs else None
+                            self.exchange_device_fixture(
+                                device_id=tid,
+                                new_fixture_key=vals["fixture_key"],
+                                new_mode_name=vals["mode_name"],
+                                universe=t_univ,
+                                address=t_addr,
+                                force=vals["force"],
+                            )
+                            all_warnings.extend(
+                                getattr(self.patch, "last_exchange_warnings", [])
+                            )
+                if all_warnings:
+                    self._show_clamping_warning_dialog(all_warnings)
             except Exception:  # pylint: disable=broad-exception-caught
                 pass
         dialog.destroy()
@@ -1766,17 +1858,23 @@ class PatchChannelsTab(Gtk.Box):
         self.select_row_index(target)
         self.devices_treeview.grab_focus()
 
-    def _on_edit_3d_clicked(self, _button: Gtk.Button) -> None:
+    def _on_edit_3d_clicked(self, _button: Gtk.Button) -> None:  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
         """Open dialog to edit 3D position, focus point, orientation, and beam."""
-        dev_id = self.get_selected_device_id()
-        if dev_id is None:
+        targets = self.get_selected_device_ids()
+        if not targets:
             return
+        dev_id = targets[0]
         dev = self.patch.devices.get(dev_id)
         if dev is None:
             return
-
+        is_multi = len(targets) > 1
+        title = (
+            _("3D & Focus — {count} fixtures").format(count=len(targets))
+            if is_multi
+            else _("3D & Focus — #{id} {label}").format(id=dev_id, label=dev.label)
+        )
         dialog = Gtk.Dialog(
-            title=_("3D & Focus — #{id} {label}").format(id=dev_id, label=dev.label),
+            title=title,
             transient_for=self.window,
             modal=True,
             destroy_with_parent=True,
@@ -1806,6 +1904,28 @@ class PatchChannelsTab(Gtk.Box):
         ]
         beam_spin = _make_spin(dev.beam_angle, 1.0, 180.0, 1.0, 1)
 
+        pos_dirty = [False, False, False]
+        foc_dirty = [False, False, False]
+        ori_dirty = [False, False, False]
+        beam_dirty = False
+
+        for idx in range(3):
+            pos_spins[idx].connect(
+                "value-changed", lambda _s, i=idx: pos_dirty.__setitem__(i, True)
+            )
+            foc_spins[idx].connect(
+                "value-changed", lambda _s, i=idx: foc_dirty.__setitem__(i, True)
+            )
+            ori_spins[idx].connect(
+                "value-changed", lambda _s, i=idx: ori_dirty.__setitem__(i, True)
+            )
+
+        def _mark_beam_dirty(_s: Gtk.SpinButton) -> None:
+            nonlocal beam_dirty
+            beam_dirty = True
+
+        beam_spin.connect("value-changed", _mark_beam_dirty)
+
         for col, axis in enumerate(("X (m)", "Y (m)", "Z (m)"), start=1):
             grid.attach(Gtk.Label(label=axis), col, 0, 1, 1)
         grid.attach(Gtk.Label(label=_("Position"), xalign=0.0), 0, 1, 1, 1)
@@ -1822,24 +1942,29 @@ class PatchChannelsTab(Gtk.Box):
         gel_color_btn: Optional[Gtk.ColorButton] = None
         color_picked = False
         gel_cleared = False
-        if not dev.has_color_capability:
+        gel_text_dirty = False
+        has_dimmer_target = any(
+            (d := self.patch.devices.get(tid)) is not None
+            and not d.has_color_capability
+            for tid in targets
+        )
+        if has_dimmer_target:
             gel_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
             gel_entry = Gtk.Entry()
             gel_entry.set_placeholder_text(_("L201, R80..."))
             gel_entry.set_text(dev.gel)
-            gel_entry.connect(
-                "changed",
-                lambda _e: nonlocal_clear_reset(),
-            )
+
+            def _on_gel_entry_changed(_e: Gtk.Entry) -> None:
+                nonlocal gel_cleared, gel_text_dirty
+                gel_cleared = False
+                gel_text_dirty = True
+
+            gel_entry.connect("changed", _on_gel_entry_changed)
             gel_rgba = Gdk.RGBA()
             if not gel_rgba.parse(dev.effective_gel_color or "#ffffff"):
                 gel_rgba.parse("#ffffff")
             gel_color_btn = Gtk.ColorButton.new_with_rgba(gel_rgba)
             clear_gel_btn = Gtk.Button(label=_("Clear"))
-
-            def nonlocal_clear_reset() -> None:
-                nonlocal gel_cleared
-                gel_cleared = False
 
             def _on_gel_color_set(_btn: Gtk.ColorButton) -> None:
                 nonlocal color_picked, gel_cleared
@@ -1865,41 +1990,93 @@ class PatchChannelsTab(Gtk.Box):
             grid.attach(Gtk.Label(label=_("Gel"), xalign=0.0), 0, 5, 1, 1)
             grid.attach(gel_box, 1, 5, 3, 1)
 
+        if is_multi:
+            hint = Gtk.Label(
+                label=_(
+                    "Only modified fields will be applied to all selected fixtures."
+                )
+            )
+            hint.set_xalign(0.0)
+            grid.attach(hint, 0, 6, 4, 1)
+
         dialog.get_content_area().add(grid)
         dialog.show_all()
         resp = dialog.run()
         if resp == Gtk.ResponseType.OK:
-            self.app.core.action_registry.execute(
-                "device.set_3d",
-                dev_id,
-                position=tuple(s.get_value() for s in pos_spins),
-                focus_point=tuple(s.get_value() for s in foc_spins),
-                orientation=tuple(s.get_value() for s in ori_spins),
-                beam_angle=beam_spin.get_value(),
-            )
-            if gel_entry is not None and gel_color_btn is not None:
-                new_gel = gel_entry.get_text().strip()
-                if gel_cleared or (not new_gel and not color_picked):
-                    if dev.gel or dev.gel_color:
+            new_pos_vals = [s.get_value() for s in pos_spins]
+            new_foc_vals = [s.get_value() for s in foc_spins]
+            new_ori_vals = [s.get_value() for s in ori_spins]
+            new_beam = beam_spin.get_value()
+
+            with self.app.core.history.batch(_("Edit 3D & Focus")):
+                for tid in targets:
+                    tdev = self.patch.devices.get(tid)
+                    if tdev is None:
+                        continue
+                    if not is_multi:
                         self.app.core.action_registry.execute(
-                            "patch.set_device_gel", dev_id, "", ""
+                            "device.set_3d",
+                            tid,
+                            position=tuple(new_pos_vals),
+                            focus_point=tuple(new_foc_vals),
+                            orientation=tuple(new_ori_vals),
+                            beam_angle=new_beam,
                         )
-                elif color_picked:
-                    chosen = gel_color_btn.get_rgba()
-                    new_color = (
-                        f"#{round(chosen.red * 255):02x}"
-                        f"{round(chosen.green * 255):02x}"
-                        f"{round(chosen.blue * 255):02x}"
-                    )
-                    if new_gel != dev.gel or new_color != dev.gel_color:
+                    elif (
+                        any(pos_dirty) or any(foc_dirty) or any(ori_dirty) or beam_dirty
+                    ):
+                        pos_out = tuple(
+                            new_pos_vals[i] if pos_dirty[i] else tdev.position[i]
+                            for i in range(3)
+                        )
+                        foc_out = tuple(
+                            new_foc_vals[i] if foc_dirty[i] else tdev.focus_point[i]
+                            for i in range(3)
+                        )
+                        ori_out = tuple(
+                            new_ori_vals[i] if ori_dirty[i] else tdev.orientation[i]
+                            for i in range(3)
+                        )
+                        beam_out = new_beam if beam_dirty else tdev.beam_angle
                         self.app.core.action_registry.execute(
-                            "patch.set_device_gel", dev_id, new_gel, new_color
+                            "device.set_3d",
+                            tid,
+                            position=pos_out,
+                            focus_point=foc_out,
+                            orientation=ori_out,
+                            beam_angle=beam_out,
                         )
-                elif new_gel != dev.gel:
-                    resolved = resolve_gel_hex(new_gel)
-                    self.app.core.action_registry.execute(
-                        "patch.set_device_gel", dev_id, new_gel, resolved
-                    )
+
+                    if (
+                        gel_entry is not None
+                        and gel_color_btn is not None
+                        and not tdev.has_color_capability
+                    ):
+                        new_gel = gel_entry.get_text().strip()
+                        if gel_cleared or (
+                            not is_multi and not new_gel and not color_picked
+                        ):
+                            if tdev.gel or tdev.gel_color:
+                                self.app.core.action_registry.execute(
+                                    "patch.set_device_gel", tid, "", ""
+                                )
+                        elif color_picked:
+                            chosen = gel_color_btn.get_rgba()
+                            new_color = (
+                                f"#{round(chosen.red * 255):02x}"
+                                f"{round(chosen.green * 255):02x}"
+                                f"{round(chosen.blue * 255):02x}"
+                            )
+                            if new_gel != tdev.gel or new_color != tdev.gel_color:
+                                self.app.core.action_registry.execute(
+                                    "patch.set_device_gel", tid, new_gel, new_color
+                                )
+                        elif gel_text_dirty and new_gel != tdev.gel:
+                            resolved = resolve_gel_hex(new_gel)
+                            self.app.core.action_registry.execute(
+                                "patch.set_device_gel", tid, new_gel, resolved
+                            )
+            self.refresh()
         dialog.destroy()
 
     def _on_stage_3d_clicked(self, _button: Gtk.Button) -> None:
