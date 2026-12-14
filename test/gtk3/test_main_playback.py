@@ -143,3 +143,54 @@ def test_main_playback_enriched_columns_and_live_updates(app_gui: Application) -
     assert row[13] == "1.5"
     assert row[14] == ""
     assert row[17] == "6"
+
+
+def test_channel_time_grouping_and_tooltip() -> None:
+    """Grouped channel times format compact ranges and single channels cleanly."""
+    from olc.show.channel_time import (
+        ChannelTime,
+        format_channel_ranges,
+        group_channel_times,
+    )
+    from olc.show.step import Step
+
+    assert format_channel_ranges([1, 2, 3, 6, 7, 10]) == "1-3, 6-7, 10"
+    assert format_channel_ranges([1, 3, 5, 7], max_groups=2) == "1, 3, ..."
+
+    ct: dict[int, ChannelTime] = {}
+    for ch in range(1, 37):
+        ct[ch] = ChannelTime(delay=0.0, time=20.0)
+    for ch in (43, 47, 48, 87, 91, 92):
+        ct[ch] = ChannelTime(delay=4.0, time=20.0)
+    ct[161] = ChannelTime(delay=0.0, time=0.1)
+
+    groups = group_channel_times(ct)
+    assert len(groups) == 3
+    assert groups[0] == (0.0, 0.1, [161])
+    assert groups[1][0:2] == (0.0, 20.0)
+    assert len(groups[1][2]) == 36
+    assert groups[2] == (4.0, 20.0, [43, 47, 48, 87, 91, 92])
+
+    step = Step(channel_time=ct)
+    tooltip = format_step_tooltip(step, "Channel Time")
+    assert tooltip is not None
+    lines = tooltip.splitlines()
+    assert len(lines) == 3
+    assert lines[0] == "Ch 161: 0.1s"
+    assert lines[1] == "20s (36 ch): 1-36"
+    assert lines[2] == "4/20s (6 ch): 43, 47-48, 87, 91-92"
+
+
+def test_sequential_grouped_channel_time_height(app_gui: Application) -> None:
+    """SequentialWidget reserves height per timing group, not per channel."""
+    from olc.show.channel_time import ChannelTime
+
+    assert app_gui.window is not None
+    ct: dict[int, ChannelTime] = {
+        ch: ChannelTime(delay=0.0, time=20.0) for ch in range(1, 37)
+    }
+    ct[161] = ChannelTime(delay=0.0, time=0.1)
+    seq_widget = app_gui.window.playback.sequential
+    seq_widget.channel_time = ct
+    assert len(seq_widget._grouped_channel_times()) == 2
+    assert seq_widget._channel_time_band_height() == 24

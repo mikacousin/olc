@@ -32,6 +32,7 @@ from olc.gtk3.dialog import ConfirmationDialog
 from olc.gtk3.widgets.curve import get_curve_display_name
 from olc.gtk3.widgets.curve_popover import CurveSelectionPopover
 from olc.gtk3.widgets.seq_channels_view import SeqChannelsView
+from olc.show.channel_time import format_channel_ranges, group_channel_times
 from olc.show.sequence import Sequence
 
 if typing.TYPE_CHECKING:
@@ -62,13 +63,15 @@ def format_step_tooltip(
     """Return detailed tooltip text for a step column, or None if not applicable."""
     if title == "Channel Time" and step_obj.channel_time:
         lines = []
-        for ch in sorted(step_obj.channel_time):
-            ct = step_obj.channel_time[ch]
-            d_str = time_to_string(ct.delay)
-            t_str = time_to_string(ct.time)
-            lines.append(
-                f"Ch {ch}: {d_str}/{t_str}s" if ct.delay else f"Ch {ch}: {t_str}s"
-            )
+        for delay, time_val, channels in group_channel_times(step_obj.channel_time):
+            d_str = time_to_string(delay)
+            t_str = time_to_string(time_val)
+            timing = f"{d_str}/{t_str}s" if delay else f"{t_str}s"
+            if len(channels) == 1:
+                lines.append(f"Ch {channels[0]}: {timing}")
+            else:
+                ranges = format_channel_ranges(channels, max_groups=6)
+                lines.append(f"{timing} ({len(channels)} ch): {ranges}")
         return "\n".join(lines[:20])
 
     family_map = {"Pos": "position", "Color": "color", "Beam": "beam"}

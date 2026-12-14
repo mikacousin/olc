@@ -26,6 +26,7 @@ from olc.gtk3.widgets.common import (
     draw_cached_numeric_text,
     register_system_font_listener,
 )
+from olc.show.channel_time import group_channel_times
 
 if typing.TYPE_CHECKING:
     from collections.abc import Callable
@@ -122,6 +123,21 @@ class SequentialWidget(Gtk.Widget):
         return time_max, time_min
 
     # pylint: disable=too-many-locals
+    def _grouped_channel_times(self) -> list[tuple[float, float, list[int]]]:
+        """Return channel times grouped by ``(delay, time)`` within MAX_CHANNELS."""
+        if not self.channel_time:
+            return []
+        return group_channel_times(self.channel_time, max_channel=MAX_CHANNELS)
+
+    def _channel_time_band_height(self, group_count: int | None = None) -> int:
+        """Vertical space reserved at the bottom for grouped channel-time rows."""
+        count = (
+            group_count
+            if group_count is not None
+            else len(self._grouped_channel_times())
+        )
+        return count * 12
+
     def do_draw(self, cr: cairo.Context) -> bool:
         """Draw crossfade widget
 
@@ -130,9 +146,11 @@ class SequentialWidget(Gtk.Widget):
         """
         time_max, time_min = self._calculate_times()
         allocation = self.get_allocation()
+        ct_groups = self._grouped_channel_times()
+        ct_height = self._channel_time_band_height(len(ct_groups))
 
-        # Change height to draw channel time without forcing excessive width
-        target_h = 260 + (len(self.channel_time) * 8)
+        # Change height to draw grouped channel times without forcing excessive height
+        target_h = 260 + ct_height
         if self.get_size_request() != (240, target_h):
             self.set_size_request(240, target_h)
 
@@ -240,7 +258,7 @@ class SequentialWidget(Gtk.Widget):
             16,
             40,
             (inter * self.wait),
-            allocation.height - 70 - (len(self.channel_time) * 8),
+            allocation.height - 70 - self._channel_time_band_height(),
         )
         cr.fill()
 
@@ -252,11 +270,9 @@ class SequentialWidget(Gtk.Widget):
 
         cr.set_source_rgb(0.9, 0.5, 0.5)
         cr.set_line_width(3)
-        cr.move_to(16, allocation.height - 32 - (len(self.channel_time) * 8))
-        cr.line_to(
-            16 + (inter * self.wait),
-            allocation.height - 32 - (len(self.channel_time) * 8),
-        )
+        base_y = allocation.height - 32 - self._channel_time_band_height()
+        cr.move_to(16, base_y)
+        cr.line_to(16 + (inter * self.wait), base_y)
         cr.stroke()
 
         cr.set_source_rgb(0.9, 0.9, 0.9)
@@ -292,11 +308,9 @@ class SequentialWidget(Gtk.Widget):
     ) -> None:
         cr.set_source_rgb(0.9, 0.5, 0.5)
         cr.set_line_width(3)
-        cr.move_to(16 + wait_x, allocation.height - 32 - (len(self.channel_time) * 8))
-        cr.line_to(
-            16 + wait_x + (inter * self.delay_in),
-            allocation.height - 32 - (len(self.channel_time) * 8),
-        )
+        base_y = allocation.height - 32 - self._channel_time_band_height()
+        cr.move_to(16 + wait_x, base_y)
+        cr.line_to(16 + wait_x + (inter * self.delay_in), base_y)
         cr.stroke()
         cr.set_source_rgb(0.9, 0.9, 0.9)
         draw_cached_numeric_text(
@@ -312,22 +326,28 @@ class SequentialWidget(Gtk.Widget):
     def _draw_channel_times(
         self, cr: cairo.Context, allocation: Gdk.Rectangle, inter: float, wait_x: float
     ) -> None:
-        ct_nb = 0
-        for channel in sorted(self.channel_time.keys(), reverse=True):
-            if channel > MAX_CHANNELS:
-                continue
-            delay = self.channel_time[channel].delay
-            time = self.channel_time[channel].time
+        groups = self._grouped_channel_times()
+        drawn_times: set[float] = {round(self.total_time, 3)}
+        if self.wait > 0:
+            drawn_times.add(round(self.wait, 3))
+        if self.delay_in:
+            drawn_times.add(round(self.delay_in + self.wait, 3))
+        if self.delay_out:
+            drawn_times.add(round(self.delay_out + self.wait, 3))
 
+        for ct_nb, (delay, time, channels) in enumerate(reversed(groups)):
+            label = str(channels[0]) if len(channels) == 1 else f"{len(channels)}ch"
             self._draw_channel_info(
-                cr, allocation, inter, wait_x, ct_nb, channel, delay, time
+                cr, allocation, inter, wait_x, ct_nb, label, delay, time
             )
             self._draw_channel_cursor(
-                cr, allocation, inter, wait_x, ct_nb, channel, delay, time
+                cr, allocation, inter, wait_x, ct_nb, channels, delay, time
             )
 
             t = delay + time + self.wait
-            if t != self.total_time:
+            t_key = round(t, 3)
+            if t_key not in drawn_times:
+                drawn_times.add(t_key)
                 cr.set_source_rgb(0.9, 0.9, 0.9)
                 draw_cached_numeric_text(
                     cr,
@@ -340,17 +360,19 @@ class SequentialWidget(Gtk.Widget):
                 )
 
             if delay:
-                cr.set_source_rgb(0.9, 0.9, 0.9)
-                draw_cached_numeric_text(
-                    cr,
-                    12 + (inter * delay) + wait_x,
-                    16,
-                    time_to_string(delay + self.wait),
-                    12,
-                    weight=Pango.Weight.BOLD,
-                    anchor=TextAnchor.BASELINE_LEFT,
-                )
-            ct_nb += 1
+                d_key = round(delay + self.wait, 3)
+                if d_key not in drawn_times:
+                    drawn_times.add(d_key)
+                    cr.set_source_rgb(0.9, 0.9, 0.9)
+                    draw_cached_numeric_text(
+                        cr,
+                        12 + (inter * delay) + wait_x,
+                        16,
+                        time_to_string(delay + self.wait),
+                        12,
+                        weight=Pango.Weight.BOLD,
+                        anchor=TextAnchor.BASELINE_LEFT,
+                    )
 
     def _draw_channel_info(
         self,
@@ -359,7 +381,7 @@ class SequentialWidget(Gtk.Widget):
         inter: float,
         wait_x: float,
         ct_nb: int,
-        channel: int,
+        label: str,
         delay: float,
         time: float,
     ) -> None:
@@ -368,7 +390,7 @@ class SequentialWidget(Gtk.Widget):
             cr,
             (inter * delay) + wait_x,
             allocation.height - 4 - (ct_nb * 12),
-            str(channel),
+            label,
             10,
             weight=Pango.Weight.BOLD,
             anchor=TextAnchor.BASELINE_LEFT,
@@ -398,7 +420,7 @@ class SequentialWidget(Gtk.Widget):
         inter: float,
         wait_x: float,
         ct_nb: int,
-        channel: int,
+        channels: list[int],
         delay: float,
         time: float,
     ) -> None:
@@ -409,13 +431,13 @@ class SequentialWidget(Gtk.Widget):
         if position < 0 or position + 1 >= len(main_seq.steps):
             return
         step_a = main_seq.steps[position]
-        old_level = step_a.cue.channels.get(channel, 0) if step_a.cue is not None else 0
         step_b = main_seq.steps[position + 1]
-        next_level = (
-            step_b.cue.channels.get(channel, 0) if step_b.cue is not None else 0
+        all_down = bool(channels) and all(
+            (step_b.cue.channels.get(ch, 0) if step_b.cue is not None else 0)
+            < (step_a.cue.channels.get(ch, 0) if step_a.cue is not None else 0)
+            for ch in channels
         )
-
-        pos_time = self.position_a if next_level < old_level else self.position_b
+        pos_time = self.position_a if all_down else self.position_b
 
         if pos_time > inter * delay + wait_x:
             if pos_time > (inter * delay) + (inter * time) + wait_x:
@@ -442,7 +464,7 @@ class SequentialWidget(Gtk.Widget):
         start_x = wait_x + (inter * self.delay_out) + 16
         start_y = 40.0
         end_x = 16 + wait_x + (inter * self.delay_out) + (inter * self.time_out)
-        end_y = float(allocation.height - 32 - (len(self.channel_time) * 8))
+        end_y = float(allocation.height - 32 - self._channel_time_band_height())
         angle = math.atan2(end_y - start_y, end_x - start_x)
         return start_x, start_y, end_x, end_y, angle
 
@@ -450,7 +472,7 @@ class SequentialWidget(Gtk.Widget):
         self, allocation: Gdk.Rectangle, inter: float, wait_x: float
     ) -> tuple[float, float, float, float, float]:
         start_x = wait_x + 16 + (inter * self.delay_in)
-        start_y = float(allocation.height - 32 - (len(self.channel_time) * 8))
+        start_y = float(allocation.height - 32 - self._channel_time_band_height())
         end_x = 16 + wait_x + (inter * self.delay_in) + (inter * self.time_in)
         end_y = 40.0
         angle = math.atan2(end_y - start_y, end_x - start_x)
