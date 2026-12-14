@@ -147,9 +147,12 @@ class ChanneltimeTab(Gtk.Paned):
             selected = seq_path.get_indices()
             sequence = sequences_tab.liststore1[selected[0]][0]
             if sequence == self.sequence.index:
+                from olc.gtk3.sequence import format_step_parts_and_ct_cell
+
                 path = Gtk.TreePath.new_from_indices([int(self.position) - 1])
-                ct_nb = len(self.step.channel_time)
-                sequences_tab.liststore2[path][11] = "" if ct_nb == 0 else str(ct_nb)
+                sequences_tab.liststore2[path][11] = format_step_parts_and_ct_cell(
+                    self.step
+                )
 
     def _update_main_playback(self) -> None:
         """Redraw Main Playback metrics if necessary"""
@@ -160,10 +163,11 @@ class ChanneltimeTab(Gtk.Paned):
             else self.lightshow.main_playback
         )
         if self.sequence == main_seq:
+            from olc.gtk3.sequence import format_step_parts_and_ct_cell
+
             path1 = Gtk.TreePath.new_from_indices([int(self.position) + 2])
-            ct_nb = len(self.step.channel_time)
             self.window.playback.cues_liststore1[path1][8] = (
-                "" if ct_nb == 0 else str(ct_nb)
+                format_step_parts_and_ct_cell(self.step)
             )
             if main_seq.position + 1 == int(self.position):
                 self.window.playback.sequential.total_time = self.step.total_time

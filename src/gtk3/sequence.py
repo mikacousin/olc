@@ -483,7 +483,7 @@ class SequenceTab(Gtk.Grid):
         self.channels_view = SeqChannelsView(app=self.window.app)
         self.paned.add1(self.channels_view)
 
-        self.liststore2 = Gtk.ListStore(
+        self.liststore2 = Gtk.TreeStore(
             str,
             str,
             str,
@@ -504,10 +504,12 @@ class SequenceTab(Gtk.Grid):
             str,
             str,
             str,
+            int,
+            int,
         )
         self.link_column: Gtk.TreeViewColumn | None = None
         self.curve_column: Gtk.TreeViewColumn | None = None
-        self._active_curve_step: tuple[float, int] | None = None
+        self._active_curve_step: tuple[float, int, int] | None = None
         self.step_curve_popover = CurveSelectionPopover(
             self.lightshow, self._on_step_curve_selected
         )
@@ -618,8 +620,13 @@ class SequenceTab(Gtk.Grid):
                 sequence = self.lightshow.get_sequence(sequence_number)
         return sequence
 
+    def _resolve_row_step_and_part(self, path: Gtk.TreePath | str) -> tuple[int, int]:
+        """Return ``(step_index, part_number)`` for a row in ``liststore2``."""
+        row = self.liststore2[path]
+        return int(row[21]), int(row[20])
+
     def get_selected_step(self) -> Optional[int]:
-        """Get selected step
+        """Get selected step (works on both Step rows and child Part rows).
 
         Returns:
             Selected step or None
@@ -629,7 +636,7 @@ class SequenceTab(Gtk.Grid):
         if not treeiter:
             return None
         try:
-            step = int(model[treeiter][0])
+            step = int(model[treeiter][21])
             sequence = self.get_selected_sequence()
             if sequence and 0 <= step < len(sequence.steps):
                 return step
@@ -656,9 +663,8 @@ class SequenceTab(Gtk.Grid):
         # Double click on Channel Time
         if col_nb == 11:
             sequence = self.get_selected_sequence()
-            step_str = self.liststore2[path][0]
-            if sequence and step_str:
-                step = int(step_str)
+            step, _part_num = self._resolve_row_step_and_part(path)
+            if sequence and 0 <= step < len(sequence.steps):
                 self.window.app.channeltime(sequence, step)
 
     def wait_edited(
@@ -668,7 +674,9 @@ class SequenceTab(Gtk.Grid):
         sequence = self.get_selected_sequence()
         if not sequence:
             return
-        step = int(self.liststore2[path][0])
+        step, part_num = self._resolve_row_step_and_part(path)
+        if part_num > 0:
+            return
         time = string_to_time(text)
         self.window.app.core.action_registry.execute(
             "step.update_times", sequence.index, step, wait=time
@@ -681,11 +689,16 @@ class SequenceTab(Gtk.Grid):
         sequence = self.get_selected_sequence()
         if not sequence:
             return
-        step = int(self.liststore2[path][0])
+        step, part_num = self._resolve_row_step_and_part(path)
         time = string_to_time(text)
-        self.window.app.core.action_registry.execute(
-            "step.update_times", sequence.index, step, time_out=time
-        )
+        if part_num > 0:
+            self.window.app.core.action_registry.execute(
+                "step.part.update", sequence.index, step, part_num, time_out=time
+            )
+        else:
+            self.window.app.core.action_registry.execute(
+                "step.update_times", sequence.index, step, time_out=time
+            )
 
     def in_edited(
         self, _widget: Gtk.CellRendererText, path: Gtk.TreePath, text: str
@@ -694,11 +707,16 @@ class SequenceTab(Gtk.Grid):
         sequence = self.get_selected_sequence()
         if not sequence:
             return
-        step = int(self.liststore2[path][0])
+        step, part_num = self._resolve_row_step_and_part(path)
         time = string_to_time(text)
-        self.window.app.core.action_registry.execute(
-            "step.update_times", sequence.index, step, time_in=time
-        )
+        if part_num > 0:
+            self.window.app.core.action_registry.execute(
+                "step.part.update", sequence.index, step, part_num, time_in=time
+            )
+        else:
+            self.window.app.core.action_registry.execute(
+                "step.update_times", sequence.index, step, time_in=time
+            )
 
     def delay_out_edited(
         self, _widget: Gtk.CellRendererText, path: Gtk.TreePath, text: str
@@ -707,11 +725,16 @@ class SequenceTab(Gtk.Grid):
         sequence = self.get_selected_sequence()
         if not sequence:
             return
-        step = int(self.liststore2[path][0])
+        step, part_num = self._resolve_row_step_and_part(path)
         time = string_to_time(text)
-        self.window.app.core.action_registry.execute(
-            "step.update_times", sequence.index, step, delay_out=time
-        )
+        if part_num > 0:
+            self.window.app.core.action_registry.execute(
+                "step.part.update", sequence.index, step, part_num, delay_out=time
+            )
+        else:
+            self.window.app.core.action_registry.execute(
+                "step.update_times", sequence.index, step, delay_out=time
+            )
 
     def delay_in_edited(
         self, _widget: Gtk.CellRendererText, path: Gtk.TreePath, text: str
@@ -720,19 +743,40 @@ class SequenceTab(Gtk.Grid):
         sequence = self.get_selected_sequence()
         if not sequence:
             return
-        step = int(self.liststore2[path][0])
+        step, part_num = self._resolve_row_step_and_part(path)
         time = string_to_time(text)
-        self.window.app.core.action_registry.execute(
-            "step.update_times", sequence.index, step, delay_in=time
-        )
+        if part_num > 0:
+            self.window.app.core.action_registry.execute(
+                "step.part.update", sequence.index, step, part_num, delay_in=time
+            )
+        else:
+            self.window.app.core.action_registry.execute(
+                "step.update_times", sequence.index, step, delay_in=time
+            )
 
     def _edit_family_timing(self, path: Gtk.TreePath, text: str, family: str) -> None:
         """Update family delay/fade timing ('delay/time', 'time', or '' to reset)."""
         sequence = self.get_selected_sequence()
         if not sequence:
             return
-        step = int(self.liststore2[path][0])
+        step, part_num = self._resolve_row_step_and_part(path)
         raw = text.strip()
+        if part_num > 0:
+            part_kwargs: dict[str, float | None]
+            if raw == "":
+                part_kwargs = {f"time_{family}": None, f"delay_{family}": None}
+            elif "/" in raw:
+                d_part, t_part = (p.strip() for p in raw.split("/", 1))
+                d_val_p = None if d_part in ("", "-") else string_to_time(d_part)
+                t_val_p = None if t_part in ("", "-") else string_to_time(t_part)
+                part_kwargs = {f"delay_{family}": d_val_p, f"time_{family}": t_val_p}
+            else:
+                part_kwargs = {f"time_{family}": string_to_time(raw)}
+            self.window.app.core.action_registry.execute(
+                "step.part.update", sequence.index, step, part_num, **part_kwargs
+            )
+            return
+
         kwargs: dict[str, float]
         if raw == "":
             kwargs = {f"time_{family}": -1.0, f"delay_{family}": -1.0}
@@ -772,7 +816,9 @@ class SequenceTab(Gtk.Grid):
         sequence = self.get_selected_sequence()
         if not sequence:
             return
-        step = int(self.liststore2[path][0])
+        step, part_num = self._resolve_row_step_and_part(path)
+        if part_num > 0:
+            return
         cue = sequence.steps[step].cue
         if cue is None:
             return
@@ -783,14 +829,19 @@ class SequenceTab(Gtk.Grid):
     def text_edited(
         self, _widget: Gtk.CellRendererText, path: Gtk.TreePath, text: str
     ) -> None:
-        """Step Text edited"""
+        """Step or Cue Part Text edited"""
         sequence = self.get_selected_sequence()
         if not sequence:
             return
-        step = int(self.liststore2[path][0])
-        self.window.app.core.action_registry.execute(
-            "step.update_text", sequence.index, step, text
-        )
+        step, part_num = self._resolve_row_step_and_part(path)
+        if part_num > 0:
+            self.window.app.core.action_registry.execute(
+                "step.part.update", sequence.index, step, part_num, label=text
+            )
+        else:
+            self.window.app.core.action_registry.execute(
+                "step.update_text", sequence.index, step, text
+            )
 
     def _on_editing_started(
         self,
@@ -1071,7 +1122,7 @@ class SequenceTab(Gtk.Grid):
         sequence = self.get_selected_sequence()
         if sequence is None:
             return False
-        step_idx = int(self.liststore2[path][0])
+        step_idx, _part_num = self._resolve_row_step_and_part(path)
         if step_idx < 0 or step_idx >= len(sequence.steps):
             return False
         text = format_step_tooltip(
@@ -1193,7 +1244,8 @@ class SequenceTab(Gtk.Grid):
             curve_str = ""
 
         notes_str = cue.notes if cue is not None else ""
-        self.liststore2.insert(
+        parent_iter = self.liststore2.insert(
+            None,
             step - 1,
             [
                 str(step),
@@ -1216,8 +1268,51 @@ class SequenceTab(Gtk.Grid):
                 link_str,
                 notes_str,
                 curve_str,
+                0,
+                step,
             ],
         )
+        step_parts = getattr(step_obj, "parts", None) or {}
+        for pnum in sorted(step_parts):
+            part = step_parts[pnum]
+            p_cid = int(getattr(part, "curve_id", 0))
+            if p_cid > 0:
+                pc_obj = self.lightshow.curves.get_curve(p_cid)
+                p_curve_str = (
+                    get_curve_display_name(pc_obj)
+                    if pc_obj is not None
+                    else f"Curve #{p_cid}"
+                )
+            else:
+                p_curve_str = ""
+            p_ch_str = f"{len(part.channels)} ch" if part.channels else ""
+            self.liststore2.append(
+                parent_iter,
+                [
+                    "",
+                    f"P{pnum}",
+                    part.label,
+                    "",
+                    time_to_string(part.delay_out),
+                    time_to_string(part.time_out),
+                    time_to_string(part.delay_in),
+                    time_to_string(part.time_in),
+                    self._format_family_timing(part.delay_position, part.time_position),
+                    self._format_family_timing(part.delay_color, part.time_color),
+                    self._format_family_timing(part.delay_beam, part.time_beam),
+                    p_ch_str,
+                    "",
+                    None,
+                    False,
+                    "",
+                    time_to_string(part.max_end_time()),
+                    "",
+                    "",
+                    p_curve_str,
+                    pnum,
+                    step,
+                ],
+            )
 
     def _get_cell_pointing_rect(
         self, treeview: Gtk.TreeView, path: Gtk.TreePath, col: Gtk.TreeViewColumn
@@ -1234,8 +1329,6 @@ class SequenceTab(Gtk.Grid):
     def _on_treeview2_button_press(
         self, treeview: Gtk.TreeView, event: Gdk.EventButton
     ) -> bool:
-        if event.button != 1:
-            return False
         path_info = treeview.get_path_at_pos(int(event.x), int(event.y))
         if not path_info:
             return False
@@ -1245,31 +1338,117 @@ class SequenceTab(Gtk.Grid):
         seq = self.get_selected_sequence()
         if seq is None:
             return False
-        step_idx = path.get_indices()[0] + 1
+        step_idx, part_num = self._resolve_row_step_and_part(path)
         if not (0 <= step_idx < len(seq.steps)):
             return False
         step_obj = seq.steps[step_idx]
+
+        if event.button == 3:
+            treeview.set_cursor(path, None, False)
+            self._show_step_context_menu(event, seq, step_idx, part_num)
+            return True
+
+        if event.button != 1:
+            return False
         if col == self.curve_column:
-            self._active_curve_step = (seq.index, step_idx)
+            self._active_curve_step = (seq.index, step_idx, part_num)
             rect = self._get_cell_pointing_rect(treeview, path, col)
+            cur_cid = (
+                int(getattr(step_obj.parts[part_num], "curve_id", 0))
+                if part_num > 0 and part_num in step_obj.parts
+                else int(getattr(step_obj, "curve_id", 0))
+            )
             self.step_curve_popover.open_for_curve(
-                int(getattr(step_obj, "curve_id", 0)),
+                cur_cid,
                 relative_to=treeview,
                 pointing_to=rect,
             )
             return True
-        if col == self.link_column:
+        if col == self.link_column and part_num == 0:
             self._open_link_popover(treeview, path, col, seq, step_idx, step_obj)
             return True
         return False
 
+    def _show_step_context_menu(
+        self,
+        event: Gdk.EventButton,
+        seq: Sequence,
+        step_idx: int,
+        part_num: int,
+    ) -> None:
+        """Show right-click menu for Cue Parts management on a Step or Part row."""
+        step_obj = seq.steps[step_idx]
+        menu = Gtk.Menu()
+
+        next_pnum = 2
+        while next_pnum in step_obj.parts and next_pnum < 20:
+            next_pnum += 1
+        item_add = Gtk.MenuItem(label=f"Add Part {next_pnum}")
+        item_add.connect(
+            "activate",
+            lambda _w: self._ctx_add_part(seq.index, step_idx, next_pnum),
+        )
+        menu.append(item_add)
+
+        selected_chs = list(getattr(self.app.core, "selected_channels", []) or [])
+        if part_num > 0:
+            assign_lbl = (
+                f"Assign Selected Channels ({len(selected_chs)}) to Part {part_num}"
+            )
+            item_assign = Gtk.MenuItem(label=assign_lbl)
+            item_assign.set_sensitive(bool(selected_chs))
+            item_assign.connect(
+                "activate",
+                lambda _w: self.app.core.action_registry.execute(
+                    "step.part.assign_channels",
+                    seq.index,
+                    step_idx,
+                    part_num,
+                    selected_chs,
+                ),
+            )
+            menu.append(item_assign)
+
+            item_del = Gtk.MenuItem(label=f"Delete Part {part_num}")
+            item_del.connect(
+                "activate",
+                lambda _w: self.app.core.action_registry.execute(
+                    "step.part.delete", seq.index, step_idx, part_num
+                ),
+            )
+            menu.append(item_del)
+
+        menu.append(Gtk.SeparatorMenuItem())
+        item_expand = Gtk.MenuItem(label="Expand All Parts")
+        item_expand.connect("activate", lambda _w: self.treeview2.expand_all())
+        menu.append(item_expand)
+        item_collapse = Gtk.MenuItem(label="Collapse All Parts")
+        item_collapse.connect("activate", lambda _w: self.treeview2.collapse_all())
+        menu.append(item_collapse)
+
+        menu.show_all()
+        menu.popup_at_pointer(event)
+
+    def _ctx_add_part(self, seq_index: float, step_idx: int, part_num: int) -> None:
+        """Create a new Part on *step_idx* and expand its parent row."""
+        self.app.core.action_registry.execute(
+            "step.part.create", seq_index, step_idx, part_num
+        )
+        parent_path = Gtk.TreePath.new_from_indices([step_idx - 1])
+        self.treeview2.expand_row(parent_path, False)
+
     def _on_step_curve_selected(self, curve_id: int) -> None:
         if self._active_curve_step is None:
             return
-        seq_idx, step_idx = self._active_curve_step
-        self.app.core.action_registry.execute(
-            "step.set_curve", seq_idx, step_idx, curve_id
-        )
+        seq_idx, step_idx, part_num = self._active_curve_step
+        if part_num > 0:
+            self.app.core.action_registry.execute(
+                "step.part.update", seq_idx, step_idx, part_num, curve_id=curve_id
+            )
+        else:
+            self.app.core.action_registry.execute(
+                "step.set_curve", seq_idx, step_idx, curve_id
+            )
         self.refresh()
         seq = self.get_selected_sequence()
         engine = getattr(self.app.core, "playback_engine", None)
@@ -1406,7 +1585,14 @@ class SequenceTab(Gtk.Grid):
         )
         end_idx = sequence.last - 2 if has_trailing_sentinel else sequence.last - 1
         for i in range(step, end_idx):
-            self.liststore2[i][0] = str(int(self.liststore2[i][0]) + 1)
+            new_step_idx = int(self.liststore2[i][21]) + 1
+            self.liststore2[i][0] = str(new_step_idx)
+            self.liststore2[i][21] = new_step_idx
+            parent_it = self.liststore2.get_iter(Gtk.TreePath.new_from_indices([i]))
+            child_it = self.liststore2.iter_children(parent_it)
+            while child_it is not None:
+                self.liststore2[child_it][21] = new_step_idx
+                child_it = self.liststore2.iter_next(child_it)
         if is_main:
             # Update Main Tab
             self.window.playback.update_sequence_display()
