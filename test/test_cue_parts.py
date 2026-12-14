@@ -389,3 +389,40 @@ def test_eos_per_parameter_cue_part_assignment() -> None:
     assert param_parts[2] == 2
     assert param_parts[3] == 2
     assert param_parts[4] == 3
+
+
+def test_ascii_per_parameter_cue_part_assignment(tmp_path: pathlib.Path) -> None:
+    """In .asc, $$Param in Part 2 only claims those parameters, keeping Intens in P1."""
+    asc = tmp_path / "split_parts.asc"
+    asc.write_text(
+        """Ident 3:0
+Manufacturer ETC
+Console Eos
+$ParamType 1 1 Intens
+$ParamType 2 2 Pan
+$ParamType 3 2 Tilt
+$CueList 1
+Cue 1 1
+   Part 1
+   $$Text Intens
+   Up 5
+   Chan 10@Hff
+   Part 2
+   $$Text Position
+   Up 12 2
+   $$Param 10 2@32768 3@32768
+   Text Split Move
+EndData
+""",
+        encoding="utf-8",
+    )
+    ls = LightShow()
+    ImportFile(ls, asc, FileType.ASCII).parse_sync()
+    step = next(s for s in ls.main_playback.steps if s.cue and s.cue.number == 1.0)
+    assert step.text == "Split Move"
+    assert step.parts[2].label == "Position"
+    assert step.parts[2].channels[10] == {"pan", "tilt"}
+    # Intensity stays in Part 1 (5s), while Pan/Tilt use Part 2 (delay 2s, time 12s)
+    assert step.get_effective_timing_for(10, "intensity") == (0.0, 5.0, 0)
+    assert step.get_effective_timing_for(10, "pan") == (2.0, 12.0, 0)
+    assert step.get_effective_timing_for(10, "tilt") == (2.0, 12.0, 0)

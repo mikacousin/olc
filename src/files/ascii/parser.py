@@ -794,16 +794,36 @@ class AsciiParser(ReadFile):
                 self._cue_raw_params.setdefault(cue_key, {}),
                 self._cue_raw_refs.setdefault(cue_key, {}),
             )
-            if cue_part > 1:
+            if self.current.get("has_explicit_parts") or cue_part > 1:
                 try:
                     ch_param = int(self.args[0])
                 except ValueError:
                     ch_param = 0
-                if (
-                    1 <= ch_param <= MAX_CHANNELS
-                    and ch_param not in step["channel_time"]
-                ):
-                    self._apply_part_channel_time(step, ch_param, level=None)
+                if 1 <= ch_param <= MAX_CHANNELS:
+                    pdict = self._ensure_cue_part(step, cue_part)
+                    ch_key = str(ch_param)
+                    # Keep whole-channel ownership ([]) if Chan/$$ChanMove already
+                    # claimed the channel in this Part; else record exact params.
+                    existing = pdict["channels"].get(ch_key)
+                    if existing is None or len(existing) > 0:
+                        param_keys: set[str] = set(existing) if existing else set()
+                        for idx in range(1, len(self.args) - 1, 2):
+                            try:
+                                p_id = int(self.args[idx])
+                            except ValueError:
+                                continue
+                            if (
+                                p_id == 1
+                                or self.param_types.get(p_id, "").lower() == "intens"
+                            ):
+                                param_keys.add("intensity")
+                            else:
+                                olc_k = eos_param_id_to_olc_key(p_id, self.param_types)
+                                if olc_k:
+                                    param_keys.add(olc_k)
+                        if param_keys:
+                            pdict["channels"][ch_key] = sorted(param_keys)
+                            self.current["part_saw_channels"] = True
         elif self.keyword == "$$parttime":
             delay = string_to_time(self.args[0])
             time = string_to_time(self.args[1])
