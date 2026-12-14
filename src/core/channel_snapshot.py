@@ -1441,11 +1441,42 @@ def build_cue_channel_snapshot(
     )
 
 
+def build_independent_channel_snapshot(
+    lightshow: LightShow,
+    independent: Any,  # noqa: ANN401
+    channel: int,
+    *,
+    override_level: Optional[float] = None,
+) -> ChannelDisplaySnapshot:
+    """Build an isolated ChannelDisplaySnapshot for an Independent."""
+    ch = int(channel)
+    raw_val = float(getattr(independent, "levels", {}).get(ch, 0.0))
+    raw_lvl = raw_val / 255.0 if raw_val > 1.0 else max(0.0, min(1.0, raw_val))
+    ch_arr = np.zeros(MAX_CHANNELS, dtype=np.float64)
+    if 1 <= ch <= MAX_CHANNELS:
+        ch_arr[ch - 1] = raw_lvl
+    resolved = ResolvedState(channels=ch_arr)
+    int_state = (
+        TrackingDisplayState.HARD_VALUE
+        if raw_lvl > 0.0
+        else TrackingDisplayState.INACTIVE
+    )
+    return _build_static_snapshot_from_state(
+        lightshow,
+        ch,
+        int_state=int_state,
+        raw_lvl=raw_lvl,
+        resolved_step=resolved,
+        override_level=override_level,
+    )
+
+
 __all__ = [
     "AttributeFamilySnapshot",
     "ChannelDisplaySnapshot",
     "PaletteRefDisplay",
     "build_cue_channel_snapshot",
+    "build_independent_channel_snapshot",
     "build_live_channel_snapshot",
     "build_step_channel_snapshot",
     "format_family_readout",

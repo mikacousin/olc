@@ -19,6 +19,7 @@ import typing
 import numpy as np
 from gi.repository import Gdk, Gtk
 
+from olc.core.channel_snapshot import build_independent_channel_snapshot
 from olc.define import MAX_CHANNELS
 from olc.gtk3.widgets.channels_view import VIEW_MODES, ChannelsView
 from olc.show.independent import IndependentType
@@ -26,7 +27,7 @@ from olc.show.independent import IndependentType
 if typing.TYPE_CHECKING:
     from gi.repository import Gio
 
-    import olc.gtk3.independent
+    from olc.core.channel_snapshot import ChannelDisplaySnapshot
     from olc.core.commandline import CoreCommandLine
     from olc.gtk3.application import Application
     from olc.gtk3.tabs_manager import Tabs
@@ -60,13 +61,14 @@ class IndependentsTab(Gtk.Paned):
         self.settings = app.settings
         self.commandline = app.core.commandline
 
-        # Channels modified by user
-        self.user_channels = np.full(MAX_CHANNELS, -1, dtype=np.int16)
+        # Channels modified by user (normalized 0.0..1.0, -1.0 = unmodified)
+        self.user_channels = np.full(MAX_CHANNELS, -1.0, dtype=np.float64)
 
         Gtk.Paned.__init__(self, orientation=Gtk.Orientation.VERTICAL)
         self.set_position(600)
 
         self.channels_view = IndeChannelsView(app=self.app)
+        self.channels_view.inde_tab = self
         self.add(self.channels_view)
 
         # List of independents
@@ -125,10 +127,14 @@ class IndependentsTab(Gtk.Paned):
         bottom_box.pack_start(scrollable, True, True, 0)
         self.add(bottom_box)
 
+        if len(self.liststore) > 0:
+            self.treeview.set_cursor(Gtk.TreePath.new_first(), None, False)
+
     def on_changed(self, _treeview: Gtk.TreeView) -> None:
         """Select independent"""
         self.channels_view.flowbox.unselect_all()
-        self.user_channels = np.full(MAX_CHANNELS, -1, dtype=np.int16)
+        self.user_channels = np.full(MAX_CHANNELS, -1.0, dtype=np.float64)
+        self.channels_view.invalidate_all_snapshots()
         self.channels_view.update()
 
     def refresh(self) -> None:
@@ -136,8 +142,11 @@ class IndependentsTab(Gtk.Paned):
         self.liststore.clear()
         for inde in self.lightshow.independents.independents:
             self.liststore.append([inde.number, inde.inde_type, inde.text])
-        path = Gtk.TreePath.new_first()
-        self.treeview.set_cursor(path, None, False)
+        if len(self.liststore) > 0:
+            path = Gtk.TreePath.new_first()
+            self.treeview.set_cursor(path, None, False)
+        self.channels_view.invalidate_all_snapshots()
+        self.channels_view.update()
 
     def on_close_icon(self, _widget: Gtk.Widget) -> None:
         """Close Tab on close clicked"""
@@ -217,8 +226,9 @@ class IndependentsTab(Gtk.Paned):
             "independent.update_channels", number, channels
         )
         self.window.live_view.channels_view.flowbox.queue_draw()
+        self.user_channels = np.full(MAX_CHANNELS, -1.0, dtype=np.float64)
+        self.channels_view.invalidate_all_snapshots()
         self.channels_view.update()
-        self.user_channels = np.full(MAX_CHANNELS, -1, dtype=np.int16)
 
     def _on_clear_clicked(self, _btn: Gtk.Button) -> None:
         """Clear all channel levels from the selected Independent."""
@@ -229,46 +239,74 @@ class IndependentsTab(Gtk.Paned):
         number = int(self.liststore[row][0])
         self.app.core.action_registry.execute("independent.update_channels", number, {})
         self.window.live_view.channels_view.flowbox.queue_draw()
+        self.user_channels = np.full(MAX_CHANNELS, -1.0, dtype=np.float64)
+        self.channels_view.invalidate_all_snapshots()
         self.channels_view.update()
-        self.user_channels = np.full(MAX_CHANNELS, -1, dtype=np.int16)
 
 
 class IndeChannelsView(ChannelsView):
-    """Channels View"""
+    """Channels View isolated to the selected Independent."""
+
+    inde_tab: IndependentsTab | None
 
     def __init__(self, app: Application) -> None:
+        self.inde_tab = None
         super().__init__(app=app)
 
-    def set_channel_level(self, channel: int, level: int | float) -> None:
-        """Set channel level
+    def _get_inde_tab(self) -> IndependentsTab | None:
+        if self.inde_tab is not None:
+            return self.inde_tab
+        if self.tabs is not None and self.tabs.tabs.get("indes"):
+            return typing.cast(IndependentsTab, self.tabs.tabs["indes"])
+        return None
 
-        Args:
-            channel: Channel number (1 - MAX_CHANNELS)
-            level: DMX level (0 - 255)
-        """
-        if self.tabs is not None:
-            tab = typing.cast(
-                "olc.gtk3.independent.IndependentsTab", self.tabs.tabs["indes"]
-            )
-            tab.user_channels[channel - 1] = level
+    def get_channel_snapshot(self, channel: int) -> ChannelDisplaySnapshot | None:
+        """Build or retrieve an isolated snapshot for *channel* in the Independent."""
+        if self.lightshow is None or not 1 <= channel <= MAX_CHANNELS:
+            return None
+        tab = self._get_inde_tab()
+        if tab is None:
+            return None
+        path, _focus_column = tab.treeview.get_cursor()
+        if not path:
+            return None
+        row = path.get_indices()[0]
+        if row < 0 or row >= len(self.lightshow.independents.independents):
+            return None
+        cached = self._snapshot_cache.get(channel)
+        if cached is not None:
+            return cached
+        inde = self.lightshow.independents.independents[row]
+        raw_override = float(tab.user_channels[channel - 1])
+        override = raw_override if raw_override >= 0.0 else None
+        snap = build_independent_channel_snapshot(
+            self.lightshow, inde, channel, override_level=override
+        )
+        self._snapshot_cache[channel] = snap
+        return snap
+
+    def set_channel_level(self, channel: int, level: int | float) -> None:
+        """Set normalized channel level (0.0..1.0; accepts 0..255 legacy input)."""
+        tab = self._get_inde_tab()
+        if tab is not None and 1 <= channel <= MAX_CHANNELS:
+            raw = float(level)
+            norm = raw / 255.0 if raw > 1.0 else max(0.0, min(1.0, raw))
+            tab.user_channels[channel - 1] = norm
+            self.invalidate_channel_snapshot(channel)
 
     def wheel_level(self, step: int, direction: Gdk.ScrollDirection) -> None:
-        """Change channels level with a wheel
-
-        Args:
-            step: Step level
-            direction: Up or Down
-        """
+        """Change channels level with a wheel (normalized 0.0..1.0)."""
+        delta = float(step) / 255.0
         channels = self.get_selected_channels()
         for channel in channels:
             channel_widget = self.get_channel_widget(channel)
             if channel_widget is not None:
                 widget = channel_widget
-                level = widget.level
+                level = float(widget.level)
                 if direction == Gdk.ScrollDirection.UP:
-                    level = min(level + step, 255)
+                    level = min(level + delta, 1.0)
                 elif direction == Gdk.ScrollDirection.DOWN:
-                    level = max(level - step, 0)
+                    level = max(level - delta, 0.0)
                 widget.level = level
                 widget.next_level = level
                 widget.queue_draw()
@@ -276,35 +314,21 @@ class IndeChannelsView(ChannelsView):
 
     def is_manual_channel(self, channel: int) -> bool:
         """Return True if *channel* has an uncommitted independent override."""
-        if self.tabs is None or not 1 <= channel <= MAX_CHANNELS:
+        tab = self._get_inde_tab()
+        if tab is None or not 1 <= channel <= MAX_CHANNELS:
             return False
-        tab_raw = self.tabs.tabs.get("indes")
-        if tab_raw is None:
-            return False
-        tab = typing.cast("olc.gtk3.independent.IndependentsTab", tab_raw)
-        return bool(tab.user_channels[channel - 1] != -1)
+        return bool(tab.user_channels[channel - 1] >= 0.0)
 
     def filter_channels(self, child: Gtk.FlowBoxChild, _user_data: object) -> bool:
-        """Filter channels to display
-
-        Args:
-            child: Parent of Channel Widget
-
-        Returns:
-            True or False
-        """
+        """Filter channels to display."""
+        tab = self._get_inde_tab()
         if (
             self.lightshow is None
             or not self.lightshow.independents.independents
-            or self.tabs is None
-            or not self.tabs.tabs["indes"]
+            or tab is None
         ):
             child.set_visible(False)
             return False
-        # Find selected independent
-        tab = typing.cast(
-            "olc.gtk3.independent.IndependentsTab", self.tabs.tabs["indes"]
-        )
         path, _focus_column = tab.treeview.get_cursor()
         if path:
             row = path.get_indices()[0]
@@ -333,16 +357,9 @@ class IndeChannelsView(ChannelsView):
         return False
 
     def _filter_active(self, row: int, child: Gtk.FlowBoxChild) -> bool:
-        """Filter in Active mode
-
-        Args:
-            row: Row number
-            child: Parent of Channel Widget
-
-        Returns:
-            True or False
-        """
-        if self.tabs is None or self.lightshow is None:
+        """Filter in Active mode."""
+        tab = self._get_inde_tab()
+        if tab is None or self.lightshow is None:
             return False
         channel_index = child.get_index()
         channel_widget = child.get_child()
@@ -350,43 +367,31 @@ class IndeChannelsView(ChannelsView):
             return False
         widget = typing.cast("ChannelWidget", channel_widget)
 
-        tab = typing.cast(
-            "olc.gtk3.independent.IndependentsTab", self.tabs.tabs["indes"]
-        )
         user_channels = tab.user_channels
         channels = self.lightshow.independents.independents[row].levels
         if channels.get(channel_index + 1) or child.is_selected():
-            if user_channels[channel_index] == -1:
-                widget.level = channels.get(channel_index + 1, 0)
-                widget.next_level = channels.get(channel_index + 1, 0)
+            if user_channels[channel_index] < 0.0:
+                widget.level = float(channels.get(channel_index + 1, 0.0))
+                widget.next_level = widget.level
             else:
-                widget.level = user_channels[channel_index]
-                widget.next_level = user_channels[channel_index]
+                widget.level = float(user_channels[channel_index])
+                widget.next_level = widget.level
             child.set_visible(True)
             return True
-        if user_channels[channel_index] != -1:
-            widget.level = user_channels[channel_index]
-            widget.next_level = user_channels[channel_index]
+        if user_channels[channel_index] >= 0.0:
+            widget.level = float(user_channels[channel_index])
+            widget.next_level = widget.level
             child.set_visible(True)
             return True
-        widget.level = 0
-        widget.next_level = 0
+        widget.level = 0.0
+        widget.next_level = 0.0
         child.set_visible(False)
         return False
 
     def _filter_patched(self, row: int, child: Gtk.FlowBoxChild) -> bool:
-        """Filter in Patched mode
-
-        Args:
-            row: Row number
-            child: Parent of Channel Widget
-
-        Returns:
-            True or False
-        """
+        """Filter in Patched mode."""
         if self.lightshow is None:
             return False
-        # Return all patched channels
         channel = child.get_index() + 1
         if not self.lightshow.patch.is_patched(channel):
             child.set_visible(False)
@@ -394,16 +399,9 @@ class IndeChannelsView(ChannelsView):
         return self._filter_all(row, child)
 
     def _filter_all(self, row: int, child: Gtk.FlowBoxChild) -> bool:
-        """Filter in All channels mode
-
-        Args:
-            row: Row number
-            child: Parent of Channel Widget
-
-        Returns:
-            True or False
-        """
-        if self.tabs is None or self.lightshow is None:
+        """Filter in All channels mode."""
+        tab = self._get_inde_tab()
+        if tab is None or self.lightshow is None:
             return False
         channel_index = child.get_index()
         channel_widget = child.get_child()
@@ -411,26 +409,23 @@ class IndeChannelsView(ChannelsView):
             return False
         widget = typing.cast("ChannelWidget", channel_widget)
 
-        tab = typing.cast(
-            "olc.gtk3.independent.IndependentsTab", self.tabs.tabs["indes"]
-        )
         user_channels = tab.user_channels
         channels = self.lightshow.independents.independents[row].levels
         if channels.get(channel_index + 1) or child.is_selected():
-            if user_channels[channel_index] == -1:
-                widget.level = channels.get(channel_index + 1, 0)
-                widget.next_level = channels.get(channel_index + 1, 0)
+            if user_channels[channel_index] < 0.0:
+                widget.level = float(channels.get(channel_index + 1, 0.0))
+                widget.next_level = widget.level
             else:
-                widget.level = user_channels[channel_index]
-                widget.next_level = user_channels[channel_index]
+                widget.level = float(user_channels[channel_index])
+                widget.next_level = widget.level
             child.set_visible(True)
             return True
-        if user_channels[channel_index] != -1:
-            widget.level = user_channels[channel_index]
-            widget.next_level = user_channels[channel_index]
+        if user_channels[channel_index] >= 0.0:
+            widget.level = float(user_channels[channel_index])
+            widget.next_level = widget.level
             child.set_visible(True)
             return True
-        widget.level = 0
-        widget.next_level = 0
+        widget.level = 0.0
+        widget.next_level = 0.0
         child.set_visible(True)
         return True
