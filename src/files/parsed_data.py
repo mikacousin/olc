@@ -263,6 +263,9 @@ class ParsedData:
                 if not isinstance(dev_dict, dict):
                     continue
                 device = LightingDevice.from_dict(dev_dict)
+                # Always start loaded fixtures dark; live output is driven by
+                # playback, faders, independents, park, or manual user levels.
+                device.set_intensity(0.0)
                 if (
                     device.color_profile is None
                     and device.manufacturer

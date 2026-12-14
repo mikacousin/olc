@@ -280,7 +280,7 @@ class Dmx:
                     curr_int = (
                         dev._target_intensity
                         if dev._target_intensity is not None
-                        else dev.intensity
+                        else (0.0 if dev.uses_virtual_dimmer else dev.intensity)
                     )
                     target_norm = float(curr_int)
                 dev.set_intensity(max(target_norm * main_val, gm_lvl))

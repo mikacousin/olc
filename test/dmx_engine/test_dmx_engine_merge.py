@@ -321,6 +321,32 @@ def test_virtual_dimmer_dmx_levels_and_main_fader() -> None:
     assert u1[0] == 0
 
 
+def test_virtual_dimmer_starts_dark_when_undriven() -> None:
+    """Verify untouched virtual-dimmer RGB fixtures output 0 DMX until driven."""
+    settings = MagicMock()
+    app = CoreApplication(settings)
+    patch = app.lightshow.patch
+    patch.patch_empty()
+
+    rgb_def = create_rgb_definition()
+    par = patch.patch_device(
+        device_id=4,
+        fixture_def=rgb_def,
+        universe=1,
+        address=15,
+        mode_name="RGB 3ch",
+    )
+    assert par.uses_virtual_dimmer
+    par.set_color_srgb(1.0, 1.0, 1.0)  # White base emitters, never turned on
+
+    dmx = Dmx(backend=None, lightshow=app.lightshow)
+    dmx.main_fader.value = 1.0
+    dmx.set_levels()
+
+    u1 = dmx.frame[0]
+    assert (u1[14], u1[15], u1[16]) == (0, 0, 0)
+
+
 def test_16bit_dimmer_dmx_frame_output() -> None:
     """Verify 16-bit dimmer outputs coarse and fine bytes with full resolution."""
     settings = MagicMock()

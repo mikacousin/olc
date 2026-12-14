@@ -379,7 +379,8 @@ def test_olc_save_and_open_autonomous_show_with_devices_and_gdtf(  # pylint: dis
     assert r_led.label == "Cyc LED 1"
     assert r_led.uses_virtual_dimmer is True
     assert r_led.color_srgb.to_hex() == "#00FF88"
-    assert r_led.intensity == pytest.approx(0.6, abs=1e-2)
+    # Loaded shows start dark (live output must be driven by playback/faders/user)
+    assert r_led.intensity == pytest.approx(0.0)
 
     r_spot = show2.patch.get_device(101)
     assert r_spot is not None
