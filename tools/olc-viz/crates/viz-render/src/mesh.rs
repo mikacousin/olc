@@ -810,10 +810,40 @@ pub fn clip_polygon_half_plane(poly: &[[f32; 2]], plane: [f32; 4]) -> Vec<[f32; 
     out
 }
 
+/// If the segment `a -> b` crosses the stage floor rectangle (`z = 0`, `|x| <= w/2`, `|y| <= d/2`),
+/// returns `Some((hit_pos, t))` where `t` in `(0.0, 1.0)` is the fraction along `a -> b`.
+pub fn clip_segment_to_stage_floor(
+    a: [f32; 3],
+    b: [f32; 3],
+    stage_bounds: Option<[f32; 2]>,
+) -> Option<([f32; 3], f32)> {
+    let [w, d] = stage_bounds?;
+    if w <= 0.0 || d <= 0.0 {
+        return None;
+    }
+    let az = a[2];
+    let bz = b[2];
+    if !((az > 0.0 && bz < 0.0) || (az < 0.0 && bz > 0.0)) {
+        return None;
+    }
+    let t = az / (az - bz);
+    if !(t > 0.0 && t < 1.0) {
+        return None;
+    }
+    let hx = a[0] + (b[0] - a[0]) * t;
+    let hy = a[1] + (b[1] - a[1]) * t;
+    if hx.abs() <= w * 0.5 && hy.abs() <= d * 0.5 {
+        Some(([hx, hy, 0.0], t))
+    } else {
+        None
+    }
+}
+
 /// Build additive volumetric cones for atmospheric fog.
 pub fn build_beams_mesh(
     fixtures: &[ResolvedFixture],
     fog_density: f32,
+    stage_bounds: Option<[f32; 2]>,
     models: &HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>,
     quality: FixtureModelQuality,
     gobo_layer_fn: impl Fn(&GoboWheelState) -> u32,
@@ -890,14 +920,22 @@ pub fn build_beams_mesh(
                     let n1 = xform_dir(m, normalize3([c1, s1, cell_slope]));
                     let p00 = xform_point(m, [cx + c0 * cell_r0, s0 * cell_r0, cell_z0]);
                     let p10 = xform_point(m, [cx + c1 * cell_r0, s1 * cell_r0, cell_z0]);
-                    let p01 = xform_point(m, [cx + c0 * cell_r1, s0 * cell_r1, cell_z1]);
-                    let p11 = xform_point(m, [cx + c1 * cell_r1, s1 * cell_r1, cell_z1]);
+                    let raw_p01 = xform_point(m, [cx + c0 * cell_r1, s0 * cell_r1, cell_z1]);
+                    let raw_p11 = xform_point(m, [cx + c1 * cell_r1, s1 * cell_r1, cell_z1]);
+                    let (p01, a01) = match clip_segment_to_stage_floor(p00, raw_p01, stage_bounds) {
+                        Some((hit, t)) => (hit, cell_alpha0 + (alpha1 - cell_alpha0) * t),
+                        None => (raw_p01, alpha1),
+                    };
+                    let (p11, a11) = match clip_segment_to_stage_floor(p10, raw_p11, stage_bounds) {
+                        Some((hit, t)) => (hit, cell_alpha0 + (alpha1 - cell_alpha0) * t),
+                        None => (raw_p11, alpha1),
+                    };
                     let uv0 = [0.0, 0.0, 0.0];
                     let lidx = light_slot_fn(fi, c_idx / 2) as f32;
                     let v00 = BeamVertex { pos: p00, normal: n0, color: f.color, alpha: cell_alpha0, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
                     let v10 = BeamVertex { pos: p10, normal: n1, color: f.color, alpha: cell_alpha0, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
-                    let v01 = BeamVertex { pos: p01, normal: n0, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
-                    let v11 = BeamVertex { pos: p11, normal: n1, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
+                    let v01 = BeamVertex { pos: p01, normal: n0, color: f.color, alpha: a01, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
+                    let v11 = BeamVertex { pos: p11, normal: n1, color: f.color, alpha: a11, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
                     verts.push(v00);
                     verts.push(v01);
                     verts.push(v11);
@@ -955,14 +993,22 @@ pub fn build_beams_mesh(
                 let j = (i + 1) % 4;
                 let p00 = xform_point(cm, near[i]);
                 let p10 = xform_point(cm, near[j]);
-                let p01 = xform_point(cm, far[i]);
-                let p11 = xform_point(cm, far[j]);
-                let n = normalize3(cross3(sub3(p01, p00), sub3(p10, p00)));
+                let raw_p01 = xform_point(cm, far[i]);
+                let raw_p11 = xform_point(cm, far[j]);
+                let (p01, a01) = match clip_segment_to_stage_floor(p00, raw_p01, stage_bounds) {
+                    Some((hit, t)) => (hit, edge_alpha[i] + (alpha1 - edge_alpha[i]) * t),
+                    None => (raw_p01, alpha1),
+                };
+                let (p11, a11) = match clip_segment_to_stage_floor(p10, raw_p11, stage_bounds) {
+                    Some((hit, t)) => (hit, edge_alpha[j] + (alpha1 - edge_alpha[j]) * t),
+                    None => (raw_p11, alpha1),
+                };
+                let n = normalize3(cross3(sub3(raw_p01, p00), sub3(p10, p00)));
                 let lidx = light_slot_fn(fi, 0) as f32;
                 let v00 = BeamVertex { pos: p00, normal: n, color: f.color, alpha: edge_alpha[i], gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
                 let v10 = BeamVertex { pos: p10, normal: n, color: f.color, alpha: edge_alpha[j], gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
-                let v01 = BeamVertex { pos: p01, normal: n, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
-                let v11 = BeamVertex { pos: p11, normal: n, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
+                let v01 = BeamVertex { pos: p01, normal: n, color: f.color, alpha: a01, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
+                let v11 = BeamVertex { pos: p11, normal: n, color: f.color, alpha: a11, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
                 verts.push(v00);
                 verts.push(v01);
                 verts.push(v11);
@@ -1017,8 +1063,16 @@ pub fn build_beams_mesh(
 
             let p00 = xform_point(m, [c0 * r0, s0 * r0, z0]);
             let p10 = xform_point(m, [c1 * r0, s1 * r0, z0]);
-            let p01 = xform_point(m, [c0 * rx1, s0 * ry1, z1]);
-            let p11 = xform_point(m, [c1 * rx1, s1 * ry1, z1]);
+            let raw_p01 = xform_point(m, [c0 * rx1, s0 * ry1, z1]);
+            let raw_p11 = xform_point(m, [c1 * rx1, s1 * ry1, z1]);
+            let (p01, a01) = match clip_segment_to_stage_floor(p00, raw_p01, stage_bounds) {
+                Some((hit, t)) => (hit, alpha0 + (alpha1 - alpha0) * t),
+                None => (raw_p01, alpha1),
+            };
+            let (p11, a11) = match clip_segment_to_stage_floor(p10, raw_p11, stage_bounds) {
+                Some((hit, t)) => (hit, alpha0 + (alpha1 - alpha0) * t),
+                None => (raw_p11, alpha1),
+            };
 
             let uv0 = [c0 * rot1_c - s0 * rot1_s, c0 * rot1_s + s0 * rot1_c, gobo_layer1];
             let uv1 = [c1 * rot1_c - s1 * rot1_s, c1 * rot1_s + s1 * rot1_c, gobo_layer1];
@@ -1027,8 +1081,8 @@ pub fn build_beams_mesh(
             let lidx = light_slot_fn(fi, 0) as f32;
             let v00 = BeamVertex { pos: p00, normal: n0, color: f.color, alpha: alpha0, gobo_uv: uv0, gobo2_uv: uv2_0, light_idx: lidx };
             let v10 = BeamVertex { pos: p10, normal: n1, color: f.color, alpha: alpha0, gobo_uv: uv1, gobo2_uv: uv2_1, light_idx: lidx };
-            let v01 = BeamVertex { pos: p01, normal: n0, color: f.color, alpha: alpha1, gobo_uv: uv0, gobo2_uv: uv2_0, light_idx: lidx };
-            let v11 = BeamVertex { pos: p11, normal: n1, color: f.color, alpha: alpha1, gobo_uv: uv1, gobo2_uv: uv2_1, light_idx: lidx };
+            let v01 = BeamVertex { pos: p01, normal: n0, color: f.color, alpha: a01, gobo_uv: uv0, gobo2_uv: uv2_0, light_idx: lidx };
+            let v11 = BeamVertex { pos: p11, normal: n1, color: f.color, alpha: a11, gobo_uv: uv1, gobo2_uv: uv2_1, light_idx: lidx };
 
             verts.push(v00);
             verts.push(v01);
@@ -1304,6 +1358,7 @@ mod tests {
         let beam0 = build_beams_mesh(
             &[par.clone()],
             0.5,
+            None,
             &models,
             FixtureModelQuality::Procedural,
             |_| 0,
@@ -1323,6 +1378,7 @@ mod tests {
         let beam90 = build_beams_mesh(
             &[par],
             0.5,
+            None,
             &models,
             FixtureModelQuality::Procedural,
             |_| 0,
@@ -1383,14 +1439,14 @@ mod tests {
             rotation: 0.0,
         };
         assert!(prof.shutters.is_active());
-        let half = build_beams_mesh(&[prof.clone()], 0.5, &models, FixtureModelQuality::Procedural, |_| 0, |_, _| 0);
+        let half = build_beams_mesh(&[prof.clone()], 0.5, None, &models, FixtureModelQuality::Procedural, |_| 0, |_, _| 0);
         assert!(!half.is_empty());
         let max_y = half.iter().map(|v| v.pos[1]).fold(f32::NEG_INFINITY, f32::max);
         assert!(max_y < 0.02, "50% top shutter should clip +Y half of beam, got max_y={max_y}");
 
         // Top blade inserted 100% -> beam completely blocked
         prof.shutters.blades[0][0] = 1.0;
-        let blocked = build_beams_mesh(&[prof], 0.5, &models, FixtureModelQuality::Procedural, |_| 0, |_, _| 0);
+        let blocked = build_beams_mesh(&[prof], 0.5, None, &models, FixtureModelQuality::Procedural, |_| 0, |_, _| 0);
         assert!(blocked.is_empty(), "100% shutter should eliminate volumetric beam");
     }
 
@@ -1405,7 +1461,7 @@ mod tests {
         bar.beam_angle_deg = 25.0;
 
         let models = HashMap::new();
-        let verts = build_beams_mesh(&[bar], 0.5, &models, FixtureModelQuality::Procedural, |_| 0, |_, sub| sub as i32);
+        let verts = build_beams_mesh(&[bar], 0.5, None, &models, FixtureModelQuality::Procedural, |_| 0, |_, sub| sub as i32);
         assert_eq!(std::mem::size_of::<BeamVertex>(), 68);
         assert!(verts.iter().any(|v| (v.light_idx - 3.0).abs() < 1e-4));
         // 8 cells × 12 sides × 6 verts = 576 vertices
@@ -1458,7 +1514,7 @@ mod tests {
         cyc.beam_ratio = 1.5;
 
         let models = HashMap::new();
-        let verts = build_beams_mesh(&[cyc], 0.5, &models, FixtureModelQuality::Procedural, |_| 0, |_, _| 2);
+        let verts = build_beams_mesh(&[cyc], 0.5, None, &models, FixtureModelQuality::Procedural, |_| 0, |_, _| 2);
         assert!(verts.iter().all(|v| (v.light_idx - 2.0).abs() < 1e-4));
         // 4 rectangular pyramid faces × 6 verts = 24 vertices
         assert_eq!(verts.len(), 24);
@@ -1515,5 +1571,62 @@ mod tests {
         assert_eq!(scrim.vertices.len(), 4);
         assert_eq!(scrim.indices.len(), 6);
         assert!(scrim.material.as_ref().unwrap().transparent);
+    }
+
+    #[test]
+    fn tilted_beam_clips_cleanly_at_stage_floor_and_passes_offstage() {
+        // Segment hitting inside 12x10 m stage stops at z = 0
+        let hit = clip_segment_to_stage_floor([0.0, -4.0, 4.0], [0.0, 4.0, -4.0], Some([12.0, 10.0]));
+        let (pt, t) = hit.expect("segment crossing stage center must clip");
+        assert!((t - 0.5).abs() < 1e-5);
+        assert!(pt[2].abs() < 1e-5);
+        assert!(pt[1].abs() < 1e-5);
+
+        // Segment crossing z = 0 outside stage footprint is NOT clipped
+        assert!(
+            clip_segment_to_stage_floor([0.0, 0.0, 4.0], [16.0, 0.0, -4.0], Some([12.0, 10.0]))
+                .is_none()
+        );
+        // Stage disabled (None) never clips
+        assert!(clip_segment_to_stage_floor([0.0, 0.0, 4.0], [0.0, 0.0, -4.0], None).is_none());
+
+        // Tilted wide beam aimed onto stage: without clipping it sinks below z = 0,
+        // with stage bounds no vertex drops below z = 0.
+        let mut tilted = dummy_fixture(50, None, 0.0, 0.0);
+        tilted.position = [0.0, -3.0, 4.0];
+        tilted.focus_point = [0.0, 1.0, 0.0];
+        tilted.direction = normalize3([0.0, 4.0, -4.0]);
+        tilted.beam_angle_deg = 40.0;
+
+        let models = HashMap::new();
+        let unclipped = build_beams_mesh(
+            &[tilted.clone()],
+            0.5,
+            None,
+            &models,
+            FixtureModelQuality::Procedural,
+            |_| 0,
+            |_, _| -1,
+        );
+        let min_z_unclipped = unclipped.iter().map(|v| v.pos[2]).fold(f32::INFINITY, f32::min);
+        assert!(
+            min_z_unclipped < -0.5,
+            "tilted cone without stage bounds should sink below z=0, got {min_z_unclipped}"
+        );
+
+        let clipped = build_beams_mesh(
+            &[tilted],
+            0.5,
+            Some([14.0, 12.0]),
+            &models,
+            FixtureModelQuality::Procedural,
+            |_| 0,
+            |_, _| -1,
+        );
+        let min_z_clipped = clipped.iter().map(|v| v.pos[2]).fold(f32::INFINITY, f32::min);
+        assert!(
+            min_z_clipped >= -1e-4,
+            "tilted cone over stage must not pierce z=0, got {min_z_clipped}"
+        );
     }
 }

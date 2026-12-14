@@ -524,6 +524,23 @@ struct ShutterPlanes {
 @group(0) @binding(6) var t_shadows: texture_depth_2d_array;
 @group(0) @binding(7) var s_shadows: sampler_comparison;
 
+fn stage_floor_occluded(light_pos: vec3<f32>, world_pos: vec3<f32>) -> bool {
+    let half_w = u_scene.stage_size_grid.x * 0.5;
+    let half_d = u_scene.stage_size_grid.y * 0.5;
+    if (half_w <= 0.0 || half_d <= 0.0) {
+        return false;
+    }
+    let az = light_pos.z;
+    let bz = world_pos.z;
+    if (!((az > 0.0 && bz < -0.002) || (az < 0.0 && bz > 0.002))) {
+        return false;
+    }
+    let t = az / (az - bz);
+    let hx = light_pos.x + (world_pos.x - light_pos.x) * t;
+    let hy = light_pos.y + (world_pos.y - light_pos.y) * t;
+    return abs(hx) <= half_w && abs(hy) <= half_d;
+}
+
 fn sample_shadow(shadow_idx: i32, world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
     if (u_scene.cam_eye.w < 0.5 || shadow_idx < 0) {
         return 1.0;
@@ -703,9 +720,13 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
             let spec = fresnel * pow(ndoth, spec_pow) * spec_norm * 0.35;
             let shadow_n = select(-n, n, dot(n, -ldir) >= 0.0);
             var shadow = 1.0;
-            let shadow_idx = select(-1, i32(l.shadow_meta.x + 0.5), l.shadow_meta.x >= -0.5);
-            if (cone > 0.001 && shadow_idx >= 0) {
-                shadow = sample_shadow(shadow_idx, in.world_pos, shadow_n);
+            if (cone > 0.001 && stage_floor_occluded(l.pos_intensity.xyz, in.world_pos)) {
+                shadow = 0.0;
+            } else {
+                let shadow_idx = select(-1, i32(l.shadow_meta.x + 0.5), l.shadow_meta.x >= -0.5);
+                if (cone > 0.001 && shadow_idx >= 0) {
+                    shadow = sample_shadow(shadow_idx, in.world_pos, shadow_n);
+                }
             }
             let lcol = pow(max(l.color_cos_inner.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
             let light_rad = lcol * l.pos_intensity.w * cone * shadow * ndotl * atten * gobo_mask * 1.2;
@@ -1006,6 +1027,23 @@ fn phase_hg(cos_theta: f32, g: f32) -> f32 {
     return (1.0 - g2) / (12.5663706 * denom * sqrt(denom));
 }
 
+fn stage_floor_occluded(light_pos: vec3<f32>, world_pos: vec3<f32>) -> bool {
+    let half_w = u_scene.stage_size_grid.x * 0.5;
+    let half_d = u_scene.stage_size_grid.y * 0.5;
+    if (half_w <= 0.0 || half_d <= 0.0) {
+        return false;
+    }
+    let az = light_pos.z;
+    let bz = world_pos.z;
+    if (!((az > 0.0 && bz < -0.001) || (az < 0.0 && bz > 0.001))) {
+        return false;
+    }
+    let t = az / (az - bz);
+    let hx = light_pos.x + (world_pos.x - light_pos.x) * t;
+    let hy = light_pos.y + (world_pos.y - light_pos.y) * t;
+    return abs(hx) <= half_w && abs(hy) <= half_d;
+}
+
 fn sample_vol_shadow(shadow_idx: i32, world_pos: vec3<f32>) -> f32 {
     if (u_vol.params.y < 0.5 || shadow_idx < 0) {
         return 1.0;
@@ -1188,6 +1226,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             }
         }
 
+        if (stage_floor_occluded(l.pos_intensity.xyz, p)) {
+            continue;
+        }
         let vis = sample_vol_shadow(shadow_idx, p);
         if (vis <= 0.002) {
             continue;
@@ -1507,6 +1548,9 @@ struct GpuResources {
     shadow_res: u32,
     shadow_hashes: [u64; MAX_SHADOW_LIGHTS],
     shadow_scenery_key: (usize, usize),
+    shadow_stage_key: (bool, u32, u32),
+    stage_shadow_vbuf: wgpu::Buffer,
+    stage_shadow_ibuf: wgpu::Buffer,
     floor_bgl: wgpu::BindGroupLayout,
     floor_bind_group: wgpu::BindGroup,
     gobo_view: wgpu::TextureView,
@@ -1631,6 +1675,25 @@ impl GpuResources {
                 resource: shadow_vps_buf.as_entire_binding(),
             }],
         });
+        let stage_shadow_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("viz_stage_shadow_vbuf"),
+            size: (std::mem::size_of::<SceneryVertex>() * 4) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let stage_shadow_ibuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("viz_stage_shadow_ibuf"),
+            size: (std::mem::size_of::<u32>() * 6) as u64,
+            usage: wgpu::BufferUsages::INDEX,
+            mapped_at_creation: true,
+        });
+        let stage_shadow_indices: [u32; 6] = [0, 1, 2, 0, 2, 3];
+        stage_shadow_ibuf
+            .slice(..)
+            .get_mapped_range_mut()
+            .expect("mapped stage shadow ibuf")
+            .copy_from_slice(bytemuck::cast_slice(&stage_shadow_indices));
+        stage_shadow_ibuf.unmap();
 
         let gobo_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("viz_gobo_atlas"),
@@ -2581,6 +2644,9 @@ impl GpuResources {
             shadow_res,
             shadow_hashes: [0; MAX_SHADOW_LIGHTS],
             shadow_scenery_key: (0, 0),
+            shadow_stage_key: (false, 0, 0),
+            stage_shadow_vbuf,
+            stage_shadow_ibuf,
             floor_bgl,
             floor_bind_group,
             gobo_view,
@@ -3216,11 +3282,21 @@ impl egui_wgpu::CallbackTrait for StageCallback {
 
         let sc = parse_hex_color(&self.scene.stage.color);
         let eye = self.scene.camera.eye();
+        let stage_w = if self.scene.stage.enabled {
+            self.scene.stage.width.max(0.0)
+        } else {
+            0.0
+        };
+        let stage_d = if self.scene.stage.enabled {
+            self.scene.stage.depth.max(0.0)
+        } else {
+            0.0
+        };
         let uni = SceneUniform {
             view_proj: vp,
             stage_size_grid: [
-                self.scene.stage.width,
-                self.scene.stage.depth,
+                stage_w,
+                stage_d,
                 self.scene.stage.grid_spacing,
                 self.scene.stage.fog_density,
             ],
@@ -3380,10 +3456,36 @@ impl egui_wgpu::CallbackTrait for StageCallback {
             }
         }
 
+        let stage_casts_shadow = self.scene.stage.enabled && stage_w > 0.0 && stage_d > 0.0;
+        let stage_shadow_key = (
+            stage_casts_shadow,
+            stage_w.to_bits(),
+            stage_d.to_bits(),
+        );
+        if res.shadow_stage_key != stage_shadow_key {
+            res.shadow_stage_key = stage_shadow_key;
+            res.shadow_hashes = [0; MAX_SHADOW_LIGHTS];
+            if stage_casts_shadow {
+                let hw = stage_w * 0.5;
+                let hd = stage_d * 0.5;
+                // Offset by -0.01 m below z = 0 so the visible floor never self-shadows at grazing angles
+                let z = -0.01;
+                let n = [0.0, 0.0, 1.0];
+                let quad = [
+                    SceneryVertex { pos: [-hw, -hd, z], normal: n },
+                    SceneryVertex { pos: [hw, -hd, z], normal: n },
+                    SceneryVertex { pos: [hw, hd, z], normal: n },
+                    SceneryVertex { pos: [-hw, hd, z], normal: n },
+                ];
+                queue.write_buffer(&res.stage_shadow_vbuf, 0, bytemuck::cast_slice(&quad));
+            }
+        }
+
         let has_opaque_scenery =
             self.scene.show_scenery && res.scenery_batches.iter().any(|b| b.opaque);
         let target_shadow_res = self.scene.shadow_quality.resolution();
-        let shadows_active = target_shadow_res > 0 && has_opaque_scenery && !shadow_vps.is_empty();
+        let shadows_active =
+            target_shadow_res > 0 && (has_opaque_scenery || stage_casts_shadow) && !shadow_vps.is_empty();
         if shadows_active {
             res.ensure_shadow_res(device, target_shadow_res);
             if res.shadow_scenery_key != scenery_key {
@@ -3420,21 +3522,28 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                 spass.set_pipeline(&res.shadow_pipeline);
                 spass.set_bind_group(0, &res.shadow_bg, &[]);
                 let inst = i as u32;
-                for batch in &res.scenery_batches {
-                    if !batch.opaque {
-                        continue;
+                if stage_casts_shadow {
+                    spass.set_vertex_buffer(0, res.stage_shadow_vbuf.slice(..));
+                    spass.set_index_buffer(res.stage_shadow_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    spass.draw_indexed(0..6, 0, inst..inst + 1);
+                }
+                if self.scene.show_scenery {
+                    for batch in &res.scenery_batches {
+                        if !batch.opaque {
+                            continue;
+                        }
+                        spass.set_vertex_buffer(0, batch.vbuf.slice(..));
+                        spass.set_index_buffer(batch.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        spass.draw_indexed(0..batch.index_count, 0, inst..inst + 1);
                     }
-                    spass.set_vertex_buffer(0, batch.vbuf.slice(..));
-                    spass.set_index_buffer(batch.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                    spass.draw_indexed(0..batch.index_count, 0, inst..inst + 1);
                 }
             }
         }
         let uni_with_shadows = SceneUniform {
             view_proj: vp,
             stage_size_grid: [
-                self.scene.stage.width,
-                self.scene.stage.depth,
+                stage_w,
+                stage_d,
                 self.scene.stage.grid_spacing,
                 self.scene.stage.fog_density,
             ],
@@ -3562,10 +3671,16 @@ impl egui_wgpu::CallbackTrait for StageCallback {
             }
         }
 
+        let stage_bounds = if stage_casts_shadow {
+            Some([stage_w, stage_d])
+        } else {
+            None
+        };
         let beam_verts = if self.scene.volumetric_quality == VolumetricQuality::Simple {
             build_beams_mesh(
                 &self.scene.fixtures,
                 self.scene.stage.fog_density,
+                stage_bounds,
                 &self.scene.fixture_models,
                 self.scene.model_quality,
                 |g| res.resolve_gobo_layer(g),
