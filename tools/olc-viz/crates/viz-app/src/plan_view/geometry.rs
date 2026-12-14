@@ -114,10 +114,34 @@ pub fn snap_coord(v: f32, step: SnapStep) -> f32 {
 
 /// Snap a 2D world point unless `alt_held` temporarily bypasses snapping.
 pub fn snap_world_point(pt: [f32; 2], step: SnapStep, alt_held: bool) -> [f32; 2] {
+    snap_world_point_with_origin(pt, [0.0, 0.0], step, alt_held)
+}
+
+/// Project a 2D stage `user_origin` `[ox, oy]` into the active 2D plan axes `[u0, v0]`.
+/// Z remains absolute (`0.0`) in Front and Side views.
+#[inline]
+pub fn proj_user_origin(proj: PlanProjection, user_origin: [f32; 2]) -> [f32; 2] {
+    match proj {
+        PlanProjection::Top => user_origin,
+        PlanProjection::Front => [user_origin[0], 0.0],
+        PlanProjection::Side => [user_origin[1], 0.0],
+    }
+}
+
+/// Snap a 2D world point to the metric grid anchored at `origin` (unless `alt_held`).
+pub fn snap_world_point_with_origin(
+    pt: [f32; 2],
+    origin: [f32; 2],
+    step: SnapStep,
+    alt_held: bool,
+) -> [f32; 2] {
     if alt_held {
         pt
     } else {
-        [snap_coord(pt[0], step), snap_coord(pt[1], step)]
+        [
+            origin[0] + snap_coord(pt[0] - origin[0], step),
+            origin[1] + snap_coord(pt[1] - origin[1], step),
+        ]
     }
 }
 

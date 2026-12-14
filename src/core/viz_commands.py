@@ -232,6 +232,7 @@ class VizCommandHandler:
                     "color",
                     "grid_spacing",
                     "fog_density",
+                    "user_origin",
                 )
                 if k in payload
             }

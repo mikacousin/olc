@@ -85,6 +85,7 @@ class StageConfig:
     grid_spacing: float = 1.0
     fog_density: float = 0.35
     enabled: bool = True
+    user_origin: tuple[float, float] = (0.0, 0.0)
 
     def to_dict(self) -> dict[str, typing.Any]:
         """Serialize stage configuration to a dictionary."""
@@ -95,11 +96,22 @@ class StageConfig:
             "grid_spacing": max(0.0, float(self.grid_spacing)),
             "fog_density": max(0.0, min(1.0, float(self.fog_density))),
             "enabled": bool(self.enabled),
+            "user_origin": [float(self.user_origin[0]), float(self.user_origin[1])],
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, typing.Any]) -> StageConfig:
         """Instantiate StageConfig from a dictionary with safe bounds."""
+        raw_origin = data.get("user_origin")
+        if (
+            isinstance(raw_origin, (list, tuple))
+            and len(raw_origin) >= 2
+            and isinstance(raw_origin[0], (int, float))
+            and isinstance(raw_origin[1], (int, float))
+        ):
+            origin = (float(raw_origin[0]), float(raw_origin[1]))
+        else:
+            origin = (0.0, 0.0)
         return cls(
             width=max(0.5, float(data.get("width", 12.0))),
             depth=max(0.5, float(data.get("depth", 10.0))),
@@ -107,6 +119,7 @@ class StageConfig:
             grid_spacing=max(0.0, float(data.get("grid_spacing", 1.0))),
             fog_density=max(0.0, min(1.0, float(data.get("fog_density", 0.35)))),
             enabled=bool(data.get("enabled", True)),
+            user_origin=origin,
         )
 
 

@@ -42,7 +42,8 @@ pub use geometry::{
     compute_pipe_fixed, compute_pipe_span, detect_lighting_pipes, distribute_line_positions,
     distribute_positions, find_alignment_guides, fixtures_on_detected_pipe, mirror_x_transform,
     pick_fixtures_in_rect, snap_angle_45, snap_coord, snap_to_detected_pipe,
-    snap_to_explicit_pipe, snap_underlay_anchor, snap_world_point, sort_for_numbering,
+    proj_user_origin, snap_to_explicit_pipe, snap_underlay_anchor, snap_world_point,
+    snap_world_point_with_origin, sort_for_numbering,
     uncovered_auto_pipes, DetectedPipe, InstrumentSummaryRow,
 };
 use geometry::{extract_all_scenery_edges, project_scenery_edges_2d};
@@ -435,6 +436,8 @@ pub struct PlanInteractionState {
     pub last_osnap: Option<crate::osnap::OsnapHit>,
     /// Active interactive underlay calibration step (overrides normal tool clicks).
     pub underlay_calib: Option<UnderlayCalibMode>,
+    /// True while waiting for the user to click a new Plan User Origin `(0, 0)`.
+    pub setting_user_origin: bool,
     /// Cached 2D GDTF footprints keyed by `(gdtf_id, projection_idx)`.
     pub footprint_cache: HashMap<(String, u8), Option<ModelFootprint2D>>,
     /// Cached 3D feature edges of MVR scenery (independent of 2D projection & theme).
@@ -561,6 +564,7 @@ impl Default for PlanInteractionState {
             hover_world: None,
             last_osnap: None,
             underlay_calib: None,
+            setting_user_origin: false,
             footprint_cache: HashMap::new(),
             scenery_edges_key: None,
             scenery_edges_3d: None,
@@ -708,6 +712,9 @@ pub enum PlanAction {
     UnderlayMove {
         origin: [f32; 2],
         commit: bool,
+    },
+    SetUserOrigin {
+        origin: [f32; 2],
     },
 }
 

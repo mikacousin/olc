@@ -34,6 +34,7 @@ pub(super) fn draw_plan_rulers(
     canvas_rect: egui::Rect,
     camera: &PlanCamera,
     proj: PlanProjection,
+    user_origin: [f32; 2],
     hover_world: Option<[f32; 2]>,
     pal: &PlanPalette,
 ) {
@@ -52,6 +53,8 @@ pub(super) fn draw_plan_rulers(
     let tick_stroke = egui::Stroke::new(1.0, pal.text_muted);
     let sub_stroke = egui::Stroke::new(0.8, pal.grid_minor);
     let cyan = egui::Color32::from_rgb(50, 145, 165);
+    let [u_orig, v_orig] = super::geometry::proj_user_origin(proj, user_origin);
+    let custom_origin = u_orig.abs() > 1e-4 || v_orig.abs() > 1e-4;
 
     painter.rect_filled(top_rect, 0.0, bg);
     painter.rect_filled(left_rect, 0.0, bg);
@@ -62,13 +65,14 @@ pub(super) fn draw_plan_rulers(
     let w_tl = camera.screen_to_world(canvas_rect.left_top(), canvas_rect);
     let w_br = camera.screen_to_world(canvas_rect.right_bottom(), canvas_rect);
 
-    // Top horizontal ruler (U axis)
+    // Top horizontal ruler (U axis, relative to User Origin u_orig)
     let top_p = painter.with_clip_rect(top_rect);
-    let u_start = (w_tl[0].min(w_br[0]) / sub_step).floor() as i32;
-    let u_end = (w_tl[0].max(w_br[0]) / sub_step).ceil() as i32;
+    let u_start = ((w_tl[0].min(w_br[0]) - u_orig) / sub_step).floor() as i32;
+    let u_end = ((w_tl[0].max(w_br[0]) - u_orig) / sub_step).ceil() as i32;
     for k in u_start..=u_end {
-        let u = k as f32 * sub_step;
-        let sx = camera.world_to_screen([u, 0.0], canvas_rect).x;
+        let u_rel = k as f32 * sub_step;
+        let u_world = u_orig + u_rel;
+        let sx = camera.world_to_screen([u_world, 0.0], canvas_rect).x;
         let is_major = k % 2 == 0;
         let is_zero = k == 0;
         let tick_h = if is_major { 8.0 } else { 4.5 };
@@ -87,10 +91,10 @@ pub(super) fn draw_plan_rulers(
             st,
         );
         if is_major {
-            let lbl = if (u.fract()).abs() < 1e-3 {
-                format!("{u:.0}")
+            let lbl = if (u_rel.fract()).abs() < 1e-3 {
+                format!("{u_rel:.0}")
             } else {
-                format!("{u:.1}")
+                format!("{u_rel:.1}")
             };
             top_p.text(
                 egui::pos2(sx + 2.0, top_rect.top() + 2.0),
@@ -109,13 +113,14 @@ pub(super) fn draw_plan_rulers(
         );
     }
 
-    // Left vertical ruler (V axis)
+    // Left vertical ruler (V axis, relative to User Origin v_orig)
     let left_p = painter.with_clip_rect(left_rect);
-    let v_start = (w_tl[1].min(w_br[1]) / sub_step).floor() as i32;
-    let v_end = (w_tl[1].max(w_br[1]) / sub_step).ceil() as i32;
+    let v_start = ((w_tl[1].min(w_br[1]) - v_orig) / sub_step).floor() as i32;
+    let v_end = ((w_tl[1].max(w_br[1]) - v_orig) / sub_step).ceil() as i32;
     for k in v_start..=v_end {
-        let v = k as f32 * sub_step;
-        let sy = camera.world_to_screen([0.0, v], canvas_rect).y;
+        let v_rel = k as f32 * sub_step;
+        let v_world = v_orig + v_rel;
+        let sy = camera.world_to_screen([0.0, v_world], canvas_rect).y;
         let is_major = k % 2 == 0;
         let is_zero = k == 0;
         let tick_w = if is_major { 7.0 } else { 4.0 };
@@ -134,10 +139,10 @@ pub(super) fn draw_plan_rulers(
             st,
         );
         if is_major {
-            let lbl = if (v.fract()).abs() < 1e-3 {
-                format!("{v:.0}")
+            let lbl = if (v_rel.fract()).abs() < 1e-3 {
+                format!("{v_rel:.0}")
             } else {
-                format!("{v:.1}")
+                format!("{v_rel:.1}")
             };
             left_p.text(
                 egui::pos2(left_rect.left() + 2.0, sy - 1.0),
@@ -167,7 +172,7 @@ pub(super) fn draw_plan_rulers(
         egui::Align2::CENTER_CENTER,
         axes_lbl,
         egui::FontId::monospace(8.5),
-        pal.text_muted,
+        if custom_origin { cyan } else { pal.text_muted },
     );
     painter.line_segment(
         [

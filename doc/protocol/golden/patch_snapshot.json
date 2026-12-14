@@ -537,6 +537,10 @@
     "enabled": true,
     "fog_density": 0.45,
     "grid_spacing": 1.0,
+    "user_origin": [
+      0.0,
+      0.0
+    ],
     "width": 14.0
   },
   "underlay": {

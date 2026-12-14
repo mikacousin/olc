@@ -477,17 +477,122 @@ impl VizApp {
     pub(crate) fn plan_status_bar(&mut self, ui: &mut egui::Ui) {
         let patch = self.source.patch();
         ui.horizontal_centered(|ui| {
-            // Live cursor world coordinates
+            // Live cursor coordinates (relative to User Origin)
             let (ax_u, ax_v) = match self.plan_settings.projection {
                 PlanProjection::Top => ("X", "Y"),
                 PlanProjection::Front => ("X", "Z"),
                 PlanProjection::Side => ("Y", "Z"),
             };
+            let [u_orig, v_orig] = crate::plan_view::proj_user_origin(
+                self.plan_settings.projection,
+                patch.stage.user_origin,
+            );
             let coord_str = match self.plan_state.hover_world {
-                Some([u, v]) => format!("{ax_u}: {u:+6.2} m   {ax_v}: {v:+6.2} m"),
+                Some([u, v]) => format!(
+                    "{ax_u}: {:+6.2} m   {ax_v}: {:+6.2} m",
+                    u - u_orig,
+                    v - v_orig
+                ),
                 None => format!("{ax_u}:   --- m   {ax_v}:   --- m"),
             };
             ui.label(egui::RichText::new(coord_str).monospace().small());
+            ui.separator();
+
+            // User Origin (0,0) quick tool & presets
+            let orig_custom = patch.stage.has_custom_origin();
+            let orig_btn_lbl = if self.plan_state.setting_user_origin {
+                "⊕ Click (0,0)…"
+            } else if orig_custom {
+                "⊕ Origin*"
+            } else {
+                "⊕ Origin"
+            };
+            ui.menu_button(
+                egui::RichText::new(orig_btn_lbl).small().color(
+                    if self.plan_state.setting_user_origin || orig_custom {
+                        egui::Color32::from_rgb(56, 189, 248)
+                    } else {
+                        ui.visuals().text_color()
+                    },
+                ),
+                |ui| {
+                    let active = self.plan_state.setting_user_origin;
+                    if ui
+                        .selectable_label(active, "Set Origin (0,0) by click")
+                        .on_hover_text("Click any point on the Plan (OSnap active) to set (0, 0)")
+                        .clicked()
+                    {
+                        self.plan_settings.projection = PlanProjection::Top;
+                        self.plan_state.underlay_calib = None;
+                        self.plan_state.setting_user_origin = !active;
+                        ui.close();
+                    }
+                    ui.separator();
+                    let hd = patch.stage.depth * 0.5;
+                    if ui.button("Center (0, 0)").clicked() {
+                        self.plan_state.setting_user_origin = false;
+                        self.set_user_origin([0.0, 0.0], true);
+                        ui.close();
+                    }
+                    if ui
+                        .button(format!("Downstage Center (0, {:-.2})", -hd))
+                        .on_hover_text("Stage front edge center (nez de scène)")
+                        .clicked()
+                    {
+                        self.plan_state.setting_user_origin = false;
+                        self.set_user_origin([0.0, -hd], true);
+                        ui.close();
+                    }
+                    if ui
+                        .button(format!("Upstage Center (0, {:+.2})", hd))
+                        .on_hover_text("Stage back edge center (lointain)")
+                        .clicked()
+                    {
+                        self.plan_state.setting_user_origin = false;
+                        self.set_user_origin([0.0, hd], true);
+                        ui.close();
+                    }
+                    ui.separator();
+                    let mut ox = patch.stage.user_origin[0];
+                    let mut oy = patch.stage.user_origin[1];
+                    let mut changed = false;
+                    let mut commit = false;
+                    ui.horizontal(|ui| {
+                        ui.label("X:");
+                        let rx = ui.add(
+                            egui::DragValue::new(&mut ox)
+                                .speed(0.05)
+                                .fixed_decimals(2)
+                                .suffix(" m"),
+                        );
+                        ui.label("Y:");
+                        let ry = ui.add(
+                            egui::DragValue::new(&mut oy)
+                                .speed(0.05)
+                                .fixed_decimals(2)
+                                .suffix(" m"),
+                        );
+                        if rx.changed() || ry.changed() {
+                            changed = true;
+                        }
+                        if rx.drag_stopped()
+                            || ry.drag_stopped()
+                            || rx.lost_focus()
+                            || ry.lost_focus()
+                        {
+                            commit = true;
+                        }
+                    });
+                    if changed || commit {
+                        self.set_user_origin([ox, oy], commit);
+                    }
+                },
+            )
+            .response
+            .on_hover_text(format!(
+                "Plan User Origin: ({:+.2}, {:+.2}) m",
+                patch.stage.user_origin[0], patch.stage.user_origin[1]
+            ));
             ui.separator();
 
             // Approximate drafting scale (click = Fit)

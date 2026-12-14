@@ -1325,3 +1325,25 @@ def test_olc_persistence_unpatched_devices_and_clear_address(
     assert r32 is not None and r32.is_patched is False and len(r32.channels) == 1
     assert r32.label == "Orphan 32"
     assert r32.position == pytest.approx((2.0, 1.0, 5.0))
+
+
+def test_stage_user_origin_persistence_and_undo_redo(tmp_path: pathlib.Path) -> None:
+    """Verify StageConfig.user_origin persists in .olc and supports Undo."""
+    settings = MagicMock()
+    app1 = CoreApplication(settings)
+    assert app1.lightshow.stage.user_origin == (0.0, 0.0)
+
+    app1.action_registry.execute("stage.update", user_origin=[1.5, -5.0], commit=True)
+    assert app1.lightshow.stage.user_origin == pytest.approx((1.5, -5.0))
+
+    app1.history.undo()
+    assert app1.lightshow.stage.user_origin == pytest.approx((0.0, 0.0))
+    app1.history.redo()
+    assert app1.lightshow.stage.user_origin == pytest.approx((1.5, -5.0))
+
+    olc_path = str(tmp_path / "stage_origin.olc")
+    app1.action_registry.execute("show.save", olc_path)
+
+    app2 = CoreApplication(settings)
+    app2.action_registry.execute("show.open", olc_path)
+    assert app2.lightshow.stage.user_origin == pytest.approx((1.5, -5.0))

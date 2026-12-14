@@ -263,21 +263,26 @@ impl VizApp {
                         }
                     });
                     ui.horizontal(|ui| {
+                        let [ox, oy] = patch.stage.user_origin;
+                        let mut ux = x - ox;
+                        let mut uy = y - oy;
                         ui.label("X:");
                         let rx = ui.add(
-                            egui::DragValue::new(&mut x)
+                            egui::DragValue::new(&mut ux)
                                 .speed(0.05)
                                 .fixed_decimals(2)
                                 .suffix(" m"),
                         );
                         ui.label("Y:");
                         let ry = ui.add(
-                            egui::DragValue::new(&mut y)
+                            egui::DragValue::new(&mut uy)
                                 .speed(0.05)
                                 .fixed_decimals(2)
                                 .suffix(" m"),
                         );
                         if rx.changed() || ry.changed() {
+                            x = ux + ox;
+                            y = uy + oy;
                             changed = true;
                         }
                         if rx.drag_stopped() || ry.drag_stopped() || rx.lost_focus() || ry.lost_focus() {
@@ -470,21 +475,26 @@ impl VizApp {
 
                             ui.label("Center:");
                             ui.horizontal(|ui| {
+                                let [ox, oy] = patch.stage.user_origin;
+                                let mut ucx = cx - ox;
+                                let mut ucy = cy - oy;
                                 let rx = ui.add(
-                                    egui::DragValue::new(&mut cx)
+                                    egui::DragValue::new(&mut ucx)
                                         .speed(0.05)
                                         .range(-40.0..=40.0)
                                         .fixed_decimals(2)
                                         .prefix("X:"),
                                 );
                                 let ry = ui.add(
-                                    egui::DragValue::new(&mut cy)
+                                    egui::DragValue::new(&mut ucy)
                                         .speed(0.05)
                                         .range(-40.0..=40.0)
                                         .fixed_decimals(2)
                                         .prefix("Y:"),
                                 );
                                 if rx.changed() || ry.changed() {
+                                    cx = ucx + ox;
+                                    cy = ucy + oy;
                                     geom_changed = true;
                                     changed = true;
                                 }
@@ -742,21 +752,26 @@ impl VizApp {
 
                             ui.label("Center:");
                             ui.horizontal(|ui| {
+                                let [ox, oy] = patch.stage.user_origin;
+                                let mut ucx = cx - ox;
+                                let mut ucy = cy - oy;
                                 let rx = ui.add(
-                                    egui::DragValue::new(&mut cx)
+                                    egui::DragValue::new(&mut ucx)
                                         .speed(0.05)
                                         .range(-40.0..=40.0)
                                         .fixed_decimals(2)
                                         .prefix("X:"),
                                 );
                                 let ry = ui.add(
-                                    egui::DragValue::new(&mut cy)
+                                    egui::DragValue::new(&mut ucy)
                                         .speed(0.05)
                                         .range(-40.0..=40.0)
                                         .fixed_decimals(2)
                                         .prefix("Y:"),
                                 );
                                 if rx.changed() || ry.changed() {
+                                    cx = ucx + ox;
+                                    cy = ucy + oy;
                                     geom_changed = true;
                                     changed = true;
                                 }
@@ -2236,15 +2251,20 @@ impl VizApp {
                                     ui.end_row();
                                 }
 
-                                for (label, idx) in [("X:", 0usize), ("Y:", 1), ("Z:", 2)] {
+                                let [ox, oy] = patch.stage.user_origin;
+                                for (label, idx, off) in
+                                    [("X:", 0usize, ox), ("Y:", 1, oy), ("Z:", 2, 0.0)]
+                                {
                                     ui.label(label);
+                                    let mut disp = pos[idx] - off;
                                     let resp = ui.add(
-                                        egui::DragValue::new(&mut pos[idx])
+                                        egui::DragValue::new(&mut disp)
                                             .speed(0.05)
                                             .fixed_decimals(2)
                                             .suffix(" m"),
                                     );
                                     if resp.changed() {
+                                        pos[idx] = disp + off;
                                         pos_changed = true;
                                     }
                                     if resp.drag_stopped() || resp.lost_focus() {

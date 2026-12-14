@@ -1188,6 +1188,7 @@ class StageUpdateAction(Action):
         grid_spacing: float | None = None,
         fog_density: float | None = None,
         enabled: bool | None = None,
+        user_origin: list[float] | tuple[float, float] | None = None,
         commit: bool = True,
     ) -> None:
         """Configure stage fields to update."""
@@ -1199,6 +1200,7 @@ class StageUpdateAction(Action):
             ("grid_spacing", grid_spacing),
             ("fog_density", fog_density),
             ("enabled", enabled),
+            ("user_origin", user_origin),
         ):
             if val is not None:
                 self._updates[key] = val

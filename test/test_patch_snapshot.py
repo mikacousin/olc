@@ -216,6 +216,7 @@ def test_build_snapshot_includes_stage_3d_and_optical_channels() -> None:
         "grid_spacing": 0.5,
         "fog_density": 0.6,
         "enabled": True,
+        "user_origin": [0.0, 0.0],
     }
 
     d5, d101 = snap["devices"]

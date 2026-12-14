@@ -334,6 +334,7 @@ pub fn render_focus_notes_csv(patch: &Patch, opts: &FocusNotesOptions) -> String
     out.push_str(
         "Done,Channel,Name,Model,Pipe,PosX,PosY,PosZ,Gel,Gobo,FocusPoint,FocusX,FocusY,FocusZ,ThrowM,BeamAngleDeg,BeamDiamM,Shutters,Notes\r\n",
     );
+    let [ox, oy] = patch.stage.user_origin;
     for r in &rows {
         let ch = r.channel.map(|c| c.to_string()).unwrap_or_default();
         let shutters = format_shutters_short(&r.shutters);
@@ -344,14 +345,14 @@ pub fn render_focus_notes_csv(patch: &Patch, opts: &FocusNotesOptions) -> String
             csv_escape(&r.name),
             csv_escape(&r.model),
             csv_escape(&r.pipe_name),
-            r.position[0],
-            r.position[1],
+            r.position[0] - ox,
+            r.position[1] - oy,
             r.position[2],
             csv_escape(&r.gel),
             csv_escape(&r.static_gobo),
             csv_escape(&r.focus_name),
-            r.focus_point[0],
-            r.focus_point[1],
+            r.focus_point[0] - ox,
+            r.focus_point[1] - oy,
             r.focus_point[2],
             r.throw_m,
             r.beam_angle_deg,
@@ -798,16 +799,16 @@ pub fn render_focus_notes_table_pdf(patch: &Patch, opts: &FocusNotesOptions) -> 
                         "#555c68",
                     );
 
-                    // 3. Pipe / Pos (Z)
+                    // 3. Pipe / Pos (Z) (relative to Stage User Origin)
+                    let [ox, oy] = patch.stage.user_origin;
+                    let ux = r.position[0] - ox;
+                    let uy = r.position[1] - oy;
                     let pos_top = if !r.pipe_name.is_empty() {
                         truncate_chars(&r.pipe_name, 20)
                     } else {
-                        format!("X:{:.1} Y:{:.1}", r.position[0], r.position[1])
+                        format!("X:{ux:.1} Y:{uy:.1}")
                     };
-                    let pos_sub = format!(
-                        "({:.1}, {:.1}, Z:{:.1}m)",
-                        r.position[0], r.position[1], r.position[2]
-                    );
+                    let pos_sub = format!("({ux:.1}, {uy:.1}, Z:{:.1}m)", r.position[2]);
                     page.text(
                         col_x[3] + 1.5,
                         cy + 4.2,
@@ -892,7 +893,9 @@ pub fn render_focus_notes_table_pdf(patch: &Patch, opts: &FocusNotesOptions) -> 
                     } else {
                         format!(
                             "({:.1}, {:.1}, {:.1})",
-                            r.focus_point[0], r.focus_point[1], r.focus_point[2]
+                            r.focus_point[0] - ox,
+                            r.focus_point[1] - oy,
+                            r.focus_point[2]
                         )
                     };
                     let fp_sub = format!("Throw {:.1}m  |  Diam {:.1}m", r.throw_m, r.beam_diam_m);

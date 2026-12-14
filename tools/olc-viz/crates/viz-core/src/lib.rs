@@ -109,6 +109,37 @@ pub struct Stage {
     pub fog_density: f32,
     #[serde(default = "default_stage_enabled")]
     pub enabled: bool,
+    /// User-defined Plan coordinate origin `[ox, oy]` in world meters.
+    /// Internal world `(0, 0, 0)` stays invariant; Plan rulers, grid, snap,
+    /// HUD, Inspector X/Y, and exports display `(world - user_origin)`.
+    #[serde(default)]
+    pub user_origin: [f32; 2],
+}
+
+impl Stage {
+    /// Convert a world XY point (meters) into User Origin XY coordinates.
+    #[inline]
+    pub fn world_to_user_xy(&self, world_xy: [f32; 2]) -> [f32; 2] {
+        [
+            world_xy[0] - self.user_origin[0],
+            world_xy[1] - self.user_origin[1],
+        ]
+    }
+
+    /// Convert a User Origin XY point (meters) back into world XY coordinates.
+    #[inline]
+    pub fn user_to_world_xy(&self, user_xy: [f32; 2]) -> [f32; 2] {
+        [
+            user_xy[0] + self.user_origin[0],
+            user_xy[1] + self.user_origin[1],
+        ]
+    }
+
+    /// True when a non-zero User Origin offset is active.
+    #[inline]
+    pub fn has_custom_origin(&self) -> bool {
+        self.user_origin[0].abs() > 1e-4 || self.user_origin[1].abs() > 1e-4
+    }
 }
 
 impl Default for Stage {
@@ -120,6 +151,7 @@ impl Default for Stage {
             grid_spacing: 1.0,
             fog_density: 0.35,
             enabled: true,
+            user_origin: [0.0, 0.0],
         }
     }
 }

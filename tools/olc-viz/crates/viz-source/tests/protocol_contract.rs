@@ -170,6 +170,7 @@ fn golden_viz_commands_match_rust_serialization_exactly() {
             color: Some("#1c1d22".into()),
             grid_spacing: Some(1.0),
             fog_density: Some(0.45),
+            user_origin: Some([0.0, -5.0]),
             commit: true,
         },
         VizCommand::PlotAdd {

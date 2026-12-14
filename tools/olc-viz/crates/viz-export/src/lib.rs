@@ -1169,23 +1169,28 @@ fn draw_plan_sheet<C: VectorCanvas>(
     // Clipped drawing layers
     canvas.push_clip(draw_x, draw_y, draw_w, draw_h);
 
-    // 2. Metric grid
+    // 2. Metric grid (aligned to Stage User Origin)
     canvas.begin_layer("layer-grid");
     if layer_is_printable(viz_core::LAYER_STAGE) {
         let spacing = patch.stage.grid_spacing.max(0.5);
-        let u0 = (min_u / spacing).floor() as i32;
-        let u1 = (max_u / spacing).ceil() as i32;
+        let [u_orig, v_orig] = match opts.projection {
+            PlanProjection::Top => patch.stage.user_origin,
+            PlanProjection::Front => [patch.stage.user_origin[0], 0.0],
+            PlanProjection::Side => [patch.stage.user_origin[1], 0.0],
+        };
+        let u0 = ((min_u - u_orig) / spacing).floor() as i32;
+        let u1 = ((max_u - u_orig) / spacing).ceil() as i32;
         for iu in u0..=u1 {
-            let u = iu as f32 * spacing;
+            let u = u_orig + iu as f32 * spacing;
             let (x, y_top) = to_mm([u, max_v]);
             let (_, y_bot) = to_mm([u, min_v]);
             let (stroke, sw) = if iu == 0 { ("#37914b", 0.35) } else { ("#dcdee2", 0.2) };
             canvas.line(x, y_top, x, y_bot, stroke, sw, false);
         }
-        let v0 = (min_v / spacing).floor() as i32;
-        let v1 = (max_v / spacing).ceil() as i32;
+        let v0 = ((min_v - v_orig) / spacing).floor() as i32;
+        let v1 = ((max_v - v_orig) / spacing).ceil() as i32;
         for iv in v0..=v1 {
-            let v = iv as f32 * spacing;
+            let v = v_orig + iv as f32 * spacing;
             let (x_l, y) = to_mm([min_u, v]);
             let (x_r, _) = to_mm([max_u, v]);
             let (stroke, sw) = if iv == 0 { ("#be4141", 0.35) } else { ("#dcdee2", 0.2) };

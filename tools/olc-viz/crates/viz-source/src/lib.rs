@@ -63,6 +63,8 @@ pub enum VizCommand {
         grid_spacing: Option<f32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         fog_density: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        user_origin: Option<[f32; 2]>,
         commit: bool,
     },
     /// Add a plot-only fixture (without console channel) to OLC's `plot_fixtures`.
@@ -461,6 +463,15 @@ impl SharedState {
         if let Ok(mut s) = self.0.write() {
             let mut next = (*s.patch).clone();
             next.underlay = underlay;
+            s.patch = Arc::new(next);
+        }
+    }
+
+    /// Optimistically update `stage.user_origin` in the local cached `Patch`.
+    pub fn apply_user_origin_local(&self, origin: [f32; 2]) {
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            next.stage.user_origin = origin;
             s.patch = Arc::new(next);
         }
     }

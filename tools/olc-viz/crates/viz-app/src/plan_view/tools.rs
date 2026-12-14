@@ -87,12 +87,14 @@ pub fn show_plan_2d(
             crate::osnap::DEFAULT_OSNAP_RADIUS_PX,
         )
     };
+    let grid_origin = proj_user_origin(proj, patch.stage.user_origin);
     let resolve_point = |cam: &PlanCamera, screen_pos: egui::Pos2| -> [f32; 2] {
         if let Some(hit) = query_osnap(cam, screen_pos) {
             hit.world
         } else {
-            snap_world_point(
+            snap_world_point_with_origin(
                 cam.screen_to_world(screen_pos, rect),
+                grid_origin,
                 settings.snap,
                 alt_held,
             )
@@ -345,11 +347,20 @@ pub fn show_plan_2d(
                         return (uv, Some(z), Some("Drapery"));
                     }
                 }
-                // 6. Stage corners & origin (0, 0) in Top view
+                // 6. Stage corners, center (0, 0), and User Origin in Top view
                 if proj == PlanProjection::Top && patch.stage.enabled {
                     let hw = patch.stage.width * 0.5;
                     let hd = patch.stage.depth * 0.5;
-                    for corner in [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd], [0.0, 0.0]] {
+                    for corner in [
+                        [-hw, -hd],
+                        [hw, -hd],
+                        [hw, hd],
+                        [-hw, hd],
+                        [0.0, -hd],
+                        [0.0, hd],
+                        [0.0, 0.0],
+                        patch.stage.user_origin,
+                    ] {
                         let sp = cam.world_to_screen(corner, rect);
                         if (sp - screen_pos).length() <= 12.0 {
                             return (corner, Some(0.0), Some("Stage"));
@@ -371,6 +382,7 @@ pub fn show_plan_2d(
             )
         });
         if esc_pressed {
+            state.setting_user_origin = false;
             if state.underlay_calib.is_some() {
                 state.underlay_calib = None;
             } else if state.insert_anchor.is_some() {
@@ -428,6 +440,16 @@ pub fn show_plan_2d(
         || (space_held && response.dragged_by(egui::PointerButton::Primary))
     {
         camera.pan_px(response.drag_delta());
+    } else if state.setting_user_origin {
+        if response.clicked_by(egui::PointerButton::Secondary) {
+            state.setting_user_origin = false;
+        } else if response.clicked_by(egui::PointerButton::Primary) {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let pt = resolve_point(camera, pos);
+                state.setting_user_origin = false;
+                action = Some(PlanAction::SetUserOrigin { origin: pt });
+            }
+        }
     } else if let Some(calib) = state.underlay_calib {
         if response.clicked_by(egui::PointerButton::Secondary) {
             state.underlay_calib = None;

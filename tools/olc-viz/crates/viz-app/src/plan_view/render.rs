@@ -70,10 +70,11 @@ pub(super) fn draw_plan_canvas(
         }
 
         let spacing = patch.stage.grid_spacing.max(0.25);
-        let u0 = (u_min / spacing).floor() as i32;
-        let u1 = (u_max / spacing).ceil() as i32;
-        let v0 = (v_min / spacing).floor() as i32;
-        let v1 = (v_max / spacing).ceil() as i32;
+        let [u_orig, v_orig] = proj_user_origin(proj, patch.stage.user_origin);
+        let u0 = ((u_min - u_orig) / spacing).floor() as i32;
+        let u1 = ((u_max - u_orig) / spacing).ceil() as i32;
+        let v0 = ((v_min - v_orig) / spacing).floor() as i32;
+        let v1 = ((v_max - v_orig) / spacing).ceil() as i32;
 
         // GPU-cached metric grid & axes (SLOT_STAGE_GRID)
         let mut gh = DefaultHasher::new();
@@ -81,6 +82,8 @@ pub(super) fn draw_plan_canvas(
         u_max.to_bits().hash(&mut gh);
         v_min.to_bits().hash(&mut gh);
         v_max.to_bits().hash(&mut gh);
+        u_orig.to_bits().hash(&mut gh);
+        v_orig.to_bits().hash(&mut gh);
         spacing.to_bits().hash(&mut gh);
         settings.paper_theme.hash(&mut gh);
         let grid_key = gh.finish();
@@ -91,13 +94,19 @@ pub(super) fn draw_plan_canvas(
             let cap = ((u1 - u0 + 1).max(0) + (v1 - v0 + 1).max(0)) as usize * 2;
             let mut gverts = Vec::with_capacity(cap);
             for iu in u0..=u1 {
-                let u = iu as f32 * spacing;
+                let u = u_orig + iu as f32 * spacing;
+                if u < u_min - 1e-3 || u > u_max + 1e-3 {
+                    continue;
+                }
                 let col = if iu == 0 { axis_y_rgba } else { minor_rgba };
                 gverts.push(viz_render::PlanLineVertex::from_rgba_u8([u, v_min], col));
                 gverts.push(viz_render::PlanLineVertex::from_rgba_u8([u, v_max], col));
             }
             for iv in v0..=v1 {
-                let v = iv as f32 * spacing;
+                let v = v_orig + iv as f32 * spacing;
+                if v < v_min - 1e-3 || v > v_max + 1e-3 {
+                    continue;
+                }
                 let col = if iv == 0 { axis_x_rgba } else { minor_rgba };
                 gverts.push(viz_render::PlanLineVertex::from_rgba_u8([u_min, v], col));
                 gverts.push(viz_render::PlanLineVertex::from_rgba_u8([u_max, v], col));
@@ -126,25 +135,57 @@ pub(super) fn draw_plan_canvas(
         }
         if camera.pixels_per_meter * spacing >= 26.0 {
             for iu in u0..=u1 {
-                let u = iu as f32 * spacing;
+                let u_rel = iu as f32 * spacing;
+                let u = u_orig + u_rel;
+                if u < u_min - 1e-3 || u > u_max + 1e-3 {
+                    continue;
+                }
                 let p0 = camera.world_to_screen([u, v_min], rect);
                 painter.text(
                     egui::pos2(p0.x, stage_rect.bottom() + 4.0),
                     egui::Align2::CENTER_TOP,
-                    format!("{u:.0}m"),
+                    format!("{u_rel:.0}m"),
                     egui::FontId::monospace(9.5),
                     pal.text_muted.gamma_multiply(sa),
                 );
             }
             for iv in v0..=v1 {
-                let v = iv as f32 * spacing;
+                let v_rel = iv as f32 * spacing;
+                let v = v_orig + v_rel;
+                if v < v_min - 1e-3 || v > v_max + 1e-3 {
+                    continue;
+                }
                 let p0 = camera.world_to_screen([u_min, v], rect);
                 painter.text(
                     egui::pos2(stage_rect.left() - 4.0, p0.y),
                     egui::Align2::RIGHT_CENTER,
-                    format!("{v:.0}m"),
+                    format!("{v_rel:.0}m"),
                     egui::FontId::monospace(9.5),
                     pal.text_muted.gamma_multiply(sa),
+                );
+            }
+        }
+        // User Origin (0,0) visual target marker (Top view)
+        if proj == PlanProjection::Top && patch.stage.has_custom_origin() {
+            let orig_sp = camera.world_to_screen(patch.stage.user_origin, rect);
+            if rect.contains(orig_sp) {
+                let col = egui::Color32::from_rgb(56, 189, 248);
+                let st = egui::Stroke::new(1.5, col);
+                painter.circle_stroke(orig_sp, 6.5, st);
+                painter.line_segment(
+                    [orig_sp + egui::vec2(-10.0, 0.0), orig_sp + egui::vec2(10.0, 0.0)],
+                    st,
+                );
+                painter.line_segment(
+                    [orig_sp + egui::vec2(0.0, -10.0), orig_sp + egui::vec2(0.0, 10.0)],
+                    st,
+                );
+                painter.text(
+                    orig_sp + egui::vec2(9.0, -9.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    "(0,0)",
+                    egui::FontId::monospace(9.5),
+                    col,
                 );
             }
         }
@@ -2143,6 +2184,37 @@ pub(super) fn draw_plan_canvas(
         }
     }
 
+    // 6a. User Origin (0,0) interactive placement preview & HUD
+    if state.setting_user_origin {
+        let accent = egui::Color32::from_rgb(56, 189, 248);
+        if let Some(hp) = hover_pos.filter(|p| rect.contains(*p)) {
+            let cur_w = state
+                .hover_world
+                .unwrap_or_else(|| camera.screen_to_world(hp, rect));
+            let sp = camera.world_to_screen(cur_w, rect);
+            let ch_stroke = egui::Stroke::new(1.5, accent);
+            painter.circle_stroke(sp, 7.0, ch_stroke);
+            painter.line_segment(
+                [sp + egui::vec2(-12.0, 0.0), sp + egui::vec2(12.0, 0.0)],
+                ch_stroke,
+            );
+            painter.line_segment(
+                [sp + egui::vec2(0.0, -12.0), sp + egui::vec2(0.0, 12.0)],
+                ch_stroke,
+            );
+            draw_cursor_hud(
+                &painter,
+                sp + egui::vec2(12.0, -12.0),
+                format!(
+                    "Click new User Origin (0,0) · world ({:.2}, {:.2}) m  [Esc]",
+                    cur_w[0], cur_w[1]
+                ),
+                accent,
+                &pal,
+            );
+        }
+    }
+
     // 6b. Underlay calibration interactive guide & HUD
     if let Some(calib) = state.underlay_calib {
         let accent = egui::Color32::from_rgb(55, 200, 225);
@@ -2369,6 +2441,7 @@ pub(super) fn draw_plan_canvas(
         rect,
         camera,
         proj,
+        patch.stage.user_origin,
         state.hover_world,
         &pal,
     );

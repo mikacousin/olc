@@ -1038,8 +1038,28 @@ impl VizApp {
                         }
                     }
                 }
+                PlanAction::SetUserOrigin { origin } => {
+                    self.set_user_origin(origin, true);
+                }
             }
         }
+    }
+
+    pub(crate) fn set_user_origin(&mut self, origin: [f32; 2], commit: bool) {
+        self.source.apply_user_origin_local(origin);
+        self.send_throttled(
+            VizCommand::SetStage {
+                enabled: None,
+                width: None,
+                depth: None,
+                color: None,
+                grid_spacing: None,
+                fog_density: None,
+                user_origin: Some(origin),
+                commit,
+            },
+            commit,
+        );
     }
 
     pub(crate) fn levels(&self, ui: &mut egui::Ui) {
