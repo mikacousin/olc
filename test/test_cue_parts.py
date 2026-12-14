@@ -285,3 +285,63 @@ def test_edf_real_esf3d_and_asc_parts_parity() -> None:
     assert results["esf3d"][1] == ("PAR face cour", 2.0, 20.0, 15)
     assert results["esf3d"][6] == ("PC", 0.0, 20.0, 36)
     assert results["esf3d"][7] == ("Faces", 0.0, 17.0, 11)
+
+
+def test_sync_resolved_effects_respects_cue_part_and_discrete_times() -> None:
+    """Effects in a Cue Part use Part fade times (discrete channel_time wins)."""
+    import types
+    import typing
+
+    from olc.show.sequence_threads import _sync_resolved_effects
+
+    step = Step(1.0, Cue(1, 2.0, {1: 1.0, 2: 0.0, 3: 0.0}), time_in=5.0, time_out=5.0)
+    step.parts[2] = CuePart(
+        part_number=2,
+        label="FX Part",
+        time_in=8.0,
+        time_out=12.0,
+        channels={1: set(), 2: set(), 3: set()},
+    )
+    step.channel_time[3] = ChannelTime(delay=0.0, time=1.5)
+
+    started: list[tuple[float, list[int], float]] = []
+    stopped: list[tuple[list[int] | None, float]] = []
+
+    class _FakeEffEng:
+        def get_active_instances(self) -> list[object]:
+            return [types.SimpleNamespace(effect_number=10.0, channels=[2, 3])]
+
+        def stop_effect(
+            self,
+            *,
+            effect_number: float | None = None,  # noqa: ARG002
+            channels: list[int] | None = None,
+            fade_out: float = 0.0,
+        ) -> None:
+            stopped.append((channels, fade_out))
+
+        def start_effect(
+            self,
+            fx_id: float,
+            channels: list[int],
+            *,
+            fade_in: float = 0.0,
+            **_kw: object,
+        ) -> None:
+            started.append((fx_id, channels, fade_in))
+
+    fake_app = types.SimpleNamespace(effects_engine=_FakeEffEng(), live_state=None)
+    resolved = types.SimpleNamespace(effect_refs={1: {"effect": 20.0}})
+
+    _sync_resolved_effects(
+        typing.cast("CoreApplication", fake_app),
+        resolved,
+        fade_time=5.0,
+        fade_out_time=5.0,
+        channel_time=step.channel_time,
+        step=step,
+    )
+
+    assert started == [(20.0, [1], 8.0)]
+    assert ([2], 12.0) in stopped
+    assert ([3], 1.5) in stopped

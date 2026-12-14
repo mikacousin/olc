@@ -331,14 +331,15 @@ def _sync_resolved_effects(  # pylint: disable=too-many-locals,too-many-branches
     fade_time: float = 0.0,
     fade_out_time: Optional[float] = None,
     channel_time: Optional[dict[int, typing.Any]] = None,
+    step: Optional[Step] = None,
     clear_live_state: bool = True,
 ) -> None:
     """Synchronize the EffectsEngine with resolved cue effect_refs.
 
     Ensures phase continuity across tracked cues and applies Fade-by-Size over
-    *fade_time* seconds when effects start, and per-channel discrete
-    *channel_time* (falling back to *fade_out_time* / *fade_time*) when effects
-    stop during a cue transition.
+    per-channel discrete *channel_time* / Cue Part timing (falling back to
+    *fade_time* / *fade_out_time*) when effects start or stop during a cue
+    transition.
     """
     if app is None:
         return
@@ -388,6 +389,17 @@ def _sync_resolved_effects(  # pylint: disable=too-many-locals,too-many-branches
 
     # Stop any running effects (or channels) not present in target resolved state
     default_out = fade_time if fade_out_time is None else max(0.0, float(fade_out_time))
+
+    def _channel_effect_fade(ch: int, *, is_down: bool) -> float:
+        ct = channel_time.get(ch) if channel_time else None
+        if ct is not None and hasattr(ct, "time"):
+            return max(0.0, float(ct.time))
+        if step is not None and getattr(step, "parts", None):
+            part = step.get_part_for_channel(ch, "intensity")
+            if part is not None and part.part_number > 1:
+                return max(0.0, float(part.time_out if is_down else part.time_in))
+        return default_out if is_down else max(0.0, float(fade_time))
+
     if hasattr(eff_eng, "get_active_instances"):
         for inst in eff_eng.get_active_instances():
             fx_id = float(inst.effect_number)
@@ -398,12 +410,7 @@ def _sync_resolved_effects(  # pylint: disable=too-many-locals,too-many-branches
             if drop_channels:
                 by_fade: dict[float, list[int]] = {}
                 for ch in drop_channels:
-                    ct = channel_time.get(ch) if channel_time else None
-                    ch_out = (
-                        max(0.0, float(ct.time))
-                        if ct is not None and hasattr(ct, "time")
-                        else default_out
-                    )
+                    ch_out = _channel_effect_fade(ch, is_down=True)
                     by_fade.setdefault(ch_out, []).append(ch)
                 if len(by_fade) == 1 and len(drop_channels) == len(inst.channels):
                     only_fade = next(iter(by_fade))
@@ -416,10 +423,15 @@ def _sync_resolved_effects(  # pylint: disable=too-many-locals,too-many-branches
     for fx_id, (indexed_channels, first_spec) in grouped.items():
         indexed_channels.sort(key=lambda item: (item[0], item[1]))
         ordered_channels = [ch for _idx, ch in indexed_channels]
+        fx_fade_in = (
+            max(_channel_effect_fade(ch, is_down=False) for ch in ordered_channels)
+            if ordered_channels
+            else max(0.0, float(fade_time))
+        )
         eff_eng.start_effect(
             fx_id,
             ordered_channels,
-            fade_in=fade_time,
+            fade_in=fx_fade_in,
             rate_scale=float(first_spec.get("rate_scale", 1.0)),
             size_scale=float(first_spec.get("size_scale", 1.0)),
             groups_override=first_spec.get("groups", first_spec.get("groups_override")),
@@ -1039,6 +1051,7 @@ class ThreadGo(threading.Thread):
                 fade_time=max(0.0, fade_s),
                 fade_out_time=max(0.0, fade_out_s),
                 channel_time=ch_times,
+                step=None if self.override_time is not None else step,
                 clear_live_state=True,
             )
 
