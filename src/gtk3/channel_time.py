@@ -421,7 +421,11 @@ class ChanneltimeTab(Gtk.Paned):
         self.app.core.action_registry.execute("commandline.clear")
 
     def on_channeltime_changed(self, _treeview: Gtk.TreeView) -> None:
-        """Select a Channel Time"""
+        """Select a Channel Time and highlight its channel in the grid."""
+        path, _focus_column = self.treeview.get_cursor()
+        if path:
+            ct_channel = int(self.liststore[path.get_indices()[0]][0])
+            self.channels_view.sync_selection_to_gui([ct_channel])
         self.channels_view.update()
 
     def on_close_icon(self, _widget: Gtk.Widget) -> None:
@@ -583,10 +587,22 @@ class CTChannelsView(ChannelsView):
             level: DMX level (0 - 255)
         """
 
-    def filter_channels(self, child: Gtk.FlowBoxChild, _user_data: object) -> bool:
-        """Filter channels to display with accurate step/tracking levels."""
+    def is_manual_channel(self, channel: int) -> bool:
+        """Return True if *channel* has a discrete channel_time or explicit Part > 1."""
         tab = self._get_ct_tab()
         if tab is None:
+            return False
+        step = tab.step
+        if channel in getattr(step, "channel_time", {}):
+            return True
+        step_parts = getattr(step, "parts", None) or {}
+        return any(pnum > 1 and channel in p.channels for pnum, p in step_parts.items())
+
+    def filter_channels(self, child: Gtk.FlowBoxChild, _user_data: object) -> bool:
+        """Filter channels to display according to the active Flexi view mode."""
+        tab = self._get_ct_tab()
+        if tab is None:
+            child.set_visible(False)
             return False
         widget = child.get_child()
         if widget is None:
@@ -594,25 +610,6 @@ class CTChannelsView(ChannelsView):
         channel_widget = typing.cast("ChannelWidget", widget)
         channel_index = child.get_index()
         channel_num = channel_index + 1
-        if self.view_mode == VIEW_MODES["Devices"] and not self.is_device_channel(
-            channel_num
-        ):
-            channel_widget.level = 0
-            channel_widget.next_level = 0
-            child.set_visible(False)
-            return False
-        if self.view_mode == VIEW_MODES["Selected"] and not self.is_selected_channel(
-            channel_num, child
-        ):
-            channel_widget.level = 0
-            channel_widget.next_level = 0
-            child.set_visible(False)
-            return False
-        if self.view_mode == VIEW_MODES["Manual"]:
-            channel_widget.level = 0
-            channel_widget.next_level = 0
-            child.set_visible(False)
-            return False
 
         seq = tab.sequence
         step_idx = int(tab.position)
@@ -634,20 +631,22 @@ class CTChannelsView(ChannelsView):
         else:
             channel_level = channels.get(channel_num, 0)
 
-        path, _focus_column = tab.treeview.get_cursor()
-        if path:
-            row = path.get_indices()[0]
-            ct_channel = tab.liststore[row][0]
-            if ct_channel == channel_num or child.is_selected():
-                channel_widget.level = channel_level
-                channel_widget.next_level = channel_level
-                child.set_visible(True)
-                return True
-            channel_widget.level = 0
-            channel_widget.next_level = 0
-            child.set_visible(False)
-            return False
-        if child.is_selected():
+        if self.view_mode == VIEW_MODES["Patched"]:
+            visible = self.lightshow is not None and self.lightshow.patch.is_patched(
+                channel_num
+            )
+        elif self.view_mode == VIEW_MODES["Active"]:
+            visible = bool(channel_level) or child.is_selected()
+        elif self.view_mode == VIEW_MODES["Devices"]:
+            visible = self.is_device_channel(channel_num)
+        elif self.view_mode == VIEW_MODES["Selected"]:
+            visible = self.is_selected_channel(channel_num, child)
+        elif self.view_mode == VIEW_MODES["Manual"]:
+            visible = self.is_manual_channel(channel_num)
+        else:  # VIEW_MODES["All"]
+            visible = True
+
+        if visible:
             channel_widget.level = channel_level
             channel_widget.next_level = channel_level
             child.set_visible(True)
