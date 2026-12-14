@@ -83,6 +83,20 @@ impl VizApp {
         shutters: Option<Shutters>,
         commit: bool,
     ) {
+        self.source.apply_fixture_edit_local(
+            &f.id,
+            viz_source::FixtureLocalEdit {
+                position,
+                focus_point,
+                clear_focus_link: focus_point.is_some(),
+                orientation,
+                beam_angle,
+                beam_ratio,
+                beam_rotation,
+                shutters,
+                ..Default::default()
+            },
+        );
         if let Some(ch) = f.channel {
             self.source.send_command(VizCommand::Set3D {
                 device_id: ch,
@@ -125,7 +139,15 @@ impl VizApp {
     }
 
     pub(crate) fn send_z_batch(&mut self, fixtures: &[viz_core::Fixture], z: f32, commit: bool) {
-        if fixtures.is_empty() || !self.batch_throttle_ok(commit) {
+        if fixtures.is_empty() {
+            return;
+        }
+        let updates: Vec<(String, [f32; 3])> = fixtures
+            .iter()
+            .map(|f| (f.id.clone(), [f.position.x, f.position.y, z]))
+            .collect();
+        self.source.apply_fixture_positions_local(&updates);
+        if !self.batch_throttle_ok(commit) {
             return;
         }
         for f in fixtures {
@@ -153,6 +175,7 @@ impl VizApp {
         if updates.is_empty() {
             return;
         }
+        self.source.apply_fixture_focus_local(updates);
         let now = Instant::now();
         if !commit && now.duration_since(self.last_cmd_sent) < Duration::from_millis(33) {
             return;
@@ -204,6 +227,19 @@ impl VizApp {
         beam_rotation: Option<f32>,
         commit: bool,
     ) {
+        self.source.apply_fixture_edit_local(
+            &f.id,
+            viz_source::FixtureLocalEdit {
+                position,
+                focus_point,
+                clear_focus_link: focus_point.is_some(),
+                orientation,
+                beam_angle,
+                beam_ratio,
+                beam_rotation,
+                ..Default::default()
+            },
+        );
         if let Some(ch) = f.channel {
             if let (None, Some(target), None, None, None, None) = (
                 position,
@@ -275,6 +311,13 @@ impl VizApp {
         shutters: Shutters,
         commit: bool,
     ) {
+        self.source.apply_fixture_edit_local(
+            &f.id,
+            viz_source::FixtureLocalEdit {
+                shutters: Some(shutters),
+                ..Default::default()
+            },
+        );
         if let Some(ch) = f.channel {
             self.send_throttled(
                 VizCommand::Set3D {
@@ -323,6 +366,13 @@ impl VizApp {
     }
 
     pub(crate) fn send_fixture_gel(&mut self, f: &viz_core::Fixture, gel: String) {
+        self.source.apply_fixture_edit_local(
+            &f.id,
+            viz_source::FixtureLocalEdit {
+                gel: Some(gel.clone()),
+                ..Default::default()
+            },
+        );
         if let Some(ch) = f.channel {
             self.source.send_command(VizCommand::Set3D {
                 device_id: ch,
@@ -404,6 +454,13 @@ impl VizApp {
     }
 
     pub(crate) fn send_fixture_notes(&self, f: &viz_core::Fixture, notes: String) {
+        self.source.apply_fixture_edit_local(
+            &f.id,
+            viz_source::FixtureLocalEdit {
+                notes: Some(notes.clone()),
+                ..Default::default()
+            },
+        );
         if let Some(ch) = f.channel {
             self.source.send_command(VizCommand::Set3D {
                 device_id: ch,

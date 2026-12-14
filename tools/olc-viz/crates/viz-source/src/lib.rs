@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio::sync::mpsc::UnboundedSender;
@@ -395,6 +396,149 @@ struct Inner {
     model_quality: FixtureModelQuality,
     last_command_error: Option<String>,
     pending_select_id: Option<String>,
+    /// Active optimistic fixture edits preserved across stale incoming ZMQ snapshots
+    /// until confirmed or the grace window expires (prevents slider/drag bounce-back).
+    optimistic_edits: HashMap<String, PendingFixtureOverlay>,
+}
+
+/// Grace window during which a freshly-applied local edit resists stale in-flight
+/// ZMQ snapshots unless the incoming snapshot already matches the edited value.
+const OPTIMISTIC_GRACE: Duration = Duration::from_millis(240);
+
+/// Partial optimistic update for a single fixture's local cached state.
+#[derive(Debug, Clone, Default)]
+pub struct FixtureLocalEdit {
+    pub position: Option<[f32; 3]>,
+    pub focus_point: Option<[f32; 3]>,
+    pub clear_focus_link: bool,
+    pub orientation: Option<[f32; 3]>,
+    pub beam_angle: Option<f32>,
+    pub beam_ratio: Option<f32>,
+    pub beam_rotation: Option<f32>,
+    pub shutters: Option<viz_core::Shutters>,
+    pub gel: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Default)]
+struct PendingFixtureOverlay {
+    position: Option<([f32; 3], Instant)>,
+    focus_point: Option<([f32; 3], bool, Instant)>,
+    orientation: Option<([f32; 3], Instant)>,
+    beam_angle: Option<(f32, Instant)>,
+    beam_ratio: Option<(f32, Instant)>,
+    beam_rotation: Option<(f32, Instant)>,
+    shutters: Option<(viz_core::Shutters, Instant)>,
+    gel: Option<(String, Instant)>,
+    notes: Option<(String, Instant)>,
+}
+
+fn vec3_close(a: viz_core::Vec3, b: [f32; 3]) -> bool {
+    (a.x - b[0]).abs() < 1e-3 && (a.y - b[1]).abs() < 1e-3 && (a.z - b[2]).abs() < 1e-3
+}
+
+fn ori_close(a: viz_core::Orientation, b: [f32; 3]) -> bool {
+    (a.yaw - b[0]).abs() < 1e-2 && (a.pitch - b[1]).abs() < 1e-2 && (a.roll - b[2]).abs() < 1e-2
+}
+
+fn shutters_close(a: &viz_core::Shutters, b: &viz_core::Shutters) -> bool {
+    (a.rotation - b.rotation).abs() < 1e-2
+        && a.blades
+            .iter()
+            .zip(b.blades.iter())
+            .all(|(x, y)| (x[0] - y[0]).abs() < 1e-3 && (x[1] - y[1]).abs() < 1e-2)
+}
+
+impl PendingFixtureOverlay {
+    /// Re-apply any unexpired, unconfirmed optimistic fields onto an incoming snapshot fixture.
+    /// Clears fields that have expired or are already confirmed by the incoming snapshot.
+    /// Returns `true` if at least one pending field remains active.
+    fn reconcile(&mut self, f: &mut viz_core::Fixture, now: Instant) -> bool {
+        if let Some((pos, ts)) = self.position {
+            if now.duration_since(ts) > OPTIMISTIC_GRACE || vec3_close(f.position, pos) {
+                self.position = None;
+            } else {
+                f.position = viz_core::Vec3::new(pos[0], pos[1], pos[2]);
+            }
+        }
+        if let Some((fp, clear_link, ts)) = self.focus_point {
+            if now.duration_since(ts) > OPTIMISTIC_GRACE
+                || (vec3_close(f.focus_point, fp) && (!clear_link || f.focus_point_uid.is_empty()))
+            {
+                self.focus_point = None;
+            } else {
+                f.focus_point = viz_core::Vec3::new(fp[0], fp[1], fp[2]);
+                if clear_link {
+                    f.focus_point_uid.clear();
+                }
+            }
+        }
+        if let Some((ori, ts)) = self.orientation {
+            if now.duration_since(ts) > OPTIMISTIC_GRACE || ori_close(f.orientation, ori) {
+                self.orientation = None;
+            } else {
+                f.orientation = viz_core::Orientation {
+                    yaw: ori[0],
+                    pitch: ori[1],
+                    roll: ori[2],
+                };
+            }
+        }
+        if let Some((ang, ts)) = self.beam_angle {
+            if now.duration_since(ts) > OPTIMISTIC_GRACE || (f.beam_angle - ang).abs() < 1e-2 {
+                self.beam_angle = None;
+            } else {
+                f.beam_angle = ang;
+            }
+        }
+        if let Some((ratio, ts)) = self.beam_ratio {
+            if now.duration_since(ts) > OPTIMISTIC_GRACE || (f.beam_ratio - ratio).abs() < 1e-3 {
+                self.beam_ratio = None;
+            } else {
+                f.beam_ratio = ratio;
+            }
+        }
+        if let Some((rot, ts)) = self.beam_rotation {
+            if now.duration_since(ts) > OPTIMISTIC_GRACE || (f.beam_rotation - rot).abs() < 1e-2 {
+                self.beam_rotation = None;
+            } else {
+                f.beam_rotation = rot;
+            }
+        }
+        if let Some((sh, ts)) = self.shutters {
+            if now.duration_since(ts) > OPTIMISTIC_GRACE || shutters_close(&f.shutters, &sh) {
+                self.shutters = None;
+            } else {
+                f.shutters = sh;
+            }
+        }
+        if let Some((ref g, ts)) = self.gel {
+            if now.duration_since(ts) > OPTIMISTIC_GRACE || f.gel == *g {
+                self.gel = None;
+            } else {
+                f.gel = g.clone();
+                if g.is_empty() {
+                    f.gel_color.clear();
+                }
+            }
+        }
+        if let Some((ref n, ts)) = self.notes {
+            if now.duration_since(ts) > OPTIMISTIC_GRACE || f.notes == *n {
+                self.notes = None;
+            } else {
+                f.notes = n.clone();
+            }
+        }
+        self.position.is_some()
+            || self.focus_point.is_some()
+            || self.orientation.is_some()
+            || self.beam_angle.is_some()
+            || self.beam_ratio.is_some()
+            || self.beam_rotation.is_some()
+            || self.shutters.is_some()
+            || self.gel.is_some()
+            || self.notes.is_some()
+    }
 }
 
 /// Shared state between the receiver thread and the UI.
@@ -452,8 +596,18 @@ impl SharedState {
         self.0.write().ok().and_then(|mut s| s.pending_select_id.take())
     }
 
-    pub fn set_patch(&self, patch: Patch) {
+    pub fn set_patch(&self, mut patch: Patch) {
         if let Ok(mut s) = self.0.write() {
+            if !s.optimistic_edits.is_empty() {
+                let now = Instant::now();
+                s.optimistic_edits.retain(|fid, ov| {
+                    if let Some(f) = patch.fixtures.iter_mut().find(|f| &f.id == fid) {
+                        ov.reconcile(f, now)
+                    } else {
+                        false
+                    }
+                });
+            }
             s.patch = Arc::new(patch);
         }
     }
@@ -476,6 +630,66 @@ impl SharedState {
         }
     }
 
+    /// Optimistically update fixture properties in the local cached `Patch`
+    /// and record an anti-bounce overlay so in-flight stale ZMQ snapshots never
+    /// snap sliders or 3D/2D previews back during continuous edits.
+    pub fn apply_fixture_edit_local(&self, fixture_id: &str, edit: FixtureLocalEdit) {
+        if let Ok(mut s) = self.0.write() {
+            let now = Instant::now();
+            let mut next = (*s.patch).clone();
+            if let Some(f) = next.fixtures.iter_mut().find(|f| f.id == fixture_id) {
+                let ov = s.optimistic_edits.entry(fixture_id.to_string()).or_default();
+                if let Some(pos) = edit.position {
+                    f.position = viz_core::Vec3::new(pos[0], pos[1], pos[2]);
+                    ov.position = Some((pos, now));
+                }
+                if let Some(fp) = edit.focus_point {
+                    f.focus_point = viz_core::Vec3::new(fp[0], fp[1], fp[2]);
+                    if edit.clear_focus_link {
+                        f.focus_point_uid.clear();
+                    }
+                    ov.focus_point = Some((fp, edit.clear_focus_link, now));
+                }
+                if let Some(ori) = edit.orientation {
+                    f.orientation = viz_core::Orientation {
+                        yaw: ori[0],
+                        pitch: ori[1],
+                        roll: ori[2],
+                    };
+                    ov.orientation = Some((ori, now));
+                }
+                if let Some(ang) = edit.beam_angle {
+                    f.beam_angle = ang;
+                    ov.beam_angle = Some((ang, now));
+                }
+                if let Some(ratio) = edit.beam_ratio {
+                    f.beam_ratio = ratio;
+                    ov.beam_ratio = Some((ratio, now));
+                }
+                if let Some(rot) = edit.beam_rotation {
+                    f.beam_rotation = rot;
+                    ov.beam_rotation = Some((rot, now));
+                }
+                if let Some(sh) = edit.shutters {
+                    f.shutters = sh;
+                    ov.shutters = Some((sh, now));
+                }
+                if let Some(gel) = edit.gel {
+                    if gel.is_empty() {
+                        f.gel_color.clear();
+                    }
+                    f.gel = gel.clone();
+                    ov.gel = Some((gel, now));
+                }
+                if let Some(notes) = edit.notes {
+                    f.notes = notes.clone();
+                    ov.notes = Some((notes, now));
+                }
+                s.patch = Arc::new(next);
+            }
+        }
+    }
+
     /// Optimistically update fixture 3D positions in the local cached `Patch`
     /// so drag-drop never snaps back while waiting for the async ZMQ snapshot.
     pub fn apply_fixture_positions_local(&self, updates: &[(String, [f32; 3])]) {
@@ -483,10 +697,13 @@ impl SharedState {
             return;
         }
         if let Ok(mut s) = self.0.write() {
+            let now = Instant::now();
             let mut next = (*s.patch).clone();
             for (fid, pos) in updates {
                 if let Some(f) = next.fixtures.iter_mut().find(|f| &f.id == fid) {
                     f.position = viz_core::Vec3::new(pos[0], pos[1], pos[2]);
+                    let ov = s.optimistic_edits.entry(fid.clone()).or_default();
+                    ov.position = Some((*pos, now));
                 }
             }
             s.patch = Arc::new(next);
@@ -499,11 +716,14 @@ impl SharedState {
             return;
         }
         if let Ok(mut s) = self.0.write() {
+            let now = Instant::now();
             let mut next = (*s.patch).clone();
             for (fid, fp) in updates {
                 if let Some(f) = next.fixtures.iter_mut().find(|f| &f.id == fid) {
                     f.focus_point = viz_core::Vec3::new(fp[0], fp[1], fp[2]);
                     f.focus_point_uid.clear();
+                    let ov = s.optimistic_edits.entry(fid.clone()).or_default();
+                    ov.focus_point = Some((*fp, true, now));
                 }
             }
             s.patch = Arc::new(next);
@@ -2662,6 +2882,53 @@ pub mod zmq {
                     .expect_err("malformed JSON must return explicit Err");
                 assert!(err2.contains("Invalid"), "unexpected error: {err2}");
             });
+        }
+
+        #[test]
+        fn optimistic_edit_resists_stale_snapshot_and_clears_when_confirmed() {
+            let state = SharedState::new();
+            let mk_patch = |beam_angle: f32, blade0_insert: f32| -> Patch {
+                let mut f: viz_core::Fixture = serde_json::from_str(
+                    r#"{"id":"olc:1","name":"BT 1","model":"BT 250W","position":{"x":0,"y":0,"z":5},"orientation":{"yaw":0,"pitch":0,"roll":0}}"#,
+                )
+                .unwrap();
+                f.beam_angle = beam_angle;
+                f.shutters.blades[0][0] = blade0_insert;
+                Patch {
+                    fixtures: vec![f],
+                    ..Default::default()
+                }
+            };
+
+            state.set_patch(mk_patch(10.0, 0.0));
+
+            // Optimistic zoom + shutter edit
+            let mut sh = viz_core::Shutters::default();
+            sh.blades[0][0] = 0.45;
+            state.apply_fixture_edit_local(
+                "olc:1",
+                FixtureLocalEdit {
+                    beam_angle: Some(22.0),
+                    shutters: Some(sh),
+                    ..Default::default()
+                },
+            );
+            assert!((state.patch().fixtures[0].beam_angle - 22.0).abs() < 1e-4);
+            assert!((state.patch().fixtures[0].shutters.blades[0][0] - 0.45).abs() < 1e-4);
+
+            // Stale in-flight snapshot with old values must NOT snap back
+            state.set_patch(mk_patch(14.0, 0.15));
+            assert!((state.patch().fixtures[0].beam_angle - 22.0).abs() < 1e-4);
+            assert!((state.patch().fixtures[0].shutters.blades[0][0] - 0.45).abs() < 1e-4);
+
+            // Matching snapshot confirms the edit and clears the overlay
+            state.set_patch(mk_patch(22.0, 0.45));
+            assert!((state.patch().fixtures[0].beam_angle - 22.0).abs() < 1e-4);
+
+            // Subsequent Undo snapshot is applied immediately (overlay was cleared on confirm)
+            state.set_patch(mk_patch(10.0, 0.0));
+            assert!((state.patch().fixtures[0].beam_angle - 10.0).abs() < 1e-4);
+            assert!((state.patch().fixtures[0].shutters.blades[0][0] - 0.0).abs() < 1e-4);
         }
     }
 }
