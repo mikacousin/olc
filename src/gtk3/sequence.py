@@ -575,8 +575,9 @@ class SequenceTab(Gtk.Grid):
         self.paned.add2(self.scrollable2)
 
     def refresh(self) -> None:
-        """Refresh display"""
+        """Refresh display while preserving selected sequence and step."""
         selected_seq_index = None
+        selected_step = self.get_selected_step()
         path, _focus_column = self.treeview1.get_cursor()
         if path:
             row = path.get_indices()[0]
@@ -600,7 +601,12 @@ class SequenceTab(Gtk.Grid):
         else:
             path = Gtk.TreePath.new_first()
             self.treeview1.set_cursor(path, None, False)
-        self.on_sequence_changed()
+            selected_step = None
+        self.on_sequence_changed(step_idx=selected_step)
+        self.channels_view.invalidate_all_snapshots()
+        self.channels_view.update()
+        if self.window is not None and hasattr(self.window, "sync_edit_context"):
+            self.window.sync_edit_context()
 
     def get_selected_sequence(self) -> Optional[Sequence]:
         """Get selected sequence
@@ -863,14 +869,14 @@ class SequenceTab(Gtk.Grid):
         self, _selection: Gtk.TreeSelection | None = None, step_idx: int | None = None
     ) -> None:
         """Select Sequence"""
-        # Detach model to avoid multiple layout updates during population
-        self.treeview2.set_model(None)
-        # Empty ListStore
-        self.liststore2.clear()
         if step_idx is None:
             step_idx = self.get_selected_step()
         if step_idx is None:
             step_idx = 1
+        # Detach model to avoid multiple layout updates during population
+        self.treeview2.set_model(None)
+        # Empty ListStore
+        self.liststore2.clear()
         # Display Sequence
         self.populate_liststore(step_idx)
         self._sync_seq_priority_combo()
