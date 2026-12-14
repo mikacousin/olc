@@ -243,6 +243,9 @@ def _device_row(
     fp_uid = str(getattr(device, "focus_point_uid", "") or "")
     if fp_uid:
         row["focus_point_uid"] = fp_uid
+    notes = str(getattr(device, "notes", "") or "")
+    if notes:
+        row["notes"] = notes
     return row
 
 

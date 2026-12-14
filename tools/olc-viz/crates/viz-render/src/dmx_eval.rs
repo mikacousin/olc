@@ -707,6 +707,7 @@ mod tests {
                 ],
                 virtual_patch: false,
                 layer: String::new(),
+                notes: String::new(),
             }],
         };
 
@@ -797,6 +798,7 @@ mod tests {
                 ],
                 virtual_patch: false,
                 layer: String::new(),
+                notes: String::new(),
             }],
         };
 
@@ -880,6 +882,7 @@ mod tests {
                 ],
                 virtual_patch: false,
                 layer: String::new(),
+                notes: String::new(),
             }],
         };
 
@@ -926,6 +929,7 @@ mod tests {
             channels: vec![ch_simple("intensity", "intens", ch as u16, vec![])],
             virtual_patch: false,
             layer: String::new(),
+            notes: String::new(),
         };
         let patch = Patch {
             version: 1,
@@ -990,6 +994,7 @@ mod tests {
             channels: vec![ch_simple("intensity", "intens", ch as u16, vec![])],
             virtual_patch: false,
             layer: String::new(),
+            notes: String::new(),
         };
 
         let patch = Patch {
@@ -1095,6 +1100,7 @@ mod tests {
                 ],
                 virtual_patch: false,
                 layer: String::new(),
+                notes: String::new(),
             }],
         };
 
@@ -1192,6 +1198,7 @@ mod tests {
             ],
             virtual_patch: false,
             layer: String::new(),
+            notes: String::new(),
         };
 
         let patch = Patch {
@@ -1308,6 +1315,7 @@ mod tests {
                 ],
                 virtual_patch: false,
                 layer: String::new(),
+                notes: String::new(),
             }],
         };
 
@@ -1381,6 +1389,7 @@ mod tests {
                     ],
                     virtual_patch: false,
                 layer: String::new(),
+                notes: String::new(),
                 },
                 Fixture {
                     id: "olc:21".into(),
@@ -1427,6 +1436,7 @@ mod tests {
                     ],
                     virtual_patch: false,
                 layer: String::new(),
+                notes: String::new(),
                 },
             ],
         };

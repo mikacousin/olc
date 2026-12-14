@@ -140,6 +140,7 @@ class PlotFixture:
     static_gobo: str = ""
     layer: str = ""
     mvr_uuid: str = ""
+    notes: str = ""
 
     def to_dict(self) -> dict[str, typing.Any]:
         """Serialize plot-only fixture to a JSON-safe dictionary."""
@@ -173,6 +174,8 @@ class PlotFixture:
             out["focus_point_uid"] = str(self.focus_point_uid)
         if self.mvr_uuid:
             out["mvr_uuid"] = str(self.mvr_uuid)
+        if self.notes:
+            out["notes"] = str(self.notes)
         return out
 
     @classmethod
@@ -222,6 +225,7 @@ class PlotFixture:
             static_gobo=str(data.get("static_gobo", "")),
             layer=str(data.get("layer", "")),
             mvr_uuid=str(data.get("mvr_uuid", "")),
+            notes=str(data.get("notes", "")),
         )
 
 

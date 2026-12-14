@@ -1476,6 +1476,7 @@ impl VizApp {
                                                             mode: (!entry.mode.is_empty())
                                                                 .then(|| entry.mode.clone()),
                                                             layer: None,
+                                                            notes: None,
                                                             commit: true,
                                                         },
                                                     );
@@ -2004,6 +2005,7 @@ impl VizApp {
                     self.oip_synced_id = Some(f.id.clone());
                     self.oip_label_buf = f.name.clone();
                     self.oip_gel_buf = f.gel.clone();
+                    self.oip_notes_buf = f.notes.clone();
                     self.oip_channel_buf.clear();
                     self.source.set_command_error(None);
                 }
@@ -2090,6 +2092,7 @@ impl VizApp {
                                                     mode: (!entry.mode.is_empty())
                                                         .then(|| entry.mode.clone()),
                                                     layer: None,
+                                                    notes: None,
                                                     commit: true,
                                                 });
                                                 self.oip_synced_id = None;
@@ -2532,6 +2535,7 @@ impl VizApp {
                                                     mode: (!entry.mode.is_empty())
                                                         .then(|| entry.mode.clone()),
                                                     layer: None,
+                                                    notes: None,
                                                     commit: true,
                                                 });
                                                 self.oip_synced_id = None;
@@ -2687,6 +2691,18 @@ impl VizApp {
                                     shutters_commit = true;
                                 }
                             });
+                        }
+
+                        ui.add_space(4.0);
+                        ui.label("Focus Notes:");
+                        let notes_resp = ui.add(
+                            egui::TextEdit::multiline(&mut self.oip_notes_buf)
+                                .desired_rows(2)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Sharp / soft, shutters, iris..."),
+                        );
+                        if notes_resp.lost_focus() && self.oip_notes_buf != f.notes {
+                            self.send_fixture_notes(&f, self.oip_notes_buf.clone());
                         }
 
                         if let Some(uid) = f.plot_uid() {
@@ -2881,6 +2897,7 @@ impl VizApp {
                             model: None,
                             mode: None,
                             layer: None,
+                            notes: None,
                             commit: true,
                         });
                     }

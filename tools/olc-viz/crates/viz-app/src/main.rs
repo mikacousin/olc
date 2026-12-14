@@ -36,8 +36,9 @@ use viz_core::{
     TiltConvention, DMX_CHANNELS,
 };
 use viz_export::{
-    render_plan_pdf, render_plan_pdf_pages, render_plan_svg, ExportOptions, ExportScale,
-    GelCutListMode, TitleBlock,
+    render_focus_notes_cards_pdf, render_focus_notes_csv, render_focus_notes_table_pdf,
+    render_plan_pdf, render_plan_pdf_pages, render_plan_svg, CardPlanScale, ExportOptions,
+    ExportScale, FocusNotesGroupBy, FocusNotesOptions, GelCutListMode, TitleBlock,
 };
 use viz_render::camera::{ray_plane_z, OrbitCamera};
 use viz_render::dmx_eval::evaluate_fixtures;
@@ -198,6 +199,19 @@ enum NavMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExportKind {
+    Plot,
+    FocusNotes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusNotesFormat {
+    TablePdf,
+    CardsPdf,
+    Csv,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExportFormat {
     Pdf,
     Svg,
@@ -216,7 +230,13 @@ struct VizApp {
     plan_state: PlanInteractionState,
     plan_fit_requested: bool,
     export_dialog_open: bool,
+    export_kind: ExportKind,
     export_format: ExportFormat,
+    focus_notes_format: FocusNotesFormat,
+    focus_notes_group_by: FocusNotesGroupBy,
+    focus_notes_card_scale: CardPlanScale,
+    focus_notes_include_plot: bool,
+    focus_notes_visible_only: bool,
     export_all_views: bool,
     export_paper: Paper,
     export_scale: ExportScale,
@@ -235,6 +255,7 @@ struct VizApp {
     oip_label_buf: String,
     oip_gel_buf: String,
     oip_channel_buf: String,
+    oip_notes_buf: String,
     oip_shutter_blade: usize,
     batch_z: f32,
     batch_synced_key: Vec<String>,
@@ -318,7 +339,13 @@ impl VizApp {
             plan_state: PlanInteractionState::default(),
             plan_fit_requested: true,
             export_dialog_open: false,
+            export_kind: ExportKind::Plot,
             export_format: ExportFormat::Pdf,
+            focus_notes_format: FocusNotesFormat::TablePdf,
+            focus_notes_group_by: FocusNotesGroupBy::Channel,
+            focus_notes_card_scale: CardPlanScale::AutoFitBeam,
+            focus_notes_include_plot: true,
+            focus_notes_visible_only: true,
             export_all_views: false,
             export_paper: Paper::A3,
             export_scale: ExportScale::Auto,
@@ -337,6 +364,7 @@ impl VizApp {
             oip_label_buf: String::new(),
             oip_gel_buf: String::new(),
             oip_channel_buf: String::new(),
+            oip_notes_buf: String::new(),
             oip_shutter_blade: 0,
             batch_z: 5.0,
             batch_synced_key: Vec::new(),

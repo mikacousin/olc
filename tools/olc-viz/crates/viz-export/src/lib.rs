@@ -4,6 +4,7 @@
 //! layers, fixture symbols, Label Legend, graphical scale bar, Instrument
 //! Summary, and Title Block — zero external dependencies.
 
+pub mod focus_notes;
 mod footprint;
 mod pdf;
 
@@ -16,6 +17,11 @@ use viz_core::{
     Fixture, FixtureModel3D, FixtureShape, Paper, Patch, SceneryMesh, TiltConvention, View,
 };
 
+pub use focus_notes::{
+    collect_focus_notes, project_beam_footprint_xy, render_focus_notes_cards_pdf,
+    render_focus_notes_csv, render_focus_notes_table_pdf, CardPlanScale, FocusNoteRow,
+    FocusNotesGroupBy, FocusNotesOptions,
+};
 pub use footprint::{compute_model_footprint, convex_hull_2d, ModelFootprint2D};
 pub use pdf::MM_TO_PT;
 
@@ -2555,6 +2561,7 @@ mod tests {
                     channels: Vec::new(),
                     virtual_patch: false,
                     layer: String::new(),
+                    notes: String::new(),
                 },
                 Fixture {
                     id: "2".into(),
@@ -2584,6 +2591,7 @@ mod tests {
                     channels: Vec::new(),
                     virtual_patch: false,
                     layer: String::new(),
+                    notes: String::new(),
                 },
             ],
         }

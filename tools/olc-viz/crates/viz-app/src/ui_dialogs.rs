@@ -98,12 +98,202 @@ impl VizApp {
             return;
         }
         let mut open = self.export_dialog_open;
-        egui::Window::new("Export Lighting Plot")
+        egui::Window::new("Export")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(360.0)
+            .default_width(380.0)
             .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.export_kind, ExportKind::Plot, "Lighting Plot");
+                    ui.selectable_value(
+                        &mut self.export_kind,
+                        ExportKind::FocusNotes,
+                        "Focus Notes",
+                    );
+                });
+                ui.separator();
+
+                if self.export_kind == ExportKind::FocusNotes {
+                    egui::Grid::new("export_focus_notes_grid")
+                        .num_columns(2)
+                        .spacing([10.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label("Format:");
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(
+                                    &mut self.focus_notes_format,
+                                    FocusNotesFormat::TablePdf,
+                                    "Table PDF",
+                                );
+                                ui.selectable_value(
+                                    &mut self.focus_notes_format,
+                                    FocusNotesFormat::CardsPdf,
+                                    "Cards PDF",
+                                );
+                                ui.selectable_value(
+                                    &mut self.focus_notes_format,
+                                    FocusNotesFormat::Csv,
+                                    "CSV",
+                                );
+                            });
+                            ui.end_row();
+
+                            ui.label("Group by:");
+                            ui.horizontal(|ui| {
+                                for g in [
+                                    FocusNotesGroupBy::Channel,
+                                    FocusNotesGroupBy::Pipe,
+                                    FocusNotesGroupBy::FocusPoint,
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.focus_notes_group_by,
+                                        g,
+                                        g.label(),
+                                    );
+                                }
+                            });
+                            ui.end_row();
+
+                            if self.focus_notes_format == FocusNotesFormat::CardsPdf {
+                                ui.label("Mini-plan:");
+                                ui.horizontal(|ui| {
+                                    for mode in
+                                        [CardPlanScale::AutoFitBeam, CardPlanScale::FullStage]
+                                    {
+                                        ui.selectable_value(
+                                            &mut self.focus_notes_card_scale,
+                                            mode,
+                                            mode.label(),
+                                        );
+                                    }
+                                });
+                                ui.end_row();
+                            }
+
+                            ui.label("Filter:");
+                            ui.vertical(|ui| {
+                                ui.checkbox(
+                                    &mut self.focus_notes_include_plot,
+                                    "Include plot-only fixtures",
+                                );
+                                ui.checkbox(
+                                    &mut self.focus_notes_visible_only,
+                                    "Visible layers only",
+                                );
+                            });
+                            ui.end_row();
+
+                            ui.label("Title:");
+                            ui.text_edit_singleline(&mut self.export_title_block.title);
+                            ui.end_row();
+
+                            ui.label("Venue:");
+                            ui.text_edit_singleline(&mut self.export_title_block.venue);
+                            ui.end_row();
+
+                            ui.label("Designer:");
+                            ui.text_edit_singleline(&mut self.export_title_block.designer);
+                            ui.end_row();
+
+                            ui.label("Date:");
+                            ui.text_edit_singleline(&mut self.export_title_block.date);
+                            ui.end_row();
+                        });
+
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        let saving = self.export_save_rx.is_some();
+                        let save_label = match self.focus_notes_format {
+                            FocusNotesFormat::TablePdf => "Save Table PDF…",
+                            FocusNotesFormat::CardsPdf => "Save Cards PDF…",
+                            FocusNotesFormat::Csv => "Save CSV…",
+                        };
+                        if ui
+                            .add_enabled(!saving, egui::Button::new(save_label))
+                            .clicked()
+                        {
+                            let patch = self.source.patch();
+                            let opts = FocusNotesOptions {
+                                group_by: self.focus_notes_group_by,
+                                card_plan_scale: self.focus_notes_card_scale,
+                                include_plot_only: self.focus_notes_include_plot,
+                                visible_layers_only: self.focus_notes_visible_only,
+                                title: self.export_title_block.title.clone(),
+                                venue: self.export_title_block.venue.clone(),
+                                designer: self.export_title_block.designer.clone(),
+                                date: self.export_title_block.date.clone(),
+                            };
+                            let fmt = self.focus_notes_format;
+                            let payload: Vec<u8> = match fmt {
+                                FocusNotesFormat::TablePdf => {
+                                    render_focus_notes_table_pdf(&patch, &opts)
+                                }
+                                FocusNotesFormat::CardsPdf => {
+                                    render_focus_notes_cards_pdf(&patch, &opts)
+                                }
+                                FocusNotesFormat::Csv => {
+                                    render_focus_notes_csv(&patch, &opts).into_bytes()
+                                }
+                            };
+                            let (ext, suffix) = match fmt {
+                                FocusNotesFormat::TablePdf => ("pdf", "focus-notes"),
+                                FocusNotesFormat::CardsPdf => ("pdf", "focus-cards"),
+                                FocusNotesFormat::Csv => ("csv", "focus-notes"),
+                            };
+                            let base_title = if self.export_title_block.title.trim().is_empty() {
+                                suffix.to_string()
+                            } else {
+                                format!("{}-{suffix}", self.export_title_block.title.trim())
+                            };
+                            let suggested = default_export_filename(&base_title, ext);
+                            let last_dir = self.export_last_dir.clone();
+                            let (tx, rx) = mpsc::channel();
+                            self.export_save_rx = Some(rx);
+                            self.export_status = None;
+                            std::thread::spawn(move || {
+                                let mut dialog = rfd::FileDialog::new().set_file_name(&suggested);
+                                if let Some(dir) = last_dir {
+                                    if dir.is_dir() {
+                                        dialog = dialog.set_directory(dir);
+                                    }
+                                }
+                                dialog = match fmt {
+                                    FocusNotesFormat::TablePdf | FocusNotesFormat::CardsPdf => {
+                                        dialog.add_filter("PDF document", &["pdf"])
+                                    }
+                                    FocusNotesFormat::Csv => dialog.add_filter("CSV table", &["csv"]),
+                                };
+                                let result = match dialog.save_file() {
+                                    Some(mut path) => {
+                                        if path.extension().is_none() {
+                                            path.set_extension(ext);
+                                        }
+                                        std::fs::write(&path, &payload)
+                                            .map(|()| Some(path))
+                                            .map_err(|e| e.to_string())
+                                    }
+                                    None => Ok(None),
+                                };
+                                let _ = tx.send(result);
+                            });
+                        }
+                        if saving {
+                            ui.label("Choosing file…");
+                        }
+                    });
+                    if let Some((ok, msg)) = &self.export_status {
+                        let col = if *ok {
+                            egui::Color32::from_rgb(120, 210, 140)
+                        } else {
+                            egui::Color32::from_rgb(235, 110, 110)
+                        };
+                        ui.add_space(4.0);
+                        ui.colored_label(col, msg);
+                    }
+                    return;
+                }
+
                 egui::Grid::new("export_plot_grid")
                     .num_columns(2)
                     .spacing([10.0, 6.0])

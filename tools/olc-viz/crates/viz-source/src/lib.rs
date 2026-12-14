@@ -46,6 +46,8 @@ pub enum VizCommand {
         gel: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
         commit: bool,
     },
     SetStage {
@@ -331,6 +333,8 @@ pub enum VizCommand {
         mode: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
         commit: bool,
     },
     /// Delete a plot-only fixture by UID.
@@ -874,6 +878,7 @@ impl SharedState {
                     gel_color: String::new(),
                     virtual_patch: false,
                     layer: String::new(),
+                    notes: String::new(),
                 },
                 Fixture {
                     id: "demo:2".into(),
@@ -910,6 +915,7 @@ impl SharedState {
                     ],
                     virtual_patch: false,
                     layer: String::new(),
+                    notes: String::new(),
                 },
                 Fixture {
                     id: "demo:3".into(),
@@ -944,6 +950,7 @@ impl SharedState {
                     ],
                     virtual_patch: false,
                     layer: String::new(),
+                    notes: String::new(),
                 },
                 Fixture {
                     id: "demo:4".into(),
@@ -973,6 +980,7 @@ impl SharedState {
                     channels: vec![DmxChannel { channel_type: "intensity".into(), universe: 1, address: 17, ..Default::default() }],
                     virtual_patch: false,
                     layer: String::new(),
+                    notes: String::new(),
                 },
             ],
         };
@@ -1234,6 +1242,8 @@ pub mod zmq {
         gel_color: String,
         #[serde(default)]
         layer: String,
+        #[serde(default)]
+        notes: String,
     }
 
     #[derive(Debug, Deserialize)]
@@ -1289,6 +1299,8 @@ pub mod zmq {
         virtual_patch: bool,
         #[serde(default)]
         layer: String,
+        #[serde(default)]
+        notes: String,
     }
 
     fn default_position() -> [f32; 3] {
@@ -1358,6 +1370,7 @@ pub mod zmq {
                     channels: d.channels,
                     virtual_patch: d.virtual_patch,
                     layer: d.layer,
+                    notes: d.notes,
                 }
             })
             .collect();
@@ -1403,6 +1416,7 @@ pub mod zmq {
                 channels: Vec::new(),
                 virtual_patch: false,
                 layer: pf.layer,
+                notes: pf.notes,
             });
         }
         Some(Patch {
@@ -2259,6 +2273,7 @@ pub mod zmq {
                 shutters: None,
                 gel: None,
                 layer: None,
+                notes: None,
                 commit: true,
             };
             let json = serde_json::to_string(&cmd).expect("serialize");

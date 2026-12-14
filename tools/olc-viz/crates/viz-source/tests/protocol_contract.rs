@@ -160,6 +160,7 @@ fn golden_viz_commands_match_rust_serialization_exactly() {
             shutters: None,
             gel: Some("L201".into()),
             layer: Some("custom_lx".into()),
+            notes: None,
             commit: true,
         },
         VizCommand::SetStage {
@@ -212,6 +213,7 @@ fn golden_viz_commands_match_rust_serialization_exactly() {
             model: Some("Source Four 26".into()),
             mode: Some("1ch".into()),
             layer: Some("custom_lx".into()),
+            notes: None,
             commit: true,
         },
         VizCommand::PlotDelete { uid: "pf_1".into() },

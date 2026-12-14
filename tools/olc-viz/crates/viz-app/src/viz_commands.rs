@@ -35,6 +35,7 @@ impl VizApp {
                 shutters: None,
                 gel: None,
                 layer: None,
+                notes: None,
                 commit: true,
             });
         } else if let Some(uid) = f.plot_uid() {
@@ -54,6 +55,7 @@ impl VizApp {
                 model: None,
                 mode: None,
                 layer: None,
+                notes: None,
                 commit: true,
             });
         }
@@ -94,6 +96,8 @@ impl VizApp {
                 shutters,
                 gel: None,
                 layer: None,
+
+                notes: None,
                 commit,
             });
         } else if let Some(uid) = f.plot_uid() {
@@ -113,6 +117,8 @@ impl VizApp {
                 model: None,
                 mode: None,
                 layer: None,
+
+                notes: None,
                 commit,
             });
         }
@@ -177,6 +183,8 @@ impl VizApp {
                         model: None,
                         mode: None,
                         layer: None,
+
+                        notes: None,
                         commit,
                     });
                 }
@@ -227,6 +235,8 @@ impl VizApp {
                         shutters: None,
                         gel: None,
                         layer: None,
+
+                        notes: None,
                         commit,
                     },
                     commit,
@@ -250,6 +260,8 @@ impl VizApp {
                     model: None,
                     mode: None,
                     layer: None,
+
+                    notes: None,
                     commit,
                 },
                 commit,
@@ -277,6 +289,8 @@ impl VizApp {
                     shutters: Some(shutters),
                     gel: None,
                     layer: None,
+
+                    notes: None,
                     commit,
                 },
                 commit,
@@ -299,6 +313,8 @@ impl VizApp {
                     model: None,
                     mode: None,
                     layer: None,
+
+                    notes: None,
                     commit,
                 },
                 commit,
@@ -320,6 +336,7 @@ impl VizApp {
                 shutters: None,
                 gel: Some(gel),
                 layer: None,
+                notes: None,
                 commit: true,
             });
         } else if let Some(uid) = f.plot_uid() {
@@ -339,6 +356,7 @@ impl VizApp {
                 model: None,
                 mode: None,
                 layer: None,
+                notes: None,
                 commit: true,
             });
         }
@@ -359,6 +377,7 @@ impl VizApp {
                 shutters: None,
                 gel: None,
                 layer: Some(layer),
+                notes: None,
                 commit: true,
             });
         } else if let Some(uid) = f.plot_uid() {
@@ -378,6 +397,47 @@ impl VizApp {
                 model: None,
                 mode: None,
                 layer: Some(layer),
+                notes: None,
+                commit: true,
+            });
+        }
+    }
+
+    pub(crate) fn send_fixture_notes(&self, f: &viz_core::Fixture, notes: String) {
+        if let Some(ch) = f.channel {
+            self.source.send_command(VizCommand::Set3D {
+                device_id: ch,
+                position: None,
+                focus_point: None,
+                focus_point_uid: None,
+                orientation: None,
+                beam_angle: None,
+                beam_ratio: None,
+                beam_rotation: None,
+                shutters: None,
+                gel: None,
+                layer: None,
+                notes: Some(notes),
+                commit: true,
+            });
+        } else if let Some(uid) = f.plot_uid() {
+            self.source.send_command(VizCommand::PlotUpdate {
+                uid: uid.to_string(),
+                position: None,
+                focus_point: None,
+                focus_point_uid: None,
+                orientation: None,
+                beam_angle: None,
+                beam_ratio: None,
+                beam_rotation: None,
+                shutters: None,
+                label: None,
+                gel: None,
+                manufacturer: None,
+                model: None,
+                mode: None,
+                layer: None,
+                notes: Some(notes),
                 commit: true,
             });
         }

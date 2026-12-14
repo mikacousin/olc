@@ -830,6 +830,148 @@ pub(super) fn draw_plan_canvas(
             .unwrap_or(40)
     });
 
+    // Real-time 3D-to-stage beam footprint projection (underneath fixture symbols)
+    // Active for selected fixtures in Focus mode, or for all visible fixtures when Beam Footprints is enabled.
+    if settings.tool == PlanTool::Focus || settings.show_beam_footprints {
+        let max_range = (patch.stage.width.hypot(patch.stage.depth) * 2.2).max(24.0);
+        for &idx in &fixture_draw_order {
+            let f = &patch.fixtures[idx];
+            let fix_st = get_layer_state(f.effective_layer());
+            if !fix_st.visible {
+                continue;
+            }
+            let is_sel = selected_fixtures.iter().any(|id| id == &f.id);
+            if !settings.show_beam_footprints && !is_sel {
+                continue;
+            }
+            let eff_pos = state
+                .dragging_group
+                .as_ref()
+                .and_then(|g| g.position_of(&f.id))
+                .unwrap_or([f.position.x, f.position.y, f.position.z]);
+            let eff_focus = spread_live_preview
+                .iter()
+                .chain(state.focus_preview.iter())
+                .find(|(id, _)| *id == f.id)
+                .map(|(_, t)| *t)
+                .unwrap_or([f.focus_point.x, f.focus_point.y, f.focus_point.z]);
+            let plane_z = if eff_pos[2] > 0.25 { 0.0 } else { eff_focus[2] };
+            let footprint_xy = viz_core::project_beam_footprint_xy(
+                eff_pos,
+                eff_focus,
+                f.beam_angle,
+                f.beam_ratio,
+                f.beam_rotation,
+                f.shape(),
+                &f.shutters,
+                plane_z,
+                max_range,
+            );
+            if footprint_xy.len() < 3 {
+                continue;
+            }
+            let base_rgb = if !f.gel_color.is_empty() {
+                let rgb = parse_hex_color(&f.gel_color);
+                [
+                    (rgb[0] * 255.0) as u8,
+                    (rgb[1] * 255.0) as u8,
+                    (rgb[2] * 255.0) as u8,
+                ]
+            } else if settings.paper_theme {
+                [225, 165, 45]
+            } else {
+                [255, 210, 105]
+            };
+            let fill_alpha = if is_sel { 0.20 } else { 0.11 } * fix_st.alpha;
+            let stroke_alpha = if is_sel { 0.72 } else { 0.42 } * fix_st.alpha;
+            let fill_col = egui::Color32::from_rgba_unmultiplied(
+                base_rgb[0],
+                base_rgb[1],
+                base_rgb[2],
+                (fill_alpha * 255.0) as u8,
+            );
+            let stroke_col = egui::Color32::from_rgba_unmultiplied(
+                base_rgb[0],
+                base_rgb[1],
+                base_rgb[2],
+                (stroke_alpha * 255.0) as u8,
+            );
+            let beam_stroke = egui::Stroke::new(if is_sel { 1.4 } else { 0.9 }, stroke_col);
+            let fix_screen = camera.world_to_screen(proj.project(eff_pos), rect);
+
+            match proj {
+                PlanProjection::Top => {
+                    let screen_pts: Vec<egui::Pos2> = footprint_xy
+                        .iter()
+                        .map(|&[wx, wy]| camera.world_to_screen([wx, wy], rect))
+                        .collect();
+                    painter.add(egui::Shape::convex_polygon(
+                        screen_pts.clone(),
+                        fill_col,
+                        beam_stroke,
+                    ));
+                    // Subtle outer cone tangent edges from fixture to footprint silhouette
+                    let focus_screen = camera.world_to_screen(proj.project(eff_focus), rect);
+                    let axis = focus_screen - fix_screen;
+                    if axis.length_sq() > 25.0 {
+                        let base_ang = axis.y.atan2(axis.x);
+                        let mut min_da = f32::INFINITY;
+                        let mut max_da = f32::NEG_INFINITY;
+                        let mut left_pt = screen_pts[0];
+                        let mut right_pt = screen_pts[0];
+                        for &p in &screen_pts {
+                            let v = p - fix_screen;
+                            if v.length_sq() < 1.0 {
+                                continue;
+                            }
+                            let mut da = v.y.atan2(v.x) - base_ang;
+                            while da > std::f32::consts::PI {
+                                da -= std::f32::consts::TAU;
+                            }
+                            while da < -std::f32::consts::PI {
+                                da += std::f32::consts::TAU;
+                            }
+                            if da < min_da {
+                                min_da = da;
+                                left_pt = p;
+                            }
+                            if da > max_da {
+                                max_da = da;
+                                right_pt = p;
+                            }
+                        }
+                        let cone_stroke = egui::Stroke::new(
+                            if is_sel { 1.0 } else { 0.7 },
+                            stroke_col.gamma_multiply(0.55),
+                        );
+                        painter.line_segment([fix_screen, left_pt], cone_stroke);
+                        painter.line_segment([fix_screen, right_pt], cone_stroke);
+                    }
+                }
+                PlanProjection::Front | PlanProjection::Side => {
+                    let mut min_pt = egui::pos2(f32::INFINITY, 0.0);
+                    let mut max_pt = egui::pos2(f32::NEG_INFINITY, 0.0);
+                    for &[wx, wy] in &footprint_xy {
+                        let p = camera.world_to_screen(proj.project([wx, wy, plane_z]), rect);
+                        if p.x < min_pt.x {
+                            min_pt = p;
+                        }
+                        if p.x > max_pt.x {
+                            max_pt = p;
+                        }
+                    }
+                    if min_pt.x.is_finite() && max_pt.x.is_finite() {
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![fix_screen, min_pt, max_pt],
+                            fill_col,
+                            beam_stroke,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     for idx in fixture_draw_order {
         let f = &patch.fixtures[idx];
         let fix_st = get_layer_state(f.effective_layer());

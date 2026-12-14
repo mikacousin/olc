@@ -727,6 +727,7 @@ pub struct PlanSettings {
     pub show_angles: bool,
     pub tilt_convention: TiltConvention,
     pub show_focus_lines: bool,
+    pub show_beam_footprints: bool,
     pub show_live_fill: bool,
     pub show_scenery: bool,
     pub show_drapery: bool,
@@ -756,6 +757,7 @@ impl Default for PlanSettings {
             show_angles: false,
             tilt_convention: TiltConvention::default(),
             show_focus_lines: false,
+            show_beam_footprints: false,
             show_live_fill: true,
             show_scenery: true,
             show_drapery: true,
@@ -806,6 +808,7 @@ mod tests {
             channels: Vec::new(),
             virtual_patch: false,
             layer: String::new(),
+            notes: String::new(),
         }
     }
 

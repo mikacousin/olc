@@ -290,3 +290,59 @@ def test_device_delete_single_and_batch_with_undo() -> None:
     # Deleting non-existent channel returns ok=False
     res3 = _cmd(app, {"cmd": "device_delete", "channels": [999]})
     assert res3["ok"] is False
+
+
+def test_fixture_notes_sync_and_undo_for_patched_and_plot() -> None:
+    import json
+
+    from olc.dmx_engine.patch_snapshot import build_snapshot
+
+    app = CoreApplication(settings=None)
+    ls = app.lightshow
+    ls.patch.devices[1] = LightingDevice(
+        fixture_id=1,
+        label="Face 1",
+        fixture_type=FixtureType.DIMMER,
+        channels=[Channel(ChannelType.INTENSITY, universe=1, address=1)],
+    )
+
+    # Patched device notes via set_3d -> undoable
+    res = _cmd(
+        app, {"cmd": "set_3d", "device_id": 1, "notes": "Soft edge, cut proscenium"}
+    )
+    assert res["ok"] is True
+    assert ls.patch.devices[1].notes == "Soft edge, cut proscenium"
+    snap = json.loads(
+        build_snapshot(
+            ls.patch.devices.values(), 1, plot_fixtures=ls.plot_fixtures
+        ).decode("utf-8")
+    )
+    assert snap["devices"][0]["notes"] == "Soft edge, cut proscenium"
+
+    assert _cmd(app, {"cmd": "undo"}) == {"ok": True, "changed": True}
+    assert ls.patch.devices[1].notes == ""
+
+    # Plot fixture notes via plot_update -> undoable + preserved on channel promotion
+    r_add = _cmd(
+        app,
+        {
+            "cmd": "plot_add",
+            "manufacturer": "Generic",
+            "model": "Dimmer",
+            "position": [0.0, -3.0, 5.0],
+        },
+    )
+    uid = str(r_add["uid"])
+    assert _cmd(
+        app, {"cmd": "plot_update", "uid": uid, "notes": "Sharp gobo", "commit": True}
+    )["ok"]
+    assert ls.plot_fixtures[0].notes == "Sharp gobo"
+    snap2 = json.loads(
+        build_snapshot(
+            ls.patch.devices.values(), 2, plot_fixtures=ls.plot_fixtures
+        ).decode("utf-8")
+    )
+    assert snap2["plot_fixtures"][0]["notes"] == "Sharp gobo"
+
+    assert _cmd(app, {"cmd": "plot_assign_channel", "uid": uid, "channel": 5})["ok"]
+    assert ls.patch.devices[5].notes == "Sharp gobo"

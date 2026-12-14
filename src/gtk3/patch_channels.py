@@ -1974,9 +1974,12 @@ class PatchChannelsTab(Gtk.Box):
             grid.attach(widget, 1, idx, 1, 1)
 
         syncing = False
+        closed = False
 
         def _apply_external_stage(payload: dict[str, Any]) -> bool:
             nonlocal syncing
+            if closed:
+                return False
             syncing = True
             try:
                 if "enabled" in payload:
@@ -1998,10 +2001,11 @@ class PatchChannelsTab(Gtk.Box):
             return False
 
         def _on_stage_changed(payload: dict[str, Any]) -> None:
-            if not syncing and isinstance(payload, dict):
+            if not syncing and not closed and isinstance(payload, dict):
                 GLib.idle_add(_apply_external_stage, dict(payload))
 
         self.app.core.subscribe("stage.changed", _on_stage_changed)
+        stage_update_kwargs: dict[str, Any] | None = None
         try:
             dialog.get_content_area().add(grid)
             dialog.show_all()
@@ -2013,15 +2017,18 @@ class PatchChannelsTab(Gtk.Box):
                     f"{round(chosen.green * 255):02x}"
                     f"{round(chosen.blue * 255):02x}"
                 )
-                self.app.core.action_registry.execute(
-                    "stage.update",
-                    enabled=enabled_switch.get_active(),
-                    width=width_spin.get_value(),
-                    depth=depth_spin.get_value(),
-                    grid_spacing=grid_spin.get_value(),
-                    color=hex_color,
-                    fog_density=fog_scale.get_value(),
-                )
+                stage_update_kwargs = {
+                    "enabled": enabled_switch.get_active(),
+                    "width": width_spin.get_value(),
+                    "depth": depth_spin.get_value(),
+                    "grid_spacing": grid_spin.get_value(),
+                    "color": hex_color,
+                    "fog_density": fog_scale.get_value(),
+                }
         finally:
+            closed = True
             self.app.core.unsubscribe("stage.changed", _on_stage_changed)
             dialog.destroy()
+
+        if stage_update_kwargs is not None:
+            self.app.core.action_registry.execute("stage.update", **stage_update_kwargs)

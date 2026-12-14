@@ -144,6 +144,8 @@ class VizCommandHandler:
             new_gel = str(payload["gel"]).strip() if has_gel else ""
             has_layer = "layer" in payload and payload["layer"] is not None
             new_layer = str(payload["layer"]).strip() if has_layer else ""
+            has_notes = "notes" in payload and payload["notes"] is not None
+            new_notes = str(payload["notes"]) if has_notes else ""
             has_fp_uid = (
                 "focus_point_uid" in payload and payload["focus_point_uid"] is not None
             )
@@ -187,6 +189,11 @@ class VizCommandHandler:
                 if has_layer:
                     dev.layer = new_layer
                     extra_changed = True
+                if has_notes and dev.notes != new_notes:
+                    self.app.action_registry.execute(
+                        "patch.set_device_notes", device_id, new_notes
+                    )
+                    self.app.publish_patch()
                 if has_fp_uid:
                     dev.focus_point_uid = new_fp_uid
                     extra_changed = True
@@ -210,6 +217,7 @@ class VizCommandHandler:
                     "gel": dev.gel,
                     "gel_color": dev.gel_color,
                     "layer": dev.layer,
+                    "notes": dev.notes,
                 }
 
             return self.app._run_viz_action(_do_3d)
@@ -1109,6 +1117,8 @@ class VizCommandHandler:
             pf.gel_color = str(payload["gel_color"])
         if "layer" in payload and payload["layer"] is not None:
             pf.layer = str(payload["layer"]).strip()
+        if "notes" in payload and payload["notes"] is not None:
+            pf.notes = str(payload["notes"])
         if "model" in payload and payload["model"]:
             old_model = pf.model
             new_mfr = str(payload.get("manufacturer") or pf.manufacturer or "Generic")
@@ -1216,6 +1226,7 @@ class VizCommandHandler:
         dev.gel_color = pf.gel_color
         dev.static_gobo = pf.static_gobo
         dev.layer = pf.layer
+        dev.notes = pf.notes
 
         self.app.lightshow.plot_fixtures.pop(idx)
         self.app.lightshow.set_modified()

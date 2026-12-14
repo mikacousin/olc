@@ -305,6 +305,13 @@ impl VizApp {
                     ui.separator();
                     ui.strong("Overlays");
                     ui.checkbox(&mut self.plan_settings.show_focus_lines, "Focus Vectors");
+                    ui.checkbox(
+                        &mut self.plan_settings.show_beam_footprints,
+                        "Beam Footprints",
+                    )
+                    .on_hover_text(
+                        "Project real 3D beam footprints onto stage (always active for selection in Focus mode)",
+                    );
                     ui.checkbox(&mut self.plan_settings.show_pipes, "Lighting Pipes");
                     ui.checkbox(&mut self.plan_settings.show_drapery, "Drapery");
                     ui.checkbox(&mut self.plan_settings.show_live_fill, "Live DMX Fill");

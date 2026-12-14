@@ -159,6 +159,158 @@ impl Shutters {
     }
 }
 
+/// Clip a 2D polygon against the half-plane `nx * x + ny * y <= d` (Sutherland-Hodgman).
+pub fn clip_poly_halfplane(poly: &[(f32, f32)], nx: f32, ny: f32, d: f32) -> Vec<(f32, f32)> {
+    if poly.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<(f32, f32)> = Vec::with_capacity(poly.len() + 2);
+    let n = poly.len();
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        let da = nx * a.0 + ny * a.1 - d;
+        let db = nx * b.0 + ny * b.1 - d;
+        let a_in = da <= 0.0;
+        let b_in = db <= 0.0;
+        if a_in {
+            out.push(a);
+        }
+        if a_in != b_in {
+            let denom = da - db;
+            if denom.abs() > 1e-6 {
+                let t = (da / denom).clamp(0.0, 1.0);
+                out.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+            }
+        }
+    }
+    out
+}
+
+/// Project a fixture's real 3D beam (including oblique incidence, `beam_ratio`,
+/// `beam_rotation`, 4-blade `shutters`, and `FixtureShape`) onto the horizontal plane `z = plane_z`.
+///
+/// Returns a closed convex polygon of world `[x, y]` points in meters (empty if fully shuttered).
+#[allow(clippy::too_many_arguments)]
+pub fn project_beam_footprint_xy(
+    pos: [f32; 3],
+    focus_point: [f32; 3],
+    beam_angle_deg: f32,
+    beam_ratio: f32,
+    beam_rotation: f32,
+    shape: FixtureShape,
+    shutters: &Shutters,
+    plane_z: f32,
+    max_range_m: f32,
+) -> Vec<[f32; 2]> {
+    let cross3 = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let normalize3 = |v: [f32; 3]| -> [f32; 3] {
+        let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if len > 1e-6 {
+            [v[0] / len, v[1] / len, v[2] / len]
+        } else {
+            [0.0, 0.0, -1.0]
+        }
+    };
+
+    let raw_dir = [
+        focus_point[0] - pos[0],
+        focus_point[1] - pos[1],
+        focus_point[2] - pos[2],
+    ];
+    let throw_sq = raw_dir[0] * raw_dir[0] + raw_dir[1] * raw_dir[1] + raw_dir[2] * raw_dir[2];
+    let throw_m = throw_sq.sqrt();
+    let dir = if throw_sq > 1e-6 {
+        normalize3(raw_dir)
+    } else {
+        [0.0, 0.0, -1.0]
+    };
+
+    // Orthonormal beam basis matching viz-render: +right, +up perpendicular to beam axis `dir`
+    let world_up = if dir[2].abs() < 0.99 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let right = normalize3(cross3(dir, world_up));
+    let up = normalize3(cross3(right, dir));
+
+    // 1. Build normalized 2D beam cross-section in gate coordinates (u, v)
+    let mut section: Vec<(f32, f32)> = match shape {
+        FixtureShape::Cyc => {
+            let rx = beam_ratio.clamp(1.0, 3.0);
+            vec![(-rx, 0.65), (rx, 0.65), (rx, -1.15), (-rx, -1.15)]
+        }
+        FixtureShape::LedBar => {
+            let rx = beam_ratio.clamp(1.2, 4.0);
+            vec![(-rx, 0.45), (rx, 0.45), (rx, -0.45), (-rx, -0.45)]
+        }
+        _ => {
+            const SEG: usize = 32;
+            let mut ring: Vec<(f32, f32)> = (0..SEG)
+                .map(|i| {
+                    let a = (i as f32 / SEG as f32) * std::f32::consts::TAU;
+                    (a.cos(), a.sin())
+                })
+                .collect();
+            if shutters.is_active() {
+                for [nx, ny, d, active] in shutters.half_planes() {
+                    if active > 0.5 {
+                        ring = clip_poly_halfplane(&ring, nx, ny, d);
+                        if ring.len() < 3 {
+                            return Vec::new();
+                        }
+                    }
+                }
+            }
+            if beam_ratio > 1.001 || beam_rotation.abs() > 0.01 {
+                let ratio = beam_ratio.clamp(1.0, 4.0);
+                let (sr, cr) = beam_rotation.to_radians().sin_cos();
+                for p in &mut ring {
+                    let u = p.0 * ratio;
+                    let v = p.1;
+                    p.0 = u * cr - v * sr;
+                    p.1 = u * sr + v * cr;
+                }
+            }
+            ring
+        }
+    };
+
+    if section.len() < 3 {
+        return Vec::new();
+    }
+
+    // 2. Ray-plane intersection for each contour vertex against z = plane_z
+    let tan_half = (beam_angle_deg.clamp(1.0, 170.0).to_radians() * 0.5).tan();
+    let dz = plane_z - pos[2];
+    let max_t = max_range_m.max(2.0);
+    let mut out: Vec<[f32; 2]> = Vec::with_capacity(section.len());
+
+    for (u, v) in section.drain(..) {
+        let ray = normalize3([
+            dir[0] + tan_half * (u * right[0] + v * up[0]),
+            dir[1] + tan_half * (u * right[1] + v * up[1]),
+            dir[2] + tan_half * (u * right[2] + v * up[2]),
+        ]);
+        let t = if dz.abs() < 1e-4 {
+            throw_m.clamp(0.5, max_t)
+        } else if dz * ray[2] > 1e-3 {
+            (dz / ray[2]).min(max_t)
+        } else {
+            max_t
+        };
+        out.push([pos[0] + t * ray[0], pos[1] + t * ray[1]]);
+    }
+    out
+}
+
 /// A fixture placed in the scene.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Fixture {
@@ -212,6 +364,8 @@ pub struct Fixture {
     pub virtual_patch: bool,
     #[serde(default)]
     pub layer: String,
+    #[serde(default)]
+    pub notes: String,
 }
 
 /// Detailed procedural 3D/2D fixture silhouette resolved from model name or type.
@@ -703,6 +857,7 @@ impl CatalogEntry {
             channels: Vec::new(),
             virtual_patch: false,
             layer: String::new(),
+            notes: String::new(),
         }
     }
 }
@@ -1937,6 +2092,7 @@ mod tests {
             channels: Vec::new(),
             virtual_patch: false,
             layer: String::new(),
+            notes: String::new(),
         };
 
         assert_eq!(
