@@ -345,3 +345,47 @@ def test_sync_resolved_effects_respects_cue_part_and_discrete_times() -> None:
     assert started == [(20.0, [1], 8.0)]
     assert ([2], 12.0) in stopped
     assert ([3], 1.5) in stopped
+
+
+def test_eos_per_parameter_cue_part_assignment() -> None:
+    """Verify _parse_eos_channel_params tracks per-parameter Part splits on one ch."""
+    from olc.files.eos.parser import _parse_eos_channel_params
+
+    # Channel 10: pid 1 (Intens) in Part 1 (no tag), pid 2 (Pan) + flat pid 3 (Tilt)
+    # in Part 2 (v2[4] == 2), pid 4 (Red) in Part 3 (v2[4] == 3).
+    ch_obj: list[object] = [
+        "OBJ",
+        0,
+        3,
+        1,
+        [
+            "OBJ",
+            0,
+            ["OBJ", 0, None, None, None, None, 1, None, None, None, ["OBJ", 0, 100]],
+        ],
+        0,
+        2,
+        [
+            "OBJ",
+            0,
+            ["OBJ", 0, None, None, 2, None, 2, None, None, None, ["OBJ", 0, 45]],
+        ],
+        1,
+        3,
+        -30,
+        4,
+        [
+            "OBJ",
+            0,
+            ["OBJ", 0, None, None, 3, None, 4, None, None, None, ["OBJ", 0, 80]],
+        ],
+        0,
+        ["OBJ", 1, 10, 0, 0],
+    ]
+    param_parts: dict[int, int] = {}
+    raw = _parse_eos_channel_params(ch_obj, 10, param_parts_out=param_parts)
+    assert set(raw.keys()) == {1, 2, 3, 4}
+    assert 1 not in param_parts  # Part 1 default
+    assert param_parts[2] == 2
+    assert param_parts[3] == 2
+    assert param_parts[4] == 3

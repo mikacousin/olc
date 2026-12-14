@@ -185,6 +185,7 @@ def _parse_eos_channel_params(
     channel_num: int,
     refs_out: dict[int, tuple[str, float]] | None = None,
     part_out: list[int] | None = None,
+    param_parts_out: dict[int, int] | None = None,
 ) -> dict[int, float]:
     """Parse Eos cue/palette mixed complex+flat parameter list for a channel.
 
@@ -211,17 +212,15 @@ def _parse_eos_channel_params(
             pid = tok
             val_obj = ch_params_obj[i + 1]
             cur_ref: tuple[str, float] | None = None
+            cur_part: int | None = None
             # Complex entry: cue uses val_obj[2][10], palette uses val_obj[2][2]
             v_node: list[Any] | None = None
             if len(val_obj) >= 3 and isinstance(val_obj[2], list):
                 v2 = val_obj[2]
-                if (
-                    part_out is not None
-                    and len(v2) > 4
-                    and isinstance(v2[4], int)
-                    and v2[4] > 1
-                ):
-                    part_out.append(v2[4])
+                if len(v2) > 4 and isinstance(v2[4], int) and v2[4] > 1:
+                    cur_part = v2[4]
+                    if part_out is not None:
+                        part_out.append(cur_part)
                 if len(v2) > 10 and isinstance(v2[10], list):
                     v_node = v2[10]
                 elif len(v2) >= 3 and isinstance(v2[2], list):
@@ -232,6 +231,8 @@ def _parse_eos_channel_params(
                 and isinstance(v_node[2], (int, float))
             ):
                 raw[pid] = float(v_node[2])
+                if cur_part is not None and param_parts_out is not None:
+                    param_parts_out[pid] = cur_part
                 cur_ref = _extract_palette_ref(v_node)
                 if cur_ref is not None and refs_out is not None:
                     refs_out[pid] = cur_ref
@@ -246,6 +247,8 @@ def _parse_eos_channel_params(
                         f_val = ch_params_obj[i + 1]
                         if isinstance(f_val, (int, float)):
                             raw[f_pid] = float(f_val)
+                            if cur_part is not None and param_parts_out is not None:
+                                param_parts_out[f_pid] = cur_part
                             if cur_ref is not None and refs_out is not None:
                                 refs_out[f_pid] = cur_ref
                         i += 2
@@ -1528,25 +1531,25 @@ class Esf3dParser:
                 label = str(item[2][3]) if isinstance(item[2][3], str) else ""
                 raw_p_by_ch: dict[int, dict[int, float]] = {}
                 raw_refs_by_ch: dict[int, dict[int, tuple[str, float]]] = {}
-                ch_parts: dict[int, int] = {}
+                ch_param_parts: dict[int, dict[int, int]] = {}
 
                 if isinstance(item[22], list):
                     for channels, ch_obj in _iter_eos_channel_blocks(item[22]):
                         ch_refs: dict[int, tuple[str, float]] = {}
-                        parts_seen: list[int] = []
+                        p_parts: dict[int, int] = {}
                         raw_p = _parse_eos_channel_params(
                             ch_obj,
                             channels[0],
                             refs_out=ch_refs,
-                            part_out=parts_seen,
+                            param_parts_out=p_parts,
                         )
                         if raw_p:
                             for ch in channels:
                                 raw_p_by_ch[ch] = raw_p
                                 if ch_refs:
                                     raw_refs_by_ch[ch] = ch_refs
-                                if parts_seen:
-                                    ch_parts[ch] = parts_seen[0]
+                                if p_parts:
+                                    ch_param_parts[ch] = dict(p_parts)
 
                 t_up, d_up = (
                     _extract_ms_time(item[19][3], self.default_time)
@@ -1610,13 +1613,26 @@ class Esf3dParser:
 
                 cue_parts = _parse_cue_parts(item[25], self.default_time)
                 if cue_parts:
-                    for ch, pnum in ch_parts.items():
-                        if pnum in cue_parts:
-                            cue_parts[pnum]["channels"][str(ch)] = []
-                    if 1 in cue_parts:
-                        for ch in raw_p_by_ch:
-                            if ch not in ch_parts:
-                                cue_parts[1]["channels"][str(ch)] = []
+                    for ch, raw_p in raw_p_by_ch.items():
+                        p_map = ch_param_parts.get(ch, {})
+                        by_part: dict[int, list[str]] = {}
+                        for pid in raw_p:
+                            pnum = p_map.get(pid, 1)
+                            olc_key = _pid_to_olc_key(pid, ch_pers.get(ch), param_names)
+                            if olc_key is not None:
+                                by_part.setdefault(pnum, []).append(olc_key)
+                            else:
+                                by_part.setdefault(pnum, [])
+                        if len(by_part) == 1:
+                            only_p = next(iter(by_part))
+                            if only_p in cue_parts:
+                                cue_parts[only_p]["channels"][str(ch)] = []
+                        else:
+                            for pnum, keys in by_part.items():
+                                if pnum in cue_parts and keys:
+                                    cue_parts[pnum]["channels"][str(ch)] = sorted(
+                                        set(keys)
+                                    )
                     step_dict["parts"] = cue_parts
 
                 ch_times = _parse_cue_discrete_times(item[24], item[23])
