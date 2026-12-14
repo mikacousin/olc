@@ -397,13 +397,14 @@ def test_mib_spans_multiple_dark_steps_and_respects_block_cue() -> None:
     assert "pan" in state2.mib_parameters[1]
     assert "pan" in state3.mib_parameters[1]
 
-    # If Cue 4 is a Block Cue, MIB must NOT cross the Block barrier
+    # Even if Cue 4 is a Block Cue, Auto-Mark / MIB still pre-positions dark fixtures
+    # (Block stops tracking edits, not Move-in-Black, matching ETC Eos / GrandMA)
     cue4.is_block = True
     state2_blocked = TrackingEngine.resolve_step_state(
         seq, step_index=1, tracking_mode=True
     )
-    assert state2_blocked.device_values[1]["pan"] == 10.0
-    assert not state2_blocked.mib_parameters
+    assert state2_blocked.device_values[1]["pan"] == 120.0
+    assert "pan" in state2_blocked.mib_parameters[1]
 
 
 def test_mib_temporal_model_2_post_extinction_fade() -> None:

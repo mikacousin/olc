@@ -8,9 +8,10 @@ impl VizApp {
         let mut stage = patch.stage.clone();
         stage.fog_density = self.local_fog;
         stage.enabled = self.local_stage_enabled;
-        let mut resolved_vec = evaluate_fixtures(
+        let mut resolved_vec = evaluate_fixtures_with_state(
             &patch,
             self.start_time.elapsed().as_secs_f32(),
+            Some(&mut self.gobo_phase),
             |u| self.source.universe(u),
         );
         // Atmospheric DMX machines (Fogger / Hazer) dynamically contribute to 3D stage haze

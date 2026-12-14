@@ -560,3 +560,120 @@ def test_channel_display_snapshots_and_readouts() -> None:
     assert step_snap.preview_rgb == pytest.approx((0.0, 1.0, 1.0), abs=0.02)
     assert step_snap.color.palette_ref is not None
     assert step_snap.color.palette_ref.short_ref == "CP 2.5"
+
+
+def test_continuous_single_and_same_range_params_fade_without_snapping() -> None:
+    """Single-range frost and same-range gobo speed fade smoothly without snapping."""
+    from olc.devices.channel import ChannelRange
+
+    fdef = FixtureDefinition(
+        manufacturer="Ayrton",
+        model="Diablo Test",
+        fixture_type=FixtureType.MOVING_HEAD,
+        dmx_modes=[
+            DmxModeDefinition(
+                name="Extended",
+                channel_defs=[
+                    ChannelDefinition(ChannelType.INTENSITY, offset=0),
+                    ChannelDefinition(
+                        ChannelType.FROST,
+                        offset=1,
+                        label="Diffusion",
+                        ranges=[ChannelRange("+", ChannelType.FROST, 0, 255)],
+                    ),
+                    ChannelDefinition(
+                        ChannelType.GENERIC,
+                        offset=2,
+                        label="Gobo_Index/Speed",
+                        ranges=[
+                            ChannelRange("Index", ChannelType.GENERIC, 0, 127),
+                            ChannelRange("Rot", ChannelType.GENERIC, 128, 255),
+                        ],
+                    ),
+                    ChannelDefinition(
+                        ChannelType.GOBO_WHEEL,
+                        offset=3,
+                        label="Gobo_Select",
+                        ranges=[
+                            ChannelRange("open", ChannelType.GOBO_WHEEL, 0, 9),
+                            ChannelRange("gobo 1", ChannelType.GOBO_WHEEL, 10, 19),
+                        ],
+                    ),
+                ],
+            )
+        ],
+    )
+    app = _make_app()
+    pm = app.lightshow.patch
+    dev = pm.patch_device(4, fdef, 1, 1, label="Diablo 4")
+
+    # Cue 110 state: frost=1.0, gobo_index/speed=0.75 (DMX 191, inside Rot [128-255])
+    dev.apply_device_parameter("frost", 1.0)
+    dev.apply_device_parameter("gobo_index/speed", 0.75)
+    dev.apply_device_parameter("gobo_wheel", 0.0)
+    starts = _capture_device_states(pm)
+
+    # Halfway through a 40s fade: frost fades smoothly, gobo speed stays in Rot & fades,
+    # while discrete gobo_wheel snaps immediately.
+    _interpolate_device_states(
+        pm,
+        starts,
+        {4: {"frost": 0.0, "gobo_index/speed": 0.95, "gobo_wheel": 0.06}},
+        factor=0.5,
+    )
+    frost_ch = dev.get_channel(ChannelType.FROST)
+    assert frost_ch is not None
+    assert 120 <= frost_ch.value <= 135
+    rot_norm = dev.get_channel_normalized_by_label("Gobo_Index/Speed")
+    assert rot_norm == pytest.approx(0.85, abs=0.02)
+    gobo_ch = dev.get_channel(ChannelType.GOBO_WHEEL)
+    assert gobo_ch is not None
+    assert gobo_ch.value == round(0.06 * 255)
+
+    # Crossing between distinct ranges (Index [0-127] -> Rot [128-255]) still snaps
+    dev.apply_device_parameter("gobo_index/speed", 0.25)
+    starts2 = _capture_device_states(pm)
+    _interpolate_device_states(pm, starts2, {4: {"gobo_index/speed": 0.85}}, factor=0.1)
+    assert dev.get_channel_normalized_by_label("Gobo_Index/Speed") == pytest.approx(
+        0.85, abs=0.01
+    )
+
+
+def test_sync_resolved_effects_respects_per_channel_discrete_time() -> None:
+    """Stopping an effect uses per-channel channel_time (e.g. 0s cut) over cue time."""
+    from types import SimpleNamespace
+
+    from olc.show.channel_time import ChannelTime
+    from olc.show.sequence_threads import _sync_resolved_effects
+
+    stop_calls: list[dict[str, object]] = []
+
+    class FakeEffectsEngine:
+        def get_active_instances(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(effect_number=11.0, channels=[1, 2, 3])]
+
+        def stop_effect(self, **kwargs: object) -> None:
+            stop_calls.append(kwargs)
+
+        def start_effect(self, *_a: object, **_kw: object) -> None:
+            pass
+
+    fake_app = typing.cast(
+        typing.Any, SimpleNamespace(effects_engine=FakeEffectsEngine(), live_state=None)
+    )
+    resolved = SimpleNamespace(effect_refs={})
+    ch_times = {
+        1: ChannelTime(delay=0.0, time=0.0),
+        2: ChannelTime(delay=0.0, time=0.0),
+        3: ChannelTime(delay=0.0, time=0.0),
+    }
+    _sync_resolved_effects(
+        fake_app,
+        resolved,
+        fade_time=40.0,
+        fade_out_time=40.0,
+        channel_time=ch_times,
+        clear_live_state=True,
+    )
+    assert len(stop_calls) == 1
+    assert stop_calls[0]["fade_out"] == 0.0

@@ -329,12 +329,16 @@ def _sync_resolved_effects(  # pylint: disable=too-many-locals,too-many-branches
     resolved: typing.Any,  # noqa: ANN401
     *,
     fade_time: float = 0.0,
+    fade_out_time: Optional[float] = None,
+    channel_time: Optional[dict[int, typing.Any]] = None,
     clear_live_state: bool = True,
 ) -> None:
     """Synchronize the EffectsEngine with resolved cue effect_refs.
 
     Ensures phase continuity across tracked cues and applies Fade-by-Size over
-    *fade_time* seconds when effects start or stop during a cue transition.
+    *fade_time* seconds when effects start, and per-channel discrete
+    *channel_time* (falling back to *fade_out_time* / *fade_time*) when effects
+    stop during a cue transition.
     """
     if app is None:
         return
@@ -383,6 +387,7 @@ def _sync_resolved_effects(  # pylint: disable=too-many-locals,too-many-branches
         target_channels_by_fx.setdefault(fx_id, set()).add(ch)
 
     # Stop any running effects (or channels) not present in target resolved state
+    default_out = fade_time if fade_out_time is None else max(0.0, float(fade_out_time))
     if hasattr(eff_eng, "get_active_instances"):
         for inst in eff_eng.get_active_instances():
             fx_id = float(inst.effect_number)
@@ -391,10 +396,21 @@ def _sync_resolved_effects(  # pylint: disable=too-many-locals,too-many-branches
             )
             drop_channels = [ch for ch in inst.channels if ch not in keep_set]
             if drop_channels:
-                if len(drop_channels) == len(inst.channels):
-                    eff_eng.stop_effect(effect_number=fx_id, fade_out=fade_time)
+                by_fade: dict[float, list[int]] = {}
+                for ch in drop_channels:
+                    ct = channel_time.get(ch) if channel_time else None
+                    ch_out = (
+                        max(0.0, float(ct.time))
+                        if ct is not None and hasattr(ct, "time")
+                        else default_out
+                    )
+                    by_fade.setdefault(ch_out, []).append(ch)
+                if len(by_fade) == 1 and len(drop_channels) == len(inst.channels):
+                    only_fade = next(iter(by_fade))
+                    eff_eng.stop_effect(effect_number=fx_id, fade_out=only_fade)
                 else:
-                    eff_eng.stop_effect(channels=drop_channels, fade_out=fade_time)
+                    for ch_out, chs in by_fade.items():
+                        eff_eng.stop_effect(channels=chs, fade_out=ch_out)
 
     # Start or update target resolved effects (preserving phase when already active)
     for fx_id, (indexed_channels, first_spec) in grouped.items():
@@ -552,8 +568,20 @@ def _parse_rgb_norm(value: typing.Any) -> Optional[tuple[float, float, float]]: 
     return None
 
 
-def _is_continuous_norm_param(dev: typing.Any, p_lower: str) -> bool:  # noqa: ANN401
-    """Return True if *p_lower* is continuous (not a discrete multi-range wheel)."""
+def _is_continuous_norm_param(
+    dev: typing.Any,  # noqa: ANN401
+    p_lower: str,
+    s_norm: Optional[float] = None,
+    t_norm: Optional[float] = None,
+) -> bool:
+    """Return True if *p_lower* should fade continuously rather than snap.
+
+    Single-range channels (e.g. ``frost`` with a ``[0-255]`` range) always fade
+    continuously. Multi-range channels (e.g. ``Gobo_Index/Speed`` with
+    ``Index [0-127]`` and ``Rot [128-255]``) fade continuously when start and
+    target stay inside the same wide range (width >= 16 DMX), and snap when
+    crossing between distinct ranges/modes.
+    """
     if p_lower in ("gobo_wheel", "gobo", "gobo_select_2", "color_wheel"):
         return False
     ch = None
@@ -572,7 +600,19 @@ def _is_continuous_norm_param(dev: typing.Any, p_lower: str) -> bool:  # noqa: A
             if isinstance(res, tuple) and res:
                 ch = res[0]
     ranges = getattr(ch, "ranges", None) if ch is not None else None
-    return not (isinstance(ranges, list) and ranges)
+    if not (isinstance(ranges, list) and ranges):
+        return True
+    if len(ranges) == 1:
+        return True
+    if s_norm is not None and t_norm is not None:
+        s_dmx = round(max(0.0, min(1.0, float(s_norm))) * 255.0)
+        t_dmx = round(max(0.0, min(1.0, float(t_norm))) * 255.0)
+        for rng in ranges:
+            vmin = int(getattr(rng, "value_min", 0))
+            vmax = int(getattr(rng, "value_max", 255))
+            if vmin <= s_dmx <= vmax and vmin <= t_dmx <= vmax:
+                return (vmax - vmin) >= 16
+    return False
 
 
 def _build_fade_target_device_values(
@@ -714,14 +754,27 @@ def _interpolate_device_states(  # pylint: disable=too-many-locals, too-many-arg
                     )
                 else:
                     dev.apply_device_parameter(p_lower, target_val)
-            elif (
+            elif isinstance(target_val, (int, float)) and (
                 p_lower in norm_emitter_names
                 or (
                     isinstance(start_norm, dict)
                     and p_lower in start_norm
-                    and _is_continuous_norm_param(dev, p_lower)
+                    and _is_continuous_norm_param(
+                        dev,
+                        p_lower,
+                        float(start_norm[p_lower]),
+                        max(
+                            0.0,
+                            min(
+                                1.0,
+                                float(target_val) / 255.0
+                                if float(target_val) > 1.0
+                                else float(target_val),
+                            ),
+                        ),
+                    )
                 )
-            ) and isinstance(target_val, (int, float)):
+            ):
                 t_norm = float(target_val)
                 if t_norm > 1.0:
                     t_norm /= 255.0
@@ -954,10 +1007,22 @@ class ThreadGo(threading.Thread):
                 if self.override_time is not None
                 else float(step.time_in)
             )
+            fade_out_s = (
+                self.override_time
+                if self.override_time is not None
+                else float(step.time_out)
+            )
+            ch_times = (
+                None
+                if self.override_time is not None
+                else getattr(step, "channel_time", None)
+            )
             _sync_resolved_effects(
                 self.app,
                 resolved,
                 fade_time=max(0.0, fade_s),
+                fade_out_time=max(0.0, fade_out_s),
+                channel_time=ch_times,
                 clear_live_state=True,
             )
 

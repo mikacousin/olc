@@ -269,23 +269,72 @@ fn eval_shutter_strobe(
     }
 }
 
-fn eval_bipolar_spin(norm: f32, lo: f32, hi: f32, time_sec: f32) -> f32 {
-    let mid = (lo + hi) * 0.5;
-    let half = ((hi - lo) * 0.5).max(1e-4);
-    let rel = ((norm - mid) / half).clamp(-1.0, 1.0);
-    if rel.abs() < STOP_DEADZONE {
-        0.0
-    } else {
-        time_sec * rel * MAX_GOBO_ROT_RAD_PER_SEC
+#[derive(Debug, Clone, Copy)]
+enum WheelRotation {
+    /// Fixed angular index in radians.
+    Index(f32),
+    /// Continuous angular velocity in rad/s (0.0 = stopped, holds current angle).
+    SpinRadPerSec(f32),
+}
+
+/// Tracks integrated gobo wheel angles across frames so changing rotation speed
+/// during a cue fade accelerates/decelerates smoothly instead of jumping by `t * dω/dt`.
+#[derive(Debug, Default)]
+pub struct GoboPhaseTracker {
+    last_time_sec: Option<f32>,
+    angles: std::collections::HashMap<(String, u8), f32>,
+}
+
+impl GoboPhaseTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn begin_frame(&mut self, time_sec: f32) -> f32 {
+        let dt = match self.last_time_sec {
+            Some(prev) if time_sec >= prev => (time_sec - prev).clamp(0.0, 0.25),
+            _ => 0.0,
+        };
+        self.last_time_sec = Some(time_sec);
+        dt
+    }
+
+    fn step(&mut self, fixture_id: &str, wheel_num: u8, rot: WheelRotation, dt: f32) -> f32 {
+        let key = (fixture_id.to_string(), wheel_num);
+        match rot {
+            WheelRotation::Index(rad) => {
+                self.angles.insert(key, rad);
+                rad
+            }
+            WheelRotation::SpinRadPerSec(omega) => {
+                let entry = self.angles.entry(key).or_insert(0.0);
+                if omega.abs() > 1e-6 {
+                    *entry = (*entry + dt * omega).rem_euclid(std::f32::consts::TAU);
+                }
+                *entry
+            }
+        }
     }
 }
 
-fn eval_wheel_rotation(
+fn eval_bipolar_spin_omega(norm: f32, lo: f32, hi: f32) -> f32 {
+    let mid = (lo + hi) * 0.5;
+    let half = ((hi - lo) * 0.5).max(1e-4);
+    let rel = ((norm - mid) / half).clamp(-1.0, 1.0);
+    let mag = rel.abs();
+    if mag < STOP_DEADZONE {
+        0.0
+    } else {
+        let smooth = (mag - STOP_DEADZONE) / (1.0 - STOP_DEADZONE);
+        rel.signum() * smooth * MAX_GOBO_ROT_RAD_PER_SEC
+    }
+}
+
+fn eval_wheel_rotation_cmd(
     f: &Fixture,
     wheel_num: u8,
-    time_sec: f32,
     get_universe: &impl Fn(u16) -> Option<DmxFrame>,
-) -> f32 {
+) -> WheelRotation {
     let mut matched_coarse: Option<&DmxChannel> = None;
     let mut matched_fine: Option<&DmxChannel> = None;
     for c in &f.channels {
@@ -305,7 +354,7 @@ fn eval_wheel_rotation(
     }
     let iter = matched_coarse.into_iter().chain(matched_fine);
     let Some((norm, _)) = read_channel_norm(iter, get_universe) else {
-        return 0.0;
+        return WheelRotation::Index(0.0);
     };
 
     if let Some(coarse) = matched_coarse {
@@ -317,36 +366,57 @@ fn eval_wheel_rotation(
                 let hi = r.max as f32 / 255.0;
                 let span = (hi - lo).max(1e-4);
                 if low.contains("stop") || low.contains("no rot") {
-                    return 0.0;
+                    return WheelRotation::SpinRadPerSec(0.0);
                 }
                 if (low.contains("index") || low.contains("pos"))
                     && !low.contains("rot")
                     && !low.contains("spin")
                     && !low.contains("cw")
                 {
-                    return ((norm - lo) / span).clamp(0.0, 1.0) * std::f32::consts::TAU;
+                    return WheelRotation::Index(
+                        ((norm - lo) / span).clamp(0.0, 1.0) * std::f32::consts::TAU,
+                    );
                 }
                 if low.contains("ccw") || low.contains("counter") {
-                    return time_sec
-                        * ((norm - lo) / span).clamp(0.0, 1.0)
-                        * MAX_GOBO_ROT_RAD_PER_SEC;
+                    return WheelRotation::SpinRadPerSec(
+                        ((norm - lo) / span).clamp(0.0, 1.0) * MAX_GOBO_ROT_RAD_PER_SEC,
+                    );
                 }
                 if low.contains("cw") {
-                    return -time_sec
-                        * ((hi - norm) / span).clamp(0.0, 1.0)
-                        * MAX_GOBO_ROT_RAD_PER_SEC;
+                    return WheelRotation::SpinRadPerSec(
+                        -((hi - norm) / span).clamp(0.0, 1.0) * MAX_GOBO_ROT_RAD_PER_SEC,
+                    );
                 }
                 if low.contains("rot") || low.contains("spin") {
-                    return eval_bipolar_spin(norm, lo, hi, time_sec);
+                    return WheelRotation::SpinRadPerSec(eval_bipolar_spin_omega(norm, lo, hi));
                 }
             }
         }
     }
 
     if norm >= 0.5 {
-        eval_bipolar_spin(norm, 0.5, 1.0, time_sec)
+        WheelRotation::SpinRadPerSec(eval_bipolar_spin_omega(norm, 0.5, 1.0))
     } else {
-        (norm / 0.5) * std::f32::consts::TAU
+        WheelRotation::Index((norm / 0.5) * std::f32::consts::TAU)
+    }
+}
+
+fn resolve_wheel_angle(
+    f: &Fixture,
+    wheel_num: u8,
+    time_sec: f32,
+    dt: f32,
+    tracker: Option<&mut GoboPhaseTracker>,
+    get_universe: &impl Fn(u16) -> Option<DmxFrame>,
+) -> f32 {
+    let cmd = eval_wheel_rotation_cmd(f, wheel_num, get_universe);
+    if let Some(tr) = tracker {
+        tr.step(&f.id, wheel_num, cmd, dt)
+    } else {
+        match cmd {
+            WheelRotation::Index(rad) => rad,
+            WheelRotation::SpinRadPerSec(omega) => time_sec * omega,
+        }
     }
 }
 
@@ -357,22 +427,37 @@ fn is_slot_open(gobo_id: &str, slot_index: usize) -> bool {
     !gobo_id.contains(':') && crate::gobo::resolve_builtin_index(gobo_id, slot_index) == 0
 }
 
-/// Evaluate all patched fixtures using the latest received DMX frames.
+/// Evaluate all patched fixtures using the latest received DMX frames (stateless).
 pub fn evaluate_fixtures(
     patch: &Patch,
     time_sec: f32,
     get_universe: impl Fn(u16) -> Option<DmxFrame>,
 ) -> Vec<ResolvedFixture> {
+    evaluate_fixtures_with_state(patch, time_sec, None, get_universe)
+}
+
+/// Evaluate all patched fixtures with stateful incremental gobo phase integration.
+pub fn evaluate_fixtures_with_state(
+    patch: &Patch,
+    time_sec: f32,
+    mut tracker: Option<&mut GoboPhaseTracker>,
+    get_universe: impl Fn(u16) -> Option<DmxFrame>,
+) -> Vec<ResolvedFixture> {
+    let dt = tracker
+        .as_deref_mut()
+        .map_or(0.0, |tr| tr.begin_frame(time_sec));
     patch
         .fixtures
         .iter()
-        .map(|f| evaluate_one(f, time_sec, &get_universe))
+        .map(|f| evaluate_one(f, time_sec, dt, tracker.as_deref_mut(), &get_universe))
         .collect()
 }
 
 fn evaluate_one(
     f: &Fixture,
     time_sec: f32,
+    dt: f32,
+    mut tracker: Option<&mut GoboPhaseTracker>,
     get_universe: &impl Fn(u16) -> Option<DmxFrame>,
 ) -> ResolvedFixture {
     // 1. Intensity (supports multi-output dimmers: max of intensity channels)
@@ -513,7 +598,14 @@ fn evaluate_one(
                         range.label.clone()
                     };
                     if !is_slot_open(&gid, slot_idx) && engaged_count < 2 {
-                        let rot_rad = eval_wheel_rotation(f, wheel_num, time_sec, get_universe);
+                        let rot_rad = resolve_wheel_angle(
+                            f,
+                            wheel_num,
+                            time_sec,
+                            dt,
+                            tracker.as_deref_mut(),
+                            get_universe,
+                        );
                         gobos[engaged_count] = GoboWheelState {
                             gobo_id: gid,
                             slot_index: slot_idx,
@@ -526,7 +618,7 @@ fn evaluate_one(
         }
     }
     if engaged_count == 0 {
-        let rot0 = eval_wheel_rotation(f, 1, time_sec, get_universe);
+        let rot0 = resolve_wheel_angle(f, 1, time_sec, dt, tracker.as_deref_mut(), get_universe);
         gobos[0] = GoboWheelState {
             gobo_id: f.static_gobo.clone(),
             slot_index: 0,
@@ -1132,6 +1224,34 @@ mod tests {
         assert!(ccw_rot > 0.5);
         assert!(cw_rot < -0.5);
         assert!((ccw_rot + cw_rot).abs() < 0.5);
+
+        // 4. Incremental GoboPhaseTracker must NOT jump by `t * dω/dt` when speed ramps at t=1000s
+        let mut tracker = GoboPhaseTracker::new();
+        set_u16(&mut frame, 50200); // Slow CCW
+        let a0 = evaluate_fixtures_with_state(&patch, 1000.0, Some(&mut tracker), |u| {
+            (u == 1).then_some(frame)
+        })[0]
+            .gobos[0]
+            .rot_rad;
+        set_u16(&mut frame, 52000); // Faster CCW 50ms later
+        let a1 = evaluate_fixtures_with_state(&patch, 1000.05, Some(&mut tracker), |u| {
+            (u == 1).then_some(frame)
+        })[0]
+            .gobos[0]
+            .rot_rad;
+        let delta = (a1 - a0).abs();
+        assert!(
+            delta < 0.25,
+            "angle jumped wildly during speed ramp at t=1000s: delta={delta}"
+        );
+        // Entering stop deadzone holds current angle instead of snapping back to 0
+        set_u16(&mut frame, 49152);
+        let a_stop = evaluate_fixtures_with_state(&patch, 1000.10, Some(&mut tracker), |u| {
+            (u == 1).then_some(frame)
+        })[0]
+            .gobos[0]
+            .rot_rad;
+        assert!((a_stop - a1).abs() < 1e-5);
     }
 
     #[test]

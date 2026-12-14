@@ -928,7 +928,8 @@ class TrackingEngine:
     ) -> tuple[Optional[int], dict[str, Any], dict[str, Any]]:
         """Find future MIB turn-on step, LTP values, and defining Cue per parameter.
 
-        Stops immediately if a Block Cue or a Cue 0 sentinel is encountered.
+        Stops immediately if a Cue 0 sentinel is encountered. Block cues do NOT
+        prevent Auto-Mark / MIB pre-positioning (matching ETC Eos / GrandMA).
         Excludes any parameter whose family has explicit timing on its move step
         or on the turn-on step.
         """
@@ -938,7 +939,7 @@ class TrackingEngine:
             cue = future_step.cue
             if cue is None:
                 continue
-            if getattr(cue, "number", 0) == 0 or getattr(cue, "is_block", False):
+            if getattr(cue, "number", 0) == 0:
                 break
 
             dev_dict = (

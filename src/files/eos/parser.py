@@ -635,10 +635,22 @@ def _extract_ms_time(
     return t_sec, d_sec
 
 
-def _parse_cue_discrete_times(cue24: object) -> dict[int, dict[str, float]]:
-    """Extract per-channel discrete fade/delay times from ``cue[24]``."""
+def _parse_cue_discrete_times(
+    cue24: object,
+    cue23: object = None,
+) -> dict[int, dict[str, float]]:
+    """Extract per-channel discrete fade/delay times from ``cue[24]``.
+
+    In real ETC Eos ``showdat.dat`` files, ``cue[24]`` frequently mirrors
+    ``cue[23]`` (effect-channel assignments encoded as
+    ``["OBJ", 0, ["OBJ", 0, effect_num * 10000]]`` with ``len == 3``, and ``0``
+    for stop-effect). Those 3-element effect entries must never be mistaken for
+    discrete fade times (which carry both fade and delay fields, ``len >= 4``).
+    """
     result: dict[int, dict[str, float]] = {}
     if not isinstance(cue24, list):
+        return result
+    if cue23 is not None and cue24 == cue23:
         return result
     for channels, ch_obj in _iter_eos_channel_blocks(cue24):
         chosen: tuple[float, float] | None = None
@@ -654,11 +666,10 @@ def _parse_cue_discrete_times(cue24: object) -> dict[int, dict[str, float]]:
             ):
                 break
             t_obj = ch_obj[i + 1]
-            if isinstance(tok, int) and isinstance(t_obj, list):
+            if isinstance(tok, int) and isinstance(t_obj, list) and len(t_obj) >= 4:
                 t_ms = (
                     t_obj[2][2]
-                    if len(t_obj) > 2
-                    and isinstance(t_obj[2], list)
+                    if isinstance(t_obj[2], list)
                     and len(t_obj[2]) > 2
                     and isinstance(t_obj[2][2], (int, float))
                     else None
@@ -666,8 +677,7 @@ def _parse_cue_discrete_times(cue24: object) -> dict[int, dict[str, float]]:
                 if t_ms is not None:
                     d_ms = (
                         t_obj[3][2]
-                        if len(t_obj) > 3
-                        and isinstance(t_obj[3], list)
+                        if isinstance(t_obj[3], list)
                         and len(t_obj[3]) > 2
                         and isinstance(t_obj[3][2], (int, float))
                         else 0.0
@@ -1547,7 +1557,7 @@ class Esf3dParser:
                     for ch, pnum in ch_parts.items():
                         if pnum in part_timings:
                             ch_times[ch] = dict(part_timings[pnum])
-                discrete_times = _parse_cue_discrete_times(item[24])
+                discrete_times = _parse_cue_discrete_times(item[24], item[23])
                 if discrete_times:
                     ch_times.update(discrete_times)
                 if ch_times:

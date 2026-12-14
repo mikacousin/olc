@@ -41,7 +41,7 @@ use viz_export::{
     ExportScale, FocusNotesGroupBy, FocusNotesOptions, GelCutListMode, TitleBlock,
 };
 use viz_render::camera::{ray_plane_z, OrbitCamera};
-use viz_render::dmx_eval::evaluate_fixtures;
+use viz_render::dmx_eval::{evaluate_fixtures, evaluate_fixtures_with_state, GoboPhaseTracker};
 use viz_render::math::project_world_to_screen;
 use viz_render::mesh::clip_polygon_half_plane;
 use viz_render::{paint_callback, RenderScene};
@@ -320,6 +320,7 @@ struct VizApp {
     last_patch_version: u64,
     last_cmd_sent: Instant,
     start_time: Instant,
+    gobo_phase: GoboPhaseTracker,
     focus_preview: Vec<(String, [f32; 3])>,
 }
 
@@ -429,6 +430,7 @@ impl VizApp {
             last_patch_version: 0,
             last_cmd_sent: now - Duration::from_secs(1),
             start_time: now,
+            gobo_phase: GoboPhaseTracker::new(),
             focus_preview: Vec::new(),
         }
     }

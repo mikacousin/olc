@@ -2467,3 +2467,48 @@ def test_eos_build_fixture_sanitizes_overlapping_ranges() -> None:
         ("Effect 1", 0, 4),
         ("Effect 2", 5, 9),
     ]
+
+
+def test_eos_cue24_effect_channel_table_not_parsed_as_discrete_times() -> None:
+    """EOS `cue[24]` effect-channel entries (`len == 3` or mirroring `cue[23]`)
+    must never be parsed as discrete channel fade times."""
+    from olc.files.eos.parser import _parse_cue_discrete_times
+
+    # Real EOS showdat cue[24] stopping Effect 7 on channels 21..26 (t_obj len == 3)
+    eff_stop_table = [
+        "OBJ",
+        0,
+        6,
+        21,
+        0,
+        ["OBJ", 0, 1, 1, ["OBJ", 0, ["OBJ", 0, 0]], 0, ["OBJ", 1, 21, 0, 0]],
+        5,
+        22,
+        23,
+        24,
+        25,
+        26,
+        ["OBJ", 0, 0],
+    ]
+    assert _parse_cue_discrete_times(eff_stop_table) == {}
+    assert _parse_cue_discrete_times(eff_stop_table, eff_stop_table) == {}
+
+    # Real discrete time entry carries both fade and delay (`len == 4`)
+    real_discrete = [
+        "OBJ",
+        0,
+        1,
+        4,
+        0,
+        [
+            "OBJ",
+            0,
+            1,
+            1,
+            ["OBJ", 0, ["OBJ", 0, 12000], ["OBJ", 0, 1000]],
+            0,
+            ["OBJ", 1, 4, 0, 0],
+        ],
+        0,
+    ]
+    assert _parse_cue_discrete_times(real_discrete) == {4: {"delay": 1.0, "time": 12.0}}
