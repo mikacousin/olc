@@ -903,6 +903,7 @@ class ChannelsTableView(Gtk.ScrolledWindow):
                 mgr.execute_action(SelectAddAction, ch)
         else:
             mgr.execute_action(SelectActiveAction, ch)
+        self.channels_view.sync_click_selection_to_commandline()
         return True
 
     def _on_selection_changed(self, selection: Gtk.TreeSelection) -> None:
@@ -931,3 +932,4 @@ class ChannelsTableView(Gtk.ScrolledWindow):
                 mgr.notify_changed()
         finally:
             self._updating_selection = False
+        self.channels_view.sync_click_selection_to_commandline()

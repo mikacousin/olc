@@ -19,6 +19,10 @@ from typing import Any, Callable, Iterable, Optional
 
 from gi.repository import Gdk, GLib, Gtk
 
+from olc.core.commandline import (
+    format_channels_for_commandline,
+    is_commandline_pure_selection,
+)
 from olc.core.selection import (
     SelectActiveAction,
     SelectAddAction,
@@ -640,6 +644,20 @@ class ChannelsView(Gtk.Box):
                 self.table_view.sync_selection(selected_channels)
         finally:
             self.updating_selection = False
+
+    def sync_click_selection_to_commandline(self) -> None:
+        """Mirror GUI channel click selection to core selection and command line."""
+        selected = list(self.selection_manager.selected_channels)
+        if self.app and getattr(self.app, "core", None) is not None:
+            core = self.app.core
+            if core.live_selection is not self.selection_manager:
+                core.live_selection.selected_channels = list(selected)
+                core.live_selection.last_selected_channel = (
+                    selected[-1] if selected else None
+                )
+            curr = core.commandline.get_string()
+            if is_commandline_pure_selection(curr):
+                core.commandline.set_string(format_channels_for_commandline(selected))
 
     def filter_channels(self, child: Gtk.FlowBoxChild, _user_data: object) -> bool:
         """Display channels

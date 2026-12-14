@@ -121,6 +121,7 @@ class CueBridgeHandler(BaseEventBridgeHandler):
                 sequences_tab = typing.cast(
                     "SequenceTab", self.app.tabs.tabs["sequences"]
                 )
+                sequences_tab.refresh_cue_row_in_place(sequence, number)
                 sequences_tab.channels_view.invalidate_all_snapshots()
                 sequences_tab.channels_view.update()
             if self.app.tabs.tabs.get("channel_time") is not None:

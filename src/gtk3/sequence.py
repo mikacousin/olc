@@ -608,6 +608,36 @@ class SequenceTab(Gtk.Grid):
         if self.window is not None and hasattr(self.window, "sync_edit_context"):
             self.window.sync_edit_context()
 
+    def refresh_cue_row_in_place(self, sequence_id: int, cue_number: float) -> None:
+        """Update a single cue row's metadata cells in-place without rebuilding."""
+        seq = self.get_selected_sequence()
+        if seq is None or int(seq.index) != int(sequence_id):
+            return
+        step_idx = next(
+            (
+                idx
+                for idx, s in enumerate(seq.steps)
+                if idx >= 1 and s.cue is not None and s.cue.number == cue_number
+            ),
+            None,
+        )
+        if step_idx is None:
+            return
+        row_idx = step_idx - 1
+        if row_idx < 0 or row_idx >= len(self.liststore2):
+            return
+        step_obj = seq.steps[step_idx]
+        cue = step_obj.cue
+        row_iter = self.liststore2.get_iter(Gtk.TreePath.new_from_indices([row_idx]))
+        fx_text, fx_color = self._format_step_fx_status(seq, step_idx)
+        self.liststore2[row_iter][12] = fx_text
+        self.liststore2[row_iter][13] = fx_color or ""
+        self.liststore2[row_iter][14] = fx_color is not None
+        self.liststore2[row_iter][15] = self._format_cue_flags(cue)
+        self.liststore2[row_iter][16] = time_to_string(step_obj.total_time)
+        self.liststore2[row_iter][18] = cue.notes if cue is not None else ""
+        self._sync_flag_buttons()
+
     def get_selected_sequence(self) -> Optional[Sequence]:
         """Get selected sequence
 

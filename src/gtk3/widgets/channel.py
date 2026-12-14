@@ -200,6 +200,7 @@ class ChannelWidget(Gtk.DrawingArea):
             )
         else:
             channels_view.selection_manager.execute_action(SelectAddAction, channel_num)
+        channels_view.sync_click_selection_to_commandline()
 
     def get_base_dimensions(self) -> tuple[int, int]:
         """Return base (width, height) in unscaled pixels for the active format."""

@@ -78,6 +78,59 @@ def trailing_patch_keyword(text: str) -> str | None:
     return None
 
 
+_PURE_SELECTION_RE = re.compile(
+    r"^\s*(?:(?:CHANNEL|CHAN)\s+)?\d+(?:\s*(?:THRU|\+|-)\s*\d+)*\s*$",
+    re.IGNORECASE,
+)
+
+
+def is_commandline_pure_selection(text: str) -> bool:
+    """Return True if *text* is empty or a pure channel selection expression."""
+    stripped = text.strip()
+    if not stripped:
+        return True
+    return bool(_PURE_SELECTION_RE.match(stripped))
+
+
+def format_channels_for_commandline(channels: typing.Sequence[int]) -> str:
+    """Format selected 1-based channel numbers into a compact CLI selection.
+
+    Examples:
+        [] -> ""
+        [5] -> "CHANNEL 5 "
+        [1, 2] -> "CHANNEL 1 + 2 "
+        [1, 2, 3, 4] -> "CHANNEL 1 THRU 4 "
+        [1, 2, 3, 7] -> "CHANNEL 1 THRU 3 + 7 "
+    """
+    unique = sorted({int(ch) for ch in channels if int(ch) > 0})
+    if not unique:
+        return ""
+
+    parts: list[str] = []
+    start = unique[0]
+    end = unique[0]
+    for ch in unique[1:]:
+        if ch == end + 1:
+            end = ch
+        else:
+            if end - start >= 2:
+                parts.append(f"{start} THRU {end}")
+            elif end == start + 1:
+                parts.append(f"{start} + {end}")
+            else:
+                parts.append(str(start))
+            start = ch
+            end = ch
+    if end - start >= 2:
+        parts.append(f"{start} THRU {end}")
+    elif end == start + 1:
+        parts.append(f"{start} + {end}")
+    else:
+        parts.append(str(start))
+
+    return f"CHANNEL {' + '.join(parts)} "
+
+
 def toggle_patch_keyword(core: CoreApplication) -> None:
     """Toggle trailing PATCH <-> UNPATCH keyword, or append PATCH."""
     curr = core.commandline.get_string()

@@ -1514,3 +1514,24 @@ def test_executor_blind_edit_context_and_targeted_commands() -> None:
     assert EditContext(
         mode="blind_cue", sequence_id=1, step_index=1, cue_number=12.0
     ).format_badge() == ("Blind · Seq 1 Cue 12", "#4FC3F7")
+
+
+def test_commandline_click_selection_formatting_and_guard() -> None:
+    """Verify compact CLI channel formatting and pure-selection overwrite guard."""
+    from olc.core.commandline import (
+        format_channels_for_commandline,
+        is_commandline_pure_selection,
+    )
+
+    assert format_channels_for_commandline([]) == ""
+    assert format_channels_for_commandline([5]) == "CHANNEL 5 "
+    assert format_channels_for_commandline([2, 1]) == "CHANNEL 1 + 2 "
+    assert format_channels_for_commandline([1, 2, 3, 4]) == "CHANNEL 1 THRU 4 "
+    assert format_channels_for_commandline([7, 1, 2, 3]) == "CHANNEL 1 THRU 3 + 7 "
+
+    assert is_commandline_pure_selection("") is True
+    assert is_commandline_pure_selection("CHANNEL 1 THRU 4 + 7 ") is True
+    assert is_commandline_pure_selection("1 THRU 4") is True
+    assert is_commandline_pure_selection("1 AT 50") is False
+    assert is_commandline_pure_selection("RECORD CUE 5") is False
+    assert is_commandline_pure_selection("CUE 12 LABEL Face") is False
