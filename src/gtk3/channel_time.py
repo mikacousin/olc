@@ -18,12 +18,22 @@ import typing
 
 from gi.repository import Gdk, Gtk
 
+from olc.core.channel_snapshot import build_step_channel_snapshot
+from olc.core.tracking import (
+    TrackingEngine,
+    classify_channel_tracking_state,
+    get_tracking_color,
+)
+from olc.define import MAX_CHANNELS, string_to_time, time_to_string
 from olc.gtk3.widgets.channels_view import VIEW_MODES, ChannelsView
+from olc.show.channel_time import format_channel_ranges
 
 if typing.TYPE_CHECKING:
     from gi.repository import Gio
 
+    from olc.core.channel_snapshot import ChannelDisplaySnapshot
     from olc.core.commandline import CoreCommandLine
+    from olc.core.tracking import ResolvedState
     from olc.gtk3.application import Application
     from olc.gtk3.sequence import SequenceTab
     from olc.gtk3.tabs_manager import Tabs
@@ -73,17 +83,75 @@ class ChanneltimeTab(Gtk.Paned):
         self.set_position(300)
 
         self.channels_view = CTChannelsView(app=self.app)
+        self.channels_view.ct_tab = self
         self.add1(self.channels_view)
+
+        self.step = self.sequence.steps[int(position)]
+
+        # Bottom split: Cue Parts editor (left) + Discrete Channel Times (right)
+        self.bottom_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        self.bottom_paned.set_position(520)
+
+        parts_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        parts_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        parts_lbl = Gtk.Label(label="Cue Parts")
+        parts_lbl.set_xalign(0.0)
+        parts_header.pack_start(parts_lbl, True, True, 4)
+
+        self.btn_add_part = Gtk.Button(label="+ Add Part")
+        self.btn_add_part.connect("clicked", self._on_add_part_clicked)
+        parts_header.pack_start(self.btn_add_part, False, False, 0)
+
+        self.btn_assign_part = Gtk.Button(label="Assign Selected")
+        self.btn_assign_part.connect("clicked", self._on_assign_part_clicked)
+        parts_header.pack_start(self.btn_assign_part, False, False, 0)
+
+        self.btn_delete_part = Gtk.Button(label="Delete Part")
+        self.btn_delete_part.connect("clicked", self._on_delete_part_clicked)
+        parts_header.pack_start(self.btn_delete_part, False, False, 0)
+        parts_box.pack_start(parts_header, False, False, 2)
+
+        # Columns: part_num, label, delay_in, time_in, delay_out, time_out, ch_summary
+        self.parts_liststore = Gtk.ListStore(int, str, str, str, str, str, str)
+        self.parts_treeview = Gtk.TreeView(model=self.parts_liststore)
+        self.parts_treeview.set_enable_search(False)
+        self.parts_treeview.connect("cursor-changed", self._on_part_cursor_changed)
+
+        part_cols: list[tuple[str, int, typing.Callable[..., None] | None]] = [
+            ("Part", 0, None),
+            ("Label", 1, self._on_part_label_edited),
+            ("Delay In", 2, self._on_part_delay_in_edited),
+            ("In", 3, self._on_part_time_in_edited),
+            ("Delay Out", 4, self._on_part_delay_out_edited),
+            ("Out", 5, self._on_part_time_out_edited),
+            ("Channels", 6, None),
+        ]
+        for title, col_idx, edit_cb in part_cols:
+            rend = Gtk.CellRendererText()
+            if edit_cb is not None:
+                rend.set_property("editable", True)
+                rend.connect("edited", edit_cb)
+            col = Gtk.TreeViewColumn(title, rend)
+            col.add_attribute(rend, "text", col_idx)
+            if col_idx in (1, 6):
+                col.set_resizable(True)
+                col.set_min_width(110)
+            self.parts_treeview.append_column(col)
+
+        parts_scroll = Gtk.ScrolledWindow()
+        parts_scroll.set_vexpand(True)
+        parts_scroll.set_hexpand(True)
+        parts_scroll.add(self.parts_treeview)
+        parts_box.pack_start(parts_scroll, True, True, 0)
+        self.repopulate_parts_liststore()
 
         self.scrolled2 = Gtk.ScrolledWindow()
         self.scrolled2.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scrolled2.set_vexpand(True)
         self.scrolled2.set_hexpand(True)
 
-        # List of Channels Times
+        # List of Discrete Channel Times
         self.liststore = Gtk.ListStore(int, str, str)
-
-        self.step = self.sequence.steps[int(position)]
         self.treeview = Gtk.TreeView(model=self.liststore)
         self.repopulate_liststore()
         self.treeview.set_enable_search(False)
@@ -102,13 +170,140 @@ class ChanneltimeTab(Gtk.Paned):
             self.treeview.append_column(column)
 
         self.scrolled2.add(self.treeview)
-
-        self.add2(self.scrolled2)
+        self.bottom_paned.add1(parts_box)
+        self.bottom_paned.add2(self.scrolled2)
+        self.add2(self.bottom_paned)
 
     def refresh(self) -> None:
         """Refresh display"""
-        self.liststore.clear()
+        self.repopulate_parts_liststore()
+        self.repopulate_liststore()
+        self.channels_view.invalidate_all_snapshots()
         self.channels_view.update()
+
+    def repopulate_parts_liststore(self) -> None:
+        """Clear and repopulate the Cue Parts table."""
+        self.parts_liststore.clear()
+        step_parts = getattr(self.step, "parts", None) or {}
+        for pnum in sorted(step_parts):
+            part = step_parts[pnum]
+            chs = sorted(part.channels)
+            ch_txt = (
+                f"{len(chs)} ch: {format_channel_ranges(chs, max_groups=4)}"
+                if chs
+                else ""
+            )
+            self.parts_liststore.append(
+                [
+                    pnum,
+                    part.label,
+                    time_to_string(part.delay_in),
+                    time_to_string(part.time_in),
+                    time_to_string(part.delay_out),
+                    time_to_string(part.time_out),
+                    ch_txt,
+                ]
+            )
+
+    def _get_selected_part_number(self) -> int | None:
+        path, _col = self.parts_treeview.get_cursor()
+        if not path:
+            return None
+        return int(self.parts_liststore[path][0])
+
+    def _on_part_cursor_changed(self, _treeview: Gtk.TreeView) -> None:
+        """Select the channels belonging to the clicked Part in the grid."""
+        pnum = self._get_selected_part_number()
+        if pnum is None:
+            return
+        part = (getattr(self.step, "parts", None) or {}).get(pnum)
+        if part is None:
+            return
+        self.channels_view.sync_selection_to_gui(sorted(part.channels))
+        self.channels_view.update()
+
+    def _on_add_part_clicked(self, _btn: Gtk.Button) -> None:
+        parts = getattr(self.step, "parts", None) or {}
+        next_p = 2
+        while next_p in parts and next_p < 20:
+            next_p += 1
+        self.app.core.action_registry.execute(
+            "step.part.create", self.sequence.index, int(self.position), next_p
+        )
+        self.repopulate_parts_liststore()
+        self.channels_view.invalidate_all_snapshots()
+        self.channels_view.update()
+        self._update_sequence_tab()
+        self._update_main_playback()
+
+    def _on_assign_part_clicked(self, _btn: Gtk.Button) -> None:
+        pnum = self._get_selected_part_number()
+        chs = self.channels_view.get_selected_channels()
+        if pnum is None or not chs:
+            return
+        self.app.core.action_registry.execute(
+            "step.part.assign_channels",
+            self.sequence.index,
+            int(self.position),
+            pnum,
+            chs,
+        )
+        self.repopulate_parts_liststore()
+        self.channels_view.invalidate_all_snapshots()
+        self.channels_view.update()
+        self._update_sequence_tab()
+        self._update_main_playback()
+
+    def _on_delete_part_clicked(self, _btn: Gtk.Button) -> None:
+        pnum = self._get_selected_part_number()
+        if pnum is None:
+            return
+        self.app.core.action_registry.execute(
+            "step.part.delete", self.sequence.index, int(self.position), pnum
+        )
+        self.repopulate_parts_liststore()
+        self.channels_view.invalidate_all_snapshots()
+        self.channels_view.update()
+        self._update_sequence_tab()
+        self._update_main_playback()
+
+    def _update_part_field(self, path: Gtk.TreePath, field: str, value: object) -> None:
+        pnum = int(self.parts_liststore[path][0])
+        self.app.core.action_registry.execute(
+            "step.part.update",
+            self.sequence.index,
+            int(self.position),
+            pnum,
+            **{field: value},
+        )
+        self.repopulate_parts_liststore()
+        self._update_sequence_tab()
+        self._update_main_playback()
+
+    def _on_part_label_edited(
+        self, _w: Gtk.CellRendererText, path: Gtk.TreePath, text: str
+    ) -> None:
+        self._update_part_field(path, "label", text)
+
+    def _on_part_delay_in_edited(
+        self, _w: Gtk.CellRendererText, path: Gtk.TreePath, text: str
+    ) -> None:
+        self._update_part_field(path, "delay_in", string_to_time(text))
+
+    def _on_part_time_in_edited(
+        self, _w: Gtk.CellRendererText, path: Gtk.TreePath, text: str
+    ) -> None:
+        self._update_part_field(path, "time_in", string_to_time(text))
+
+    def _on_part_delay_out_edited(
+        self, _w: Gtk.CellRendererText, path: Gtk.TreePath, text: str
+    ) -> None:
+        self._update_part_field(path, "delay_out", string_to_time(text))
+
+    def _on_part_time_out_edited(
+        self, _w: Gtk.CellRendererText, path: Gtk.TreePath, text: str
+    ) -> None:
+        self._update_part_field(path, "time_out", string_to_time(text))
 
     def repopulate_liststore(self) -> None:
         """Clear and repopulate the liststore data"""
@@ -297,10 +492,83 @@ class ChanneltimeTab(Gtk.Paned):
 
 
 class CTChannelsView(ChannelsView):
-    """Channels View"""
+    """Channels View isolated to the edited Step (Parts & Channel Times)."""
+
+    ct_tab: ChanneltimeTab | None
+    _cached_resolved_step: ResolvedState | None
+    _cached_prev_resolved: ResolvedState | None
+    _snapshot_step_key: tuple[float, int, bool, bool, int] | None
 
     def __init__(self, app: Application) -> None:
+        self.ct_tab = None
+        self._cached_resolved_step = None
+        self._cached_prev_resolved = None
+        self._snapshot_step_key = None
         super().__init__(app=app)
+
+    def _get_ct_tab(self) -> ChanneltimeTab | None:
+        if self.ct_tab is not None:
+            return self.ct_tab
+        if self.tabs and self.tabs.tabs.get("channel_time"):
+            return typing.cast(ChanneltimeTab, self.tabs.tabs["channel_time"])
+        return None
+
+    def _invalidate_step_cache(self) -> None:
+        self._snapshot_step_key = None
+        self._cached_resolved_step = None
+        self._cached_prev_resolved = None
+
+    def _refresh_resolved_step_cache(
+        self, seq: Sequence, step_idx: int
+    ) -> tuple[ResolvedState | None, ResolvedState | None]:
+        key = (
+            float(seq.index),
+            int(step_idx),
+            bool(getattr(seq, "tracking_mode", False)),
+            bool(getattr(seq, "mib_enabled", True)),
+            len(seq.steps),
+        )
+        if self._snapshot_step_key != key:
+            patch = getattr(self.lightshow, "patch", None)
+            tracking_mode = bool(getattr(seq, "tracking_mode", False))
+            self._cached_resolved_step = TrackingEngine.resolve_step_state(
+                seq, step_idx, tracking_mode=tracking_mode, patch=patch
+            )
+            if step_idx > 1:
+                self._cached_prev_resolved = TrackingEngine.resolve_step_state(
+                    seq, step_idx - 1, tracking_mode=tracking_mode, patch=patch
+                )
+            else:
+                self._cached_prev_resolved = None
+            self._snapshot_cache.clear()
+            self._snapshot_step_key = key
+        return self._cached_resolved_step, self._cached_prev_resolved
+
+    def get_channel_snapshot(self, channel: int) -> ChannelDisplaySnapshot | None:
+        """Build or retrieve an isolated snapshot for *channel* at the edited step."""
+        if self.lightshow is None or not 1 <= channel <= MAX_CHANNELS:
+            return None
+        tab = self._get_ct_tab()
+        if tab is None:
+            return None
+        seq = tab.sequence
+        step_idx = int(tab.position)
+        if step_idx < 0 or step_idx >= len(seq.steps):
+            return None
+        curr_res, prev_res = self._refresh_resolved_step_cache(seq, step_idx)
+        cached = self._snapshot_cache.get(channel)
+        if cached is not None:
+            return cached
+        snap = build_step_channel_snapshot(
+            self.lightshow,
+            seq,
+            step_idx,
+            channel,
+            resolved_step=curr_res,
+            prev_resolved=prev_res,
+        )
+        self._snapshot_cache[channel] = snap
+        return snap
 
     def wheel_level(self, step: int, direction: Gdk.ScrollDirection) -> None:
         """Change channels level with a wheel
@@ -319,13 +587,9 @@ class CTChannelsView(ChannelsView):
         """
 
     def filter_channels(self, child: Gtk.FlowBoxChild, _user_data: object) -> bool:
-        """Filter channels to display
-        Args:
-            child: Parent of Channel Widget
-        Returns:
-            True or False
-        """
-        if not self.tabs or not self.tabs.tabs["channel_time"]:
+        """Filter channels to display with accurate step/tracking levels."""
+        tab = self._get_ct_tab()
+        if tab is None:
             return False
         widget = child.get_child()
         if widget is None:
@@ -352,20 +616,34 @@ class CTChannelsView(ChannelsView):
             channel_widget.next_level = 0
             child.set_visible(False)
             return False
-        step = typing.cast(ChanneltimeTab, self.tabs.tabs["channel_time"]).step
+
+        seq = tab.sequence
+        step_idx = int(tab.position)
+        step = tab.step
         cue = step.cue
         channels = cue.channels if cue is not None else {}
-        path, _focus_column = typing.cast(
-            ChanneltimeTab, self.tabs.tabs["channel_time"]
-        ).treeview.get_cursor()
+
+        curr_res, prev_res = self._refresh_resolved_step_cache(seq, step_idx)
+        tracking_state, resolved_level = classify_channel_tracking_state(
+            seq,
+            step_idx,
+            channel_num,
+            curr_resolved=curr_res,
+            prev_resolved=prev_res,
+        )
+        channel_widget.color_level = get_tracking_color(tracking_state)
+        if getattr(seq, "tracking_mode", False):
+            channel_level: int | float = resolved_level
+        else:
+            channel_level = channels.get(channel_num, 0)
+
+        path, _focus_column = tab.treeview.get_cursor()
         if path:
             row = path.get_indices()[0]
-            channel = typing.cast(
-                ChanneltimeTab, self.tabs.tabs["channel_time"]
-            ).liststore[row][0]
-            if channel - 1 == channel_index or child.is_selected():
-                channel_widget.level = channels.get(channel_index, 0)
-                channel_widget.next_level = channels.get(channel_index, 0)
+            ct_channel = tab.liststore[row][0]
+            if ct_channel == channel_num or child.is_selected():
+                channel_widget.level = channel_level
+                channel_widget.next_level = channel_level
                 child.set_visible(True)
                 return True
             channel_widget.level = 0
@@ -373,8 +651,8 @@ class CTChannelsView(ChannelsView):
             child.set_visible(False)
             return False
         if child.is_selected():
-            channel_widget.level = channels.get(channel_index, 0)
-            channel_widget.next_level = channels.get(channel_index, 0)
+            channel_widget.level = channel_level
+            channel_widget.next_level = channel_level
             child.set_visible(True)
             return True
         channel_widget.level = 0

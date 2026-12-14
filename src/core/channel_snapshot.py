@@ -148,6 +148,7 @@ class ChannelDisplaySnapshot:
     effect_ref: Optional[PaletteRefDisplay] = None
     owner_sequence: Optional[float] = None
     owner_cue: Optional[float] = None
+    part_number: Optional[int] = None
 
 
 def _format_palette_num(number: float) -> str:
@@ -1219,6 +1220,7 @@ def _build_static_snapshot_from_state(  # pylint: disable=too-many-locals, too-m
     raw_lvl: float,
     resolved_step: ResolvedState,
     override_level: Optional[float] = None,
+    part_number: Optional[int] = None,
 ) -> ChannelDisplaySnapshot:
     """Assemble a static Cue or Sequence step ChannelDisplaySnapshot."""
     patch = getattr(lightshow, "patch", None)
@@ -1304,6 +1306,7 @@ def _build_static_snapshot_from_state(  # pylint: disable=too-many-locals, too-m
         is_mib=resolved_step.is_mib(ch),
         intensity_effect_ref=fx_by_fam.get("intensity"),
         effect_ref=fx_by_fam.get("any"),
+        part_number=part_number,
     )
 
 
@@ -1338,6 +1341,20 @@ def build_step_channel_snapshot(  # pylint: disable=too-many-locals
         curr_resolved=resolved_step,
         prev_resolved=prev_resolved,
     )
+    part_num: Optional[int] = None
+    steps_seq = getattr(sequence, "steps", None)
+    if isinstance(steps_seq, list) and 0 <= step_index < len(steps_seq):
+        step_obj = steps_seq[step_index]
+        step_parts = getattr(step_obj, "parts", None)
+        if step_parts:
+            for pnum in sorted(step_parts):
+                if pnum > 1 and ch in step_parts[pnum].channels:
+                    part_num = pnum
+                    break
+            if part_num is None and 1 in step_parts and len(step_parts) > 1:
+                if ch in step_parts[1].channels:
+                    part_num = 1
+
     return _build_static_snapshot_from_state(
         lightshow,
         ch,
@@ -1345,6 +1362,7 @@ def build_step_channel_snapshot(  # pylint: disable=too-many-locals
         raw_lvl=float(raw_lvl),
         resolved_step=resolved_step,
         override_level=override_level,
+        part_number=part_num,
     )
 
 

@@ -426,3 +426,24 @@ EndData
     assert step.get_effective_timing_for(10, "intensity") == (0.0, 5.0, 0)
     assert step.get_effective_timing_for(10, "pan") == (2.0, 12.0, 0)
     assert step.get_effective_timing_for(10, "tilt") == (2.0, 12.0, 0)
+
+
+def test_step_channel_snapshot_exposes_part_badge_number() -> None:
+    """build_step_channel_snapshot sets part_number for channels assigned to Parts."""
+    from olc.core.channel_snapshot import build_step_channel_snapshot
+
+    ls = LightShow()
+    cue = Cue(1, 1.0, {1: 1.0, 2: 1.0, 3: 1.0})
+    step = Step(1.0, cue, time_in=5.0, time_out=5.0)
+    step.parts[1] = CuePart(part_number=1, label="Main", channels={1: set()})
+    step.parts[6] = CuePart(part_number=6, label="PC", channels={2: set()})
+    ls.main_playback.steps.append(step)
+    ls.main_playback.last = len(ls.main_playback.steps)
+    step_idx = len(ls.main_playback.steps) - 1
+
+    snap1 = build_step_channel_snapshot(ls, ls.main_playback, step_idx, 1)
+    snap2 = build_step_channel_snapshot(ls, ls.main_playback, step_idx, 2)
+    snap3 = build_step_channel_snapshot(ls, ls.main_playback, step_idx, 3)
+    assert snap1.part_number == 1
+    assert snap2.part_number == 6
+    assert snap3.part_number is None

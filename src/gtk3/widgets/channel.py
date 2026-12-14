@@ -577,6 +577,19 @@ class ChannelWidget(Gtk.DrawingArea):
                 anchor=TextAnchor.BASELINE_RIGHT,
             )
             badge_right_x -= max(18 * s, float(res[2])) + 3 * s
+        if snap is not None and snap.part_number is not None and snap.part_number > 1:
+            cr.set_source_rgb(0.35, 0.78, 0.95)
+            p_txt = f"P{snap.part_number}"
+            res = draw_cached_numeric_text(
+                cr,
+                badge_right_x,
+                16.5 * s,
+                p_txt,
+                7.8 * s,
+                weight=Pango.Weight.BOLD,
+                anchor=TextAnchor.BASELINE_RIGHT,
+            )
+            badge_right_x -= max(14 * s, float(res[2])) + 3 * s
 
         # Header center: fixture label or fixture model name
         label = ""
