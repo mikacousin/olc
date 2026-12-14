@@ -1675,9 +1675,45 @@ def parse_mvr_archive(
                 fn_list = function_channels.setdefault(rf.function, [])
                 if eff_fid not in fn_list:
                     fn_list.append(eff_fid)
-        else:
-            if not is_multipatch and eff_fid > 0 and eff_fid in seen_ids:
+        elif eff_fid > 0 and eff_fid in devices_dict:
+            if not is_multipatch:
                 duplicate_fixture_ids += 1
+            from olc.devices.device import PatchPart  # pylint: disable=import-outside-toplevel
+
+            parent_dict = devices_dict[eff_fid]
+            parts_list: list[dict[str, typing.Any]] = parent_dict.setdefault(
+                "parts", []
+            )
+            next_pnum = len(parts_list) + 2
+            parent_chs = parent_dict.get("channels") or []
+            parent_u = int(parent_chs[0]["universe"]) if parent_chs else 0
+            parent_a = int(parent_chs[0]["address"]) if parent_chs else 0
+            use_own_addr = (
+                rf.universe > 0
+                and rf.address > 0
+                and not (rf.universe == parent_u and rf.address == parent_a)
+            )
+            part_label = rf.name
+            if rf.unit_number and rf.name.strip().lower() in ("", "fixture"):
+                part_label = f"{model} #{rf.unit_number}"
+            part_obj = PatchPart(
+                part_number=next_pnum,
+                universe=rf.universe if use_own_addr else None,
+                address=rf.address if use_own_addr else None,
+                label=part_label,
+                position=pos,
+                focus_point=focus_pt,
+                focus_point_uid=linked_fp_uid,
+                orientation=rf.ori,
+                beam_angle=beam_angle,
+                beam_ratio=beam_ratio,
+                gel=rf.gel_name,
+                gel_color=rf.gel_color,
+                layer=rf.layer_id,
+                mvr_uuid=rf.uuid,
+            )
+            parts_list.append(part_obj.to_dict())
+        else:
             lbl = f"#{eff_fid} {rf.name}" if eff_fid > 0 else rf.name
             if rf.unit_number and rf.name.strip().lower() in ("", "fixture"):
                 lbl = f"{model} #{rf.unit_number}"

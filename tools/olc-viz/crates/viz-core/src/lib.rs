@@ -450,6 +450,13 @@ impl Fixture {
             self.layer.as_str()
         }
     }
+
+    /// Patch part number (`>= 2`) parsed from `id` (`"olc:<ch>:p<part>"`), or `None` for Part 1.
+    pub fn patch_part(&self) -> Option<u16> {
+        let rest = self.id.strip_prefix("olc:")?;
+        let (_, p) = rest.split_once(":p")?;
+        p.parse::<u16>().ok().filter(|&n| n >= 2)
+    }
     /// Resolve the detailed 3D/2D shape for this fixture from its type, model, and name.
     pub fn shape(&self) -> FixtureShape {
         // Motorized moving heads and lasers always keep their dedicated shape

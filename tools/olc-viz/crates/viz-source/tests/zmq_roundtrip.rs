@@ -145,6 +145,7 @@ fn receives_levels_and_patch_from_olc_format() {
 
         assert!(state.send_command(VizCommand::SetFocus {
             device_id: 101,
+            part: None,
             target: [2.5, -1.0, 0.0],
             commit: true,
         }));

@@ -21,12 +21,16 @@ use viz_core::{
 pub enum VizCommand {
     SetFocus {
         device_id: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        part: Option<u16>,
         target: [f32; 3],
         commit: bool,
     },
     #[serde(rename = "set_3d")]
     Set3D {
         device_id: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        part: Option<u16>,
         #[serde(skip_serializing_if = "Option::is_none")]
         position: Option<[f32; 3]>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1566,6 +1570,8 @@ pub mod zmq {
         layer: String,
         #[serde(default)]
         notes: String,
+        #[serde(default)]
+        part: Option<u16>,
     }
 
     fn default_position() -> [f32; 3] {
@@ -1596,8 +1602,12 @@ pub mod zmq {
                 } else {
                     d.label
                 };
+                let fid = match d.part {
+                    Some(p) if p >= 2 => format!("olc:{}:p{p}", d.id),
+                    _ => format!("olc:{}", d.id),
+                };
                 Fixture {
-                    id: format!("olc:{}", d.id),
+                    id: fid,
                     channel: Some(d.id),
                     unit: None,
                     name,
@@ -2528,6 +2538,7 @@ pub mod zmq {
         fn serialize_set_3d_command() {
             let cmd = VizCommand::Set3D {
                 device_id: 12,
+                part: None,
                 position: Some([1.5, -2.0, 5.5]),
                 focus_point: None,
                 focus_point_uid: None,
@@ -2867,6 +2878,7 @@ pub mod zmq {
 
                 let cmd = VizCommand::SetFocus {
                     device_id: 1,
+                    part: None,
                     target: [0.0, 0.0, 0.0],
                     commit: true,
                 };
@@ -2929,6 +2941,45 @@ pub mod zmq {
             state.set_patch(mk_patch(10.0, 0.0));
             assert!((state.patch().fixtures[0].beam_angle - 10.0).abs() < 1e-4);
             assert!((state.patch().fixtures[0].shutters.blades[0][0] - 0.0).abs() < 1e-4);
+        }
+
+        #[test]
+        fn parse_patch_decodes_multi_part_fixtures_and_set_3d_serializes_part() {
+            let raw = br#"{
+                "version": 1,
+                "devices": [
+                    {"id": 1, "label": "BT Left", "model": "BT 250W", "universe": 1, "address": 10, "footprint": 1, "position": [-1.0, 0.0, 5.0]},
+                    {"id": 1, "part": 2, "label": "BT Right", "model": "BT 250W", "universe": 1, "address": 10, "footprint": 1, "position": [1.0, 0.0, 5.0]}
+                ]
+            }"#;
+            let patch = zmq::parse_patch(raw).expect("valid multi-part patch");
+            assert_eq!(patch.fixtures.len(), 2);
+            assert_eq!(patch.fixtures[0].id, "olc:1");
+            assert_eq!(patch.fixtures[0].channel, Some(1));
+            assert_eq!(patch.fixtures[0].patch_part(), None);
+            assert_eq!(patch.fixtures[1].id, "olc:1:p2");
+            assert_eq!(patch.fixtures[1].channel, Some(1));
+            assert_eq!(patch.fixtures[1].patch_part(), Some(2));
+
+            let cmd = VizCommand::Set3D {
+                device_id: 1,
+                part: Some(2),
+                position: Some([1.5, 0.0, 5.0]),
+                focus_point: None,
+                focus_point_uid: None,
+                orientation: None,
+                beam_angle: Some(18.0),
+                beam_ratio: None,
+                beam_rotation: None,
+                shutters: None,
+                gel: None,
+                layer: None,
+                notes: None,
+                commit: true,
+            };
+            let v: serde_json::Value = serde_json::to_value(&cmd).unwrap();
+            assert_eq!(v["device_id"], 1);
+            assert_eq!(v["part"], 2);
         }
     }
 }

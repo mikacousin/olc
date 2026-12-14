@@ -121,10 +121,11 @@ def test_mvr_import_via_import_file_and_zmq_command(tmp_path: pathlib.Path) -> N
     imp = ImportFile(app.lightshow, mvr_path, FileType.MVR)
     imp.parse_sync(auto_import=True)
 
-    # 2 unique FixtureIDs (10, 25) in patch.devices + 1 duplicate ID 10 in plot_fixtures
+    # 2 unique FixtureIDs (10, 25) in patch.devices + duplicate ID 10 as PatchPart 2
     assert set(app.lightshow.patch.devices.keys()) == {10, 25}
-    assert len(app.lightshow.plot_fixtures) == 1
-    assert "#10" in app.lightshow.plot_fixtures[0].label
+    assert len(app.lightshow.plot_fixtures) == 0
+    assert len(app.lightshow.patch.devices[10].parts) == 1
+    assert app.lightshow.patch.devices[10].parts[0].part_number == 2
 
     # Recentered XY (centroid was X=10m, Y=20m) while Z stays absolute
     dev10 = app.lightshow.patch.devices[10]
@@ -150,7 +151,7 @@ def test_mvr_import_via_import_file_and_zmq_command(tmp_path: pathlib.Path) -> N
     assert isinstance(res, dict) and res["ok"] is True
     assert res["summary"]["total_fixtures"] == 3
     assert res["summary"]["patched_devices"] == 2
-    assert res["summary"]["plot_fixtures"] == 1
+    assert res["summary"]["plot_fixtures"] == 0
 
 
 def _make_minimal_glb(color_rgb: tuple[float, float, float]) -> bytes:
@@ -359,10 +360,12 @@ def test_mvr_16_symdef_multipatch_position_alignment_gobo_and_uuid(
     # Alignment (0, 0.6, -0.8) from (0, -3, 6) hits z=0 at t=7.5 -> y = 1.5
     assert dev14.focus_point == pytest.approx((0.0, 1.5, 0.0))
 
-    # Multipatch fixture inherited parent ID 14 without overwriting dev 14
-    assert len(app.lightshow.plot_fixtures) == 1
-    assert app.lightshow.plot_fixtures[0].label == "#14 Profile Twin"
-    assert app.lightshow.plot_fixtures[0].mvr_uuid == "FX-MP"
+    # Multipatch fixture inherited parent ID 14 as PatchPart 2 without overwriting
+    assert len(app.lightshow.plot_fixtures) == 0
+    assert len(dev14.parts) == 1
+    assert dev14.parts[0].part_number == 2
+    assert dev14.parts[0].label == "Profile Twin"
+    assert dev14.parts[0].mvr_uuid == "FX-MP"
 
     # Layer mvr_uuid preserved
     stage_layer = next(

@@ -645,7 +645,9 @@ def test_multi_address_dimmer_remains_simple_dimmer() -> None:
 
     dev = pm.get_device(5)
     assert dev is not None
-    assert len(dev.channels) == 2
+    assert len(dev.channels) == 1
+    assert len(dev.parts) == 1
+    assert (dev.parts[0].universe, dev.parts[0].address) == (1, 11)
 
     # Simulate save/reload via restore_device -> _register_device_in_grid
     restored_pm = PatchManager(universes=[1])

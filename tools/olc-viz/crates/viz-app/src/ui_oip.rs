@@ -2026,9 +2026,10 @@ impl VizApp {
                 }
                 ui.separator();
                 let shape = f.shape();
-                match f.channel {
-                    Some(ch) => ui.strong(format!("Object Info #{ch}")),
-                    None => ui.strong("Object Info (Plan only)"),
+                match (f.channel, f.patch_part()) {
+                    (Some(ch), Some(p)) => ui.strong(format!("Object Info #{ch} · Part {p}")),
+                    (Some(ch), None) => ui.strong(format!("Object Info #{ch}")),
+                    (None, _) => ui.strong("Object Info (Plan only)"),
                 };
                 let mut pos = [f.position.x, f.position.y, f.position.z];
                 let mut yaw = f.orientation.yaw;

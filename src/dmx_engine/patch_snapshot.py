@@ -249,6 +249,81 @@ def _device_row(
     return row
 
 
+def _device_part_row(
+    device: Any,  # noqa: ANN401
+    part: Any,  # noqa: ANN401
+    primary_row: dict[str, Any],
+) -> dict[str, Any]:
+    """Describe one additional PatchPart (>= 2) of a LightingDevice for the snapshot."""
+    is_two_fer = part.is_two_fer(device.universe, device.address)
+    if is_two_fer or part.universe is None or part.address is None:
+        universe = int(primary_row.get("universe", 0))
+        address = int(primary_row.get("address", 0))
+        footprint = int(primary_row.get("footprint", 0))
+        channel_rows = list(primary_row.get("channels", ()))
+        is_virtual = bool(primary_row.get("virtual_patch", False))
+    else:
+        universe = int(part.universe)
+        address = int(part.address)
+        channels = list(getattr(device, "channels", []))
+        patched_chs = [ch for ch in channels if getattr(ch, "is_patched", True)]
+        base_addr = min((ch.address for ch in patched_chs), default=1)
+        channel_rows = [
+            _channel_row(
+                ch,
+                universe_override=universe,
+                address_override=address + (ch.address - base_addr),
+            )
+            for ch in patched_chs
+        ]
+        footprint = len(channel_rows)
+        is_virtual = False
+
+    row: dict[str, Any] = {
+        "id": device.fixture_id,
+        "part": int(part.part_number),
+        "label": str(part.label or device.label),
+        "manufacturer": device.manufacturer,
+        "model": device.model,
+        "mode": device.mode_name,
+        "gdtf": device.gdtf_id,
+        "fixture_type": _enum_value(getattr(device, "fixture_type", None), "generic"),
+        "universe": universe,
+        "address": address,
+        "footprint": footprint,
+        "position": _vec3_list(getattr(part, "position", None), (0.0, 0.0, 4.0)),
+        "focus_point": _vec3_list(getattr(part, "focus_point", None), (0.0, 0.0, 0.0)),
+        "orientation": _vec3_list(getattr(part, "orientation", None), (0.0, 0.0, 0.0)),
+        "beam_angle": float(getattr(part, "beam_angle", device.beam_angle)),
+        "beam_ratio": float(getattr(part, "beam_ratio", device.beam_ratio)),
+        "beam_rotation": float(getattr(part, "beam_rotation", device.beam_rotation)),
+        "static_gobo": str(getattr(device, "static_gobo", "")),
+        "gel": str(getattr(part, "gel", "")),
+        "gel_color": str(
+            getattr(part, "effective_gel_color", "") or getattr(part, "gel_color", "")
+        ),
+        "channels": channel_rows,
+    }
+    if is_virtual:
+        row["virtual_patch"] = True
+    for k in ("beam_angle_min", "beam_angle_max", "luminous_flux"):
+        if k in primary_row:
+            row[k] = primary_row[k]
+    shutters = getattr(part, "shutters", None)
+    if shutters is not None:
+        row["shutters"] = shutters
+    layer = str(getattr(part, "layer", "") or "")
+    if layer:
+        row["layer"] = layer
+    fp_uid = str(getattr(part, "focus_point_uid", "") or "")
+    if fp_uid:
+        row["focus_point_uid"] = fp_uid
+    notes = str(getattr(part, "notes", "") or "")
+    if notes:
+        row["notes"] = notes
+    return row
+
+
 def _stage_dict(stage: object) -> dict[str, Any]:
     to_dict = getattr(stage, "to_dict", None)
     if callable(to_dict):
@@ -309,10 +384,13 @@ def build_snapshot(
     """Serialize patched and virtual-preview devices into snapshot JSON (UTF-8)."""
     dev_list = list(devices)
     alloc_by_dev_id, _virt_univs = allocate_virtual_viz_patch(dev_list)
-    rows = sorted(
-        (_device_row(d, alloc_by_dev_id.get(int(d.fixture_id))) for d in dev_list),
-        key=lambda r: r["id"],
-    )
+    rows: list[dict[str, Any]] = []
+    for d in dev_list:
+        primary = _device_row(d, alloc_by_dev_id.get(int(d.fixture_id)))
+        rows.append(primary)
+        for part in getattr(d, "parts", ()) or ():
+            rows.append(_device_part_row(d, part, primary))
+    rows.sort(key=lambda r: (r["id"], int(r.get("part", 1))))
     payload: dict[str, Any] = {
         "version": version,
         "stage": _stage_dict(stage),

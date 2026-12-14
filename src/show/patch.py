@@ -30,6 +30,7 @@ from olc.devices.device import (
     ChannelType,
     FixtureType,
     LightingDevice,
+    PatchPart,
 )
 from olc.devices.fixture import FixtureDefinition
 
@@ -218,6 +219,7 @@ class PatchManager:
         self.map_dst_universes = np.array([], dtype=np.intp)
         self.map_dst_outputs = np.array([], dtype=np.intp)
         self.map_dst_curves = np.array([], dtype=np.intp)
+        self.map_dst_proportions = np.array([], dtype=np.float64)
         self.device_channel_refs: list[tuple[LightingDevice, Channel]] = []
         self.dynamic_intensity_devices: list[LightingDevice] = []
         self.map_dev_dst_universes = np.array([], dtype=np.intp)
@@ -253,13 +255,46 @@ class PatchManager:
                 return occ
         return None
 
+    @staticmethod
+    def _part_channel_addresses(
+        device: LightingDevice, part: PatchPart
+    ) -> list[tuple[int, int, Channel]]:
+        """Return ``(universe, address, template_channel)`` for a non-two-fer part."""
+        if part.is_two_fer(device.universe, device.address):
+            return []
+        if part.universe is None or part.address is None:
+            return []
+        patched_chs = [ch for ch in device.channels if ch.is_patched]
+        if not patched_chs:
+            return []
+        base_addr = min(ch.address for ch in patched_chs)
+        out: list[tuple[int, int, Channel]] = []
+        for ch in patched_chs:
+            addr = part.address + (ch.address - base_addr)
+            if 1 <= addr <= 512:
+                out.append((part.universe, addr, ch))
+        return out
+
+    def _find_part_at_address(
+        self, dev: LightingDevice, universe: int, address: int
+    ) -> Optional[PatchPart]:
+        """Return the PatchPart on *dev* occupying ``(universe, address)``, or None."""
+        for part in dev.parts:
+            for pu, pa, _ in self._part_channel_addresses(dev, part):
+                if pu == universe and pa == address:
+                    return part
+        return None
+
     def get_output_info(self, universe: int, address: int) -> Optional[tuple[int, int]]:
         """Return (device_id, curve_id) for (universe, address), or None if free."""
         occ = self.get_address_occupant(universe, address)
         if occ is None:
             return None
         dev = self.devices.get(occ)
-        curve_id = dev.curve_id if dev is not None else 0
+        if dev is None:
+            return (occ, 0)
+        part = self._find_part_at_address(dev, universe, address)
+        curve_id = part.curve_id if part is not None else dev.curve_id
         return (occ, curve_id)
 
     def get_universe_outputs(self, universe: int) -> dict[int, tuple[int, int]]:
@@ -272,18 +307,29 @@ class PatchManager:
             addr = int(idx) + 1
             dev_id = int(grid[idx])
             dev = self.devices.get(dev_id)
-            result[addr] = (dev_id, dev.curve_id if dev is not None else 0)
+            if dev is None:
+                result[addr] = (dev_id, 0)
+            else:
+                part = self._find_part_at_address(dev, universe, addr)
+                result[addr] = (
+                    dev_id,
+                    part.curve_id if part is not None else dev.curve_id,
+                )
         return result
 
     def set_output_curve(self, universe: int, address: int, curve_id: int) -> bool:
-        """Set the transfer curve on the device occupying (universe, address)."""
+        """Set the transfer curve on the device or part at (universe, address)."""
         occ = self.get_address_occupant(universe, address)
         if occ is None:
             return False
         dev = self.devices.get(occ)
         if dev is None:
             return False
-        dev.set_curve_id(curve_id)
+        part = self._find_part_at_address(dev, universe, address)
+        if part is not None:
+            part.curve_id = int(curve_id)
+        else:
+            dev.set_curve_id(curve_id)
         self._numpy_cache_dirty = True
         return True
 
@@ -453,7 +499,119 @@ class PatchManager:
                     )
                 )
 
+        for part in device.parts:
+            for pu, pa, ch in self._part_channel_addresses(device, part):
+                if pu not in self._grid:
+                    self.add_universe(pu)
+                self._grid[pu][pa - 1] = dev_id
+                if is_simple_dimmer:
+                    self._address_param_cache[(pu, pa)] = AddressParameterInfo(
+                        device_id=dev_id,
+                        is_simple_dimmer=True,
+                        channel_type=ChannelType.INTENSITY,
+                        short_name="",
+                        param_color=(1.0, 0.6, 0.2),
+                    )
+                else:
+                    self._address_param_cache[(pu, pa)] = AddressParameterInfo(
+                        device_id=dev_id,
+                        is_simple_dimmer=False,
+                        channel_type=ch.channel_type,
+                        short_name=get_channel_short_name(ch),
+                        param_color=get_channel_category_color(ch.channel_type),
+                    )
+
         self._numpy_cache_dirty = True
+
+    def add_patch_part(  # pylint: disable=too-many-arguments, too-many-positional-arguments
+        self,
+        device_id: int,
+        *,
+        part_number: int | None = None,
+        universe: int | None = None,
+        address: int | None = None,
+        curve_id: int | None = None,
+        proportion: float = 1.0,
+        label: str = "",
+        position: tuple[float, float, float] | None = None,
+        focus_point: tuple[float, float, float] | None = None,
+        orientation: tuple[float, float, float] | None = None,
+        beam_angle: float | None = None,
+        beam_ratio: float | None = None,
+        beam_rotation: float | None = None,
+        shutters: dict[str, Any] | None = None,
+        gel: str | None = None,
+        gel_color: str | None = None,
+        layer: str | None = None,
+        notes: str = "",
+        mvr_uuid: str = "",
+        allow_overwrite: bool = False,
+    ) -> PatchPart:
+        """Add a physical PatchPart (two-fer or multi-dimmer) to *device_id*."""
+        dev = self.devices.get(device_id)
+        if dev is None:
+            raise KeyError(f"Device {device_id} is not patched")
+        is_two_fer = (
+            universe is None
+            or address is None
+            or (universe == dev.universe and address == dev.address)
+        )
+        if not is_two_fer and universe is not None and address is not None:
+            footprint = max(1, len([c for c in dev.channels if c.is_patched]))
+            if not allow_overwrite:
+                collisions = self.check_collision(
+                    universe, address, count=footprint, ignore_device_id=None
+                )
+                if collisions:
+                    cu, ca, occ = collisions[0]
+                    raise PatchCollisionError(cu, ca, occ, device_id)
+            else:
+                for offset in range(footprint):
+                    occ = self.get_address_occupant(universe, address + offset)
+                    if occ is not None:
+                        self.unpatch_address(universe, address + offset)
+        part = dev.add_part(
+            part_number=part_number,
+            universe=None if is_two_fer else universe,
+            address=None if is_two_fer else address,
+            curve_id=curve_id,
+            proportion=proportion,
+            label=label,
+            position=position,
+            focus_point=focus_point,
+            orientation=orientation,
+            beam_angle=beam_angle,
+            beam_ratio=beam_ratio,
+            beam_rotation=beam_rotation,
+            shutters=shutters,
+            gel=gel,
+            gel_color=gel_color,
+            layer=layer,
+            notes=notes,
+            mvr_uuid=mvr_uuid,
+        )
+        self._register_device_in_grid(dev)
+        return part
+
+    def remove_patch_part(
+        self, device_id: int, part_number: int
+    ) -> Optional[PatchPart]:
+        """Remove PatchPart *part_number* from *device_id* and free its outputs."""
+        dev = self.devices.get(device_id)
+        if dev is None:
+            return None
+        part = dev.get_part(part_number)
+        if part is None:
+            return None
+        for pu, pa, _ in self._part_channel_addresses(dev, part):
+            self._address_param_cache.pop((pu, pa), None)
+            if pu in self._grid and self._grid[pu][pa - 1] == device_id:
+                self._grid[pu][pa - 1] = 0
+            if pu in self.universes and self.on_unpatch_cb:
+                self.on_unpatch_cb(self.universes.index(pu), pa - 1)
+        removed = dev.remove_part(part_number)
+        self._numpy_cache_dirty = True
+        return removed
 
     def patch_dimmer(  # pylint: disable=too-many-arguments, too-many-positional-arguments
         self,
@@ -508,16 +666,75 @@ class PatchManager:
                 index = self.universes.index(ch.universe)
                 if self.on_unpatch_cb:
                     self.on_unpatch_cb(index, ch.address - 1)
+        for part in device.parts:
+            for pu, pa, _ in self._part_channel_addresses(device, part):
+                self._address_param_cache.pop((pu, pa), None)
+                if pu in self._grid and self._grid[pu][pa - 1] == device_id:
+                    self._grid[pu][pa - 1] = 0
+                if pu in self.universes and self.on_unpatch_cb:
+                    self.on_unpatch_cb(self.universes.index(pu), pa - 1)
         self._numpy_cache_dirty = True
         return device
 
     def unpatch_address(self, universe: int, address: int) -> Optional[int]:
         """Unpatch whatever occupies (universe, address). Returns device_id or None."""
-        self._address_param_cache.pop((universe, address), None)
         occupant = self.get_address_occupant(universe, address)
         if occupant is None:
+            self._address_param_cache.pop((universe, address), None)
             return None
         dev = self.devices.get(occupant)
+        if dev is not None:
+            # 1. If (universe, address) is a PatchPart (>= 2), remove only that part
+            part = self._find_part_at_address(dev, universe, address)
+            if part is not None:
+                self.remove_patch_part(occupant, part.part_number)
+                return occupant
+            # 2. If Part 1 and another Part has its own DMX address, promote it
+            promo = next(
+                (p for p in dev.parts if not p.is_two_fer(dev.universe, dev.address)),
+                None,
+            )
+            if (
+                promo is not None
+                and promo.universe is not None
+                and promo.address is not None
+            ):
+                # Free old Part 1 addresses
+                for ch in dev.channels:
+                    self._address_param_cache.pop((ch.universe, ch.address), None)
+                    if (
+                        ch.universe in self._grid
+                        and self._grid[ch.universe][ch.address - 1] == occupant
+                    ):
+                        self._grid[ch.universe][ch.address - 1] = 0
+                    if ch.universe in self.universes and self.on_unpatch_cb:
+                        self.on_unpatch_cb(
+                            self.universes.index(ch.universe), ch.address - 1
+                        )
+                # Shift Part 1 channels to promoted part's base address
+                patched_chs = [c for c in dev.channels if c.is_patched]
+                base_addr = min((c.address for c in patched_chs), default=1)
+                for ch in patched_chs:
+                    ch.universe = promo.universe
+                    ch.address = promo.address + (ch.address - base_addr)
+                dev.curve_id = promo.curve_id
+                dev.position = promo.position
+                dev.focus_point = promo.focus_point
+                dev.focus_point_uid = promo.focus_point_uid
+                dev.orientation = promo.orientation
+                dev.beam_angle = promo.beam_angle
+                dev.beam_ratio = promo.beam_ratio
+                dev.beam_rotation = promo.beam_rotation
+                dev.shutters = promo.shutters
+                dev.gel = promo.gel
+                dev.gel_color = promo.gel_color
+                dev.layer = promo.layer
+                if promo.notes:
+                    dev.notes = promo.notes
+                dev.remove_part(promo.part_number)
+                self._register_device_in_grid(dev)
+                return occupant
+        self._address_param_cache.pop((universe, address), None)
         if (
             dev is not None
             and dev.fixture_type == FixtureType.DIMMER
@@ -938,18 +1155,21 @@ class PatchManager:
 
         if channel in self.devices:
             dev = self.devices[channel]
-            found = any(
+            in_primary = any(
                 ch.universe == univ and ch.address == output for ch in dev.channels
             )
-            if not found:
-                dev.channels.append(
-                    Channel(
-                        channel_type=ChannelType.INTENSITY,
-                        universe=univ,
-                        address=output,
-                        default_value=0,
-                        label=f"Dimmer {channel}",
-                    )
+            existing_part = self._find_part_at_address(dev, univ, output)
+            if in_primary:
+                if curve:
+                    dev.set_curve_id(curve)
+            elif existing_part is not None:
+                if curve:
+                    existing_part.curve_id = int(curve)
+            else:
+                dev.add_part(
+                    universe=univ,
+                    address=output,
+                    curve_id=int(curve) if curve else dev.curve_id,
                 )
         else:
             dim_def = create_dimmer_definition(fine=False)
@@ -960,10 +1180,9 @@ class PatchManager:
                 address=output,
             )
             dev.set_curve_provider(self._get_curve_by_id)
+            if curve:
+                dev.set_curve_id(curve)
             self.devices[channel] = dev
-
-        if curve:
-            self.devices[channel].set_curve_id(curve)
 
         self._address_param_cache[(univ, output)] = AddressParameterInfo(
             device_id=channel,
@@ -1043,6 +1262,7 @@ class PatchManager:
         dst_universes = []
         dst_outputs = []
         dst_curves = []
+        dst_proportions = []
 
         devices_snapshot = tuple(self.devices.values())
         for dev in devices_snapshot:
@@ -1057,11 +1277,26 @@ class PatchManager:
                     dst_universes.append(self.universes.index(ch.universe))
                     dst_outputs.append(ch.address - 1)
                     dst_curves.append(dev.curve_id)
+                    dst_proportions.append(1.0)
+            for part in dev.parts:
+                for pu, pa, ch in self._part_channel_addresses(dev, part):
+                    if (
+                        ch.channel_type == ChannelType.INTENSITY
+                        and not ch.fine
+                        and not ch.ultra_fine
+                        and pu in self.universes
+                    ):
+                        src_channels.append(dev.fixture_id - 1)
+                        dst_universes.append(self.universes.index(pu))
+                        dst_outputs.append(pa - 1)
+                        dst_curves.append(part.curve_id)
+                        dst_proportions.append(part.proportion)
 
         self.map_src_channels = np.array(src_channels, dtype=np.intp)
         self.map_dst_universes = np.array(dst_universes, dtype=np.intp)
         self.map_dst_outputs = np.array(dst_outputs, dtype=np.intp)
         self.map_dst_curves = np.array(dst_curves, dtype=np.intp)
+        self.map_dst_proportions = np.array(dst_proportions, dtype=np.float64)
 
         # 3. Direct routing for multi-parameter and multi-resolution device channels
         dynamic_devs: list[LightingDevice] = []
@@ -1096,6 +1331,21 @@ class PatchManager:
                         dev_dst_outs.append(ch.address - 1)
                         # Channels driven dynamically by set_intensity are
                         # already scaled with float precision by main_fader.
+                        dev_is_htp.append(ch.is_htp and dev not in dynamic_devs)
+            for part in dev.parts:
+                for pu, pa, ch in self._part_channel_addresses(dev, part):
+                    is_conventional_8bit_dimmer = (
+                        dev.fixture_type == FixtureType.DIMMER
+                        and not dev.has_16bit_dimmer
+                        and not dev.has_24bit_dimmer
+                        and ch.channel_type == ChannelType.INTENSITY
+                        and not ch.fine
+                        and not ch.ultra_fine
+                    )
+                    if not is_conventional_8bit_dimmer and pu in self.universes:
+                        dev_refs.append((dev, ch))
+                        dev_dst_univs.append(self.universes.index(pu))
+                        dev_dst_outs.append(pa - 1)
                         dev_is_htp.append(ch.is_htp and dev not in dynamic_devs)
 
         self.dynamic_intensity_devices = dynamic_devs

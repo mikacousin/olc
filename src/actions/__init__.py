@@ -190,11 +190,13 @@ from olc.actions.park import (
 )
 from olc.actions.patch import (
     PatchAddOutputsAction,
+    PatchAddPartAction,
     PatchClearAction,
     PatchDeviceAction,
     PatchDevicesBatchAction,
     PatchExchangeFixtureAction,
     PatchMoveDeviceAddressAction,
+    PatchRemovePartAction,
     PatchSet1on1Action,
     PatchSetDeviceCurveAction,
     PatchSetDeviceGelAction,
@@ -203,6 +205,7 @@ from olc.actions.patch import (
     PatchSetDevicePanTiltOptionsAction,
     PatchUnpatchBatchAction,
     PatchUnpatchDeviceAction,
+    PatchUpdatePartAction,
 )
 from olc.actions.playback import (
     GoAction,
@@ -302,6 +305,9 @@ def register_all_actions(registry: ActionRegistry) -> None:
         PatchUnpatchDeviceAction,
         PatchUnpatchBatchAction,
         PatchAddOutputsAction,
+        PatchAddPartAction,
+        PatchRemovePartAction,
+        PatchUpdatePartAction,
         PatchClearAction,
         PatchSet1on1Action,
         PatchSetDeviceCurveAction,

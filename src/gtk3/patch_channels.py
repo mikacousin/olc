@@ -69,6 +69,7 @@ COL_GEL_BG = 14
 COL_GEL_BG_SET = 15
 COL_PT_OPTS = 16
 COL_NOTES = 17
+COL_PART_NUM = 18
 
 # Visual column order depending on sort mode
 _LOGICAL_COL_ORDER = [
@@ -243,6 +244,13 @@ class PatchChannelsTab(Gtk.Box):
         self.remove_device_btn.connect("clicked", self._on_remove_device_clicked)
         row1.pack_start(self.remove_device_btn, False, False, 0)
 
+        self.add_part_btn = Gtk.Button(label=_("Add Part"))
+        self.add_part_btn.set_tooltip_text(
+            _("Add another physical fixture on the same channel")
+        )
+        self.add_part_btn.connect("clicked", self._on_add_part_clicked)
+        row1.pack_start(self.add_part_btn, False, False, 0)
+
         self.exchange_btn = Gtk.Button(label="Fixture Exchange")
         self.exchange_btn.connect("clicked", self._on_exchange_clicked)
         row1.pack_start(self.exchange_btn, False, False, 0)
@@ -301,6 +309,7 @@ class PatchChannelsTab(Gtk.Box):
             bool,  # COL_GEL_BG_SET
             str,  # COL_PT_OPTS
             str,  # COL_NOTES
+            int,  # COL_PART_NUM (1 for Part 1, >=2 for PatchPart, 0 for vacant)
         )
         self.devices_treeview = Gtk.TreeView(model=self.devices_store)
         self.devices_treeview.set_enable_search(True)
@@ -510,14 +519,111 @@ class PatchChannelsTab(Gtk.Box):
             tags.append("Swap")
         return ", ".join(tags) if tags else "-"
 
+    def _append_part_row(self, dev: LightingDevice, part: Any) -> None:  # noqa: ANN401
+        """Append a PatchPart (>= 2) row to devices_store."""
+        curve = self.lightshow.curves.get_curve(part.curve_id)
+        curve_str = (
+            get_curve_display_name(curve)
+            if curve is not None
+            else (_("Linear") if part.curve_id == 0 else f"Curve #{part.curve_id}")
+        )
+        is_two_fer = part.is_two_fer(dev.universe, dev.address)
+        mode_str = _("Two-fer") if is_two_fer else (dev.mode_name or "-")
+        univ_str = f"= {dev.universe}" if is_two_fer else str(part.universe or "-")
+        addr_str = f"= {dev.address}" if is_two_fer else str(part.address or "-")
+        gel_code = str(part.gel or "").strip()
+        gel_hex = str(part.effective_gel_color or "").strip()
+        gel_str = gel_code if gel_code else "-"
+        gel_bg = gel_hex if gel_hex else "#000000"
+        gel_bg_set = bool(gel_hex)
+        self.devices_store.append(
+            [
+                f"  ↳ {dev.fixture_id} · P{part.part_number}",
+                part.label or dev.label or f"Device {dev.fixture_id}",
+                dev.fixture_name,
+                mode_str,
+                univ_str,
+                addr_str,
+                str(dev.channel_count()),
+                curve_str,
+                gel_str,
+                "#a8c4e0",
+                True,
+                dev.fixture_id,
+                part.universe if not is_two_fer and part.universe else dev.universe,
+                part.address if not is_two_fer and part.address else dev.address,
+                gel_bg,
+                gel_bg_set,
+                "-",
+                part.notes,
+                part.part_number,
+            ]
+        )
+
     def _populate_patched_devices(self) -> None:
-        """Populate only patched devices, sorted according to sort_mode."""
+        """Populate only patched devices (and their PatchParts), sorted by sort_mode."""
         devices = list(self.patch.devices.values())
         if self.sort_mode == "physical":
-            devices.sort(key=lambda d: (d.universe, d.address, d.fixture_id))
-        else:
-            devices.sort(key=lambda d: d.fixture_id)
+            entries: list[tuple[int, int, int, int, LightingDevice, Any]] = []
+            for dev in devices:
+                entries.append(
+                    (dev.universe, dev.address, dev.fixture_id, 1, dev, None)
+                )
+                for part in dev.parts:
+                    eff_u = (
+                        dev.universe
+                        if part.is_two_fer(dev.universe, dev.address)
+                        else (part.universe or 0)
+                    )
+                    eff_a = (
+                        dev.address
+                        if part.is_two_fer(dev.universe, dev.address)
+                        else (part.address or 0)
+                    )
+                    entries.append(
+                        (eff_u, eff_a, dev.fixture_id, part.part_number, dev, part)
+                    )
+            entries.sort(key=lambda e: (e[0], e[1], e[2], e[3]))
+            for _u, _a, _fid, _pnum, dev, part in entries:
+                if part is not None:
+                    self._append_part_row(dev, part)
+                    continue
+                curve = self.lightshow.curves.get_curve(dev.curve_id)
+                curve_str = (
+                    get_curve_display_name(curve)
+                    if curve is not None
+                    else (
+                        _("Linear") if dev.curve_id == 0 else f"Curve #{dev.curve_id}"
+                    )
+                )
+                mode_str = dev.mode_name if dev.mode_name else "-"
+                gel_str, gel_bg, gel_bg_set = self._gel_row_values(dev)
+                self.devices_store.append(
+                    [
+                        str(dev.fixture_id),
+                        dev.label or f"Device {dev.fixture_id}",
+                        dev.fixture_name,
+                        mode_str,
+                        str(dev.universe_display_str) if dev.channels else "-",
+                        dev.address_range_str,
+                        str(dev.channel_count()),
+                        curve_str,
+                        gel_str,
+                        "#dedede",
+                        True,
+                        dev.fixture_id,
+                        dev.universe if dev.channels else 0,
+                        dev.address if dev.channels else 0,
+                        gel_bg,
+                        gel_bg_set,
+                        self._format_pan_tilt_options(dev),
+                        dev.notes,
+                        1,
+                    ]
+                )
+            return
 
+        devices.sort(key=lambda d: d.fixture_id)
         for dev in devices:
             curve = self.lightshow.curves.get_curve(dev.curve_id)
             curve_str = (
@@ -547,8 +653,11 @@ class PatchChannelsTab(Gtk.Box):
                     gel_bg_set,
                     self._format_pan_tilt_options(dev),
                     dev.notes,
+                    1,
                 ]
             )
+            for part in dev.parts:
+                self._append_part_row(dev, part)
 
     def _populate_all_channels(self) -> None:
         """Populate channels 1..MAX_CHANNELS with patched devices or vacant slots."""
@@ -585,8 +694,11 @@ class PatchChannelsTab(Gtk.Box):
                         gel_bg_set,
                         self._format_pan_tilt_options(dev),
                         dev.notes,
+                        1,
                     ]
                 )
+                for part in dev.parts:
+                    self._append_part_row(dev, part)
             else:
                 self.devices_store.append(
                     [
@@ -608,6 +720,7 @@ class PatchChannelsTab(Gtk.Box):
                         False,
                         "",
                         "",
+                        0,
                     ]
                 )
 
@@ -686,6 +799,7 @@ class PatchChannelsTab(Gtk.Box):
                             gel_bg_set,
                             pt_str,
                             notes_str,
+                            1,
                         ]
                     )
                 else:
@@ -709,6 +823,7 @@ class PatchChannelsTab(Gtk.Box):
                             False,
                             "",
                             "",
+                            0,
                         ]
                     )
 
@@ -1506,13 +1621,29 @@ class PatchChannelsTab(Gtk.Box):
         model, paths = selection.get_selected_rows()
         if model is None or not paths:
             self.remove_device_btn.set_sensitive(True)
+            self.add_part_btn.set_sensitive(False)
             self.exchange_btn.set_sensitive(True)
             return
         patched_count = sum(
             1 for p in paths if bool(model.get_value(model.get_iter(p), COL_IS_PATCHED))
         )
         self.remove_device_btn.set_sensitive(patched_count > 0)
+        self.add_part_btn.set_sensitive(patched_count >= 1)
         self.exchange_btn.set_sensitive(patched_count >= 1)
+
+    def get_selected_parts(self) -> list[tuple[int, int]]:
+        """Return ``(device_id, part_number)`` pairs for selected Part rows."""
+        selection = self.devices_treeview.get_selection()
+        model, paths = selection.get_selected_rows()
+        if model is None or not paths:
+            return []
+        parts: list[tuple[int, int]] = []
+        for path in paths:
+            treeiter = model.get_iter(path)
+            pnum = int(model.get_value(treeiter, COL_PART_NUM))
+            if pnum >= 2 and bool(model.get_value(treeiter, COL_IS_PATCHED)):
+                parts.append((int(model.get_value(treeiter, COL_RAW_ID)), pnum))
+        return parts
 
     def get_selected_device_ids(self) -> list[int]:
         """Return list of currently selected patched device IDs in the TreeView."""
@@ -1709,7 +1840,88 @@ class PatchChannelsTab(Gtk.Box):
             self.app.core.action_registry.execute("patch.unpatch_batch", device_ids=ids)
             self.refresh()
 
+    def add_part_two_fer(self, device_id: int) -> object:
+        """Add a Two-fer PatchPart (same DMX address as Part 1) to *device_id*."""
+        part = self.app.core.action_registry.execute("patch.add_part", device_id)
+        self.refresh()
+        return part
+
+    def add_part_multi_dimmer(
+        self,
+        device_id: int,
+        universe: int | None = None,
+        address: int | None = None,
+    ) -> object:
+        """Add a Multi-Dimmer / Multi-Patch PatchPart to *device_id*."""
+        dev = self.patch.get_device(device_id)
+        if dev is None:
+            return None
+        if universe is None or address is None:
+            footprint = max(1, dev.channel_count())
+            start_u = dev.universe if dev.universe > 0 else 1
+            start_a = (dev.address + footprint) if dev.address > 0 else 1
+            found_u, found_a = start_u, start_a
+            for u in self.patch.universes:
+                if u < start_u:
+                    continue
+                first_a = start_a if u == start_u else 1
+                for a in range(first_a, 513 - footprint + 1):
+                    if all(
+                        self.patch.is_address_free(u, a + off)
+                        for off in range(footprint)
+                    ):
+                        found_u, found_a = u, a
+                        break
+                else:
+                    continue
+                break
+            universe, address = found_u, found_a
+        part = self.app.core.action_registry.execute(
+            "patch.add_part", device_id, universe, address
+        )
+        self.refresh()
+        return part
+
+    def _on_add_part_clicked(self, button: Gtk.Button) -> None:
+        ids = self.get_selected_device_ids()
+        if not ids:
+            return
+        dev_id = ids[0]
+        popover = Gtk.Popover.new(button)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.set_margin_top(6)
+        box.set_margin_bottom(6)
+        box.set_margin_start(6)
+        box.set_margin_end(6)
+
+        btn_twofer = Gtk.Button(label=_("Two-fer (same DMX address)"))
+        btn_twofer.connect(
+            "clicked",
+            lambda _b: (popover.popdown(), self.add_part_two_fer(dev_id)),
+        )
+        box.pack_start(btn_twofer, False, False, 0)
+
+        btn_multi = Gtk.Button(label=_("Multi-Dimmer (next free DMX address)"))
+        btn_multi.connect(
+            "clicked",
+            lambda _b: (popover.popdown(), self.add_part_multi_dimmer(dev_id)),
+        )
+        box.pack_start(btn_multi, False, False, 0)
+
+        popover.add(box)
+        box.show_all()
+        popover.popup()
+
     def _on_remove_device_clicked(self, _button: Gtk.Button) -> None:
+        selected_parts = self.get_selected_parts()
+        if selected_parts:
+            with self.app.core.history.batch(_("Remove Patch Parts")):
+                for dev_id, pnum in sorted(selected_parts, reverse=True):
+                    self.app.core.action_registry.execute(
+                        "patch.remove_part", dev_id, pnum
+                    )
+            self.refresh()
+            return
         ids = self.get_selected_device_ids()
         if ids:
             self._remove_device_ids(ids)

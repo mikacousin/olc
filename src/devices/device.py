@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import math
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from .channel import (
@@ -182,6 +183,144 @@ def normalize_shutters(raw: object) -> dict[str, Any] | None:
     return {"blades": blades, "rotation": rot}
 
 
+@dataclass
+class PatchPart:  # pylint: disable=too-many-instance-attributes
+    """Additional physical fixture attached to the same channel (Part 2..N).
+
+    Supports both two-fer (``universe is None`` or same address as Part 1) and
+    multi-dimmer / multi-patch (independent DMX address, curve, and proportion),
+    each with independent 2D/3D position, focus, optics, shutters, and gel.
+    """
+
+    part_number: int
+    universe: int | None = None
+    address: int | None = None
+    curve_id: int = 0
+    proportion: float = 1.0
+    label: str = ""
+    position: tuple[float, float, float] = (0.0, 0.0, 4.0)
+    focus_point: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    focus_point_uid: str = ""
+    orientation: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    beam_angle: float = 25.0
+    beam_ratio: float = 1.0
+    beam_rotation: float = 0.0
+    shutters: dict[str, Any] | None = None
+    gel: str = ""
+    gel_color: str = ""
+    layer: str = ""
+    notes: str = ""
+    mvr_uuid: str = ""
+
+    def __post_init__(self) -> None:
+        self.part_number = max(2, int(self.part_number))
+        if self.universe is not None and int(self.universe) > 0:
+            self.universe = int(self.universe)
+        else:
+            self.universe = None
+        if self.address is not None and int(self.address) > 0:
+            self.address = int(self.address)
+        else:
+            self.address = None
+        if self.universe is None or self.address is None:
+            self.universe = None
+            self.address = None
+        self.curve_id = int(self.curve_id)
+        self.proportion = max(0.0, min(1.0, float(self.proportion)))
+        self.position = _parse_vec3(self.position, (0.0, 0.0, 4.0))
+        self.focus_point = _parse_vec3(self.focus_point, (0.0, 0.0, 0.0))
+        self.orientation = _parse_vec3(self.orientation, (0.0, 0.0, 0.0))
+        self.beam_angle = max(1.0, min(180.0, float(self.beam_angle)))
+        self.beam_ratio = max(1.0, min(4.0, float(self.beam_ratio)))
+        self.beam_rotation = max(-180.0, min(180.0, float(self.beam_rotation)))
+        self.shutters = normalize_shutters(self.shutters)
+
+    def is_two_fer(self, parent_universe: int, parent_address: int) -> bool:
+        """True if this part shares Part 1's DMX output (two-fer / doublette)."""
+        if self.universe is None or self.address is None:
+            return True
+        return (
+            parent_universe > 0
+            and parent_address > 0
+            and self.universe == parent_universe
+            and self.address == parent_address
+        )
+
+    @property
+    def effective_gel_color(self) -> str:
+        """Return '#rrggbb' gel color from gel_color or resolved gel code."""
+        if self.gel_color:
+            return self.gel_color
+        if self.gel:
+            from .color_pick.gels import resolve_gel_hex  # pylint: disable=import-outside-toplevel
+
+            return resolve_gel_hex(self.gel)
+        return ""
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize this patch part to a dictionary."""
+        res: dict[str, Any] = {
+            "part_number": self.part_number,
+            "position": list(self.position),
+            "focus_point": list(self.focus_point),
+            "orientation": list(self.orientation),
+            "beam_angle": self.beam_angle,
+            "beam_ratio": self.beam_ratio,
+            "beam_rotation": self.beam_rotation,
+        }
+        if self.universe is not None and self.address is not None:
+            res["universe"] = self.universe
+            res["address"] = self.address
+        if self.curve_id:
+            res["curve_id"] = self.curve_id
+        if abs(self.proportion - 1.0) > 1e-6:
+            res["proportion"] = self.proportion
+        if self.label:
+            res["label"] = self.label
+        if self.focus_point_uid:
+            res["focus_point_uid"] = self.focus_point_uid
+        if self.shutters is not None:
+            res["shutters"] = self.shutters
+        if self.gel:
+            res["gel"] = self.gel
+        if self.gel_color:
+            res["gel_color"] = self.gel_color
+        if self.layer:
+            res["layer"] = self.layer
+        if self.notes:
+            res["notes"] = self.notes
+        if self.mvr_uuid:
+            res["mvr_uuid"] = self.mvr_uuid
+        return res
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> PatchPart:
+        """Deserialize a PatchPart from a dictionary."""
+        return cls(
+            part_number=int(data.get("part_number", 2)),
+            universe=(
+                int(data["universe"]) if data.get("universe") is not None else None
+            ),
+            address=(int(data["address"]) if data.get("address") is not None else None),
+            curve_id=int(data.get("curve_id", 0)),
+            proportion=float(data.get("proportion", 1.0)),
+            label=str(data.get("label", "")),
+            position=_parse_vec3(data.get("position"), (0.0, 0.0, 4.0)),
+            focus_point=_parse_vec3(data.get("focus_point"), (0.0, 0.0, 0.0)),
+            focus_point_uid=str(data.get("focus_point_uid", "")),
+            orientation=_parse_vec3(data.get("orientation"), (0.0, 0.0, 0.0)),
+            beam_angle=float(data.get("beam_angle", 25.0)),
+            beam_ratio=float(data.get("beam_ratio", 1.0)),
+            beam_rotation=float(data.get("beam_rotation", 0.0)),
+            shutters=data.get("shutters"),
+            gel=str(data.get("gel", "")),
+            gel_color=str(data.get("gel_color", "")),
+            layer=str(data.get("layer", "")),
+            notes=str(data.get("notes", "")),
+            mvr_uuid=str(data.get("mvr_uuid", "")),
+        )
+
+
 class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-public-methods
     """Patched lighting fixture in the show."""
 
@@ -215,6 +354,7 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
         swap_pan_tilt: bool = False,
         layer: str = "",
         mvr_uuid: str = "",
+        parts: Optional[list[PatchPart]] = None,
     ) -> None:
         self.fixture_id = fixture_id
         self.label = label
@@ -266,6 +406,7 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
         self.swap_pan_tilt: bool = bool(swap_pan_tilt)
         self.layer: str = str(layer)
         self.mvr_uuid: str = str(mvr_uuid)
+        self.parts: list[PatchPart] = list(parts) if parts else []
         self._enabled = True
         self._locked = False
         self._created_at = time.time()
@@ -296,8 +437,89 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
 
     @property
     def is_patched(self) -> bool:
-        """True if at least one channel has a valid DMX universe and address."""
-        return any(ch.is_patched for ch in self.channels)
+        """True if at least one channel or part has a valid DMX universe and address."""
+        if any(ch.is_patched for ch in self.channels):
+            return True
+        return any(p.universe is not None and p.address is not None for p in self.parts)
+
+    def get_part(self, part_number: int) -> Optional[PatchPart]:
+        """Return the PatchPart with *part_number* (>= 2), or None."""
+        for p in self.parts:
+            if p.part_number == part_number:
+                return p
+        return None
+
+    def next_part_number(self) -> int:
+        """Return the next available part number (>= 2) for this device."""
+        return max((p.part_number for p in self.parts), default=1) + 1
+
+    def add_part(  # pylint: disable=too-many-arguments, too-many-positional-arguments
+        self,
+        *,
+        part_number: int | None = None,
+        universe: int | None = None,
+        address: int | None = None,
+        curve_id: int | None = None,
+        proportion: float = 1.0,
+        label: str = "",
+        position: tuple[float, float, float] | None = None,
+        focus_point: tuple[float, float, float] | None = None,
+        orientation: tuple[float, float, float] | None = None,
+        beam_angle: float | None = None,
+        beam_ratio: float | None = None,
+        beam_rotation: float | None = None,
+        shutters: dict[str, Any] | None = None,
+        gel: str | None = None,
+        gel_color: str | None = None,
+        layer: str | None = None,
+        notes: str = "",
+        mvr_uuid: str = "",
+    ) -> PatchPart:
+        """Create and append a new PatchPart (inheriting defaults from Part 1)."""
+        pnum = (
+            max(2, int(part_number))
+            if part_number is not None
+            else self.next_part_number()
+        )
+        if position is None:
+            offset_x = 0.5 * (pnum - 1)
+            position = (self.position[0] + offset_x, self.position[1], self.position[2])
+        if focus_point is None:
+            focus_point = self.focus_point
+        if orientation is None:
+            orientation = self.orientation
+        part = PatchPart(
+            part_number=pnum,
+            universe=universe,
+            address=address,
+            curve_id=self.curve_id if curve_id is None else curve_id,
+            proportion=proportion,
+            label=label,
+            position=position,
+            focus_point=focus_point,
+            orientation=orientation,
+            beam_angle=self.beam_angle if beam_angle is None else beam_angle,
+            beam_ratio=self.beam_ratio if beam_ratio is None else beam_ratio,
+            beam_rotation=self.beam_rotation
+            if beam_rotation is None
+            else beam_rotation,
+            shutters=self.shutters if shutters is None else shutters,
+            gel=self.gel if gel is None else gel,
+            gel_color=self.gel_color if gel_color is None else gel_color,
+            layer=self.layer if layer is None else layer,
+            notes=notes,
+            mvr_uuid=mvr_uuid,
+        )
+        self.parts.append(part)
+        self.parts.sort(key=lambda p: p.part_number)
+        return part
+
+    def remove_part(self, part_number: int) -> Optional[PatchPart]:
+        """Remove and return the PatchPart with *part_number*, or None."""
+        for idx, p in enumerate(self.parts):
+            if p.part_number == part_number:
+                return self.parts.pop(idx)
+        return None
 
     @property
     def universe(self) -> int:
@@ -1833,6 +2055,8 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             result["focus_point_uid"] = self.focus_point_uid
         if self.mvr_uuid:
             result["mvr_uuid"] = self.mvr_uuid
+        if self.parts:
+            result["parts"] = [p.to_dict() for p in self.parts]
         return result
 
     @classmethod
@@ -1910,6 +2134,39 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
         device._enabled = bool(data.get("enabled", True))
         device._locked = bool(data.get("locked", False))
         device.curve_id = int(data.get("curve_id", 0))
+        if "parts" in data and isinstance(data["parts"], list):
+            device.parts = [
+                PatchPart.from_dict(p) for p in data["parts"] if isinstance(p, dict)
+            ]
+        elif device.fixture_type == FixtureType.DIMMER:
+            # Transparent migration of legacy multi-output dimmers (extra coarse
+            # INTENSITY channels in device.channels -> PatchPart 2..N).
+            coarse_ints = [
+                ch
+                for ch in device.channels
+                if ch.channel_type == ChannelType.INTENSITY
+                and not ch.fine
+                and not ch.ultra_fine
+            ]
+            if len(coarse_ints) > 1:
+                primary = coarse_ints[0]
+                extras = coarse_ints[1:]
+                extra_set = {id(ch) for ch in extras}
+                device.channels = [
+                    ch for ch in device.channels if id(ch) not in extra_set
+                ]
+                for idx, extra_ch in enumerate(extras, start=2):
+                    if (
+                        extra_ch.universe == primary.universe
+                        and extra_ch.address == primary.address
+                    ):
+                        continue
+                    device.add_part(
+                        part_number=idx,
+                        universe=extra_ch.universe,
+                        address=extra_ch.address,
+                        curve_id=device.curve_id,
+                    )
         if "intensity" in data:
             device.set_intensity(data["intensity"])
         if "target_color" in data:

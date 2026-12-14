@@ -114,8 +114,24 @@ class VizCommandHandler:
             raw_target = payload["target"]
             target = (float(raw_target[0]), float(raw_target[1]), float(raw_target[2]))
             commit = bool(payload.get("commit", True))
+            part_num = int(payload["part"]) if payload.get("part") is not None else None
 
             def _do_focus() -> dict[str, typing.Any]:
+                if part_num is not None and part_num >= 2:
+                    ok = self.app.action_registry.execute(
+                        "patch.update_part",
+                        device_id,
+                        part_num,
+                        {"focus_point": target, "focus_point_uid": ""},
+                        commit,
+                    )
+                    if not ok:
+                        return {
+                            "ok": False,
+                            "error": f"Unknown device {device_id} part {part_num}",
+                        }
+                    self.app.publish_patch()
+                    return {"ok": True, "focus_point": list(target)}
                 self.app.action_registry.execute(
                     "device.set_focus", device_id, target, commit
                 )
@@ -129,6 +145,7 @@ class VizCommandHandler:
         if cmd == "set_3d":
             device_id = int(payload["device_id"])
             commit = bool(payload.get("commit", True))
+            part_num = int(payload["part"]) if payload.get("part") is not None else None
             kwargs_3d: dict[str, typing.Any] = {"commit": commit}
             for key in ("position", "focus_point", "orientation"):
                 if key in payload and payload[key] is not None:
@@ -170,6 +187,53 @@ class VizCommandHandler:
                             float(target_fp.y),
                             float(target_fp.z),
                         )
+                if part_num is not None and part_num >= 2:
+                    part_updates: dict[str, typing.Any] = {
+                        k: v
+                        for k, v in kwargs_3d.items()
+                        if k not in ("commit", "has_shutters")
+                    }
+                    if has_gel:
+                        from olc.devices.color_pick.gels import (  # pylint: disable=import-outside-toplevel
+                            resolve_gel_hex,
+                        )
+
+                        part_updates["gel"] = new_gel
+                        part_updates["gel_color"] = (
+                            resolve_gel_hex(new_gel) if new_gel else ""
+                        )
+                    if has_layer:
+                        part_updates["layer"] = new_layer
+                    if has_notes:
+                        part_updates["notes"] = new_notes
+                    if has_fp_uid:
+                        part_updates["focus_point_uid"] = new_fp_uid
+                    elif has_explicit_fp:
+                        part_updates["focus_point_uid"] = ""
+                    ok = self.app.action_registry.execute(
+                        "patch.update_part",
+                        device_id,
+                        part_num,
+                        part_updates,
+                        commit,
+                    )
+                    dev = self.app.lightshow.patch.devices.get(device_id)
+                    part = dev.get_part(part_num) if dev is not None else None
+                    if not ok or part is None:
+                        return {
+                            "ok": False,
+                            "error": f"Unknown device {device_id} part {part_num}",
+                        }
+                    self.app.publish_patch()
+                    return {
+                        "ok": True,
+                        "position": list(part.position),
+                        "focus_point": list(part.focus_point),
+                        "focus_point_uid": part.focus_point_uid,
+                        "orientation": list(part.orientation),
+                        "beam_angle": float(part.beam_angle),
+                        "beam_ratio": float(part.beam_ratio),
+                    }
                 if len(kwargs_3d) > 1:
                     self.app.action_registry.execute(
                         "device.set_3d", device_id, **kwargs_3d

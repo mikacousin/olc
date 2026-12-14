@@ -1098,13 +1098,288 @@ class PatchDevicesBatchAction(Action):  # pylint: disable=too-many-instance-attr
         )
 
 
+class PatchAddPartAction(Action):
+    """Action to add a physical PatchPart (two-fer or multi-dimmer) to a channel."""
+
+    name = "patch.add_part"
+    history_label = _("Add Patch Part")
+    can_undo = True
+
+    def __init__(self, app: CoreApplication) -> None:
+        super().__init__(app)
+        self.device_id: int = 0
+        self.universe: int | None = None
+        self.address: int | None = None
+        self.curve_id: int | None = None
+        self.proportion: float = 1.0
+        self.label: str = ""
+        self.position: tuple[float, float, float] | None = None
+        self.focus_point: tuple[float, float, float] | None = None
+        self.orientation: tuple[float, float, float] | None = None
+        self.beam_angle: float | None = None
+        self.gel: str | None = None
+        self.created_part_number: int | None = None
+
+    def configure(  # pylint: disable=too-many-arguments, too-many-positional-arguments
+        self,
+        device_id: int,
+        universe: int | None = None,
+        address: int | None = None,
+        curve_id: int | None = None,
+        proportion: float = 1.0,
+        label: str = "",
+        position: tuple[float, float, float] | None = None,
+        focus_point: tuple[float, float, float] | None = None,
+        orientation: tuple[float, float, float] | None = None,
+        beam_angle: float | None = None,
+        gel: str | None = None,
+    ) -> None:
+        """Configure the PatchPart parameters."""
+        self.device_id = int(device_id)
+        self.universe = universe
+        self.address = address
+        self.curve_id = curve_id
+        self.proportion = float(proportion)
+        self.label = label
+        self.position = position
+        self.focus_point = focus_point
+        self.orientation = orientation
+        self.beam_angle = beam_angle
+        self.gel = gel
+        self.created_part_number = None
+
+    def execute(self) -> object:
+        part = self.app.lightshow.patch.add_patch_part(
+            self.device_id,
+            part_number=self.created_part_number,
+            universe=self.universe,
+            address=self.address,
+            curve_id=self.curve_id,
+            proportion=self.proportion,
+            label=self.label,
+            position=self.position,
+            focus_point=self.focus_point,
+            orientation=self.orientation,
+            beam_angle=self.beam_angle,
+            gel=self.gel,
+        )
+        self.created_part_number = part.part_number
+        if self.app.backend is not None:
+            self.app.backend.dmx.set_levels()
+        self.app.lightshow.set_modified()
+        self.app.emit("patch.changed")
+        return part
+
+    def undo(self) -> None:
+        if self.created_part_number is not None:
+            self.app.lightshow.patch.remove_patch_part(
+                self.device_id, self.created_part_number
+            )
+            if self.app.backend is not None:
+                self.app.backend.dmx.set_levels()
+            self.app.lightshow.set_modified()
+            self.app.emit("patch.changed")
+
+    def redo(self) -> None:
+        self.execute()
+
+    def get_history_details(self) -> str:
+        pnum = self.created_part_number or 2
+        if self.universe and self.address:
+            return f"Ch {self.device_id} Part {pnum} @ {self.universe}.{self.address}"
+        return f"Ch {self.device_id} Part {pnum} (Two-fer)"
+
+
+class PatchRemovePartAction(Action):
+    """Action to remove a PatchPart from a channel."""
+
+    name = "patch.remove_part"
+    history_label = _("Remove Patch Part")
+    can_undo = True
+
+    def __init__(self, app: CoreApplication) -> None:
+        super().__init__(app)
+        self.device_id: int = 0
+        self.part_number: int = 2
+        self._removed_snapshot: dict[str, typing.Any] | None = None
+
+    def configure(self, device_id: int, part_number: int) -> None:
+        """Configure the channel and part number to remove."""
+        self.device_id = int(device_id)
+        self.part_number = int(part_number)
+        self._removed_snapshot = None
+
+    def execute(self) -> bool:
+        removed = self.app.lightshow.patch.remove_patch_part(
+            self.device_id, self.part_number
+        )
+        if removed is not None:
+            self._removed_snapshot = removed.to_dict()
+            if self.app.backend is not None:
+                self.app.backend.dmx.set_levels()
+            self.app.lightshow.set_modified()
+            self.app.emit("patch.changed")
+        return removed is not None
+
+    def undo(self) -> None:
+        if self._removed_snapshot is None:
+            return
+        from olc.devices.device import PatchPart  # pylint: disable=import-outside-toplevel
+
+        part = PatchPart.from_dict(self._removed_snapshot)
+        dev = self.app.lightshow.patch.get_device(self.device_id)
+        if dev is not None:
+            dev.parts.append(part)
+            dev.parts.sort(key=lambda p: p.part_number)
+            self.app.lightshow.patch._register_device_in_grid(dev)  # pylint: disable=protected-access
+            if self.app.backend is not None:
+                self.app.backend.dmx.set_levels()
+            self.app.lightshow.set_modified()
+            self.app.emit("patch.changed")
+
+    def redo(self) -> None:
+        self.execute()
+
+    def get_history_details(self) -> str:
+        return f"Ch {self.device_id} Part {self.part_number}"
+
+
+class PatchUpdatePartAction(Action):
+    """Action to update fields of a PatchPart (address, curve, 3D, gel, notes)."""
+
+    name = "patch.update_part"
+    history_label = _("Update Patch Part")
+    can_undo = True
+
+    def __init__(self, app: CoreApplication) -> None:
+        super().__init__(app)
+        self.device_id: int = 0
+        self.part_number: int = 2
+        self.updates: dict[str, typing.Any] = {}
+        self._prev_snapshot: dict[str, typing.Any] | None = None
+
+    def configure(
+        self,
+        device_id: int,
+        part_number: int,
+        updates: dict[str, typing.Any] | None = None,
+        commit: bool = True,
+    ) -> None:
+        """Configure the target part and field updates."""
+        self.device_id = int(device_id)
+        self.part_number = int(part_number)
+        self.updates = dict(updates) if updates is not None else {}
+        self.can_undo = bool(commit)
+        self._prev_snapshot = None
+
+    def _apply_snapshot(self, snap: dict[str, typing.Any]) -> None:
+        from olc.devices.device import PatchPart  # pylint: disable=import-outside-toplevel
+
+        patch = self.app.lightshow.patch
+        dev = patch.get_device(self.device_id)
+        if dev is None:
+            return
+        patch.remove_patch_part(self.device_id, self.part_number)
+        restored = PatchPart.from_dict(snap)
+        dev.parts.append(restored)
+        dev.parts.sort(key=lambda p: p.part_number)
+        patch._register_device_in_grid(dev)  # pylint: disable=protected-access
+        if self.app.backend is not None:
+            self.app.backend.dmx.set_levels()
+        self.app.lightshow.set_modified()
+        self.app.emit("patch.changed")
+
+    def execute(self) -> bool:
+        from olc.devices.device import normalize_shutters  # pylint: disable=import-outside-toplevel
+
+        patch = self.app.lightshow.patch
+        dev = patch.get_device(self.device_id)
+        if dev is None:
+            return False
+        part = dev.get_part(self.part_number)
+        if part is None:
+            return False
+        if self._prev_snapshot is None:
+            self._prev_snapshot = part.to_dict()
+
+        addr_changed = "universe" in self.updates or "address" in self.updates
+        if addr_changed:
+            # Free old grid slots before validating new address
+            for pu, pa, _ch in patch._part_channel_addresses(dev, part):  # pylint: disable=protected-access
+                patch._address_param_cache.pop((pu, pa), None)  # pylint: disable=protected-access
+                if pu in patch._grid and patch._grid[pu][pa - 1] == self.device_id:  # pylint: disable=protected-access
+                    patch._grid[pu][pa - 1] = 0  # pylint: disable=protected-access
+            new_u = self.updates.get("universe", part.universe)
+            new_a = self.updates.get("address", part.address)
+            if (
+                new_u is None
+                or new_a is None
+                or int(new_u) <= 0
+                or int(new_a) <= 0
+                or (int(new_u) == dev.universe and int(new_a) == dev.address)
+            ):
+                part.universe = None
+                part.address = None
+            else:
+                footprint = max(1, len([c for c in dev.channels if c.is_patched]))
+                collisions = patch.check_collision(
+                    int(new_u), int(new_a), count=footprint, ignore_device_id=None
+                )
+                if collisions:
+                    cu, ca, occ = collisions[0]
+                    raise PatchCollisionError(cu, ca, occ, self.device_id)
+                part.universe = int(new_u)
+                part.address = int(new_a)
+
+        for key, val in self.updates.items():
+            if key in ("universe", "address"):
+                continue
+            if key == "shutters":
+                part.shutters = normalize_shutters(val)
+            elif key == "curve_id":
+                part.curve_id = int(val)
+            elif key == "proportion":
+                part.proportion = max(0.0, min(1.0, float(val)))
+            elif key == "beam_angle":
+                part.beam_angle = max(1.0, min(180.0, float(val)))
+            elif key == "beam_ratio":
+                part.beam_ratio = max(1.0, min(4.0, float(val)))
+            elif key == "beam_rotation":
+                part.beam_rotation = max(-180.0, min(180.0, float(val)))
+            elif key in ("position", "focus_point", "orientation"):
+                setattr(part, key, (float(val[0]), float(val[1]), float(val[2])))
+            elif hasattr(part, key):
+                setattr(part, key, val)
+
+        patch._register_device_in_grid(dev)  # pylint: disable=protected-access
+        if (
+            addr_changed or "curve_id" in self.updates or "proportion" in self.updates
+        ) and self.app.backend is not None:
+            self.app.backend.dmx.set_levels()
+        self.app.lightshow.set_modified()
+        self.app.emit("patch.changed")
+        return True
+
+    def undo(self) -> None:
+        if self._prev_snapshot is not None:
+            self._apply_snapshot(self._prev_snapshot)
+
+    def redo(self) -> None:
+        self.execute()
+
+    def get_history_details(self) -> str:
+        return f"Ch {self.device_id} Part {self.part_number}"
+
+
 __all__ = [
     "PatchAddOutputsAction",
+    "PatchAddPartAction",
     "PatchClearAction",
     "PatchDeviceAction",
     "PatchDevicesBatchAction",
     "PatchExchangeFixtureAction",
     "PatchMoveDeviceAddressAction",
+    "PatchRemovePartAction",
     "PatchSet1on1Action",
     "PatchSetDeviceCurveAction",
     "PatchSetDeviceGelAction",
@@ -1113,5 +1388,6 @@ __all__ = [
     "PatchSetDevicePanTiltOptionsAction",
     "PatchUnpatchBatchAction",
     "PatchUnpatchDeviceAction",
+    "PatchUpdatePartAction",
     "plan_batch_patch",
 ]

@@ -25,6 +25,7 @@ impl VizApp {
         if let Some(ch) = f.channel {
             self.source.send_command(VizCommand::Set3D {
                 device_id: ch,
+                part: f.patch_part(),
                 position: None,
                 focus_point: focus_pos,
                 focus_point_uid: Some(focus_point_uid),
@@ -100,6 +101,7 @@ impl VizApp {
         if let Some(ch) = f.channel {
             self.source.send_command(VizCommand::Set3D {
                 device_id: ch,
+                part: f.patch_part(),
                 position,
                 focus_point,
                 focus_point_uid: None,
@@ -186,6 +188,7 @@ impl VizApp {
                 if let Some(ch) = f.channel {
                     self.source.send_command(VizCommand::SetFocus {
                         device_id: ch,
+                        part: f.patch_part(),
                         target: *target,
                         commit,
                     });
@@ -252,6 +255,7 @@ impl VizApp {
                 self.send_throttled(
                     VizCommand::SetFocus {
                         device_id: ch,
+                        part: f.patch_part(),
                         target,
                         commit,
                     },
@@ -261,6 +265,7 @@ impl VizApp {
                 self.send_throttled(
                     VizCommand::Set3D {
                         device_id: ch,
+                        part: f.patch_part(),
                         position,
                         focus_point,
                         focus_point_uid: None,
@@ -322,6 +327,7 @@ impl VizApp {
             self.send_throttled(
                 VizCommand::Set3D {
                     device_id: ch,
+                    part: f.patch_part(),
                     position: None,
                     focus_point: None,
                     focus_point_uid: None,
@@ -376,6 +382,7 @@ impl VizApp {
         if let Some(ch) = f.channel {
             self.source.send_command(VizCommand::Set3D {
                 device_id: ch,
+                part: f.patch_part(),
                 position: None,
                 focus_point: None,
                 focus_point_uid: None,
@@ -417,6 +424,7 @@ impl VizApp {
         if let Some(ch) = f.channel {
             self.source.send_command(VizCommand::Set3D {
                 device_id: ch,
+                part: f.patch_part(),
                 position: None,
                 focus_point: None,
                 focus_point_uid: None,
@@ -464,6 +472,7 @@ impl VizApp {
         if let Some(ch) = f.channel {
             self.source.send_command(VizCommand::Set3D {
                 device_id: ch,
+                part: f.patch_part(),
                 position: None,
                 focus_point: None,
                 focus_point_uid: None,

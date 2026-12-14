@@ -145,11 +145,13 @@ fn golden_viz_commands_match_rust_serialization_exactly() {
     let rust_cmds: Vec<VizCommand> = vec![
         VizCommand::SetFocus {
             device_id: 101,
+            part: None,
             target: [1.0, 2.0, 1.6],
             commit: true,
         },
         VizCommand::Set3D {
             device_id: 101,
+            part: None,
             position: Some([-2.5, -3.0, 6.0]),
             focus_point: Some([1.0, 2.0, 1.6]),
             focus_point_uid: Some("fp_1".into()),

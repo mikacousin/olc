@@ -298,8 +298,11 @@ class Dmx:
             self.lightshow.app.emit("dmx.input_received", universe, arr.copy())
 
     def _apply_output_curves(self, out_levels: np.ndarray) -> np.ndarray:
-        """Apply transfer curves across mapped output slots."""
+        """Apply transfer curves and per-part proportions across mapped output slots."""
         result = out_levels.copy()
+        props = getattr(self.patch, "map_dst_proportions", None)
+        if props is not None and len(props) == len(result) and np.any(props != 1.0):
+            result *= props
         unique_curves = np.unique(self.patch.map_dst_curves)
         for curve_numb in unique_curves:
             if curve_numb != 0:
