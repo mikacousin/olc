@@ -49,14 +49,17 @@ from olc.core.parser.ast_nodes import (
     GotoCueCommandNode,
     GroupSelectionNode,
     HomeCommandNode,
+    IndependentLevelCommandNode,
     IntensityCommandNode,
     LabelGroupCommandNode,
+    LabelIndependentCommandNode,
     LabelSequenceCommandNode,
     LocateCommandNode,
     ParkUnparkAllCommandNode,
     PatchCommandNode,
     RecordCueCommandNode,
     RecordGroupCommandNode,
+    RecordIndependentCommandNode,
     RecordPaletteCommandNode,
     RelativeThruNode,
     SelectionItemNode,
@@ -68,6 +71,7 @@ from olc.core.parser.ast_nodes import (
     UnblockCueCommandNode,
     UnpatchCommandNode,
     UpdateCueCommandNode,
+    UpdateCueTimingCommandNode,
     UpdateGroupCommandNode,
     UpdatePaletteCommandNode,
 )
@@ -648,7 +652,17 @@ class CommandParser:
 
         return SneakCommandNode(selection=selection, independents=None, duration=dur)
 
-    def _parse_independent_command(self) -> CommandNode:
+    def _validate_independent_number(self, tok: Token) -> int:
+        num = int(float(tok.value))
+        if not 1 <= num <= 9:
+            raise CommandSyntaxError(
+                f"Independent number must be between 1 and 9, got {num}",
+                tok.position,
+                tok,
+            )
+        return num
+
+    def _parse_independent_command(self) -> CommandNode:  # pylint: disable=too-many-return-statements
         self.advance()  # consume INDEPENDENT
         tok = self.peek()
         indes: list[int] = []
@@ -657,12 +671,12 @@ class CommandParser:
             indes = list(range(1, 10))
         elif self._peek_is(TokenType.NUMBER):
             num_tok = self.advance()
-            indes = [int(num_tok.value)]
+            indes = [self._validate_independent_number(num_tok)]
             while self.match(TokenType.PLUS):
                 next_num = self.expect(
                     TokenType.NUMBER, "Expected independent number after +"
                 )
-                indes.append(int(next_num.value))
+                indes.append(self._validate_independent_number(next_num))
         else:
             raise CommandSyntaxError(
                 "Expected independent number (1-9) or ALL after INDEPENDENT",
@@ -674,9 +688,72 @@ class CommandParser:
             dur = self._parse_optional_duration()
             return SneakCommandNode(selection=None, independents=indes, duration=dur)
 
+        if self.match(TokenType.FULL):
+            return IndependentLevelCommandNode(independents=indes, level=1.0)
+
+        if self.match(TokenType.OUT):
+            return IndependentLevelCommandNode(independents=indes, level=0.0)
+
+        if self.match(TokenType.AT):
+            if self.match(TokenType.FULL):
+                return IndependentLevelCommandNode(independents=indes, level=1.0)
+            if self.match(TokenType.OUT):
+                return IndependentLevelCommandNode(independents=indes, level=0.0)
+            tok_lvl = self.expect(
+                TokenType.NUMBER, "Expected level (0-100), FULL, or OUT after AT"
+            )
+            lvl_pct = max(0.0, min(100.0, float(tok_lvl.value)))
+            return IndependentLevelCommandNode(
+                independents=indes, level=lvl_pct / 100.0
+            )
+
+        if self.match(TokenType.RECORD):
+            if len(indes) != 1:
+                raise CommandSyntaxError(
+                    "RECORD requires a single independent number (1-9)",
+                    tok.position,
+                    tok,
+                )
+            return RecordIndependentCommandNode(number=indes[0], update=False)
+
+        if self.match(TokenType.UPDATE):
+            if len(indes) != 1:
+                raise CommandSyntaxError(
+                    "UPDATE requires a single independent number (1-9)",
+                    tok.position,
+                    tok,
+                )
+            return RecordIndependentCommandNode(number=indes[0], update=True)
+
+        if self.match(TokenType.LABEL):
+            if len(indes) != 1:
+                raise CommandSyntaxError(
+                    "LABEL requires a single independent number (1-9)",
+                    tok.position,
+                    tok,
+                )
+            parts_txt: list[str] = []
+            while self.peek().type != TokenType.EOF:
+                t_lbl = self.advance()
+                parts_txt.append(
+                    str(t_lbl.value)
+                    if t_lbl.type == TokenType.STRING
+                    else t_lbl.raw_text
+                )
+            if not parts_txt:
+                peek_tok = self.peek()
+                raise CommandSyntaxError(
+                    "Expected label text after LABEL", peek_tok.position, peek_tok
+                )
+            return LabelIndependentCommandNode(
+                number=indes[0], label=" ".join(parts_txt).strip()
+            )
+
         peek_tok = self.peek()
         raise CommandSyntaxError(
-            "Expected SNEAK after INDEPENDENT", peek_tok.position, peek_tok
+            "Expected SNEAK, AT, FULL, OUT, RECORD, UPDATE, or LABEL after INDEPENDENT",
+            peek_tok.position,
+            peek_tok,
         )
 
     # --- Cue Commands ---
@@ -738,12 +815,86 @@ class CommandParser:
                 )
                 fade_time = float(tok_time.value)
             return GotoCueCommandNode(cue_id=cue_id, time=fade_time, sequence_id=seq_id)
+        if self._peek_is(
+            TokenType.TIME, TokenType.DELAY, TokenType.WAIT, TokenType.LABEL
+        ):
+            return self._parse_update_cue_timing_options(cue_id, sequence_id=seq_id)
 
         raise CommandSyntaxError(
-            f"Expected cue action (RECORD, UPDATE, DELETE, BLOCK, UNBLOCK, GOTO) "
+            f"Expected cue action (RECORD, UPDATE, DELETE, BLOCK, UNBLOCK, GOTO, "
+            f"TIME, DELAY, WAIT, LABEL) "
             f"after CUE {tok_num.raw_text}, got {tok_action.raw_text!r}",
             tok_action.position,
             tok_action,
+        )
+
+    def _parse_update_cue_timing_options(
+        self, cue_id: float, sequence_id: int = 1
+    ) -> UpdateCueTimingCommandNode:
+        """Parse CUE <n> TIME/DELAY/WAIT/LABEL options."""
+        time_in: float | None = None
+        time_out: float | None = None
+        delay_in: float | None = None
+        delay_out: float | None = None
+        wait: float | None = None
+        label: str | None = None
+
+        while self.peek().type != TokenType.EOF:
+            if self.match(TokenType.TIME):
+                tok_t1 = self.expect(TokenType.NUMBER, "Expected time value in seconds")
+                time_in = float(tok_t1.value)
+                if self.match(TokenType.SLASH):
+                    tok_t2 = self.expect(
+                        TokenType.NUMBER, "Expected out-fade time value after '/'"
+                    )
+                    time_out = float(tok_t2.value)
+                else:
+                    time_out = time_in
+            elif self.match(TokenType.DELAY):
+                tok_d1 = self.expect(
+                    TokenType.NUMBER, "Expected delay value in seconds"
+                )
+                delay_in = float(tok_d1.value)
+                if self.match(TokenType.SLASH):
+                    tok_d2 = self.expect(
+                        TokenType.NUMBER, "Expected out-delay value after '/'"
+                    )
+                    delay_out = float(tok_d2.value)
+                else:
+                    delay_out = delay_in
+            elif self.match(TokenType.WAIT):
+                tok_w = self.expect(
+                    TokenType.NUMBER, "Expected wait/follow time in seconds"
+                )
+                wait = float(tok_w.value)
+            elif self.match(TokenType.LABEL):
+                parts_txt: list[str] = []
+                while self.peek().type != TokenType.EOF:
+                    tok = self.advance()
+                    parts_txt.append(
+                        str(tok.value) if tok.type == TokenType.STRING else tok.raw_text
+                    )
+                label = " ".join(parts_txt).strip()
+                break
+            else:
+                break
+
+        self._record_expected(
+            TokenType.TIME,
+            TokenType.DELAY,
+            TokenType.WAIT,
+            TokenType.LABEL,
+        )
+
+        return UpdateCueTimingCommandNode(
+            cue_id=cue_id,
+            sequence_id=sequence_id,
+            time_in=time_in,
+            time_out=time_out,
+            delay_in=delay_in,
+            delay_out=delay_out,
+            wait=wait,
+            label=label,
         )
 
     def _parse_family_timing_clause(
@@ -888,6 +1039,7 @@ class CommandParser:
         time_in: float | None = None
         time_out: float | None = None
         delay: float | None = None
+        wait: float | None = None
         is_block = False
         family_times: dict[TokenType, float | None] = {
             TokenType.POSITION: None,
@@ -940,6 +1092,11 @@ class CommandParser:
                     family_times[fam_tok] = f_time
                 if f_delay is not None:
                     family_delays[fam_tok] = f_delay
+            elif self.match(TokenType.WAIT):
+                tok_w = self.expect(
+                    TokenType.NUMBER, "Expected wait/follow time in seconds"
+                )
+                wait = float(tok_w.value)
             elif self.match(TokenType.BLOCK):
                 is_block = True
             else:
@@ -948,6 +1105,7 @@ class CommandParser:
         self._record_expected(
             TokenType.TIME,
             TokenType.DELAY,
+            TokenType.WAIT,
             *family_tokens,
             TokenType.BLOCK,
         )
@@ -958,6 +1116,7 @@ class CommandParser:
             time_in=time_in,
             time_out=time_out,
             delay=delay,
+            wait=wait,
             is_block=is_block,
             time_position=family_times[TokenType.POSITION],
             delay_position=family_delays[TokenType.POSITION],
@@ -1024,11 +1183,19 @@ class CommandParser:
         | CuePartCommandNode
         | RecordPaletteCommandNode
         | RecordGroupCommandNode
+        | RecordIndependentCommandNode
         | CreateSequenceCommandNode
     ):
         self.advance()  # Consume RECORD
         if self.match(TokenType.GROUP):
             return self._parse_record_group(selection=None)
+        if self.match(TokenType.INDEPENDENT):
+            tok_ind = self.expect(
+                TokenType.NUMBER, "Expected Independent number (1-9) after RECORD"
+            )
+            return RecordIndependentCommandNode(
+                number=self._validate_independent_number(tok_ind), update=False
+            )
 
         spec = self._parse_palette_spec()
         if spec is not None:
@@ -1058,6 +1225,7 @@ class CommandParser:
         | CuePartCommandNode
         | UpdatePaletteCommandNode
         | UpdateGroupCommandNode
+        | RecordIndependentCommandNode
     ):
         self.advance()  # Consume UPDATE
         if self.match(TokenType.GROUP):
@@ -1065,6 +1233,13 @@ class CommandParser:
                 TokenType.NUMBER, "Expected Group number after UPDATE GROUP"
             )
             return UpdateGroupCommandNode(group_id=float(tok_num.value), selection=None)
+        if self.match(TokenType.INDEPENDENT):
+            tok_ind = self.expect(
+                TokenType.NUMBER, "Expected Independent number (1-9) after UPDATE"
+            )
+            return RecordIndependentCommandNode(
+                number=self._validate_independent_number(tok_ind), update=True
+            )
 
         spec = self._parse_palette_spec()
         if spec is not None:

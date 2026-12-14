@@ -213,7 +213,7 @@ class Application(Gtk.Application):
         self.set_accels_for_action("app.dmx_outputs", ["<Control>d"])
         self.set_accels_for_action("app.groups", ["<Shift><Control>g"])
         self.set_accels_for_action("app.palettes", ["<Shift><Control>l"])
-        self.set_accels_for_action("app.effects", ["<Alt>e", "<Shift><Control>e"])
+        self.set_accels_for_action("app.effects", ["<Shift><Control>e"])
         self.set_accels_for_action("app.sequences", ["<Control>t"])
         self.set_accels_for_action("app.faders", ["<Shift><Control>f"])
         self.set_accels_for_action("app.track_channels", ["<Shift><Control>t"])
@@ -224,7 +224,6 @@ class Application(Gtk.Application):
         self.set_accels_for_action("app.tab_close", ["<Control>w"])
         self.set_accels_for_action("app.about", ["F3"])
         self.set_accels_for_action("app.fullscreen", ["F11"])
-        self.set_accels_for_action("app.blackout", ["<Shift><Control>b"])
         self.set_accels_for_action("app.undo", ["<Control>z"])
         self.set_accels_for_action("app.redo", ["<Shift><Control>z", "<Control>y"])
 

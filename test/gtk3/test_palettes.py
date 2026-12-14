@@ -593,7 +593,7 @@ def test_palettes_tab_keyboard_navigation(
     sel = pal_tab.get_selected_palette()
     assert sel is not None and sel.number == 1.0
 
-    pal_tab._keypress_w()
+    pal_tab.select_next_item()
     sel = pal_tab.get_selected_palette()
     assert sel is not None and sel.number == 2.0
 
@@ -605,7 +605,7 @@ def test_palettes_tab_keyboard_navigation(
     sel = pal_tab.get_selected_palette()
     assert sel is not None and sel.number == 2.0
 
-    pal_tab._keypress_q()
+    pal_tab.select_previous_item()
     sel = pal_tab.get_selected_palette()
     assert sel is not None and sel.number == 1.0
 

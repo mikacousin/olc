@@ -1043,42 +1043,6 @@ class ChannelsView(Gtk.Box):
             if grandparent := parent.get_parent():
                 grandparent.grab_focus()
 
-    def on_key_press(self, keyname: str | None) -> Callable | None:
-        """Processes common keyboard methods of Channels View
-
-        Args:
-            keyname: Gdk Name of the pressed key
-
-        Returns:
-            method or None
-        """
-        if keyname in {
-            "f",
-            "Page_Up",
-            "Page_Down",
-            "a",
-            "c",
-            "KP_Divide",
-            "greater",
-            "KP_Add",
-            "plus",
-            "KP_Subtract",
-            "minus",
-        }:
-            if func := getattr(self, f"_keypress_{keyname.lower()}", None):
-                return func()
-        return None
-
-    def _keypress_f(self) -> None:
-        """Toggle display mode"""
-        self.toggle_view_mode()
-        self.grab_focus()
-
-    def _keypress_a(self) -> None:
-        """All Channels"""
-        self.select_all()
-        self.grab_focus()
-
     def _keypress_page_up(self) -> None:
         """Next Channel"""
         self.select_next()
@@ -1089,43 +1053,6 @@ class ChannelsView(Gtk.Box):
     def _keypress_page_down(self) -> None:
         """Previous Channel"""
         self.select_previous()
-        self.grab_focus()
-        if self.commandline:
-            self.app.core.action_registry.execute("commandline.clear")
-
-    def _keypress_c(self) -> None:
-        """Channel"""
-        self.select_channel()
-        self.grab_focus()
-        if self.commandline:
-            self.app.core.action_registry.execute("commandline.clear")
-
-    def _keypress_kp_divide(self) -> None:
-        self._keypress_greater()
-
-    def _keypress_greater(self) -> None:
-        """Channel Thru"""
-        self.select_thru()
-        self.grab_focus()
-        if self.commandline:
-            self.app.core.action_registry.execute("commandline.clear")
-
-    def _keypress_kp_add(self) -> None:
-        self._keypress_plus()
-
-    def _keypress_plus(self) -> None:
-        """Channel +"""
-        self.select_plus()
-        self.grab_focus()
-        if self.commandline:
-            self.app.core.action_registry.execute("commandline.clear")
-
-    def _keypress_kp_subtract(self) -> None:
-        self._keypress_minus()
-
-    def _keypress_minus(self) -> None:
-        """Channel -"""
-        self.select_minus()
         self.grab_focus()
         if self.commandline:
             self.app.core.action_registry.execute("commandline.clear")

@@ -1716,9 +1716,6 @@ class PatchChannelsTab(Gtk.Box):
         """Close Tab on close clicked."""
         self.tabs.close("patch_channels")
 
-    def _keypress_backspace(self) -> None:
-        self.app.core.action_registry.execute("commandline.clear")
-
     def _keypress_down(self) -> None:
         """Navigate to the next row in the devices TreeView, or select first row."""
         sel = self.devices_treeview.get_selection()

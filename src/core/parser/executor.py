@@ -70,14 +70,17 @@ from olc.core.parser.ast_nodes import (
     GotoCueCommandNode,
     GroupSelectionNode,
     HomeCommandNode,
+    IndependentLevelCommandNode,
     IntensityCommandNode,
     LabelGroupCommandNode,
+    LabelIndependentCommandNode,
     LabelSequenceCommandNode,
     LocateCommandNode,
     ParkUnparkAllCommandNode,
     PatchCommandNode,
     RecordCueCommandNode,
     RecordGroupCommandNode,
+    RecordIndependentCommandNode,
     RecordPaletteCommandNode,
     RelativeThruNode,
     SelectionItemNode,
@@ -89,6 +92,7 @@ from olc.core.parser.ast_nodes import (
     UnblockCueCommandNode,
     UnpatchCommandNode,
     UpdateCueCommandNode,
+    UpdateCueTimingCommandNode,
     UpdateGroupCommandNode,
     UpdatePaletteCommandNode,
 )
@@ -170,6 +174,9 @@ class CommandExecutor:
         if isinstance(node, UpdateCueCommandNode):
             return self._execute_update_cue(node)
 
+        if isinstance(node, UpdateCueTimingCommandNode):
+            return self._execute_update_cue_timing(node)
+
         if isinstance(node, GotoCueCommandNode):
             return self._execute_goto_cue(node)
 
@@ -193,6 +200,15 @@ class CommandExecutor:
 
         if isinstance(node, SneakCommandNode):
             return self._execute_sneak(node)
+
+        if isinstance(node, RecordIndependentCommandNode):
+            return self._execute_record_independent(node)
+
+        if isinstance(node, IndependentLevelCommandNode):
+            return self._execute_independent_level(node)
+
+        if isinstance(node, LabelIndependentCommandNode):
+            return self._execute_label_independent(node)
 
         if isinstance(node, HomeCommandNode):
             return self._execute_home(node)
@@ -1000,6 +1016,8 @@ class CommandExecutor:
             step.time_out = node.time_out if node.time_out is not None else node.time_in
         if node.delay is not None:
             step.delay_in = node.delay
+        if node.wait is not None:
+            step.wait = node.wait
         if node.time_position is not None:
             step.time_position = node.time_position
         if node.delay_position is not None:
@@ -1336,6 +1354,64 @@ class CommandExecutor:
                         live_state.clear_effect_refs()
 
         return CommandResult(True, f"Updated {self._format_cue_label(seq_id, cue_num)}")
+
+    def _execute_update_cue_timing(
+        self, node: UpdateCueTimingCommandNode
+    ) -> CommandResult:
+        """Update timing fields and/or label of an existing cue via undoable actions."""
+        lightshow = getattr(self.app, "lightshow", None)
+        if lightshow is None:
+            return CommandResult(False, "No active lightshow.")
+
+        target_seq = self._get_target_sequence(lightshow, node.sequence_id)
+        if target_seq is None:
+            return CommandResult(False, f"Sequence {node.sequence_id} not found.")
+
+        step_idx = self._find_step_index_for_cue(target_seq, node.cue_id)
+        if step_idx is None:
+            lbl = self._format_cue_label(node.sequence_id, node.cue_id)
+            return CommandResult(False, f"{lbl} not found.")
+
+        registry = self._get_registry()
+        time_kwargs: dict[str, float] = {}
+        if node.time_in is not None:
+            time_kwargs["time_in"] = node.time_in
+        if node.time_out is not None:
+            time_kwargs["time_out"] = node.time_out
+        if node.delay_in is not None:
+            time_kwargs["delay_in"] = node.delay_in
+        if node.delay_out is not None:
+            time_kwargs["delay_out"] = node.delay_out
+        if node.wait is not None:
+            time_kwargs["wait"] = node.wait
+
+        if time_kwargs:
+            if registry is not None and "step.update_times" in getattr(
+                registry, "_action_classes", {}
+            ):
+                registry.execute(
+                    "step.update_times", target_seq.index, step_idx, **time_kwargs
+                )
+            else:
+                step = target_seq.steps[step_idx]
+                for key, val in time_kwargs.items():
+                    setattr(step, key, val)
+                step.update_total_time()
+                lightshow.set_modified()
+
+        if node.label is not None:
+            if registry is not None and "step.update_text" in getattr(
+                registry, "_action_classes", {}
+            ):
+                registry.execute(
+                    "step.update_text", target_seq.index, step_idx, node.label
+                )
+            else:
+                target_seq.steps[step_idx].text = node.label
+                lightshow.set_modified()
+
+        lbl = self._format_cue_label(node.sequence_id, node.cue_id)
+        return CommandResult(True, f"Updated {lbl} timing")
 
     def _execute_goto_cue(self, node: GotoCueCommandNode) -> CommandResult:
         seq_id = node.sequence_id
@@ -2517,3 +2593,96 @@ class CommandExecutor:
         return CommandResult(
             True, f'Labeled Sequence {node.sequence_id} "{node.label}"'
         )
+
+    def _execute_record_independent(
+        self, node: RecordIndependentCommandNode
+    ) -> CommandResult:
+        """Record or update an Independent's channel levels from Live state."""
+        lightshow = getattr(self.app, "lightshow", None)
+        if lightshow is None:
+            return CommandResult(False, "LightShow not available")
+        independents = getattr(lightshow, "independents", None)
+        if independents is None or not 1 <= node.number <= len(
+            independents.independents
+        ):
+            return CommandResult(False, f"Independent {node.number} does not exist")
+
+        live_channels, _ = self._capture_live_cue_state(lightshow)
+        inde = independents.independents[node.number - 1]
+        if node.update:
+            merged: dict[int, float] = {
+                int(ch): float(lvl) for ch, lvl in inde.levels.items()
+            }
+            merged.update(live_channels)
+            target_levels = merged
+        else:
+            target_levels = dict(live_channels)
+
+        registry = self._get_registry()
+        if registry is not None and "independent.update_channels" in getattr(
+            registry, "_action_classes", {}
+        ):
+            registry.execute("independent.update_channels", node.number, target_levels)
+        else:
+            inde.set_levels(target_levels)
+            independents.update_channels()
+            inde.update_dmx()
+            lightshow.set_modified()
+            self.app.emit("independent.channels_changed", node.number)
+
+        verb = "Updated" if node.update else "Recorded"
+        return CommandResult(True, f"{verb} Independent {node.number}")
+
+    def _execute_independent_level(
+        self, node: IndependentLevelCommandNode
+    ) -> CommandResult:
+        """Set master intensity level (0.0..1.0) on one or more Independents."""
+        lightshow = getattr(self.app, "lightshow", None)
+        if lightshow is None:
+            return CommandResult(False, "LightShow not available")
+        independents = getattr(lightshow, "independents", None)
+        if independents is None:
+            return CommandResult(False, "Independents not available")
+
+        registry = self._get_registry()
+        has_action = registry is not None and "independent.set_level" in getattr(
+            registry, "_action_classes", {}
+        )
+        lvl = max(0.0, min(1.0, float(node.level)))
+        for num in node.independents:
+            if 1 <= num <= len(independents.independents):
+                if has_action and registry is not None:
+                    registry.execute("independent.set_level", num, lvl)
+                else:
+                    independents.independents[num - 1].set_level(lvl)
+                    self.app.emit("independent.level_changed", num, lvl)
+
+        pct = int(round(lvl * 100))
+        if len(node.independents) == 1:
+            return CommandResult(True, f"Independent {node.independents[0]} at {pct}%")
+        return CommandResult(True, f"Independents ({len(node.independents)}) at {pct}%")
+
+    def _execute_label_independent(
+        self, node: LabelIndependentCommandNode
+    ) -> CommandResult:
+        """Rename an Independent via INDEPENDENT <n> LABEL <text>."""
+        lightshow = getattr(self.app, "lightshow", None)
+        if lightshow is None:
+            return CommandResult(False, "LightShow not available")
+        independents = getattr(lightshow, "independents", None)
+        if independents is None or not 1 <= node.number <= len(
+            independents.independents
+        ):
+            return CommandResult(False, f"Independent {node.number} does not exist")
+
+        registry = self._get_registry()
+        if registry is not None and "independent.rename" in getattr(
+            registry, "_action_classes", {}
+        ):
+            registry.execute("independent.rename", node.number, node.label)
+        else:
+            independents.independents[node.number - 1].text = node.label
+            lightshow.set_modified()
+            self.app.emit("independent.text_changed", node.number, node.label)
+
+        return CommandResult(True, f'Labeled Independent {node.number} "{node.label}"')

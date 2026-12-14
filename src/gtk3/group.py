@@ -731,15 +731,11 @@ class GroupTab(Gtk.Box):
         """Close Tab with the icon clicked."""
         self.tabs.close("groups")
 
-    def _keypress_f2(self) -> None:
-        """Rename selected Group."""
-        self.rename_selected()
-
-    def _keypress_q(self) -> None:
+    def select_previous_item(self) -> None:
         """Previous Group."""
         self._keypress_left()
 
-    def _keypress_w(self) -> None:
+    def select_next_item(self) -> None:
         """Next Group."""
         self._keypress_right()
 

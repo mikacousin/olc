@@ -182,6 +182,10 @@ class VirtualConsoleWindow(Gtk.Window):
             label="Flexi", text="gui.channels_flexi", shortcut_text="^F"
         )
         self.channels_flexi.connect("clicked", self._on_channels_flexi)
+        self.independent_btn = ButtonWidget(
+            label="Inde", text="independent", shortcut_text="Alt+N"
+        )
+        self.independent_btn.connect("clicked", self._on_independent)
 
         # Attach Zone 1
         self.num_pad.attach(self.channel, 0, 0, 1, 1)
@@ -212,6 +216,7 @@ class VirtualConsoleWindow(Gtk.Window):
         self.num_pad.attach(self.channels_data, 1, 5, 1, 1)
         self.num_pad.attach(self.channels_labels, 2, 5, 1, 1)
         self.num_pad.attach(self.channels_flexi, 3, 5, 1, 1)
+        self.num_pad.attach(self.independent_btn, 0, 6, 2, 1)
 
         # Zone 2: Levels, Actions & Command Line Editing (4x7)
         self.actions_pad = Gtk.Grid()
@@ -369,6 +374,8 @@ class VirtualConsoleWindow(Gtk.Window):
         self.effect.connect("clicked", self._on_effect)
         self.part = ButtonWidget(label="Part", text="part", shortcut_text="Alt+Q")
         self.part.connect("clicked", self._on_part)
+        self.wait_btn = ButtonWidget(label="Wait", text="wait", shortcut_text="Alt+W")
+        self.wait_btn.connect("clicked", self._on_wait)
 
         # Attach Zone 3
         self.tools_pad.attach(self.home, 0, 0, 1, 1)
@@ -383,7 +390,8 @@ class VirtualConsoleWindow(Gtk.Window):
         self.tools_pad.attach(self.even, 1, 4, 1, 1)
         self.tools_pad.attach(self.intensity, 0, 5, 1, 1)
         self.tools_pad.attach(self.effect, 1, 5, 1, 1)
-        self.tools_pad.attach(self.part, 0, 6, 2, 1)
+        self.tools_pad.attach(self.part, 0, 6, 1, 1)
+        self.tools_pad.attach(self.wait_btn, 1, 6, 1, 1)
 
         # Navigation Pad (Up, Down, Left, Right)
         self.modify_pad = Gtk.Grid()
@@ -499,7 +507,7 @@ class VirtualConsoleWindow(Gtk.Window):
             label="Go\nBack", text="playback.go_back", shortcut_text="^B"
         )
         self.goback.connect("clicked", self._on_go_back)
-        self.pause = PauseWidget("Pause", "playback.pause")
+        self.pause = PauseWidget("Pause", "playback.pause", shortcut_text="^Space")
         self.pause.connect("clicked", self._on_pause)
         self.go_pad.attach(self.seq_minus, 0, 0, 1, 1)
         self.go_pad.attach(self.seq_plus, 1, 0, 1, 1)
@@ -1275,6 +1283,28 @@ class VirtualConsoleWindow(Gtk.Window):
             prefix = " " if (curr and not curr.endswith(" ")) else ""
             self.app.core.action_registry.execute(
                 "commandline.append_char", f"{prefix}PART "
+            )
+
+    def _on_wait(self, _widget: Gtk.Widget) -> None:
+        """Wait / Follow"""
+        if self.is_learning_midi:
+            self._select_midi_learn_target("wait")
+        else:
+            curr = self.app.core.commandline.get_string()
+            prefix = " " if (curr and not curr.endswith(" ")) else ""
+            self.app.core.action_registry.execute(
+                "commandline.append_char", f"{prefix}WAIT "
+            )
+
+    def _on_independent(self, _widget: Gtk.Widget) -> None:
+        """Independent"""
+        if self.is_learning_midi:
+            self._select_midi_learn_target("independent")
+        else:
+            curr = self.app.core.commandline.get_string()
+            prefix = " " if (curr and not curr.endswith(" ")) else ""
+            self.app.core.action_registry.execute(
+                "commandline.append_char", f"{prefix}INDEPENDENT "
             )
 
     def _on_group(self, _widget: Gtk.Widget) -> None:

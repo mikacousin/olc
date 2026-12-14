@@ -437,10 +437,7 @@ class ChanneltimeTab(Gtk.Paned):
             if delay == 0.0 and time == 0.0:
                 del self.step.channel_time[channel]
 
-    def _keypress_backspace(self) -> None:
-        self.app.core.action_registry.execute("commandline.clear")
-
-    def _keypress_q(self) -> None:
+    def select_previous_item(self) -> None:
         """Previous Channel Time"""
 
         self.channels_view.flowbox.unselect_all()
@@ -453,7 +450,7 @@ class ChanneltimeTab(Gtk.Paned):
             path = Gtk.TreePath.new_first()
             self.treeview.set_cursor(path)
 
-    def _keypress_w(self) -> None:
+    def select_next_item(self) -> None:
         """Next Channel Time"""
 
         self.channels_view.flowbox.unselect_all()

@@ -97,11 +97,33 @@ class IndependentsTab(Gtk.Paned):
             column = Gtk.TreeViewColumn(column_title, renderer)
             column.add_attribute(renderer, "text", i)
             self.treeview.append_column(column)
+        bottom_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        header_lbl = Gtk.Label(label="Independents")
+        header_lbl.set_xalign(0.0)
+        header_box.pack_start(header_lbl, True, True, 4)
+
+        self.btn_update = Gtk.Button(label="Update")
+        self.btn_update.set_tooltip_text(
+            "Commit channel level edits to the selected Independent"
+        )
+        self.btn_update.connect("clicked", self._on_update_clicked)
+        header_box.pack_start(self.btn_update, False, False, 0)
+
+        self.btn_clear = Gtk.Button(label="Clear")
+        self.btn_clear.set_tooltip_text(
+            "Clear all channel levels from the selected Independent"
+        )
+        self.btn_clear.connect("clicked", self._on_clear_clicked)
+        header_box.pack_start(self.btn_clear, False, False, 0)
+        bottom_box.pack_start(header_box, False, False, 2)
+
         scrollable = Gtk.ScrolledWindow()
         scrollable.set_vexpand(True)
         scrollable.set_hexpand(True)
         scrollable.add(self.treeview)
-        self.add(scrollable)
+        bottom_box.pack_start(scrollable, True, True, 0)
+        self.add(bottom_box)
 
     def on_changed(self, _treeview: Gtk.TreeView) -> None:
         """Select independent"""
@@ -152,10 +174,7 @@ class IndependentsTab(Gtk.Paned):
                 number - 1
             ].inde_type = IndependentType(text)
 
-    def _keypress_backspace(self) -> None:
-        self.app.core.action_registry.execute("commandline.clear")
-
-    def _keypress_q(self) -> None:
+    def select_previous_item(self) -> None:
         """Previous Independent."""
         path, _focus_column = self.treeview.get_cursor()
         if path:
@@ -164,7 +183,7 @@ class IndependentsTab(Gtk.Paned):
         elif len(self.liststore) > 0:
             self.treeview.set_cursor(Gtk.TreePath.new_first())
 
-    def _keypress_w(self) -> None:
+    def select_next_item(self) -> None:
         """Next Independent."""
         path, _focus_column = self.treeview.get_cursor()
         if path:
@@ -182,49 +201,36 @@ class IndependentsTab(Gtk.Paned):
             self.treeview.grab_focus()
             self.treeview.set_cursor(path, col, True)
 
-    def _keypress_f2(self) -> None:
-        """Rename selected Independent."""
-        self.rename_selected()
-
-    def _keypress_equal(self) -> None:
-        """@ level"""
-        self.channels_view.at_level()
-        self.channels_view.update()
-        self.app.core.action_registry.execute("commandline.clear")
-
-    def _keypress_colon(self) -> None:
-        """Level - %"""
-        self.channels_view.level_minus()
-        self.channels_view.update()
-
-    def _keypress_exclam(self) -> None:
-        """Level + %"""
-        self.channels_view.level_plus()
-        self.channels_view.update()
-
-    def _keypress_u(self) -> None:
-        """Update independent channels"""
-        # Find independent
+    def _on_update_clicked(self, _btn: Gtk.Button) -> None:
+        """Commit channel edits to the selected Independent."""
         path, _focus_column = self.treeview.get_cursor()
-        if path:
-            row = path.get_indices()[0]
-            number = self.liststore[row][0]
-            # Update channels level
-            channels = {}
-            for channel in range(MAX_CHANNELS):
-                channel_widget = self.channels_view.get_channel_widget(channel + 1)
-                if channel_widget is not None:
-                    widget = channel_widget
-                    channels[channel + 1] = widget.level
-            if self.app is not None:
-                self.app.core.action_registry.execute(
-                    "independent.update_channels", number, channels
-                )
-            self.window.live_view.channels_view.flowbox.queue_draw()
-            self.channels_view.update()
+        if not path:
+            return
+        row = path.get_indices()[0]
+        number = int(self.liststore[row][0])
+        channels: dict[int, int | float] = {}
+        for channel in range(MAX_CHANNELS):
+            channel_widget = self.channels_view.get_channel_widget(channel + 1)
+            if channel_widget is not None and channel_widget.level:
+                channels[channel + 1] = channel_widget.level
+        self.app.core.action_registry.execute(
+            "independent.update_channels", number, channels
+        )
+        self.window.live_view.channels_view.flowbox.queue_draw()
+        self.channels_view.update()
+        self.user_channels = np.full(MAX_CHANNELS, -1, dtype=np.int16)
 
-            # Reset user modifications
-            self.user_channels = np.full(MAX_CHANNELS, -1, dtype=np.int16)
+    def _on_clear_clicked(self, _btn: Gtk.Button) -> None:
+        """Clear all channel levels from the selected Independent."""
+        path, _focus_column = self.treeview.get_cursor()
+        if not path:
+            return
+        row = path.get_indices()[0]
+        number = int(self.liststore[row][0])
+        self.app.core.action_registry.execute("independent.update_channels", number, {})
+        self.window.live_view.channels_view.flowbox.queue_draw()
+        self.channels_view.update()
+        self.user_channels = np.full(MAX_CHANNELS, -1, dtype=np.int16)
 
 
 class IndeChannelsView(ChannelsView):

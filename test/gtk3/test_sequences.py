@@ -85,8 +85,10 @@ def test_sequence_and_channel_time_tab_behavior(app_gui: Application) -> None:
     widget_ch.level = 255
     widget_ch.next_level = 255
 
-    # 5. Insert a step via _keypress_r (which inserts step 1 with cue 1.0)
-    seq_tab._keypress_r()
+    # 5. Insert a step via sequence.insert_step action (inserts step 1 with cue 1.0)
+    app_gui.core.action_registry.execute(
+        "sequence.insert_step", seq.index, 1, 1.0, {5: 255}
+    )
     process_events()
 
     assert len(seq.steps) == 2

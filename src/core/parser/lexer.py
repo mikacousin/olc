@@ -51,6 +51,8 @@ KEYWORDS: dict[str, TokenType] = {
     "EVEN": TokenType.EVEN,
     "TIME": TokenType.TIME,
     "DELAY": TokenType.DELAY,
+    "WAIT": TokenType.WAIT,
+    "FOLLOW": TokenType.WAIT,
     "GOTO": TokenType.GOTO,
     "GO": TokenType.GO,
     "PAUSE": TokenType.PAUSE,

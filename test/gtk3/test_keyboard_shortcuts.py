@@ -308,11 +308,11 @@ def test_editing_tab_navigation_and_f2_rename(
     )
     rename_mock.assert_called_once()
 
-    # 2. <Alt>Up / <Alt>Down in SequenceTab calls _keypress_q / _keypress_w
+    # 2. <Alt>Up / <Alt>Down in SequenceTab navigates items
     prev_mock = MagicMock()
     next_mock = MagicMock()
-    monkeypatch.setattr(seq_tab, "_keypress_q", prev_mock)
-    monkeypatch.setattr(seq_tab, "_keypress_w", next_mock)
+    monkeypatch.setattr(seq_tab, "select_previous_item", prev_mock)
+    monkeypatch.setattr(seq_tab, "select_next_item", next_mock)
 
     assert (
         win._on_key_controller_pressed(
@@ -656,7 +656,7 @@ def test_sequence_treeview_cell_editing_space(
 
     model2 = seq_tab.treeview2.get_model()
     if model2 is None or len(model2) == 0:
-        seq_tab._keypress_r()
+        app_gui.core.action_registry.execute("sequence.insert_step", 1.0, 1, 1.0, {})
         process_events()
 
     tree2 = seq_tab.treeview2

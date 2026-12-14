@@ -20,7 +20,6 @@ import typing
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk
 
 from olc.core.commandline import is_commandline_text_mode, toggle_patch_keyword
-from olc.define import string_to_time, time_to_string
 from olc.gtk3.dialog import ConfirmationDialog
 from olc.gtk3.widgets.commandline import CommandLineWidget
 from olc.gtk3.widgets.main_fader import MainFaderWidget
@@ -566,11 +565,17 @@ class Window(Gtk.ApplicationWindow):
             if keyval in (Gdk.KEY_q, Gdk.KEY_Q):
                 self._append_console_keyword("PART", trailing_space=True)
                 return True
+            if keyval in (Gdk.KEY_w, Gdk.KEY_W):
+                self._append_console_keyword("WAIT", trailing_space=True)
+                return True
+            if keyval in (Gdk.KEY_n, Gdk.KEY_N):
+                self._append_console_keyword("INDEPENDENT", trailing_space=True)
+                return True
             if keyval == Gdk.KEY_Up:
                 if self._is_editing_tab_focused():
                     page = self._get_active_page()
                     if page is not None and (
-                        func := getattr(page, "_keypress_q", None)
+                        func := getattr(page, "select_previous_item", None)
                     ):
                         func()
                         return True
@@ -581,7 +586,7 @@ class Window(Gtk.ApplicationWindow):
                 if self._is_editing_tab_focused():
                     page = self._get_active_page()
                     if page is not None and (
-                        func := getattr(page, "_keypress_w", None)
+                        func := getattr(page, "select_next_item", None)
                     ):
                         func()
                         return True
@@ -945,194 +950,3 @@ class Window(Gtk.ApplicationWindow):
                 return True
 
         return False
-
-    def _keypress_exclam(self) -> None:
-        """Level + (% level) of selected channels"""
-        self.live_view.channels_view.level_plus()
-
-    def _keypress_colon(self) -> None:
-        """Level - (% level) of selected channels"""
-        self.live_view.channels_view.level_minus()
-
-    def _keypress_kp_enter(self) -> None:
-        """@ Level"""
-        self._keypress_equal()
-
-    def _keypress_equal(self) -> None:
-        """@ Level"""
-        self.live_view.channels_view.at_level()
-        self.app.core.action_registry.execute("commandline.clear")
-
-    def _keypress_backspace(self) -> None:
-        """Empty keys buffer"""
-        self.app.core.action_registry.execute("commandline.clear")
-
-    def _keypress_escape(self) -> None:
-        """Deselect all channels"""
-        self.live_view.channels_view.flowbox.unselect_all()
-        self.live_view.channels_view.last_selected_channel = ""
-        if self.app.tabs is not None:
-            track_channels = typing.cast(
-                typing.Any, self.app.tabs.tabs["track_channels"]
-            )
-            if track_channels:
-                track_channels.update_display()
-
-    def _keypress_q(self) -> None:
-        """Seq -"""
-        self.app.core.action_registry.execute("playback.sequence_minus")
-        self.app.core.action_registry.execute("commandline.clear")
-
-    def _keypress_w(self) -> None:
-        """Seq +"""
-        self.app.core.action_registry.execute("playback.sequence_plus")
-        self.app.core.action_registry.execute("commandline.clear")
-
-    def _keypress_g(self) -> None:
-        """Goto"""
-        self.app.core.action_registry.execute(
-            "playback.goto", self.app.core.commandline.get_string()
-        )
-        self.app.core.action_registry.execute("commandline.clear")
-
-    def _get_main_sequence(self) -> typing.Any:  # noqa: ANN401
-        """Return the active Main Sequence from PlaybackEngine (fallback Seq 1)."""
-        engine = getattr(self.app.core, "playback_engine", None)
-        if engine is not None:
-            seq = engine.main_sequence
-            if seq is not None:
-                return seq
-        return getattr(self.app.core.lightshow, "main_playback", None)
-
-    def _keypress_r(self) -> None:
-        """Record new Step and new Preset"""
-        keystring = self.app.core.commandline.get_string()
-        main_seq = self._get_main_sequence()
-        seq_idx = int(main_seq.index) if main_seq is not None else 1
-        if keystring == "":
-            self.app.core.action_registry.execute(
-                "playback.record_cue", sequence=seq_idx
-            )
-        else:
-            cue_num = float(keystring)
-            found, step = (
-                main_seq.get_step(cue=cue_num) if main_seq is not None else (False, 0)
-            )
-            if not found:
-                self.app.core.action_registry.execute(
-                    "playback.record_cue", number=cue_num, step=step, sequence=seq_idx
-                )
-            else:
-                self.app.core.action_registry.execute(
-                    "playback.update_active_step", number=cue_num, sequence=seq_idx
-                )
-
-        self.app.core.action_registry.execute("commandline.clear")
-
-    def _keypress_u(self) -> None:
-        """Update Cue"""
-        main_seq = self._get_main_sequence()
-        if main_seq is None:
-            return
-        position = main_seq.position
-        step_obj = main_seq.steps[position]
-        cue = step_obj.cue
-        if cue is None:
-            return
-
-        number = cue.number
-        seq_idx = int(main_seq.index)
-
-        # Confirmation Dialog
-        dialog = Dialog(self, number)
-        response = dialog.run()
-
-        if response == Gtk.ResponseType.OK:
-            self.app.core.action_registry.execute(
-                "playback.update_active_step", number=number, sequence=seq_idx
-            )
-
-        dialog.destroy()
-
-    def _update_next_step_times(self, *fields: str) -> None:
-        """Apply commandline time to the given fields on the next playback step."""
-        keystring = self.app.core.commandline.get_string()
-        if keystring == "":
-            return
-
-        main_seq = self._get_main_sequence()
-        if main_seq is None:
-            return
-        position = main_seq.position
-        time = string_to_time(keystring)
-        string = time_to_string(time)
-
-        kwargs: dict[str, float] = {field: time for field in fields}
-        self.app.core.action_registry.execute(
-            "step.update_times", float(main_seq.index), position + 1, **kwargs
-        )
-
-        col_map = {
-            "wait": 3,
-            "delay_out": 4,
-            "time_out": 5,
-            "delay_in": 6,
-            "time_in": 7,
-        }
-        next_step = main_seq.steps[position + 1]
-        for field in fields:
-            self.playback.cues_liststore1[position + 3][col_map[field]] = string
-            setattr(self.playback.sequential, field, getattr(next_step, field))
-        self.playback.step_filter1.refilter()
-        self.playback.sequential.total_time = next_step.total_time
-        self.playback.grid.queue_draw()
-        self.app.core.action_registry.execute("commandline.clear")
-
-    def _keypress_t(self) -> None:
-        """Change Time In and Time Out of next step"""
-        self._update_next_step_times("time_in", "time_out")
-
-    def _keypress_i(self) -> None:
-        """Change Time In of next step"""
-        self._update_next_step_times("time_in")
-
-    def _keypress_o(self) -> None:
-        """Change Time Out of next step"""
-        self._update_next_step_times("time_out")
-
-    def _keypress_x(self) -> None:
-        """Change Wait Time of next step"""
-        self._update_next_step_times("wait")
-
-    def _keypress_d(self) -> None:
-        """Change Delay In and Out of next step"""
-        self._update_next_step_times("delay_in", "delay_out")
-
-    def _keypress_k(self) -> None:
-        """Change Delay In of next step"""
-        self._update_next_step_times("delay_in")
-
-    def _keypress_l(self) -> None:
-        """Change Delay Out of next step"""
-        self._update_next_step_times("delay_out")
-
-
-class Dialog(Gtk.Dialog):
-    """Confirmation dialog when updating a Cue."""
-
-    def __init__(self, parent: Gtk.Window, number: float) -> None:
-        super().__init__(title="", transient_for=parent)
-        self.add_buttons(
-            Gtk.STOCK_CANCEL,
-            Gtk.ResponseType.CANCEL,
-            Gtk.STOCK_OK,
-            Gtk.ResponseType.OK,
-        )
-
-        self.set_default_size(150, 100)
-
-        label = Gtk.Label(label=f"Update cue {number} ?")
-
-        box = self.get_content_area()
-        box.add(label)
-        self.show_all()

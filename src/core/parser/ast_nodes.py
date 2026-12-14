@@ -168,6 +168,7 @@ class RecordCueCommandNode(CommandNode):  # pylint: disable=too-many-instance-at
     time_in: float | None = None
     time_out: float | None = None
     delay: float | None = None
+    wait: float | None = None
     is_block: bool = False
     time_position: float | None = None
     delay_position: float | None = None
@@ -175,6 +176,20 @@ class RecordCueCommandNode(CommandNode):  # pylint: disable=too-many-instance-at
     delay_color: float | None = None
     time_beam: float | None = None
     delay_beam: float | None = None
+
+
+@dataclasses.dataclass
+class UpdateCueTimingCommandNode(CommandNode):  # pylint: disable=too-many-instance-attributes
+    """Command to edit timing/label of an existing cue (e.g. CUE 5 TIME 3/2 WAIT 4)."""
+
+    cue_id: float
+    sequence_id: int = 1
+    time_in: float | None = None
+    time_out: float | None = None
+    delay_in: float | None = None
+    delay_out: float | None = None
+    wait: float | None = None
+    label: str | None = None
 
 
 @dataclasses.dataclass
@@ -471,4 +486,28 @@ class LabelSequenceCommandNode(CommandNode):
     """Command to rename a Sequence (e.g. LABEL SEQ 2 "Overlay")."""
 
     sequence_id: int
+    label: str
+
+
+@dataclasses.dataclass
+class RecordIndependentCommandNode(CommandNode):
+    """Command to record or update an Independent's channel levels (1..9)."""
+
+    number: int
+    update: bool = False
+
+
+@dataclasses.dataclass
+class IndependentLevelCommandNode(CommandNode):
+    """Command to set one or more Independents' master level (0.0..1.0)."""
+
+    independents: list[int]
+    level: float
+
+
+@dataclasses.dataclass
+class LabelIndependentCommandNode(CommandNode):
+    """Command to rename an Independent (e.g. INDEPENDENT 1 LABEL Haze)."""
+
+    number: int
     label: str

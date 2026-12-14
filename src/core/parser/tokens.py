@@ -88,6 +88,7 @@ class TokenType(Enum):
     SEQUENCE = auto()
     TIME = auto()
     DELAY = auto()
+    WAIT = auto()
     GOTO = auto()
     GO = auto()
     PAUSE = auto()

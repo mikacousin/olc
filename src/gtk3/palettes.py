@@ -1877,11 +1877,11 @@ class PalettesTab(Gtk.Box):  # pylint: disable=too-many-instance-attributes, too
             self._updating_selection = False
         self._update_details_and_sensitivity()
 
-    def _keypress_q(self) -> None:
+    def select_previous_item(self) -> None:
         """Previous Palette/Preset tile."""
         self._keypress_left()
 
-    def _keypress_w(self) -> None:
+    def select_next_item(self) -> None:
         """Next Palette/Preset tile."""
         self._keypress_right()
 
@@ -1941,9 +1941,6 @@ class PalettesTab(Gtk.Box):  # pylint: disable=too-many-instance-attributes, too
 
     def _keypress_delete(self) -> None:
         self.delete_selected()
-
-    def _keypress_f2(self) -> None:
-        self.rename_selected()
 
     def on_close_icon(self, _widget: Gtk.Widget) -> None:
         """Close the Palettes tab."""

@@ -27,8 +27,7 @@ from olc.core.tracking import (
     classify_channel_tracking_state,
     get_tracking_color,
 )
-from olc.define import MAX_CHANNELS, string_to_time, time_to_string
-from olc.gtk3.dialog import ConfirmationDialog
+from olc.define import string_to_time, time_to_string
 from olc.gtk3.widgets.curve import get_curve_display_name
 from olc.gtk3.widgets.curve_popover import CurveSelectionPopover
 from olc.gtk3.widgets.seq_channels_view import SeqChannelsView
@@ -878,22 +877,7 @@ class SequenceTab(Gtk.Grid):
         """Close Tab on close clicked"""
         self.tabs.close("sequences")
 
-    def _keypress_backspace(self) -> None:
-        """Empty keys buffer"""
-        self.app.core.action_registry.execute("commandline.clear")
-
-    def _keypress_s(self) -> None:
-        """Cycle Sequences"""
-        path, _focus_column = self.treeview1.get_cursor()
-        if path:
-            path.next()
-        else:
-            path = Gtk.TreePath.new_first()
-        self.treeview1.set_cursor(path)
-        path = Gtk.TreePath.new_first()
-        self.treeview2.set_cursor(path)
-
-    def _keypress_q(self) -> None:
+    def select_previous_item(self) -> None:
         """Previous Cue"""
         path, _focus_column = self.treeview2.get_cursor()
         if path:
@@ -903,7 +887,7 @@ class SequenceTab(Gtk.Grid):
             path = Gtk.TreePath.new_first()
             self.treeview2.set_cursor(path)
 
-    def _keypress_w(self) -> None:
+    def select_next_item(self) -> None:
         """Next Cue"""
         path, _focus_column = self.treeview2.get_cursor()
         if path:
@@ -912,53 +896,6 @@ class SequenceTab(Gtk.Grid):
             path = Gtk.TreePath.new_first()
 
         self.treeview2.set_cursor(path)
-
-    def _keypress_equal(self) -> None:
-        """@ Level"""
-        self.channels_view.at_level()
-        self.channels_view.update()
-        self.app.core.action_registry.execute("commandline.clear")
-
-    def _keypress_colon(self) -> None:
-        """Level - %"""
-        self.channels_view.level_minus()
-        self.channels_view.update()
-
-    def _keypress_exclam(self) -> None:
-        """Level + %"""
-        self.channels_view.level_plus()
-        self.channels_view.update()
-
-    def _keypress_u(self) -> None:
-        """Update Cue"""
-        sequence = self.get_selected_sequence()
-        step = self.get_selected_step()
-        if not sequence or step is None:
-            return
-        cue = sequence.steps[step].cue
-        if cue is None:
-            return
-        dialog = ConfirmationDialog(f"Update cue {cue.number} ?", self.window)
-        response = dialog.run()
-        if response != Gtk.ResponseType.OK:
-            dialog.destroy()
-            return
-
-        cue_editor = self.lightshow.cue_editor
-        user_channels = cue_editor.get_levels(cue.number, cue.sequence)
-
-        new_channels = dict(cue.channels)
-        for channel in range(MAX_CHANNELS):
-            widget_ch = self.channels_view.get_channel_widget(channel + 1)
-            if widget_ch is not None:
-                channel_widget = widget_ch
-                if (channel + 1 in cue.channels) or (user_channels[channel] != -1):
-                    new_channels[channel + 1] = channel_widget.level
-
-        self.window.app.core.action_registry.execute(
-            "cue.update", cue.number, cue.sequence, new_channels
-        )
-        dialog.destroy()
 
     def _keypress_delete(self) -> None:
         """Delete selected Step"""
@@ -977,10 +914,6 @@ class SequenceTab(Gtk.Grid):
             self.treeview2.grab_focus()
             self.treeview2.set_cursor(path, col, True)
 
-    def _keypress_f2(self) -> None:
-        """Rename selected Step."""
-        self.rename_selected()
-
     def create_new_sequence(self) -> None:
         """Create a new secondary sequence using the next available index."""
         next_idx = max((int(s.index) for s in self.lightshow.sequences), default=1) + 1
@@ -992,80 +925,6 @@ class SequenceTab(Gtk.Grid):
         if seq_idx <= 1.0:
             return
         self.window.app.core.action_registry.execute("sequence.delete", seq_idx)
-
-    def _keypress_r(self) -> None:
-        """New Step and new Cue"""
-        found = False
-        sequence = self.get_selected_sequence()
-        if not sequence:
-            return
-        step = self.get_selected_step()
-        keystring = self.commandline.get_string()
-        if keystring == "":
-            if step:
-                cue_val = sequence.get_next_cue(step=step)
-                assert cue_val is not None
-                cue_num = cue_val
-                step += 1
-            else:
-                cue_num = 1.0
-                step = 1
-        else:
-            cue_num = float(keystring)
-            found, step = sequence.get_step(cue=cue_num)
-            self.app.core.action_registry.execute("commandline.clear")
-
-        if not found:
-            self._create_cue(sequence, cue_num, step)
-        else:
-            self._update_cue(sequence, cue_num)
-
-    def _create_cue(self, sequence: Sequence, cue_num: float, step: int) -> None:
-        """Create new cue inside the sequence"""
-        channels = {}
-        for channel in range(MAX_CHANNELS):
-            widget_ch = self.channels_view.get_channel_widget(channel + 1)
-            if widget_ch is not None:
-                channel_widget = widget_ch
-                if channel_widget.level:
-                    channels[channel + 1] = channel_widget.level
-
-        self.window.app.core.action_registry.execute(
-            "sequence.insert_step", sequence.index, step, cue_num, channels
-        )
-        self.window.app.core.action_registry.execute(
-            "cue.clear_editor", cue_num, int(sequence.index)
-        )
-
-    def _update_cue(self, sequence: Sequence, cue_num: float) -> None:
-        """Update existing cue inside the sequence"""
-        dialog = ConfirmationDialog(f"Update cue {cue_num} ?", self.window)
-        response = dialog.run()
-        if response != Gtk.ResponseType.OK:
-            dialog.destroy()
-            return
-
-        step_idx = sequence.get_step(cue=cue_num)[1]
-        cue = sequence.steps[step_idx].cue
-        if cue is None:
-            dialog.destroy()
-            return
-
-        cue_editor = self.lightshow.cue_editor
-        user_channels = cue_editor.get_levels(cue.number, cue.sequence)
-
-        new_channels = dict(cue.channels)
-        for channel in range(MAX_CHANNELS):
-            widget_ch = self.channels_view.get_channel_widget(channel + 1)
-            if widget_ch is not None:
-                channel_widget = widget_ch
-                if (channel + 1 in cue.channels) or (user_channels[channel] != -1):
-                    new_channels[channel + 1] = channel_widget.level
-
-        self.window.app.core.action_registry.execute(
-            "cue.update", cue.number, cue.sequence, new_channels
-        )
-        dialog.destroy()
 
     @staticmethod
     def _format_family_time(val: Optional[float]) -> str:

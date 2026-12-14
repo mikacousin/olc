@@ -885,3 +885,84 @@ def test_parser_group_crud_and_float_selection() -> None:
     assert isinstance(l_noun, LabelGroupCommandNode)
     assert l_noun.group_id == 2.5
     assert l_noun.label == "Front"
+
+
+def test_parser_cue_timing_wait_label_and_independent_commands() -> None:
+    """Verify CUE <n> TIME/DELAY/WAIT/LABEL and INDEPENDENT CRUD/level commands."""
+    from olc.core.parser.ast_nodes import (
+        IndependentLevelCommandNode,
+        LabelIndependentCommandNode,
+        RecordIndependentCommandNode,
+        UpdateCueTimingCommandNode,
+    )
+
+    parser = CommandParser()
+
+    # CUE <n> TIME / DELAY / WAIT / LABEL
+    n_t = parser.parse("CUE 5 TIME 3/2 DELAY 1/0.5 WAIT 4 LABEL Noir fin")
+    assert isinstance(n_t, UpdateCueTimingCommandNode)
+    assert n_t.cue_id == 5.0
+    assert n_t.sequence_id == 1
+    assert n_t.time_in == 3.0
+    assert n_t.time_out == 2.0
+    assert n_t.delay_in == 1.0
+    assert n_t.delay_out == 0.5
+    assert n_t.wait == 4.0
+    assert n_t.label == "Noir fin"
+
+    # FOLLOW alias + SEQ prefix
+    n_f = parser.parse("SEQ 2 CUE 1.5 FOLLOW 2.5")
+    assert isinstance(n_f, UpdateCueTimingCommandNode)
+    assert n_f.sequence_id == 2
+    assert n_f.cue_id == 1.5
+    assert n_f.wait == 2.5
+
+    # RECORD CUE with WAIT
+    n_rec = parser.parse("RECORD CUE 3 TIME 4 WAIT 1.5")
+    assert isinstance(n_rec, RecordCueCommandNode)
+    assert n_rec.cue_id == 3.0
+    assert n_rec.time_in == 4.0
+    assert n_rec.wait == 1.5
+
+    # INDEPENDENT RECORD / UPDATE (verb-first & noun-first)
+    r1 = parser.parse("RECORD INDEPENDENT 1")
+    assert isinstance(r1, RecordIndependentCommandNode)
+    assert r1.number == 1 and r1.update is False
+
+    u1 = parser.parse("UPDATE INDEPENDENT 2")
+    assert isinstance(u1, RecordIndependentCommandNode)
+    assert u1.number == 2 and u1.update is True
+
+    r2 = parser.parse("INDEPENDENT 3 RECORD")
+    assert isinstance(r2, RecordIndependentCommandNode)
+    assert r2.number == 3 and r2.update is False
+
+    u2 = parser.parse("INDEPENDENT 4 UPDATE")
+    assert isinstance(u2, RecordIndependentCommandNode)
+    assert u2.number == 4 and u2.update is True
+
+    # INDEPENDENT AT / FULL / OUT
+    lvl1 = parser.parse("INDEPENDENT 1 AT 75")
+    assert isinstance(lvl1, IndependentLevelCommandNode)
+    assert lvl1.independents == [1]
+    assert lvl1.level == pytest.approx(0.75)
+
+    lvl2 = parser.parse("INDEPENDENT 1 + 2 FULL")
+    assert isinstance(lvl2, IndependentLevelCommandNode)
+    assert lvl2.independents == [1, 2]
+    assert lvl2.level == pytest.approx(1.0)
+
+    lvl3 = parser.parse("INDEPENDENT ALL OUT")
+    assert isinstance(lvl3, IndependentLevelCommandNode)
+    assert lvl3.independents == list(range(1, 10))
+    assert lvl3.level == pytest.approx(0.0)
+
+    # INDEPENDENT LABEL
+    lbl = parser.parse("INDEPENDENT 1 LABEL Haze Machine")
+    assert isinstance(lbl, LabelIndependentCommandNode)
+    assert lbl.number == 1
+    assert lbl.label == "Haze Machine"
+
+    # Out-of-range Independent number fails cleanly
+    with pytest.raises(CommandSyntaxError):
+        parser.parse("INDEPENDENT 10 AT 50")

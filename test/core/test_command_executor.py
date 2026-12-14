@@ -1350,3 +1350,95 @@ def test_highlighter_label_text_and_unclosed_quote() -> None:
 
     err_markup = highlight_commandline_markup("1 @ $")
     assert 'underline="error"' in err_markup
+
+
+def test_executor_cue_timing_wait_label_and_undo_redo() -> None:
+    """Verify CUE <n> TIME/DELAY/WAIT/LABEL and RECORD CUE ... WAIT with Undo/Redo."""
+    app = CoreApplication(MagicMock())
+    mock_backend = MagicMock()
+    mock_dmx = MagicMock()
+    mock_dmx.levels = {"user": [0.0] * 512}
+    mock_backend.dmx = mock_dmx
+    app.backend = mock_backend
+    parser = CommandParser()
+    executor = CommandExecutor(app)
+
+    # 1. RECORD CUE 1 with WAIT
+    res_rec = executor.execute(parser.parse("RECORD CUE 1 TIME 3 WAIT 2"))
+    assert res_rec.success is True
+    step1 = app.lightshow.main_playback.steps[1]
+    assert step1.time_in == pytest.approx(3.0)
+    assert step1.wait == pytest.approx(2.0)
+
+    # 2. CUE 1 TIME 4/6 DELAY 1/0.5 WAIT 5 LABEL Opening
+    res_upd = executor.execute(
+        parser.parse("CUE 1 TIME 4/6 DELAY 1/0.5 WAIT 5 LABEL Opening")
+    )
+    assert res_upd.success is True
+    assert step1.time_in == pytest.approx(4.0)
+    assert step1.time_out == pytest.approx(6.0)
+    assert step1.delay_in == pytest.approx(1.0)
+    assert step1.delay_out == pytest.approx(0.5)
+    assert step1.wait == pytest.approx(5.0)
+    assert step1.text == "Opening"
+
+    # Undo label, then undo timing
+    app.history.undo()
+    assert step1.text != "Opening"
+    app.history.undo()
+    assert step1.time_in == pytest.approx(3.0)
+    assert step1.wait == pytest.approx(2.0)
+
+    # Missing cue fails cleanly
+    res_miss = executor.execute(parser.parse("CUE 99 TIME 2"))
+    assert res_miss.success is False
+
+
+def test_executor_independent_commands_and_undo_redo() -> None:
+    """Verify RECORD/UPDATE/AT/FULL/OUT/LABEL INDEPENDENT with Undo/Redo."""
+    app = CoreApplication(MagicMock())
+    mock_backend = MagicMock()
+    mock_dmx = MagicMock()
+    mock_dmx.levels = {"user": [0.0] * 512}
+    mock_backend.dmx = mock_dmx
+    app.backend = mock_backend
+    parser = CommandParser()
+    executor = CommandExecutor(app)
+
+    # 1. Record Independent 1 from Live user channels
+    mock_dmx.levels["user"][0] = 0.5
+    mock_dmx.levels["user"][1] = 1.0
+    res_rec = executor.execute(parser.parse("RECORD INDEPENDENT 1"))
+    assert res_rec.success is True
+    inde1 = app.lightshow.independents.independents[0]
+    assert inde1.levels[1] == pytest.approx(0.5)
+    assert inde1.levels[2] == pytest.approx(1.0)
+
+    # Undo restores empty levels, Redo reapplies
+    app.history.undo()
+    assert inde1.levels == {}
+    app.history.redo()
+    assert inde1.levels[1] == pytest.approx(0.5)
+
+    # 2. Update Independent 1 merges additional channel 3
+    mock_dmx.levels["user"][0] = 0.0
+    mock_dmx.levels["user"][1] = 0.0
+    mock_dmx.levels["user"][2] = 0.8
+    res_upd = executor.execute(parser.parse("UPDATE INDEPENDENT 1"))
+    assert res_upd.success is True
+    assert inde1.levels[1] == pytest.approx(0.5)
+    assert inde1.levels[3] == pytest.approx(0.8)
+
+    # 3. Set master level via AT / FULL / OUT
+    assert executor.execute(parser.parse("INDEPENDENT 1 AT 60")).success is True
+    assert inde1.level == pytest.approx(0.6)
+    assert executor.execute(parser.parse("INDEPENDENT 1 FULL")).success is True
+    assert inde1.level == pytest.approx(1.0)
+    assert executor.execute(parser.parse("INDEPENDENT ALL OUT")).success is True
+    assert inde1.level == pytest.approx(0.0)
+
+    # 4. Label Independent 1 + Undo
+    assert executor.execute(parser.parse("INDEPENDENT 1 LABEL Haze")).success is True
+    assert inde1.text == "Haze"
+    app.history.undo()
+    assert inde1.text != "Haze"
