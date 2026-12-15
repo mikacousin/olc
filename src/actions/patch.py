@@ -1356,7 +1356,8 @@ class PatchUpdatePartAction(Action):
             addr_changed or "curve_id" in self.updates or "proportion" in self.updates
         ) and self.app.backend is not None:
             self.app.backend.dmx.set_levels()
-        self.app.lightshow.set_modified()
+        if self.can_undo:
+            self.app.lightshow.set_modified()
         self.app.emit("patch.changed")
         return True
 

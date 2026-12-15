@@ -1122,6 +1122,8 @@ class DeviceSetFocusAction(Action):
                 _update_dmx_and_send(self.app)
                 self.app.emit("device.parameters_changed", [self.device_id])
 
+        if self.commit:
+            self.app.lightshow.set_modified()
         if hasattr(self.app, "publish_patch"):
             self.app.publish_patch()
         self.app.emit("device.focus_changed", self.device_id, self._new_focus)
@@ -1142,6 +1144,7 @@ class DeviceSetFocusAction(Action):
             _restore_live_states(self.app, self._old_live)
             _update_dmx_and_send(self.app)
             self.app.emit("device.parameters_changed", [self.device_id])
+        self.app.lightshow.set_modified()
         if hasattr(self.app, "publish_patch"):
             self.app.publish_patch()
         self.app.emit("device.focus_changed", self.device_id, self._old_focus)
@@ -1161,6 +1164,7 @@ class DeviceSetFocusAction(Action):
             _restore_live_states(self.app, self._new_live)
             _update_dmx_and_send(self.app)
             self.app.emit("device.parameters_changed", [self.device_id])
+        self.app.lightshow.set_modified()
         if hasattr(self.app, "publish_patch"):
             self.app.publish_patch()
         self.app.emit("device.focus_changed", self.device_id, self._new_focus)
@@ -1216,6 +1220,8 @@ class StageUpdateAction(Action):
         new_cfg = StageConfig.from_dict(merged)
         self._new_stage = new_cfg.to_dict()
         self.app.lightshow.stage = new_cfg
+        if self.commit:
+            self.app.lightshow.set_modified()
         if hasattr(self.app, "publish_patch"):
             self.app.publish_patch()
         self.app.emit("stage.changed", self._new_stage)
@@ -1224,6 +1230,7 @@ class StageUpdateAction(Action):
     def undo(self) -> None:
         """Restore previous stage configuration."""
         self.app.lightshow.stage = StageConfig.from_dict(self._old_stage)
+        self.app.lightshow.set_modified()
         if hasattr(self.app, "publish_patch"):
             self.app.publish_patch()
         self.app.emit("stage.changed", self._old_stage)
@@ -1231,6 +1238,7 @@ class StageUpdateAction(Action):
     def redo(self) -> None:
         """Reapply stage configuration."""
         self.app.lightshow.stage = StageConfig.from_dict(self._new_stage)
+        self.app.lightshow.set_modified()
         if hasattr(self.app, "publish_patch"):
             self.app.publish_patch()
         self.app.emit("stage.changed", self._new_stage)
@@ -1301,7 +1309,9 @@ class DeviceSet3DAction(Action):
         if has_shutters or shutters is not None:
             self._updates["shutters"] = normalize_shutters(shutters)
 
-    def _apply_state(self, state: dict[str, typing.Any]) -> None:
+    def _apply_state(
+        self, state: dict[str, typing.Any], *, mark_modified: bool = True
+    ) -> None:
         patch = getattr(self.app.lightshow, "patch", None)
         dev = patch.devices.get(self.device_id) if patch is not None else None
         if dev is None:
@@ -1313,6 +1323,8 @@ class DeviceSet3DAction(Action):
         dev.beam_ratio = state["beam_ratio"]
         dev.beam_rotation = state["beam_rotation"]
         dev.shutters = state["shutters"]
+        if mark_modified:
+            self.app.lightshow.set_modified()
         if hasattr(self.app, "publish_patch"):
             self.app.publish_patch()
         self.app.emit("device.3d_changed", self.device_id)
@@ -1334,7 +1346,7 @@ class DeviceSet3DAction(Action):
             "shutters": dev.shutters,
         }
         self._new_state = {**self._old_state, **self._updates}
-        self._apply_state(self._new_state)
+        self._apply_state(self._new_state, mark_modified=self.commit)
         self.can_undo = self.commit
 
     def undo(self) -> None:

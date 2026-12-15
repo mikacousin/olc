@@ -38,7 +38,10 @@ def _convert_level_to_dmx(level: float | int) -> int:
 
 
 def _refresh_dmx(app: CoreApplication) -> None:
-    """Trigger DMX frame recalculation and send if backend is present."""
+    """Mark lightshow modified and trigger DMX frame recalculation."""
+    lightshow = getattr(app, "lightshow", None)
+    if lightshow is not None and hasattr(lightshow, "set_modified"):
+        lightshow.set_modified()
     backend = getattr(app, "backend", None)
     if backend is not None and getattr(backend, "dmx", None) is not None:
         backend.dmx.set_levels()

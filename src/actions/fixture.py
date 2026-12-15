@@ -118,6 +118,7 @@ class FixtureUpsertAction(Action):
             )
 
         _update_dmx_and_send(self.app)
+        self.app.lightshow.set_modified()
         self.app.emit("fixture_library.changed")
         self.app.emit("patch.changed")
         if self.synced_device_ids:
@@ -155,6 +156,7 @@ class FixtureUpsertAction(Action):
                 )
 
         _update_dmx_and_send(self.app)
+        self.app.lightshow.set_modified()
         self.app.emit("fixture_library.changed")
         self.app.emit("patch.changed")
         if self.synced_device_ids:
@@ -205,6 +207,7 @@ class FixtureDeleteAction(Action):
             self.can_undo = False
             raise
 
+        self.app.lightshow.set_modified()
         self.app.emit("fixture_library.changed")
 
     def undo(self) -> None:
@@ -216,6 +219,7 @@ class FixtureDeleteAction(Action):
             return
         library.register(self.deleted_definition)
         save_user_fixture(self.deleted_definition)
+        self.app.lightshow.set_modified()
         self.app.emit("fixture_library.changed")
 
 
@@ -261,6 +265,7 @@ class FixtureImportGdtfAction(Action):
         self.imported_definition = defn
         library.register(defn)
         save_user_fixture(defn)
+        self.app.lightshow.set_modified()
         self.app.emit("fixture_library.changed")
         return defn
 
@@ -286,4 +291,5 @@ class FixtureImportGdtfAction(Action):
             library.register(self.was_existing)
             save_user_fixture(self.was_existing)
 
+        self.app.lightshow.set_modified()
         self.app.emit("fixture_library.changed")

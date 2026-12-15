@@ -235,6 +235,8 @@ class PlaybackSetMainSequenceAction(Action):
         ok = engine.set_main_sequence(self.sequence_index)
         if not ok or self._old_index == self.sequence_index:
             self.can_undo = False
+        else:
+            self.app.lightshow.set_modified()
         return ok
 
     def undo(self) -> None:
@@ -242,12 +244,14 @@ class PlaybackSetMainSequenceAction(Action):
         engine = getattr(self.app, "playback_engine", None)
         if engine is not None:
             engine.set_main_sequence(self._old_index)
+            self.app.lightshow.set_modified()
 
     def redo(self) -> None:
         """Reapply selected Main Sequence."""
         engine = getattr(self.app, "playback_engine", None)
         if engine is not None:
             engine.set_main_sequence(self.sequence_index)
+            self.app.lightshow.set_modified()
 
     def get_history_details(self) -> str:
         """Return sequence index for Undo History."""
