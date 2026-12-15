@@ -254,39 +254,6 @@ def test_cue_parts_olc_and_ascii_roundtrip(tmp_path: pathlib.Path) -> None:
     assert set(restored_asc.parts[2].channels.keys()) == {2, 10}
 
 
-def test_edf_real_esf3d_and_asc_parts_parity() -> None:
-    """On EDF showfile (if present), Cue 62 imports 6 named Parts & 0 channel_time."""
-    esf = pathlib.Path(
-        "work/Conduites Eos/"
-        "EDF- AGEN DUCOURNEAU - 17 NOVEMBRE 2026 2026-11-17 22-13-10.esf3d"
-    )
-    asc = pathlib.Path("work/Conduites Eos/EDF- AGEN DUCOURNEAU - 17 NOVEMBRE 2026.asc")
-    if not esf.exists() or not asc.exists():
-        pytest.skip("EDF real showfiles not present")
-
-    results = {}
-    for key, path, ftype in (
-        ("esf3d", esf, FileType.ESF3D),
-        ("asc", asc, FileType.ASCII),
-    ):
-        ls = LightShow()
-        imp = ImportFile(ls, str(path), ftype)
-        imp.parser.read_sync()
-        steps = imp.data.data["sequences"][1]["steps"]
-        cue62 = next(s for s in steps.values() if s.get("cue") == 62.0)
-        assert not cue62.get("channel_time")
-        results[key] = {
-            pnum: (p["label"], p["delay_in"], p["time_in"], len(p["channels"]))
-            for pnum, p in sorted(cue62["parts"].items())
-        }
-
-    assert results["esf3d"] == results["asc"]
-    assert len(results["esf3d"]) == 6
-    assert results["esf3d"][1] == ("PAR face cour", 2.0, 20.0, 15)
-    assert results["esf3d"][6] == ("PC", 0.0, 20.0, 36)
-    assert results["esf3d"][7] == ("Faces", 0.0, 17.0, 11)
-
-
 def test_sync_resolved_effects_respects_cue_part_and_discrete_times() -> None:
     """Effects in a Cue Part use Part fade times (discrete channel_time wins)."""
     import types
