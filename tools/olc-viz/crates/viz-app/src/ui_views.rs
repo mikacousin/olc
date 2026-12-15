@@ -91,6 +91,67 @@ impl VizApp {
             best.map(|(id, _)| id)
         };
 
+        let pick_3d_pipe = |pos: egui::Pos2| -> Option<String> {
+            let mut best: Option<(String, f32)> = None;
+            for p in &patch.pipes {
+                let ls = patch.resolve_layer(
+                    p.effective_layer(),
+                    &self.plan_settings.active_layer,
+                    self.plan_settings.layer_options,
+                );
+                if !ls.visible || !ls.interactive {
+                    continue;
+                }
+                let p0 = [p.x_min, p.y, p.z];
+                let p1 = [p.x_max, p.y2.unwrap_or(p.y), p.z2.unwrap_or(p.z)];
+                // Sample sub-segments so partially off-screen pipes remain pickable
+                let steps = 8usize;
+                let mut prev = project_world_to_screen(vp, p0, rect);
+                for i in 1..=steps {
+                    let t = i as f32 / steps as f32;
+                    let w = [
+                        p0[0] + (p1[0] - p0[0]) * t,
+                        p0[1] + (p1[1] - p0[1]) * t,
+                        p0[2] + (p1[2] - p0[2]) * t,
+                    ];
+                    let cur = project_world_to_screen(vp, w, rect);
+                    if let (Some(a), Some(b)) = (prev, cur) {
+                        let d = point_to_segment_2d(pos, a, b);
+                        if d < 12.0 && best.as_ref().is_none_or(|(_, bd)| d < *bd) {
+                            best = Some((p.uid.clone(), d));
+                        }
+                    }
+                    prev = cur;
+                }
+            }
+            best.map(|(uid, _)| uid)
+        };
+
+        let pick_3d_drapery = |pos: egui::Pos2| -> Option<String> {
+            let (orig, dir) = self.camera.screen_ray(pos, rect)?;
+            let mut best: Option<(String, f32)> = None;
+            for d in &patch.draperies {
+                let ls = patch.resolve_layer(
+                    d.effective_layer(),
+                    &self.plan_settings.active_layer,
+                    self.plan_settings.layer_options,
+                );
+                if !ls.visible || !ls.interactive {
+                    continue;
+                }
+                let z_bot = d.z_bottom();
+                let z_top = d.z_top;
+                for (a, b) in d.panel_segments_2d() {
+                    if let Some(t) = ray_vertical_panel_hit(orig, dir, a, b, z_bot, z_top) {
+                        if best.as_ref().is_none_or(|(_, bt)| t < *bt) {
+                            best = Some((d.uid.clone(), t));
+                        }
+                    }
+                }
+            }
+            best.map(|(uid, _)| uid)
+        };
+
         if !focus_selected.is_empty() {
             let mode_3d = match self.plan_state.focus_mode {
                 FocusMode::Parallel => FocusMode::Parallel,
@@ -148,6 +209,7 @@ impl VizApp {
                     let picked = pick_3d_fixture(pos);
                     if multi_mod {
                         if let Some(id) = picked {
+                            self.clear_object_selection();
                             if let Some(i) = self.selected_fixtures.iter().position(|s| s == &id) {
                                 self.selected_fixtures.remove(i);
                             } else {
@@ -155,9 +217,24 @@ impl VizApp {
                             }
                         }
                     } else {
+                        let picked_pipe = if picked.is_none() {
+                            pick_3d_pipe(pos)
+                        } else {
+                            None
+                        };
+                        let picked_drap = if picked.is_none() && picked_pipe.is_none() {
+                            pick_3d_drapery(pos)
+                        } else {
+                            None
+                        };
                         self.selected_fixtures.clear();
+                        self.clear_object_selection();
                         if let Some(id) = picked {
                             self.selected_fixtures.push(id);
+                        } else if let Some(puid) = picked_pipe {
+                            self.selected_pipe_uid = Some(puid);
+                        } else if let Some(duid) = picked_drap {
+                            self.selected_drapery_uid = Some(duid);
                         }
                     }
                 }
@@ -367,6 +444,88 @@ impl VizApp {
         ui.painter().add(paint_callback(rect, scene));
 
         let painter = ui.painter_at(rect);
+        // 3D selection highlight for lighting pipes and draperies
+        let sel_col = egui::Color32::from_rgb(90, 185, 255);
+        if let Some(ref sel_pipe_uid) = self.selected_pipe_uid {
+            if let Some(p) = patch.pipes.iter().find(|p| &p.uid == sel_pipe_uid) {
+                let p0 = [p.x_min, p.y, p.z];
+                let p1 = [p.x_max, p.y2.unwrap_or(p.y), p.z2.unwrap_or(p.z)];
+                let steps = 8usize;
+                let mut prev = project_world_to_screen(vp, p0, rect);
+                for i in 1..=steps {
+                    let t = i as f32 / steps as f32;
+                    let w = [
+                        p0[0] + (p1[0] - p0[0]) * t,
+                        p0[1] + (p1[1] - p0[1]) * t,
+                        p0[2] + (p1[2] - p0[2]) * t,
+                    ];
+                    let cur = project_world_to_screen(vp, w, rect);
+                    if let (Some(a), Some(b)) = (prev, cur) {
+                        painter.line_segment([a, b], egui::Stroke::new(3.0, sel_col));
+                    }
+                    prev = cur;
+                }
+                let mid = [
+                    0.5 * (p0[0] + p1[0]),
+                    0.5 * (p0[1] + p1[1]),
+                    0.5 * (p0[2] + p1[2]) + 0.25,
+                ];
+                if let Some(sp) = project_world_to_screen(vp, mid, rect) {
+                    let lbl = if p.name.is_empty() { "Pipe" } else { p.name.as_str() };
+                    painter.text(
+                        sp,
+                        egui::Align2::CENTER_BOTTOM,
+                        lbl,
+                        egui::FontId::proportional(11.5),
+                        sel_col,
+                    );
+                }
+            }
+        }
+        if let Some(ref sel_drap_uid) = self.selected_drapery_uid {
+            if let Some(d) = patch.draperies.iter().find(|d| &d.uid == sel_drap_uid) {
+                let z_bot = d.z_bottom();
+                let z_top = d.z_top;
+                let outline = egui::Stroke::new(2.0, sel_col);
+                let fill = egui::Color32::from_rgba_unmultiplied(90, 185, 255, 28);
+                for (a, b) in d.panel_segments_2d() {
+                    let corners = [
+                        project_world_to_screen(vp, [a[0], a[1], z_bot], rect),
+                        project_world_to_screen(vp, [b[0], b[1], z_bot], rect),
+                        project_world_to_screen(vp, [b[0], b[1], z_top], rect),
+                        project_world_to_screen(vp, [a[0], a[1], z_top], rect),
+                    ];
+                    if let [Some(c0), Some(c1), Some(c2), Some(c3)] = corners {
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![c0, c1, c2, c3],
+                            fill,
+                            outline,
+                        ));
+                    } else {
+                        for i in 0..4 {
+                            if let (Some(p0), Some(p1)) = (corners[i], corners[(i + 1) % 4]) {
+                                painter.line_segment([p0, p1], outline);
+                            }
+                        }
+                    }
+                }
+                let mid = [0.5 * (d.x1 + d.x2), 0.5 * (d.y1 + d.y2), z_top + 0.25];
+                if let Some(sp) = project_world_to_screen(vp, mid, rect) {
+                    let lbl = if d.name.is_empty() {
+                        d.kind.label()
+                    } else {
+                        d.name.as_str()
+                    };
+                    painter.text(
+                        sp,
+                        egui::Align2::CENTER_BOTTOM,
+                        lbl,
+                        egui::FontId::proportional(11.5),
+                        sel_col,
+                    );
+                }
+            }
+        }
         if self.show_labels {
             for f in resolved.iter() {
                 let pos = [f.position[0], f.position[1], f.position[2] + 0.35];
@@ -1099,5 +1258,106 @@ impl VizApp {
                 );
             }
         }
+    }
+}
+
+/// Shortest 2D screen-space distance from point `p` to segment `[a, b]`.
+fn point_to_segment_2d(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+    let ab = b - a;
+    let len_sq = ab.length_sq();
+    if len_sq < 1e-6 {
+        return p.distance(a);
+    }
+    let t = ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
+}
+
+/// Ray intersection against a vertical rectangular drapery panel `[p0, p1] × [z_bot, z_top]`.
+/// Returns `Some(t)` with ray distance `t > 0.05` if hit, `None` otherwise.
+fn ray_vertical_panel_hit(
+    orig: [f32; 3],
+    dir: [f32; 3],
+    p0: [f32; 2],
+    p1: [f32; 2],
+    z_bot: f32,
+    z_top: f32,
+) -> Option<f32> {
+    let ex = p1[0] - p0[0];
+    let ey = p1[1] - p0[1];
+    let len_sq = ex * ex + ey * ey;
+    if len_sq < 1e-6 {
+        return None;
+    }
+    let nx = -ey;
+    let ny = ex;
+    let denom = dir[0] * nx + dir[1] * ny;
+    if denom.abs() < 1e-5 {
+        return None;
+    }
+    let t = ((p0[0] - orig[0]) * nx + (p0[1] - orig[1]) * ny) / denom;
+    if t <= 0.05 {
+        return None;
+    }
+    let hx = orig[0] + t * dir[0];
+    let hy = orig[1] + t * dir[1];
+    let hz = orig[2] + t * dir[2];
+    if hz < z_bot - 0.05 || hz > z_top + 0.05 {
+        return None;
+    }
+    let u = ((hx - p0[0]) * ex + (hy - p0[1]) * ey) / len_sq;
+    if (-0.02..=1.02).contains(&u) {
+        Some(t)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod picking_3d_tests {
+    use super::*;
+
+    #[test]
+    fn point_to_segment_2d_clamps_to_endpoints_and_midpoint() {
+        let a = egui::pos2(0.0, 0.0);
+        let b = egui::pos2(10.0, 0.0);
+        assert!((point_to_segment_2d(egui::pos2(5.0, 3.0), a, b) - 3.0).abs() < 1e-4);
+        assert!((point_to_segment_2d(egui::pos2(-4.0, 3.0), a, b) - 5.0).abs() < 1e-4);
+        assert!((point_to_segment_2d(egui::pos2(14.0, 3.0), a, b) - 5.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ray_vertical_panel_hit_detects_drapery_and_rejects_misses() {
+        // Curtain spanning X=-2..2 at Y=4, Z=0..6
+        let hit = ray_vertical_panel_hit(
+            [0.0, -6.0, 3.0],
+            [0.0, 1.0, 0.0],
+            [-2.0, 4.0],
+            [2.0, 4.0],
+            0.0,
+            6.0,
+        );
+        assert!((hit.expect("should hit center") - 10.0).abs() < 1e-4);
+
+        // Above curtain top -> miss
+        assert!(ray_vertical_panel_hit(
+            [0.0, -6.0, 7.0],
+            [0.0, 1.0, 0.0],
+            [-2.0, 4.0],
+            [2.0, 4.0],
+            0.0,
+            6.0,
+        )
+        .is_none());
+
+        // Outside horizontal span -> miss
+        assert!(ray_vertical_panel_hit(
+            [5.0, -6.0, 3.0],
+            [0.0, 1.0, 0.0],
+            [-2.0, 4.0],
+            [2.0, 4.0],
+            0.0,
+            6.0,
+        )
+        .is_none());
     }
 }
