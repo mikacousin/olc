@@ -130,6 +130,8 @@ class ImportFile:
             "mvr_detect_drapery": True,
             "mvr_normalize_drapery_heights": True,
             "auto_disable_duplicate_stage": True,
+            "convert_chasers": True,
+            "keep_chaser_sequences": False,
         }
 
         if self.file_type is FileType.ASCII:
@@ -238,7 +240,30 @@ class ImportFile:
         if updated is not None:
             self.data.data["stage"] = updated
 
+    def _maybe_convert_chasers(self) -> None:
+        """Convert detected ASCII chaser sequences into OLC Effects if enabled."""
+        if self.file_type is not FileType.ASCII:
+            return
+        if not self.actions.get("convert_chasers", True):
+            return
+        from olc.files.ascii.chaser_detect import (  # pylint: disable=import-outside-toplevel
+            convert_chasers_to_effects,
+        )
+
+        keep_seq = bool(self.actions.get("keep_chaser_sequences", False))
+        converted = convert_chasers_to_effects(
+            self.data.data, keep_source_sequences=keep_seq
+        )
+        if converted and not keep_seq:
+            seq_actions = self.actions.get("sequences")
+            if isinstance(seq_actions, dict):
+                for item in converted:
+                    seq_id = int(item["seq_id"])
+                    if seq_id != 1:
+                        seq_actions.pop(seq_id, None)
+
     def _do_import(self) -> None:
+        self._maybe_convert_chasers()
         self.data.import_show_metadata()
         self._maybe_disable_duplicate_stage()
         self.data.import_stage()

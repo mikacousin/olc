@@ -1986,12 +1986,35 @@ class Esf3dParser:
                         raw_eff["eos_type"] = (
                             EOS_TYPE_STEPBASED if is_stepbased else EOS_TYPE_ABSOLUTE
                         )
-                        for s_sec, d_sec, val, tok in tokens:
+                        for step_i, (s_sec, d_sec, val, tok) in enumerate(
+                            tokens, start=1
+                        ):
                             raw_eff["actions"].append((s_sec, d_sec, tok))
                             if is_stepbased:
                                 raw_eff["steps"].append(
-                                    [s_sec, 0.0, 0.0, 0.0, val, 0.0]
+                                    [
+                                        max(0.05, s_sec + d_sec),
+                                        s_sec,
+                                        d_sec,
+                                        0.0,
+                                        val if val > 0.0 else 100.0,
+                                        0.0,
+                                    ]
                                 )
+                                # Extract optional explicit channel IDs in ESF3D step
+                                st_obj = (
+                                    steps_tbl[10 + (step_i - 1) * 2 + 1]
+                                    if (10 + (step_i - 1) * 2 + 1) < len(steps_tbl)
+                                    else None
+                                )
+                                if isinstance(st_obj, list):
+                                    st_chs = [
+                                        int(c)
+                                        for c in st_obj[10:]
+                                        if isinstance(c, int) and 1 <= c <= 32768
+                                    ]
+                                    if st_chs:
+                                        raw_eff["step_chans"][step_i] = st_chs
                             if s_sec + d_sec > 0:
                                 raw_eff["step_times_ms"].append(
                                     (s_sec + d_sec) * 1000.0

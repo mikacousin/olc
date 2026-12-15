@@ -35,6 +35,7 @@ from olc.show.effect import (
     EffectEnvelopeMode,
     EffectLayer,
     EffectMode,
+    EffectStep,
     WaveformType,
 )
 from olc.show.palette import PaletteCategory
@@ -172,6 +173,70 @@ def compute_channel_phase_offsets(
     span_deg = float(phase_end_deg) - float(phase_start_deg)
     deg = float(phase_start_deg) + frac * span_deg
     return np.mod(deg / 360.0, 1.0)
+
+
+def evaluate_step_based_intensities(
+    eff: EffectDefinition,
+    cycles: float,
+    direction: DistributeDirection | None = None,
+) -> dict[int, float]:
+    """Evaluate normalized intensity [0.0..1.0] per channel for a Step-Based effect."""
+    if not eff.steps:
+        return {}
+    eff_dir = direction if direction is not None else eff.direction
+    steps: list[EffectStep] = list(eff.steps)
+    if eff_dir == DistributeDirection.BACKWARD:
+        seq = list(reversed(steps))
+    elif eff_dir == DistributeDirection.BOUNCE and len(steps) >= 3:
+        seq = steps + list(reversed(steps[1:-1]))
+    elif eff_dir == DistributeDirection.RANDOM and len(steps) > 1:
+        cyc_seed = int(math.floor(max(0.0, cycles)))
+        indexed = list(enumerate(steps))
+        indexed.sort(
+            key=lambda pair: (pair[0] * 2654435761 + cyc_seed * 40503) & 0xFFFFFFFF
+        )
+        seq = [st for _, st in indexed]
+    else:
+        seq = steps
+
+    bg = eff.background_level
+    all_chs = eff.step_channels
+    result: dict[int, float] = {ch: bg for ch in all_chs}
+    if eff.single_shot and cycles >= 1.0:
+        return result
+
+    if eff.bpm is not None:
+        step_dur = max(0.02, 60.0 / eff.bpm)
+        durs = [step_dur] * len(seq)
+    else:
+        durs = [st.step_duration for st in seq]
+    total_dur = max(0.05, sum(durs))
+    t_cyc = (cycles % 1.0) * total_dur if not eff.single_shot else cycles * total_dur
+
+    t_cursor = 0.0
+    for st, dur in zip(seq, durs, strict=True):
+        t_start = t_cursor
+        t_cursor += dur
+        dt = t_cyc - t_start
+        if dt < 0.0 and not eff.single_shot:
+            dt += total_dur
+        if dt < 0.0:
+            continue
+
+        in_t = min(st.in_time, dur) if eff.bpm is not None else st.in_time
+        if dt < dur:
+            env = (dt / in_t) if (in_t > 1e-6 and dt < in_t) else 1.0
+        elif st.out_time > 1e-6 and dt < dur + st.out_time:
+            env = 1.0 - (dt - dur) / st.out_time
+        else:
+            env = 0.0
+
+        if env > 0.0:
+            for ch, target_lvl in st.channels.items():
+                val = bg + (target_lvl - bg) * env
+                if val > result.get(ch, bg):
+                    result[ch] = max(0.0, min(1.0, val))
+    return result
 
 
 def evaluate_waveform(
@@ -559,7 +624,9 @@ class EffectsEngine:
                 eff = show.effects.get(inst.effect_number)
                 if eff is None:
                     continue
-                if any(layer.parameter == "intensity" for layer in eff.layers):
+                if eff.is_step_based or any(
+                    layer.parameter == "intensity" for layer in eff.layers
+                ):
                     return True
         return False
 
@@ -736,12 +803,18 @@ class EffectsEngine:
         if show is None:
             return None
         eff = show.effects.get(effect_number)
-        if eff is None or not channels:
+        if eff is None:
+            return None
+        if not channels and eff.is_step_based:
+            channels = eff.step_channels
+        if not channels:
             return None
 
         t_now = time.monotonic() if now is None else float(now)
         eff_num = round(float(effect_number), 3)
         target_params = {layer.parameter for layer in eff.layers}
+        if eff.is_step_based:
+            target_params.add("intensity")
 
         with self._lock:
             # If the same effect is already running on the same channels, update it
@@ -953,6 +1026,32 @@ class EffectsEngine:
                 eff = show.effects.get(inst.effect_number)
                 if eff is None or not inst.channels:
                     continue
+                if eff.is_step_based:
+                    speed_bpm, speed_mult, rate_m, size_m = (
+                        self._resolve_effect_masters_locked(eff)
+                    )
+                    size_val = max(
+                        0.0, min(1.0, inst.effective_size_scale(t_now) * size_m)
+                    )
+                    if size_val <= 0.0:
+                        continue
+                    cycles = inst.phase_cycles_at(
+                        t_now,
+                        eff.effective_cycle_time,
+                        master_rate=rate_m,
+                        speed_bpm=speed_bpm,
+                        speed_multiplier=speed_mult,
+                    )
+                    step_lvls = evaluate_step_based_intensities(
+                        eff, cycles, inst.direction_override
+                    )
+                    allowed = set(inst.channels)
+                    for ch, target_lvl in step_lvls.items():
+                        if ch in allowed and 1 <= ch <= len(result):
+                            base_v = float(result[ch - 1])
+                            blended = base_v + (target_lvl - base_v) * size_val
+                            result[ch - 1] = max(0.0, min(1.0, blended))
+                    continue
                 int_layers = [
                     layer for layer in eff.layers if layer.parameter == "intensity"
                 ]
@@ -1067,6 +1166,7 @@ class EffectsEngine:
                 self._restore_channel_base_state_locked(ch)
 
             # 2. Evaluate all active instances
+            finished_single_shots: list[ActiveEffectInstance] = []
             for inst in self._instances:
                 eff = show.effects.get(inst.effect_number)
                 if eff is None or not inst.channels:
@@ -1074,13 +1174,19 @@ class EffectsEngine:
                 speed_bpm, speed_mult, rate_m, _size_m = (
                     self._resolve_effect_masters_locked(eff)
                 )
-                inst.advance_phase(
+                cur_cycles = inst.advance_phase(
                     t_now,
-                    eff.cycle_time,
+                    eff.effective_cycle_time,
                     master_rate=rate_m,
                     speed_bpm=speed_bpm,
                     speed_multiplier=speed_mult,
                 )
+                if eff.is_step_based:
+                    has_intensity_effect = True
+                    if eff.single_shot and cur_cycles >= 1.0:
+                        finished_single_shots.append(inst)
+                        restored_channels.update(inst.channels)
+                    continue
                 if any(layer.parameter == "intensity" for layer in eff.layers):
                     has_intensity_effect = True
                 dev_changed, col_changed = self._evaluate_device_layers_locked(
@@ -1088,6 +1194,12 @@ class EffectsEngine:
                 )
                 changed_devices.update(dev_changed)
                 color_changed.update(col_changed)
+
+            if finished_single_shots:
+                done_ids = {id(i) for i in finished_single_shots}
+                self._instances = [i for i in self._instances if id(i) not in done_ids]
+                for ch in restored_channels:
+                    self._restore_channel_base_state_locked(ch)
 
             still_running = bool(self._instances)
             if not still_running:

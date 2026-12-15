@@ -270,6 +270,7 @@ def _convert_stepbased(
     raw: dict[str, typing.Any], param: str = "intensity"
 ) -> dict[str, typing.Any]:
     steps: list[list[float]] = raw["steps"]
+    step_chans: dict[int, list[int]] = raw.get("step_chans") or {}
     n_steps = max(2, len(steps))
     step_time = steps[0][0] if steps else 1.0
     cycle = max(0.05, step_time * n_steps)
@@ -282,7 +283,43 @@ def _convert_stepbased(
         "low_value": 0.0,
         "high_value": 100.0,
     }
-    return {"cycle_time": cycle, "layers": [layer], "groups": n_steps}
+    res: dict[str, typing.Any] = {
+        "cycle_time": cycle,
+        "layers": [layer],
+        "groups": n_steps,
+    }
+    if param == "intensity" and steps and step_chans:
+        eff_steps: list[dict[str, typing.Any]] = []
+        bg_level = 0.0
+        for idx, st in enumerate(steps, start=1):
+            chs = [int(c) for c in step_chans.get(idx, ()) if int(c) >= 1]
+            if not chs:
+                continue
+            s_t = max(0.0, float(st[0])) if len(st) > 0 else 0.5
+            in_t = max(0.0, float(st[1])) if len(st) > 1 else 0.0
+            dwell_t = max(0.0, float(st[2])) if len(st) > 2 else 0.0
+            out_t = max(0.0, float(st[3])) if len(st) > 3 else 0.0
+            on_raw = float(st[4]) if len(st) > 4 else 100.0
+            off_raw = float(st[5]) if len(st) > 5 else 0.0
+            on_norm = max(0.0, min(1.0, on_raw / 100.0 if on_raw > 1.0 else on_raw))
+            off_norm = max(0.0, min(1.0, off_raw / 100.0 if off_raw > 1.0 else off_raw))
+            if off_norm > bg_level:
+                bg_level = off_norm
+            if in_t + dwell_t <= 0.0:
+                dwell_t = max(0.05, s_t)
+            eff_steps.append(
+                {
+                    "channels": {str(ch): on_norm for ch in chs},
+                    "in_time": in_t,
+                    "dwell_time": dwell_t,
+                    "out_time": out_t,
+                }
+            )
+        if eff_steps:
+            res["steps"] = eff_steps
+            if bg_level > 0.0:
+                res["background_level"] = bg_level
+    return res
 
 
 _COLOR_COMPONENTS = frozenset(

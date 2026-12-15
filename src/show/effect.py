@@ -82,6 +82,64 @@ def _parse_palette_ref(
 
 # pylint: disable=too-many-instance-attributes
 @dataclass
+class EffectStep:
+    """Single explicit step inside a Step-Based EffectDefinition."""
+
+    channels: dict[int, float] = field(default_factory=dict)
+    in_time: float = 0.0
+    dwell_time: float = 0.5
+    out_time: float = 0.0
+    label: str = ""
+
+    def __post_init__(self) -> None:
+        self.channels = {
+            int(ch): max(0.0, min(1.0, float(lvl)))
+            for ch, lvl in self.channels.items()
+            if int(ch) >= 1
+        }
+        self.in_time = max(0.0, float(self.in_time))
+        self.dwell_time = max(0.0, float(self.dwell_time))
+        self.out_time = max(0.0, float(self.out_time))
+        self.label = str(self.label)
+
+    @property
+    def step_duration(self) -> float:
+        """Effective step duration in seconds (in_time + dwell_time, min 0.02s)."""
+        return max(0.02, self.in_time + self.dwell_time)
+
+    def to_dict(self) -> dict[str, typing.Any]:
+        """Serialize EffectStep into a JSON-compatible dictionary."""
+        data: dict[str, typing.Any] = {
+            "channels": {str(ch): lvl for ch, lvl in sorted(self.channels.items())},
+            "in_time": self.in_time,
+            "dwell_time": self.dwell_time,
+            "out_time": self.out_time,
+        }
+        if self.label:
+            data["label"] = self.label
+        return data
+
+    @classmethod
+    def from_dict(cls, data: dict[str, typing.Any]) -> EffectStep:
+        """Deserialize EffectStep from a dictionary."""
+        raw_chs = data.get("channels", {})
+        channels: dict[int, float] = {}
+        if isinstance(raw_chs, dict):
+            for k, v in raw_chs.items():
+                try:
+                    channels[int(k)] = float(v)
+                except (TypeError, ValueError):
+                    continue
+        return cls(
+            channels=channels,
+            in_time=float(data.get("in_time", 0.0)),
+            dwell_time=float(data.get("dwell_time", 0.5)),
+            out_time=float(data.get("out_time", 0.0)),
+            label=str(data.get("label", "")),
+        )
+
+
+@dataclass
 class EffectLayer:
     """Single parameter modulation line inside an EffectDefinition."""
 
@@ -173,6 +231,9 @@ class EffectDefinition:
     number: float
     label: str = ""
     layers: list[EffectLayer] = field(default_factory=list)
+    steps: list[EffectStep] = field(default_factory=list)
+    single_shot: bool = False
+    background_level: float = 0.0
     cycle_time: float = 2.0
     bpm: float | None = None
     direction: DistributeDirection = DistributeDirection.FORWARD
@@ -205,6 +266,8 @@ class EffectDefinition:
         if not isinstance(self.exit_mode, EffectEnvelopeMode):
             self.exit_mode = EffectEnvelopeMode(str(self.exit_mode).strip().lower())
         self.cascade = bool(self.cascade)
+        self.single_shot = bool(self.single_shot)
+        self.background_level = max(0.0, min(1.0, float(self.background_level)))
         self.groups = max(0, int(self.groups))
         self.blocks = max(1, int(self.blocks))
         self.wings = max(1, int(self.wings))
@@ -221,6 +284,38 @@ class EffectDefinition:
         self.size_master = (
             int(self.size_master) if self.size_master is not None else None
         )
+
+    @property
+    def is_step_based(self) -> bool:
+        """True when this effect is driven by explicit EffectStep entries."""
+        return bool(self.steps)
+
+    @property
+    def step_channels(self) -> list[int]:
+        """Ordered unique channel IDs referenced across all EffectStep entries."""
+        seen: dict[int, None] = {}
+        for st in self.steps:
+            for ch in st.channels:
+                seen[int(ch)] = None
+        return list(seen.keys())
+
+    @property
+    def effective_cycle_time(self) -> float:
+        """Cycle duration in seconds, accounting for Step-Based steps and BPM."""
+        if not self.steps:
+            return self.cycle_time
+        n_steps = len(self.steps)
+        if self.direction == DistributeDirection.BOUNCE and n_steps >= 3:
+            step_count = n_steps * 2 - 2
+        else:
+            step_count = n_steps
+        if self.bpm is not None:
+            return max(0.05, step_count * (60.0 / self.bpm))
+        if self.direction == DistributeDirection.BOUNCE and n_steps >= 3:
+            seq = list(self.steps) + list(reversed(self.steps[1:-1]))
+        else:
+            seq = self.steps
+        return max(0.05, sum(st.step_duration for st in seq))
 
     def set_bpm(self, bpm: float | None) -> None:
         """Set musical tempo in BPM and synchronize cycle_time (60 / BPM)."""
@@ -251,6 +346,12 @@ class EffectDefinition:
             "phase_end_deg": self.phase_end_deg,
             "layers": [layer.to_dict() for layer in self.layers],
         }
+        if self.steps:
+            data["steps"] = [st.to_dict() for st in self.steps]
+        if self.single_shot:
+            data["single_shot"] = True
+        if self.background_level > 0.0:
+            data["background_level"] = self.background_level
         if self.bpm is not None:
             data["bpm"] = self.bpm
         if self.template_id is not None:
@@ -278,6 +379,10 @@ class EffectDefinition:
         layers = [
             EffectLayer.from_dict(item) for item in raw_layers if isinstance(item, dict)
         ]
+        raw_steps = data.get("steps", [])
+        steps = [
+            EffectStep.from_dict(item) for item in raw_steps if isinstance(item, dict)
+        ]
         bpm_raw = data.get("bpm")
         entry_raw = data.get("entry_mode", EffectEnvelopeMode.FADE_BY_SIZE.value)
         exit_raw = data.get("exit_mode", EffectEnvelopeMode.FADE_BY_SIZE.value)
@@ -285,6 +390,9 @@ class EffectDefinition:
             number=float(data.get("number", 1.0)),
             label=str(data.get("label", "")),
             layers=layers,
+            steps=steps,
+            single_shot=bool(data.get("single_shot", False)),
+            background_level=float(data.get("background_level", 0.0)),
             cycle_time=float(data.get("cycle_time", 2.0)),
             bpm=float(bpm_raw) if bpm_raw is not None else None,
             direction=DistributeDirection(

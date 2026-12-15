@@ -76,6 +76,7 @@ class DialogData(Gtk.Dialog):
             self._gdtf_matches(box, data)
         if data["sequences"]:
             self._sequences(act, box, data)
+            self._ascii_chasers_section(box, data)
         if data["groups"]:
             self._groups(act, box)
         if data.get("palettes"):
@@ -206,6 +207,48 @@ class DialogData(Gtk.Dialog):
         hbox.pack_start(label, True, True, 0)
         hbox.add(combo)
         box.add(hbox)
+
+    def _ascii_chasers_section(self, box: Gtk.Box, data: dict[str, typing.Any]) -> None:
+        """Display optional chaser-to-Effect conversion controls when detected."""
+        from olc.files.ascii.chaser_detect import (  # pylint: disable=import-outside-toplevel
+            detect_ascii_chasers,
+        )
+
+        chasers = detect_ascii_chasers(data)
+        if not chasers:
+            return
+        box.add(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        conv_chk = Gtk.CheckButton(
+            label=_("Convert detected chaser sequences to Effects ({n})").format(
+                n=len(chasers)
+            )
+        )
+        conv_active = bool(self.actions.get("convert_chasers", True))
+        conv_chk.set_active(conv_active)
+
+        keep_chk = Gtk.CheckButton(label=_("Keep original sequences"))
+        keep_chk.set_margin_start(18)
+        keep_chk.set_active(bool(self.actions.get("keep_chaser_sequences", False)))
+        keep_chk.set_sensitive(conv_active)
+
+        def _on_conv_toggled(widget: Gtk.CheckButton) -> None:
+            active = widget.get_active()
+            self.actions["convert_chasers"] = active
+            keep_chk.set_sensitive(active)
+
+        def _on_keep_toggled(widget: Gtk.CheckButton) -> None:
+            self.actions["keep_chaser_sequences"] = widget.get_active()
+
+        conv_chk.connect("toggled", _on_conv_toggled)
+        keep_chk.connect("toggled", _on_keep_toggled)
+        box.add(conv_chk)
+        box.add(keep_chk)
+        for ch in chasers[:8]:
+            lbl = Gtk.Label(label=f"• {ch.summary}")
+            lbl.set_xalign(0.0)
+            lbl.set_margin_start(18)
+            lbl.get_style_context().add_class("dim-label")
+            box.add(lbl)
 
     def _on_curves_changed(self, widget: Gtk.ComboBoxText) -> None:
         active = widget.get_active()

@@ -28,7 +28,11 @@ import numpy as np
 from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo
 
 from olc.actions.effect import format_effect_number
-from olc.core.effects_engine import compute_channel_phase_offsets, evaluate_waveform
+from olc.core.effects_engine import (
+    compute_channel_phase_offsets,
+    evaluate_step_based_intensities,
+    evaluate_waveform,
+)
 from olc.define import is_non_nul_float
 from olc.gtk3.widgets.common import (
     create_pango_layout_for_widget,
@@ -43,6 +47,7 @@ from olc.show.effect import (
     EffectEnvelopeMode,
     EffectLayer,
     EffectMode,
+    EffectStep,
     WaveformType,
 )
 
@@ -176,7 +181,7 @@ class EffectPreviewArea(Gtk.DrawingArea):
         self._last_time = t_now
         eff = self.tab.get_selected_effect()
         if eff is not None:
-            period = max(0.1, float(eff.cycle_time))
+            period = max(0.1, float(eff.effective_cycle_time))
             self._anim_phase = (self._anim_phase + dt / period) % 1.0
         self.queue_draw()
 
@@ -222,8 +227,12 @@ class EffectPreviewArea(Gtk.DrawingArea):
         rounded_rectangle(cr, (0.5, w - 0.5, 0.5, h - 0.5), 8.0)
 
         eff = self.tab.get_selected_effect()
-        if eff is None or not eff.layers:
+        if eff is None or (not eff.layers and not eff.is_step_based):
             self._draw_centered_message(cr, w, h, _("No Effect Selected"))
+            return False
+
+        if eff.is_step_based:
+            self._draw_step_based(cr, w, h, eff)
             return False
 
         mode = self.effective_mode(eff)
@@ -232,6 +241,104 @@ class EffectPreviewArea(Gtk.DrawingArea):
         else:
             self._draw_1d_wave(cr, w, h, eff)
         return False
+
+    def _draw_step_based(  # pylint: disable=too-many-locals
+        self, cr: cairo.Context, w: float, h: float, eff: EffectDefinition
+    ) -> None:
+        """Render live Step-Based channel bars and step timeline strip."""
+        pad_l, pad_r, pad_t = 16.0, 16.0, 26.0
+        strip_h = 20.0
+        pad_b = 12.0 + strip_h + 18.0
+        plot_w = max(40.0, w - pad_l - pad_r)
+        plot_h = max(36.0, h - pad_t - pad_b)
+
+        # Header
+        rate_str = (
+            f"{eff.bpm:.0f} BPM"
+            if eff.bpm is not None
+            else f"{eff.effective_cycle_time:.2f}s"
+        )
+        hdr = (
+            f"Step-Based · {len(eff.steps)} steps · {rate_str} · {eff.direction.value}"
+        )
+        if eff.single_shot:
+            hdr += " · 1-shot"
+        cr.set_source_rgb(0.85, 0.88, 0.92)
+        layout = create_pango_layout_for_widget(cr, hdr)
+        desc = create_system_font_description()
+        desc.set_size(8 * Pango.SCALE)
+        layout.set_font_description(desc)
+        cr.move_to(pad_l, 6.0)
+        PangoCairo.show_layout(cr, layout)
+
+        # Channel intensity bars
+        chs = eff.step_channels[:16]
+        levels = evaluate_step_based_intensities(eff, self._anim_phase)
+        if chs:
+            n_ch = len(chs)
+            slot_w = plot_w / n_ch
+            bar_w = max(6.0, min(28.0, slot_w * 0.68))
+            for idx, ch in enumerate(chs):
+                lvl = max(0.0, min(1.0, float(levels.get(ch, 0.0))))
+                bx = pad_l + idx * slot_w + (slot_w - bar_w) * 0.5
+                # Background track
+                cr.set_source_rgba(0.24, 0.26, 0.30, 0.75)
+                cr.rectangle(bx, pad_t, bar_w, plot_h)
+                cr.fill()
+                # Active level fill
+                if lvl > 0.005:
+                    bh = plot_h * lvl
+                    cr.set_source_rgba(0.95, 0.72, 0.18, 0.92)
+                    cr.rectangle(bx, pad_t + plot_h - bh, bar_w, bh)
+                    cr.fill()
+                # Channel number below bar
+                cr.set_source_rgb(0.70, 0.74, 0.78)
+                cl = create_pango_layout_for_widget(cr, str(ch))
+                cl.set_font_description(desc)
+                _ink, log = cl.get_pixel_extents()
+                cr.move_to(bx + (bar_w - log.width) * 0.5, pad_t + plot_h + 2.0)
+                PangoCairo.show_layout(cr, cl)
+
+        # Step timeline strip at bottom
+        strip_y = h - 10.0 - strip_h
+        n_steps = len(eff.steps)
+        if n_steps > 0:
+            if eff.bpm is not None:
+                durs = [1.0] * n_steps
+            else:
+                durs = [max(0.05, st.step_duration) for st in eff.steps]
+            total = sum(durs)
+            acc = 0.0
+            for i, d in enumerate(durs):
+                sx = pad_l + (acc / total) * plot_w
+                sw = max(2.0, (d / total) * plot_w - 2.0)
+                frac_start = acc / total
+                frac_end = (acc + d) / total
+                is_cur = frac_start <= self._anim_phase < frac_end
+                if is_cur:
+                    cr.set_source_rgba(0.25, 0.65, 0.95, 0.90)
+                else:
+                    cr.set_source_rgba(0.24, 0.27, 0.32, 0.85)
+                cr.rectangle(sx, strip_y, sw, strip_h)
+                cr.fill()
+                if sw >= 14.0:
+                    cr.set_source_rgb(0.92, 0.94, 0.96)
+                    sl = create_pango_layout_for_widget(cr, str(i + 1))
+                    sl.set_font_description(desc)
+                    _ink, log = sl.get_pixel_extents()
+                    cr.move_to(
+                        sx + (sw - log.width) * 0.5,
+                        strip_y + (strip_h - log.height) * 0.5,
+                    )
+                    PangoCairo.show_layout(cr, sl)
+                acc += d
+            # Playhead cursor
+            px = pad_l + self._anim_phase * plot_w
+            cr.set_source_rgb(1.0, 0.85, 0.25)
+            cr.set_line_width(2.0)
+            cr.move_to(px, strip_y - 2.0)
+            cr.line_to(px, strip_y + strip_h + 2.0)
+            cr.stroke()
 
     def _draw_centered_message(
         self, cr: cairo.Context, w: float, h: float, text: str
@@ -587,6 +694,13 @@ class EffectsTab(Gtk.Box):
         self.btn_new.connect("clicked", lambda *_: self.create_effect())
         top_btns.pack_start(self.btn_new, True, True, 0)
 
+        self.btn_new_step = Gtk.Button(label=_("+ Step FX"))
+        self.btn_new_step.set_tooltip_text(_("Create a new Step-Based Effect (Chaser)"))
+        self.btn_new_step.connect(
+            "clicked", lambda *_: self.create_new_step_based_effect()
+        )
+        top_btns.pack_start(self.btn_new_step, False, False, 0)
+
         self.btn_delete = Gtk.Button(label=_("Delete"))
         self.btn_delete.connect("clicked", lambda *_: self.delete_selected_effect())
         top_btns.pack_start(self.btn_delete, False, False, 0)
@@ -688,14 +802,16 @@ class EffectsTab(Gtk.Box):
         grid.attach(self.btn_tap_tempo, 3, 0, 1, 1)
 
         # Row 1: Cycle (s) & BPM
-        grid.attach(Gtk.Label(label=_("Cycle (s):"), halign=Gtk.Align.END), 0, 1, 1, 1)
+        self.lbl_cycle = Gtk.Label(label=_("Cycle (s):"), halign=Gtk.Align.END)
+        grid.attach(self.lbl_cycle, 0, 1, 1, 1)
         self.cycle_spin = Gtk.SpinButton.new_with_range(0.05, 120.0, 0.1)
         self.cycle_spin.set_digits(2)
         self.cycle_spin.set_width_chars(5)
         self.cycle_spin.connect("value-changed", self._on_cycle_changed)
         grid.attach(self.cycle_spin, 1, 1, 1, 1)
 
-        grid.attach(Gtk.Label(label=_("BPM:"), halign=Gtk.Align.END), 2, 1, 1, 1)
+        self.lbl_bpm = Gtk.Label(label=_("BPM:"), halign=Gtk.Align.END)
+        grid.attach(self.lbl_bpm, 2, 1, 1, 1)
         self.bpm_spin = Gtk.SpinButton.new_with_range(1.0, 600.0, 1.0)
         self.bpm_spin.set_digits(1)
         self.bpm_spin.set_width_chars(5)
@@ -710,7 +826,8 @@ class EffectsTab(Gtk.Box):
         self.direction_combo.connect("changed", self._on_global_prop_changed)
         grid.attach(self.direction_combo, 1, 2, 1, 1)
 
-        grid.attach(Gtk.Label(label=_("Groups:"), halign=Gtk.Align.END), 2, 2, 1, 1)
+        self.lbl_groups = Gtk.Label(label=_("Groups:"), halign=Gtk.Align.END)
+        grid.attach(self.lbl_groups, 2, 2, 1, 1)
         self.groups_spin = Gtk.SpinButton.new_with_range(0, 512, 1)
         self.groups_spin.set_width_chars(4)
         self.groups_spin.set_tooltip_text(
@@ -720,27 +837,31 @@ class EffectsTab(Gtk.Box):
         grid.attach(self.groups_spin, 3, 2, 1, 1)
 
         # Row 3: Blocks & Wings
-        grid.attach(Gtk.Label(label=_("Blocks:"), halign=Gtk.Align.END), 0, 3, 1, 1)
+        self.lbl_blocks = Gtk.Label(label=_("Blocks:"), halign=Gtk.Align.END)
+        grid.attach(self.lbl_blocks, 0, 3, 1, 1)
         self.blocks_spin = Gtk.SpinButton.new_with_range(1, 128, 1)
         self.blocks_spin.set_width_chars(4)
         self.blocks_spin.connect("value-changed", self._on_global_prop_changed)
         grid.attach(self.blocks_spin, 1, 3, 1, 1)
 
-        grid.attach(Gtk.Label(label=_("Wings:"), halign=Gtk.Align.END), 2, 3, 1, 1)
+        self.lbl_wings = Gtk.Label(label=_("Wings:"), halign=Gtk.Align.END)
+        grid.attach(self.lbl_wings, 2, 3, 1, 1)
         self.wings_spin = Gtk.SpinButton.new_with_range(1, 32, 1)
         self.wings_spin.set_width_chars(4)
         self.wings_spin.connect("value-changed", self._on_global_prop_changed)
         grid.attach(self.wings_spin, 3, 3, 1, 1)
 
         # Row 4: Axis (°), Phase Start / End
-        grid.attach(Gtk.Label(label=_("Axis°:"), halign=Gtk.Align.END), 0, 4, 1, 1)
+        self.lbl_axis = Gtk.Label(label=_("Axis°:"), halign=Gtk.Align.END)
+        grid.attach(self.lbl_axis, 0, 4, 1, 1)
         self.axis_spin = Gtk.SpinButton.new_with_range(-180.0, 180.0, 5.0)
         self.axis_spin.set_digits(0)
         self.axis_spin.set_width_chars(4)
         self.axis_spin.connect("value-changed", self._on_global_prop_changed)
         grid.attach(self.axis_spin, 1, 4, 1, 1)
 
-        grid.attach(Gtk.Label(label=_("Spread°:"), halign=Gtk.Align.END), 2, 4, 1, 1)
+        self.lbl_spread = Gtk.Label(label=_("Spread°:"), halign=Gtk.Align.END)
+        grid.attach(self.lbl_spread, 2, 4, 1, 1)
         spread_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         self.phase_start_spin = Gtk.SpinButton.new_with_range(0.0, 720.0, 15.0)
         self.phase_start_spin.set_digits(0)
@@ -812,7 +933,8 @@ class EffectsTab(Gtk.Box):
         grid.attach(self.exit_mode_combo, 3, 7, 1, 1)
 
         # Row 8: Global Trail (%)
-        grid.attach(Gtk.Label(label=_("Trail (%):"), halign=Gtk.Align.END), 0, 8, 1, 1)
+        self.lbl_trail = Gtk.Label(label=_("Trail (%):"), halign=Gtk.Align.END)
+        grid.attach(self.lbl_trail, 0, 8, 1, 1)
         self.trail_spin = Gtk.SpinButton.new_with_range(1.0, 100.0, 5.0)
         self.trail_spin.set_digits(0)
         self.trail_spin.set_width_chars(4)
@@ -833,7 +955,8 @@ class EffectsTab(Gtk.Box):
 
         box.pack_start(top_hbox, False, False, 0)
 
-        # Layers toolbar
+        # Layers section (Parametric effects)
+        self.layers_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         layer_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         lbl_layers = Gtk.Label(label=_("Effect Layers"))
         lbl_layers.set_halign(Gtk.Align.START)
@@ -848,7 +971,7 @@ class EffectsTab(Gtk.Box):
             "clicked", lambda *_: self.remove_selected_layer()
         )
         layer_bar.pack_start(self.btn_remove_layer, False, False, 0)
-        box.pack_start(layer_bar, False, False, 0)
+        self.layers_box.pack_start(layer_bar, False, False, 0)
 
         # Layers TreeView (fills bottom width)
         self.layer_store = Gtk.ListStore(
@@ -861,9 +984,145 @@ class EffectsTab(Gtk.Box):
         layer_scroll = Gtk.ScrolledWindow()
         layer_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         layer_scroll.add(self.layer_tree)
-        box.pack_start(layer_scroll, True, True, 0)
+        self.layers_box.pack_start(layer_scroll, True, True, 0)
+        self.layers_box.show_all()
+        self.layers_box.set_no_show_all(True)
+        box.pack_start(self.layers_box, True, True, 0)
+
+        # Steps section (Step-Based effects / Chasers)
+        self.steps_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        step_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        lbl_steps = Gtk.Label(label=_("Effect Steps (Step-Based)"))
+        lbl_steps.set_halign(Gtk.Align.START)
+        step_bar.pack_start(lbl_steps, True, True, 0)
+
+        self.use_bpm_chk = Gtk.CheckButton(label=_("Use BPM"))
+        self.use_bpm_chk.set_tooltip_text(
+            _("Use fixed BPM tempo instead of individual step In/Dwell/Out times")
+        )
+        self.use_bpm_chk.connect("toggled", self._on_use_bpm_toggled)
+        step_bar.pack_start(self.use_bpm_chk, False, False, 0)
+
+        self.single_shot_chk = Gtk.CheckButton(label=_("Single Shot"))
+        self.single_shot_chk.connect("toggled", self._on_single_shot_toggled)
+        step_bar.pack_start(self.single_shot_chk, False, False, 0)
+
+        lbl_bg = Gtk.Label(label=_("Bg %:"))
+        step_bar.pack_start(lbl_bg, False, False, 0)
+
+        self.bg_level_spin = Gtk.SpinButton.new_with_range(0.0, 100.0, 5.0)
+        self.bg_level_spin.set_digits(0)
+        self.bg_level_spin.set_width_chars(3)
+        self.bg_level_spin.set_tooltip_text(
+            _("Background intensity (%) for inactive step channels")
+        )
+        self.bg_level_spin.connect("value-changed", self._on_bg_level_changed)
+        step_bar.pack_start(self.bg_level_spin, False, False, 0)
+        self.steps_box.pack_start(step_bar, False, False, 0)
+
+        step_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.btn_add_step = Gtk.Button(label=_("+ Step"))
+        self.btn_add_step.connect("clicked", lambda *_: self.add_effect_step())
+        step_actions.pack_start(self.btn_add_step, False, False, 0)
+
+        self.btn_add_step_live = Gtk.Button(label=_("+ From Live"))
+        self.btn_add_step_live.set_tooltip_text(
+            _("Append a new step captured from active live / selected channels")
+        )
+        self.btn_add_step_live.connect(
+            "clicked", lambda *_: self.add_effect_step_from_live()
+        )
+        step_actions.pack_start(self.btn_add_step_live, False, False, 0)
+
+        self.btn_capture_step = Gtk.Button(label=_("Capture Live"))
+        self.btn_capture_step.set_tooltip_text(
+            _("Replace selected step's channels from active live / selected channels")
+        )
+        self.btn_capture_step.connect(
+            "clicked", lambda *_: self.capture_live_to_selected_step()
+        )
+        step_actions.pack_start(self.btn_capture_step, False, False, 0)
+
+        self.btn_dup_step = Gtk.Button(label=_("Duplicate"))
+        self.btn_dup_step.connect(
+            "clicked", lambda *_: self.duplicate_selected_effect_step()
+        )
+        step_actions.pack_start(self.btn_dup_step, False, False, 0)
+
+        self.btn_step_up = Gtk.Button(label="▲")
+        self.btn_step_up.set_tooltip_text(_("Move selected step up"))
+        self.btn_step_up.connect(
+            "clicked", lambda *_: self.move_selected_effect_step(-1)
+        )
+        step_actions.pack_start(self.btn_step_up, False, False, 0)
+
+        self.btn_step_down = Gtk.Button(label="▼")
+        self.btn_step_down.set_tooltip_text(_("Move selected step down"))
+        self.btn_step_down.connect(
+            "clicked", lambda *_: self.move_selected_effect_step(1)
+        )
+        step_actions.pack_start(self.btn_step_down, False, False, 0)
+
+        self.btn_remove_step = Gtk.Button(label=_("- Remove"))
+        self.btn_remove_step.connect(
+            "clicked", lambda *_: self.remove_selected_effect_step()
+        )
+        step_actions.pack_end(self.btn_remove_step, False, False, 0)
+        self.steps_box.pack_start(step_actions, False, False, 0)
+
+        # Step store: (step_idx, channels_str, in_time, dwell_time, out_time, label)
+        self.step_store = Gtk.ListStore(int, str, float, float, float, str)
+        self.step_tree = Gtk.TreeView(model=self.step_store)
+        self.step_tree.set_headers_visible(True)
+        self._build_step_columns()
+
+        step_scroll = Gtk.ScrolledWindow()
+        step_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        step_scroll.add(self.step_tree)
+        self.steps_box.pack_start(step_scroll, True, True, 0)
+        self.steps_box.show_all()
+        self.steps_box.set_no_show_all(True)
+        self.steps_box.hide()
+        box.pack_start(self.steps_box, True, True, 0)
 
         return box
+
+    def _build_step_columns(self) -> None:
+        r_idx = Gtk.CellRendererText()
+        col_idx = Gtk.TreeViewColumn("#", r_idx)
+        col_idx.add_attribute(r_idx, "text", 0)
+        col_idx.set_min_width(32)
+        self.step_tree.append_column(col_idx)
+
+        r_chs = Gtk.CellRendererText()
+        r_chs.set_property("editable", True)
+        r_chs.connect("edited", self._on_step_channels_edited)
+        col_chs = Gtk.TreeViewColumn(_("Channels (@%)"), r_chs)
+        col_chs.add_attribute(r_chs, "text", 1)
+        col_chs.set_min_width(180)
+        col_chs.set_expand(True)
+        self.step_tree.append_column(col_chs)
+
+        for col_i, title, field in (
+            (2, _("In (s)"), "in_time"),
+            (3, _("Dwell (s)"), "dwell_time"),
+            (4, _("Out (s)"), "out_time"),
+        ):
+            r_t = Gtk.CellRendererText()
+            r_t.set_property("editable", True)
+            r_t.connect("edited", self._on_step_time_edited, field)
+            col_t = Gtk.TreeViewColumn(title, r_t)
+            col_t.add_attribute(r_t, "text", col_i)
+            col_t.set_min_width(64)
+            self.step_tree.append_column(col_t)
+
+        r_lbl = Gtk.CellRendererText()
+        r_lbl.set_property("editable", True)
+        r_lbl.connect("edited", self._on_step_label_edited)
+        col_lbl = Gtk.TreeViewColumn(_("Label"), r_lbl)
+        col_lbl.add_attribute(r_lbl, "text", 5)
+        col_lbl.set_min_width(90)
+        self.step_tree.append_column(col_lbl)
 
     def _build_layer_columns(self) -> None:
         # 1. Parameter combo column
@@ -967,8 +1226,8 @@ class EffectsTab(Gtk.Box):
         box.set_size_request(160, 185)
 
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        lbl = Gtk.Label(label=_("Visualizer:"))
-        top.pack_start(lbl, False, False, 0)
+        self.lbl_visualizer = Gtk.Label(label=_("Visualizer:"))
+        top.pack_start(self.lbl_visualizer, False, False, 0)
 
         self.preview_mode_combo = Gtk.ComboBoxText()
         self.preview_mode_combo.append("auto", _("Auto (1D / 2D)"))
@@ -1060,44 +1319,88 @@ class EffectsTab(Gtk.Box):
     def _populate_editor_from_selected(self) -> None:
         eff = self.get_selected_effect()
         has_eff = eff is not None
+        is_sb = eff is not None and eff.is_step_based
         for widget in (
             self.btn_delete,
             self.btn_apply,
             self.btn_stop,
             self.label_entry,
-            self.cycle_spin,
+            self.lbl_bpm,
             self.bpm_spin,
             self.btn_tap_tempo,
             self.direction_combo,
-            self.groups_spin,
-            self.blocks_spin,
-            self.wings_spin,
-            self.axis_spin,
-            self.phase_start_spin,
-            self.phase_end_spin,
             self.speed_master_combo,
             self.speed_mult_combo,
             self.rate_master_combo,
             self.size_master_combo,
             self.entry_mode_combo,
             self.exit_mode_combo,
+        ):
+            widget.set_sensitive(has_eff)
+        for param_only in (
+            self.lbl_cycle,
+            self.cycle_spin,
+            self.lbl_groups,
+            self.groups_spin,
+            self.lbl_blocks,
+            self.blocks_spin,
+            self.lbl_wings,
+            self.wings_spin,
+            self.lbl_axis,
+            self.axis_spin,
+            self.lbl_spread,
+            self.phase_start_spin,
+            self.phase_end_spin,
+            self.lbl_visualizer,
+            self.preview_mode_combo,
             self.btn_add_layer,
             self.btn_remove_layer,
             self.layer_tree,
         ):
-            widget.set_sensitive(has_eff)
-        self.trail_spin.set_sensitive(has_eff and eff is not None and bool(eff.layers))
+            param_only.set_sensitive(has_eff and not is_sb)
+        trail_active = has_eff and not is_sb and eff is not None and bool(eff.layers)
+        self.lbl_trail.set_sensitive(trail_active)
+        self.trail_spin.set_sensitive(trail_active)
+        if is_sb and eff is not None:
+            bpm_active = eff.bpm is not None
+            self.lbl_bpm.set_sensitive(bpm_active)
+            self.bpm_spin.set_sensitive(bpm_active)
 
         self._updating_ui = True
         try:
             self.layer_store.clear()
+            self.step_store.clear()
             if eff is None:
+                self.layers_box.set_visible(True)
+                self.steps_box.set_visible(False)
                 self.label_entry.set_text("")
                 self.preview_area.queue_draw()
                 return
 
+            self.layers_box.set_visible(not is_sb)
+            self.steps_box.set_visible(is_sb)
+            if is_sb:
+                self.use_bpm_chk.set_active(eff.bpm is not None)
+                self.single_shot_chk.set_active(eff.single_shot)
+                self.bg_level_spin.set_value(round(eff.background_level * 100.0))
+                for idx, st in enumerate(eff.steps, start=1):
+                    chs_str = ", ".join(
+                        f"{ch}@{round(lvl * 100)}"
+                        for ch, lvl in sorted(st.channels.items())
+                    )
+                    self.step_store.append(
+                        [
+                            idx,
+                            chs_str,
+                            round(st.in_time, 3),
+                            round(st.dwell_time, 3),
+                            round(st.out_time, 3),
+                            st.label,
+                        ]
+                    )
+
             self.label_entry.set_text(eff.label)
-            self.cycle_spin.set_value(float(eff.cycle_time))
+            self.cycle_spin.set_value(float(eff.effective_cycle_time))
             bpm_val = (
                 float(eff.bpm)
                 if eff.bpm is not None
@@ -1208,13 +1511,302 @@ class EffectsTab(Gtk.Box):
         self.app.core.action_registry.execute("effect.delete", num)
         self.refresh()
 
+    def create_new_step_based_effect(self) -> None:
+        """Create a new Step-Based Effect (Chaser) with two starter steps."""
+        starter = [
+            EffectStep(channels={1: 1.0}, dwell_time=0.5),
+            EffectStep(channels={2: 1.0}, dwell_time=0.5),
+        ]
+        eff = self.app.core.action_registry.execute(
+            "effect.create", label="Step Chaser", steps=starter
+        )
+        if isinstance(eff, EffectDefinition):
+            self.selected_number = eff.number
+        self.refresh()
+
+    @staticmethod
+    def _parse_step_channels_text(text: str) -> dict[int, float]:
+        out: dict[int, float] = {}
+        for tok in text.replace(";", ",").split(","):
+            part = tok.strip()
+            if not part:
+                continue
+            if "@" in part:
+                c_str, l_str = part.split("@", 1)
+                try:
+                    ch = int(c_str.strip())
+                    pct = float(l_str.strip().rstrip("%"))
+                except ValueError:
+                    continue
+                if ch >= 1:
+                    out[ch] = max(0.0, min(1.0, pct / 100.0))
+            else:
+                try:
+                    ch = int(part)
+                except ValueError:
+                    continue
+                if ch >= 1:
+                    out[ch] = 1.0
+        return out
+
+    def _selected_step_index(self, eff: EffectDefinition) -> int | None:
+        model, tree_iter = self.step_tree.get_selection().get_selected()
+        if tree_iter is not None:
+            idx = int(model[tree_iter][0]) - 1
+            if 0 <= idx < len(eff.steps):
+                return idx
+        return None
+
+    def _select_step_row(self, idx: int) -> None:
+        if 0 <= idx < len(self.step_store):
+            path = Gtk.TreePath.new_from_indices([idx])
+            self.step_tree.get_selection().select_path(path)
+            self.step_tree.scroll_to_cell(path, None, False, 0.0, 0.0)
+
+    def _capture_live_channels(self) -> dict[int, float]:
+        """Capture channel levels from current selection or active live DMX output."""
+        backend = getattr(self.app.core, "backend", None)
+        dmx = getattr(backend, "dmx", None) if backend is not None else None
+        levels_dict = getattr(dmx, "levels", None) if dmx is not None else None
+        user_lvls = levels_dict.get("user") if isinstance(levels_dict, dict) else None
+        main_lvls = levels_dict.get("main") if isinstance(levels_dict, dict) else None
+
+        selected = list(getattr(self.app.core, "selected_channels", []))
+        captured: dict[int, float] = {}
+        if selected:
+            for ch in selected:
+                ch_i = int(ch)
+                if ch_i < 1:
+                    continue
+                lvl = 0.0
+                if user_lvls is not None and ch_i - 1 < len(user_lvls):
+                    u_val = float(user_lvls[ch_i - 1])
+                    if u_val > 0.0:
+                        lvl = min(1.0, u_val / 255.0)
+                if lvl <= 0.0 and main_lvls is not None and ch_i - 1 < len(main_lvls):
+                    m_val = float(main_lvls[ch_i - 1])
+                    if m_val > 0.0:
+                        lvl = min(1.0, m_val / 255.0)
+                captured[ch_i] = round(lvl, 3) if lvl > 0.0 else 1.0
+            return captured
+
+        # No explicit selection: capture all active (>0) channels from user, then main
+        for src in (user_lvls, main_lvls):
+            if src is None:
+                continue
+            for idx_0, raw_val in enumerate(src):
+                val = float(raw_val)
+                if val > 0.0:
+                    captured[idx_0 + 1] = round(min(1.0, val / 255.0), 3)
+            if captured:
+                break
+        return captured
+
+    def add_effect_step(self) -> None:
+        """Append a new EffectStep to the selected Step-Based Effect."""
+        eff = self.get_selected_effect()
+        if eff is None or not eff.is_step_based:
+            return
+        steps_copy = [copy.deepcopy(st) for st in eff.steps]
+        next_ch = (max(eff.step_channels) + 1) if eff.step_channels else 1
+        steps_copy.append(EffectStep(channels={next_ch: 1.0}, dwell_time=0.5))
+        self.app.core.action_registry.execute(
+            "effect.update", eff.number, steps=steps_copy
+        )
+        self._populate_editor_from_selected()
+        self._select_step_row(len(steps_copy) - 1)
+
+    def add_effect_step_from_live(self) -> None:
+        """Append a new EffectStep populated from active live/selected channels."""
+        eff = self.get_selected_effect()
+        if eff is None or not eff.is_step_based:
+            return
+        captured = self._capture_live_channels()
+        if not captured:
+            return
+        steps_copy = [copy.deepcopy(st) for st in eff.steps]
+        steps_copy.append(EffectStep(channels=captured, dwell_time=0.5))
+        self.app.core.action_registry.execute(
+            "effect.update", eff.number, steps=steps_copy
+        )
+        self._populate_editor_from_selected()
+        self._select_step_row(len(steps_copy) - 1)
+
+    def capture_live_to_selected_step(self) -> None:
+        """Replace the selected EffectStep's channels from live/selected channels."""
+        eff = self.get_selected_effect()
+        if eff is None or not eff.is_step_based:
+            return
+        idx = self._selected_step_index(eff)
+        if idx is None:
+            return
+        captured = self._capture_live_channels()
+        if not captured:
+            return
+        steps_copy = [copy.deepcopy(st) for st in eff.steps]
+        steps_copy[idx].channels = captured
+        self.app.core.action_registry.execute(
+            "effect.update", eff.number, steps=steps_copy
+        )
+        self._populate_editor_from_selected()
+        self._select_step_row(idx)
+
+    def duplicate_selected_effect_step(self) -> None:
+        """Duplicate the selected EffectStep immediately after it."""
+        eff = self.get_selected_effect()
+        if eff is None or not eff.is_step_based or not eff.steps:
+            return
+        idx = self._selected_step_index(eff)
+        if idx is None:
+            idx = len(eff.steps) - 1
+        steps_copy = [copy.deepcopy(st) for st in eff.steps]
+        steps_copy.insert(idx + 1, copy.deepcopy(steps_copy[idx]))
+        self.app.core.action_registry.execute(
+            "effect.update", eff.number, steps=steps_copy
+        )
+        self._populate_editor_from_selected()
+        self._select_step_row(idx + 1)
+
+    def move_selected_effect_step(self, delta: int) -> None:
+        """Move the selected EffectStep up (delta=-1) or down (delta=+1)."""
+        eff = self.get_selected_effect()
+        if eff is None or not eff.is_step_based or len(eff.steps) < 2:
+            return
+        idx = self._selected_step_index(eff)
+        if idx is None:
+            return
+        new_idx = idx + int(delta)
+        if not (0 <= new_idx < len(eff.steps)):
+            return
+        steps_copy = [copy.deepcopy(st) for st in eff.steps]
+        steps_copy[idx], steps_copy[new_idx] = steps_copy[new_idx], steps_copy[idx]
+        self.app.core.action_registry.execute(
+            "effect.update", eff.number, steps=steps_copy
+        )
+        self._populate_editor_from_selected()
+        self._select_step_row(new_idx)
+
+    def remove_selected_effect_step(self) -> None:
+        """Remove the selected EffectStep from the selected Step-Based Effect."""
+        eff = self.get_selected_effect()
+        if eff is None or len(eff.steps) <= 1:
+            return
+        idx = self._selected_step_index(eff)
+        if idx is None:
+            idx = len(eff.steps) - 1
+        if 0 <= idx < len(eff.steps):
+            steps_copy = [copy.deepcopy(st) for st in eff.steps]
+            steps_copy.pop(idx)
+            self.app.core.action_registry.execute(
+                "effect.update", eff.number, steps=steps_copy
+            )
+            self._populate_editor_from_selected()
+            self._select_step_row(min(idx, len(steps_copy) - 1))
+
+    def _on_use_bpm_toggled(self, widget: Gtk.CheckButton) -> None:
+        if self._updating_ui:
+            return
+        eff = self.get_selected_effect()
+        if eff is None or not eff.is_step_based:
+            return
+        if widget.get_active():
+            bpm_val = max(1.0, float(self.bpm_spin.get_value()))
+            self.app.core.action_registry.execute(
+                "effect.update", eff.number, bpm=bpm_val
+            )
+        else:
+            self.app.core.action_registry.execute("effect.update", eff.number, bpm=None)
+        self._populate_editor_from_selected()
+
+    def _on_single_shot_toggled(self, widget: Gtk.CheckButton) -> None:
+        if self._updating_ui:
+            return
+        eff = self.get_selected_effect()
+        if eff is None or not eff.is_step_based:
+            return
+        self.app.core.action_registry.execute(
+            "effect.update", eff.number, single_shot=widget.get_active()
+        )
+        self.preview_area.queue_draw()
+
+    def _on_bg_level_changed(self, *_args: object) -> None:
+        if self._updating_ui:
+            return
+        eff = self.get_selected_effect()
+        if eff is None or not eff.is_step_based:
+            return
+        bg_val = max(0.0, min(1.0, float(self.bg_level_spin.get_value()) / 100.0))
+        self.app.core.action_registry.execute(
+            "effect.update", eff.number, background_level=bg_val
+        )
+        self.preview_area.queue_draw()
+
+    def _on_step_channels_edited(
+        self, _renderer: Gtk.CellRendererText, path: str, new_text: str
+    ) -> None:
+        eff = self.get_selected_effect()
+        if eff is None or not eff.is_step_based:
+            return
+        idx = int(path)
+        if not (0 <= idx < len(eff.steps)):
+            return
+        parsed = self._parse_step_channels_text(new_text)
+        steps_copy = [copy.deepcopy(st) for st in eff.steps]
+        steps_copy[idx].channels = parsed
+        self.app.core.action_registry.execute(
+            "effect.update", eff.number, steps=steps_copy
+        )
+        self._populate_editor_from_selected()
+        self._select_step_row(idx)
+
+    def _on_step_time_edited(
+        self, _renderer: Gtk.CellRendererText, path: str, new_text: str, field: str
+    ) -> None:
+        eff = self.get_selected_effect()
+        if eff is None or not eff.is_step_based:
+            return
+        idx = int(path)
+        if not (0 <= idx < len(eff.steps)):
+            return
+        try:
+            val = max(0.0, float(new_text.strip().replace(",", ".")))
+        except ValueError:
+            return
+        steps_copy = [copy.deepcopy(st) for st in eff.steps]
+        setattr(steps_copy[idx], field, val)
+        self.app.core.action_registry.execute(
+            "effect.update", eff.number, steps=steps_copy
+        )
+        self._populate_editor_from_selected()
+        self._select_step_row(idx)
+
+    def _on_step_label_edited(
+        self, _renderer: Gtk.CellRendererText, path: str, new_text: str
+    ) -> None:
+        eff = self.get_selected_effect()
+        if eff is None or not eff.is_step_based:
+            return
+        idx = int(path)
+        if not (0 <= idx < len(eff.steps)):
+            return
+        steps_copy = [copy.deepcopy(st) for st in eff.steps]
+        steps_copy[idx].label = new_text.strip()
+        self.app.core.action_registry.execute(
+            "effect.update", eff.number, steps=steps_copy
+        )
+        self._populate_editor_from_selected()
+        self._select_step_row(idx)
+
     def apply_selected_effect(self, channels: list[int] | None = None) -> None:
         """Apply the currently selected effect to active channel selection."""
         eff = self.get_selected_effect()
         if eff is None:
             return
+        eff_channels = channels
+        if eff_channels is None and eff.is_step_based:
+            eff_channels = eff.step_channels
         self.app.core.action_registry.execute(
-            "effect.apply", eff.number, channels=channels
+            "effect.apply", eff.number, channels=eff_channels
         )
         self.refresh()
 
@@ -1418,7 +2010,7 @@ class EffectsTab(Gtk.Box):
         if eff is None:
             return
         try:
-            val = float(new_text.strip())
+            val = float(new_text.strip().replace(",", "."))
         except ValueError:
             return
         idx = int(self.layer_store[path_str][0])

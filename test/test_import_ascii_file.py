@@ -3088,3 +3088,50 @@ def test_ascii_import_multipart_fixture_and_patch_notes(tmp_path: Path) -> None:
     rt_path = tmp_path / "multipart_notes_rt.asc"
     AsciiWriter(rt_path, ls).write()
     assert "   $$Notes Rack B\n" in rt_path.read_text(encoding="utf-8")
+
+
+def test_import_avab_congo_named_curves(tmp_path: Path) -> None:
+    """AVAB/Congo named $CURVE blocks and $$CURVEPOINT x y ON|OFF import cleanly."""
+    from olc.show.curve import SegmentsCurve, SteppedCurve
+
+    asc = tmp_path / "congo_curves.asc"
+    asc.write_text(
+        "\n".join(
+            [
+                "IDENT 3:0",
+                "MANUFACTURER AVAB",
+                "CONSOLE CONGO",
+                "$CURVE On/Off",
+                "TEXT On/Off",
+                "$$CURVEPOINT 0 255 OFF",
+                "$$CURVEPOINT 131 0 OFF",
+                "$$CURVEPOINT 255 0 OFF",
+                "$CURVE Linear Square Law",
+                "TEXT Linear Square Law",
+                "$$CURVEPOINT 0 0 ON",
+                "$$CURVEPOINT 128 133 ON",
+                "$$CURVEPOINT 255 255 ON",
+                "ENDDATA",
+            ]
+        ),
+        encoding="ascii",
+    )
+
+    ls = LightShow()
+    ImportFile(ls, Gio.File.new_for_path(str(asc)), FileType.ASCII).parse_sync(
+        auto_import=True
+    )
+
+    c_onoff = ls.curves.get_curve(100)
+    assert isinstance(c_onoff, SteppedCurve)
+    assert c_onoff.name == "On/Off"
+    assert c_onoff.get_level(0) == 255
+    assert c_onoff.get_level(131) == 0
+    assert c_onoff.get_level(255) == 0
+
+    c_sq = ls.curves.get_curve(101)
+    assert isinstance(c_sq, SegmentsCurve)
+    assert c_sq.name == "Linear Square Law"
+    assert c_sq.get_level(0) == 0
+    assert c_sq.get_level(128) == 133
+    assert c_sq.get_level(255) == 255

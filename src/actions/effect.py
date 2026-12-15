@@ -26,6 +26,7 @@ from olc.show.effect import (
     DistributeDirection,
     EffectDefinition,
     EffectLayer,
+    EffectStep,
 )
 
 if typing.TYPE_CHECKING:
@@ -103,6 +104,11 @@ class EffectCreateAction(Action):
                     item
                     if isinstance(item, EffectLayer)
                     else EffectLayer.from_dict(item)
+                    for item in val
+                ]
+            elif key == "steps" and isinstance(val, list):
+                eff.steps = [
+                    item if isinstance(item, EffectStep) else EffectStep.from_dict(item)
                     for item in val
                 ]
             elif hasattr(eff, key):
@@ -297,6 +303,8 @@ class EffectUpdateAction(Action):
             "phase_start_deg",
             "phase_end_deg",
             "speed_multiplier",
+            "single_shot",
+            "background_level",
         ):
             if key in self.changes and self.changes[key] is not None:
                 setattr(eff, key, self.changes[key])
@@ -307,6 +315,11 @@ class EffectUpdateAction(Action):
             eff.layers = [
                 item if isinstance(item, EffectLayer) else EffectLayer.from_dict(item)
                 for item in self.changes["layers"]
+            ]
+        if "steps" in self.changes and isinstance(self.changes["steps"], list):
+            eff.steps = [
+                item if isinstance(item, EffectStep) else EffectStep.from_dict(item)
+                for item in self.changes["steps"]
             ]
         eff.__post_init__()
         self._after_dict = copy.deepcopy(eff.to_dict())
@@ -365,9 +378,14 @@ class EffectApplyAction(Action):
     ) -> None:
         """Configure effect application parameters."""
         self.number = round(float(number), 3)
-        raw_chs = (
-            list(channels) if channels is not None else list(self.app.selected_channels)
-        )
+        if channels is not None:
+            raw_chs = list(channels)
+        else:
+            eff = self.app.lightshow.effects.get(self.number)
+            if eff is not None and eff.is_step_based:
+                raw_chs = eff.step_channels
+            else:
+                raw_chs = list(self.app.selected_channels)
         self.channels = list(dict.fromkeys(int(c) for c in raw_chs))
         self.rate_scale = max(0.01, float(rate_scale))
         self.size_scale = max(0.0, float(size_scale))

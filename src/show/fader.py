@@ -713,6 +713,10 @@ class FaderEffect(Fader):
         """Resolve target channels for this effect fader."""
         if self.effect_channels:
             return list(self.effect_channels)
+        if self.contents is not None and self.contents.is_step_based:
+            step_chs = self.contents.step_channels
+            if step_chs:
+                return step_chs
         if self.app is not None:
             selected = list(getattr(self.app, "selected_channels", []))
             if selected:

@@ -173,8 +173,10 @@ class AsciiParser(ReadFile):
             "cue": (
                 "chan",
                 "down",
+                "follow",
                 "followon",
                 "link",
+                "$$link",
                 "part",
                 "text",
                 "up",
@@ -481,8 +483,33 @@ class AsciiParser(ReadFile):
             if self._is_console("nicobats", "dlight") and seq_number == 0:
                 # DLight MainPlayback is number 0, need to be number 1
                 seq_number = 1
+            chase_meta: dict[str, typing.Any] | None = None
+            if self._is_congo() and len(self.args) >= 2:
+                try:
+                    congo_mode = int(self.args[1])
+                except ValueError:
+                    congo_mode = 0
+                if congo_mode == 1:
+                    mode = "chase"
+                    chase_meta = {
+                        "rate_factor": (
+                            float(self.args[2]) if len(self.args) >= 3 else 256.0
+                        ),
+                        "single_shot": (
+                            bool(int(self.args[3])) if len(self.args) >= 4 else False
+                        ),
+                        "bounce": (
+                            bool(int(self.args[4])) if len(self.args) >= 5 else False
+                        ),
+                        "reverse": (
+                            bool(int(self.args[5])) if len(self.args) >= 6 else False
+                        ),
+                        "bpm": (float(self.args[6]) if len(self.args) >= 7 else 0.0),
+                    }
             self._ensure_sequence(seq_number, mode=mode)
             self.data["sequences"][seq_number]["mode"] = mode
+            if chase_meta is not None:
+                self.data["sequences"][seq_number]["chase_meta"] = chase_meta
             self.current["sequence"] = seq_number
             self.current["step"] = len(self.data["sequences"][seq_number]["steps"])
             self.current["utext_active"] = False
@@ -727,19 +754,20 @@ class AsciiParser(ReadFile):
             elif cue_part == 1 or not step["label"]:
                 self._apply_label(step)
                 cue["label"] = step["label"]
-        elif self.keyword in ("$$wait", "$$dwell", "followon") and self.args:
+        elif self.keyword in ("$$wait", "$$dwell", "followon", "follow") and self.args:
             # Eos executes wait/follow at the end of cue N; OLC executes wait at
             # the start of cue N+1, so queue it for the next step in this sequence.
-            self.current["pending_wait"][self.current["sequence"]] = string_to_time(
-                self.args[0]
-            )
+            wait_sec = string_to_time(self.args[0])
+            self.current["pending_wait"][self.current["sequence"]] = wait_sec
+            if self.keyword in ("followon", "follow") or wait_sec > 0.0:
+                step["has_auto_follow"] = True
         elif self.keyword == "$$block":
             cue["is_block"] = True
         elif self.keyword == "$$intblock":
             cue["is_int_block"] = True
         elif self.keyword == "$$assert":
             cue["is_assert"] = True
-        elif self.keyword == "link" and self.args:
+        elif self.keyword in ("link", "$$link") and self.args:
             try:
                 step["link_cue"] = float(self.args[0])
             except ValueError:
@@ -1582,10 +1610,21 @@ class AsciiParser(ReadFile):
         if not self.args:
             self.state = State.NO_PRIMARY
             return
-        curve_id = int(self.args[0])
+        label = ""
+        try:
+            curve_id = int(self.args[0])
+        except ValueError:
+            # AVAB/ETC Congo & Cobalt identify $CURVE blocks by text name
+            # (e.g. "$CURVE On/Off", "$CURVE Linear Square Law").
+            curve_id = 100
+            while curve_id in self.data["curves"]:
+                curve_id += 1
+            raw = getattr(self, "raw_line", "")
+            parts = raw.strip().split(None, 1)
+            label = parts[1].strip() if len(parts) > 1 else " ".join(self.args)
         self.data["curves"][curve_id] = {
             "type": "SegmentsCurve",
-            "label": "",
+            "label": label,
             "points": [],
             "normalized": False,
         }
@@ -1608,11 +1647,24 @@ class AsciiParser(ReadFile):
                 x = max(0, min(255, int(self.args[index])))
                 y = max(0, min(255, int(self.args[index + 1])))
                 curve["points"].append([x, y])
-        elif self.keyword == "$$curvepoint" and not curve["points"]:
-            for index in range(0, len(self.args) - 1, 2):
-                x = max(0, min(255, round(float(self.args[index]) * 2.55)))
-                y = max(0, min(255, round(float(self.args[index + 1]) * 2.55)))
+        elif self.keyword == "$$curvepoint":
+            is_congo_pt = self._is_congo() or (
+                len(self.args) >= 3 and self.args[2] in ("on", "off")
+            )
+            if is_congo_pt and len(self.args) >= 2:
+                try:
+                    x = max(0, min(255, round(float(self.args[0]))))
+                    y = max(0, min(255, round(float(self.args[1]))))
+                except ValueError:
+                    return
                 curve["points"].append([x, y])
+                if len(self.args) >= 3 and self.args[2] == "off":
+                    curve["type"] = "SteppedCurve"
+            elif not curve["points"]:
+                for index in range(0, len(self.args) - 1, 2):
+                    x = max(0, min(255, round(float(self.args[index]) * 2.55)))
+                    y = max(0, min(255, round(float(self.args[index + 1]) * 2.55)))
+                    curve["points"].append([x, y])
 
     def _new_sub(self) -> None:
         if not self.args:
@@ -2186,7 +2238,8 @@ class AsciiParser(ReadFile):
         elif self.keyword == "$faderdef":
             self.state = State.NEW_FADERDEF
         elif self.keyword == "$effect":
-            self.state = State.NEW_EFFECT
+            # AVAB/Congo uses $EFFECT for Effect Playbacks (not Eos Effect definitions).
+            self.state = State.NO_PRIMARY if self._is_congo() else State.NEW_EFFECT
         elif self.keyword == "$resource":
             self.state = State.NEW_RESOURCE
         elif self.keyword in ("$sequence", "$cuelist", "$specialfunction"):
@@ -2229,6 +2282,15 @@ class AsciiParser(ReadFile):
         ):
             return True
         return False
+
+    def _is_congo(self) -> bool:
+        """Return True for AVAB/ETC Congo & Cobalt ASCII dialect."""
+        return (
+            self._is_console("avab", "congo")
+            or self._is_console("etc", "congo")
+            or self._is_console("avab", "cobalt")
+            or self._is_console("etc", "cobalt")
+        )
 
     def _apply_resolved_params(
         self,
