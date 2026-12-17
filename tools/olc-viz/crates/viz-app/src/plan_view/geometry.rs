@@ -40,14 +40,13 @@ pub(super) fn project_scenery_edges_2d(
         };
         let rgba = base_color.gamma_multiply(layer_alpha).to_array();
         for &(a, b) in edges {
-            sverts.push(viz_render::PlanLineVertex::from_rgba_u8(
-                proj.project(a),
-                rgba,
-            ));
-            sverts.push(viz_render::PlanLineVertex::from_rgba_u8(
-                proj.project(b),
-                rgba,
-            ));
+            let pa = proj.project(a);
+            let pb = proj.project(b);
+            if (pa[0] - pb[0]).hypot(pa[1] - pb[1]) < 1e-4 {
+                continue;
+            }
+            sverts.push(viz_render::PlanLineVertex::from_rgba_u8(pa, rgba));
+            sverts.push(viz_render::PlanLineVertex::from_rgba_u8(pb, rgba));
         }
     }
     sverts

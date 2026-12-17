@@ -988,7 +988,8 @@ mod tests {
             viz_core::LayerOptions::ShowSnapModifyOthers,
         );
         assert_eq!(top_verts.len(), 8);
-        assert_eq!(front_verts.len(), 8);
+        // In Front view (X, Z), the 2 Y-parallel edges degenerate to points and are skipped
+        assert_eq!(front_verts.len(), 4);
         // In Front view (X, Z), all floor vertices have Z = 0
         assert!(front_verts.iter().all(|v| v.pos[1].abs() < 1e-5));
 

@@ -1056,6 +1056,10 @@ impl SceneryMesh {
 
         let mut edges: std::collections::HashMap<(QPos, QPos), EdgeInfo> =
             std::collections::HashMap::with_capacity(self.indices.len());
+        // Deduplicate geometric triangles (ignoring winding) so double-sided
+        // ESF3D / glTF meshes do not inflate coplanar internal edges to count > 2.
+        let mut seen_tris: std::collections::HashSet<(QPos, QPos, QPos)> =
+            std::collections::HashSet::with_capacity(self.indices.len() / 3);
 
         for tri in self.indices.chunks_exact(3) {
             let (Some(&a), Some(&b), Some(&c)) = (
@@ -1065,6 +1069,14 @@ impl SceneryMesh {
             ) else {
                 continue;
             };
+            let qa = qpos(a);
+            let qb = qpos(b);
+            let qc = qpos(c);
+            let mut tri_key = [qa, qb, qc];
+            tri_key.sort_unstable();
+            if !seen_tris.insert((tri_key[0], tri_key[1], tri_key[2])) {
+                continue;
+            }
             let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
             let nx = u[1] * v[2] - u[2] * v[1];
@@ -1075,9 +1087,6 @@ impl SceneryMesh {
                 continue;
             }
             let n = [nx / mag, ny / mag, nz / mag];
-            let qa = qpos(a);
-            let qb = qpos(b);
-            let qc = qpos(c);
             for (p0, p1, q0, q1) in [(a, b, qa, qb), (b, c, qb, qc), (c, a, qc, qa)] {
                 if q0 == q1 {
                     continue;
@@ -2398,6 +2407,33 @@ mod tests {
         // 4 floor boundary edges + 3 remaining wall boundary edges = 7 edges total
         // (the shared crease at Y=10,Z=0 is kept once; both coplanar diagonals are stripped!)
         assert_eq!(edges.len(), 7);
+    }
+
+    #[test]
+    fn scenery_feature_edges_dedup_double_sided_disk_strips_chords() {
+        // Double-sided 8-gon flat disk (like ESF3D Cylindre cap) triangulated as a fan
+        // from vertex 0, with every triangle duplicated in reverse winding.
+        let n = 8usize;
+        let mut vertices = Vec::with_capacity(n);
+        for i in 0..n {
+            let ang = (i as f32) * std::f32::consts::TAU / (n as f32);
+            vertices.push([2.5 * ang.cos(), 2.5 * ang.sin(), 0.1]);
+        }
+        let mut indices = Vec::new();
+        for i in 1..(n - 1) {
+            // Front face
+            indices.extend_from_slice(&[0u32, i as u32, (i + 1) as u32]);
+            // Back face (reversed winding, double-sided ESF3D mesh)
+            indices.extend_from_slice(&[0u32, (i + 1) as u32, i as u32]);
+        }
+        let mesh = SceneryMesh {
+            vertices,
+            indices,
+            ..Default::default()
+        };
+        let edges = mesh.feature_edges(0.94);
+        // Only the 8 outer rim edges must remain — all 5 internal chords stripped!
+        assert_eq!(edges.len(), n);
     }
 
     #[test]
