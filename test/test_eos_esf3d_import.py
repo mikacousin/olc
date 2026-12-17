@@ -2514,3 +2514,63 @@ def test_eos_cue24_effect_channel_table_not_parsed_as_discrete_times() -> None:
         0,
     ]
     assert _parse_cue_discrete_times(real_discrete) == {4: {"delay": 1.0, "time": 12.0}}
+
+
+def test_extract_draperies_from_esf3d_scenery_meshes() -> None:
+    """ESF3D drapery scenery meshes convert into editable Drapery dicts."""
+    from olc.files.mvr.parser import extract_draperies_from_scenery_meshes
+
+    def _box_verts(
+        x0: float, x1: float, y0: float, y1: float, z0: float, z1: float
+    ) -> list[list[float]]:
+        return [[x, y, z] for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)]
+
+    meshes = [
+        {
+            "name": "Curtain - Gray",
+            "vertices": _box_verts(-9.0, 9.0, 13.0, 13.5, 0.0, 8.0),
+            "indices": [],
+            "color": [0.5373, 0.5373, 0.5373],
+        },
+        {
+            "name": "Curtain - Black",
+            "vertices": _box_verts(-6.75, -5.0, 3.0, 3.11, 0.0, 8.0),
+            "indices": [],
+            "color": [0.1, 0.1, 0.1],
+        },
+        {
+            "name": "Frise P7",
+            "vertices": _box_verts(-6.75, 6.75, 2.8, 2.91, 7.4, 10.4),
+            "indices": [],
+            "color": [0.1, 0.1, 0.1],
+        },
+        # Non-drapery props must remain in scenery
+        {
+            "name": "Volume",
+            "vertices": _box_verts(-5.0, 5.0, -6.0, 6.0, 0.0, 0.5),
+            "indices": [],
+            "color": [1.0, 1.0, 1.0],
+        },
+        {
+            "name": "Wall - Upstage",
+            "vertices": _box_verts(-8.0, 8.0, 14.0, 14.0, 0.0, 12.0),
+            "indices": [],
+            "color": [0.8, 0.8, 0.8],
+        },
+    ]
+
+    draps, remaining = extract_draperies_from_scenery_meshes(meshes)
+    assert [m["name"] for m in remaining] == ["Volume", "Wall - Upstage"]
+    assert len(draps) == 3
+
+    by_name = {d["name"]: d for d in draps}
+    assert by_name["Curtain - Gray"]["kind"] == "curtain"
+    assert by_name["Curtain - Gray"]["color"] == "#898989"
+    assert by_name["Curtain - Gray"]["height"] == pytest.approx(8.0)
+
+    assert by_name["Curtain - Black"]["kind"] == "leg"
+    assert by_name["Curtain - Black"]["color"] == "#1a1a1a"
+
+    assert by_name["Frise P7"]["kind"] == "border"
+    assert by_name["Frise P7"]["z_top"] == pytest.approx(10.4)
+    assert by_name["Frise P7"]["height"] == pytest.approx(3.0)

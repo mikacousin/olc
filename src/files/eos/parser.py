@@ -1043,7 +1043,16 @@ class Esf3dParser:
         # Register FixtureDefinitions from tree[2], optionally enriched via local GDTF
         data = self.imported.data.data
         if a3d_scenery:
-            data["scenery"] = a3d_scenery
+            # pylint: disable=import-outside-toplevel
+            from olc.files.mvr.parser import extract_draperies_from_scenery_meshes
+
+            a3d_draperies, remaining_scenery = extract_draperies_from_scenery_meshes(
+                a3d_scenery
+            )
+            if remaining_scenery:
+                data["scenery"] = remaining_scenery
+            if a3d_draperies:
+                data["draperies"] = a3d_draperies
         if a3d_stage:
             data["stage"] = a3d_stage
         fixture_library = getattr(self.imported.lightshow, "fixture_library", None)

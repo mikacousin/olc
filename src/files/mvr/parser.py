@@ -912,6 +912,152 @@ def _extract_mvr_draperies(
     return drapery_dicts, remaining, heights_normalized
 
 
+def _rgb_floats_to_hex(color: typing.Any, fallback: str) -> str:  # noqa: ANN401
+    """Convert a 3-float [0..1] RGB list to '#rrggbb', or return *fallback*."""
+    if isinstance(color, str) and color.startswith("#") and len(color) == 7:
+        return color
+    if isinstance(color, (list, tuple)) and len(color) >= 3:
+        try:
+            r = max(0, min(255, round(float(color[0]) * 255.0)))
+            g = max(0, min(255, round(float(color[1]) * 255.0)))
+            b = max(0, min(255, round(float(color[2]) * 255.0)))
+            return f"#{r:02x}{g:02x}{b:02x}"
+        except (TypeError, ValueError):
+            pass
+    return fallback
+
+
+def extract_draperies_from_scenery_meshes(
+    scenery_meshes: list[dict[str, typing.Any]],
+) -> tuple[list[dict[str, typing.Any]], list[dict[str, typing.Any]]]:
+    """Extract editable `Drapery` dicts from already-placed scenery mesh dicts.
+
+    Used by ESF3D (Augment3d) imports where scenery meshes already contain world-space
+    `vertices` and `name`. Non-drapery objects and bulky props remain in `remaining`.
+    """
+    remaining: list[dict[str, typing.Any]] = []
+    extracted: list[dict[str, typing.Any]] = []
+
+    for mesh in scenery_meshes:
+        raw_name = str(mesh.get("name") or "").strip()
+        raw_layer = str(mesh.get("layer") or "").strip()
+        lname = raw_layer.lower()
+        oname = raw_name.lower()
+        is_cand = any(kw in lname for kw in _DRAPERY_LAYER_KEYWORDS) or any(
+            kw in oname for kw in _DRAPERY_NAME_KEYWORDS
+        )
+        verts = mesh.get("vertices") or []
+        if not is_cand or len(verts) < 3:
+            remaining.append(mesh)
+            continue
+
+        pts = np.asarray(verts, dtype=np.float64)
+        if pts.ndim != 2 or pts.shape[1] < 3:
+            remaining.append(mesh)
+            continue
+
+        xy = pts[:, :2]
+        mean_xy = xy.mean(axis=0)
+        centered = xy - mean_xy
+        cov = (centered.T @ centered) / max(len(xy), 1)
+        _eigvals, eigvecs = np.linalg.eigh(cov)
+        major = eigvecs[:, 1]
+        minor = eigvecs[:, 0]
+        proj_maj = centered @ major
+        proj_min = centered @ minor
+        min_maj, max_maj = float(proj_maj.min()), float(proj_maj.max())
+        length = max_maj - min_maj
+        thickness = float(proj_min.max() - proj_min.min())
+        z_min = float(pts[:, 2].min())
+        z_max = float(pts[:, 2].max())
+        raw_h = z_max - z_min
+
+        # Thin vertical drapery panel check (allow 0-thickness flat curtains from A3D)
+        if not (
+            thickness <= 0.60
+            and length >= 0.5
+            and raw_h >= 0.4
+            and length / max(thickness, 0.01) >= 3.0
+        ):
+            remaining.append(mesh)
+            continue
+
+        p1 = mean_xy + major * min_maj
+        p2 = mean_xy + major * max_maj
+        if p1[0] > p2[0] + 1e-3 or (abs(p1[0] - p2[0]) <= 1e-3 and p1[1] > p2[1]):
+            p1, p2 = p2, p1
+
+        dx_span = float(xy[:, 0].max() - xy[:, 0].min())
+        dy_span = float(xy[:, 1].max() - xy[:, 1].min())
+        extracted.append(
+            {
+                "name": raw_name or "Drapery",
+                "x1": float(p1[0]),
+                "y1": float(p1[1]),
+                "x2": float(p2[0]),
+                "y2": float(p2[1]),
+                "length": length,
+                "thickness": thickness,
+                "dx_span": dx_span,
+                "dy_span": dy_span,
+                "mid_y": float((p1[1] + p2[1]) * 0.5),
+                "z_min": z_min,
+                "z_max": z_max,
+                "raw_color": mesh.get("color"),
+                "layer": raw_layer,
+            }
+        )
+
+    if not extracted:
+        return [], remaining
+
+    all_xs = [d["x1"] for d in extracted] + [d["x2"] for d in extracted]
+    all_ys = [d["y1"] for d in extracted] + [d["y2"] for d in extracted]
+    stage_w = max(all_xs) - min(all_xs)
+    max_y = max(all_ys)
+
+    drapery_dicts: list[dict[str, typing.Any]] = []
+    for item in extracted:
+        kind = _classify_drapery_kind(
+            item["name"],
+            item["length"],
+            item["dx_span"],
+            item["dy_span"],
+            item["mid_y"],
+            stage_w,
+            max_y,
+        )
+        z_top = max(0.0, item["z_max"])
+        height = max(0.1, item["z_max"] - item["z_min"])
+        pleated = kind not in ("cyc", "scrim") and item["thickness"] >= 0.05
+        pleat_depth = (
+            max(0.05, min(0.5, round(item["thickness"], 3))) if pleated else 0.0
+        )
+        default_col = "#e8e8ec" if kind == "cyc" else "#141418"
+        color = _rgb_floats_to_hex(item["raw_color"], default_col)
+        opacity = 0.45 if kind == "scrim" else 1.0
+
+        drap = Drapery(
+            name=item["name"],
+            kind=kind,
+            x1=round(item["x1"], 3),
+            y1=round(item["y1"], 3),
+            x2=round(item["x2"], 3),
+            y2=round(item["y2"], 3),
+            z_top=round(z_top, 3),
+            height=round(height, 3),
+            pleated=pleated,
+            pleat_depth=pleat_depth,
+            opening=0.0,
+            color=color,
+            opacity=opacity,
+            layer=item["layer"],
+        )
+        drapery_dicts.append(drap.to_dict())
+
+    return drapery_dicts, remaining
+
+
 def _mvr_mat_to_np(
     mat: Mat4x3, dx: float = 0.0, dy: float = 0.0
 ) -> tuple[np.ndarray, np.ndarray]:
