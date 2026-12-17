@@ -344,3 +344,57 @@ def test_patch_set_device_notes_and_pan_tilt_options_undo_redo() -> None:
     assert dev.swap_pan_tilt is True
     assert pan_c.address == 3
     assert tilt_c.address == 1
+
+
+def test_invert_tilt_flips_dmx_preserves_angle_and_viz_bounds() -> None:
+    """Invert Tilt keeps angle, flips DMX, and sends canonical viz bounds."""
+    import pytest
+
+    from olc.devices.channel import Channel, ChannelType
+    from olc.devices.device import FixtureType, LightingDevice
+    from olc.dmx_engine.patch_snapshot import _channel_row
+
+    settings = MagicMock()
+    app = CoreApplication(settings)
+    dev = LightingDevice(
+        fixture_id=1,
+        label="Spot 1",
+        fixture_type=FixtureType.MOVING_HEAD,
+        channels=[
+            Channel(
+                ChannelType.TILT,
+                1,
+                1,
+                physical_min=-135.0,
+                physical_max=135.0,
+                physical_unit="deg",
+            ),
+            Channel(
+                ChannelType.TILT,
+                1,
+                2,
+                fine=True,
+                physical_min=-135.0,
+                physical_max=135.0,
+                physical_unit="deg",
+            ),
+        ],
+    )
+    app.lightshow.patch.restore_device(dev)
+    dev.set_tilt_degrees(45.0)
+    tilt_c = dev.get_channel(ChannelType.TILT)
+    assert tilt_c is not None
+    dmx_before = tilt_c.value
+    assert dmx_before > 128
+
+    app.action_registry.execute(
+        "patch.set_device_pan_tilt_options", 1, invert_tilt=True
+    )
+    # Logical angle stays +45° while DMX output flips to opposite side of midpoint
+    assert dev.tilt_degrees == pytest.approx(45.0, abs=0.1)
+    assert tilt_c.value == pytest.approx(255 - dmx_before, abs=1)
+
+    # Patch snapshot sends canonical mechanical limits (-135, 135) to olc-viz
+    row = _channel_row(tilt_c)
+    assert row["physical_min"] == pytest.approx(-135.0)
+    assert row["physical_max"] == pytest.approx(135.0)

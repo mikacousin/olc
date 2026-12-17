@@ -2212,6 +2212,16 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
         swap_pan_tilt: bool | None = None,
     ) -> None:
         """Apply Pan/Tilt invert and swap patch options on device channels."""
+        # Capture logical angles BEFORE flipping physical bounds so the logical
+        # angle stays constant and the DMX output inverts immediately.
+        prev_pan = (
+            self.pan_degrees if self.get_channel(ChannelType.PAN) is not None else None
+        )
+        prev_tilt = (
+            self.tilt_degrees
+            if self.get_channel(ChannelType.TILT) is not None
+            else None
+        )
         if invert_pan is not None and bool(invert_pan) != self.is_pan_inverted:
             for ch in self.channels:
                 if ch.channel_type is ChannelType.PAN:
@@ -2236,10 +2246,10 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
                     p_ch.universe, t_ch.universe = t_ch.universe, p_ch.universe
                     p_ch.address, t_ch.address = t_ch.address, p_ch.address
             self.swap_pan_tilt = bool(swap_pan_tilt)
-        if self.get_channel(ChannelType.PAN) is not None:
-            self.set_pan_degrees(self.pan_degrees)
-        if self.get_channel(ChannelType.TILT) is not None:
-            self.set_tilt_degrees(self.tilt_degrees)
+        if prev_pan is not None:
+            self.set_pan_degrees(prev_pan)
+        if prev_tilt is not None:
+            self.set_tilt_degrees(prev_tilt)
 
     def enable(self) -> None:
         """Enable device output."""

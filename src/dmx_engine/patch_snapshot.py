@@ -86,9 +86,15 @@ def _channel_row(
         row["default_value"] = int(def_val) & 0xFF
     pmin = getattr(ch, "physical_min", None)
     pmax = getattr(ch, "physical_max", None)
-    if pmin is not None and pmax is not None and (pmin, pmax) != (0.0, 1.0):
-        row["physical_min"] = float(pmin)
-        row["physical_max"] = float(pmax)
+    if pmin is not None and pmax is not None:
+        pmin_f, pmax_f = float(pmin), float(pmax)
+        # olc-viz simulates the physical fixture on the DMX wire: send canonical
+        # mechanical Pan/Tilt limits so patch Invert Pan/Tilt visibly inverts the beam.
+        if row["type"] in ("pan", "tilt") and pmin_f > pmax_f:
+            pmin_f, pmax_f = pmax_f, pmin_f
+        if (pmin_f, pmax_f) != (0.0, 1.0):
+            row["physical_min"] = pmin_f
+            row["physical_max"] = pmax_f
     ranges = getattr(ch, "ranges", None)
     if ranges:
         row_ranges: list[dict[str, Any]] = []
