@@ -224,6 +224,8 @@ class AsciiParser(ReadFile):
         self._raw_effects: dict[float, dict[str, typing.Any]] = {}
         self._cue_effects: dict[tuple[int, float], dict[str, typing.Any]] = {}
         self._sub_effects: dict[int, dict[str, typing.Any]] = {}
+        # Eos EffectChan category mask per effect (1 = intensity, 79 = all/beam...)
+        self._effect_masks: dict[float, int] = {}
         self._cue_chan_moves: dict[tuple[int, float], dict[int, float]] = {}
         self._cue_execute_subs: dict[tuple[int, float], float] = {}
         self._eos_automark: bool | None = None
@@ -1828,7 +1830,7 @@ class AsciiParser(ReadFile):
 
     @staticmethod
     def _new_effect_store() -> dict[str, typing.Any]:
-        return {"chans": {}, "data": {}}
+        return {"chans": {}, "data": {}, "stop_states": {}}
 
     def _record_effect_call(self, store: dict[str, typing.Any]) -> None:
         """Record one $$EffectChan / $$EffectData line into *store*."""
@@ -1836,9 +1838,19 @@ class AsciiParser(ReadFile):
             if self.keyword == "$$effectchan" and len(self.args) >= 2:
                 eff = round(float(self.args[0]), 3)
                 channel = int(self.args[1])
+                state: int | None = None
+                if len(self.args) >= 3:
+                    try:
+                        state = int(float(self.args[2]))
+                    except ValueError:
+                        state = None
                 store["chans"].setdefault(eff, [])
                 if channel not in store["chans"][eff]:
                     store["chans"][eff].append(channel)
+                if eff == 0.0:
+                    store.setdefault("stop_states", {})[channel] = state
+                elif state is not None:
+                    self._effect_masks[eff] = self._effect_masks.get(eff, 0) | state
             elif self.keyword == "$$effectdata" and len(self.args) >= 3:
                 eff = round(float(self.args[0]), 3)
                 parsed = parse_effect_data_value(self.args[1], self.args[2])
@@ -1847,32 +1859,57 @@ class AsciiParser(ReadFile):
         except ValueError:
             return
 
-    @staticmethod
     def _build_effect_refs(
+        self,
         store: dict[str, typing.Any],
         running: dict[float, list[int]],
+        scales: dict[float, tuple[float, float]] | None = None,
     ) -> dict[int, dict[str, typing.Any]]:
-        """Build Cue.effect_refs-style mapping from a recorded effect store."""
+        """Build Cue.effect_refs-style mapping from a recorded effect store.
+
+        ``$$EffectChan 0 <ch> <mask>`` stops only effects whose category mask is
+        covered by ``<mask>`` (mask 1 stops intensity effects but leaves running
+        beam/focus/color effects such as a zoom effect untouched).
+        """
+        tracked = scales if scales is not None else {}
         refs: dict[int, dict[str, typing.Any]] = {}
         data = store["data"]
+        stop_states: dict[int, int | None] = store.get("stop_states", {})
+        stopped: list[int] = []
+
+        def _spec(eff: float, ch: int) -> dict[str, typing.Any]:
+            chans = running[eff]
+            rate, size = tracked.get(eff, (1.0, 1.0))
+            return {
+                "effect": eff,
+                "order_index": chans.index(ch),
+                "channels": list(chans),
+                "rate_scale": rate,
+                "size_scale": size,
+            }
+
+        for ch in store["chans"].get(0.0, []):
+            s_mask = stop_states.get(ch)
+            for e_id, run_chs in running.items():
+                if ch not in run_chs:
+                    continue
+                e_mask = self._effect_masks.get(e_id, 1)
+                if s_mask is None or (e_mask & s_mask) == e_mask:
+                    run_chs.remove(ch)
+            stopped.append(ch)
+            refs[ch] = {"stop": True}
+
         for eff, chans in store["chans"].items():
             if eff == 0.0:
-                for ch in chans:
-                    refs[ch] = {"stop": True}
-                    for run_chs in running.values():
-                        if ch in run_chs:
-                            run_chs.remove(ch)
                 continue
             overrides = data.get(eff, {})
-            for idx, ch in enumerate(chans):
-                refs[ch] = {
-                    "effect": eff,
-                    "order_index": idx,
-                    "channels": list(chans),
-                    "rate_scale": float(overrides.get("rate_scale", 1.0)),
-                    "size_scale": float(overrides.get("size_scale", 1.0)),
-                }
+            rate = float(overrides.get("rate_scale", 1.0))
+            size = float(overrides.get("size_scale", 1.0))
+            tracked[eff] = (rate, size)
             running[eff] = list(chans)
+            for ch in chans:
+                refs[ch] = _spec(eff, ch)
+
         # Data-only updates on an already running (tracked) effect
         for eff, overrides in data.items():
             if eff in store["chans"] or eff == 0.0:
@@ -1880,27 +1917,36 @@ class AsciiParser(ReadFile):
             chans = running.get(eff)
             if not chans:
                 continue
-            for idx, ch in enumerate(chans):
-                refs[ch] = {
-                    "effect": eff,
-                    "order_index": idx,
-                    "channels": list(chans),
-                    "rate_scale": float(overrides.get("rate_scale", 1.0)),
-                    "size_scale": float(overrides.get("size_scale", 1.0)),
-                }
+            prev_rate, prev_size = tracked.get(eff, (1.0, 1.0))
+            tracked[eff] = (
+                float(overrides.get("rate_scale", prev_rate)),
+                float(overrides.get("size_scale", prev_size)),
+            )
+            for ch in chans:
+                if ch not in refs:
+                    refs[ch] = _spec(eff, ch)
+
+        # Partially stopped channels keep their remaining (non-stopped) effect
+        for ch in stopped:
+            if not refs[ch].get("stop"):
+                continue
+            remaining = [e for e, run_chs in running.items() if ch in run_chs]
+            if remaining:
+                refs[ch] = _spec(remaining[-1], ch)
         return refs
 
     def _resolve_effect_refs(self) -> None:
         """Attach recorded effect calls to each Cue of each sequence, in step order."""
         for seq_num, seq in self.data.get("sequences", {}).items():
             running: dict[float, list[int]] = {}
+            tracked_scales: dict[float, tuple[float, float]] = {}
             steps = seq.get("steps", {})
             for step_nb in sorted(steps):
                 cue_num = steps[step_nb].get("cue")
                 store = self._cue_effects.get((int(seq_num), float(cue_num)))
                 if store is None:
                     continue
-                refs = self._build_effect_refs(store, running)
+                refs = self._build_effect_refs(store, running, tracked_scales)
                 if refs:
                     seq["cues"][cue_num]["effect_refs"] = refs
 

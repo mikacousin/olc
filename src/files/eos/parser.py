@@ -347,10 +347,15 @@ def _parse_cue_effect_raw(
     cue23: object, cue26: object
 ) -> tuple[
     dict[float, list[int]],
-    set[int],
+    dict[int, int],
     dict[float, tuple[float | None, float | None]],
+    dict[float, int],
 ]:
-    """Extract ``(started, stopped, scales)`` from ``cue[23]`` and ``cue[26]``."""
+    """Extract ``(started, stopped, scales, start_masks)`` from ``cue[23]``/``cue[26]``.
+
+    ``stopped`` maps each stopped channel to its category mask (1 = intensity
+    effects only; larger masks also stop beam/focus/color effects).
+    """
     scales: dict[float, tuple[float | None, float | None]] = {}
     if isinstance(cue26, list) and len(cue26) >= 5:
         k = 3
@@ -377,7 +382,8 @@ def _parse_cue_effect_raw(
             k += 2
 
     started: dict[float, list[int]] = {}
-    stopped: set[int] = set()
+    stopped: dict[int, int] = {}
+    start_masks: dict[float, int] = {}
     if isinstance(cue23, list):
         for channels, ch_obj in _iter_eos_channel_blocks(cue23):
             i = 3
@@ -396,9 +402,11 @@ def _parse_cue_effect_raw(
                 ):
                     raw_eff_val = val_obj[2][2]
                     if raw_eff_val == 0:
-                        stopped.update(channels)
+                        for ch in channels:
+                            stopped[ch] = stopped.get(ch, 0) | tok
                     elif raw_eff_val > 0:
                         eff_num = raw_eff_val / 10000.0
+                        start_masks[eff_num] = start_masks.get(eff_num, 0) | tok
                         lst = started.setdefault(eff_num, [])
                         for ch in channels:
                             if ch not in lst:
@@ -407,7 +415,7 @@ def _parse_cue_effect_raw(
                 if i < len(ch_obj) and isinstance(ch_obj[i], int):
                     i += 1 + ch_obj[i] * 2
 
-    return started, stopped, scales
+    return started, stopped, scales, start_masks
 
 
 def _resample_curve_points(
@@ -1816,9 +1824,11 @@ class Esf3dParser:
                 sub_int = int(sub_num)
                 page = ((sub_int - 1) // MAX_FADER_PER_PAGE) + 1
                 fader_nb = ((sub_int - 1) % MAX_FADER_PER_PAGE) + 1
-                sub_started, _sub_stopped, sub_scales = _parse_cue_effect_raw(
-                    item[17] if len(item) > 17 else None,
-                    item[18] if len(item) > 18 else None,
+                sub_started, _sub_stopped, sub_scales, _sub_masks = (
+                    _parse_cue_effect_raw(
+                        item[17] if len(item) > 17 else None,
+                        item[18] if len(item) > 18 else None,
+                    )
                 )
                 if sub_started:
                     eff_id, ch_list = next(iter(sub_started.items()))
@@ -2199,6 +2209,7 @@ class Esf3dParser:
             cl_cues.sort(key=lambda c: c[0])
             tracked_virtuals: dict[int, dict[int, float]] = {}
             active_effects: dict[float, tuple[list[int], float, float]] = {}
+            effect_masks: dict[float, int] = {}
             pending_wait: float | None = None
 
             for step_idx, (
@@ -2245,18 +2256,24 @@ class Esf3dParser:
 
                 raw_eff_tuple = cue_dict.pop("_raw_effect", None)
                 if raw_eff_tuple is not None:
-                    started, stopped, scales = raw_eff_tuple
+                    started, stopped, scales, start_masks = raw_eff_tuple
+                    for eff_id, e_mask in start_masks.items():
+                        effect_masks[eff_id] = effect_masks.get(eff_id, 0) | e_mask
                     eff_refs: dict[int, dict[str, Any]] = {}
+                    # A stop mask only stops effects whose category mask it covers
+                    # (mask 1 stops intensity effects, leaving e.g. a zoom effect).
                     for eff_id in list(active_effects):
                         ch_list, sz, rt = active_effects[eff_id]
-                        remaining = [c for c in ch_list if c not in stopped]
+                        e_mask = effect_masks.get(eff_id, 1)
+                        remaining = [
+                            c
+                            for c in ch_list
+                            if not (c in stopped and (e_mask & stopped[c]) == e_mask)
+                        ]
                         if remaining:
                             active_effects[eff_id] = (remaining, sz, rt)
                         else:
                             del active_effects[eff_id]
-                    for ch in stopped:
-                        eff_refs[ch] = {"stop": True}
-
                     for eff_id, ch_list in started.items():
                         new_sz, new_rt = scales.get(eff_id, (None, None))
                         sz = new_sz if new_sz is not None else 1.0
@@ -2290,6 +2307,28 @@ class Esf3dParser:
                                         "rate_scale": rt,
                                         "size_scale": sz,
                                     }
+
+                    # Channels whose effects were (partially) stopped: keep the
+                    # remaining running effect, else emit an explicit stop.
+                    for ch in stopped:
+                        if ch in eff_refs:
+                            continue
+                        left = [
+                            (e_id, spec)
+                            for e_id, spec in active_effects.items()
+                            if ch in spec[0]
+                        ]
+                        if left:
+                            e_id, (e_chs, e_sz, e_rt) = left[-1]
+                            eff_refs[ch] = {
+                                "effect": e_id,
+                                "order_index": e_chs.index(ch),
+                                "channels": list(e_chs),
+                                "rate_scale": e_rt,
+                                "size_scale": e_sz,
+                            }
+                        else:
+                            eff_refs[ch] = {"stop": True}
 
                     if eff_refs:
                         cue_dict["effect_refs"] = eff_refs

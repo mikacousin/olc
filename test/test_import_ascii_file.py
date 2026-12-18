@@ -3194,3 +3194,35 @@ def test_import_eos_family_console_gio_at_5_presets_and_tracking(
     cue1 = ls.get_cue(1.0, 1)
     assert cue1 is not None
     assert cue1.palette_refs[1]["gobo_wheel"] == ("preset", 10.0)
+
+
+def test_ascii_effect_stop_mask_keeps_non_intensity_effect_running() -> None:
+    """`$$EffectChan 0 <ch> 1` stops intensity effects only; a zoom effect continues."""
+    from olc.files.ascii.parser import AsciiParser
+
+    parser = AsciiParser.__new__(AsciiParser)
+    parser._effect_masks = {3.0: 1, 5.0: 79}
+    running: dict[float, list[int]] = {5.0: [1, 2, 3], 3.0: [1, 2, 3, 4, 5]}
+    scales: dict[float, tuple[float, float]] = {5.0: (1.0, 2.01), 3.0: (1.0, 1.0)}
+    store = {
+        "chans": {0.0: [1, 2, 3, 4, 5]},
+        "stop_states": {1: 1, 2: 1, 3: 1, 4: 1, 5: 1},
+        "data": {5.0: {"rate_scale": 0.3, "size_scale": 1.0}},
+    }
+    refs = parser._build_effect_refs(store, running, scales)
+    # Channels 1-3 keep the zoom effect with updated rate; 4-5 only had the strobe
+    for ch in (1, 2, 3):
+        assert refs[ch]["effect"] == 5.0
+        assert refs[ch]["rate_scale"] == pytest.approx(0.3)
+        assert refs[ch]["size_scale"] == pytest.approx(1.0)
+    assert refs[4] == {"stop": True}
+    assert refs[5] == {"stop": True}
+
+    # A full mask (79) stops every effect on the channel
+    store_all = {
+        "chans": {0.0: [1]},
+        "stop_states": {1: 79},
+        "data": {},
+    }
+    refs_all = parser._build_effect_refs(store_all, running, scales)
+    assert refs_all[1] == {"stop": True}
