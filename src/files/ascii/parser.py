@@ -1909,7 +1909,7 @@ class AsciiParser(ReadFile):
         if self._eos_automark is not None:
             for seq in self.data.get("sequences", {}).values():
                 seq["mib_enabled"] = self._eos_automark
-        if not self._is_console("etc", "eos"):
+        if not self._is_eos():
             return
         devices = self.data.get("devices", {})
         for seq_num, seq in self.data.get("sequences", {}).items():
@@ -2248,12 +2248,10 @@ class AsciiParser(ReadFile):
             self.state = State.NEW_CUE
         elif self.keyword in _EOS_PALETTE_KEYWORDS:
             self.state = State.NEW_PALETTE
-        elif self.keyword == "group" and self._is_console("etc", "eos"):
+        elif self.keyword == "group" and self._is_eos():
             self.state = State.NEW_EOS_PRESET
         elif self.keyword == "$group" or (
-            self.keyword == "group"
-            and not self._is_console("avab", "congo")
-            and not self._is_console("etc", "eos")
+            self.keyword == "group" and not self._is_congo() and not self._is_eos()
         ):
             self.state = State.NEW_GROUP
         elif (
@@ -2282,6 +2280,26 @@ class AsciiParser(ReadFile):
         ):
             return True
         return False
+
+    def _is_eos(self) -> bool:
+        """Return True for any ETC Eos-family console (Eos, Gio, Gio@5, Ion, etc.)."""
+        if self.data["console"]["manufacturer"] != "etc" or self._is_congo():
+            return False
+        console = str(self.data["console"]["console"] or "").strip().lower()
+        return console.startswith(
+            (
+                "eos",
+                "gio",
+                "ion",
+                "element",
+                "apex",
+                "etcnomad",
+                "nomad",
+                "puck",
+                "rpu",
+                "rvi",
+            )
+        )
 
     def _is_congo(self) -> bool:
         """Return True for AVAB/ETC Congo & Cobalt ASCII dialect."""
@@ -2467,7 +2485,7 @@ class AsciiParser(ReadFile):
                 if float(sub_ref).is_integer()
                 else None
             )
-            if preset_num is None and not self._is_console("etc", "eos"):
+            if preset_num is None and not self._is_eos():
                 preset_num = float(sub_ref)
             cue = sequences_data.get(seq_num, {}).get("cues", {}).get(cue_num)
             if preset_num is not None and cue is not None:

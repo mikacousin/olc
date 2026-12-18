@@ -3135,3 +3135,62 @@ def test_import_avab_congo_named_curves(tmp_path: Path) -> None:
     assert c_sq.get_level(0) == 0
     assert c_sq.get_level(128) == 133
     assert c_sq.get_level(255) == 255
+
+
+def test_import_eos_family_console_gio_at_5_presets_and_tracking(
+    tmp_path: object,
+) -> None:
+    """ETC Gio@5 (Eos-family) imports Group as Eos Presets and enables tracking."""
+    import pathlib
+
+    from gi.repository import Gio
+
+    from olc.files.file_type import FileType
+    from olc.files.import_file import ImportFile
+    from olc.show.lightshow import LightShow
+    from olc.show.palette import PaletteCategory
+
+    asc = pathlib.Path(str(tmp_path)) / "gio5.asc"
+    asc.write_text(
+        "\n".join(
+            [
+                "Ident 3:0",
+                "Manufacturer ETC",
+                "Console Gio@5",
+                "$$Format 3.20",
+                "$ParamType 1 1 Intens",
+                "$ParamType 2 4 Gobo_Select",
+                "$Personality 1",
+                "$$Manuf Brand",
+                "$$Model Spot",
+                "$$Footprint 2",
+                "$$PersChan 1 1 1 0 0",
+                "$$PersChan 2 1 2 0 0",
+                "$Patch 1",
+                "$$Pers 1 1",
+                "$$Patch 1 1 1",
+                "Group 10",
+                "Text Gobo Preset",
+                "$$Param 1 2@128",
+                "$CueList 1",
+                "Cue 1",
+                "$$ChanMove 1 255",
+                "$$Param 1 2@PR10",
+                "ENDDATA",
+            ]
+        ),
+        encoding="ascii",
+    )
+
+    ls = LightShow()
+    ImportFile(ls, Gio.File.new_for_path(str(asc)), FileType.ASCII).parse_sync(
+        auto_import=True
+    )
+
+    assert ls.main_playback.tracking_mode is True
+    pr10 = ls.palettes.get(PaletteCategory.PRESET, 10.0)
+    assert pr10 is not None
+    assert pr10.text == "Gobo Preset"
+    cue1 = ls.get_cue(1.0, 1)
+    assert cue1 is not None
+    assert cue1.palette_refs[1]["gobo_wheel"] == ("preset", 10.0)
