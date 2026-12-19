@@ -24,7 +24,7 @@ import tempfile
 import typing
 import xml.etree.ElementTree as ET
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -208,6 +208,7 @@ class _RawMvrFixture:
     unit_number: str
     layer_id: str
     layer_name: str
+    custom: dict[str, float] = field(default_factory=dict)
 
 
 _DIGITS_RE = re.compile(r"\d+")
@@ -328,6 +329,52 @@ def _parse_gel_name(fx_el: ET.Element) -> str:
             if val and "," not in val:
                 return val
     return ""
+
+
+def _parse_custom_commands(fx_el: ET.Element) -> dict[str, float]:
+    """Parse `<CustomCommands>` into ``{attribute: value}``.
+
+    Vectorworks stores per-fixture settings that have no dedicated MVR node
+    (zoom, pan, tilt, shutter blades) as
+    ``<CustomCommand>Geometry.Attribute.Function,f 12.5</CustomCommand>``.
+    Entries are keyed by the GDTF attribute (second path segment), so
+    ``Yoke_Pan.Pan.Pan 1,f 21.5`` gives ``{"Pan": 21.5}``. Only numeric
+    (``f`` / ``i``) values are kept; malformed entries are ignored.
+    """
+    out: dict[str, float] = {}
+    for cc in fx_el.findall("./CustomCommands/CustomCommand"):
+        path, sep, raw = (cc.text or "").strip().partition(",")
+        if not sep:
+            continue
+        segments = path.strip().split(".")
+        if len(segments) < 2 or not segments[1].strip():
+            continue
+        kind, _, value = raw.strip().partition(" ")
+        if kind.lower() not in ("f", "i"):
+            continue
+        try:
+            number = float(value.strip())
+        except ValueError:
+            continue
+        if math.isfinite(number):
+            out[segments[1].strip()] = number
+    return out
+
+
+def _pan_tilt_local_dir(pan_deg: float, tilt_deg: float) -> tuple[float, float, float]:
+    """Beam direction in the fixture frame for a Pan/Tilt pair (degrees).
+
+    The beam starts along local ``-Z``, is tilted about local ``X`` (positive
+    tilt moves it toward ``+Y``), then panned about local ``Z``. Checked
+    against the Focus points of a Vectorworks export (residual < 1.2 deg).
+    """
+    pan = math.radians(pan_deg)
+    tilt = math.radians(tilt_deg)
+    return (
+        -math.sin(tilt) * math.sin(pan),
+        math.sin(tilt) * math.cos(pan),
+        -math.cos(tilt),
+    )
 
 
 def _extract_wheels_slot(raw: str) -> str:
@@ -1573,6 +1620,7 @@ def parse_mvr_archive(
                         unit_number=unit_num,
                         layer_id=eff_layer_id,
                         layer_name=eff_layer_name,
+                        custom=_parse_custom_commands(el),
                     )
                 )
                 # Also traverse Fixture/ChildList (attached sub-fixtures / accessories)
@@ -1721,6 +1769,8 @@ def parse_mvr_archive(
     vw_synthetic_4ch_models: set[str] = set()
     vw_synthetic_0ch_models: set[str] = set()
     vw_synthetic_4ch_warnings: set[str] = set()
+    pan_tilt_applied = 0
+    zoom_applied = 0
 
     focus_points_list: list[dict[str, typing.Any]] = []
     for fp_idx, (fp_uid, (fp_name, fp_raw)) in enumerate(focus_points.items(), start=1):
@@ -1743,6 +1793,16 @@ def parse_mvr_archive(
             linked_fp_uid = rf.focus_uuid
         elif rf.align_dir is not None:
             focus_pt = _focus_from_alignment(pos, rf.world_mat, rf.align_dir)
+        elif rf.custom.get("Pan", 0.0) != 0.0 or rf.custom.get("Tilt", 0.0) != 0.0:
+            # Vectorworks keeps Pan/Tilt out of the matrix (custom commands only)
+            focus_pt = _focus_from_alignment(
+                pos,
+                rf.world_mat,
+                _pan_tilt_local_dir(
+                    rf.custom.get("Pan", 0.0), rf.custom.get("Tilt", 0.0)
+                ),
+            )
+            pan_tilt_applied += 1
         else:
             focus_pt = compute_focus_point_from_orientation(pos, rf.ori)
 
@@ -1782,6 +1842,15 @@ def parse_mvr_archive(
         beam_ratio = float(getattr(fdef, "default_beam_ratio", 1.0))
         flux = getattr(fdef, "luminous_flux", None)
         gdtf_id = str(getattr(fdef, "gdtf_id", "") or "")
+        zoom = rf.custom.get("Zoom")
+        if zoom is not None and 1.0 <= zoom <= 179.0:
+            # The plan's zoom is the real beam angle; GDTF defaults are generic
+            if beam_min is not None:
+                zoom = max(zoom, float(beam_min))
+            if beam_max is not None:
+                zoom = min(zoom, float(beam_max))
+            beam_angle = zoom
+            zoom_applied += 1
 
         if not is_multipatch and eff_fid > 0 and eff_fid not in seen_ids:
             seen_ids.add(eff_fid)
@@ -1915,6 +1984,8 @@ def parse_mvr_archive(
             "missing_gdtf_specs": sorted(missing_gdtf_specs),
             "duplicate_fixture_ids": duplicate_fixture_ids,
             "overwrites_applied": overwrites_applied,
+            "pan_tilt_applied": pan_tilt_applied,
+            "zoom_applied": zoom_applied,
             "protocols": sorted(
                 {e["protocol"] for e in protocol_entries if e.get("protocol")}
             ),
@@ -2438,6 +2509,12 @@ def format_mvr_summary(
     overwrites = int(summary.get("overwrites_applied") or 0)
     if overwrites > 0:
         lines.append(f"Overwrites applied: {overwrites}")
+    pan_tilt = int(summary.get("pan_tilt_applied") or 0)
+    zoom_cnt = int(summary.get("zoom_applied") or 0)
+    if pan_tilt > 0 or zoom_cnt > 0:
+        lines.append(
+            f"Custom commands: {pan_tilt} pan/tilt aim(s), {zoom_cnt} zoom(s) applied"
+        )
     if "updated_devices" in summary or "added_devices" in summary:
         by_uuid = int(summary.get("updated_by_uuid") or 0)
         by_ch = int(summary.get("updated_by_channel") or 0)

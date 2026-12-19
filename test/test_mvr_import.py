@@ -2057,3 +2057,111 @@ def test_mvr_smart_merge_registers_new_embedded_gdtf_definitions() -> None:
     assert app.lightshow.fixture_library.get("Custom", "Fresnel 5KW") is not None
     assert app.lightshow.patch.devices[80].gel == "154"
     assert app.lightshow.patch.devices[80].label == "Face 80"
+
+
+def test_parse_custom_commands_and_pan_tilt_direction() -> None:
+    """Vectorworks `CustomCommands` are keyed by GDTF attribute; Pan/Tilt aim."""
+    import math  # pylint: disable=import-outside-toplevel
+    import xml.etree.ElementTree as ET  # pylint: disable=import-outside-toplevel
+
+    from olc.files.mvr.parser import (  # pylint: disable=import-outside-toplevel
+        _pan_tilt_local_dir,
+        _parse_custom_commands,
+    )
+
+    fx_el = ET.fromstring(
+        "<Fixture><CustomCommands>"
+        "<CustomCommand>Yoke_Pan.Pan.Pan 1,f 21.5</CustomCommand>"
+        "<CustomCommand>Body_Tilt.Tilt.Tilt 1,f -12</CustomCommand>"
+        "<CustomCommand>Base_Zoom.Zoom.Zoom 1,i 13</CustomCommand>"
+        "<CustomCommand>Blade1A.Blade1A.Blade1A,f 0.000000</CustomCommand>"
+        "<CustomCommand>Broken</CustomCommand>"
+        "<CustomCommand>Body.Gobo.Gobo 1,s abc</CustomCommand>"
+        "<CustomCommand>Body.Dimmer.Dimmer,f nan</CustomCommand>"
+        "</CustomCommands></Fixture>"
+    )
+    assert _parse_custom_commands(fx_el) == {
+        "Pan": 21.5,
+        "Tilt": -12.0,
+        "Zoom": 13.0,
+        "Blade1A": 0.0,
+    }
+    assert _parse_custom_commands(ET.fromstring("<Fixture/>")) == {}
+
+    # No pan/tilt: straight down. Tilt 90: horizontal toward +Y. Pan 90: toward -X.
+    assert _pan_tilt_local_dir(0.0, 0.0) == pytest.approx((0.0, 0.0, -1.0))
+    assert _pan_tilt_local_dir(0.0, 90.0) == pytest.approx((0.0, 1.0, 0.0), abs=1e-9)
+    assert _pan_tilt_local_dir(90.0, 90.0) == pytest.approx((-1.0, 0.0, 0.0), abs=1e-9)
+    assert math.isclose(sum(c * c for c in _pan_tilt_local_dir(33.0, 57.0)), 1.0)
+
+
+def test_mvr_custom_commands_aim_and_zoom(tmp_path: pathlib.Path) -> None:
+    """Pan/Tilt move the focus point and Zoom sets the beam angle on import."""
+
+    def _fixture(
+        uuid: str,
+        fid: int,
+        matrix: str,
+        commands: dict[str, str],
+        extra: str = "",
+    ) -> str:
+        cmds = "".join(
+            f"<CustomCommand>{path},{value}</CustomCommand>"
+            for path, value in commands.items()
+        )
+        return (
+            f'<Fixture uuid="{uuid}" name="PC {fid}">'
+            f"<Matrix>{matrix}</Matrix>"
+            f"<CustomCommands>{cmds}</CustomCommands>"
+            f"{extra}"
+            f"<FixtureID>{fid}</FixtureID>"
+            f'<Addresses><Address break="0">{fid}</Address></Addresses>'
+            "</Fixture>"
+        )
+
+    ident = "{1,0,0}{0,1,0}{0,0,1}{0,0,8500}"
+    # Fixture rotated +90 deg about Z: local +Y points to world -X
+    yawed = "{0,1,0}{-1,0,0}{0,0,1}{0,0,8500}"
+    tilt45 = {"Body_Tilt.Tilt.Tilt 1": "f 45.000000"}
+    zoom13 = {"Base_Zoom.Zoom.Zoom 1": "f 13.000000"}
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<GeneralSceneDescription verMajor="1" verMinor="5"><Scene><Layers>'
+        '<Layer name="LUX"><ChildList>'
+        # 1: tilt only -> impact 8.5 m toward +Y
+        + _fixture("FX-1", 1, ident, {**tilt45, **zoom13})
+        # 2: same tilt, body yawed 90 deg -> impact toward -X
+        + _fixture("FX-2", 2, yawed, tilt45)
+        # 3: pan 90 + tilt 45 -> impact toward -X
+        + _fixture(
+            "FX-3",
+            3,
+            ident,
+            {**tilt45, "Yoke_Pan.Pan.Pan 1": "f 90.000000"},
+        )
+        # 4: no commands -> straight down, default beam angle
+        + _fixture("FX-4", 4, ident, {})
+        # 5: zoom out of range is ignored
+        + _fixture("FX-5", 5, ident, {"Base_Zoom.Zoom.Zoom 1": "f 0.000000"})
+        + "</ChildList></Layer></Layers></Scene></GeneralSceneDescription>"
+    )
+    mvr_path = tmp_path / "custom_commands.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+
+    from olc.files.mvr.parser import (  # pylint: disable=import-outside-toplevel
+        parse_mvr_archive,
+    )
+
+    parsed = parse_mvr_archive(mvr_path, recenter_xy=False, include_scenery=False)
+    devs = parsed["devices"]
+    assert parsed["summary"]["pan_tilt_applied"] == 3
+    assert parsed["summary"]["zoom_applied"] == 1
+
+    assert devs[1]["focus_point"] == pytest.approx([0.0, 8.5, 0.0], abs=1e-3)
+    assert devs[1]["beam_angle"] == pytest.approx(13.0)
+    assert devs[2]["focus_point"] == pytest.approx([-8.5, 0.0, 0.0], abs=1e-3)
+    assert devs[3]["focus_point"] == pytest.approx([-8.5, 0.0, 0.0], abs=1e-3)
+    assert devs[4]["focus_point"] == pytest.approx([0.0, 0.0, 0.0], abs=1e-3)
+    assert devs[4]["beam_angle"] == devs[5]["beam_angle"]
+    assert devs[5]["beam_angle"] != pytest.approx(0.0)
