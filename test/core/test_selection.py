@@ -187,3 +187,33 @@ def test_select_none_redo() -> None:
     assert manager.selected_channels == []
     assert manager.last_selected_channel is None
     assert changed_selections[-1] == []
+
+
+def test_selection_actions_expose_undo_history_api() -> None:
+    """Selection actions pushed to core.history provide what the History UI reads."""
+    settings = MagicMock()
+    app = CoreApplication(settings)
+    manager = SelectionManager(
+        commandline=app.commandline,
+        history_manager=app.history,
+        get_level_callback=lambda ch: 100 if ch == 3 else 0,
+    )
+
+    manager.execute_action(SelectActiveAction, channel=5)
+    manager.execute_action(SelectAddAction, channel=10)
+    manager.execute_action(SelectRemoveAction, channel=5)
+    manager.execute_action(SelectThruAction, to_channel=12)
+    manager.execute_action(SelectAllAction)
+    manager.execute_action(SelectNoneAction)
+
+    stack = app.history.undo_stack
+    assert len(stack) == 6
+    for action in stack:
+        assert action.get_history_label()
+        assert action.get_history_label() != action.name
+        assert isinstance(action.command_line, str)
+        assert isinstance(action.get_history_details(), str)
+
+    assert stack[1].get_history_details() == "Ch 10"
+    assert stack[3].get_history_details() == "→ Ch 12"
+    assert stack[4].get_history_details() == ""

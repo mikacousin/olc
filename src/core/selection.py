@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import typing
 from abc import ABC, abstractmethod
+from gettext import gettext as _
 
 from olc.define import MAX_CHANNELS, is_non_nul_int
 
@@ -82,6 +83,7 @@ class SelectionAction(ABC):
     """Base class for all actions executing on a SelectionManager."""
 
     name: str = ""
+    history_label: str = ""  # Human-readable label for the Undo History UI
     can_undo: bool = True
 
     def __init__(self, manager: SelectionManager) -> None:
@@ -91,6 +93,9 @@ class SelectionAction(ABC):
             manager: The target SelectionManager instance.
         """
         self.manager = manager
+        # Same attribute as core.action.Action: the Undo History UI reads it
+        # for every entry of core.history, where selection actions are pushed.
+        self.command_line: str = ""
         self.old_selection: list[int] = []
         self.old_last: typing.Optional[int] = None
 
@@ -98,6 +103,14 @@ class SelectionAction(ABC):
         """Save the previous selection state for undo."""
         self.old_selection = list(self.manager.selected_channels)
         self.old_last = self.manager.last_selected_channel
+
+    def get_history_label(self) -> str:
+        """Return a human-readable label for the Undo History UI."""
+        return self.history_label or self.name
+
+    def get_history_details(self) -> str:
+        """Return concise context details for the Undo History UI."""
+        return ""
 
     @abstractmethod
     def execute(self) -> None:
@@ -119,6 +132,7 @@ class SelectActiveAction(SelectionAction):
     """Action to select a single channel (clears previous selection)."""
 
     name = "select.active"
+    history_label = _("Select active channel")
 
     def __init__(self, manager: SelectionManager) -> None:
         super().__init__(manager)
@@ -130,6 +144,10 @@ class SelectActiveAction(SelectionAction):
         If channel is 0, it reads from the commandline.
         """
         self.channel = channel
+
+    def get_history_details(self) -> str:
+        """Return the channel this action targets."""
+        return f"Ch {self.channel}" if self.channel else ""
 
     def execute(self) -> None:
         self._save_previous()
@@ -153,6 +171,7 @@ class SelectAddAction(SelectionAction):
     """Action to add a channel to the selection."""
 
     name = "select.add"
+    history_label = _("Add channels to selection")
 
     def __init__(self, manager: SelectionManager) -> None:
         super().__init__(manager)
@@ -164,6 +183,10 @@ class SelectAddAction(SelectionAction):
         If channel is 0, it reads from the commandline.
         """
         self.channel = channel
+
+    def get_history_details(self) -> str:
+        """Return the channel this action targets."""
+        return f"Ch {self.channel}" if self.channel else ""
 
     def execute(self) -> None:
         self._save_previous()
@@ -190,6 +213,7 @@ class SelectRemoveAction(SelectionAction):
     """Action to remove a channel from the selection."""
 
     name = "select.remove"
+    history_label = _("Remove channels from selection")
 
     def __init__(self, manager: SelectionManager) -> None:
         super().__init__(manager)
@@ -201,6 +225,10 @@ class SelectRemoveAction(SelectionAction):
         If channel is 0, it reads from the commandline.
         """
         self.channel = channel
+
+    def get_history_details(self) -> str:
+        """Return the channel this action targets."""
+        return f"Ch {self.channel}" if self.channel else ""
 
     def execute(self) -> None:
         self._save_previous()
@@ -227,6 +255,7 @@ class SelectThruAction(SelectionAction):
     """Action to select a range of channels (Thru)."""
 
     name = "select.thru"
+    history_label = _("Select channel range")
 
     def __init__(self, manager: SelectionManager) -> None:
         super().__init__(manager)
@@ -238,6 +267,10 @@ class SelectThruAction(SelectionAction):
         If to_channel is 0, it reads from the commandline.
         """
         self.to_channel = to_channel
+
+    def get_history_details(self) -> str:
+        """Return the channel this action targets."""
+        return f"→ Ch {self.to_channel}" if self.to_channel else ""
 
     def execute(self) -> None:
         self._save_previous()
@@ -268,6 +301,7 @@ class SelectAllAction(SelectionAction):
     """Action to select all channels that have an intensity level > 0."""
 
     name = "select.all"
+    history_label = _("Select all channels")
 
     def execute(self) -> None:
         self._save_previous()
@@ -284,6 +318,7 @@ class SelectNoneAction(SelectionAction):
     """Action to clear channel selection (select none)."""
 
     name = "select.none"
+    history_label = _("Clear channel selection")
 
     def execute(self) -> None:
         self._save_previous()
