@@ -563,6 +563,13 @@ class _RawMvrSceneObj:
     geoms: list[tuple[Mat4x3, str]]
     layer_id: str = "scenery"
     layer_uuid: str = ""
+    uuid: str = ""
+    mat: Mat4x3 = (
+        (1.0, 0.0, 0.0),
+        (0.0, 1.0, 0.0),
+        (0.0, 0.0, 1.0),
+        (0.0, 0.0, 0.0),
+    )
 
 
 @dataclass
@@ -1158,6 +1165,349 @@ class _SceneryBucket:
         }
 
 
+def _mvr_mat_to_trs(
+    mat: Mat4x3, dx: float, dy: float
+) -> tuple[list[float], list[float], list[float]]:
+    """Decompose an MVR world matrix (mm, Z-up) into ``(pos_m, rot_deg, scale)``."""
+    from olc.show.scene import mat3_to_euler_xyz_deg  # pylint: disable=import-outside-toplevel
+
+    u, v, w, t = mat
+    sx = math.sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]) or 1.0
+    sy = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) or 1.0
+    sz = math.sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]) or 1.0
+    det = (
+        u[0] * (v[1] * w[2] - v[2] * w[1])
+        - u[1] * (v[0] * w[2] - v[2] * w[0])
+        + u[2] * (v[0] * w[1] - v[1] * w[0])
+    )
+    if det < 0.0:
+        sx = -sx
+    un = (u[0] / sx, u[1] / sx, u[2] / sx)
+    vn = (v[0] / sy, v[1] / sy, v[2] / sy)
+    wn = (w[0] / sz, w[1] / sz, w[2] / sz)
+    rot = mat3_to_euler_xyz_deg(un, vn, wn)
+    pos = [
+        round(t[0] / 1000.0 + dx, 4),
+        round(t[1] / 1000.0 + dy, 4),
+        round(t[2] / 1000.0, 4),
+    ]
+    return pos, rot, [round(sx, 4), round(sy, 4), round(sz, 4)]
+
+
+def _build_mvr_scene_objects(  # pylint: disable=too-many-locals,too-many-branches
+    zf: zipfile.ZipFile,
+    scene_objs: list[_RawMvrSceneObj],
+    dx: float,
+    dy: float,
+    max_triangles: int | None,
+    skip_annotation_layers: bool = True,
+    progress: typing.Any = None,  # noqa: ANN401
+) -> tuple[dict[str, typing.Any], list[dict[str, typing.Any]], int, int, int]:
+    """Decode GLB/3DS SceneObjects into instanced ``SceneAsset``/``SceneObject`` dicts.
+
+    Returns ``(assets_dict, objects_list, total_tris, skipped_layers, skipped_budget)``.
+    """
+    from olc.show.scene import (  # pylint: disable=import-outside-toplevel
+        SceneAsset,
+        SceneObject,
+        classify_scene_object_kind,
+    )
+
+    if not scene_objs or (max_triangles is not None and max_triangles <= 0):
+        return {}, [], 0, 0, 0
+
+    zip_lookup = {name.lower(): name for name in zf.namelist()}
+    glb_cache: dict[str, list[DecodedPrimitive]] = {}
+    assets: dict[str, SceneAsset] = {}
+    objects: list[dict[str, typing.Any]] = []
+    total_tris = 0
+    skipped_layers_cnt = 0
+    skipped_budget_cnt = 0
+    budget_exhausted = False
+    consecutive_budget_skips = 0
+    budget_margin = max(16, max_triangles // 100) if max_triangles is not None else 0
+
+    layer_counts: dict[str, int] = {}
+    for ob in scene_objs:
+        layer_counts[ob.layer_name] = layer_counts.get(ob.layer_name, 0) + 1
+    ordered = sorted(scene_objs, key=lambda o: layer_counts.get(o.layer_name, 0))
+    total_objs = len(ordered)
+
+    # Overflow buckets only when a huge architecture layer exceeds 500 micro-objects
+    per_layer_emitted: dict[str, int] = {}
+    overflow_buckets: dict[tuple[str, tuple[int, int, int]], _SceneryBucket] = {}
+
+    for obj_idx, ob in enumerate(ordered):
+        if progress is not None and (obj_idx % 50 == 0 or obj_idx == total_objs - 1):
+            progress.update(
+                obj_idx + 1,
+                total_objs,
+                f"Decoding 3D scenery ({obj_idx + 1}/{total_objs})…",
+                phase="scenery",
+            )
+        if skip_annotation_layers and _is_annotation_layer(ob.layer_name):
+            skipped_layers_cnt += 1
+            continue
+        if max_triangles is not None and (
+            budget_exhausted or total_tris >= max_triangles
+        ):
+            skipped_budget_cnt += 1
+            continue
+
+        layer_id = ob.layer_id or "scenery"
+        emitted_in_layer = per_layer_emitted.get(layer_id, 0)
+        is_overflow = emitted_in_layer >= 500
+
+        # Fast-path: single geometry file with 1 primitive -> shared SceneAsset + TRS
+        if not is_overflow and len(ob.geoms) == 1:
+            geom_mat, fn = ob.geoms[0]
+            prims = _decode_geometry_file(zf, zip_lookup, fn, glb_cache)
+            if prims and len(prims) == 1:
+                prim = prims[0]
+                tri_cnt = prim.triangle_count
+                v_np, n_np, i_np = prim.as_numpy()
+                if tri_cnt > 0 and v_np.shape[0] > 0:
+                    aid = f"mvr:{fn.lower()}"
+                    if (
+                        max_triangles is not None
+                        and total_tris + tri_cnt > max_triangles
+                    ):
+                        skipped_budget_cnt += 1
+                        consecutive_budget_skips += 1
+                        if (
+                            consecutive_budget_skips >= 8
+                            or (max_triangles - total_tris) <= budget_margin
+                        ):
+                            budget_exhausted = True
+                        continue
+                    if aid not in assets:
+                        assets[aid] = SceneAsset(
+                            asset_id=aid,
+                            name=ob.name or fn,
+                            vertices=np.round(v_np, 5).tolist(),
+                            normals=np.round(n_np, 5).tolist(),
+                            indices=i_np.astype(int).tolist(),
+                            default_color=[round(float(c), 4) for c in prim.color[:3]],
+                        )
+                    total_tris += tri_cnt
+                    consecutive_budget_skips = 0
+                    pos, rot, scale = _mvr_mat_to_trs(geom_mat, dx, dy)
+                    span_x = float(v_np[:, 0].max() - v_np[:, 0].min()) * abs(scale[0])
+                    span_y = float(v_np[:, 1].max() - v_np[:, 1].min()) * abs(scale[1])
+                    span_z = float(v_np[:, 2].max() - v_np[:, 2].min()) * abs(scale[2])
+                    col = [round(float(c), 4) for c in prim.color[:3]]
+                    objects.append(
+                        SceneObject(
+                            uid=ob.uuid or "",
+                            name=ob.name or fn,
+                            kind=classify_scene_object_kind(
+                                ob.name, ob.layer_name, (span_x, span_y, span_z)
+                            ),
+                            asset_id=aid,
+                            position=pos,
+                            rotation=rot,
+                            scale=scale,
+                            color=col,
+                            layer=layer_id,
+                        ).to_dict()
+                    )
+                    per_layer_emitted[layer_id] = emitted_in_layer + 1
+                    continue
+
+        # Multi-primitive object or overflow architecture bucket
+        ob_budget_skipped = False
+        ob_added_any = False
+        if not is_overflow:
+            v_chunks: list[np.ndarray] = []
+            n_chunks: list[np.ndarray] = []
+            i_chunks: list[np.ndarray] = []
+            v_count = 0
+            first_col: list[float] | None = None
+            pos, rot, scale = _mvr_mat_to_trs(ob.mat, dx, dy)
+            inv_ob = np.linalg.inv(
+                np.array(
+                    [
+                        [
+                            ob.mat[0][0],
+                            ob.mat[1][0],
+                            ob.mat[2][0],
+                            ob.mat[3][0] / 1000.0 + dx,
+                        ],
+                        [
+                            ob.mat[0][1],
+                            ob.mat[1][1],
+                            ob.mat[2][1],
+                            ob.mat[3][1] / 1000.0 + dy,
+                        ],
+                        [
+                            ob.mat[0][2],
+                            ob.mat[1][2],
+                            ob.mat[2][2],
+                            ob.mat[3][2] / 1000.0,
+                        ],
+                        [0.0, 0.0, 0.0, 1.0],
+                    ],
+                    dtype=np.float64,
+                )
+            )
+            for geom_mat, fn in ob.geoms:
+                prims = _decode_geometry_file(zf, zip_lookup, fn, glb_cache)
+                if not prims:
+                    continue
+                rot_t, trans = _mvr_mat_to_np(geom_mat, dx, dy)
+                for prim in prims:
+                    tri_cnt = prim.triangle_count
+                    if tri_cnt == 0:
+                        continue
+                    if (
+                        max_triangles is not None
+                        and total_tris + tri_cnt > max_triangles
+                    ):
+                        ob_budget_skipped = True
+                        continue
+                    v_np, n_np, i_np = prim.as_numpy()
+                    if v_np.shape[0] == 0:
+                        continue
+                    v_world = v_np @ rot_t + trans
+                    v_hom = np.column_stack([v_world, np.ones(len(v_world))])
+                    v_local = (v_hom @ inv_ob.T)[:, :3]
+                    n_world = n_np @ rot_t
+                    n_local = n_world @ inv_ob[:3, :3].T
+                    mags = np.linalg.norm(n_local, axis=1)
+                    valid = mags > 1e-6
+                    n_local[valid] /= mags[valid, None]
+                    n_local[~valid] = (0.0, 0.0, 1.0)
+                    v_chunks.append(v_local)
+                    n_chunks.append(n_local)
+                    i_chunks.append(i_np + v_count)
+                    v_count += int(v_local.shape[0])
+                    if first_col is None:
+                        first_col = [round(float(c), 4) for c in prim.color[:3]]
+                    total_tris += tri_cnt
+                    ob_added_any = True
+            if v_chunks:
+                v_all = np.concatenate(v_chunks, axis=0)
+                n_all = np.concatenate(n_chunks, axis=0)
+                i_all = np.concatenate(i_chunks, axis=0)
+                aid = f"mvr:obj_{ob.uuid or obj_idx}"
+                col = first_col or [0.45, 0.45, 0.50]
+                assets[aid] = SceneAsset(
+                    asset_id=aid,
+                    name=ob.name or f"Object {obj_idx + 1}",
+                    vertices=np.round(v_all, 5).tolist(),
+                    normals=np.round(n_all, 5).tolist(),
+                    indices=i_all.astype(int).tolist(),
+                    default_color=col,
+                )
+                sx_b = float(v_all[:, 0].max() - v_all[:, 0].min()) * abs(scale[0])
+                sy_b = float(v_all[:, 1].max() - v_all[:, 1].min()) * abs(scale[1])
+                sz_b = float(v_all[:, 2].max() - v_all[:, 2].min()) * abs(scale[2])
+                objects.append(
+                    SceneObject(
+                        uid=ob.uuid or "",
+                        name=ob.name or f"Object {obj_idx + 1}",
+                        kind=classify_scene_object_kind(
+                            ob.name, ob.layer_name, (sx_b, sy_b, sz_b)
+                        ),
+                        asset_id=aid,
+                        position=pos,
+                        rotation=rot,
+                        scale=scale,
+                        color=col,
+                        layer=layer_id,
+                    ).to_dict()
+                )
+                per_layer_emitted[layer_id] = emitted_in_layer + 1
+        else:
+            for geom_mat, fn in ob.geoms:
+                prims = _decode_geometry_file(zf, zip_lookup, fn, glb_cache)
+                if not prims:
+                    continue
+                rot_t, trans = _mvr_mat_to_np(geom_mat, dx, dy)
+                for prim in prims:
+                    tri_cnt = prim.triangle_count
+                    if tri_cnt == 0:
+                        continue
+                    if (
+                        max_triangles is not None
+                        and total_tris + tri_cnt > max_triangles
+                    ):
+                        ob_budget_skipped = True
+                        continue
+                    v_np, n_np, i_np = prim.as_numpy()
+                    if v_np.shape[0] == 0:
+                        continue
+                    qcol = (
+                        round(prim.color[0] * 10),
+                        round(prim.color[1] * 10),
+                        round(prim.color[2] * 10),
+                    )
+                    bkey = (layer_id, qcol)
+                    bucket = overflow_buckets.get(bkey)
+                    if bucket is None:
+                        bucket = _SceneryBucket(
+                            name=ob.layer_name or "Architecture",
+                            layer=layer_id,
+                            color=[
+                                round(prim.color[0], 3),
+                                round(prim.color[1], 3),
+                                round(prim.color[2], 3),
+                            ],
+                            v_chunks=[],
+                            n_chunks=[],
+                            i_chunks=[],
+                        )
+                        overflow_buckets[bkey] = bucket
+                    base_idx = bucket.vertex_count
+                    v_world = v_np @ rot_t + trans
+                    n_world = n_np @ rot_t
+                    mags = np.linalg.norm(n_world, axis=1)
+                    valid = mags > 1e-6
+                    n_world[valid] /= mags[valid, None]
+                    n_world[~valid] = (0.0, 0.0, 1.0)
+                    bucket.v_chunks.append(v_world)
+                    bucket.n_chunks.append(n_world)
+                    bucket.i_chunks.append(i_np + base_idx)
+                    bucket.vertex_count = base_idx + int(v_world.shape[0])
+                    total_tris += tri_cnt
+                    ob_added_any = True
+
+        if ob_budget_skipped:
+            skipped_budget_cnt += 1
+            if not ob_added_any:
+                consecutive_budget_skips += 1
+                if max_triangles is not None and (
+                    consecutive_budget_skips >= 8
+                    or (max_triangles - total_tris) <= budget_margin
+                ):
+                    budget_exhausted = True
+        elif ob_added_any:
+            consecutive_budget_skips = 0
+
+    for b_idx, bucket in enumerate(overflow_buckets.values()):
+        bdict = bucket.to_dict()
+        aid = f"mvr:bucket_{bucket.layer}_{b_idx}"
+        assets[aid] = SceneAsset(
+            asset_id=aid,
+            name=bucket.name,
+            vertices=bdict["vertices"],
+            normals=bdict["normals"],
+            indices=bdict["indices"],
+            default_color=list(bucket.color),
+        )
+        objects.append(
+            SceneObject(
+                name=bucket.name,
+                kind="architecture",
+                asset_id=aid,
+                color=list(bucket.color),
+                layer=bucket.layer,
+            ).to_dict()
+        )
+
+    return assets, objects, total_tris, skipped_layers_cnt, skipped_budget_cnt
+
+
 def _build_merged_scenery(
     zf: zipfile.ZipFile,
     scene_objs: list[_RawMvrSceneObj],
@@ -1521,6 +1871,8 @@ def parse_mvr_archive(
                             geoms=geoms,
                             layer_id=layer_id,
                             layer_uuid=layer_uuid,
+                            uuid=str(el.attrib.get("uuid") or "").strip(),
+                            mat=world_mat,
                         )
                     )
                     if layer_id and layer_id not in scenery_layer_meta:
@@ -1677,17 +2029,19 @@ def parse_mvr_archive(
                 normalize_heights=normalize_drapery_heights,
             )
 
-        scenery_meshes: list[dict[str, typing.Any]] = []
+        scene_assets_dict: dict[str, typing.Any] = {}
+        scene_objects_list: list[dict[str, typing.Any]] = []
         scenery_tris = 0
         scenery_skipped_layers = 0
         scenery_skipped_budget = 0
         if include_scenery and scenery_objs_for_mesh:
             (
-                scenery_meshes,
+                scene_assets_dict,
+                scene_objects_list,
                 scenery_tris,
                 scenery_skipped_layers,
                 scenery_skipped_budget,
-            ) = _build_merged_scenery(
+            ) = _build_mvr_scene_objects(
                 zf,
                 scenery_objs_for_mesh,
                 dx,
@@ -1701,7 +2055,7 @@ def parse_mvr_archive(
     layers_out: list[PlanLayer] = default_plan_layers()
     existing_ids = {layer.id for layer in layers_out}
     active_scenery_layers = [
-        str(m.get("layer") or "") for m in scenery_meshes if m.get("layer")
+        str(m.get("layer") or "") for m in scene_objects_list if m.get("layer")
     ]
     next_scenery_order = 21
     for lid in dict.fromkeys(active_scenery_layers):
@@ -1970,7 +2324,9 @@ def parse_mvr_archive(
         "lighting_pipes": lighting_pipes_list,
         "draperies": draperies_list,
         "focus_points": focus_points_list,
-        "scenery": scenery_meshes,
+        "scenery": [],
+        "scene_assets": scene_assets_dict,
+        "scene_objects": scene_objects_list,
         "protocols": protocol_entries,
         "summary": {
             "total_fixtures": len(raw_fixtures),
@@ -1994,7 +2350,7 @@ def parse_mvr_archive(
             "lighting_pipes": len(lighting_pipes_list),
             "draperies_detected": len(draperies_list),
             "draperies_heights_normalized": draperies_heights_normalized,
-            "scenery_meshes": len(scenery_meshes),
+            "scenery_meshes": len(scene_objects_list),
             "scenery_triangles": scenery_tris,
             "scenery_skipped_layers": scenery_skipped_layers,
             "scenery_skipped_budget": scenery_skipped_budget,
@@ -2335,8 +2691,16 @@ def _merge_mvr_by_uuid(
                 pf_by_uuid[uid_k] = incoming_pf
             added_pfs += 1
 
-    # 6. Replace scenery if requested and non-empty
-    if include_scenery and parsed_dict.get("scenery"):
+    # 6. Replace scene objects & assets if requested and non-empty
+    if include_scenery and parsed_dict.get("scene_objects"):
+        from olc.show.scene import SceneObject  # pylint: disable=import-outside-toplevel
+
+        lightshow.scene_assets = dict(parsed_dict.get("scene_assets") or {})
+        lightshow.scene_objects = [
+            SceneObject.from_dict(d) for d in parsed_dict["scene_objects"]
+        ]
+        lightshow.scenery = []
+    elif include_scenery and parsed_dict.get("scenery"):
         lightshow.scenery = list(parsed_dict["scenery"])
 
     # Count existing MVR-linked devices that disappeared from the new MVR (kept safely)
@@ -2396,7 +2760,9 @@ def import_mvr_into_lightshow(
     pd.data["lighting_pipes"] = parsed_dict["lighting_pipes"]
     pd.data["draperies"] = parsed_dict["draperies"]
     pd.data["focus_points"] = parsed_dict.get("focus_points") or []
-    pd.data["scenery"] = parsed_dict["scenery"]
+    pd.data["scenery"] = parsed_dict.get("scenery") or []
+    pd.data["scene_assets"] = parsed_dict.get("scene_assets") or {}
+    pd.data["scene_objects"] = parsed_dict.get("scene_objects") or []
     # Append MVR Function groups after existing show groups to avoid overwriting them
     raw_groups = parsed_dict.get("groups") or {}
     if raw_groups:
@@ -2412,6 +2778,7 @@ def import_mvr_into_lightshow(
     pd.import_draperies()
     pd.import_focus_points()
     pd.import_scenery()
+    pd.import_scene_objects()
     pd.import_plot_fixtures()
     pd.import_patch()
     pd.import_groups()
@@ -2615,6 +2982,8 @@ class MvrParser:
         data["draperies"] = parsed["draperies"]
         data["focus_points"] = parsed.get("focus_points") or []
         data["scenery"] = parsed["scenery"]
+        data["scene_assets"] = parsed.get("scene_assets") or {}
+        data["scene_objects"] = parsed.get("scene_objects") or []
         data["mvr_summary"] = parsed["summary"]
         if auto_import:
             self.imported.do_import()

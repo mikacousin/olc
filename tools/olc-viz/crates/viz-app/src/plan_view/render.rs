@@ -14,12 +14,14 @@ pub(super) fn draw_plan_canvas(
     patch: &Patch,
     resolved: &[ResolvedFixture],
     scenery: &Arc<Vec<SceneryMesh>>,
+    scene_assets: &HashMap<String, viz_core::SceneAsset>,
     fixture_models: &HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>,
     model_quality: FixtureModelQuality,
     selected_pipe: Option<&str>,
     selected_drapery: Option<&str>,
     selected_focus_point: Option<&str>,
     selected_annotation: Option<&str>,
+    selected_scene_object: Option<&str>,
     underlay_tex: Option<(egui::TextureId, [u32; 2])>,
     dxf_gpu_cache: Option<(u64, Arc<Vec<viz_render::PlanLineVertex>>)>,
     selected_fixtures: &[String],
@@ -391,6 +393,36 @@ pub(super) fn draw_plan_canvas(
                 egui::FontId::proportional(11.0),
                 pal.text_muted,
             );
+        }
+    }
+    if let Some(sel_so) = selected_scene_object {
+        if let Some(obj) = patch.scene_objects.iter().find(|o| o.uid == sel_so) {
+            let corners = crate::ui_views::scene_object_world_bbox_corners(
+                obj,
+                scene_assets.get(&obj.asset_id),
+            );
+            let mut smin = egui::pos2(f32::INFINITY, f32::INFINITY);
+            let mut smax = egui::pos2(f32::NEG_INFINITY, f32::NEG_INFINITY);
+            for c in &corners {
+                let sp = camera.world_to_screen(proj.project(*c), rect);
+                smin.x = smin.x.min(sp.x);
+                smin.y = smin.y.min(sp.y);
+                smax.x = smax.x.max(sp.x);
+                smax.y = smax.y.max(sp.y);
+            }
+            let r = egui::Rect::from_min_max(smin, smax);
+            let cyan = egui::Color32::from_rgb(70, 175, 245);
+            painter.rect_filled(r, 2.0, cyan.gamma_multiply(0.10));
+            painter.rect_stroke(r, 2.0, egui::Stroke::new(2.0, cyan), egui::StrokeKind::Middle);
+            if !obj.name.is_empty() {
+                painter.text(
+                    egui::pos2(r.center().x, r.top() - 4.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    &obj.name,
+                    egui::FontId::proportional(10.0),
+                    cyan,
+                );
+            }
         }
     }
 

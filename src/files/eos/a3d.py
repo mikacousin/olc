@@ -823,6 +823,263 @@ def parse_working_a3d_scenery(
         return []
 
 
+def _parse_a3d_obj_transform(
+    world: dict[str, Any],
+) -> tuple[list[float], list[float], list[float], _Mat4]:
+    """Extract OLC ``(position, rotation_deg, scale, mat4)`` from an A3D transform."""
+    from olc.show.scene import quat_to_euler_xyz_deg  # pylint: disable=import-outside-toplevel
+
+    pos = world.get("pos", {})
+    quat = world.get("quat", {})
+    sc = world.get("scale", {})
+    tx = float(pos.get("x", 0.0))
+    ty = float(pos.get("y", 0.0))
+    tz = float(pos.get("z", 0.0))
+    qx = float(quat.get("x", 0.0))
+    qy = float(quat.get("y", 0.0))
+    qz = float(quat.get("z", 0.0))
+    qw = float(quat.get("w", 1.0))
+    sx = float(sc.get("x", 1.0))
+    sy = float(sc.get("y", 1.0))
+    sz = float(sc.get("z", 1.0))
+    mat = _mat4_from_trs((tx, ty, tz), (qx, qy, qz, qw), (sx, sy, sz))
+    rot = quat_to_euler_xyz_deg(qx, qy, qz, qw)
+    return [tx, ty, tz], rot, [sx, sy, sz], mat
+
+
+def parse_working_a3d_scene_objects(
+    a3d_bytes: bytes, max_triangles: int = 80000
+) -> tuple[dict[str, Any], list[Any], list[dict[str, Any]]]:
+    """Extract instanced ``SceneAsset``s, ``SceneObject``s, and drapery candidates.
+
+    Returns ``(scene_assets_dict, scene_objects_list, drapery_candidate_meshes)``.
+    """
+    from olc.files.mvr.parser import (  # pylint: disable=import-outside-toplevel
+        _DRAPERY_NAME_KEYWORDS,
+    )
+    from olc.show.scene import (  # pylint: disable=import-outside-toplevel
+        SceneAsset,
+        SceneObject,
+        classify_scene_object_kind,
+    )
+
+    if not a3d_bytes:
+        return {}, [], []
+    try:
+        with zipfile.ZipFile(io.BytesIO(a3d_bytes)) as azf:
+            names = set(azf.namelist())
+            model_paths, materials = _load_a3d_resources(azf, names)
+
+            glb_cache: dict[
+                str,
+                tuple[
+                    list[_Vec3],
+                    list[_Vec3],
+                    list[int],
+                    list[tuple[float, float]],
+                    dict[str, Any] | None,
+                ],
+            ] = {}
+            assets: dict[str, SceneAsset] = {}
+            objects: list[SceneObject] = []
+            drapery_candidates: list[dict[str, Any]] = []
+            tri_budget = 0
+
+            for json_name in (
+                "Scene/Primitive.json",
+                "Scene/Procedural Primitive.json",
+            ):
+                if json_name not in names:
+                    continue
+                payload = json.loads(azf.read(json_name).decode("utf-8"))
+                for entry in payload.get("items", []):
+                    obj = entry.get("obj") if isinstance(entry, dict) else None
+                    if not isinstance(obj, dict):
+                        continue
+                    name = str(obj.get("name", "")).strip()
+                    world = obj.get("world") or obj.get("local") or {}
+                    if not isinstance(world, dict):
+                        continue
+
+                    lb = obj.get("local_bounds", {})
+                    lb_center = lb.get("center", {}) if isinstance(lb, dict) else {}
+                    lb_size = lb.get("size", {}) if isinstance(lb, dict) else {}
+                    if _is_horizontal_ground(name, world, lb_size):
+                        continue
+
+                    mat_dict: dict[str, Any] | None = None
+                    mat_uids = obj.get("material_uids")
+                    if isinstance(mat_uids, list):
+                        for mu in mat_uids:
+                            found = materials.get(str(mu).strip().lower())
+                            if found is not None:
+                                mat_dict = dict(found)
+                                break
+
+                    m_uid = str(obj.get("model_uid") or "").strip().lower()
+                    pos_xyz, rot_deg, scale_xyz, mat4 = _parse_a3d_obj_transform(world)
+                    uid = str(obj.get("uid") or "").strip().strip("{}")
+
+                    # Drapery candidates stay world-baked for exact 2D PCA footprint.
+                    is_drap_cand = any(
+                        kw in name.lower() for kw in _DRAPERY_NAME_KEYWORDS
+                    )
+                    if is_drap_cand:
+                        verts: list[_Vec3] = []
+                        norms: list[_Vec3] = []
+                        indices: list[int] = []
+                        glb_pbr: dict[str, Any] | None = None
+                        if m_uid in model_paths:
+                            gpath = model_paths[m_uid]
+                            if gpath not in glb_cache:
+                                glb_cache[gpath] = _decode_glb_mesh_data(
+                                    azf.read(gpath)
+                                )
+                            verts, norms, indices, _uvs, glb_pbr = glb_cache[gpath]
+                        elif isinstance(lb_size, dict) and lb_size:
+                            verts, norms, indices = _box_mesh(
+                                (
+                                    float(lb_center.get("x", 0.0)),
+                                    float(lb_center.get("y", 0.0)),
+                                    float(lb_center.get("z", 0.0)),
+                                ),
+                                (
+                                    float(lb_size.get("x", 0.0)),
+                                    float(lb_size.get("y", 0.0)),
+                                    float(lb_size.get("z", 0.0)),
+                                ),
+                            )
+                        if indices:
+                            eff_mat = (
+                                mat_dict
+                                or glb_pbr
+                                or {
+                                    "base_color": _parse_argb_hex(
+                                        str(obj.get("color", ""))
+                                    )
+                                    or [0.45, 0.45, 0.48],
+                                    "metallic": 0.0,
+                                    "roughness": 0.5,
+                                    "emissive": [0.0, 0.0, 0.0],
+                                    "opacity": 1.0,
+                                    "transparent": False,
+                                }
+                            )
+                            out_v, out_n = _transform_world(world, verts, norms)
+                            drapery_candidates.append(
+                                {
+                                    "name": name,
+                                    "color": eff_mat["base_color"],
+                                    "material": eff_mat,
+                                    "vertices": out_v,
+                                    "normals": out_n,
+                                    "indices": indices,
+                                }
+                            )
+                            continue
+
+                    if m_uid in model_paths:
+                        gpath = model_paths[m_uid]
+                        if gpath not in glb_cache:
+                            glb_cache[gpath] = _decode_glb_mesh_data(azf.read(gpath))
+                        verts, norms, indices, uvs, glb_pbr = glb_cache[gpath]
+                        tri_count = len(indices) // 3
+                        if tri_count == 0:
+                            continue
+                        eff_mat = (
+                            mat_dict
+                            or glb_pbr
+                            or {
+                                "base_color": _parse_argb_hex(str(obj.get("color", "")))
+                                or [0.45, 0.45, 0.48],
+                                "metallic": 0.0,
+                                "roughness": 0.5,
+                                "emissive": [0.0, 0.0, 0.0],
+                                "opacity": 1.0,
+                                "transparent": False,
+                            }
+                        )
+                        aid = f"a3d:{m_uid}"
+                        if aid not in assets:
+                            if tri_budget + tri_count > max_triangles:
+                                continue
+                            tri_budget += tri_count
+                            assets[aid] = SceneAsset(
+                                asset_id=aid,
+                                name=name or gpath,
+                                vertices=[[round(c, 5) for c in v] for v in verts],
+                                normals=[[round(c, 5) for c in n] for n in norms],
+                                indices=list(indices),
+                                uvs=[list(u) for u in uvs] if uvs else [],
+                                default_color=list(eff_mat["base_color"]),
+                                default_material=dict(eff_mat),
+                            )
+                        sx_b = float(lb_size.get("x", 1.0)) * abs(scale_xyz[0])
+                        sy_b = float(lb_size.get("y", 1.0)) * abs(scale_xyz[1])
+                        sz_b = float(lb_size.get("z", 1.0)) * abs(scale_xyz[2])
+                        objects.append(
+                            SceneObject(
+                                uid=uid,
+                                name=name or "Object",
+                                kind=classify_scene_object_kind(
+                                    name, "", (sx_b, sy_b, sz_b)
+                                ),
+                                asset_id=aid,
+                                position=pos_xyz,
+                                rotation=rot_deg,
+                                scale=scale_xyz,
+                                color=list(eff_mat["base_color"]),
+                                material=dict(eff_mat),
+                            )
+                        )
+                    elif isinstance(lb_size, dict) and lb_size:
+                        bx = float(lb_size.get("x", 0.0))
+                        by = float(lb_size.get("y", 0.0))
+                        bz = float(lb_size.get("z", 0.0))
+                        if bx <= 0.0 or by <= 0.0 or bz <= 0.0:
+                            continue
+                        eff_mat = mat_dict or {
+                            "base_color": _parse_argb_hex(str(obj.get("color", "")))
+                            or [0.45, 0.45, 0.48],
+                            "metallic": 0.0,
+                            "roughness": 0.5,
+                            "emissive": [0.0, 0.0, 0.0],
+                            "opacity": 1.0,
+                            "transparent": False,
+                        }
+                        # Box primitive in olc-viz has base at local Z=0
+                        cx = float(lb_center.get("x", 0.0))
+                        cy = float(lb_center.get("y", 0.0))
+                        cz = float(lb_center.get("z", 0.0)) - bz * 0.5
+                        base_pos = list(_xform_point(mat4, (cx, cy, cz)))
+                        objects.append(
+                            SceneObject(
+                                uid=uid,
+                                name=name or "Box",
+                                kind=classify_scene_object_kind(
+                                    name,
+                                    "",
+                                    (
+                                        bx * abs(scale_xyz[0]),
+                                        by * abs(scale_xyz[1]),
+                                        bz * abs(scale_xyz[2]),
+                                    ),
+                                ),
+                                primitive="box",
+                                position=base_pos,
+                                rotation=rot_deg,
+                                scale=scale_xyz,
+                                size=[bx, by, bz],
+                                color=list(eff_mat["base_color"]),
+                                material=dict(eff_mat),
+                            )
+                        )
+
+            return assets, objects, drapery_candidates
+    except (zipfile.BadZipFile, json.JSONDecodeError, UnicodeDecodeError, KeyError):
+        return {}, [], []
+
+
 def parse_working_a3d_patch(
     a3d_bytes: bytes,
 ) -> dict[int, dict[str, _Vec3]]:

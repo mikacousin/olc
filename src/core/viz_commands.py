@@ -82,6 +82,66 @@ class VizCommandHandler:
             return self.encode_scenery_bin(
                 list(getattr(self.app.lightshow, "scenery", ()))
             )
+        if cmd == "get_scene_assets_bin":
+            from olc.show.scene import (  # pylint: disable=import-outside-toplevel
+                encode_scene_assets_bin,
+            )
+
+            return encode_scene_assets_bin(
+                getattr(self.app.lightshow, "scene_assets", None) or {}
+            )
+        if cmd == "create_scene_object":
+            params = {k: v for k, v in payload.items() if k != "cmd"}
+            return self.app._run_viz_action(
+                lambda: typing.cast(
+                    "dict[str, typing.Any]",
+                    self.app.action_registry.execute("scene.create", params),
+                )
+            )
+        if cmd == "update_scene_object":
+            uid = str(payload.get("uid") or "")
+            updates = {k: v for k, v in payload.items() if k not in ("cmd", "uid")}
+            return self.app._run_viz_action(
+                lambda: typing.cast(
+                    "dict[str, typing.Any]",
+                    self.app.action_registry.execute("scene.update", uid, **updates),
+                )
+            )
+        if cmd == "delete_scene_object":
+            uid = str(payload.get("uid") or "")
+            return self.app._run_viz_action(
+                lambda: typing.cast(
+                    "dict[str, typing.Any]",
+                    self.app.action_registry.execute("scene.delete", uid),
+                )
+            )
+        if cmd == "duplicate_scene_object":
+            uid = str(payload.get("uid") or "")
+            raw_off = payload.get("offset")
+            offset = (
+                (float(raw_off[0]), float(raw_off[1]), float(raw_off[2]))
+                if isinstance(raw_off, (list, tuple)) and len(raw_off) >= 3
+                else (0.5, 0.0, 0.0)
+            )
+            return self.app._run_viz_action(
+                lambda: typing.cast(
+                    "dict[str, typing.Any]",
+                    self.app.action_registry.execute(
+                        "scene.duplicate", uid, offset=offset
+                    ),
+                )
+            )
+        if cmd == "import_scene_model":
+            path = str(payload.get("path") or "")
+            pos = payload.get("position")
+            return self.app._run_viz_action(
+                lambda: typing.cast(
+                    "dict[str, typing.Any]",
+                    self.app.action_registry.execute(
+                        "scene.import_model", path, position=pos
+                    ),
+                )
+            )
         if cmd == "get_scenery":
             return {"scenery": list(getattr(self.app.lightshow, "scenery", ()))}
         if cmd == "get_gobo":

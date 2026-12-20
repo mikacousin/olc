@@ -17,7 +17,7 @@ import json
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Mapping
 
 import numpy as np
 
@@ -265,6 +265,8 @@ class CoreEngine:  # pylint: disable=too-many-instance-attributes,too-many-branc
         annotations: Iterable[Any] = (),
         plan_layers: Iterable[Any] = (),
         plan_underlay: object = None,
+        scene_objects: Iterable[Any] = (),
+        scene_assets: Mapping[str, Any] | None = None,
     ) -> None:
         """Publish a new patch snapshot for external viewers.
 
@@ -284,6 +286,8 @@ class CoreEngine:  # pylint: disable=too-many-instance-attributes,too-many-branc
                 annotations=annotations,
                 plan_layers=plan_layers,
                 plan_underlay=plan_underlay,
+                scene_objects=scene_objects,
+                scene_assets=scene_assets,
             )
 
     def get_virtual_viz_routes(

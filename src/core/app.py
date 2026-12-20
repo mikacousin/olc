@@ -427,6 +427,8 @@ class CoreApplication(EventDispatcher):
                 annotations=getattr(self.lightshow, "annotations", ()),
                 plan_layers=getattr(self.lightshow, "plan_layers", ()),
                 plan_underlay=getattr(self.lightshow, "plan_underlay", None),
+                scene_objects=getattr(self.lightshow, "scene_objects", ()),
+                scene_assets=getattr(self.lightshow, "scene_assets", None),
             )
 
     def _run_viz_action(

@@ -32,6 +32,7 @@ from olc.show.independent import Independents
 from olc.show.palette import Palette, PaletteCategory, PaletteManager
 from olc.show.park import ParkManager
 from olc.show.patch import PatchManager
+from olc.show.scene import SceneAsset, SceneObject
 from olc.show.sequence import Sequence
 
 if typing.TYPE_CHECKING:
@@ -693,6 +694,8 @@ class LightShow(ShowFile):
     workspace: dict[str, typing.Any]
     stage: StageConfig
     scenery: list[dict[str, typing.Any]]
+    scene_assets: dict[str, SceneAsset]
+    scene_objects: list[SceneObject]
     plot_fixtures: list[PlotFixture]
     lighting_pipes: list[LightingPipe]
     draperies: list[Drapery]
@@ -709,6 +712,8 @@ class LightShow(ShowFile):
         self.workspace = default_workspace()
         self.stage = StageConfig()
         self.scenery = []
+        self.scene_assets = {}
+        self.scene_objects = []
         self.plot_fixtures = []
         self.lighting_pipes = []
         self.draperies = []
@@ -814,6 +819,8 @@ class LightShow(ShowFile):
         self.home_preset = None
         self.stage = StageConfig()
         self.scenery = []
+        self.scene_assets = {}
+        self.scene_objects = []
         self.plot_fixtures = []
         self.lighting_pipes = []
         self.draperies = []

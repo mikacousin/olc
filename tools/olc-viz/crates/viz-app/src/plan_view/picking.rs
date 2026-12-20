@@ -117,6 +117,40 @@ pub(super) fn pick_drapery_at(
     None
 }
 
+pub(super) fn pick_scene_object_at(
+    pos: egui::Pos2,
+    camera: &PlanCamera,
+    rect: egui::Rect,
+    objects: &[&viz_core::SceneObject],
+    scene_assets: &HashMap<String, viz_core::SceneAsset>,
+    proj: PlanProjection,
+) -> Option<String> {
+    let mut best: Option<(String, f32)> = None;
+    for obj in objects {
+        let corners = crate::ui_views::scene_object_world_bbox_corners(
+            obj,
+            scene_assets.get(&obj.asset_id),
+        );
+        let mut smin = egui::pos2(f32::INFINITY, f32::INFINITY);
+        let mut smax = egui::pos2(f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for c in &corners {
+            let sp = camera.world_to_screen(proj.project(*c), rect);
+            smin.x = smin.x.min(sp.x);
+            smin.y = smin.y.min(sp.y);
+            smax.x = smax.x.max(sp.x);
+            smax.y = smax.y.max(sp.y);
+        }
+        let r = egui::Rect::from_min_max(smin, smax).expand(5.0);
+        if r.contains(pos) {
+            let area = r.width() * r.height();
+            if best.as_ref().is_none_or(|(_, ba)| area < *ba) {
+                best = Some((obj.uid.clone(), area));
+            }
+        }
+    }
+    best.map(|(uid, _)| uid)
+}
+
 /// Screen-space distance (px) under which two fixtures count as equally close
 /// to the cursor. Within that tolerance a selected fixture wins the pick.
 const PICK_TIE_PX: f32 = 3.0;

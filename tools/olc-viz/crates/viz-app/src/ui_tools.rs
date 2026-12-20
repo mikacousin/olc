@@ -670,6 +670,13 @@ impl VizApp {
                         )
                     })
                     .unwrap_or_else(|| "Ready".to_string())
+            } else if let Some(suid) = &self.selected_scene_object_uid {
+                patch
+                    .scene_objects
+                    .iter()
+                    .find(|o| &o.uid == suid)
+                    .map(|o| format!("Scene: {} ({})", o.name, o.kind))
+                    .unwrap_or_else(|| "Ready".to_string())
             } else {
                 "Ready".to_string()
             };

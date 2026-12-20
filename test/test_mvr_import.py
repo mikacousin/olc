@@ -264,11 +264,15 @@ def test_mvr_glb_scenery_merging_budget_and_truss_pipes(
 
     app = CoreApplication(settings=None)
     summary = import_mvr_into_lightshow(app.lightshow, mvr_path, include_scenery=True)
-    # Two identical-color SceneObjects on "Decor" merge into 1 SceneryMesh (2 triangles)
-    assert summary["scenery_meshes"] == 1
+    # Two identical-GLB SceneObjects on "Decor" become 2 individual SceneObjects
+    # sharing 1 SceneAsset (1 triangle stored once)
+    assert summary["scenery_meshes"] == 2
     assert summary["scenery_triangles"] == 2
-    assert len(app.lightshow.scenery) == 1
-    assert len(app.lightshow.scenery[0]["indices"]) == 6
+    assert len(app.lightshow.scene_objects) == 2
+    assert len(app.lightshow.scene_assets) == 1
+    aid = app.lightshow.scene_objects[0].asset_id
+    assert app.lightshow.scene_objects[1].asset_id == aid
+    assert len(app.lightshow.scene_assets[aid].indices) == 3
     # Truss became a LightingPipe at Y=-2.0, Z=6.5
     assert summary["lighting_pipes"] == 1
     assert len(app.lightshow.lighting_pipes) == 1
@@ -279,7 +283,7 @@ def test_mvr_glb_scenery_merging_budget_and_truss_pipes(
     app_no_sc = CoreApplication(settings=None)
     s2 = import_mvr_into_lightshow(app_no_sc.lightshow, mvr_path, include_scenery=False)
     assert s2["scenery_meshes"] == 0
-    assert len(app_no_sc.lightshow.scenery) == 0
+    assert len(app_no_sc.lightshow.scene_objects) == 0
 
 
 def test_mvr_16_symdef_multipatch_position_alignment_gobo_and_uuid(
@@ -349,7 +353,9 @@ def test_mvr_16_symdef_multipatch_position_alignment_gobo_and_uuid(
     )
     # Symdef + Symbol + Geometry3D/Matrix: X = 2.0 + 0.5 + 1.0 + 0.0 = 3.5 m
     assert summary["scenery_meshes"] == 1
-    assert app.lightshow.scenery[0]["vertices"][0][0] == pytest.approx(3.5)
+    assert len(app.lightshow.scene_objects) == 1
+    obj = app.lightshow.scene_objects[0]
+    assert obj.position[0] == pytest.approx(3.5)
 
     # Parent (14) and child fixture in ChildList (15) both imported as patched devices
     assert set(app.lightshow.patch.devices.keys()) == {14, 15}
@@ -1554,8 +1560,8 @@ def test_mvr_scenery_creates_per_layer_plan_layers(tmp_path: pathlib.Path) -> No
     # Filtered annotation layer COTATIONS must not create an empty PlanLayer
     assert not any(ly["name"] == "COTATIONS" for ly in parsed["plan_layers"])
 
-    # Each scenery mesh carries its MVR layer ID
-    mesh_layers = {m["layer"] for m in parsed["scenery"]}
+    # Each scenery object carries its MVR layer ID
+    mesh_layers = {m["layer"] for m in parsed["scene_objects"]}
     assert mesh_layers == {"draperie", decor_id}
 
 
@@ -2165,3 +2171,39 @@ def test_mvr_custom_commands_aim_and_zoom(tmp_path: pathlib.Path) -> None:
     assert devs[4]["focus_point"] == pytest.approx([0.0, 0.0, 0.0], abs=1e-3)
     assert devs[4]["beam_angle"] == devs[5]["beam_angle"]
     assert devs[5]["beam_angle"] != pytest.approx(0.0)
+
+
+def test_show_import_mvr_populates_scene_objects(tmp_path: pathlib.Path) -> None:
+    """`show.import` on an `.mvr` archive populates `scene_objects` & `scene_assets`."""
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer name="Stage">
+        <ChildList>
+          <SceneObject uuid="SO-IMP-1" name="Deck Box">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{1000,2000,0}</Matrix>
+            <Geometries><Geometry3D fileName="box.glb"/></Geometries>
+          </SceneObject>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "scene_import.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+        mz.writestr("box.glb", _make_box_glb(2.0, 1.0, 0.5))
+
+    app = CoreApplication(settings=None)
+    app.action_registry.execute(
+        "show.import", str(mvr_path), {"mvr_recenter_xy": False}
+    )
+
+    assert len(app.lightshow.scene_objects) == 1
+    assert len(app.lightshow.scene_assets) == 1
+    obj = app.lightshow.scene_objects[0]
+    assert obj.name == "Deck Box"
+    assert obj.asset_id == "mvr:box.glb"
+    assert app.lightshow.scene_assets[obj.asset_id].vertices

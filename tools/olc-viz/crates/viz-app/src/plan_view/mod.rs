@@ -387,6 +387,14 @@ pub struct DragFocusPointState {
     pub cur_pos: [f32; 3],
 }
 
+#[derive(Debug, Clone)]
+pub struct DragSceneObjectState {
+    pub uid: String,
+    pub grab_world: [f32; 2],
+    pub start_pos: [f32; 3],
+    pub cur_pos: [f32; 3],
+}
+
 /// Ephemeral interaction state for dragging, focusing, inserting, numbering, and measuring in 2D.
 #[derive(Debug)]
 pub struct PlanInteractionState {
@@ -395,6 +403,7 @@ pub struct PlanInteractionState {
     pub dragging_drapery: Option<DragDraperyState>,
     pub dragging_focus_point: Option<DragFocusPointState>,
     pub dragging_annotation: Option<DragAnnotationState>,
+    pub dragging_scene_object: Option<DragSceneObjectState>,
     pub marquee: Option<(egui::Pos2, egui::Pos2)>,
     pub focus_preview: Vec<(String, [f32; 3])>,
     pub focus_mode: FocusMode,
@@ -526,6 +535,7 @@ impl Default for PlanInteractionState {
             dragging_drapery: None,
             dragging_focus_point: None,
             dragging_annotation: None,
+            dragging_scene_object: None,
             marquee: None,
             focus_preview: Vec::new(),
             focus_mode: FocusMode::Point,
@@ -677,6 +687,17 @@ pub enum PlanAction {
         commit: bool,
     },
     DeleteAnnotation {
+        uid: String,
+    },
+    SelectSceneObject {
+        uid: Option<String>,
+    },
+    MoveSceneObject {
+        uid: String,
+        position: [f32; 3],
+        commit: bool,
+    },
+    DeleteSceneObject {
         uid: String,
     },
     ClearSelection,
@@ -1290,6 +1311,9 @@ mod tests {
             version: 7,
             stage: viz_core::Stage::default(),
             scenery_count: 0,
+            scene_objects: Vec::new(),
+            scene_assets_count: 0,
+            scene_assets_hash: String::new(),
             catalog: Vec::new(),
             pipes: Vec::new(),
             draperies: Vec::new(),

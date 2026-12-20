@@ -31,6 +31,7 @@ impl VizApp {
             && self.selected_drapery_uid.is_none()
             && self.selected_focus_point_uid.is_none()
             && self.selected_annotation_uid.is_none()
+            && self.selected_scene_object_uid.is_none()
         {
             ui.add_space(6.0);
             ui.label(
@@ -977,6 +978,309 @@ impl VizApp {
                                 color: Some(updated.color),
                                 opacity: Some(updated.opacity),
                                 layer: Some(updated.layer),
+                                commit,
+                            },
+                            commit,
+                        );
+                    }
+                }
+            }
+        }
+        if oip_active
+            && selected_list.is_empty()
+            && self.selected_pipe_uid.is_none()
+            && self.selected_drapery_uid.is_none()
+        {
+            if let Some(sel_uid) = self.selected_scene_object_uid.clone() {
+                if let Some(obj) = patch
+                    .scene_objects
+                    .iter()
+                    .find(|o| o.uid == sel_uid)
+                    .cloned()
+                {
+                    if self.scene_obj_synced_uid.as_deref() != Some(obj.uid.as_str()) {
+                        self.scene_obj_name_buf = obj.name.clone();
+                        self.scene_obj_color_rgb = obj.color;
+                        self.scene_obj_synced_uid = Some(obj.uid.clone());
+                    }
+                    ui.strong(format!("Scene Object: {}", obj.name));
+                    ui.add_space(4.0);
+                    let mut updated = obj.clone();
+                    let mut changed = false;
+                    let mut commit = false;
+                    let mut delete_me = false;
+                    let mut dup_me = false;
+                    let mut mat = updated.material.clone().unwrap_or_default();
+                    let mut mat_changed = false;
+
+                    egui::Grid::new("scene_obj_oip_grid")
+                        .num_columns(2)
+                        .spacing([6.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label("Name:");
+                            let nr = ui.add(
+                                egui::TextEdit::singleline(&mut self.scene_obj_name_buf)
+                                    .desired_width(130.0),
+                            );
+                            if nr.lost_focus() && self.scene_obj_name_buf.trim() != obj.name {
+                                updated.name = self.scene_obj_name_buf.trim().to_string();
+                                changed = true;
+                                commit = true;
+                            }
+                            ui.end_row();
+
+                            ui.label("Kind:");
+                            const KINDS: [&str; 7] = [
+                                "primitive",
+                                "prop",
+                                "person",
+                                "riser",
+                                "architecture",
+                                "truss",
+                                "mesh",
+                            ];
+                            egui::ComboBox::from_id_salt("so_kind_combo")
+                                .selected_text(&updated.kind)
+                                .show_ui(ui, |ui| {
+                                    for k in KINDS {
+                                        if ui
+                                            .selectable_label(updated.kind == k, k)
+                                            .clicked()
+                                        {
+                                            updated.kind = k.to_string();
+                                            changed = true;
+                                            commit = true;
+                                        }
+                                    }
+                                });
+                            ui.end_row();
+
+                            ui.label("Layer:");
+                            let cur_lid = updated.effective_layer().to_string();
+                            let cur_lname = patch
+                                .layers
+                                .iter()
+                                .find(|l| l.id == cur_lid)
+                                .map(|l| l.name.clone())
+                                .unwrap_or_else(|| cur_lid.clone());
+                            egui::ComboBox::from_id_salt("so_layer_combo")
+                                .selected_text(&cur_lname)
+                                .show_ui(ui, |ui| {
+                                    for l in &patch.layers {
+                                        if ui
+                                            .selectable_label(cur_lid == l.id, &l.name)
+                                            .clicked()
+                                        {
+                                            updated.layer = l.id.clone();
+                                            changed = true;
+                                            commit = true;
+                                        }
+                                    }
+                                });
+                            ui.end_row();
+
+                            ui.label("Flags:");
+                            ui.horizontal(|ui| {
+                                if ui.checkbox(&mut updated.visible, "Visible").changed() {
+                                    changed = true;
+                                    commit = true;
+                                }
+                                if ui.checkbox(&mut updated.locked, "Locked").changed() {
+                                    changed = true;
+                                    commit = true;
+                                }
+                            });
+                            ui.end_row();
+                        });
+
+                    ui.add_enabled_ui(!updated.locked, |ui| {
+                        egui::Grid::new("scene_obj_xform_grid")
+                            .num_columns(2)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                ui.label("Pos (m):");
+                                ui.horizontal(|ui| {
+                                    for (i, pfx) in ["X ", "Y ", "Z "].iter().enumerate() {
+                                        let r = ui.add(
+                                            egui::DragValue::new(&mut updated.position[i])
+                                                .speed(0.05)
+                                                .fixed_decimals(2)
+                                                .prefix(*pfx),
+                                        );
+                                        if r.changed() {
+                                            changed = true;
+                                        }
+                                        if r.drag_stopped() || r.lost_focus() {
+                                            commit = true;
+                                        }
+                                    }
+                                });
+                                ui.end_row();
+
+                                ui.label("Rot (°):");
+                                ui.horizontal(|ui| {
+                                    for (i, pfx) in ["X ", "Y ", "Z "].iter().enumerate() {
+                                        let r = ui.add(
+                                            egui::DragValue::new(&mut updated.rotation[i])
+                                                .speed(1.0)
+                                                .range(-360.0..=360.0)
+                                                .fixed_decimals(1)
+                                                .prefix(*pfx),
+                                        );
+                                        if r.changed() {
+                                            changed = true;
+                                        }
+                                        if r.drag_stopped() || r.lost_focus() {
+                                            commit = true;
+                                        }
+                                    }
+                                });
+                                ui.end_row();
+
+                                ui.label("Scale:");
+                                ui.horizontal(|ui| {
+                                    for (i, pfx) in ["X ", "Y ", "Z "].iter().enumerate() {
+                                        let r = ui.add(
+                                            egui::DragValue::new(&mut updated.scale[i])
+                                                .speed(0.02)
+                                                .range(0.01..=100.0)
+                                                .fixed_decimals(2)
+                                                .prefix(*pfx),
+                                        );
+                                        if r.changed() {
+                                            changed = true;
+                                        }
+                                        if r.drag_stopped() || r.lost_focus() {
+                                            commit = true;
+                                        }
+                                    }
+                                });
+                                ui.end_row();
+
+                                if !updated.primitive.is_empty() {
+                                    ui.label("Size (m):");
+                                    ui.horizontal(|ui| {
+                                        for (i, pfx) in ["W ", "D ", "H "].iter().enumerate() {
+                                            let r = ui.add(
+                                                egui::DragValue::new(&mut updated.size[i])
+                                                    .speed(0.05)
+                                                    .range(0.02..=100.0)
+                                                    .fixed_decimals(2)
+                                                    .prefix(*pfx),
+                                            );
+                                            if r.changed() {
+                                                changed = true;
+                                            }
+                                            if r.drag_stopped() || r.lost_focus() {
+                                                commit = true;
+                                            }
+                                        }
+                                    });
+                                    ui.end_row();
+                                }
+
+                                ui.label("Color:");
+                                if ui
+                                    .color_edit_button_rgb(&mut self.scene_obj_color_rgb)
+                                    .changed()
+                                {
+                                    updated.color = self.scene_obj_color_rgb;
+                                    changed = true;
+                                    commit = true;
+                                }
+                                ui.end_row();
+
+                                ui.label("Opacity:");
+                                let op_r = ui.add(
+                                    egui::Slider::new(&mut mat.opacity, 0.05..=1.0)
+                                        .fixed_decimals(2),
+                                );
+                                if op_r.changed() {
+                                    mat_changed = true;
+                                    changed = true;
+                                }
+                                if op_r.drag_stopped() || op_r.lost_focus() {
+                                    mat_changed = true;
+                                    commit = true;
+                                }
+                                ui.end_row();
+
+                                ui.label("Roughness:");
+                                let rg_r = ui.add(
+                                    egui::Slider::new(&mut mat.roughness, 0.05..=1.0)
+                                        .fixed_decimals(2),
+                                );
+                                if rg_r.changed() {
+                                    mat_changed = true;
+                                    changed = true;
+                                }
+                                if rg_r.drag_stopped() || rg_r.lost_focus() {
+                                    mat_changed = true;
+                                    commit = true;
+                                }
+                                ui.end_row();
+                            });
+                    });
+
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.small_button("Duplicate").clicked() {
+                            dup_me = true;
+                        }
+                        if ui
+                            .add_enabled(!updated.locked, egui::Button::new("Snap Z=0").small())
+                            .clicked()
+                        {
+                            updated.position[2] = 0.0;
+                            changed = true;
+                            commit = true;
+                        }
+                        if ui
+                            .add_enabled(!updated.locked, egui::Button::new("Reset Rot").small())
+                            .clicked()
+                        {
+                            updated.rotation = [0.0, 0.0, 0.0];
+                            changed = true;
+                            commit = true;
+                        }
+                        if ui
+                            .add_enabled(!updated.locked, egui::Button::new("Delete").small())
+                            .clicked()
+                        {
+                            delete_me = true;
+                        }
+                    });
+
+                    if delete_me {
+                        self.source.apply_scene_object_delete_local(&obj.uid);
+                        self.source
+                            .send_command(VizCommand::DeleteSceneObject { uid: obj.uid });
+                        self.selected_scene_object_uid = None;
+                        self.scene_obj_synced_uid = None;
+                    } else if dup_me {
+                        self.source.send_command(VizCommand::DuplicateSceneObject {
+                            uid: obj.uid,
+                            offset: [0.5, 0.5, 0.0],
+                        });
+                    } else if changed || commit {
+                        if mat_changed {
+                            updated.material = Some(mat);
+                        }
+                        self.source.apply_scene_object_local(updated.clone());
+                        self.send_throttled(
+                            VizCommand::UpdateSceneObject {
+                                uid: updated.uid,
+                                name: Some(updated.name),
+                                kind: Some(updated.kind),
+                                position: Some(updated.position),
+                                rotation: Some(updated.rotation),
+                                scale: Some(updated.scale),
+                                size: (!updated.primitive.is_empty()).then_some(updated.size),
+                                color: Some(updated.color),
+                                material: updated.material,
+                                layer: Some(updated.layer),
+                                visible: Some(updated.visible),
+                                locked: Some(updated.locked),
                                 commit,
                             },
                             commit,

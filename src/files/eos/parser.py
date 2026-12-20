@@ -51,7 +51,7 @@ from olc.files.eos.a3d import (
     eos_euler_to_olc,
     parse_working_a3d_patch,
     parse_working_a3d_scene_info,
-    parse_working_a3d_scenery,
+    parse_working_a3d_scene_objects,
 )
 from olc.files.eos.gdtf_enrich import (
     enrich_fixture_from_gdtf,
@@ -1038,7 +1038,9 @@ class Esf3dParser:
         header, tree = decode_showdat(showdat_bytes)
         layout = _detect_tree_layout(header, tree)
         a3d_patch = parse_working_a3d_patch(a3d_bytes)
-        a3d_scenery = parse_working_a3d_scenery(a3d_bytes)
+        a3d_assets, a3d_objects, a3d_drap_cands = parse_working_a3d_scene_objects(
+            a3d_bytes
+        )
         a3d_stage = parse_working_a3d_scene_info(a3d_bytes)
 
         param_tree = tree[layout.params] if len(tree) > layout.params else []
@@ -1050,17 +1052,24 @@ class Esf3dParser:
 
         # Register FixtureDefinitions from tree[2], optionally enriched via local GDTF
         data = self.imported.data.data
-        if a3d_scenery:
+        if a3d_drap_cands:
             # pylint: disable=import-outside-toplevel
             from olc.files.mvr.parser import extract_draperies_from_scenery_meshes
+            from olc.show.scene import legacy_scenery_to_scene_objects
 
-            a3d_draperies, remaining_scenery = extract_draperies_from_scenery_meshes(
-                a3d_scenery
+            a3d_draperies, remaining_cands = extract_draperies_from_scenery_meshes(
+                a3d_drap_cands
             )
-            if remaining_scenery:
-                data["scenery"] = remaining_scenery
             if a3d_draperies:
                 data["draperies"] = a3d_draperies
+            if remaining_cands:
+                rem_assets, rem_objs = legacy_scenery_to_scene_objects(remaining_cands)
+                a3d_assets.update(rem_assets)
+                a3d_objects.extend(rem_objs)
+        if a3d_assets:
+            data["scene_assets"] = a3d_assets
+        if a3d_objects:
+            data["scene_objects"] = [o.to_dict() for o in a3d_objects]
         if a3d_stage:
             data["stage"] = a3d_stage
         fixture_library = getattr(self.imported.lightshow, "fixture_library", None)

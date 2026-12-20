@@ -254,6 +254,8 @@ impl VizApp {
                         self.focus_height_z = 1.6;
                     }
                 }
+                ui.separator();
+                self.add_scene_menu(ui);
             });
         } else if self.view_mode == ViewMode::Plan2D {
             ui.horizontal_wrapped(|ui| {
@@ -280,6 +282,8 @@ impl VizApp {
                 {
                     self.plan_fit_requested = true;
                 }
+                ui.separator();
+                self.add_scene_menu(ui);
                 ui.separator();
                 ui.selectable_value(&mut self.plan_settings.paper_theme, true, "Paper")
                     .on_hover_text("Drafting sheet theme");
@@ -744,5 +748,54 @@ impl VizApp {
                 }
             });
         }
+    }
+
+    fn add_scene_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("+ Add Scene ▾", |ui| {
+            ui.label(egui::RichText::new("Primitives").small().weak());
+            if ui.button("Box (2×2×1 m)").clicked() {
+                self.send_scene_object_create("Box", "primitive", "box", [2.0, 2.0, 1.0], [0.68, 0.68, 0.70]);
+                ui.close();
+            }
+            if ui.button("Cylinder (Ø1×2 m)").clicked() {
+                self.send_scene_object_create("Cylinder", "primitive", "cylinder", [1.0, 1.0, 2.0], [0.68, 0.68, 0.70]);
+                ui.close();
+            }
+            if ui.button("Plane (4×4 m)").clicked() {
+                self.send_scene_object_create("Plane", "primitive", "plane", [4.0, 4.0, 0.05], [0.55, 0.55, 0.58]);
+                ui.close();
+            }
+            if ui.button("Stairs (1.5×2×1 m)").clicked() {
+                self.send_scene_object_create("Stairs", "architecture", "stairs", [1.5, 2.0, 1.0], [0.62, 0.60, 0.58]);
+                ui.close();
+            }
+            if ui.button("Ramp (2×3×1 m)").clicked() {
+                self.send_scene_object_create("Ramp", "architecture", "ramp", [2.0, 3.0, 1.0], [0.62, 0.60, 0.58]);
+                ui.close();
+            }
+            ui.separator();
+            ui.label(egui::RichText::new("People & Furniture").small().weak());
+            if ui.button("Standing Person").clicked() {
+                self.send_scene_object_create("Person", "person", "person_standing", [0.5, 0.35, 1.75], [0.76, 0.70, 0.65]);
+                ui.close();
+            }
+            if ui.button("Seated Person").clicked() {
+                self.send_scene_object_create("Seated Person", "person", "person_seated", [0.5, 0.6, 1.25], [0.76, 0.70, 0.65]);
+                ui.close();
+            }
+            if ui.button("Chair").clicked() {
+                self.send_scene_object_create("Chair", "prop", "chair", [0.5, 0.5, 0.9], [0.48, 0.38, 0.30]);
+                ui.close();
+            }
+            if ui.button("Table").clicked() {
+                self.send_scene_object_create("Table", "prop", "table", [1.6, 0.8, 0.75], [0.52, 0.42, 0.32]);
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("Import 3D Model (.glb/.obj/.3ds)…").clicked() {
+                self.open_scene_model_picker();
+                ui.close();
+            }
+        });
     }
 }

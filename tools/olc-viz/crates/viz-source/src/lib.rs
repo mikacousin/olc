@@ -361,6 +361,61 @@ pub enum VizCommand {
     Undo,
     /// Redo the last undone action in OLC's ActionRegistry.
     Redo,
+    /// Create a new editable SceneObject (primitive or asset instance).
+    CreateSceneObject {
+        name: String,
+        kind: String,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        primitive: String,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        asset_id: String,
+        position: [f32; 3],
+        rotation: [f32; 3],
+        scale: [f32; 3],
+        size: [f32; 3],
+        color: [f32; 3],
+        #[serde(skip_serializing_if = "String::is_empty")]
+        layer: String,
+    },
+    /// Update an existing SceneObject by UID.
+    UpdateSceneObject {
+        uid: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        position: Option<[f32; 3]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rotation: Option<[f32; 3]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        scale: Option<[f32; 3]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        size: Option<[f32; 3]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        color: Option<[f32; 3]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        material: Option<viz_core::SceneryMaterial>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        visible: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        locked: Option<bool>,
+        commit: bool,
+    },
+    /// Delete a SceneObject by UID.
+    DeleteSceneObject { uid: String },
+    /// Duplicate a SceneObject by UID.
+    DuplicateSceneObject {
+        uid: String,
+        offset: [f32; 3],
+    },
+    /// Import a 3D model (.glb / .obj / .3ds) into OLC as a SceneAsset + SceneObject.
+    ImportSceneModel {
+        path: String,
+        position: [f32; 3],
+    },
     /// Internal visualizer request to fetch GDTF 3D models for the chosen quality.
     #[serde(skip)]
     FetchGdtfModels { quality: FixtureModelQuality },
@@ -395,6 +450,8 @@ struct Inner {
     cmd_tx: Option<UnboundedSender<VizCommand>>,
     gobo_images: Arc<HashMap<String, Vec<u8>>>,
     scenery: Arc<Vec<SceneryMesh>>,
+    scene_assets: Arc<HashMap<String, viz_core::SceneAsset>>,
+    scene_assets_hash: String,
     fixture_models: Arc<HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>>,
     unavailable_models: HashSet<(String, FixtureModelQuality)>,
     model_quality: FixtureModelQuality,
@@ -808,6 +865,29 @@ impl SharedState {
         }
     }
 
+    /// Optimistically update an existing `SceneObject` locally.
+    pub fn apply_scene_object_local(&self, updated: viz_core::SceneObject) {
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            if let Some(o) = next.scene_objects.iter_mut().find(|o| o.uid == updated.uid) {
+                *o = updated;
+                s.patch = Arc::new(next);
+            }
+        }
+    }
+
+    /// Optimistically delete a `SceneObject` locally.
+    pub fn apply_scene_object_delete_local(&self, uid: &str) {
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            let before = next.scene_objects.len();
+            next.scene_objects.retain(|o| o.uid != uid);
+            if next.scene_objects.len() != before {
+                s.patch = Arc::new(next);
+            }
+        }
+    }
+
     /// Optimistically remove a drapery locally.
     pub fn apply_drapery_delete_local(&self, uid: &str) {
         if let Ok(mut s) = self.0.write() {
@@ -989,6 +1069,27 @@ impl SharedState {
             .unwrap_or_default()
     }
 
+    pub fn scene_assets(&self) -> Arc<HashMap<String, viz_core::SceneAsset>> {
+        self.0
+            .read()
+            .map(|s| s.scene_assets.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn scene_assets_hash(&self) -> String {
+        self.0
+            .read()
+            .map(|s| s.scene_assets_hash.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_scene_assets(&self, hash: String, assets: HashMap<String, viz_core::SceneAsset>) {
+        if let Ok(mut s) = self.0.write() {
+            s.scene_assets_hash = hash;
+            s.scene_assets = Arc::new(assets);
+        }
+    }
+
     pub fn set_scenery(&self, meshes: Vec<SceneryMesh>) {
         if let Ok(mut s) = self.0.write() {
             s.scenery = Arc::new(meshes);
@@ -1089,6 +1190,9 @@ impl SharedState {
             version: 1,
             stage: Stage::default(),
             scenery_count: 0,
+            scene_objects: Vec::new(),
+            scene_assets_count: 0,
+            scene_assets_hash: String::new(),
             catalog: Vec::new(),
             pipes: Vec::new(),
             draperies: Vec::new(),
@@ -1449,6 +1553,12 @@ pub mod zmq {
         #[serde(default)]
         scenery_count: usize,
         #[serde(default)]
+        scene_objects: Vec<viz_core::SceneObject>,
+        #[serde(default)]
+        scene_assets_count: usize,
+        #[serde(default)]
+        scene_assets_hash: String,
+        #[serde(default)]
         plot_fixtures: Vec<PlotFixtureWire>,
         #[serde(default)]
         catalog: Vec<viz_core::CatalogEntry>,
@@ -1699,6 +1809,9 @@ pub mod zmq {
             stage: wire.stage.unwrap_or_default(),
             fixtures,
             scenery_count: wire.scenery_count,
+            scene_objects: wire.scene_objects,
+            scene_assets_count: wire.scene_assets_count,
+            scene_assets_hash: wire.scene_assets_hash,
             catalog: wire.catalog,
             pipes: wire.lighting_pipes,
             draperies: wire.draperies,
@@ -1859,6 +1972,112 @@ pub mod zmq {
             });
         }
         Some(meshes)
+    }
+
+    /// Decode compact little-endian `OLCA` v1 binary `SceneAsset` map from OLC.
+    pub fn decode_scene_assets_bin(data: &[u8]) -> Option<HashMap<String, viz_core::SceneAsset>> {
+        #[derive(Deserialize)]
+        struct AssetMetaWire {
+            asset_id: String,
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            default_color: [f32; 3],
+            #[serde(default)]
+            default_material: Option<viz_core::SceneryMaterial>,
+        }
+
+        if data.len() < 12 || &data[0..4] != b"OLCA" {
+            return None;
+        }
+        let version = u32::from_le_bytes(data[4..8].try_into().ok()?);
+        if version != 1 {
+            return None;
+        }
+        let count = u32::from_le_bytes(data[8..12].try_into().ok()?) as usize;
+        let mut pos = 12usize;
+
+        let read_u32 = |p: &mut usize| -> Option<u32> {
+            let end = p.checked_add(4)?;
+            let slice = data.get(*p..end)?;
+            *p = end;
+            Some(u32::from_le_bytes(slice.try_into().ok()?))
+        };
+        let read_vec3s = |p: &mut usize, n: usize| -> Option<Vec<[f32; 3]>> {
+            let byte_len = n.checked_mul(12)?;
+            let end = p.checked_add(byte_len)?;
+            let slice = data.get(*p..end)?;
+            *p = end;
+            let mut out = Vec::with_capacity(n);
+            for chunk in slice.chunks_exact(12) {
+                out.push([
+                    f32::from_le_bytes(chunk[0..4].try_into().ok()?),
+                    f32::from_le_bytes(chunk[4..8].try_into().ok()?),
+                    f32::from_le_bytes(chunk[8..12].try_into().ok()?),
+                ]);
+            }
+            Some(out)
+        };
+        let read_u32s = |p: &mut usize, n: usize| -> Option<Vec<u32>> {
+            let byte_len = n.checked_mul(4)?;
+            let end = p.checked_add(byte_len)?;
+            let slice = data.get(*p..end)?;
+            *p = end;
+            let mut out = Vec::with_capacity(n);
+            for chunk in slice.chunks_exact(4) {
+                out.push(u32::from_le_bytes(chunk.try_into().ok()?));
+            }
+            Some(out)
+        };
+
+        let mut assets = HashMap::with_capacity(count);
+        for _ in 0..count {
+            let meta_len = read_u32(&mut pos)? as usize;
+            let meta_end = pos.checked_add(meta_len)?;
+            let meta_bytes = data.get(pos..meta_end)?;
+            pos = meta_end;
+            let meta: AssetMetaWire = serde_json::from_slice(meta_bytes).ok()?;
+            let v_cnt = read_u32(&mut pos)? as usize;
+            let vertices = read_vec3s(&mut pos, v_cnt)?;
+            let n_cnt = read_u32(&mut pos)? as usize;
+            let normals = read_vec3s(&mut pos, n_cnt)?;
+            let i_cnt = read_u32(&mut pos)? as usize;
+            let indices = read_u32s(&mut pos, i_cnt)?;
+            assets.insert(
+                meta.asset_id.clone(),
+                viz_core::SceneAsset {
+                    asset_id: meta.asset_id,
+                    name: meta.name,
+                    default_color: meta.default_color,
+                    default_material: meta.default_material,
+                    vertices,
+                    normals,
+                    indices,
+                },
+            );
+        }
+        Some(assets)
+    }
+
+    async fn fetch_scene_assets(endpoint: &str) -> Option<HashMap<String, viz_core::SceneAsset>> {
+        use ::zeromq::{ReqSocket, Socket, SocketRecv, SocketSend, ZmqMessage};
+
+        let req_bin = serde_json::json!({ "cmd": "get_scene_assets_bin" }).to_string();
+        let attempt = async {
+            let mut req = ReqSocket::new();
+            req.connect(endpoint).await.ok()?;
+            req.send(ZmqMessage::from(req_bin)).await.ok()?;
+            let reply = req.recv().await.ok()?;
+            let raw = reply.get(0)?.to_vec();
+            tokio::task::spawn_blocking(move || decode_scene_assets_bin(&raw))
+                .await
+                .ok()
+                .flatten()
+        };
+        tokio::time::timeout(Duration::from_secs(30), attempt)
+            .await
+            .ok()
+            .flatten()
     }
 
     async fn fetch_scenery(endpoint: &str) -> Option<Vec<viz_core::SceneryMesh>> {
@@ -2220,6 +2439,11 @@ pub mod zmq {
                                     | VizCommand::LayerUpsert { .. }
                                     | VizCommand::LayerDelete { .. }
                                     | VizCommand::UnderlaySet { .. }
+                                    | VizCommand::CreateSceneObject { .. }
+                                    | VizCommand::UpdateSceneObject { .. }
+                                    | VizCommand::DeleteSceneObject { .. }
+                                    | VizCommand::DuplicateSceneObject { .. }
+                                    | VizCommand::ImportSceneModel { .. }
                                     | VizCommand::Undo
                                     | VizCommand::Redo
                             );
@@ -2246,6 +2470,16 @@ pub mod zmq {
                                             let quality = state.model_quality();
                                             state.set_patch(patch.clone());
                                             fetch_missing_gdtf_models(&state, &endpoint, &patch, quality, &mut gdtf_retries).await;
+                                            let assets_hash = patch.scene_assets_hash.clone();
+                                            if patch.scene_assets_count > 0 && !assets_hash.is_empty() {
+                                                if state.scene_assets_hash() != assets_hash {
+                                                    if let Some(assets) = fetch_scene_assets(&endpoint).await {
+                                                        state.set_scene_assets(assets_hash, assets);
+                                                    }
+                                                }
+                                            } else if !state.scene_assets_hash().is_empty() {
+                                                state.set_scene_assets(String::new(), HashMap::new());
+                                            }
                                         }
                                     }
                                 }
@@ -2283,6 +2517,16 @@ pub mod zmq {
                             }
                         } else {
                             state.set_scenery(Vec::new());
+                        }
+                        let assets_hash = patch.scene_assets_hash.clone();
+                        if patch.scene_assets_count > 0 && !assets_hash.is_empty() {
+                            if state.scene_assets_hash() != assets_hash {
+                                if let Some(assets) = fetch_scene_assets(&endpoint).await {
+                                    state.set_scene_assets(assets_hash, assets);
+                                }
+                            }
+                        } else if !state.scene_assets_hash().is_empty() {
+                            state.set_scene_assets(String::new(), HashMap::new());
                         }
                     }
                 }
@@ -2980,6 +3224,80 @@ pub mod zmq {
             let v: serde_json::Value = serde_json::to_value(&cmd).unwrap();
             assert_eq!(v["device_id"], 1);
             assert_eq!(v["part"], 2);
+        }
+
+        #[test]
+        fn decode_scene_assets_bin_and_scene_commands() {
+            let mut raw = Vec::new();
+            raw.extend_from_slice(b"OLCA");
+            raw.extend_from_slice(&1u32.to_le_bytes()); // version 1
+            raw.extend_from_slice(&1u32.to_le_bytes()); // 1 asset
+            let meta_json = br#"{"asset_id":"box1","name":"Box Asset","default_color":[0.5,0.5,0.5]}"#;
+            raw.extend_from_slice(&(meta_json.len() as u32).to_le_bytes());
+            raw.extend_from_slice(meta_json);
+            raw.extend_from_slice(&3u32.to_le_bytes()); // 3 vertices
+            for f in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+                raw.extend_from_slice(&f.to_le_bytes());
+            }
+            raw.extend_from_slice(&3u32.to_le_bytes()); // 3 normals
+            for f in [0.0f32, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0] {
+                raw.extend_from_slice(&f.to_le_bytes());
+            }
+            raw.extend_from_slice(&3u32.to_le_bytes()); // 3 indices
+            for idx in [0u32, 1, 2] {
+                raw.extend_from_slice(&idx.to_le_bytes());
+            }
+
+            let assets = zmq::decode_scene_assets_bin(&raw).expect("valid OLCA v1 payload");
+            assert_eq!(assets.len(), 1);
+            let asset = assets.get("box1").expect("box1 asset");
+            assert_eq!(asset.name, "Box Asset");
+            assert_eq!(asset.vertices.len(), 3);
+            assert_eq!(asset.normals.len(), 3);
+            assert_eq!(asset.indices, vec![0, 1, 2]);
+
+            let c_cmd = VizCommand::CreateSceneObject {
+                name: "Riser".to_string(),
+                kind: "platform".to_string(),
+                primitive: "box".to_string(),
+                asset_id: String::new(),
+                position: [0.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0],
+                scale: [1.0, 1.0, 1.0],
+                size: [2.0, 1.0, 0.5],
+                color: [0.7, 0.7, 0.7],
+                layer: String::new(),
+            };
+            let cv: serde_json::Value = serde_json::to_value(&c_cmd).unwrap();
+            assert_eq!(cv["cmd"], "create_scene_object");
+            assert_eq!(cv["primitive"], "box");
+
+            let u_cmd = VizCommand::UpdateSceneObject {
+                uid: "u1".to_string(),
+                name: None,
+                kind: None,
+                position: Some([1.0, 2.0, 0.0]),
+                rotation: None,
+                scale: None,
+                size: None,
+                color: None,
+                material: None,
+                layer: None,
+                visible: None,
+                locked: None,
+                commit: true,
+            };
+            let uv: serde_json::Value = serde_json::to_value(&u_cmd).unwrap();
+            assert_eq!(uv["cmd"], "update_scene_object");
+            assert_eq!(uv["uid"], "u1");
+            assert_eq!(uv["commit"], true);
+
+            let d_cmd = VizCommand::DeleteSceneObject {
+                uid: "u1".to_string(),
+            };
+            let dv: serde_json::Value = serde_json::to_value(&d_cmd).unwrap();
+            assert_eq!(dv["cmd"], "delete_scene_object");
+            assert_eq!(dv["uid"], "u1");
         }
     }
 }

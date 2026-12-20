@@ -13,6 +13,7 @@ pub fn show_plan_2d(
     patch: &Patch,
     resolved: &[ResolvedFixture],
     scenery: &Arc<Vec<SceneryMesh>>,
+    scene_assets: &HashMap<String, viz_core::SceneAsset>,
     fixture_models: &HashMap<(String, FixtureModelQuality), Arc<FixtureModel3D>>,
     model_quality: FixtureModelQuality,
     insert_entry: Option<&CatalogEntry>,
@@ -20,6 +21,7 @@ pub fn show_plan_2d(
     selected_drapery: Option<&str>,
     selected_focus_point: Option<&str>,
     selected_annotation: Option<&str>,
+    selected_scene_object: Option<&str>,
     underlay_tex: Option<(egui::TextureId, [u32; 2])>,
     underlay_dxf: Option<&crate::dxf_loader::LoadedDxfPlan>,
     dxf_gpu_cache: Option<(u64, Arc<Vec<viz_render::PlanLineVertex>>)>,
@@ -194,6 +196,15 @@ pub fn show_plan_2d(
             a.matches_projection(proj_str) && get_layer_state(a.effective_layer()).interactive
         })
         .cloned()
+        .collect();
+    let interactive_scene_objects: Vec<&viz_core::SceneObject> = patch
+        .scene_objects
+        .iter()
+        .filter(|o| {
+            o.visible
+                && !o.locked
+                && get_layer_state(o.effective_layer()).interactive
+        })
         .collect();
 
     let detected_pipes = if (!patch.fixtures.is_empty() || !patch.pipes.is_empty())
@@ -430,6 +441,12 @@ pub fn show_plan_2d(
                 action = Some(PlanAction::DeleteAnnotation {
                     uid: ann_uid.to_string(),
                 });
+            } else if let Some(so_uid) = selected_scene_object {
+                if patch.scene_objects.iter().any(|o| o.uid == so_uid && !o.locked) {
+                    action = Some(PlanAction::DeleteSceneObject {
+                        uid: so_uid.to_string(),
+                    });
+                }
             }
         }
     }
@@ -666,6 +683,27 @@ pub fn show_plan_2d(
                             action = Some(PlanAction::SelectAnnotation {
                                 uid: Some(ann.uid.clone()),
                             });
+                        } else if let Some(suid) = pick_scene_object_at(
+                            pos,
+                            camera,
+                            rect,
+                            &interactive_scene_objects,
+                            scene_assets,
+                            proj,
+                        ) {
+                            if let Some(obj) = interactive_scene_objects.iter().find(|o| o.uid == suid) {
+                                let grab_world = camera.screen_to_world(pos, rect);
+                                selected_fixtures.clear();
+                                state.dragging_scene_object = Some(DragSceneObjectState {
+                                    uid: obj.uid.clone(),
+                                    grab_world,
+                                    start_pos: obj.position,
+                                    cur_pos: obj.position,
+                                });
+                                action = Some(PlanAction::SelectSceneObject {
+                                    uid: Some(obj.uid.clone()),
+                                });
+                            }
                         }
                     }
                 }
@@ -916,6 +954,24 @@ pub fn show_plan_2d(
                             });
                             state.dragging_annotation = Some(da);
                         }
+                    } else if let Some(mut dso) = state.dragging_scene_object.clone() {
+                        if let Some(pos) = response.interact_pointer_pos() {
+                            let cur = resolve_point(camera, pos);
+                            let du = cur[0] - dso.grab_world[0];
+                            let dv = cur[1] - dso.grab_world[1];
+                            let delta = proj.unproject([du, dv], [0.0, 0.0, 0.0]);
+                            dso.cur_pos = [
+                                dso.start_pos[0] + delta[0],
+                                dso.start_pos[1] + delta[1],
+                                dso.start_pos[2] + delta[2],
+                            ];
+                            action = Some(PlanAction::MoveSceneObject {
+                                uid: dso.uid.clone(),
+                                position: dso.cur_pos,
+                                commit: false,
+                            });
+                            state.dragging_scene_object = Some(dso);
+                        }
                     } else if let Some((start, _)) = state.marquee {
                         if let Some(pos) = response.interact_pointer_pos() {
                             state.marquee = Some((start, pos));
@@ -957,6 +1013,12 @@ pub fn show_plan_2d(
                         action = Some(PlanAction::MoveAnnotation {
                             uid: da.uid,
                             points: da.cur_points,
+                            commit: true,
+                        });
+                    } else if let Some(dso) = state.dragging_scene_object.take() {
+                        action = Some(PlanAction::MoveSceneObject {
+                            uid: dso.uid,
+                            position: dso.cur_pos,
                             commit: true,
                         });
                     } else if let Some((a, b)) = state.marquee.take() {
@@ -1067,6 +1129,17 @@ pub fn show_plan_2d(
                                                     uid: Some(
                                                         interactive_annotations[aidx].uid.clone(),
                                                     ),
+                                                });
+                                            } else if let Some(suid) = pick_scene_object_at(
+                                                pos,
+                                                camera,
+                                                rect,
+                                                &interactive_scene_objects,
+                                                scene_assets,
+                                                proj,
+                                            ) {
+                                                action = Some(PlanAction::SelectSceneObject {
+                                                    uid: Some(suid),
                                                 });
                                             } else {
                                                 action = Some(PlanAction::ClearSelection);
@@ -1606,12 +1679,14 @@ pub fn show_plan_2d(
         patch,
         resolved,
         scenery,
+        scene_assets,
         fixture_models,
         model_quality,
         selected_pipe,
         selected_drapery,
         selected_focus_point,
         selected_annotation,
+        selected_scene_object,
         underlay_tex,
         dxf_gpu_cache,
         selected_fixtures,

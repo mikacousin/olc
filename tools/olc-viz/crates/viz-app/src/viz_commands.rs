@@ -12,6 +12,58 @@ impl VizApp {
         self.fp_synced_uid = None;
         self.selected_annotation_uid = None;
         self.ann_synced_uid = None;
+        self.selected_scene_object_uid = None;
+        self.scene_obj_synced_uid = None;
+    }
+
+    pub(crate) fn open_scene_model_picker(&mut self) {
+        if self.scene_import_pick_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.scene_import_pick_rx = Some(rx);
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .add_filter("3D Models", &["glb", "obj", "3ds", "GLB", "OBJ", "3DS"])
+                .pick_file();
+            let _ = tx.send(picked);
+        });
+    }
+
+    pub(crate) fn poll_scene_model_picker(&mut self) {
+        if let Some(rx) = &self.scene_import_pick_rx {
+            if let Ok(opt) = rx.try_recv() {
+                self.scene_import_pick_rx = None;
+                if let Some(path) = opt {
+                    self.source.send_command(VizCommand::ImportSceneModel {
+                        path: path.to_string_lossy().to_string(),
+                        position: [0.0, 0.0, 0.0],
+                    });
+                }
+            }
+        }
+    }
+
+    pub(crate) fn send_scene_object_create(
+        &mut self,
+        name: &str,
+        kind: &str,
+        primitive: &str,
+        size: [f32; 3],
+        color: [f32; 3],
+    ) {
+        self.source.send_command(VizCommand::CreateSceneObject {
+            name: name.to_string(),
+            kind: kind.to_string(),
+            primitive: primitive.to_string(),
+            asset_id: String::new(),
+            position: [0.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+            size,
+            color,
+            layer: String::new(),
+        });
     }
 
     pub(crate) fn send_fixture_focus_link(

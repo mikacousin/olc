@@ -65,6 +65,9 @@ class ParsedData:
             "show_metadata": {},
             "stage": {},
             "scenery": [],
+            "scene_objects": [],
+            "scene_assets": {},
+            "scene_assets_bin": "",
             "plot_fixtures": [],
             "sequences": {1: {"label": "", "mode": "normal", "steps": {}, "cues": {}}},
             "groups": {},
@@ -609,6 +612,49 @@ class ParsedData:
         scenery = self.data.get("scenery")
         if isinstance(scenery, list) and scenery:
             self.lightshow.scenery = list(scenery)
+
+    def import_scene_objects(self) -> None:
+        """Load instanced ``SceneAsset``s and ``SceneObject``s into ``lightshow``."""
+        from olc.show.scene import (  # pylint: disable=import-outside-toplevel
+            SceneAsset,
+            SceneObject,
+            decode_scene_assets_b64,
+            legacy_scenery_to_scene_objects,
+        )
+
+        raw_objs = self.data.get("scene_objects")
+        raw_assets = self.data.get("scene_assets")
+        raw_bin = self.data.get("scene_assets_bin")
+
+        assets: dict[str, SceneAsset] = {}
+        if isinstance(raw_bin, str) and raw_bin:
+            assets.update(decode_scene_assets_b64(raw_bin))
+        if isinstance(raw_assets, dict):
+            for aid, item in raw_assets.items():
+                if isinstance(item, SceneAsset):
+                    assets[str(aid)] = item
+                elif isinstance(item, dict):
+                    assets[str(aid)] = SceneAsset.from_dict(item)
+
+        objects: list[SceneObject] = []
+        if isinstance(raw_objs, list) and raw_objs:
+            for item in raw_objs:
+                if isinstance(item, SceneObject):
+                    objects.append(item)
+                elif isinstance(item, dict):
+                    objects.append(SceneObject.from_dict(item))
+        elif not objects:
+            legacy = self.data.get("scenery")
+            if isinstance(legacy, list) and legacy:
+                assets, objects = legacy_scenery_to_scene_objects(legacy)
+                self.lightshow.scenery = []
+
+        if objects:
+            used_ids = {o.asset_id for o in objects if o.asset_id}
+            self.lightshow.scene_assets = {
+                aid: a for aid, a in assets.items() if aid in used_ids
+            }
+            self.lightshow.scene_objects = objects
 
     def import_plot_fixtures(self) -> None:
         """Load plot-only fixtures (without console channels) into lightshow."""

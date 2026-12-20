@@ -376,6 +376,82 @@ impl VizApp {
                         self.drapery_synced_uid = None;
                     }
                 }
+                ui.separator();
+                let so_title = format!("Scene Objects ({})", patch.scene_objects.len());
+                egui::CollapsingHeader::new(so_title)
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        if patch.scene_objects.is_empty() {
+                            ui.label(
+                                egui::RichText::new("No scene objects. Use + Add Scene in toolbar.")
+                                    .small()
+                                    .weak(),
+                            );
+                        } else {
+                            let mut toggle_vis: Option<viz_core::SceneObject> = None;
+                            let mut toggle_lock: Option<viz_core::SceneObject> = None;
+                            let mut sel_so: Option<String> = None;
+                            egui::ScrollArea::vertical()
+                                .id_salt("nav_scene_objects_scroll")
+                                .max_height(260.0)
+                                .show(ui, |ui| {
+                                    for obj in &patch.scene_objects {
+                                        let is_sel = self.selected_scene_object_uid.as_deref()
+                                            == Some(obj.uid.as_str());
+                                        ui.horizontal(|ui| {
+                                            let vis_lbl = if obj.visible { "👁" } else { "·" };
+                                            if ui
+                                                .small_button(vis_lbl)
+                                                .on_hover_text("Toggle visibility")
+                                                .clicked()
+                                            {
+                                                let mut u = obj.clone();
+                                                u.visible = !u.visible;
+                                                toggle_vis = Some(u);
+                                            }
+                                            let lock_lbl = if obj.locked { "🔒" } else { "🔓" };
+                                            if ui
+                                                .small_button(lock_lbl)
+                                                .on_hover_text("Toggle lock")
+                                                .clicked()
+                                            {
+                                                let mut u = obj.clone();
+                                                u.locked = !u.locked;
+                                                toggle_lock = Some(u);
+                                            }
+                                            let badge = format!("[{}]", &obj.kind[..obj.kind.len().min(4)]);
+                                            let label = format!("{} {}", badge, obj.name);
+                                            if ui.selectable_label(is_sel, label).clicked() {
+                                                sel_so = Some(obj.uid.clone());
+                                            }
+                                        });
+                                    }
+                                });
+                            if let Some(suid) = sel_so {
+                                self.selected_fixtures.clear();
+                                self.clear_object_selection();
+                                self.selected_scene_object_uid = Some(suid);
+                            }
+                            for updated in toggle_vis.into_iter().chain(toggle_lock.into_iter()) {
+                                self.source.apply_scene_object_local(updated.clone());
+                                self.source.send_command(VizCommand::UpdateSceneObject {
+                                    uid: updated.uid,
+                                    name: None,
+                                    kind: None,
+                                    position: None,
+                                    rotation: None,
+                                    scale: None,
+                                    size: None,
+                                    color: None,
+                                    material: None,
+                                    layer: None,
+                                    visible: Some(updated.visible),
+                                    locked: Some(updated.locked),
+                                    commit: true,
+                                });
+                            }
+                        }
+                    });
             }
             NavTab::FocusPoints => {
                 ui.horizontal(|ui| {

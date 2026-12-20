@@ -33,7 +33,8 @@ from __future__ import annotations
 
 import json
 import threading
-from typing import Any, Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from typing import Any
 
 SNAPSHOT_REQUEST = b"patch"
 VIRTUAL_VIZ_UNIVERSE_BASE = 60001
@@ -386,6 +387,8 @@ def build_snapshot(
     annotations: Iterable[Any] = (),
     plan_layers: Iterable[Any] = (),
     plan_underlay: object = None,
+    scene_objects: Iterable[Any] = (),
+    scene_assets: Mapping[str, Any] | None = None,
 ) -> bytes:
     """Serialize patched and virtual-preview devices into snapshot JSON (UTF-8)."""
     dev_list = list(devices)
@@ -445,6 +448,18 @@ def build_snapshot(
     cat_rows = [_catalog_row(fdef) for fdef in catalog]
     if cat_rows:
         payload["catalog"] = cat_rows
+    scene_rows = [
+        o.to_dict() if hasattr(o, "to_dict") else dict(o) for o in scene_objects
+    ]
+    if scene_rows:
+        payload["scene_objects"] = scene_rows
+    if scene_assets:
+        from olc.show.scene import (  # pylint: disable=import-outside-toplevel
+            compute_scene_assets_hash,
+        )
+
+        payload["scene_assets_count"] = len(scene_assets)
+        payload["scene_assets_hash"] = compute_scene_assets_hash(scene_assets)
     return json.dumps(payload).encode("utf-8")
 
 
@@ -504,6 +519,8 @@ class PatchSnapshotServer:
         annotations: Iterable[Any] = (),
         plan_layers: Iterable[Any] = (),
         plan_underlay: object = None,
+        scene_objects: Iterable[Any] = (),
+        scene_assets: Mapping[str, Any] | None = None,
     ) -> int:
         """Rebuild the snapshot from current devices and stage; return version."""
         dev_list = list(devices)
@@ -533,6 +550,8 @@ class PatchSnapshotServer:
                 annotations=annotations,
                 plan_layers=plan_layers,
                 plan_underlay=plan_underlay,
+                scene_objects=scene_objects,
+                scene_assets=scene_assets,
             ),
         )
         return version

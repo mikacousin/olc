@@ -4,7 +4,9 @@ use super::*;
 
 impl VizApp {
     pub(crate) fn stage_3d(&mut self, ui: &mut egui::Ui) {
+        self.poll_scene_model_picker();
         let patch = self.source.patch();
+        let scene_assets = self.source.scene_assets();
         let mut stage = patch.stage.clone();
         stage.fog_density = self.local_fog;
         stage.enabled = self.local_stage_enabled;
@@ -152,6 +154,71 @@ impl VizApp {
             best.map(|(uid, _)| uid)
         };
 
+        let pick_3d_scene_object = |pos: egui::Pos2| -> Option<String> {
+            let (orig, dir) = self.camera.screen_ray(pos, rect)?;
+            let mut best: Option<(String, f32)> = None;
+            for obj in &patch.scene_objects {
+                if !obj.visible || obj.locked {
+                    continue;
+                }
+                let ls = patch.resolve_layer(
+                    obj.effective_layer(),
+                    &self.plan_settings.active_layer,
+                    self.plan_settings.layer_options,
+                );
+                if !ls.visible || !ls.interactive {
+                    continue;
+                }
+                let Some(mesh) = obj.materialize_world_mesh(scene_assets.get(&obj.asset_id)) else {
+                    continue;
+                };
+                if mesh.vertices.is_empty() {
+                    continue;
+                }
+                let mut bmin = [f32::INFINITY; 3];
+                let mut bmax = [f32::NEG_INFINITY; 3];
+                for v in &mesh.vertices {
+                    for k in 0..3 {
+                        bmin[k] = bmin[k].min(v[k]);
+                        bmax[k] = bmax[k].max(v[k]);
+                    }
+                }
+                let Some(t_aabb) = ray_aabb_hit(orig, dir, bmin, bmax) else {
+                    continue;
+                };
+                if best.as_ref().is_some_and(|(_, bt)| t_aabb >= *bt) {
+                    continue;
+                }
+                let mut hit_t = None;
+                if mesh.indices.len() >= 3 && mesh.indices.len() <= 60_000 {
+                    for tri in mesh.indices.chunks_exact(3) {
+                        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                        if i0 < mesh.vertices.len() && i1 < mesh.vertices.len() && i2 < mesh.vertices.len() {
+                            if let Some(t) = ray_triangle_hit(
+                                orig,
+                                dir,
+                                mesh.vertices[i0],
+                                mesh.vertices[i1],
+                                mesh.vertices[i2],
+                            ) {
+                                if hit_t.is_none_or(|bt| t < bt) {
+                                    hit_t = Some(t);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    hit_t = Some(t_aabb);
+                }
+                if let Some(t) = hit_t {
+                    if best.as_ref().is_none_or(|(_, bt)| t < *bt) {
+                        best = Some((obj.uid.clone(), t));
+                    }
+                }
+            }
+            best.map(|(uid, _)| uid)
+        };
+
         if !focus_selected.is_empty() {
             let mode_3d = match self.plan_state.focus_mode {
                 FocusMode::Parallel => FocusMode::Parallel,
@@ -227,6 +294,11 @@ impl VizApp {
                         } else {
                             None
                         };
+                        let picked_scene = if picked.is_none() && picked_pipe.is_none() && picked_drap.is_none() {
+                            pick_3d_scene_object(pos)
+                        } else {
+                            None
+                        };
                         self.selected_fixtures.clear();
                         self.clear_object_selection();
                         if let Some(id) = picked {
@@ -235,11 +307,82 @@ impl VizApp {
                             self.selected_pipe_uid = Some(puid);
                         } else if let Some(duid) = picked_drap {
                             self.selected_drapery_uid = Some(duid);
+                        } else if let Some(suid) = picked_scene {
+                            self.selected_scene_object_uid = Some(suid);
                         }
                     }
                 }
             }
-            if response.dragged_by(egui::PointerButton::Primary) {
+            if !ui.ctx().egui_wants_keyboard_input()
+                && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
+            {
+                if let Some(suid) = self.selected_scene_object_uid.clone() {
+                    if patch.scene_objects.iter().any(|o| o.uid == suid && !o.locked) {
+                        self.source.apply_scene_object_delete_local(&suid);
+                        self.source.send_command(VizCommand::DeleteSceneObject { uid: suid });
+                        self.selected_scene_object_uid = None;
+                        self.scene_obj_synced_uid = None;
+                    }
+                }
+            }
+            let alt_held = ui.input(|i| i.modifiers.alt);
+            if alt_held && response.dragged_by(egui::PointerButton::Primary) {
+                if let (Some(suid), Some(pos)) = (
+                    self.selected_scene_object_uid.clone(),
+                    response.interact_pointer_pos(),
+                ) {
+                    if let Some(mut obj) = patch.scene_objects.iter().find(|o| o.uid == suid && !o.locked).cloned() {
+                        if let Some((orig, dir)) = self.camera.screen_ray(pos, rect) {
+                            if let Some(hit) = ray_plane_z(orig, dir, obj.position[2]) {
+                                obj.position[0] = hit[0];
+                                obj.position[1] = hit[1];
+                                self.source.apply_scene_object_local(obj.clone());
+                                self.send_throttled(
+                                    VizCommand::UpdateSceneObject {
+                                        uid: obj.uid,
+                                        name: None,
+                                        kind: None,
+                                        position: Some(obj.position),
+                                        rotation: None,
+                                        scale: None,
+                                        size: None,
+                                        color: None,
+                                        material: None,
+                                        layer: None,
+                                        visible: None,
+                                        locked: None,
+                                        commit: false,
+                                    },
+                                    false,
+                                );
+                            }
+                        }
+                    }
+                }
+            } else if alt_held && response.drag_stopped_by(egui::PointerButton::Primary) {
+                if let Some(suid) = self.selected_scene_object_uid.clone() {
+                    if let Some(obj) = patch.scene_objects.iter().find(|o| o.uid == suid && !o.locked) {
+                        self.send_throttled(
+                            VizCommand::UpdateSceneObject {
+                                uid: obj.uid.clone(),
+                                name: None,
+                                kind: None,
+                                position: Some(obj.position),
+                                rotation: None,
+                                scale: None,
+                                size: None,
+                                color: None,
+                                material: None,
+                                layer: None,
+                                visible: None,
+                                locked: None,
+                                commit: true,
+                            },
+                            true,
+                        );
+                    }
+                }
+            } else if response.dragged_by(egui::PointerButton::Primary) {
                 let d = response.drag_delta();
                 if ui.input(|i| i.modifiers.shift) {
                     self.camera.pan([d.x, d.y]);
@@ -332,7 +475,25 @@ impl VizApp {
         } else {
             Vec::new()
         };
-        let filtered_scenery = if !include_mvr && visible_draperies.is_empty() {
+        let visible_scene_objects: Vec<&viz_core::SceneObject> = if include_mvr {
+            patch
+                .scene_objects
+                .iter()
+                .filter(|obj| {
+                    obj.visible
+                        && patch
+                            .resolve_layer(
+                                obj.effective_layer(),
+                                &self.plan_settings.active_layer,
+                                self.plan_settings.layer_options,
+                            )
+                            .visible
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let filtered_scenery = if !include_mvr && visible_draperies.is_empty() && visible_scene_objects.is_empty() {
             let empty_key = 0u64;
             match &self.scenery_3d_cache {
                 Some((k, cached)) if *k == empty_key => Arc::clone(cached),
@@ -386,7 +547,22 @@ impl VizApp {
                 d.color.hash(&mut h);
                 d.opacity.to_bits().hash(&mut h);
             }
-            if all_mvr_visible && visible_draperies.is_empty() {
+            self.source.scene_assets_hash().hash(&mut h);
+            visible_scene_objects.len().hash(&mut h);
+            for obj in &visible_scene_objects {
+                obj.uid.hash(&mut h);
+                obj.primitive.hash(&mut h);
+                obj.asset_id.hash(&mut h);
+                for f in obj.position.iter().chain(obj.rotation.iter()).chain(obj.scale.iter()).chain(obj.size.iter()).chain(obj.color.iter()) {
+                    f.to_bits().hash(&mut h);
+                }
+                if let Some(ref mat) = obj.material {
+                    mat.opacity.to_bits().hash(&mut h);
+                    mat.roughness.to_bits().hash(&mut h);
+                    mat.metallic.to_bits().hash(&mut h);
+                }
+            }
+            if all_mvr_visible && visible_draperies.is_empty() && visible_scene_objects.is_empty() {
                 self.scenery_3d_cache = None;
                 raw_scenery
             } else {
@@ -415,6 +591,11 @@ impl VizApp {
                         };
                         for d in &visible_draperies {
                             kept.push(viz_render::mesh::build_drapery_mesh(d));
+                        }
+                        for obj in &visible_scene_objects {
+                            if let Some(mesh) = obj.materialize_world_mesh(scene_assets.get(&obj.asset_id)) {
+                                kept.push(mesh);
+                            }
                         }
                         let arc = Arc::new(kept);
                         self.scenery_3d_cache = Some((key, Arc::clone(&arc)));
@@ -526,6 +707,41 @@ impl VizApp {
                 }
             }
         }
+        if let Some(ref sel_so_uid) = self.selected_scene_object_uid {
+            if let Some(obj) = patch.scene_objects.iter().find(|o| &o.uid == sel_so_uid) {
+                let corners = scene_object_world_bbox_corners(obj, scene_assets.get(&obj.asset_id));
+                let proj: Vec<Option<egui::Pos2>> = corners
+                    .iter()
+                    .map(|&c| project_world_to_screen(vp, c, rect))
+                    .collect();
+                const EDGES: [(usize, usize); 12] = [
+                    (0, 1), (1, 2), (2, 3), (3, 0),
+                    (4, 5), (5, 6), (6, 7), (7, 4),
+                    (0, 4), (1, 5), (2, 6), (3, 7),
+                ];
+                let stroke = egui::Stroke::new(2.0, sel_col);
+                for (a, b) in EDGES {
+                    if let (Some(pa), Some(pb)) = (proj[a], proj[b]) {
+                        painter.line_segment([pa, pb], stroke);
+                    }
+                }
+                let top_mid = [
+                    0.25 * (corners[4][0] + corners[5][0] + corners[6][0] + corners[7][0]),
+                    0.25 * (corners[4][1] + corners[5][1] + corners[6][1] + corners[7][1]),
+                    corners[4..=7].iter().map(|c| c[2]).fold(f32::NEG_INFINITY, f32::max) + 0.15,
+                ];
+                if let Some(sp) = project_world_to_screen(vp, top_mid, rect) {
+                    let lbl = if obj.name.is_empty() { obj.kind.as_str() } else { obj.name.as_str() };
+                    painter.text(
+                        sp,
+                        egui::Align2::CENTER_BOTTOM,
+                        lbl,
+                        egui::FontId::proportional(11.5),
+                        sel_col,
+                    );
+                }
+            }
+        }
         if self.show_labels {
             for f in resolved.iter() {
                 let pos = [f.position[0], f.position[1], f.position[2] + 0.35];
@@ -614,6 +830,7 @@ impl VizApp {
     }
 
     pub(crate) fn plan_2d(&mut self, ui: &mut egui::Ui) {
+        self.poll_scene_model_picker();
         self.plan_settings.page_paper = self.export_paper;
         self.plan_settings.page_scale_denom = match self.export_scale {
             ExportScale::Auto => None,
@@ -692,7 +909,45 @@ impl VizApp {
                 .map(|(w, h)| (t.id(), [w, h]))
         });
         let underlay_dxf = self.underlay_rt.dxf_plan();
-        let scenery = self.source.scenery();
+        let raw_scenery = self.source.scenery();
+        let scene_assets = self.source.scene_assets();
+        let scenery = if patch.scene_objects.is_empty() {
+            raw_scenery
+        } else {
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            (Arc::as_ptr(&raw_scenery) as usize).hash(&mut h);
+            raw_scenery.len().hash(&mut h);
+            self.source.scene_assets_hash().hash(&mut h);
+            patch.scene_objects.len().hash(&mut h);
+            for obj in &patch.scene_objects {
+                obj.uid.hash(&mut h);
+                obj.visible.hash(&mut h);
+                obj.primitive.hash(&mut h);
+                obj.asset_id.hash(&mut h);
+                for f in obj.position.iter().chain(obj.rotation.iter()).chain(obj.scale.iter()).chain(obj.size.iter()).chain(obj.color.iter()) {
+                    f.to_bits().hash(&mut h);
+                }
+            }
+            let key = h.finish().max(1);
+            match &self.scenery_2d_cache {
+                Some((k, cached)) if *k == key => Arc::clone(cached),
+                _ => {
+                    let mut combined = (*raw_scenery).clone();
+                    for obj in &patch.scene_objects {
+                        if obj.visible {
+                            if let Some(mesh) = obj.materialize_world_mesh(scene_assets.get(&obj.asset_id)) {
+                                combined.push(mesh);
+                            }
+                        }
+                    }
+                    let arc = Arc::new(combined);
+                    self.scenery_2d_cache = Some((key, Arc::clone(&arc)));
+                    arc
+                }
+            }
+        };
         let fixture_models = self.source.fixture_models();
         let resolved = if self.plan_settings.show_live_fill {
             evaluate_fixtures(
@@ -715,6 +970,7 @@ impl VizApp {
             &patch,
             &resolved,
             &scenery,
+            &scene_assets,
             &fixture_models,
             self.model_quality,
             insert_entry,
@@ -722,6 +978,7 @@ impl VizApp {
             self.selected_drapery_uid.as_deref(),
             self.selected_focus_point_uid.as_deref(),
             self.selected_annotation_uid.as_deref(),
+            self.selected_scene_object_uid.as_deref(),
             underlay_tex,
             underlay_dxf,
             dxf_gpu_cache,
@@ -1010,6 +1267,46 @@ impl VizApp {
                         .send_command(VizCommand::FocusPointDelete { uid });
                     self.selected_focus_point_uid = None;
                     self.fp_synced_uid = None;
+                }
+                PlanAction::SelectSceneObject { uid } => {
+                    self.clear_object_selection();
+                    self.selected_scene_object_uid = uid;
+                }
+                PlanAction::MoveSceneObject {
+                    uid,
+                    position,
+                    commit,
+                } => {
+                    self.selected_scene_object_uid = Some(uid.clone());
+                    if let Some(mut obj) = patch.scene_objects.iter().find(|o| o.uid == uid).cloned() {
+                        obj.position = position;
+                        self.source.apply_scene_object_local(obj);
+                    }
+                    self.send_throttled(
+                        VizCommand::UpdateSceneObject {
+                            uid,
+                            name: None,
+                            kind: None,
+                            position: Some(position),
+                            rotation: None,
+                            scale: None,
+                            size: None,
+                            color: None,
+                            material: None,
+                            layer: None,
+                            visible: None,
+                            locked: None,
+                            commit,
+                        },
+                        commit,
+                    );
+                }
+                PlanAction::DeleteSceneObject { uid } => {
+                    self.source.apply_scene_object_delete_local(&uid);
+                    self.source
+                        .send_command(VizCommand::DeleteSceneObject { uid });
+                    self.selected_scene_object_uid = None;
+                    self.scene_obj_synced_uid = None;
                 }
                 PlanAction::LinkFixturesToFocusPoint {
                     fixture_ids,
@@ -1310,6 +1607,108 @@ fn ray_vertical_panel_hit(
     } else {
         None
     }
+}
+
+pub(crate) fn scene_object_world_bbox_corners(
+    obj: &viz_core::SceneObject,
+    asset: Option<&viz_core::SceneAsset>,
+) -> [[f32; 3]; 8] {
+    let (min_l, max_l) = if !obj.primitive.is_empty() {
+        let sx = obj.size[0].max(0.05) * 0.5;
+        let sy = obj.size[1].max(0.05) * 0.5;
+        let sz = obj.size[2].max(0.05);
+        ([-sx, -sy, 0.0], [sx, sy, sz])
+    } else if let Some(a) = asset.filter(|a| !a.vertices.is_empty()) {
+        let mut mn = [f32::INFINITY; 3];
+        let mut mx = [f32::NEG_INFINITY; 3];
+        for v in &a.vertices {
+            for k in 0..3 {
+                mn[k] = mn[k].min(v[k]);
+                mx[k] = mx[k].max(v[k]);
+            }
+        }
+        (mn, mx)
+    } else {
+        ([-0.5, -0.5, 0.0], [0.5, 0.5, 1.0])
+    };
+    let mat = obj.world_matrix();
+    let local = [
+        [min_l[0], min_l[1], min_l[2]],
+        [max_l[0], min_l[1], min_l[2]],
+        [max_l[0], max_l[1], min_l[2]],
+        [min_l[0], max_l[1], min_l[2]],
+        [min_l[0], min_l[1], max_l[2]],
+        [max_l[0], min_l[1], max_l[2]],
+        [max_l[0], max_l[1], max_l[2]],
+        [min_l[0], max_l[1], max_l[2]],
+    ];
+    let mut out = [[0.0; 3]; 8];
+    for (i, p) in local.iter().enumerate() {
+        out[i] = viz_core::SceneObject::transform_point_mat(&mat, *p);
+    }
+    out
+}
+
+fn ray_aabb_hit(orig: [f32; 3], dir: [f32; 3], bmin: [f32; 3], bmax: [f32; 3]) -> Option<f32> {
+    let mut tmin = 0.05f32;
+    let mut tmax = f32::INFINITY;
+    for k in 0..3 {
+        if dir[k].abs() < 1e-6 {
+            if orig[k] < bmin[k] || orig[k] > bmax[k] {
+                return None;
+            }
+        } else {
+            let inv = 1.0 / dir[k];
+            let mut t1 = (bmin[k] - orig[k]) * inv;
+            let mut t2 = (bmax[k] - orig[k]) * inv;
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            tmin = tmin.max(t1);
+            tmax = tmax.min(t2);
+            if tmin > tmax {
+                return None;
+            }
+        }
+    }
+    Some(tmin)
+}
+
+fn ray_triangle_hit(
+    orig: [f32; 3],
+    dir: [f32; 3],
+    v0: [f32; 3],
+    v1: [f32; 3],
+    v2: [f32; 3],
+) -> Option<f32> {
+    let e1 = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
+    let e2 = [v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]];
+    let h = [
+        dir[1] * e2[2] - dir[2] * e2[1],
+        dir[2] * e2[0] - dir[0] * e2[2],
+        dir[0] * e2[1] - dir[1] * e2[0],
+    ];
+    let a = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
+    if a.abs() < 1e-6 {
+        return None;
+    }
+    let f = 1.0 / a;
+    let s = [orig[0] - v0[0], orig[1] - v0[1], orig[2] - v0[2]];
+    let u = f * (s[0] * h[0] + s[1] * h[1] + s[2] * h[2]);
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = [
+        s[1] * e1[2] - s[2] * e1[1],
+        s[2] * e1[0] - s[0] * e1[2],
+        s[0] * e1[1] - s[1] * e1[0],
+    ];
+    let v = f * (dir[0] * q[0] + dir[1] * q[1] + dir[2] * q[2]);
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = f * (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]);
+    (t > 0.05).then_some(t)
 }
 
 #[cfg(test)]

@@ -268,6 +268,7 @@ class ImportFile:
         self._maybe_disable_duplicate_stage()
         self.data.import_stage()
         self.data.import_scenery()
+        self.data.import_scene_objects()
         self.data.import_plot_fixtures()
         self.data.import_lighting_pipes()
         self.data.import_draperies()

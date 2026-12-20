@@ -221,6 +221,13 @@ from olc.actions.playback import (
     SequencePlusAction,
 )
 from olc.actions.plot import PLOT_ACTION_CLASSES
+from olc.actions.scene import (
+    SceneCreateAction,
+    SceneDeleteAction,
+    SceneDuplicateAction,
+    SceneImportModelAction,
+    SceneUpdateAction,
+)
 from olc.actions.sequence import (
     SequenceAssertAction,
     SequenceDeleteAction,
@@ -426,6 +433,11 @@ def register_all_actions(registry: ActionRegistry) -> None:
         AddressParkAction,
         AddressUnparkAction,
         ParkUnparkAllAction,
+        SceneCreateAction,
+        SceneUpdateAction,
+        SceneDeleteAction,
+        SceneDuplicateAction,
+        SceneImportModelAction,
         ShowNewAction,
         ShowResetUserLevelsAction,
         ShowOpenAction,

@@ -55,6 +55,8 @@ class OlcParser(ReadFile):
         self.data["patch_meta"] = contents.get("patch_meta") or {}
         self.data["show_metadata"] = contents.get("show_metadata") or {}
         self.data["stage"] = contents.get("stage") or {}
+        self.data["scene_objects"] = contents.get("scene_objects") or []
+        self.data["scene_assets_bin"] = contents.get("scene_assets_bin") or ""
         self.data["plot_fixtures"] = contents.get("plot_fixtures") or []
         self.data["lighting_pipes"] = contents.get("lighting_pipes") or []
         self.data["draperies"] = contents.get("draperies") or []

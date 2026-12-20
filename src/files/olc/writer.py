@@ -56,6 +56,7 @@ class OlcWriter(WriteFile):
     def export(self) -> None:
         self._show_metadata()
         self._stage()
+        self._scene()
         self._plot_fixtures()
         self._lighting_pipes()
         self._draperies()
@@ -105,6 +106,25 @@ class OlcWriter(WriteFile):
         stage = getattr(self.lightshow, "stage", None)
         if stage is not None and hasattr(stage, "to_dict"):
             self.data["stage"] = stage.to_dict()
+
+    def _scene(self) -> None:
+        from olc.show.scene import (  # pylint: disable=import-outside-toplevel
+            encode_scene_assets_b64,
+            legacy_scenery_to_scene_objects,
+        )
+
+        objs = list(getattr(self.lightshow, "scene_objects", None) or [])
+        assets = dict(getattr(self.lightshow, "scene_assets", None) or {})
+        if not objs:
+            legacy = getattr(self.lightshow, "scenery", None) or []
+            if legacy:
+                assets, objs = legacy_scenery_to_scene_objects(legacy)
+        if objs:
+            self.data["scene_objects"] = [obj.to_dict() for obj in objs]
+        used_ids = {obj.asset_id for obj in objs if obj.asset_id}
+        used_assets = {aid: a for aid, a in assets.items() if aid in used_ids}
+        if used_assets:
+            self.data["scene_assets_bin"] = encode_scene_assets_b64(used_assets)
 
     def _plot_fixtures(self) -> None:
         items = getattr(self.lightshow, "plot_fixtures", None)

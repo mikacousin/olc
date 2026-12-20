@@ -995,7 +995,11 @@ def test_working_a3d_scenery_and_glb_import(tmp_path: pathlib.Path) -> None:
 
     show = LightShow()
     ImportFile(show, esf_path, FileType.ESF3D).parse_sync()
-    assert len(show.scenery) == 2
+    assert len(show.scene_objects) == 2
+    assert len(show.scene_assets) == 1
+    assert show.scene_objects[0].position == pytest.approx([0.0, 5.0, 0.0])
+    assert show.scene_objects[1].primitive == "box"
+    assert show.scene_objects[1].kind == "truss"
 
 
 def test_eos_strobe_channel_keeps_normalized_bounds() -> None:

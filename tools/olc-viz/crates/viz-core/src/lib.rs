@@ -1125,6 +1125,393 @@ impl SceneryMesh {
     }
 }
 
+/// Reusable local-space 3D mesh asset referenced by one or more `SceneObject`s.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SceneAsset {
+    #[serde(default)]
+    pub asset_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_scenery_color")]
+    pub default_color: [f32; 3],
+    #[serde(default)]
+    pub default_material: Option<SceneryMaterial>,
+    #[serde(default)]
+    pub vertices: Vec<[f32; 3]>,
+    #[serde(default)]
+    pub normals: Vec<[f32; 3]>,
+    #[serde(default)]
+    pub indices: Vec<u32>,
+}
+
+fn default_scale_one() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Editable 3D stage object (parametric primitive or instanced `SceneAsset`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SceneObject {
+    #[serde(default)]
+    pub uid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub primitive: String,
+    #[serde(default)]
+    pub asset_id: String,
+    #[serde(default)]
+    pub position: [f32; 3],
+    #[serde(default)]
+    pub rotation: [f32; 3],
+    #[serde(default = "default_scale_one")]
+    pub scale: [f32; 3],
+    #[serde(default = "default_scale_one")]
+    pub size: [f32; 3],
+    #[serde(default = "default_scenery_color")]
+    pub color: [f32; 3],
+    #[serde(default)]
+    pub material: Option<SceneryMaterial>,
+    #[serde(default)]
+    pub layer: String,
+    #[serde(default)]
+    pub group_id: String,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    #[serde(default)]
+    pub locked: bool,
+}
+
+impl Default for SceneObject {
+    fn default() -> Self {
+        Self {
+            uid: String::new(),
+            name: "Object".to_string(),
+            kind: "prop".to_string(),
+            primitive: String::new(),
+            asset_id: String::new(),
+            position: [0.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+            size: [1.0, 1.0, 1.0],
+            color: default_scenery_color(),
+            material: None,
+            layer: String::new(),
+            group_id: String::new(),
+            visible: true,
+            locked: false,
+        }
+    }
+}
+
+impl SceneObject {
+    /// Effective plan layer ID (defaults to `"scenery"`).
+    #[inline]
+    pub fn effective_layer(&self) -> &str {
+        if self.layer.is_empty() {
+            LAYER_SCENERY
+        } else {
+            &self.layer
+        }
+    }
+
+    /// Column-major 4x4 world transform `T(pos) * Rz(rot.z) * Ry(rot.y) * Rx(rot.x) * S(scale)`.
+    pub fn world_matrix(&self) -> [[f32; 4]; 4] {
+        let (sx_r, cx_r) = self.rotation[0].to_radians().sin_cos();
+        let (sy_r, cy_r) = self.rotation[1].to_radians().sin_cos();
+        let (sz_r, cz_r) = self.rotation[2].to_radians().sin_cos();
+        let r00 = cz_r * cy_r;
+        let r10 = sz_r * cy_r;
+        let r20 = -sy_r;
+        let r01 = cz_r * sy_r * sx_r - sz_r * cx_r;
+        let r11 = sz_r * sy_r * sx_r + cz_r * cx_r;
+        let r21 = cy_r * sx_r;
+        let r02 = cz_r * sy_r * cx_r + sz_r * sx_r;
+        let r12 = sz_r * sy_r * cx_r - cz_r * sx_r;
+        let r22 = cy_r * cx_r;
+        let [sx, sy, sz] = self.scale;
+        [
+            [r00 * sx, r10 * sx, r20 * sx, 0.0],
+            [r01 * sy, r11 * sy, r21 * sy, 0.0],
+            [r02 * sz, r12 * sz, r22 * sz, 0.0],
+            [self.position[0], self.position[1], self.position[2], 1.0],
+        ]
+    }
+
+    #[inline]
+    pub fn transform_point_mat(m: &[[f32; 4]; 4], p: [f32; 3]) -> [f32; 3] {
+        [
+            m[0][0] * p[0] + m[1][0] * p[1] + m[2][0] * p[2] + m[3][0],
+            m[0][1] * p[0] + m[1][1] * p[1] + m[2][1] * p[2] + m[3][1],
+            m[0][2] * p[0] + m[1][2] * p[1] + m[2][2] * p[2] + m[3][2],
+        ]
+    }
+
+    #[inline]
+    pub fn transform_normal_mat(m: &[[f32; 4]; 4], n: [f32; 3]) -> [f32; 3] {
+        let nx = m[0][0] * n[0] + m[1][0] * n[1] + m[2][0] * n[2];
+        let ny = m[0][1] * n[0] + m[1][1] * n[1] + m[2][1] * n[2];
+        let nz = m[0][2] * n[0] + m[1][2] * n[1] + m[2][2] * n[2];
+        let mag = (nx * nx + ny * ny + nz * nz).sqrt();
+        if mag > 1e-6 {
+            [nx / mag, ny / mag, nz / mag]
+        } else {
+            [0.0, 0.0, 1.0]
+        }
+    }
+
+    /// Generate a local-space mesh (centered XY, base at Z=0) for parametric primitives.
+    pub fn build_primitive_mesh(&self) -> Option<SceneryMesh> {
+        if self.primitive.is_empty() {
+            return None;
+        }
+        let w = self.size[0].max(0.02);
+        let d = self.size[1].max(0.02);
+        let h = self.size[2].max(0.02);
+        let mut verts: Vec<[f32; 3]> = Vec::new();
+        let mut norms: Vec<[f32; 3]> = Vec::new();
+        let mut idx: Vec<u32> = Vec::new();
+
+        fn push_box(
+            verts: &mut Vec<[f32; 3]>,
+            norms: &mut Vec<[f32; 3]>,
+            idx: &mut Vec<u32>,
+            cx: f32,
+            cy: f32,
+            z0: f32,
+            bw: f32,
+            bd: f32,
+            bh: f32,
+        ) {
+            let hx = bw * 0.5;
+            let hy = bd * 0.5;
+            let x0 = cx - hx;
+            let x1 = cx + hx;
+            let y0 = cy - hy;
+            let y1 = cy + hy;
+            let z1 = z0 + bh;
+            let faces: [([[f32; 3]; 4], [f32; 3]); 6] = [
+                ([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [0.0, 0.0, 1.0]),
+                ([[x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]], [0.0, 0.0, -1.0]),
+                ([[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]], [1.0, 0.0, 0.0]),
+                ([[x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]], [-1.0, 0.0, 0.0]),
+                ([[x1, y1, z0], [x0, y1, z0], [x0, y1, z1], [x1, y1, z1]], [0.0, 1.0, 0.0]),
+                ([[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], [0.0, -1.0, 0.0]),
+            ];
+            for (q, n) in faces {
+                let b = verts.len() as u32;
+                verts.extend_from_slice(&q);
+                norms.extend_from_slice(&[n, n, n, n]);
+                idx.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+            }
+        }
+
+        fn push_cylinder(
+            verts: &mut Vec<[f32; 3]>,
+            norms: &mut Vec<[f32; 3]>,
+            idx: &mut Vec<u32>,
+            cx: f32,
+            cy: f32,
+            z0: f32,
+            rx: f32,
+            ry: f32,
+            bh: f32,
+            segs: usize,
+        ) {
+            let z1 = z0 + bh;
+            let top_center = verts.len() as u32;
+            verts.push([cx, cy, z1]);
+            norms.push([0.0, 0.0, 1.0]);
+            for i in 0..segs {
+                let a = (i as f32) * std::f32::consts::TAU / (segs as f32);
+                verts.push([cx + rx * a.cos(), cy + ry * a.sin(), z1]);
+                norms.push([0.0, 0.0, 1.0]);
+            }
+            for i in 0..segs {
+                let n = (i + 1) % segs;
+                idx.extend_from_slice(&[top_center, top_center + 1 + i as u32, top_center + 1 + n as u32]);
+            }
+            let bot_center = verts.len() as u32;
+            verts.push([cx, cy, z0]);
+            norms.push([0.0, 0.0, -1.0]);
+            for i in 0..segs {
+                let a = (i as f32) * std::f32::consts::TAU / (segs as f32);
+                verts.push([cx + rx * a.cos(), cy + ry * a.sin(), z0]);
+                norms.push([0.0, 0.0, -1.0]);
+            }
+            for i in 0..segs {
+                let n = (i + 1) % segs;
+                idx.extend_from_slice(&[bot_center, bot_center + 1 + n as u32, bot_center + 1 + i as u32]);
+            }
+            let side_base = verts.len() as u32;
+            for i in 0..=segs {
+                let a = (i as f32) * std::f32::consts::TAU / (segs as f32);
+                let (sa, ca) = a.sin_cos();
+                let nx = ca / rx.max(1e-4);
+                let ny = sa / ry.max(1e-4);
+                let mag = nx.hypot(ny).max(1e-5);
+                let n = [nx / mag, ny / mag, 0.0];
+                verts.push([cx + rx * ca, cy + ry * sa, z0]);
+                norms.push(n);
+                verts.push([cx + rx * ca, cy + ry * sa, z1]);
+                norms.push(n);
+            }
+            for i in 0..segs {
+                let b = side_base + (i * 2) as u32;
+                idx.extend_from_slice(&[b, b + 2, b + 3, b, b + 3, b + 1]);
+            }
+        }
+
+        match self.primitive.as_str() {
+            "box" | "plane" => {
+                push_box(&mut verts, &mut norms, &mut idx, 0.0, 0.0, 0.0, w, d, h);
+            }
+            "cylinder" => {
+                push_cylinder(&mut verts, &mut norms, &mut idx, 0.0, 0.0, 0.0, w * 0.5, d * 0.5, h, 24);
+            }
+            "ramp" => {
+                let hx = w * 0.5;
+                let hy = d * 0.5;
+                // Wedge rising from y=-hy (z=0) to y=+hy (z=h)
+                let slope_n_mag = d.hypot(h).max(1e-5);
+                let slope_n = [0.0, -h / slope_n_mag, d / slope_n_mag];
+                let quads: [([[f32; 3]; 4], [f32; 3]); 3] = [
+                    ([[-hx, -hy, 0.0], [hx, -hy, 0.0], [hx, hy, h], [-hx, hy, h]], slope_n),
+                    ([[-hx, hy, 0.0], [hx, hy, 0.0], [hx, -hy, 0.0], [-hx, -hy, 0.0]], [0.0, 0.0, -1.0]),
+                    ([[hx, hy, 0.0], [-hx, hy, 0.0], [-hx, hy, h], [hx, hy, h]], [0.0, 1.0, 0.0]),
+                ];
+                for (q, n) in quads {
+                    let b = verts.len() as u32;
+                    verts.extend_from_slice(&q);
+                    norms.extend_from_slice(&[n, n, n, n]);
+                    idx.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+                }
+                let tris: [([[f32; 3]; 3], [f32; 3]); 2] = [
+                    ([[-hx, -hy, 0.0], [-hx, hy, h], [-hx, hy, 0.0]], [-1.0, 0.0, 0.0]),
+                    ([[hx, -hy, 0.0], [hx, hy, 0.0], [hx, hy, h]], [1.0, 0.0, 0.0]),
+                ];
+                for (t, n) in tris {
+                    let b = verts.len() as u32;
+                    verts.extend_from_slice(&t);
+                    norms.extend_from_slice(&[n, n, n]);
+                    idx.extend_from_slice(&[b, b + 1, b + 2]);
+                }
+            }
+            "stairs" => {
+                let n_steps = ((h / 0.20).round() as usize).clamp(2, 16);
+                let step_d = d / (n_steps as f32);
+                let step_h = h / (n_steps as f32);
+                for s in 0..n_steps {
+                    let cy = -d * 0.5 + step_d * (s as f32 + 0.5);
+                    let bh = step_h * ((s + 1) as f32);
+                    push_box(&mut verts, &mut norms, &mut idx, 0.0, cy, 0.0, w, step_d, bh);
+                }
+            }
+            "person_standing" => {
+                let s = h / 1.75;
+                // Left & right legs, torso, shoulders/arms, neck, head
+                push_box(&mut verts, &mut norms, &mut idx, -0.10 * s, 0.0, 0.0, 0.13 * s, 0.14 * s, 0.85 * s);
+                push_box(&mut verts, &mut norms, &mut idx, 0.10 * s, 0.0, 0.0, 0.13 * s, 0.14 * s, 0.85 * s);
+                push_box(&mut verts, &mut norms, &mut idx, 0.0, 0.0, 0.85 * s, 0.36 * s, 0.22 * s, 0.58 * s);
+                push_box(&mut verts, &mut norms, &mut idx, -0.24 * s, 0.0, 0.86 * s, 0.10 * s, 0.12 * s, 0.54 * s);
+                push_box(&mut verts, &mut norms, &mut idx, 0.24 * s, 0.0, 0.86 * s, 0.10 * s, 0.12 * s, 0.54 * s);
+                push_cylinder(&mut verts, &mut norms, &mut idx, 0.0, 0.0, 1.43 * s, 0.11 * s, 0.12 * s, 0.32 * s, 12);
+            }
+            "person_seated" => {
+                let s = h / 1.25;
+                push_box(&mut verts, &mut norms, &mut idx, -0.10 * s, 0.18 * s, 0.0, 0.13 * s, 0.14 * s, 0.45 * s);
+                push_box(&mut verts, &mut norms, &mut idx, 0.10 * s, 0.18 * s, 0.0, 0.13 * s, 0.14 * s, 0.45 * s);
+                push_box(&mut verts, &mut norms, &mut idx, 0.0, 0.0, 0.38 * s, 0.36 * s, 0.42 * s, 0.16 * s);
+                push_box(&mut verts, &mut norms, &mut idx, 0.0, -0.06 * s, 0.54 * s, 0.36 * s, 0.22 * s, 0.44 * s);
+                push_cylinder(&mut verts, &mut norms, &mut idx, 0.0, -0.06 * s, 0.98 * s, 0.11 * s, 0.12 * s, 0.27 * s, 12);
+            }
+            "chair" => {
+                let seat_h = h * 0.52;
+                let leg = 0.04;
+                let lx = (w * 0.5 - leg * 0.5).max(0.05);
+                let ly = (d * 0.5 - leg * 0.5).max(0.05);
+                for (sx_sign, sy_sign) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                    push_box(&mut verts, &mut norms, &mut idx, sx_sign * lx, sy_sign * ly, 0.0, leg, leg, seat_h);
+                }
+                push_box(&mut verts, &mut norms, &mut idx, 0.0, 0.0, seat_h, w, d, 0.04);
+                push_box(&mut verts, &mut norms, &mut idx, 0.0, -d * 0.5 + 0.02, seat_h + 0.04, w, 0.04, (h - seat_h - 0.04).max(0.1));
+            }
+            "table" => {
+                let top_t = 0.04;
+                let leg = 0.05;
+                let leg_h = (h - top_t).max(0.1);
+                let lx = (w * 0.5 - leg).max(0.05);
+                let ly = (d * 0.5 - leg).max(0.05);
+                for (sx_sign, sy_sign) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                    push_box(&mut verts, &mut norms, &mut idx, sx_sign * lx, sy_sign * ly, 0.0, leg, leg, leg_h);
+                }
+                push_box(&mut verts, &mut norms, &mut idx, 0.0, 0.0, leg_h, w, d, top_t);
+            }
+            _ => return None,
+        }
+
+        let mut mat = self.material.clone().unwrap_or_default();
+        mat.base_color = self.color;
+        Some(SceneryMesh {
+            name: self.name.clone(),
+            layer: self.effective_layer().to_string(),
+            color: self.color,
+            material: Some(mat),
+            vertices: verts,
+            normals: norms,
+            indices: idx,
+        })
+    }
+
+    /// Materialize a world-space `SceneryMesh` from either `build_primitive_mesh()` or `asset`.
+    pub fn materialize_world_mesh(&self, asset: Option<&SceneAsset>) -> Option<SceneryMesh> {
+        let local = if let Some(prim) = self.build_primitive_mesh() {
+            prim
+        } else if let Some(a) = asset {
+            let mut mat = self.material.clone().or_else(|| a.default_material.clone());
+            if let Some(ref mut m) = mat {
+                m.base_color = self.color;
+            }
+            SceneryMesh {
+                name: self.name.clone(),
+                layer: self.effective_layer().to_string(),
+                color: self.color,
+                material: mat,
+                vertices: a.vertices.clone(),
+                normals: a.normals.clone(),
+                indices: a.indices.clone(),
+            }
+        } else {
+            return None;
+        };
+        let m = self.world_matrix();
+        let vertices = local
+            .vertices
+            .into_iter()
+            .map(|p| Self::transform_point_mat(&m, p))
+            .collect();
+        let normals = local
+            .normals
+            .into_iter()
+            .map(|n| Self::transform_normal_mat(&m, n))
+            .collect();
+        Some(SceneryMesh {
+            name: local.name,
+            layer: self.effective_layer().to_string(),
+            color: self.color,
+            material: local.material,
+            vertices,
+            normals,
+            indices: local.indices,
+        })
+    }
+}
+
 pub const LAYER_UNDERLAY: &str = "underlay";
 pub const LAYER_STAGE: &str = "stage";
 pub const LAYER_SCENERY: &str = "scenery";
@@ -1908,6 +2295,12 @@ pub struct Patch {
     #[serde(default)]
     pub scenery_count: usize,
     #[serde(default)]
+    pub scene_objects: Vec<SceneObject>,
+    #[serde(default)]
+    pub scene_assets_count: usize,
+    #[serde(default)]
+    pub scene_assets_hash: String,
+    #[serde(default)]
     pub catalog: Vec<CatalogEntry>,
     #[serde(default)]
     pub pipes: Vec<LightingPipe>,
@@ -2466,5 +2859,37 @@ mod tests {
         .unwrap();
         assert!(!pc.is_parabolic_beamlight());
         assert_eq!(pc.parabolic_center_hole(26.0), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn scene_object_primitives_and_world_matrix() {
+        for prim in [
+            "box",
+            "cylinder",
+            "plane",
+            "ramp",
+            "stairs",
+            "person_standing",
+            "person_seated",
+            "chair",
+            "table",
+        ] {
+            let obj = SceneObject {
+                name: prim.to_string(),
+                primitive: prim.to_string(),
+                position: [2.0, -1.0, 0.5],
+                rotation: [0.0, 0.0, 90.0],
+                size: [1.5, 1.0, 1.75],
+                ..Default::default()
+            };
+            let local = obj.build_primitive_mesh().expect("primitive mesh");
+            assert!(!local.vertices.is_empty());
+            assert!(!local.indices.is_empty());
+            let min_z = local.vertices.iter().map(|v| v[2]).fold(f32::INFINITY, f32::min);
+            assert!(min_z.abs() < 1e-4, "{prim} base not at Z=0: {min_z}");
+            let world = obj.materialize_world_mesh(None).expect("world mesh");
+            let w_min_z = world.vertices.iter().map(|v| v[2]).fold(f32::INFINITY, f32::min);
+            assert!((w_min_z - 0.5).abs() < 1e-4);
+        }
     }
 }
