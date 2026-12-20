@@ -24,7 +24,7 @@ use crate::gobo::{
     decode_png_to_gobo_layer, generate_builtin_layer, generate_mipmaps, resolve_builtin_index,
     BUILTIN_COUNT, GOBO_MIP_LEVELS, GOBO_SIZE, MAX_GOBO_LAYERS,
 };
-use crate::math::{cross3, mat4_invert, normalize3, parse_hex_color, spot_light_view_proj};
+use crate::math::{cross3, dot3, mat4_invert, normalize3, parse_hex_color, spot_light_view_proj};
 use crate::mesh::{
     append_pipes_mesh, build_beams_mesh, build_fixture_instances, build_fixtures_mesh_subset,
     resolve_beam_origin_and_radius, BeamVertex, FixtureInstance, FixtureVertex, StaticMeshVertex,
@@ -3262,9 +3262,29 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                     });
                 }
             } else if lights.len() < MAX_LIGHTS {
+                // Prism: replicate the beam on a ring around the optical axis. Sub-beams share one
+                // shadow map, widened by the ring radius; when the light budget is short, fewer
+                // facets are emitted and the power is split between those actually emitted.
+                let sub_dirs: Vec<[f32; 3]> = match f.prism {
+                    Some(pr) => {
+                        let n = (pr.facets as usize)
+                            .min(alloc_slots.max(1))
+                            .min(MAX_LIGHTS - lights.len())
+                            .max(1);
+                        if n < 2 {
+                            vec![dir]
+                        } else {
+                            prism_facet_dirs(dir, right0, up0, pr, n)
+                        }
+                    }
+                    None => vec![dir],
+                };
+                let n_sub = sub_dirs.len();
+                let prism_radius = f.prism.filter(|_| n_sub > 1).map_or(0.0, |p| p.radius_deg);
                 let shadow_layer = if shadow_alloc > 0 && shadow_vps.len() < MAX_SHADOW_LIGHTS {
                     let sl = shadow_vps.len() as i32;
-                    let max_fov_deg = (f.beam_angle_deg * f.beam_ratio.clamp(1.0, 4.0) * 1.12)
+                    let max_fov_deg = (f.beam_angle_deg * f.beam_ratio.clamp(1.0, 4.0) * 1.12
+                        + 2.0 * prism_radius)
                         .clamp(12.0, 145.0);
                     shadow_vps.push(spot_light_view_proj(
                         beam_origin,
@@ -3280,23 +3300,32 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                     -1.0
                 };
                 let cyc_flag = if f.shape == viz_core::FixtureShape::Cyc { 1.0 } else { 0.0 };
-                lights.push(SpotLightGpu {
-                    pos_intensity: [
-                        beam_origin[0],
-                        beam_origin[1],
-                        beam_origin[2],
-                        f.intensity * f.photometric_gain,
-                    ],
-                    dir_cos_outer: [dir[0], dir[1], dir[2], outer],
-                    color_cos_inner: [f.color[0], f.color[1], f.color[2], inner],
-                    right_gobo: [right[0], right[1], right[2], gobo_layer1],
-                    rot_blur: [rc1, rs1, f.gobo_blur_lod, f.beam_ratio.clamp(1.0, 4.0)],
-                    gobo2_rot_layer: [rc2, rs2, gobo_layer2, cyc_flag],
-                    shadow_meta: [shadow_layer, f.center_hole[0], f.center_hole[1], 0.0],
-                });
-                shutters.push(ShutterGpu {
-                    planes: f.shutters.half_planes(),
-                });
+                for sub_dir in sub_dirs {
+                    // Re-orthogonalise the gobo "right" axis against the facet direction.
+                    let proj = dot3(right, sub_dir);
+                    let sub_right = normalize3([
+                        right[0] - sub_dir[0] * proj,
+                        right[1] - sub_dir[1] * proj,
+                        right[2] - sub_dir[2] * proj,
+                    ]);
+                    lights.push(SpotLightGpu {
+                        pos_intensity: [
+                            beam_origin[0],
+                            beam_origin[1],
+                            beam_origin[2],
+                            f.intensity * f.photometric_gain / n_sub as f32,
+                        ],
+                        dir_cos_outer: [sub_dir[0], sub_dir[1], sub_dir[2], outer],
+                        color_cos_inner: [f.color[0], f.color[1], f.color[2], inner],
+                        right_gobo: [sub_right[0], sub_right[1], sub_right[2], gobo_layer1],
+                        rot_blur: [rc1, rs1, f.gobo_blur_lod, f.beam_ratio.clamp(1.0, 4.0)],
+                        gobo2_rot_layer: [rc2, rs2, gobo_layer2, cyc_flag],
+                        shadow_meta: [shadow_layer, f.center_hole[0], f.center_hole[1], 0.0],
+                    });
+                    shutters.push(ShutterGpu {
+                        planes: f.shutters.half_planes(),
+                    });
+                }
             }
         }
         let light_count = lights.len() as f32;
@@ -4055,6 +4084,28 @@ pub(crate) fn max_vertices_per_buffer_chunk(
 /// Only ranks by photometric contribution when lit slots exceed `max_slots`, then re-sorts the
 /// chosen fixtures by original patch index so `shadow_hashes[slot]` remains stable during DMX fades.
 /// LED bars gracefully degrade symmetrically (4 -> 2 -> 1 slots) instead of clipping one side.
+/// Directions of `n` prism facets on a ring of `pr.radius_deg` around `dir`.
+pub(crate) fn prism_facet_dirs(
+    dir: [f32; 3],
+    right: [f32; 3],
+    up: [f32; 3],
+    pr: crate::dmx_eval::PrismState,
+    n: usize,
+) -> Vec<[f32; 3]> {
+    let (sr, cr) = pr.radius_deg.clamp(0.0, 60.0).to_radians().sin_cos();
+    (0..n)
+        .map(|k| {
+            let phi = pr.rot_rad + std::f32::consts::TAU * k as f32 / n as f32;
+            let (sp, cp) = phi.sin_cos();
+            normalize3([
+                dir[0] * cr + (right[0] * cp + up[0] * sp) * sr,
+                dir[1] * cr + (right[1] * cp + up[1] * sp) * sr,
+                dir[2] * cr + (right[2] * cp + up[2] * sp) * sr,
+            ])
+        })
+        .collect()
+}
+
 pub(crate) fn select_active_light_fixtures(
     fixtures: &[ResolvedFixture],
     max_slots: usize,
@@ -4070,6 +4121,8 @@ pub(crate) fn select_active_light_fixtures(
         }
         let desired = if f.shape == viz_core::FixtureShape::LedBar {
             4
+        } else if let Some(pr) = f.prism {
+            pr.facets as usize
         } else {
             1
         };
@@ -4181,6 +4234,26 @@ pub fn paint_callback(rect: egui::Rect, scene: RenderScene) -> egui::PaintCallba
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prism_facets_are_equidistant_and_symmetric_around_axis() {
+        use crate::dmx_eval::PrismState;
+        let dir = [0.0, 0.0, -1.0];
+        let (right, up) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let pr = PrismState { facets: 4, radius_deg: 10.0, rot_rad: 0.0 };
+        let d = prism_facet_dirs(dir, right, up, pr, 4);
+        assert_eq!(d.len(), 4);
+        let mut sum = [0.0f32; 3];
+        for v in &d {
+            let ang = dot3(*v, dir).clamp(-1.0, 1.0).acos().to_degrees();
+            assert!((ang - 10.0).abs() < 1e-3);
+            for i in 0..3 {
+                sum[i] += v[i];
+            }
+        }
+        // Ring is symmetric: lateral components cancel.
+        assert!(sum[0].abs() < 1e-4 && sum[1].abs() < 1e-4);
+    }
+
     use super::*;
 
     #[test]
@@ -4234,6 +4307,7 @@ mod tests {
             shutters: viz_core::Shutters::default(),
             gobos: Default::default(),
             gobo_blur_lod: 0.0,
+            prism: None,
         };
 
         assert_eq!(std::mem::size_of::<SpotLightGpu>(), 112);

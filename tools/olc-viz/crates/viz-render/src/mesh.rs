@@ -1256,6 +1256,7 @@ mod tests {
             shutters: Default::default(),
             gobos: Default::default(),
             gobo_blur_lod: 0.0,
+            prism: None,
             physical_scale: (1.0, 1.0),
             fog_output: 0.0,
             luminous_flux: 12500.0,

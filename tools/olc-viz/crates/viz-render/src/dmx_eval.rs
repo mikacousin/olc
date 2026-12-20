@@ -15,6 +15,17 @@ pub struct GoboWheelState {
     pub rot_rad: f32,
 }
 
+/// An engaged beam-splitting prism: the beam is replicated `facets` times on a ring.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PrismState {
+    /// Number of replicated beams (2..=8).
+    pub facets: u8,
+    /// Angular distance (degrees) between the optical axis and each replicated beam.
+    pub radius_deg: f32,
+    /// Rotation of the ring around the optical axis, in radians.
+    pub rot_rad: f32,
+}
+
 /// Resolved optical state of a fixture for a render frame.
 #[derive(Debug, Clone)]
 pub struct ResolvedFixture {
@@ -46,6 +57,8 @@ pub struct ResolvedFixture {
     pub shutters: Shutters,
     pub gobos: [GoboWheelState; 2],
     pub gobo_blur_lod: f32,
+    /// Engaged prism (`None` when out of the beam or absent).
+    pub prism: Option<PrismState>,
 }
 
 fn read_channel_norm<'a>(
@@ -86,6 +99,109 @@ fn by_type<'a>(fixture: &'a Fixture, kind: &'a str) -> impl Iterator<Item = &'a 
         .channels
         .iter()
         .filter(move |c| c.channel_type == kind)
+}
+
+/// Raw 8-bit DMX value of the coarse part of a channel.
+fn read_channel_dmx<'a>(
+    channels: impl Iterator<Item = &'a DmxChannel>,
+    get_universe: &impl Fn(u16) -> Option<DmxFrame>,
+) -> Option<(u8, &'a DmxChannel)> {
+    let mut out = None;
+    for ch in channels {
+        if ch.fine || ch.ultra_fine {
+            continue;
+        }
+        let Some(frame) = get_universe(ch.universe) else {
+            continue;
+        };
+        if let Some(&v) = frame.get(ch.address.saturating_sub(1) as usize) {
+            out = Some((v, ch));
+        }
+    }
+    out
+}
+
+fn range_at(ch: &DmxChannel, dmx: u8) -> Option<&viz_core::ChannelRange> {
+    ch.ranges.iter().find(|r| dmx >= r.min && dmx <= r.max)
+}
+
+/// Smallest iris aperture (fraction of the open diameter) the renderer will draw.
+const IRIS_MIN_OPEN: f32 = 0.05;
+
+/// Iris aperture as a fraction of the fully-open diameter, in `[IRIS_MIN_OPEN, 1.0]`.
+///
+/// Direction: when the channel exposes named ranges and the range starting at DMX 0 is
+/// labelled "open", 0 means open (inverted scale). Otherwise the highest DMX value is
+/// the widest aperture (GDTF `Iris` physical value: larger diameter = more open).
+fn iris_open_fraction<'a>(
+    channels: impl Iterator<Item = &'a DmxChannel>,
+    get_universe: &impl Fn(u16) -> Option<DmxFrame>,
+) -> Option<f32> {
+    let (dmx, ch) = read_channel_dmx(channels, get_universe)?;
+    let (norm, _) = read_channel_norm(std::iter::once(ch), get_universe)?;
+    let zero_is_open = ch
+        .ranges
+        .iter()
+        .any(|r| r.min == 0 && r.label.to_ascii_lowercase().contains("open"));
+    let mut frac = if zero_is_open { 1.0 - norm } else { norm };
+    // A named "Open" range always means fully open, whatever the scale.
+    if range_at(ch, dmx).is_some_and(|r| r.label.to_ascii_lowercase().contains("open")) {
+        frac = 1.0;
+    }
+    Some(frac.clamp(IRIS_MIN_OPEN, 1.0))
+}
+
+/// Narrow a beam angle by an iris aperture (`frac` of the open diameter).
+fn apply_iris(beam_angle_deg: f32, frac: f32) -> f32 {
+    let half = (beam_angle_deg * 0.5).to_radians();
+    (2.0 * (half.tan() * frac.clamp(IRIS_MIN_OPEN, 1.0)).atan())
+        .to_degrees()
+        .clamp(2.0, 120.0)
+}
+
+/// Resolve the prism state: engaged when the active range is not "open"/"out"
+/// (or, without named ranges, when the DMX value is above ~2 %).
+fn resolve_prism<'a>(
+    channels: impl Iterator<Item = &'a DmxChannel>,
+    get_universe: &impl Fn(u16) -> Option<DmxFrame>,
+    beam_angle_deg: f32,
+) -> Option<PrismState> {
+    for ch in channels {
+        if ch.fine || ch.ultra_fine {
+            continue;
+        }
+        let Some((dmx, _)) = read_channel_dmx(std::iter::once(ch), get_universe) else {
+            continue;
+        };
+        let mut facets = 3u8;
+        let engaged = match range_at(ch, dmx) {
+            Some(r) => {
+                let l = r.label.to_ascii_lowercase();
+                let out = l.trim().is_empty()
+                    || ["open", "out", "off", "no prism", "none"]
+                        .iter()
+                        .any(|k| l.contains(k));
+                if let Some(n) = l
+                    .split(|c: char| !c.is_ascii_digit())
+                    .find_map(|t| t.parse::<u8>().ok())
+                {
+                    if (2..=8).contains(&n) {
+                        facets = n;
+                    }
+                }
+                !out
+            }
+            None => dmx > 5,
+        };
+        if engaged {
+            return Some(PrismState {
+                facets,
+                radius_deg: (beam_angle_deg * 0.5).max(3.0),
+                rot_rad: 0.0,
+            });
+        }
+    }
+    None
 }
 
 fn is_gobo_rot_channel(ch: &DmxChannel) -> bool {
@@ -577,6 +693,15 @@ fn evaluate_one(
         _ => f.beam_angle.clamp(2.0, 120.0),
     };
 
+    // 4b. Iris: narrows the cone (sharp edge kept); the photometric gain keeps the pre-iris angle
+    // so the peak intensity stays constant while the delivered flux drops with the aperture.
+    let zoomed_angle_deg = beam_angle_deg;
+    let beam_angle_deg = match iris_open_fraction(by_type(f, "iris"), get_universe) {
+        Some(frac) => apply_iris(beam_angle_deg, frac),
+        None => beam_angle_deg,
+    };
+    let iris_delta_deg = (zoomed_angle_deg - beam_angle_deg).max(0.0);
+
     // 5. Active gobos (up to 2 simultaneous DMX wheels or static_gobo on fixed fixture)
     let mut gobos: [GoboWheelState; 2] = Default::default();
     let mut engaged_count = 0usize;
@@ -672,7 +797,9 @@ fn evaluate_one(
             )
         };
     let gel_trans = gel_stack.combined_transmission_y();
-    let gain = photometric_gain(luminous_flux, beam_angle_deg, gel_trans);
+    let iris_gain_angle = (beam_angle_deg + iris_delta_deg).clamp(2.0, 120.0);
+    let gain = photometric_gain(luminous_flux, iris_gain_angle, gel_trans);
+    let prism = resolve_prism(by_type(f, "prism"), get_universe, beam_angle_deg);
 
     ResolvedFixture {
         id: f.id.clone(),
@@ -701,6 +828,7 @@ fn evaluate_one(
         shutters: f.shutters,
         gobos,
         gobo_blur_lod,
+        prism,
     }
 }
 
@@ -836,6 +964,134 @@ mod tests {
             ranges,
             ..Default::default()
         }
+    }
+
+    fn optics_fixture(extra: Vec<DmxChannel>) -> Patch {
+        let mut chans = vec![
+            ch_simple("intensity", "intens", 1, vec![]),
+            DmxChannel {
+                channel_type: "zoom".into(),
+                universe: 1,
+                address: 2,
+                physical_min: Some(10.0),
+                physical_max: Some(50.0),
+                ..Default::default()
+            },
+        ];
+        chans.extend(extra);
+        let mut patch = Patch {
+            version: 1,
+            stage: Stage::default(),
+            scenery_count: 0,
+            catalog: Vec::new(),
+            pipes: Vec::new(),
+            draperies: Vec::new(),
+            focus_points: Vec::new(),
+            annotations: Vec::new(),
+            layers: Vec::new(),
+            underlay: None,
+            fixtures: Vec::new(),
+        };
+        patch.fixtures.push(Fixture {
+            id: "olc:1".into(),
+            channel: Some(1),
+            unit: None,
+            name: "Optics".into(),
+            model: String::new(),
+            fixture_type: FixtureType::MovingHead,
+            gdtf: None,
+            mode: None,
+            address: Some(DmxAddress { universe: 1, channel: 1 }),
+            footprint: Some(4),
+            position: Vec3::new(0.0, 0.0, 4.0),
+            focus_point: Vec3::ZERO,
+            focus_point_uid: String::new(),
+            orientation: Orientation::default(),
+            beam_angle: 25.0,
+            beam_angle_min: None,
+            beam_angle_max: None,
+            luminous_flux: None,
+            beam_ratio: 1.0,
+            beam_rotation: 0.0,
+            shutters: Default::default(),
+            static_gobo: String::new(),
+            gel: String::new(),
+            gel_color: String::new(),
+            channels: chans,
+            virtual_patch: false,
+            layer: String::new(),
+            notes: String::new(),
+        });
+        patch
+    }
+
+    fn eval_optics(patch: &Patch, dmx: [u8; 4]) -> ResolvedFixture {
+        let mut frame = [0u8; DMX_CHANNELS];
+        frame[..4].copy_from_slice(&dmx);
+        evaluate_fixtures(patch, 0.0, |u| (u == 1).then_some(frame)).remove(0)
+    }
+
+    #[test]
+    fn iris_narrows_beam_and_keeps_peak_brightness() {
+        let iris = ch_simple("iris", "Iris", 3, vec![]);
+        let patch = optics_fixture(vec![iris]);
+        // zoom 0 => 10 deg. Iris fully open (255) => unchanged.
+        let open = eval_optics(&patch, [255, 0, 255, 0]);
+        assert!((open.beam_angle_deg - 10.0).abs() < 1e-3);
+        // Half aperture => tan(half) halves.
+        let half = eval_optics(&patch, [255, 0, 128, 0]);
+        let expect = 2.0 * ((5.0f32.to_radians().tan() * (128.0 / 255.0)).atan()).to_degrees();
+        assert!((half.beam_angle_deg - expect).abs() < 1e-2, "{}", half.beam_angle_deg);
+        // Peak intensity per solid angle is unchanged by the iris.
+        assert!((half.photometric_gain - open.photometric_gain).abs() < 1e-3);
+        // Fully closed is clamped, never zero.
+        let closed = eval_optics(&patch, [255, 0, 0, 0]);
+        assert!(closed.beam_angle_deg >= 2.0 && closed.beam_angle_deg < open.beam_angle_deg);
+    }
+
+    #[test]
+    fn iris_scale_is_inverted_when_zero_is_labelled_open() {
+        use viz_core::ChannelRange;
+        let ranges = vec![
+            ChannelRange { label: "Open".into(), min: 0, max: 0, ..Default::default() },
+            ChannelRange { label: "Iris 100% to 5%".into(), min: 1, max: 255, ..Default::default() },
+        ];
+        let patch = optics_fixture(vec![ch_simple("iris", "Iris", 3, ranges)]);
+        let open = eval_optics(&patch, [255, 0, 0, 0]);
+        let closed = eval_optics(&patch, [255, 0, 255, 0]);
+        assert!((open.beam_angle_deg - 10.0).abs() < 1e-3);
+        assert!(closed.beam_angle_deg < 5.0);
+    }
+
+    #[test]
+    fn no_iris_channel_leaves_beam_untouched() {
+        let patch = optics_fixture(vec![]);
+        let r = eval_optics(&patch, [255, 0, 0, 0]);
+        assert!((r.beam_angle_deg - 10.0).abs() < 1e-3);
+        assert!(r.prism.is_none());
+    }
+
+    #[test]
+    fn prism_engaged_from_named_ranges_with_facet_count() {
+        use viz_core::ChannelRange;
+        let ranges = vec![
+            ChannelRange { label: "Open".into(), min: 0, max: 9, ..Default::default() },
+            ChannelRange { label: "3-facet prism".into(), min: 10, max: 99, ..Default::default() },
+            ChannelRange { label: "Prism 5".into(), min: 100, max: 255, ..Default::default() },
+        ];
+        let patch = optics_fixture(vec![ch_simple("prism", "Prism1", 4, ranges)]);
+        assert!(eval_optics(&patch, [255, 0, 0, 0]).prism.is_none());
+        assert_eq!(eval_optics(&patch, [255, 0, 0, 50]).prism.unwrap().facets, 3);
+        assert_eq!(eval_optics(&patch, [255, 0, 0, 200]).prism.unwrap().facets, 5);
+    }
+
+    #[test]
+    fn prism_without_ranges_uses_dmx_threshold() {
+        let patch = optics_fixture(vec![ch_simple("prism", "Prism1", 4, vec![])]);
+        assert!(eval_optics(&patch, [255, 0, 0, 0]).prism.is_none());
+        let p = eval_optics(&patch, [255, 0, 0, 128]).prism.unwrap();
+        assert_eq!(p.facets, 3);
+        assert!(p.radius_deg >= 3.0);
     }
 
     #[test]
