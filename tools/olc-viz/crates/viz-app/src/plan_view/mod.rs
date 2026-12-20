@@ -834,6 +834,50 @@ mod tests {
     }
 
     #[test]
+    fn pick_fixture_resolves_overlapping_fixtures_with_selection() {
+        let cam = PlanCamera {
+            center: [0.0, 0.0],
+            pixels_per_meter: 50.0,
+        };
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let proj = PlanProjection::Top;
+        let mt = FixtureType::MovingHead;
+        // Three fixtures hung at the same (x, y) at different heights: they overlap
+        // exactly in the top view. A fourth sits 0.3 m (15 px) to the side.
+        let fixtures = vec![
+            make_test_fixture(1, "PC", mt, None, [0.0, 0.0, 8.0]),
+            make_test_fixture(2, "PC", mt, None, [0.0, 0.0, 6.0]),
+            make_test_fixture(3, "PC", mt, None, [0.0, 0.0, 4.0]),
+            make_test_fixture(4, "PC", mt, None, [0.3, 0.0, 6.0]),
+        ];
+        let cursor = cam.world_to_screen([0.0, 0.0], rect);
+        let pick = |preferred: &[&str]| {
+            let preferred: Vec<String> = preferred.iter().map(|s| s.to_string()).collect();
+            pick_fixture_at_preferring(cursor, &cam, rect, &fixtures, proj, 22.0, &preferred)
+                .map(|(id, _)| id)
+        };
+
+        // Nothing selected: the fixture drawn on top (last in the list) wins.
+        assert_eq!(pick(&[]).as_deref(), Some("PC-3"));
+        // Selecting any overlapping fixture makes it the one picked (and dragged).
+        assert_eq!(pick(&["PC-1"]).as_deref(), Some("PC-1"));
+        assert_eq!(pick(&["PC-2"]).as_deref(), Some("PC-2"));
+        assert_eq!(pick(&["PC-2", "PC-3"]).as_deref(), Some("PC-3"));
+        // A selected fixture clearly farther away does not steal the pick.
+        assert_eq!(pick(&["PC-4"]).as_deref(), Some("PC-3"));
+        // Out of range: nothing.
+        let far = egui::pos2(cursor.x + 200.0, cursor.y);
+        assert!(
+            pick_fixture_at_preferring(far, &cam, rect, &fixtures, proj, 22.0, &[]).is_none()
+        );
+        // The plain picker follows the same top-most rule.
+        assert_eq!(
+            pick_fixture_at(cursor, &cam, rect, &fixtures, proj, 22.0).map(|(id, _)| id),
+            Some("PC-3".to_string())
+        );
+    }
+
+    #[test]
     fn snap_underlay_anchor_snaps_to_axes_stage_edges_and_grid() {
         let stage = Stage {
             enabled: true,

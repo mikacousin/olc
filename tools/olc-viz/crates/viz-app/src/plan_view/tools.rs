@@ -557,9 +557,15 @@ pub fn show_plan_2d(
             PlanTool::SelectMove => {
                 if response.drag_started_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
-                        if let Some((fid, orig_pos)) =
-                            pick_fixture_at(pos, camera, rect, &interactive_fixtures, proj, 22.0)
-                        {
+                        if let Some((fid, orig_pos)) = pick_fixture_at_preferring(
+                            pos,
+                            camera,
+                            rect,
+                            &interactive_fixtures,
+                            proj,
+                            22.0,
+                            selected_fixtures,
+                        ) {
                             if !selected_fixtures.contains(&fid) {
                                 if !multi_mod {
                                     selected_fixtures.clear();
@@ -988,7 +994,15 @@ pub fn show_plan_2d(
                     }
                 } else if response.clicked_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
-                        match pick_fixture_at(pos, camera, rect, &interactive_fixtures, proj, 22.0) {
+                        match pick_fixture_at_preferring(
+                            pos,
+                            camera,
+                            rect,
+                            &interactive_fixtures,
+                            proj,
+                            22.0,
+                            selected_fixtures,
+                        ) {
                             Some((fid, _)) => {
                                 if multi_mod {
                                     if let Some(idx) =

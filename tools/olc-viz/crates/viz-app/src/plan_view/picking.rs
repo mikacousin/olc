@@ -117,6 +117,9 @@ pub(super) fn pick_drapery_at(
     None
 }
 
+/// Screen-space distance (px) under which two fixtures count as equally close
+/// to the cursor. Within that tolerance a selected fixture wins the pick.
+const PICK_TIE_PX: f32 = 3.0;
 
 pub(super) fn pick_fixture_at(
     pos: egui::Pos2,
@@ -126,14 +129,48 @@ pub(super) fn pick_fixture_at(
     proj: PlanProjection,
     max_dist_px: f32,
 ) -> Option<(String, [f32; 3])> {
-    let mut best: Option<(String, [f32; 3], f32)> = None;
-    for f in fixtures {
-        let p3 = [f.position.x, f.position.y, f.position.z];
-        let sp = camera.world_to_screen(proj.project(p3), rect);
-        let d = sp.distance(pos);
-        if d < max_dist_px && best.as_ref().is_none_or(|(_, _, bd)| d < *bd) {
-            best = Some((f.id.clone(), p3, d));
+    pick_fixture_at_preferring(pos, camera, rect, fixtures, proj, max_dist_px, &[])
+}
+
+/// Like [`pick_fixture_at`], but resolves ambiguity between overlapping fixtures.
+///
+/// Among the fixtures within `max_dist_px`, those no farther than `PICK_TIE_PX`
+/// from the closest one are considered equally under the cursor. The pick then
+/// prefers a fixture listed in `preferred` (the current selection), and finally
+/// the last one in `fixtures`, which is drawn on top. A selected fixture that is
+/// clearly farther than another one is not picked.
+pub(super) fn pick_fixture_at_preferring(
+    pos: egui::Pos2,
+    camera: &PlanCamera,
+    rect: egui::Rect,
+    fixtures: &[Fixture],
+    proj: PlanProjection,
+    max_dist_px: f32,
+    preferred: &[String],
+) -> Option<(String, [f32; 3])> {
+    let hits: Vec<(&Fixture, [f32; 3], f32)> = fixtures
+        .iter()
+        .filter_map(|f| {
+            let p3 = [f.position.x, f.position.y, f.position.z];
+            let d = camera.world_to_screen(proj.project(p3), rect).distance(pos);
+            (d < max_dist_px).then_some((f, p3, d))
+        })
+        .collect();
+    let nearest = hits
+        .iter()
+        .map(|(_, _, d)| *d)
+        .fold(f32::INFINITY, f32::min);
+
+    let mut best: Option<(&Fixture, [f32; 3], bool)> = None;
+    for (f, p3, d) in &hits {
+        if *d > nearest + PICK_TIE_PX {
+            continue;
+        }
+        let is_preferred = preferred.iter().any(|id| id == &f.id);
+        // Later fixtures replace earlier ones at equal rank (drawn on top).
+        if best.is_none_or(|(_, _, best_pref)| is_preferred || !best_pref) {
+            best = Some((f, *p3, is_preferred));
         }
     }
-    best.map(|(id, p, _)| (id, p))
+    best.map(|(f, p3, _)| (f.id.clone(), p3))
 }
