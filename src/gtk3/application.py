@@ -60,19 +60,6 @@ from olc.show.sequence import Sequence  # noqa: E402
 
 
 # pylint: disable=too-many-instance-attributes,too-many-public-methods
-class _GLibScheduler:
-    """GLib main-loop timer scheduler adapter for Core subsystems."""
-
-    def timeout_add(self, interval_ms: int, callback: typing.Callable[[], bool]) -> int:
-        return GLib.timeout_add(interval_ms, callback)
-
-    def source_remove(self, handle: typing.Any) -> None:  # noqa: ANN401
-        if isinstance(handle, int) and handle > 0:
-            source = GLib.MainContext.default().find_source_by_id(handle)
-            if source is not None and not source.is_destroyed():
-                GLib.source_remove(handle)
-
-
 class Application(Gtk.Application):
     """Application Class"""
 
@@ -134,8 +121,6 @@ class Application(Gtk.Application):
         app_type = typing.cast("olc.gtk3.application.Application", self)
         lightshow = GtkLightShow()
         self.core = CoreApplication(self.settings, lightshow=lightshow)
-        self.core.sneak_controller._scheduler = _GLibScheduler()
-        self.core.effects_engine.scheduler = _GLibScheduler()
 
         # Setup GUI-safe event callbacks from Core via the event bridge
         self.event_bridge = GuiEventBridge(app_type)
@@ -147,7 +132,7 @@ class Application(Gtk.Application):
         self.window = Window(app_type, self.tabs)
         self.tabs.window = self.window
         self.window.show_all()
-        self.core.lightshow.on_modified_changed = self.window.header.set_title
+        self.core.lightshow.on_modified_changed = self._on_modified_changed_ui
         # No selected channel on startup
         self.window.live_view.channels_view.flowbox.unselect_all()
 
@@ -259,7 +244,6 @@ class Application(Gtk.Application):
                         self.core.action_registry.execute("show.open", path)
             return False
 
-        self.core.viz_command_dispatch = self._dispatch_on_main_thread
         self.core.init_engine(monitor_port=5555, no_listen=True)
 
         self.core.start()
@@ -277,52 +261,20 @@ class Application(Gtk.Application):
         self.core.history.clear()
         return False
 
-    @staticmethod
-    def _dispatch_on_main_thread(
-        fn: typing.Callable[[], dict[str, typing.Any]],
-        *,
-        timeout: float = 1.5,
-        grace_timeout: float = 1.5,
-    ) -> dict[str, typing.Any]:
-        """Run a CoreApplication viz command on the GTK main thread.
-
-        If the GTK main loop does not start the callback within ``timeout`` s,
-        the pending idle callback is cancelled atomically so ``fn`` will never
-        execute after the caller has already received an error.
-        """
+    def _on_modified_changed_ui(self, *_args: object) -> None:
+        """Update window header title on the GTK main thread."""
+        if self.window is None:
+            return
         if threading.current_thread() is threading.main_thread():
-            return fn()
-        done = threading.Event()
-        lock = threading.Lock()
-        state = {"started": False, "cancelled": False}
-        holder: dict[str, typing.Any] = {}
+            self.window.header.set_title()
+        else:
 
-        def _invoke() -> bool:
-            with lock:
-                if state["cancelled"]:
-                    return False
-                state["started"] = True
-            try:
-                holder["result"] = fn()
-            except Exception as err:  # pylint: disable=broad-exception-caught
-                holder["result"] = {"ok": False, "error": str(err)}
-            finally:
-                done.set()
-            return False
+            def _idle_cb() -> bool:
+                if self.window is not None:
+                    self.window.header.set_title()
+                return False
 
-        source_id = GLib.idle_add(_invoke)
-        if not done.wait(timeout=timeout):
-            with lock:
-                if not state["started"]:
-                    state["cancelled"] = True
-                    try:
-                        GLib.source_remove(source_id)
-                    except Exception:  # pylint: disable=broad-exception-caught
-                        pass
-                    return {"ok": False, "error": "UI busy (command cancelled)"}
-            if not done.wait(timeout=grace_timeout):
-                return {"ok": False, "error": "Command timed out while executing"}
-        return dict(holder.get("result", {"ok": False, "error": "Command failed"}))
+            GLib.idle_add(_idle_cb)
 
     def on_backend_notification(self, title: str, body: str) -> None:
         """Handle notifications triggered by backend (Dmx)."""

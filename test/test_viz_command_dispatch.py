@@ -1,94 +1,154 @@
-"""Tests for atomic cancellation of timed-out GTK viz commands."""
+"""Tests for GLib-free Core scheduling, viz command locking, and UI emit throttling."""
 
 from __future__ import annotations
 
+import inspect
 import threading
 import time
 import typing
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
+from olc.core.app import CoreApplication
+from olc.core.effects_engine import EffectsEngine
+from olc.core.scheduler import ThreadingScheduler
 from olc.gtk3.application import Application
+from olc.show.effect import EffectDefinition, EffectLayer, WaveformType
 
 
-def test_dispatch_on_main_thread_cancels_pending_callback_on_timeout() -> None:
-    """When GTK is busy past timeout, the callback is cancelled and never executes."""
-    queued: list[typing.Callable[[], bool]] = []
-    removed: list[int] = []
-    executed = False
+def test_core_viz_action_serializes_concurrent_workers_without_glib() -> None:
+    """CoreApplication._run_viz_action serializes concurrent calls via _viz_lock."""
+    core = CoreApplication.__new__(CoreApplication)
+    core._viz_lock = threading.RLock()
 
-    def fake_idle_add(cb: typing.Callable[[], bool]) -> int:
-        queued.append(cb)
-        return 42
+    in_flight = 0
+    max_in_flight = 0
+    guard = threading.Lock()
+    results: list[dict[str, typing.Any]] = []
 
-    def fake_source_remove(src_id: int) -> bool:
-        removed.append(src_id)
+    def action(idx: int) -> dict[str, typing.Any]:
+        nonlocal in_flight, max_in_flight
+        with guard:
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+        time.sleep(0.015)
+        with guard:
+            in_flight -= 1
+        return {"ok": True, "idx": idx}
+
+    def worker(idx: int) -> None:
+        results.append(core._run_viz_action(lambda: action(idx)))
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=2.0)
+
+    assert all(not t.is_alive() for t in threads)
+    assert max_in_flight == 1
+    assert sorted(r["idx"] for r in results) == [0, 1, 2, 3]
+
+
+def test_threading_scheduler_runs_stops_and_cancels() -> None:
+    """ThreadingScheduler invokes callbacks periodically and stops on False/remove."""
+    scheduler = ThreadingScheduler()
+    calls = 0
+    done = threading.Event()
+
+    def cb() -> bool:
+        nonlocal calls
+        calls += 1
+        if calls >= 3:
+            done.set()
+            return False
         return True
 
-    def action() -> dict[str, typing.Any]:
-        nonlocal executed
-        executed = True
-        return {"ok": True}
+    handle = scheduler.timeout_add(10, cb)
+    assert done.wait(timeout=1.5)
+    time.sleep(0.03)
+    assert calls == 3
+    scheduler.source_remove(handle)
 
-    result_box: dict[str, typing.Any] = {}
+    # Also verify source_remove cancels before callback returns False
+    calls2 = 0
+    first_seen = threading.Event()
 
-    def worker() -> None:
-        result_box["res"] = Application._dispatch_on_main_thread(
-            action, timeout=0.05, grace_timeout=0.05
-        )
+    def cb2() -> bool:
+        nonlocal calls2
+        calls2 += 1
+        first_seen.set()
+        return True
 
-    with (
-        patch("olc.gtk3.application.GLib.idle_add", side_effect=fake_idle_add),
-        patch(
-            "olc.gtk3.application.GLib.source_remove",
-            side_effect=fake_source_remove,
-        ),
-    ):
-        t = threading.Thread(target=worker)
-        t.start()
-        t.join(timeout=2.0)
-
-    assert not t.is_alive()
-    assert result_box["res"] == {"ok": False, "error": "UI busy (command cancelled)"}
-    assert removed == [42]
-    assert len(queued) == 1
-
-    # Even if GLib still invokes the queued callback after the race, action must NOT run
-    assert queued[0]() is False
-    assert executed is False
+    handle2 = scheduler.timeout_add(10, cb2)
+    assert first_seen.wait(timeout=1.5)
+    scheduler.source_remove(handle2)
+    count_at_cancel = calls2
+    time.sleep(0.04)
+    assert calls2 <= count_at_cancel + 1
 
 
-def test_dispatch_on_main_thread_waits_grace_period_if_already_started() -> None:
-    """Wait grace_timeout for the real result if GTK already started the callback."""
-    started_ev = threading.Event()
-    queued: list[typing.Callable[[], bool]] = []
+def test_effects_engine_throttles_ui_emits_while_keeping_dmx_cadence() -> None:
+    """Live ticks push DMX every tick but throttle UI events to ~30 Hz."""
+    eff = EffectDefinition(
+        number=1.0,
+        cycle_time=1.0,
+        layers=[
+            EffectLayer(
+                parameter="pan",
+                waveform=WaveformType.SINE,
+                size=10.0,
+            )
+        ],
+    )
+    dev = SimpleNamespace(
+        fixture_id=1,
+        pan=0.0,
+        tilt=0.0,
+        zoom=0.0,
+        focus=0.0,
+        iris=0.0,
+        frost=0.0,
+        dimmer=1.0,
+        color="#ffffff",
+    )
+    patch = MagicMock()
+    patch.get_device.return_value = dev
+    show = SimpleNamespace(effects={1.0: eff}, patch=patch)
+    dmx = MagicMock()
+    app = SimpleNamespace(
+        lightshow=show,
+        backend=SimpleNamespace(dmx=dmx),
+        emit=MagicMock(),
+        live_state=None,
+    )
 
-    def fake_idle_add(cb: typing.Callable[[], bool]) -> int:
-        queued.append(cb)
-        return 99
+    eng = EffectsEngine(
+        app=typing.cast("typing.Any", app),
+        lightshow=typing.cast("typing.Any", show),
+    )
+    eng.start_effect(1.0, [1])
+    app.emit.reset_mock()
+    dmx.set_levels.reset_mock()
 
-    def slow_action() -> dict[str, typing.Any]:
-        started_ev.set()
-        time.sleep(0.12)
-        return {"ok": True, "uid": "p1"}
+    # Rapid live ticks (< 33 ms) should push DMX each time but emit UI at most once
+    eng.tick()
+    eng.tick()
+    eng.tick()
+    assert dmx.set_levels.call_count == 3
+    assert app.emit.call_count <= 1
 
-    result_box: dict[str, typing.Any] = {}
+    # Completing a fade-out in tick() flushes UI events immediately
+    eng.stop_effect(channels=[1], fade_out=0.01)
+    app.emit.reset_mock()
+    time.sleep(0.02)
+    eng.tick()
+    assert any(c.args[0] == "device.parameter_changed" for c in app.emit.call_args_list)
 
-    def worker() -> None:
-        result_box["res"] = Application._dispatch_on_main_thread(
-            slow_action, timeout=0.05, grace_timeout=0.5
-        )
 
-    with patch("olc.gtk3.application.GLib.idle_add", side_effect=fake_idle_add):
-        t = threading.Thread(target=worker)
-        t.start()
-        # Wait for idle_add to queue the callback, then run it on this (main) thread
-        deadline = time.monotonic() + 1.0
-        while not queued and time.monotonic() < deadline:
-            time.sleep(0.005)
-        assert len(queued) == 1
-        assert queued[0]() is False
-        t.join(timeout=2.0)
-
-    assert not t.is_alive()
-    assert started_ev.is_set()
-    assert result_box["res"] == {"ok": True, "uid": "p1"}
+def test_gtk_application_no_longer_binds_core_to_glib_scheduler_or_dispatch() -> None:
+    """Non-UI subsystems must not use _GLibScheduler or _dispatch_on_main_thread."""
+    source = inspect.getsource(Application)
+    assert "_GLibScheduler" not in source
+    assert "_dispatch_on_main_thread" not in source
+    assert "viz_command_dispatch" not in source

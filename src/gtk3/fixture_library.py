@@ -17,11 +17,12 @@
 from __future__ import annotations
 
 import logging
+import threading
 import typing
 from gettext import gettext as _
 from typing import Optional
 
-from gi.repository import GdkPixbuf, Gtk, Pango
+from gi.repository import GdkPixbuf, GLib, Gtk, Pango
 
 from olc.devices.channel import ChannelRange, ChannelType, MergeMode
 from olc.devices.color import (
@@ -121,10 +122,16 @@ class FixtureLibraryTab(Gtk.Box):
             self.app.tabs.close("fixtures")
 
     def _on_library_changed(self, *_args: object) -> None:
-        self.refresh_catalog()
+        if threading.current_thread() is threading.main_thread():
+            self.refresh_catalog()
+        else:
+            GLib.idle_add(lambda: (self.refresh_catalog(), False)[1])
 
     def _on_patch_changed(self, *_args: object) -> None:
-        self.refresh_catalog()
+        if threading.current_thread() is threading.main_thread():
+            self.refresh_catalog()
+        else:
+            GLib.idle_add(lambda: (self.refresh_catalog(), False)[1])
 
     # -------------------------------------------------------------------------
     # UI Layout Construction

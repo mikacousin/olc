@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 import typing
 from dataclasses import dataclass
@@ -105,6 +106,7 @@ class SneakController:
         self._scheduler: TimerScheduler = (
             scheduler if scheduler is not None else ThreadingScheduler()
         )
+        self._lock = threading.RLock()
         self._channel_fades: dict[int, ChannelSneakFade] = {}
         self._device_fades: dict[int, DeviceSneakFade] = {}
         self._inde_fades: dict[int, IndependentSneakFade] = {}
@@ -148,13 +150,15 @@ class SneakController:
 
     def cancel_channel(self, channel: int) -> None:
         """Cancel an in-progress sneak fade on a specific channel."""
-        self._channel_fades.pop(channel, None)
-        self._check_timer()
+        with self._lock:
+            self._channel_fades.pop(channel, None)
+            self._check_timer()
 
     def cancel_independent(self, number: int) -> None:
         """Cancel an in-progress sneak fade on an independent."""
-        self._inde_fades.pop(number, None)
-        self._check_timer()
+        with self._lock:
+            self._inde_fades.pop(number, None)
+            self._check_timer()
 
     def sneak_channels(
         self,
@@ -212,88 +216,93 @@ class SneakController:
         if duration <= 0.0:
             changed_devs: set[int] = set()
             color_devs: set[int] = set()
-            for ch in target_channels:
-                self._channel_fades.pop(ch, None)
-                self._device_fades.pop(ch, None)
-                user_levels[ch - 1] = -1.0
-                if live_state is not None and patch is not None:
-                    manual_params = live_state.get_manual_params(ch)
-                    non_int = {
-                        p for p in manual_params if str(p).lower() != "intensity"
-                    }
-                    dev = patch.get_device(ch) if non_int else None
-                    if dev is not None and non_int:
-                        targets, home_fams = self._resolve_device_sneak_targets(
-                            ch, non_int
-                        )
-                        before = _snapshot_dev_diff_state(dev)
-                        if home_fams and hasattr(dev, "home"):
-                            dev.home(home_fams)
-                        if targets and hasattr(dev, "apply_device_values"):
-                            dev.apply_device_values(targets)
-                        any_moved, col_moved = _has_device_changed(
-                            before,
-                            dev,
-                            touched_color_param=(
-                                "color" in home_fams
-                                or any(
-                                    get_parameter_family(str(k)) == "color"
-                                    for k in targets
-                                )
-                            ),
-                        )
-                        if any_moved:
-                            changed_devs.add(ch)
-                            if col_moved:
-                                color_devs.add(ch)
-                self._sneak_channel_effects(ch, fade_time=0.0)
-                if live_state is not None:
-                    live_state.clear_channel(ch)
+            with self._lock:
+                for ch in target_channels:
+                    self._channel_fades.pop(ch, None)
+                    self._device_fades.pop(ch, None)
+                    user_levels[ch - 1] = -1.0
+                    if live_state is not None and patch is not None:
+                        manual_params = live_state.get_manual_params(ch)
+                        non_int = {
+                            p for p in manual_params if str(p).lower() != "intensity"
+                        }
+                        dev = patch.get_device(ch) if non_int else None
+                        if dev is not None and non_int:
+                            targets, home_fams = self._resolve_device_sneak_targets(
+                                ch, non_int
+                            )
+                            before = _snapshot_dev_diff_state(dev)
+                            if home_fams and hasattr(dev, "home"):
+                                dev.home(home_fams)
+                            if targets and hasattr(dev, "apply_device_values"):
+                                dev.apply_device_values(targets)
+                            any_moved, col_moved = _has_device_changed(
+                                before,
+                                dev,
+                                touched_color_param=(
+                                    "color" in home_fams
+                                    or any(
+                                        get_parameter_family(str(k)) == "color"
+                                        for k in targets
+                                    )
+                                ),
+                            )
+                            if any_moved:
+                                changed_devs.add(ch)
+                                if col_moved:
+                                    color_devs.add(ch)
+                    self._sneak_channel_effects(ch, fade_time=0.0)
+                    if live_state is not None:
+                        live_state.clear_channel(ch)
+                self._check_timer()
             dmx.set_levels()
             _emit_device_changes(self.app, changed_devs, color_devs)
             self._emit_updated(target_channels)
             return target_channels
 
         dev_start_states = _capture_device_states(patch) if patch is not None else {}
-        for ch in target_channels:
-            self._sneak_channel_effects(ch, fade_time=duration)
-            current_lvl = float(user_levels[ch - 1])
-            if current_lvl >= 0.0:
-                bg_lvl = self.get_channel_background_level(ch)
-                self._channel_fades[ch] = ChannelSneakFade(
-                    channel=ch,
-                    start_level=current_lvl,
-                    target_level=bg_lvl,
-                    duration=duration,
-                    start_time=now,
-                )
-            if live_state is not None and patch is not None:
-                manual_params = live_state.get_manual_params(ch)
-                non_int = {p for p in manual_params if str(p).lower() != "intensity"}
-                if non_int and patch.get_device(ch) is not None:
-                    targets, _ = self._resolve_device_sneak_targets(ch, non_int)
-                    if targets:
-                        self._device_fades[ch] = DeviceSneakFade(
-                            channel=ch,
-                            start_state=dev_start_states.get(ch, {}),
-                            target_values=targets,
-                            duration=duration,
-                            start_time=now,
-                        )
-            elif (
-                live_state is not None
-                and ch not in self._channel_fades
-                and ch not in self._device_fades
-            ):
-                live_state.clear_channel(ch)
-            if (
-                live_state is not None
-                and ch not in self._channel_fades
-                and ch not in self._device_fades
-            ):
-                live_state.clear_channel(ch)
+        with self._lock:
+            for ch in target_channels:
+                self._sneak_channel_effects(ch, fade_time=duration)
+                current_lvl = float(user_levels[ch - 1])
+                if current_lvl >= 0.0:
+                    bg_lvl = self.get_channel_background_level(ch)
+                    self._channel_fades[ch] = ChannelSneakFade(
+                        channel=ch,
+                        start_level=current_lvl,
+                        target_level=bg_lvl,
+                        duration=duration,
+                        start_time=now,
+                    )
+                if live_state is not None and patch is not None:
+                    manual_params = live_state.get_manual_params(ch)
+                    non_int = {
+                        p for p in manual_params if str(p).lower() != "intensity"
+                    }
+                    if non_int and patch.get_device(ch) is not None:
+                        targets, _ = self._resolve_device_sneak_targets(ch, non_int)
+                        if targets:
+                            self._device_fades[ch] = DeviceSneakFade(
+                                channel=ch,
+                                start_state=dev_start_states.get(ch, {}),
+                                target_values=targets,
+                                duration=duration,
+                                start_time=now,
+                            )
+                elif (
+                    live_state is not None
+                    and ch not in self._channel_fades
+                    and ch not in self._device_fades
+                ):
+                    live_state.clear_channel(ch)
+                if (
+                    live_state is not None
+                    and ch not in self._channel_fades
+                    and ch not in self._device_fades
+                ):
+                    live_state.clear_channel(ch)
 
-        self._ensure_timer()
+            self._ensure_timer()
         return target_channels
 
     def _sneak_channel_effects(self, channel: int, fade_time: float) -> None:
@@ -481,34 +490,42 @@ class SneakController:
         if not target_numbers:
             return []
 
-        if duration <= 0.0:
+        with self._lock:
+            if duration <= 0.0:
+                for num in target_numbers:
+                    self._inde_fades.pop(num, None)
+                    all_indes[num - 1].set_level(0.0, cancel_sneak=False)
+                self._check_timer()
+                return target_numbers
+
             for num in target_numbers:
-                self._inde_fades.pop(num, None)
-                all_indes[num - 1].set_level(0.0, cancel_sneak=False)
-            return target_numbers
+                inde = all_indes[num - 1]
+                self._inde_fades[num] = IndependentSneakFade(
+                    number=num,
+                    start_level=float(inde.level),
+                    target_level=0.0,
+                    duration=duration,
+                    start_time=now,
+                )
 
-        for num in target_numbers:
-            inde = all_indes[num - 1]
-            self._inde_fades[num] = IndependentSneakFade(
-                number=num,
-                start_level=float(inde.level),
-                target_level=0.0,
-                duration=duration,
-                start_time=now,
-            )
-
-        self._ensure_timer()
+            self._ensure_timer()
         return target_numbers
 
     def _ensure_timer(self) -> None:
-        if self._timer_id is None:
-            self._timer_id = self._scheduler.timeout_add(20, self._on_tick)
+        with self._lock:
+            if self._timer_id is None:
+                self._timer_id = self._scheduler.timeout_add(20, self._on_tick)
 
     def _check_timer(self) -> None:
-        if not self._channel_fades and not self._device_fades and not self._inde_fades:
-            if self._timer_id is not None:
-                self._scheduler.source_remove(self._timer_id)
-                self._timer_id = None
+        with self._lock:
+            if (
+                not self._channel_fades
+                and not self._device_fades
+                and not self._inde_fades
+            ):
+                if self._timer_id is not None:
+                    self._scheduler.source_remove(self._timer_id)
+                    self._timer_id = None
 
     def _on_tick(self) -> bool:
         """Timer callback running at 50Hz (20ms interval)."""
@@ -519,88 +536,93 @@ class SneakController:
             backend.dmx.levels.get("user") if backend and backend.dmx else None
         )
         live_state = getattr(self.app, "live_state", None)
-
-        if user_levels is not None:
-            for ch, fade in list(self._channel_fades.items()):
-                elapsed = now - fade.start_time
-                fraction = (
-                    min(1.0, elapsed / fade.duration) if fade.duration > 0 else 1.0
-                )
-                curr_val = (
-                    fade.start_level + (fade.target_level - fade.start_level) * fraction
-                )
-                if fraction >= 1.0:
-                    user_levels[ch - 1] = -1.0
-                    finished_channels.append(ch)
-                    self._channel_fades.pop(ch, None)
-                else:
-                    user_levels[ch - 1] = curr_val
-
         lightshow = getattr(self.app, "lightshow", None)
         patch = getattr(lightshow, "patch", None) if lightshow is not None else None
         changed_devs: set[int] = set()
         color_devs: set[int] = set()
-        for ch, dev_fade in list(self._device_fades.items()):
-            elapsed = now - dev_fade.start_time
-            fraction = (
-                min(1.0, elapsed / dev_fade.duration) if dev_fade.duration > 0 else 1.0
-            )
-            col_chg: set[int] = set()
-            changed = _interpolate_device_states(
-                patch,
-                {ch: dev_fade.start_state},
-                {ch: dev_fade.target_values},
-                fraction,
-                color_changed_out=col_chg,
-            )
-            changed_devs.update(changed)
-            color_devs.update(col_chg)
-            if fraction >= 1.0:
-                finished_channels.append(ch)
-                self._device_fades.pop(ch, None)
 
-        if live_state is not None:
-            for ch in finished_channels:
-                if ch not in self._channel_fades and ch not in self._device_fades:
-                    live_state.clear_channel(ch)
+        with self._lock:
+            if user_levels is not None:
+                for ch, fade in list(self._channel_fades.items()):
+                    elapsed = now - fade.start_time
+                    fraction = (
+                        min(1.0, elapsed / fade.duration) if fade.duration > 0 else 1.0
+                    )
+                    curr_val = (
+                        fade.start_level
+                        + (fade.target_level - fade.start_level) * fraction
+                    )
+                    if fraction >= 1.0:
+                        user_levels[ch - 1] = -1.0
+                        finished_channels.append(ch)
+                        self._channel_fades.pop(ch, None)
+                    else:
+                        user_levels[ch - 1] = curr_val
 
-        finished_indes: list[int] = []
-        all_indes = (
-            lightshow.independents.independents
-            if lightshow and lightshow.independents
-            else []
-        )
-
-        for num, fade in list(self._inde_fades.items()):
-            if 1 <= num <= len(all_indes):
-                inde = all_indes[num - 1]
-                elapsed = now - fade.start_time
+            for ch, dev_fade in list(self._device_fades.items()):
+                elapsed = now - dev_fade.start_time
                 fraction = (
-                    min(1.0, elapsed / fade.duration) if fade.duration > 0 else 1.0
+                    min(1.0, elapsed / dev_fade.duration)
+                    if dev_fade.duration > 0
+                    else 1.0
                 )
-                curr_val = fade.start_level * (1.0 - fraction)
+                col_chg: set[int] = set()
+                changed = _interpolate_device_states(
+                    patch,
+                    {ch: dev_fade.start_state},
+                    {ch: dev_fade.target_values},
+                    fraction,
+                    color_changed_out=col_chg,
+                )
+                changed_devs.update(changed)
+                color_devs.update(col_chg)
                 if fraction >= 1.0:
-                    inde.set_level(0.0, cancel_sneak=False)
-                    finished_indes.append(num)
-                    self._inde_fades.pop(num, None)
-                else:
-                    inde.set_level(curr_val, cancel_sneak=False)
+                    finished_channels.append(ch)
+                    self._device_fades.pop(ch, None)
+
+            if live_state is not None:
+                for ch in finished_channels:
+                    if ch not in self._channel_fades and ch not in self._device_fades:
+                        live_state.clear_channel(ch)
+
+            all_indes = (
+                lightshow.independents.independents
+                if lightshow and lightshow.independents
+                else []
+            )
+
+            for num, fade in list(self._inde_fades.items()):
+                if 1 <= num <= len(all_indes):
+                    inde = all_indes[num - 1]
+                    elapsed = now - fade.start_time
+                    fraction = (
+                        min(1.0, elapsed / fade.duration) if fade.duration > 0 else 1.0
+                    )
+                    curr_val = fade.start_level * (1.0 - fraction)
+                    if fraction >= 1.0:
+                        inde.set_level(0.0, cancel_sneak=False)
+                        self._inde_fades.pop(num, None)
+                    else:
+                        inde.set_level(curr_val, cancel_sneak=False)
+
+            notified_channels = sorted(
+                set(self._channel_fades.keys())
+                | set(self._device_fades.keys())
+                | set(finished_channels)
+            )
+            still_running = bool(
+                self._channel_fades or self._device_fades or self._inde_fades
+            )
+            if not still_running:
+                self._timer_id = None
 
         if backend and backend.dmx:
             backend.dmx.set_levels()
 
         _emit_device_changes(self.app, changed_devs, color_devs)
-        notified_channels = sorted(
-            set(self._channel_fades.keys())
-            | set(self._device_fades.keys())
-            | set(finished_channels)
-        )
         self._emit_updated(notified_channels)
 
-        if not self._channel_fades and not self._device_fades and not self._inde_fades:
-            self._timer_id = None
-            return False
-        return True
+        return still_running
 
     def _emit_updated(self, channels: list[int]) -> None:
         if hasattr(self.app, "emit"):

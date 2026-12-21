@@ -406,6 +406,10 @@ class EffectsEngine:
             i: False for i in range(1, NUM_RATE_MASTERS + 1)
         }
         self._speed_master_taps: dict[int, list[float]] = {}
+        self._ui_emit_interval_sec: float = 1.0 / 30.0
+        self._last_ui_emit_ts: float = 0.0
+        self._pending_color_changed: set[int] = set()
+        self._pending_non_color_changed: set[int] = set()
 
     @property
     def lightshow(self) -> LightShow | None:
@@ -1206,6 +1210,26 @@ class EffectsEngine:
             if not still_running:
                 self._stop_timer_locked()
 
+            non_color = (changed_devices | restored_channels) - color_changed
+            self._pending_color_changed.update(color_changed)
+            self._pending_non_color_changed.update(non_color)
+            should_emit_ui = (
+                now is not None
+                or not still_running
+                or bool(restored_channels)
+                or (t_now - self._last_ui_emit_ts >= self._ui_emit_interval_sec)
+            )
+            emit_color: list[int] = []
+            emit_non_color: list[int] = []
+            if should_emit_ui:
+                pending_color = set(self._pending_color_changed)
+                pending_non_color = set(self._pending_non_color_changed) - pending_color
+                self._pending_color_changed.clear()
+                self._pending_non_color_changed.clear()
+                self._last_ui_emit_ts = t_now
+                emit_color = sorted(pending_color)
+                emit_non_color = sorted(pending_non_color)
+
         # 3. Push DMX frame and emit UI refresh events outside lock
         if has_intensity_effect or changed_devices or restored_channels:
             if (
@@ -1215,13 +1239,12 @@ class EffectsEngine:
             ):
                 self.app.backend.dmx.set_levels()
 
-        if self.app is not None:
-            if color_changed:
-                self.app.emit("device.color_changed", sorted(color_changed), None)
-            non_color = (changed_devices | restored_channels) - color_changed
-            if non_color:
+        if self.app is not None and should_emit_ui:
+            if emit_color:
+                self.app.emit("device.color_changed", emit_color, None)
+            if emit_non_color:
                 self.app.emit(
-                    "device.parameter_changed", sorted(non_color), "effect", None
+                    "device.parameter_changed", emit_non_color, "effect", None
                 )
 
         return still_running

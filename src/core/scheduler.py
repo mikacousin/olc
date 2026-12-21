@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import threading
+import time
 import typing
 
 
@@ -38,16 +39,27 @@ class ThreadingScheduler:
     def timeout_add(
         self, interval_ms: int, callback: typing.Callable[[], bool]
     ) -> threading.Event:
-        """Schedule *callback* repeatedly every *interval_ms*."""
+        """Schedule *callback* every *interval_ms* with drift compensation."""
         stop_event = threading.Event()
         interval_sec = max(0.001, interval_ms / 1000.0)
 
         def _loop() -> None:
-            while not stop_event.wait(interval_sec):
+            next_tick = time.monotonic() + interval_sec
+            while not stop_event.is_set():
+                delay = next_tick - time.monotonic()
+                if delay > 0.0:
+                    if stop_event.wait(delay):
+                        break
+                if stop_event.is_set():
+                    break
                 if not callback():
                     break
+                next_tick += interval_sec
+                now = time.monotonic()
+                if next_tick < now - interval_sec:
+                    next_tick = now + interval_sec
 
-        thread = threading.Thread(target=_loop, daemon=True)
+        thread = threading.Thread(target=_loop, name="OLCTimer", daemon=True)
         thread.start()
         return stop_event
 

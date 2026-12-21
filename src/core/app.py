@@ -109,9 +109,6 @@ class CoreApplication(EventDispatcher):
         self._viz_lock = threading.RLock()
         self._viz_drag_snapshots: dict[str, dict[str, typing.Any]] = {}
         self.viz_commands = VizCommandHandler(typing.cast(typing.Any, self))
-        self.viz_command_dispatch: typing.Optional[
-            typing.Callable[[typing.Callable[[], typing.Any]], typing.Any]
-        ] = None
 
         # For crossfade
         self.crossfade = CrossFade(self)
@@ -434,8 +431,6 @@ class CoreApplication(EventDispatcher):
     def _run_viz_action(
         self, fn: typing.Callable[[], dict[str, typing.Any]]
     ) -> dict[str, typing.Any]:
-        if self.viz_command_dispatch is not None:
-            return dict(self.viz_command_dispatch(fn))
         with self._viz_lock:
             return fn()
 

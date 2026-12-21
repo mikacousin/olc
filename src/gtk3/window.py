@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import contextlib
+import threading
 import typing
 
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk
@@ -167,6 +168,14 @@ class Window(Gtk.ApplicationWindow):
     def _on_commandline_confirm_required(
         self, message: str, on_confirm: typing.Callable[[], None]
     ) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            GLib.idle_add(
+                lambda: (
+                    self._on_commandline_confirm_required(message, on_confirm),
+                    False,
+                )[1]
+            )
+            return
         dialog = ConfirmationDialog(message, typing.cast("typing.Any", self))
         response = dialog.run()
         dialog.destroy()

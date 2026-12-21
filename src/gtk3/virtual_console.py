@@ -15,6 +15,7 @@
 # pylint: disable=too-many-lines
 from __future__ import annotations
 
+import threading
 import typing
 
 from gi.repository import Gdk, GLib, Gtk
@@ -741,7 +742,10 @@ class VirtualConsoleWindow(Gtk.Window):
 
     def _on_commandline_changed(self, _text: str) -> None:
         """Handle commandline buffer changes by refreshing button sensitivity."""
-        self.update_button_sensitivity()
+        if threading.current_thread() is threading.main_thread():
+            self.update_button_sensitivity()
+        else:
+            GLib.idle_add(lambda: (self.update_button_sensitivity(), False)[1])
 
     def _on_history_changed(self, _data: object) -> None:
         """Handle undo/redo history changed event."""
@@ -1090,9 +1094,17 @@ class VirtualConsoleWindow(Gtk.Window):
         return f"{fader.text}\n{round(sz * 100)}%"
 
     def _on_effect_master_changed(
-        self, kind: str, master_id: int, _value: float
+        self, kind: str, master_id: int, value: float
     ) -> None:
         """Sync VirtualConsole fader sliders and labels when an FX Master changes."""
+        if threading.current_thread() is not threading.main_thread():
+            GLib.idle_add(
+                lambda: (
+                    self._on_effect_master_changed(kind, master_id, value),
+                    False,
+                )[1]
+            )
+            return
         fader_bank = self.app.core.lightshow.fader_bank
         engine = getattr(self.app.core, "effects_engine", None)
         if engine is None:
