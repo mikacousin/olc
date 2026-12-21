@@ -2298,6 +2298,84 @@ impl LightingPipe {
         ]
     }
 
+    /// Return `true` if a fixture at `pos` `[x, y, z]` is attached to / covered by this rigging element.
+    pub fn contains_fixture(&self, pos: [f32; 3], xy_tol: f32, z_tol: f32) -> bool {
+        match self.kind {
+            PipeKind::CurvedPipe | PipeKind::CurvedTruss => {
+                let c = self.arc_center();
+                let is_truss = self.kind == PipeKind::CurvedTruss;
+                let half_w = if is_truss { self.truss_width * 0.5 } else { 0.0 };
+                let half_h = if is_truss { self.truss_height * 0.5 } else { 0.0 };
+                if (pos[2] - c[2]).abs() > half_h + z_tol {
+                    return false;
+                }
+                let dx = pos[0] - c[0];
+                let dy = pos[1] - c[1];
+                let ang_deg = dy.atan2(dx).to_degrees();
+                let sw = self.arc_sweep_deg;
+                let a0 = self.arc_start_deg;
+                let mut rel = (ang_deg - a0).rem_euclid(360.0);
+                let clamped_deg = if sw.abs() >= 359.5 {
+                    ang_deg
+                } else if sw >= 0.0 {
+                    if rel <= sw {
+                        a0 + rel
+                    } else if rel - sw < 360.0 - rel {
+                        a0 + sw
+                    } else {
+                        a0
+                    }
+                } else {
+                    rel -= 360.0;
+                    if rel >= sw {
+                        a0 + rel
+                    } else if (sw - rel).abs() < rel.abs() {
+                        a0 + sw
+                    } else {
+                        a0
+                    }
+                };
+                let rad = clamped_deg.to_radians();
+                let arc_pt = [
+                    c[0] + self.arc_radius * rad.cos(),
+                    c[1] + self.arc_radius * rad.sin(),
+                ];
+                let dist = (pos[0] - arc_pt[0]).hypot(pos[1] - arc_pt[1]);
+                dist <= half_w + xy_tol
+            }
+            PipeKind::Ladder | PipeKind::Boom => {
+                let c = if self.kind == PipeKind::Boom {
+                    [self.x_min, self.y]
+                } else {
+                    let p0 = self.p0();
+                    let p1 = self.p1();
+                    [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])]
+                };
+                let dist = (pos[0] - c[0]).hypot(pos[1] - c[1]);
+                let half_w = (self.truss_width * 0.5).max(0.25);
+                if dist > half_w + xy_tol {
+                    return false;
+                }
+                let h = self.ladder_height.clamp(0.3, 12.0);
+                let (z_bot, z_top) = if self.kind == PipeKind::Boom {
+                    (0.0_f32, h)
+                } else {
+                    ((self.z - h).max(0.0), self.z)
+                };
+                pos[2] >= z_bot - z_tol && pos[2] <= z_top + z_tol
+            }
+            PipeKind::TrussBox | PipeKind::TrussTri | PipeKind::TrussFlat => {
+                let (_, z, dist, _) = self.project_point_2d([pos[0], pos[1]]);
+                dist <= self.truss_width * 0.5 + xy_tol
+                    && (pos[2] - z).abs() <= self.truss_height * 0.5 + z_tol
+            }
+            PipeKind::Pipe => {
+                let (_, z, dist, _) = self.project_point_2d([pos[0], pos[1]]);
+                dist <= xy_tol && (pos[2] - z).abs() <= z_tol
+            }
+        }
+    }
+
     /// 2D horizontal plan length in meters.
     pub fn length_2d(&self) -> f32 {
         if self.is_curved() {
@@ -3245,5 +3323,85 @@ mod tests {
             ..Default::default()
         };
         assert!(stairs.build_primitive_mesh().unwrap().vertices.len() > 24 * 6);
+    }
+
+    #[test]
+    fn lighting_pipe_contains_fixture_across_all_kinds() {
+        let straight = LightingPipe {
+            x_min: -4.0,
+            x_max: 4.0,
+            y: 2.0,
+            z: 6.0,
+            ..Default::default()
+        };
+        assert!(straight.contains_fixture([0.0, 2.1, 6.0], 0.35, 0.5));
+        assert!(!straight.contains_fixture([0.0, 3.0, 6.0], 0.35, 0.5));
+
+        let truss = LightingPipe {
+            kind: PipeKind::TrussBox,
+            x_min: -4.0,
+            x_max: 4.0,
+            y: 2.0,
+            z: 6.0,
+            truss_width: 0.40,
+            truss_height: 0.40,
+            ..Default::default()
+        };
+        assert!(truss.contains_fixture([1.0, 2.45, 6.55], 0.35, 0.5));
+        assert!(!truss.contains_fixture([1.0, 3.2, 6.0], 0.35, 0.5));
+
+        let cerce = LightingPipe {
+            kind: PipeKind::CurvedPipe,
+            x_min: 0.0,
+            x_max: 0.0,
+            y: 1.0,
+            z: 7.0,
+            arc_radius: 3.0,
+            arc_start_deg: 0.0,
+            arc_sweep_deg: 180.0,
+            ..Default::default()
+        };
+        assert!(cerce.contains_fixture([3.0, 1.0, 7.0], 0.35, 0.5));
+        assert!(cerce.contains_fixture([-3.0, 1.0, 7.0], 0.35, 0.5));
+        assert!(!cerce.contains_fixture([0.0, -2.0, 7.0], 0.35, 0.5));
+
+        let curved_truss = LightingPipe {
+            kind: PipeKind::CurvedTruss,
+            x_min: 0.0,
+            x_max: 0.0,
+            y: 0.0,
+            z: 7.0,
+            arc_radius: 3.0,
+            arc_start_deg: 0.0,
+            arc_sweep_deg: 360.0,
+            truss_width: 0.30,
+            truss_height: 0.30,
+            ..Default::default()
+        };
+        assert!(curved_truss.contains_fixture([0.0, -3.2, 7.2], 0.35, 0.5));
+
+        let ladder = LightingPipe {
+            kind: PipeKind::Ladder,
+            x_min: -5.0,
+            x_max: -5.0,
+            y: 1.0,
+            z: 6.0,
+            ladder_height: 3.0,
+            ..Default::default()
+        };
+        assert!(ladder.contains_fixture([-5.0, 1.0, 4.0], 0.35, 0.5));
+        assert!(!ladder.contains_fixture([-5.0, 1.0, 1.0], 0.35, 0.5));
+
+        let boom = LightingPipe {
+            kind: PipeKind::Boom,
+            x_min: 5.0,
+            x_max: 5.0,
+            y: 1.0,
+            z: 0.0,
+            ladder_height: 3.5,
+            ..Default::default()
+        };
+        assert!(boom.contains_fixture([5.0, 1.0, 2.5], 0.35, 0.5));
+        assert!(!boom.contains_fixture([5.0, 1.0, 5.0], 0.35, 0.5));
     }
 }

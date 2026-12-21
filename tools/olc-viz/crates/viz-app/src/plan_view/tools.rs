@@ -233,15 +233,18 @@ pub fn show_plan_2d(
             (settings.layer_options as u8).hash(&mut sh);
             let snap_key = sh.finish();
             if state.snappable_pipes_cache_key != Some(snap_key) {
-                state.cached_snappable_auto_pipes = detect_lighting_pipes(&snappable_fixtures)
-                    .into_iter()
-                    .filter(|dp| {
+                let free_fixtures: Vec<viz_core::Fixture> = snappable_fixtures
+                    .iter()
+                    .filter(|f| {
+                        let pos = [f.position.x, f.position.y, f.position.z];
                         !patch
                             .pipes
                             .iter()
-                            .any(|p| (p.y - dp.y).abs() <= 0.35 && (p.z - dp.z).abs() <= 0.5)
+                            .any(|p| p.contains_fixture(pos, 0.35, 0.50))
                     })
+                    .cloned()
                     .collect();
+                state.cached_snappable_auto_pipes = detect_lighting_pipes(&free_fixtures);
                 state.snappable_pipes_cache_key = Some(snap_key);
             }
             combined.extend(state.cached_snappable_auto_pipes.iter().cloned());

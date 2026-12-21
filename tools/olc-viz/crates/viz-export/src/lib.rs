@@ -1779,15 +1779,19 @@ fn draw_plan_sheet<C: VectorCanvas>(
         if matches!(opts.projection, PlanProjection::Top | PlanProjection::Front)
             && layer_is_printable(viz_core::LAYER_RIGGING)
         {
-            for pipe in detect_pipes(&patch.fixtures) {
-                let covered = patch.pipes.iter().any(|p| {
-                    (p.y - pipe.y).abs() <= 0.35
-                        && (p.effective_y2() - pipe.y).abs() <= 0.35
-                        && (p.z - pipe.z).abs() <= 0.5
-                });
-                if covered {
-                    continue;
-                }
+            let free_fixtures: Vec<Fixture> = patch
+                .fixtures
+                .iter()
+                .filter(|f| {
+                    let pos = [f.position.x, f.position.y, f.position.z];
+                    !patch
+                        .pipes
+                        .iter()
+                        .any(|p| p.contains_fixture(pos, 0.35, 0.50))
+                })
+                .cloned()
+                .collect();
+            for pipe in detect_pipes(&free_fixtures) {
                 let v = if opts.projection == PlanProjection::Top {
                     pipe.y
                 } else {
@@ -3584,5 +3588,43 @@ mod tests {
             },
         );
         assert!(svg_front.contains("Echelle Cour · H=3.0m"));
+
+        // Two symmetric fixtures on the Cerce must NOT generate an auto-detected horizontal pipe
+        let mut cerce_patch = sample_patch();
+        let template_fix = cerce_patch.fixtures[0].clone();
+        cerce_patch.fixtures.clear();
+        cerce_patch.pipes.push(viz_core::LightingPipe {
+            uid: "cr1".into(),
+            name: "Cerce".into(),
+            x_min: 0.0,
+            x_max: 0.0,
+            y: 0.0,
+            z: 7.0,
+            kind: viz_core::PipeKind::CurvedPipe,
+            arc_radius: 2.5,
+            arc_start_deg: 0.0,
+            arc_sweep_deg: 360.0,
+            ..Default::default()
+        });
+        for (idx, x) in [-2.5_f32, 2.5].into_iter().enumerate() {
+            let mut fx = template_fix.clone();
+            fx.id = format!("cf{idx}");
+            fx.channel = Some(idx as u32 + 1);
+            fx.position = viz_core::Vec3 { x, y: 0.0, z: 7.0 };
+            cerce_patch.fixtures.push(fx);
+        }
+        let svg_cerce = render_plan_svg(
+            &cerce_patch,
+            &[],
+            &ExportOptions {
+                projection: PlanProjection::Top,
+                ..Default::default()
+            },
+        );
+        let pipes_start = svg_cerce.find("id=\"layer-pipes\"").unwrap();
+        let pipes_end = svg_cerce[pipes_start..].find("</g>").unwrap();
+        let pipes_group = &svg_cerce[pipes_start..pipes_start + pipes_end];
+        // Only the cerce label contains Z=7.0m (no extra auto-pipe label)
+        assert_eq!(pipes_group.matches("Z=7.0m").count(), 1);
     }
 }

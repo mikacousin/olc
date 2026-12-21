@@ -1086,6 +1086,82 @@ mod tests {
     }
 
     #[test]
+    fn fixtures_on_cerce_truss_or_ladder_do_not_spawn_auto_pipes() {
+        let make_fix = |ch: u32, x: f32, y: f32, z: f32| {
+            make_test_fixture(ch, "F", FixtureType::LedPar, None, [x, y, z])
+        };
+
+        // 1. Symmetric fixtures on a CurvedPipe (cerce) at same Y & Z
+        let mut patch = Patch {
+            fixtures: vec![
+                make_fix(1, -2.5, 1.0, 7.0),
+                make_fix(2, 2.5, 1.0, 7.0),
+            ],
+            pipes: vec![viz_core::LightingPipe {
+                uid: "cerce".into(),
+                kind: viz_core::PipeKind::CurvedPipe,
+                x_min: 0.0,
+                x_max: 0.0,
+                y: 1.0,
+                z: 7.0,
+                arc_radius: 2.5,
+                arc_start_deg: 0.0,
+                arc_sweep_deg: 360.0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(uncovered_auto_pipes(&patch).is_empty());
+
+        // 2. Fixtures on two Ladders at same Y & Z
+        patch.fixtures = vec![
+            make_fix(1, -4.0, 0.0, 4.5),
+            make_fix(2, 4.0, 0.0, 4.5),
+        ];
+        patch.pipes = vec![
+            viz_core::LightingPipe {
+                uid: "lad1".into(),
+                kind: viz_core::PipeKind::Ladder,
+                x_min: -4.0,
+                x_max: -4.0,
+                y: 0.0,
+                z: 6.0,
+                ladder_height: 3.0,
+                ..Default::default()
+            },
+            viz_core::LightingPipe {
+                uid: "lad2".into(),
+                kind: viz_core::PipeKind::Ladder,
+                x_min: 4.0,
+                x_max: 4.0,
+                y: 0.0,
+                z: 6.0,
+                ladder_height: 3.0,
+                ..Default::default()
+            },
+        ];
+        assert!(uncovered_auto_pipes(&patch).is_empty());
+
+        // 3. Fixtures snapped to the front chord of a wide TrussBox
+        patch.fixtures = vec![
+            make_fix(1, -2.0, 2.2, 6.0),
+            make_fix(2, 2.0, 2.2, 6.0),
+        ];
+        patch.pipes = vec![viz_core::LightingPipe {
+            uid: "tr1".into(),
+            kind: viz_core::PipeKind::TrussBox,
+            x_min: -3.0,
+            x_max: 3.0,
+            y: 2.0,
+            z: 6.0,
+            truss_width: 0.40,
+            truss_height: 0.40,
+            ..Default::default()
+        }];
+        assert!(uncovered_auto_pipes(&patch).is_empty());
+    }
+
+    #[test]
     fn scenery_edges_extract_once_and_project_across_views() {
         let mesh = SceneryMesh {
             vertices: vec![

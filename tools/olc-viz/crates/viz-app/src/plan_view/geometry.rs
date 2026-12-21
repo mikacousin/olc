@@ -400,16 +400,22 @@ pub fn detect_lighting_pipes(fixtures: &[Fixture]) -> Vec<DetectedPipe> {
 }
 
 /// Return auto-detected pipes not already covered by an explicit `patch.pipes` entry.
+/// Fixtures attached to any explicit rigging element (pipe, truss, cerce, ladder, boom)
+/// are excluded before clustering so they never generate phantom horizontal pipes.
 pub fn uncovered_auto_pipes(patch: &Patch) -> Vec<DetectedPipe> {
-    detect_lighting_pipes(&patch.fixtures)
-        .into_iter()
-        .filter(|dp| {
+    let free_fixtures: Vec<Fixture> = patch
+        .fixtures
+        .iter()
+        .filter(|f| {
+            let pos = [f.position.x, f.position.y, f.position.z];
             !patch
                 .pipes
                 .iter()
-                .any(|p| (p.y - dp.y).abs() <= 0.35 && (p.z - dp.z).abs() <= 0.5)
+                .any(|p| p.contains_fixture(pos, 0.35, 0.50))
         })
-        .collect()
+        .cloned()
+        .collect();
+    detect_lighting_pipes(&free_fixtures)
 }
 
 /// Return the IDs of fixtures hanging on the given auto-detected pipe.
