@@ -153,6 +153,7 @@ class VirtualConsoleWindow(Gtk.Window):
         self.updating_blackout = False
         self.updating_crossfade = False
         self.updating_edit_context = False
+        self._suppress_button_flash: set[str] = set()
 
         super().__init__(title="Virtual Console")
         self.set_default_size(400, 300)
@@ -1676,6 +1677,7 @@ class VirtualConsoleWindow(Gtk.Window):
         if self.is_learning_midi:
             self._select_midi_learn_target("playback.go_back")
         else:
+            self._suppress_button_flash.add("goback")
             self.app.core.action_registry.execute("playback.go_back")
 
     def _on_pause(self, _widget: Gtk.Widget) -> None:
@@ -1685,11 +1687,19 @@ class VirtualConsoleWindow(Gtk.Window):
         else:
             self.app.core.action_registry.execute("playback.pause")
 
+    def consume_suppressed_flash(self, attr_name: str) -> bool:
+        """Consume a one-shot flash suppression flag for *attr_name*."""
+        if attr_name in self._suppress_button_flash:
+            self._suppress_button_flash.discard(attr_name)
+            return True
+        return False
+
     def _on_seq_plus(self, _widget: Gtk.Widget) -> None:
         """Sequence +"""
         if self.is_learning_midi:
             self._select_midi_learn_target("playback.sequence_plus")
         else:
+            self._suppress_button_flash.add("seq_plus")
             self.app.core.action_registry.execute("playback.sequence_plus")
 
     def _on_seq_minus(self, _widget: Gtk.Widget) -> None:
@@ -1697,6 +1707,7 @@ class VirtualConsoleWindow(Gtk.Window):
         if self.is_learning_midi:
             self._select_midi_learn_target("playback.sequence_minus")
         else:
+            self._suppress_button_flash.add("seq_minus")
             self.app.core.action_registry.execute("playback.sequence_minus")
 
     def _on_channel(self, _widget: Gtk.Widget) -> None:

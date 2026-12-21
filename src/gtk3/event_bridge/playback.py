@@ -375,12 +375,18 @@ class PlaybackBridgeHandler(BaseEventBridgeHandler):
         """
         vc = self.app.virtual_console
         if vc and hasattr(vc, "goback") and vc.goback:
-            if self._goback_timeout_id is not None:
-                GLib.source_remove(self._goback_timeout_id)
-                self._goback_timeout_id = None
-            vc.goback.pressed = True
-            vc.goback.queue_draw()
-            self._goback_timeout_id = GLib.timeout_add(150, self._reset_goback_button)
+            suppressed = hasattr(vc, "consume_suppressed_flash") and (
+                vc.consume_suppressed_flash("goback")
+            )
+            if not suppressed:
+                if self._goback_timeout_id is not None:
+                    GLib.source_remove(self._goback_timeout_id)
+                    self._goback_timeout_id = None
+                vc.goback.pressed = True
+                vc.goback.queue_draw()
+                self._goback_timeout_id = GLib.timeout_add(
+                    150, self._reset_goback_button
+                )
         return False
 
     def _reset_goback_button(self) -> bool:
@@ -447,14 +453,18 @@ class PlaybackBridgeHandler(BaseEventBridgeHandler):
         """
         vc = self.app.virtual_console
         if vc and hasattr(vc, "seq_plus") and vc.seq_plus:
-            if self._seq_plus_timeout_id is not None:
-                GLib.source_remove(self._seq_plus_timeout_id)
-                self._seq_plus_timeout_id = None
-            vc.seq_plus.pressed = True
-            vc.seq_plus.queue_draw()
-            self._seq_plus_timeout_id = GLib.timeout_add(
-                150, self._reset_seq_plus_button
+            suppressed = hasattr(vc, "consume_suppressed_flash") and (
+                vc.consume_suppressed_flash("seq_plus")
             )
+            if not suppressed:
+                if self._seq_plus_timeout_id is not None:
+                    GLib.source_remove(self._seq_plus_timeout_id)
+                    self._seq_plus_timeout_id = None
+                vc.seq_plus.pressed = True
+                vc.seq_plus.queue_draw()
+                self._seq_plus_timeout_id = GLib.timeout_add(
+                    150, self._reset_seq_plus_button
+                )
         self._update_sequential_ui(feedback)
         return False
 
@@ -482,14 +492,18 @@ class PlaybackBridgeHandler(BaseEventBridgeHandler):
         """
         vc = self.app.virtual_console
         if vc and hasattr(vc, "seq_minus") and vc.seq_minus:
-            if self._seq_minus_timeout_id is not None:
-                GLib.source_remove(self._seq_minus_timeout_id)
-                self._seq_minus_timeout_id = None
-            vc.seq_minus.pressed = True
-            vc.seq_minus.queue_draw()
-            self._seq_minus_timeout_id = GLib.timeout_add(
-                150, self._reset_seq_minus_button
+            suppressed = hasattr(vc, "consume_suppressed_flash") and (
+                vc.consume_suppressed_flash("seq_minus")
             )
+            if not suppressed:
+                if self._seq_minus_timeout_id is not None:
+                    GLib.source_remove(self._seq_minus_timeout_id)
+                    self._seq_minus_timeout_id = None
+                vc.seq_minus.pressed = True
+                vc.seq_minus.queue_draw()
+                self._seq_minus_timeout_id = GLib.timeout_add(
+                    150, self._reset_seq_minus_button
+                )
         self._update_sequential_ui(feedback)
         return False
 

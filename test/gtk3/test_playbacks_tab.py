@@ -67,21 +67,24 @@ def test_playbacks_tab_and_vc_three_strip_buttons(app_gui: Application) -> None:
 
         # 1. Generic 3-button strip: Sequence enabled (fader 1), Preset disabled (2)
         assert len(vc.fader_buttons) == 10
-        b_back, b_pause, b_go = vc.fader_buttons[0]
+        b_back, b_pause, b_release = vc.fader_buttons[0]
         assert b_back.get_sensitive() is True
         assert b_pause.get_sensitive() is True
-        assert b_go.get_sensitive() is True
-        assert b_go.get_label() == "▶"
+        assert b_release.get_sensitive() is True
+        assert b_back.get_label() == "◀"
+        assert b_pause.get_label() == "⏸"
+        assert b_release.get_label() == "✕"
+        assert vc.flashes[0].compact_label == "GO"
 
         p0, p1, p2 = vc.fader_buttons[1]
         assert p0.get_sensitive() is False
         assert p1.get_sensitive() is False
         assert p2.get_sensitive() is False
 
-        # 2. Clicking ▶ on Fader 1 triggers Go on Seq 2 without moving CrossFade scales
+        # 2. Triggering GO on Fader 1 runs Go on Seq 2 without moving CrossFade scales
         vc.scale_a.set_value(0.25)
         vc.scale_b.set_value(0.25)
-        b_go.emit("clicked")
+        app_gui.core.action_registry.execute("sequence.go", 2)
         process_events()
         assert vc.scale_a.get_value() == 0.25
         assert vc.scale_b.get_value() == 0.25

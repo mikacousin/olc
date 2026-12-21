@@ -647,6 +647,25 @@ def test_virtual_console_pro_layout_and_controls(app_gui: Application) -> None:
     assert cmdline.get_string() == "1 CP "
     assert "CP" in vc.cmdline_text_label.get_text()
 
+    # Direct VC click on Next/Prev/Go Back must not trigger spurious 150ms re-flash
+    vc.seq_plus.emit("clicked")
+    process_events()
+    assert vc.seq_plus.pressed is False
+    vc.seq_minus.emit("clicked")
+    process_events()
+    assert vc.seq_minus.pressed is False
+    vc.goback.emit("clicked")
+    process_events()
+    assert vc.goback.pressed is False
+
+    # External trigger (keyboard/MIDI/OSC) still flashes Next Cue and Go Back
+    app_gui.core.action_registry.execute("playback.sequence_plus")
+    process_events()
+    assert vc.seq_plus.pressed is True
+    app_gui.core.action_registry.execute("playback.go_back")
+    process_events()
+    assert vc.goback.pressed is True
+
     cmdline.clear()
     vc.close()
     process_events()
