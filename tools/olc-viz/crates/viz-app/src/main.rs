@@ -62,6 +62,7 @@ enum NavTab {
     Fixtures,
     Pipes,
     Drapery,
+    Scene,
     FocusPoints,
     Layers,
 }
@@ -341,6 +342,7 @@ struct VizApp {
     active_tool_set: ToolSet,
     nav_tab: NavTab,
     nav_filter: String,
+    scene_nav_filter: String,
     selected_layer_id: String,
     layer_synced_id: Option<String>,
     layer_name_buf: String,
@@ -457,6 +459,7 @@ impl VizApp {
             active_tool_set: ToolSet::Lighting,
             nav_tab: NavTab::Fixtures,
             nav_filter: String::new(),
+            scene_nav_filter: String::new(),
             selected_layer_id: viz_core::LAYER_LIGHTING.to_string(),
             layer_synced_id: None,
             layer_name_buf: String::new(),
