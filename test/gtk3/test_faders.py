@@ -761,6 +761,7 @@ def test_virtual_console_fader_scribble_strips_contextual_buttons_and_reset(
         assert strip1.is_empty is False
         assert strip1.title == "Warm Wash"
         assert strip1.value_text == "0%"
+        assert vc.flashes[0].compact_label == "FLASH"
         assert all(b.get_visible() is False for b in vc.fader_buttons[0])
 
         # Double-click resets 0% -> 100% ("FL"), then 100% -> 0%
@@ -789,14 +790,15 @@ def test_virtual_console_fader_scribble_strips_contextual_buttons_and_reset(
         process_events()
         assert vc.fader_strips[1].value_text == "FRZ"
 
-        # Assign Sequence 2 to Fader 3 -> ◀ / ⏸ / ▶ buttons visible
+        # Assign Sequence 2 to Fader 3 -> GO button + ◀ / ⏸ / ✕ (Release)
         app_gui.core.action_registry.execute(
             "fader.assign", 1, 3, FaderType.SEQUENCE, 2
         )
         process_events()
         btns3 = vc.fader_buttons[2]
+        assert vc.flashes[2].compact_label == "GO"
         assert [b.get_visible() for b in btns3] == [True, True, True]
-        assert [b.get_label() for b in btns3] == ["◀", "⏸", "▶"]
+        assert [b.get_label() for b in btns3] == ["◀", "⏸", "✕"]
         assert vc.fader_strip_boxes[2].get_preferred_width()[0] <= 56
         assert vc.fader_strip_boxes[2].get_preferred_height()[0] == 24
         # Empty/Preset strip keeps identical fixed height (uniform fader travel)

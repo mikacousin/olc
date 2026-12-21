@@ -51,6 +51,7 @@ class FlashWidget(Gtk.Widget):
         self.width = width
         self.height = height
         self.compact_flash = compact_flash
+        self.compact_label: str = "FLASH"
         self.is_empty = False
         self.accent_color: tuple[float, float, float] | None = None
         self.radius = 8 if compact_flash else 10
@@ -121,7 +122,9 @@ class FlashWidget(Gtk.Widget):
             cr.set_source_rgb(0.8, 0.8, 0.8)
 
         draw_text = (
-            ("" if self.is_empty else "FLASH") if self.compact_flash else self.label
+            ("" if self.is_empty else self.compact_label)
+            if self.compact_flash
+            else self.label
         )
         if draw_text:
             layout = create_pango_layout_for_widget(cr, draw_text)

@@ -1361,6 +1361,11 @@ class VirtualConsoleWindow(Gtk.Window):
         fl_widget.label = flash_lbl
         fl_widget.is_empty = is_empty
         fl_widget.accent_color = accent
+        fl_widget.compact_label = (
+            "GO"
+            if isinstance(fader, FaderSequence) and fader.contents is not None
+            else "FLASH"
+        )
         fl_widget.set_tooltip_text(flash_lbl or f"Fader {index + 1} (Empty)")
         fl_widget.queue_draw()
 
@@ -1389,7 +1394,7 @@ class VirtualConsoleWindow(Gtk.Window):
         btns = self.fader_buttons[index]
         specs: list[tuple[str, str]] = []
         if isinstance(fader, FaderSequence) and fader.contents is not None:
-            specs = [("◀", "Go Back"), ("⏸", "Pause"), ("▶", "Go")]
+            specs = [("◀", "Go Back"), ("⏸", "Pause"), ("✕", "Release")]
         elif isinstance(fader, FaderEffectMaster):
             if fader.master_kind == "speed":
                 specs = [
@@ -1426,7 +1431,7 @@ class VirtualConsoleWindow(Gtk.Window):
         if fader is None:
             return
         if isinstance(fader, FaderSequence) and fader.contents is not None:
-            actions = ("sequence.go_back", "sequence.pause", "sequence.go")
+            actions = ("sequence.go_back", "sequence.pause", "sequence.release")
             if 0 <= slot < len(actions):
                 self.app.core.action_registry.execute(
                     actions[slot], fader.contents.index
@@ -2375,7 +2380,7 @@ class VirtualConsoleWindow(Gtk.Window):
             for index, flash in enumerate(self.flashes):
                 if flash == widget:
                     fader_bank = self.app.core.lightshow.fader_bank
-                    fader = fader_bank.faders[fader_bank.active_page][index + 1]
+                    fader = fader_bank.get_fader(index + 1)
                     if getattr(event, "button", 1) == 3 and isinstance(
                         fader, FaderEffectMaster
                     ):
@@ -2389,10 +2394,7 @@ class VirtualConsoleWindow(Gtk.Window):
                             self.app.core.action_registry.execute(
                                 "sequence.go", fader.contents.index
                             )
-                            self.flashes[index].label = self.format_fader_flash_label(
-                                fader
-                            )
-                            self.flashes[index].queue_draw()
+                            self.refresh_fader_strip(index, fader)
                             return
                     self.app.core.action_registry.execute(
                         "fader.flash", fader_bank.active_page, index + 1, True
@@ -2494,6 +2496,9 @@ class VirtualConsoleWindow(Gtk.Window):
             for index, flash in enumerate(self.flashes):
                 if flash == widget:
                     fader_bank = self.app.core.lightshow.fader_bank
+                    fader = fader_bank.get_fader(index + 1)
+                    if isinstance(fader, FaderSequence) and fader.contents is not None:
+                        return
                     self.app.core.action_registry.execute(
                         "fader.flash", fader_bank.active_page, index + 1, False
                     )
