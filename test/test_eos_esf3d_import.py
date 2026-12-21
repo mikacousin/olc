@@ -2578,3 +2578,77 @@ def test_extract_draperies_from_esf3d_scenery_meshes() -> None:
     assert by_name["Frise P7"]["kind"] == "border"
     assert by_name["Frise P7"]["z_top"] == pytest.approx(10.4)
     assert by_name["Frise P7"]["height"] == pytest.approx(3.0)
+
+
+def test_gdtf_enrichment_prefers_gdtf_strobe_physical_hz() -> None:
+    """GDTF enrichment prefers GDTF physical Hz bounds on STROBE ranges."""
+    from olc.devices.channel import ChannelRange
+    from olc.devices.fixture import (
+        ChannelDefinition,
+        DmxModeDefinition,
+        FixtureDefinition,
+        FixtureType,
+    )
+    from olc.files.eos.gdtf_enrich import enrich_fixture_from_gdtf
+
+    eos_def = FixtureDefinition(
+        manufacturer="Ayrton",
+        model="Ghibli_Extended",
+        fixture_type=FixtureType.MOVING_HEAD,
+        dmx_modes=[
+            DmxModeDefinition(
+                name="Default",
+                channel_defs=[
+                    ChannelDefinition(
+                        channel_type=ChannelType.STROBE,
+                        offset=5,
+                        label="Shutter_Strobe",
+                        ranges=[
+                            ChannelRange(
+                                label="Strobe 1 to 25 Hz",
+                                channel_type=ChannelType.STROBE,
+                                value_min=21,
+                                value_max=117,
+                                physical_min=1.0,
+                                physical_max=25.0,
+                                physical_unit="Hz",
+                            )
+                        ],
+                    )
+                ],
+            )
+        ],
+    )
+    gdtf_mode = DmxModeDefinition(
+        name="Extended_540",
+        channel_defs=[
+            ChannelDefinition(
+                channel_type=ChannelType.STROBE,
+                offset=5,
+                label="Shutter1",
+                ranges=[
+                    ChannelRange(
+                        label="ShutterStrobe",
+                        channel_type=ChannelType.STROBE,
+                        value_min=21,
+                        value_max=117,
+                        physical_min=0.5,
+                        physical_max=25.0,
+                        physical_unit="Hz",
+                    )
+                ],
+            )
+        ],
+    )
+    gdtf_def = FixtureDefinition(
+        manufacturer="Ayrton",
+        model="Ghibli",
+        fixture_type=FixtureType.MOVING_HEAD,
+        dmx_modes=[gdtf_mode],
+    )
+
+    enriched = enrich_fixture_from_gdtf(eos_def, gdtf_def, gdtf_mode)
+    st_ch = enriched.dmx_modes[0].channel_defs[0]
+    assert st_ch.ranges[0].physical_min == pytest.approx(0.5)
+    assert st_ch.ranges[0].physical_max == pytest.approx(25.0)
+    assert st_ch.ranges[0].physical_unit == "Hz"

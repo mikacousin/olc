@@ -289,8 +289,12 @@ fn resolve_freq_hz(
         .unwrap_or((DEFAULT_STROBE_MIN_HZ, DEFAULT_STROBE_MAX_HZ));
     let u = t.clamp(0.0, 1.0);
     let freq = if lo > 0.0 && hi > lo {
-        // Real fixture strobe channels are logarithmic (fine slow/mid control, steep top end).
-        lo * (hi / lo).powf(u)
+        // Real fixture strobe timers decrement the flash period linearly (T_max -> T_min),
+        // giving fine slow/mid control and a steep ramp near the top of the DMX range.
+        let t_max = 1.0 / lo;
+        let t_min = 1.0 / hi;
+        let period = t_max - u * (t_max - t_min);
+        1.0 / period.max(1e-3)
     } else {
         lo + u * (hi - lo)
     };
@@ -1877,5 +1881,18 @@ mod tests {
             }
         }
         assert!(saw_on && saw_off);
+    }
+
+    #[test]
+    fn strobe_hz_uses_period_linear_curve() {
+        assert!((resolve_freq_hz(0.0, Some(0.5), Some(25.0), None, None) - 0.5).abs() < 1e-4);
+        assert!((resolve_freq_hz(1.0, Some(0.5), Some(25.0), None, None) - 25.0).abs() < 1e-4);
+        // At 50% of 0.5..25 Hz: T = 1.02s -> ~0.98 Hz
+        let mid = resolve_freq_hz(0.5, Some(0.5), Some(25.0), None, None);
+        assert!((mid - 0.9804).abs() < 0.02, "got {mid}");
+        // Ayrton Ghibli DMX 98 in 21..117 (u = 77/96 ≈ 0.8021) -> ~2.34 Hz (~140 BPM)
+        let u_98 = (98.0 - 21.0) / (117.0 - 21.0);
+        let hz_98 = resolve_freq_hz(u_98, Some(0.5), Some(25.0), None, None);
+        assert!((hz_98 - 2.34).abs() < 0.05, "got {hz_98}");
     }
 }

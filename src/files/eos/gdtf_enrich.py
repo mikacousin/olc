@@ -195,12 +195,23 @@ def _enrich_ranges(
                 cloned.snap_value = max(
                     cloned.value_min, min(cloned.value_max, match_r.snap_value)
                 )
-            if cloned.physical_min is None and match_r.physical_min is not None:
+            if (
+                eos_ch.channel_type == ChannelType.STROBE
+                and match_r.physical_min is not None
+                and match_r.physical_max is not None
+                and match_r.physical_max > match_r.physical_min > 0.0
+                and match_r.physical_unit.lower() in ("hz", "")
+            ):
                 cloned.physical_min = match_r.physical_min
-            if cloned.physical_max is None and match_r.physical_max is not None:
                 cloned.physical_max = match_r.physical_max
-            if not cloned.physical_unit and match_r.physical_unit:
-                cloned.physical_unit = match_r.physical_unit
+                cloned.physical_unit = match_r.physical_unit or "Hz"
+            else:
+                if cloned.physical_min is None and match_r.physical_min is not None:
+                    cloned.physical_min = match_r.physical_min
+                if cloned.physical_max is None and match_r.physical_max is not None:
+                    cloned.physical_max = match_r.physical_max
+                if not cloned.physical_unit and match_r.physical_unit:
+                    cloned.physical_unit = match_r.physical_unit
         enriched.append(cloned)
     return enriched
 
