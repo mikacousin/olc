@@ -1562,6 +1562,31 @@ impl VizApp {
                     }
 
                     ui.add_space(4.0);
+                    if updated.primitive == "led_wall" {
+                        let cols = (updated.size[0] / 0.5).round().max(1.0) as u32;
+                        let rows = (updated.size[2] / 0.5).round().max(1.0) as u32;
+                        let area = updated.size[0] * updated.size[2];
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "LED Tiles (50cm): {cols} × {rows} = {} tiles ({area:.1} m²)",
+                                cols * rows
+                            ))
+                            .small(),
+                        );
+                    } else if updated.primitive == "line_array" {
+                        ui.horizontal(|ui| {
+                            ui.label("Boxes (0=Auto):");
+                            let mut bc = updated.step_count as i32;
+                            let br = ui.add(egui::DragValue::new(&mut bc).speed(0.1).range(0..=24));
+                            if br.changed() {
+                                updated.step_count = bc.max(0) as u32;
+                                changed = true;
+                            }
+                            if br.drag_stopped() || br.lost_focus() {
+                                commit = true;
+                            }
+                        });
+                    }
                     let mut dup_offset: Option<[f32; 3]> = None;
                     ui.horizontal_wrapped(|ui| {
                         if ui.small_button("Duplicate").clicked() {

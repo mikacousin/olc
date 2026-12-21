@@ -145,6 +145,7 @@ pub enum PlanTool {
     InsertDrapery,
     InsertStageDeck,
     InsertScenery,
+    InsertAV,
     Focus,
     Number,
     Ruler,
@@ -303,6 +304,88 @@ impl SceneryInsertMode {
             Self::Click => "Click",
             Self::TwoPoint => "2-Point",
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AvInsertKind {
+    #[default]
+    LedWall,
+    VideoScreen,
+    LineArray,
+    Speaker,
+    Monitor,
+}
+
+impl AvInsertKind {
+    pub const ALL: [Self; 5] = [
+        Self::LedWall,
+        Self::VideoScreen,
+        Self::LineArray,
+        Self::Speaker,
+        Self::Monitor,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LedWall => "LED Wall",
+            Self::VideoScreen => "Screen",
+            Self::LineArray => "Line Array",
+            Self::Speaker => "Speaker",
+            Self::Monitor => "Wedge",
+        }
+    }
+
+    pub fn primitive_str(self) -> &'static str {
+        match self {
+            Self::LedWall => "led_wall",
+            Self::VideoScreen => "video_screen",
+            Self::LineArray => "line_array",
+            Self::Speaker => "speaker",
+            Self::Monitor => "monitor",
+        }
+    }
+
+    pub fn kind_str(self) -> &'static str {
+        match self {
+            Self::LedWall | Self::VideoScreen => "video",
+            Self::LineArray | Self::Speaker | Self::Monitor => "audio",
+        }
+    }
+
+    pub fn default_size(self) -> [f32; 3] {
+        match self {
+            Self::LedWall => [6.0, 0.15, 3.5],
+            Self::VideoScreen => [4.0, 0.12, 2.25],
+            Self::LineArray => [1.1, 0.65, 2.8],
+            Self::Speaker => [0.6, 0.55, 0.9],
+            Self::Monitor => [0.55, 0.45, 0.35],
+        }
+    }
+
+    pub fn default_color(self) -> [f32; 3] {
+        match self {
+            Self::LedWall => [0.12, 0.13, 0.16],
+            Self::VideoScreen => [0.82, 0.84, 0.86],
+            Self::LineArray | Self::Speaker | Self::Monitor => [0.14, 0.15, 0.17],
+        }
+    }
+
+    pub fn default_z(self) -> f32 {
+        match self {
+            Self::LedWall => 1.0,
+            Self::VideoScreen => 1.5,
+            Self::LineArray => 5.0,
+            Self::Speaker | Self::Monitor => 0.0,
+        }
+    }
+
+    pub fn supports_two_point(self) -> bool {
+        matches!(self, Self::LedWall | Self::VideoScreen)
+    }
+
+    pub fn supports_mirror(self) -> bool {
+        matches!(self, Self::LineArray | Self::Speaker | Self::Monitor)
     }
 }
 
@@ -613,6 +696,14 @@ pub struct PlanInteractionState {
     pub scenery_yaw_deg: f32,
     pub scenery_color: [f32; 3],
     pub scenery_anchor: Option<[f32; 2]>,
+    pub av_kind: AvInsertKind,
+    pub av_mode: SceneryInsertMode,
+    pub av_size: [f32; 3],
+    pub av_z: f32,
+    pub av_yaw_deg: f32,
+    pub av_boxes: u32,
+    pub av_mirror_pair: bool,
+    pub av_anchor: Option<[f32; 2]>,
     pub number_next: u32,
     pub number_step: u32,
     pub number_skip_occupied: bool,
@@ -766,6 +857,14 @@ impl Default for PlanInteractionState {
             scenery_yaw_deg: 0.0,
             scenery_color: SceneryInsertKind::Box.default_color(),
             scenery_anchor: None,
+            av_kind: AvInsertKind::LedWall,
+            av_mode: SceneryInsertMode::Click,
+            av_size: AvInsertKind::LedWall.default_size(),
+            av_z: AvInsertKind::LedWall.default_z(),
+            av_yaw_deg: 0.0,
+            av_boxes: 8,
+            av_mirror_pair: false,
+            av_anchor: None,
             number_next: 1,
             number_step: 1,
             number_skip_occupied: true,
@@ -925,6 +1024,17 @@ pub enum PlanAction {
         size: [f32; 3],
         color: [f32; 3],
         layer: String,
+    },
+    InsertAV {
+        name: String,
+        kind: String,
+        primitive: String,
+        position: [f32; 3],
+        rotation: [f32; 3],
+        size: [f32; 3],
+        color: [f32; 3],
+        step_count: u32,
+        mirror_pair: bool,
     },
     ClearSelection,
     NumberFixture {

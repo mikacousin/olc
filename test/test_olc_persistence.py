@@ -1350,10 +1350,26 @@ def test_stage_user_origin_persistence_and_undo_redo(tmp_path: pathlib.Path) -> 
 
 
 def test_scene_object_wall_cone_sphere_roundtrip() -> None:
-    """Verify new wall, cone and sphere primitives roundtrip via SceneObject."""
+    """Verify new wall, cone, sphere and A/V primitives roundtrip via SceneObject."""
     from olc.show.scene import SceneObject
 
-    for prim in ("wall", "cone", "sphere"):
-        obj = SceneObject(name=f"Test {prim}", kind="primitive", primitive=prim)
+    for kind, prim in (
+        ("primitive", "wall"),
+        ("primitive", "cone"),
+        ("primitive", "sphere"),
+        ("video", "led_wall"),
+        ("video", "video_screen"),
+        ("audio", "line_array"),
+        ("audio", "speaker"),
+        ("audio", "monitor"),
+    ):
+        layer = "av" if kind in ("video", "audio") else ""
+        obj = SceneObject(
+            name=f"Test {prim}",
+            kind=kind,
+            primitive=prim,
+            layer=layer,
+        )
         restored = SceneObject.from_dict(obj.to_dict())
+        assert restored.kind == kind
         assert restored.primitive == prim

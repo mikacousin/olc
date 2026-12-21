@@ -1219,11 +1219,19 @@ impl Default for SceneObject {
 }
 
 impl SceneObject {
-    /// Effective plan layer ID (defaults to `"scenery"`).
+    /// Effective plan layer ID (defaults to `"av"` for A/V primitives/kinds, otherwise `"scenery"`).
     #[inline]
     pub fn effective_layer(&self) -> &str {
         if self.layer.is_empty() {
-            LAYER_SCENERY
+            if matches!(
+                self.primitive.as_str(),
+                "led_wall" | "video_screen" | "line_array" | "speaker" | "monitor"
+            ) || matches!(self.kind.as_str(), "video" | "audio")
+            {
+                LAYER_AV
+            } else {
+                LAYER_SCENERY
+            }
         } else {
             &self.layer
         }
@@ -1418,6 +1426,63 @@ impl SceneObject {
         match self.primitive.as_str() {
             "box" | "wall" | "plane" => {
                 push_box(&mut verts, &mut norms, &mut idx, 0.0, 0.0, 0.0, w, d, h);
+            }
+            "led_wall" => {
+                // Solid cabinet + front bezel strips so it masks beams cleanly
+                let back_d = (d * 0.80).max(0.03);
+                push_box(&mut verts, &mut norms, &mut idx, 0.0, 0.04 * d, 0.0, w, back_d, h);
+                let rim = 0.04_f32.min(w * 0.08).min(h * 0.08);
+                let front_y = -0.45 * d;
+                let rim_d = (d * 0.12).max(0.02);
+                push_box(&mut verts, &mut norms, &mut idx, 0.0, front_y, h - rim, w, rim_d, rim);
+                push_box(&mut verts, &mut norms, &mut idx, 0.0, front_y, 0.0, w, rim_d, rim);
+                push_box(&mut verts, &mut norms, &mut idx, -w * 0.5 + rim * 0.5, front_y, 0.0, rim, rim_d, h);
+                push_box(&mut verts, &mut norms, &mut idx, w * 0.5 - rim * 0.5, front_y, 0.0, rim, rim_d, h);
+            }
+            "video_screen" => {
+                let rim = 0.08_f32.min(w * 0.1).min(h * 0.1);
+                let frame_d = d.max(0.05);
+                // Outer frame
+                push_box(&mut verts, &mut norms, &mut idx, 0.0, 0.0, h - rim, w, frame_d, rim);
+                push_box(&mut verts, &mut norms, &mut idx, 0.0, 0.0, 0.0, w, frame_d, rim);
+                push_box(&mut verts, &mut norms, &mut idx, -w * 0.5 + rim * 0.5, 0.0, 0.0, rim, frame_d, h);
+                push_box(&mut verts, &mut norms, &mut idx, w * 0.5 - rim * 0.5, 0.0, 0.0, rim, frame_d, h);
+                // Inner screen surface
+                let iw = (w - 2.0 * rim).max(0.05);
+                let ih = (h - 2.0 * rim).max(0.05);
+                push_box(&mut verts, &mut norms, &mut idx, 0.0, 0.01, rim, iw, (frame_d * 0.35).max(0.02), ih);
+            }
+            "line_array" => {
+                let n = if self.step_count > 0 {
+                    (self.step_count as usize).clamp(2, 24)
+                } else {
+                    ((h / 0.35).round() as usize).clamp(3, 12)
+                };
+                // Top bumper frame
+                let bumper_h = (h * 0.06).clamp(0.05, 0.14);
+                push_box(&mut verts, &mut norms, &mut idx, 0.0, 0.0, h - bumper_h, w, d, bumper_h);
+                let body_h = (h - bumper_h).max(0.2);
+                let box_pitch = body_h / (n as f32);
+                let box_h = (box_pitch * 0.88).max(0.08);
+                for i in 0..n {
+                    let t = i as f32 / (n.saturating_sub(1).max(1) as f32);
+                    // Progressive J-curve forward offset near the bottom
+                    let y_off = -d * 0.28 * (t * t);
+                    let bw = w * (1.0 - 0.06 * t);
+                    let bd = d * (1.0 - 0.10 * t);
+                    let bz = (h - bumper_h) - (i as f32 + 1.0) * box_pitch;
+                    push_box(&mut verts, &mut norms, &mut idx, 0.0, y_off, bz.max(0.0), bw, bd, box_h);
+                }
+            }
+            "speaker" => {
+                // Main trapezoidal-look stepped enclosure (base at Z = 0)
+                push_box(&mut verts, &mut norms, &mut idx, 0.0, 0.05 * d, 0.0, w * 0.78, d * 0.65, h);
+                push_box(&mut verts, &mut norms, &mut idx, 0.0, -0.18 * d, 0.0, w, d * 0.45, h);
+            }
+            "monitor" => {
+                // Low-profile angled stage wedge (base at Z = 0)
+                push_box(&mut verts, &mut norms, &mut idx, 0.0, 0.0, 0.0, w, d, h * 0.45);
+                push_box(&mut verts, &mut norms, &mut idx, 0.0, -0.12 * d, h * 0.42, w * 0.96, d * 0.72, h * 0.58);
             }
             "stage_deck" => {
                 let deck_t = h.min(0.10);
@@ -1716,6 +1781,7 @@ pub const LAYER_STAGE: &str = "stage";
 pub const LAYER_SCENERY: &str = "scenery";
 pub const LAYER_DECKS: &str = "decks";
 pub const LAYER_DRAPERY: &str = "drapery";
+pub const LAYER_AV: &str = "av";
 pub const LAYER_RIGGING: &str = "rigging";
 pub const LAYER_LIGHTING: &str = "lighting";
 pub const LAYER_ANNOTATIONS: &str = "annotations";
@@ -1931,6 +1997,17 @@ pub fn default_plan_layers() -> Vec<PlanLayer> {
             opacity: 1.0,
             default_z: Some(7.0),
             order: 25,
+            builtin: true,
+        },
+        PlanLayer {
+            id: LAYER_AV.to_string(),
+            name: "Audio / Video".to_string(),
+            visibility: LayerVisibility::Visible,
+            locked: false,
+            printable: true,
+            opacity: 1.0,
+            default_z: Some(0.0),
+            order: 27,
             builtin: true,
         },
         PlanLayer {
@@ -3199,11 +3276,12 @@ mod tests {
     fn patch_effective_layers_fills_defaults_and_sorts_by_order() {
         let mut p = Patch::default();
         let defs = p.effective_layers();
-        assert_eq!(defs.len(), 8);
+        assert_eq!(defs.len(), 9);
         assert_eq!(defs[0].id, LAYER_UNDERLAY);
         assert_eq!(defs[3].id, LAYER_DECKS);
         assert_eq!(defs[4].id, LAYER_DRAPERY);
-        assert_eq!(defs[7].id, LAYER_ANNOTATIONS);
+        assert_eq!(defs[5].id, LAYER_AV);
+        assert_eq!(defs[8].id, LAYER_ANNOTATIONS);
 
         p.layers.push(PlanLayer {
             id: "floor".into(),
@@ -3217,7 +3295,7 @@ mod tests {
             builtin: false,
         });
         let merged = p.effective_layers();
-        assert_eq!(merged.len(), 9);
+        assert_eq!(merged.len(), 10);
         let floor_idx = merged.iter().position(|l| l.id == "floor").unwrap();
         let rig_idx = merged.iter().position(|l| l.id == LAYER_RIGGING).unwrap();
         let light_idx = merged.iter().position(|l| l.id == LAYER_LIGHTING).unwrap();
@@ -3360,6 +3438,11 @@ mod tests {
             "wall",
             "cone",
             "sphere",
+            "led_wall",
+            "video_screen",
+            "line_array",
+            "speaker",
+            "monitor",
         ] {
             let obj = SceneObject {
                 name: prim.to_string(),

@@ -427,6 +427,14 @@ impl VizApp {
                         self.activate_insert_stage_deck_tool();
                     }
                     if ui
+                        .small_button("+ A/V (A)")
+                        .on_hover_text("Activate Audio / Video tool (A)")
+                        .clicked()
+                    {
+                        self.view_mode = ViewMode::Plan2D;
+                        self.activate_insert_av_tool();
+                    }
+                    if ui
                         .small_button("Import 3D…")
                         .on_hover_text("Import 3D model (.glb / .obj / .3ds)")
                         .clicked()
@@ -440,6 +448,7 @@ impl VizApp {
                         ("", "All"),
                         ("decks", "Decks"),
                         ("volumes", "Volumes"),
+                        ("av", "A/V"),
                         ("props", "Props"),
                         ("meshes", "Meshes"),
                     ] {
@@ -460,6 +469,17 @@ impl VizApp {
                             obj.primitive.as_str(),
                             "box" | "wall" | "cylinder" | "cone" | "sphere" | "plane"
                         ),
+                        "av" => {
+                            matches!(obj.kind.as_str(), "video" | "audio")
+                                || matches!(
+                                    obj.primitive.as_str(),
+                                    "led_wall"
+                                        | "video_screen"
+                                        | "line_array"
+                                        | "speaker"
+                                        | "monitor"
+                                )
+                        }
                         "props" => {
                             matches!(obj.kind.as_str(), "person" | "prop")
                                 || matches!(

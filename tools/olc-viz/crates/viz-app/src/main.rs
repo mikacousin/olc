@@ -23,7 +23,7 @@ use plan_view::{
     distribute_positions, mirror_x_transform, show_plan_2d, sort_for_numbering, AlignAxis,
     AutoNumberOrder, DistributeAxis, FocusMode, InsertMode, PipeInsertMode, PlanAction, PlanCamera,
     PlanInteractionState, PlanProjection, PlanSettings, PlanTool, SceneryInsertKind,
-    SceneryInsertMode, SnapStep, StageDeckInsertKind, UnderlayCalibMode,
+    SceneryInsertMode, AvInsertKind, SnapStep, StageDeckInsertKind, UnderlayCalibMode,
 };
 use symbol_picker::{show_active_symbol_button, show_symbol_picker_contents, SymbolPickerState};
 use underlay::{
@@ -97,9 +97,10 @@ impl ToolSet {
         match tool {
             PlanTool::Insert | PlanTool::Focus | PlanTool::Number => Some(Self::Lighting),
             PlanTool::InsertPipe => Some(Self::Rigging),
-            PlanTool::InsertDrapery | PlanTool::InsertStageDeck | PlanTool::InsertScenery => {
-                Some(Self::Stage)
-            }
+            PlanTool::InsertDrapery
+            | PlanTool::InsertStageDeck
+            | PlanTool::InsertScenery
+            | PlanTool::InsertAV => Some(Self::Stage),
             PlanTool::SelectMove | PlanTool::Ruler | PlanTool::Annotate => None,
         }
     }
@@ -160,6 +161,19 @@ fn cycle_primary_tool_mode(tool: PlanTool, state: &mut PlanInteractionState) -> 
             state.scenery_size = next.default_size();
             state.scenery_color = next.default_color();
             state.scenery_anchor = None;
+            true
+        }
+        PlanTool::InsertAV => {
+            let all = AvInsertKind::ALL;
+            let idx = all
+                .iter()
+                .position(|k| *k == state.av_kind)
+                .map_or(0, |i| (i + 1) % all.len());
+            let next = all[idx];
+            state.av_kind = next;
+            state.av_size = next.default_size();
+            state.av_z = next.default_z();
+            state.av_anchor = None;
             true
         }
         PlanTool::Focus => {
@@ -229,6 +243,21 @@ fn cycle_secondary_tool_mode(
             };
             state.scenery_anchor = None;
             true
+        }
+        PlanTool::InsertAV => {
+            if state.av_kind.supports_two_point() {
+                state.av_mode = match state.av_mode {
+                    SceneryInsertMode::Click => SceneryInsertMode::TwoPoint,
+                    SceneryInsertMode::TwoPoint => SceneryInsertMode::Click,
+                };
+                state.av_anchor = None;
+                true
+            } else if state.av_kind.supports_mirror() {
+                state.av_mirror_pair = !state.av_mirror_pair;
+                true
+            } else {
+                false
+            }
         }
         PlanTool::SelectMove | PlanTool::InsertPipe | PlanTool::Number | PlanTool::Ruler => false,
     }

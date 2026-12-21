@@ -1505,11 +1505,15 @@ def _build_mvr_scene_objects(  # pylint: disable=too-many-locals,too-many-branch
             ).to_dict()
         )
 
+    from olc.files.av_detect import (  # pylint: disable=import-outside-toplevel
+        convert_imported_av_objects,
+    )
     from olc.files.stage_detect import (  # pylint: disable=import-outside-toplevel
         convert_imported_stage_decks,
     )
 
     objects, assets, _converted = convert_imported_stage_decks(objects, assets)
+    objects, assets, _av_converted = convert_imported_av_objects(objects, assets)
     return assets, objects, total_tris, skipped_layers_cnt, skipped_budget_cnt
 
 
@@ -1891,9 +1895,12 @@ def parse_mvr_archive(
             if tag in ("SceneObject", "VideoScreen", "Projector"):
                 geoms = _resolve_geometries(el, world_mat, symdefs)
                 if geoms:
+                    raw_name = (el.attrib.get("name") or "").strip()
+                    if not raw_name:
+                        raw_name = tag if tag == "VideoScreen" else layer_name
                     raw_scene_objs.append(
                         _RawMvrSceneObj(
-                            name=(el.attrib.get("name") or layer_name).strip(),
+                            name=raw_name,
                             layer_name=layer_name,
                             geoms=geoms,
                             layer_id=layer_id,

@@ -33,6 +33,12 @@ impl VizApp {
         self.plan_state.scenery_anchor = None;
     }
 
+    pub(crate) fn activate_insert_av_tool(&mut self) {
+        self.select_plan_tool(PlanTool::InsertAV);
+        self.show_scenery = true;
+        self.plan_state.av_anchor = None;
+    }
+
     pub(crate) fn handle_undo_redo_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -86,6 +92,8 @@ impl VizApp {
                 Some('k')
             } else if i.key_pressed(egui::Key::B) {
                 Some('b')
+            } else if i.key_pressed(egui::Key::A) {
+                Some('a')
             } else if i.key_pressed(egui::Key::R) {
                 Some('r')
             } else if i.key_pressed(egui::Key::U) {
@@ -110,6 +118,15 @@ impl VizApp {
             Some('d') => self.activate_insert_drapery_tool(),
             Some('k') => self.activate_insert_stage_deck_tool(),
             Some('b') => self.activate_insert_scenery_tool(),
+            Some('a') => self.activate_insert_av_tool(),
+            Some('r') if self.plan_settings.tool == PlanTool::InsertAV => {
+                self.plan_state.av_yaw_deg =
+                    (self.plan_state.av_yaw_deg + 90.0).rem_euclid(360.0);
+                if self.plan_state.av_yaw_deg > 180.0 {
+                    self.plan_state.av_yaw_deg -= 360.0;
+                }
+                ctx.request_repaint();
+            }
             Some('r') if self.plan_settings.tool == PlanTool::InsertStageDeck => {
                 self.plan_state.deck_angle_deg =
                     (self.plan_state.deck_angle_deg + 90.0).rem_euclid(360.0);
@@ -528,6 +545,27 @@ impl VizApp {
                     }
                     ui.add_space(3.0);
 
+                    // Add Audio & Video (LED Wall, Screen, Line Array, Speaker, Wedge) (A)
+                    if draw_btn(
+                        ui,
+                        self.plan_settings.tool == PlanTool::InsertAV,
+                        "A",
+                        "Insert Audio / Video (A)\nLED Wall, Video Screen, Line Array, Speaker, Stage Wedge (U: type · O: 2-Point/Mirror · R: +90°)",
+                        &|p, r, c| {
+                            let s = egui::Stroke::new(1.4, c);
+                            let scr = egui::Rect::from_center_size(
+                                r.center() + egui::vec2(0.0, -1.0),
+                                egui::vec2(16.0, 10.0),
+                            );
+                            p.rect_stroke(scr, 0.8, s, egui::StrokeKind::Inside);
+                            p.circle_stroke(scr.center() + egui::vec2(-3.5, 0.0), 2.2, s);
+                            p.circle_stroke(scr.center() + egui::vec2(3.5, 0.0), 2.2, s);
+                        },
+                    ) {
+                        self.activate_insert_av_tool();
+                    }
+                    ui.add_space(3.0);
+
                     // Quick action: Black Box masking kit generator
                     if draw_btn(
                         ui,
@@ -815,6 +853,9 @@ impl VizApp {
                     }
                     PlanTool::InsertScenery => {
                         "U: type · O: Click/2-Point · R: +90° · Shift: 15° snap (Wall) · Esc: cancel"
+                    }
+                    PlanTool::InsertAV => {
+                        "U: type · O: 2-Point/Mirror · R: +90° · Shift: 15° snap · Esc: cancel"
                     }
                     PlanTool::Focus => {
                         "U: mode · O: Floor/Face Z · Shift/Ctrl+click: multi · Esc: cancel"

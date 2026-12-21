@@ -1458,6 +1458,61 @@ impl VizApp {
                         step_count: 0,
                     });
                 }
+                PlanAction::InsertAV {
+                    name,
+                    kind,
+                    primitive,
+                    position,
+                    rotation,
+                    size,
+                    color,
+                    step_count,
+                    mirror_pair,
+                } => {
+                    let layer = self.active_layer_or_default(viz_core::LAYER_AV, &patch);
+                    let do_mirror = mirror_pair && position[0].abs() > 0.2;
+                    let first_name = if do_mirror {
+                        format!("{name} {}", if position[0] < 0.0 { "SR" } else { "SL" })
+                    } else {
+                        name.clone()
+                    };
+                    self.source.send_command(VizCommand::CreateSceneObject {
+                        name: first_name,
+                        kind: kind.clone(),
+                        primitive: primitive.clone(),
+                        asset_id: String::new(),
+                        position,
+                        rotation,
+                        scale: [1.0, 1.0, 1.0],
+                        size,
+                        color,
+                        layer: layer.clone(),
+                        skirt: false,
+                        railings: String::new(),
+                        step_count,
+                    });
+                    if do_mirror {
+                        let mirror_name = format!(
+                            "{name} {}",
+                            if position[0] < 0.0 { "SL" } else { "SR" }
+                        );
+                        self.source.send_command(VizCommand::CreateSceneObject {
+                            name: mirror_name,
+                            kind,
+                            primitive,
+                            asset_id: String::new(),
+                            position: [-position[0], position[1], position[2]],
+                            rotation: [rotation[0], rotation[1], -rotation[2]],
+                            scale: [1.0, 1.0, 1.0],
+                            size,
+                            color,
+                            layer,
+                            skirt: false,
+                            railings: String::new(),
+                            step_count,
+                        });
+                    }
+                }
                 PlanAction::LinkFixturesToFocusPoint {
                     fixture_ids,
                     focus_point_uid,

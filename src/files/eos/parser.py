@@ -1076,6 +1076,13 @@ class Esf3dParser:
             )
             if a3d_rig_pipes:
                 data["lighting_pipes"] = a3d_rig_pipes
+            from olc.files.av_detect import (  # pylint: disable=import-outside-toplevel
+                convert_imported_av_objects,
+            )
+
+            a3d_objects, a3d_assets, _av_cnt = convert_imported_av_objects(
+                a3d_objects, a3d_assets
+            )
         if a3d_assets:
             data["scene_assets"] = a3d_assets
         if a3d_objects:

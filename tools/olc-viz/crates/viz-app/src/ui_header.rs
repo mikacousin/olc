@@ -361,6 +361,7 @@ impl VizApp {
                     | PlanTool::InsertDrapery
                     | PlanTool::InsertStageDeck
                     | PlanTool::InsertScenery
+                    | PlanTool::InsertAV
                     | PlanTool::Number
                     | PlanTool::Focus
                     | PlanTool::Annotate
@@ -941,6 +942,89 @@ impl VizApp {
                             }
                         }
                     }
+                    PlanTool::InsertAV => {
+                        ui.label("A/V:");
+                        for k in AvInsertKind::ALL {
+                            if ui
+                                .selectable_label(self.plan_state.av_kind == k, k.label())
+                                .clicked()
+                            {
+                                self.plan_state.av_kind = k;
+                                self.plan_state.av_size = k.default_size();
+                                self.plan_state.av_z = k.default_z();
+                                self.plan_state.av_anchor = None;
+                            }
+                        }
+                        if self.plan_state.av_kind.supports_two_point() {
+                            ui.separator();
+                            for m in [SceneryInsertMode::Click, SceneryInsertMode::TwoPoint] {
+                                if ui
+                                    .selectable_label(self.plan_state.av_mode == m, m.label())
+                                    .clicked()
+                                {
+                                    self.plan_state.av_mode = m;
+                                    self.plan_state.av_anchor = None;
+                                }
+                            }
+                            ui.separator();
+                            for (lbl, w_v, h_v) in [
+                                ("4×2.5", 4.0f32, 2.5f32),
+                                ("6×3.5", 6.0, 3.5),
+                                ("8×4.5", 8.0, 4.5),
+                            ] {
+                                let act = (self.plan_state.av_size[0] - w_v).abs() < 0.05
+                                    && (self.plan_state.av_size[2] - h_v).abs() < 0.05;
+                                if ui.selectable_label(act, lbl).clicked() {
+                                    self.plan_state.av_size[0] = w_v;
+                                    self.plan_state.av_size[2] = h_v;
+                                }
+                            }
+                        }
+                        ui.separator();
+                        if self.plan_state.av_kind == AvInsertKind::LineArray {
+                            ui.label("Boxes:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.plan_state.av_boxes)
+                                    .speed(0.1)
+                                    .range(2..=24),
+                            );
+                        } else {
+                            ui.label("W:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.plan_state.av_size[0])
+                                    .speed(0.05)
+                                    .range(0.2..=24.0)
+                                    .fixed_decimals(2)
+                                    .suffix("m"),
+                            );
+                            ui.label("H:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.plan_state.av_size[2])
+                                    .speed(0.05)
+                                    .range(0.1..=12.0)
+                                    .fixed_decimals(2)
+                                    .suffix("m"),
+                            );
+                        }
+                        ui.label("Z:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.av_z)
+                                .speed(0.05)
+                                .range(0.0..=15.0)
+                                .fixed_decimals(2)
+                                .suffix("m"),
+                        );
+                        if ui.button("Rot +90°").clicked() {
+                            self.plan_state.av_yaw_deg =
+                                (self.plan_state.av_yaw_deg + 90.0).rem_euclid(360.0);
+                            if self.plan_state.av_yaw_deg > 180.0 {
+                                self.plan_state.av_yaw_deg -= 360.0;
+                            }
+                        }
+                        if self.plan_state.av_kind.supports_mirror() {
+                            ui.checkbox(&mut self.plan_state.av_mirror_pair, "Mirror Pair");
+                        }
+                    }
                     PlanTool::Annotate => {
                         use viz_core::AnnotationKind;
                         for (idx, kind) in AnnotationKind::ALL.into_iter().enumerate() {
@@ -1152,6 +1236,28 @@ impl VizApp {
             }
             if ui.button("Ramp (2×3×1 m)").clicked() {
                 self.send_scene_object_create("Ramp", "architecture", "ramp", [2.0, 3.0, 1.0], [0.62, 0.60, 0.58]);
+                ui.close();
+            }
+            ui.separator();
+            ui.label(egui::RichText::new("Audio / Video").small().weak());
+            if ui.button("LED Wall (6×3.5 m)").clicked() {
+                self.send_scene_object_create("LED Wall", "video", "led_wall", [6.0, 0.15, 3.5], [0.12, 0.13, 0.16]);
+                ui.close();
+            }
+            if ui.button("Video Screen (4×2.25 m)").clicked() {
+                self.send_scene_object_create("Video Screen", "video", "video_screen", [4.0, 0.12, 2.25], [0.82, 0.84, 0.86]);
+                ui.close();
+            }
+            if ui.button("Line Array (1.1×2.8 m)").clicked() {
+                self.send_scene_object_create("Line Array", "audio", "line_array", [1.1, 0.65, 2.8], [0.14, 0.15, 0.17]);
+                ui.close();
+            }
+            if ui.button("Speaker (0.6×0.55×0.9 m)").clicked() {
+                self.send_scene_object_create("Speaker", "audio", "speaker", [0.6, 0.55, 0.9], [0.14, 0.15, 0.17]);
+                ui.close();
+            }
+            if ui.button("Stage Wedge (0.55×0.45×0.35 m)").clicked() {
+                self.send_scene_object_create("Stage Wedge", "audio", "monitor", [0.55, 0.45, 0.35], [0.14, 0.15, 0.17]);
                 ui.close();
             }
             ui.separator();

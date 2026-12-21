@@ -1299,7 +1299,20 @@ fn draw_plan_sheet<C: VectorCanvas>(
             if !obj.visible
                 || !matches!(
                     obj.primitive.as_str(),
-                    "stage_deck" | "stairs" | "ramp" | "box" | "wall" | "cylinder" | "cone" | "sphere" | "plane"
+                    "stage_deck"
+                        | "stairs"
+                        | "ramp"
+                        | "box"
+                        | "wall"
+                        | "cylinder"
+                        | "cone"
+                        | "sphere"
+                        | "plane"
+                        | "led_wall"
+                        | "video_screen"
+                        | "line_array"
+                        | "speaker"
+                        | "monitor"
                 )
                 || !layer_is_printable(obj.effective_layer())
             {
@@ -1408,20 +1421,50 @@ fn draw_plan_sheet<C: VectorCanvas>(
                         );
                     }
                     _ => {
-                        let (lx, ly) = to_mm(deck_xy(obj.position, yaw, 0.0, -hy * 0.6));
-                        let (hx_mm, hy_mm) = to_mm(deck_xy(obj.position, yaw, 0.0, hy * 0.6));
-                        canvas.line(lx, ly, hx_mm, hy_mm, "#1e293b", 0.3, false);
-                        let slope_pct = (h / d.max(0.05)) * 100.0;
-                        let (cx, cy) = to_mm([obj.position[0], obj.position[1]]);
-                        canvas.text(
-                            cx,
-                            cy + 0.5,
-                            &format!("H={h:.2}m ({slope_pct:.0}%)"),
-                            FontKind::Sans,
-                            1.9,
-                            TextAlign::Center,
-                            "#1e293b",
-                        );
+                        if matches!(obj.primitive.as_str(), "led_wall" | "video_screen") {
+                            let tag = if obj.primitive == "led_wall" { "LED" } else { "SCR" };
+                            let (cx, cy) = to_mm([obj.position[0], obj.position[1]]);
+                            canvas.text(
+                                cx,
+                                cy - 1.2,
+                                &format!("{tag} {w:.1}×{h:.1}m"),
+                                FontKind::Sans,
+                                1.9,
+                                TextAlign::Center,
+                                "#1e293b",
+                            );
+                        } else if obj.primitive == "line_array" {
+                            let boxes = if obj.step_count > 0 {
+                                obj.step_count
+                            } else {
+                                ((h / 0.35).round() as u32).clamp(3, 12)
+                            };
+                            let (cx, cy) = to_mm([obj.position[0], obj.position[1]]);
+                            canvas.text(
+                                cx,
+                                cy + 1.8,
+                                &format!("LA ×{boxes} · Z={:.1}m", obj.position[2]),
+                                FontKind::Sans,
+                                1.8,
+                                TextAlign::Center,
+                                "#1e293b",
+                            );
+                        } else if obj.primitive == "ramp" {
+                            let (lx, ly) = to_mm(deck_xy(obj.position, yaw, 0.0, -hy * 0.6));
+                            let (hx_mm, hy_mm) = to_mm(deck_xy(obj.position, yaw, 0.0, hy * 0.6));
+                            canvas.line(lx, ly, hx_mm, hy_mm, "#1e293b", 0.3, false);
+                            let slope_pct = (h / d.max(0.05)) * 100.0;
+                            let (cx, cy) = to_mm([obj.position[0], obj.position[1]]);
+                            canvas.text(
+                                cx,
+                                cy + 0.5,
+                                &format!("H={h:.2}m ({slope_pct:.0}%)"),
+                                FontKind::Sans,
+                                1.9,
+                                TextAlign::Center,
+                                "#1e293b",
+                            );
+                        }
                     }
                 }
             } else {
@@ -3570,6 +3613,59 @@ mod tests {
             },
         );
         assert!(svg_top.contains("<polygon "));
+    }
+
+    #[test]
+    fn av_led_wall_line_array_svg_export() {
+        let mut patch = sample_patch();
+        patch.scene_objects.push(viz_core::SceneObject {
+            uid: "av1".into(),
+            name: "LED Main".into(),
+            kind: "video".into(),
+            primitive: "led_wall".into(),
+            position: [0.0, 4.0, 1.0],
+            size: [6.0, 0.15, 3.5],
+            layer: viz_core::LAYER_AV.into(),
+            ..Default::default()
+        });
+        patch.scene_objects.push(viz_core::SceneObject {
+            uid: "av2".into(),
+            name: "PA Left".into(),
+            kind: "audio".into(),
+            primitive: "line_array".into(),
+            position: [-5.0, -1.0, 5.0],
+            size: [1.1, 0.65, 2.8],
+            step_count: 8,
+            layer: viz_core::LAYER_AV.into(),
+            ..Default::default()
+        });
+        let svg = render_plan_svg(
+            &patch,
+            &[],
+            &ExportOptions {
+                projection: PlanProjection::Top,
+                ..Default::default()
+            },
+        );
+        assert!(svg.contains("LED 6.0×3.5m"));
+        assert!(svg.contains("LA ×8 · Z=5.0m"));
+
+        // Non-printable AV layer hides AV objects from export
+        let mut hidden = viz_core::default_plan_layers()
+            .into_iter()
+            .find(|l| l.id == viz_core::LAYER_AV)
+            .unwrap();
+        hidden.printable = false;
+        patch.layers.push(hidden);
+        let svg_hid = render_plan_svg(
+            &patch,
+            &[],
+            &ExportOptions {
+                projection: PlanProjection::Top,
+                ..Default::default()
+            },
+        );
+        assert!(!svg_hid.contains("LED 6.0×3.5m"));
     }
 
     #[test]

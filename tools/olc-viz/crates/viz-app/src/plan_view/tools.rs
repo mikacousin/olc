@@ -59,6 +59,9 @@ pub fn show_plan_2d(
     if settings.tool != PlanTool::InsertScenery {
         state.scenery_anchor = None;
     }
+    if settings.tool != PlanTool::InsertAV {
+        state.av_anchor = None;
+    }
     if settings.tool != PlanTool::Focus {
         state.focus_spread_anchor = None;
     }
@@ -410,6 +413,8 @@ pub fn show_plan_2d(
                 state.drapery_insert_anchor = None;
             } else if state.scenery_anchor.is_some() {
                 state.scenery_anchor = None;
+            } else if state.av_anchor.is_some() {
+                state.av_anchor = None;
             } else if state.focus_spread_anchor.is_some() {
                 state.focus_spread_anchor = None;
                 state.focus_preview.clear();
@@ -1506,6 +1511,72 @@ pub fn show_plan_2d(
                                 size: state.scenery_size,
                                 color: state.scenery_color,
                                 layer: viz_core::LAYER_SCENERY.to_string(),
+                            });
+                        }
+                    }
+                } else if response.dragged_by(egui::PointerButton::Primary) {
+                    camera.pan_px(response.drag_delta());
+                }
+            }
+            PlanTool::InsertAV => {
+                if response.clicked_by(egui::PointerButton::Secondary) {
+                    state.av_anchor = None;
+                } else if response.clicked_by(egui::PointerButton::Primary)
+                    && proj == PlanProjection::Top
+                {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let pt = resolve_point(camera, pos);
+                        let kind = state.av_kind;
+                        if state.av_mode == SceneryInsertMode::TwoPoint
+                            && kind.supports_two_point()
+                        {
+                            if let Some(p0) = state.av_anchor.take() {
+                                let mut p1 = pt;
+                                let shift_held = ui.input(|i| i.modifiers.shift);
+                                if shift_held {
+                                    let dx = p1[0] - p0[0];
+                                    let dy = p1[1] - p0[1];
+                                    let len = dx.hypot(dy);
+                                    if len > 1e-4 {
+                                        let ang = (dy.atan2(dx).to_degrees() / 15.0).round() * 15.0;
+                                        let r = ang.to_radians();
+                                        p1 = [p0[0] + len * r.cos(), p0[1] + len * r.sin()];
+                                    }
+                                }
+                                let dx = p1[0] - p0[0];
+                                let dy = p1[1] - p0[1];
+                                let len = dx.hypot(dy).max(0.5);
+                                let yaw = dy.atan2(dx).to_degrees();
+                                action = Some(PlanAction::InsertAV {
+                                    name: kind.label().to_string(),
+                                    kind: kind.kind_str().to_string(),
+                                    primitive: kind.primitive_str().to_string(),
+                                    position: [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), state.av_z],
+                                    rotation: [0.0, 0.0, yaw],
+                                    size: [len, state.av_size[1].max(0.06), state.av_size[2].max(0.5)],
+                                    color: kind.default_color(),
+                                    step_count: 0,
+                                    mirror_pair: false,
+                                });
+                            } else {
+                                state.av_anchor = Some(pt);
+                            }
+                        } else {
+                            let step_count = if kind == AvInsertKind::LineArray {
+                                state.av_boxes.clamp(2, 24)
+                            } else {
+                                0
+                            };
+                            action = Some(PlanAction::InsertAV {
+                                name: kind.label().to_string(),
+                                kind: kind.kind_str().to_string(),
+                                primitive: kind.primitive_str().to_string(),
+                                position: [pt[0], pt[1], state.av_z],
+                                rotation: [0.0, 0.0, state.av_yaw_deg],
+                                size: state.av_size,
+                                color: kind.default_color(),
+                                step_count,
+                                mirror_pair: state.av_mirror_pair && kind.supports_mirror(),
                             });
                         }
                     }

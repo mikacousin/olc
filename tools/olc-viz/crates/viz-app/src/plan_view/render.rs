@@ -2589,6 +2589,80 @@ pub(super) fn draw_plan_canvas(
             };
             draw_cursor_hud(&painter, sp + egui::vec2(12.0, -14.0), lbl, ghost_col, &pal);
         }
+    } else if settings.tool == PlanTool::InsertAV && proj == PlanProjection::Top {
+        if let Some(hp) = hover_pos {
+            let pt = resolve_point(camera, hp);
+            let kind = state.av_kind;
+            let ghost_col = egui::Color32::from_rgb(120, 215, 195);
+            let ghost_stroke = egui::Stroke::new(1.5, ghost_col.gamma_multiply(0.9));
+            let ghost_fill = ghost_col.gamma_multiply(0.14);
+
+            let (center, w, d, h, yaw_deg) = if state.av_mode == SceneryInsertMode::TwoPoint
+                && kind.supports_two_point()
+            {
+                if let Some(p0) = state.av_anchor {
+                    let mut p1 = pt;
+                    if shift_held {
+                        let dx = p1[0] - p0[0];
+                        let dy = p1[1] - p0[1];
+                        let len = dx.hypot(dy);
+                        if len > 1e-4 {
+                            let ang = (dy.atan2(dx).to_degrees() / 15.0).round() * 15.0;
+                            let r = ang.to_radians();
+                            p1 = [p0[0] + len * r.cos(), p0[1] + len * r.sin()];
+                        }
+                    }
+                    let dx = p1[0] - p0[0];
+                    let dy = p1[1] - p0[1];
+                    (
+                        [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])],
+                        dx.hypot(dy).max(0.5),
+                        state.av_size[1].max(0.06),
+                        state.av_size[2].max(0.5),
+                        dy.atan2(dx).to_degrees(),
+                    )
+                } else {
+                    (pt, state.av_size[0], state.av_size[1], state.av_size[2], state.av_yaw_deg)
+                }
+            } else {
+                (pt, state.av_size[0], state.av_size[1], state.av_size[2], state.av_yaw_deg)
+            };
+
+            let draw_ghost_box = |c_xy: [f32; 2], y_deg: f32| {
+                let (s, c) = y_deg.to_radians().sin_cos();
+                let corners: Vec<egui::Pos2> = [
+                    [-w * 0.5, -d * 0.5],
+                    [w * 0.5, -d * 0.5],
+                    [w * 0.5, d * 0.5],
+                    [-w * 0.5, d * 0.5],
+                ]
+                .iter()
+                .map(|&[lx, ly]| {
+                    camera.world_to_screen(
+                        [c_xy[0] + lx * c - ly * s, c_xy[1] + lx * s + ly * c],
+                        rect,
+                    )
+                })
+                .collect();
+                painter.add(egui::Shape::convex_polygon(corners, ghost_fill, ghost_stroke));
+            };
+            draw_ghost_box(center, yaw_deg);
+            if state.av_mirror_pair && kind.supports_mirror() && center[0].abs() > 0.2 {
+                draw_ghost_box([-center[0], center[1]], -yaw_deg);
+            }
+            let sp = camera.world_to_screen(center, rect);
+            let lbl = if state.av_mode == SceneryInsertMode::TwoPoint
+                && state.av_anchor.is_none()
+                && kind.supports_two_point()
+            {
+                format!("+ {} · Click start", kind.label())
+            } else if kind == AvInsertKind::LineArray {
+                format!("+ Line Array ×{} · Z={:.1}m", state.av_boxes, state.av_z)
+            } else {
+                format!("+ {} {w:.1}×{h:.1}m · Z={:.1}m", kind.label(), state.av_z)
+            };
+            draw_cursor_hud(&painter, sp + egui::vec2(12.0, -14.0), lbl, ghost_col, &pal);
+        }
     } else if settings.tool == PlanTool::Focus
         && state.focus_mode == FocusMode::Spread
         && !selected_fixtures.is_empty()
@@ -2928,6 +3002,11 @@ fn draw_stage_decks_2d(
                     | "cone"
                     | "sphere"
                     | "plane"
+                    | "led_wall"
+                    | "video_screen"
+                    | "line_array"
+                    | "speaker"
+                    | "monitor"
             )
         {
             continue;
@@ -3130,6 +3209,47 @@ fn draw_stage_decks_2d(
                         );
                     }
                 }
+                "led_wall" | "video_screen" => {
+                    // Front-facing chevron on -Y face + label
+                    let p_f0 = camera.world_to_screen(deck_world_xy(obj.position, yaw, -hx * 0.15, -hy), rect);
+                    let p_f1 = camera.world_to_screen(deck_world_xy(obj.position, yaw, hx * 0.15, -hy), rect);
+                    let p_tip = camera.world_to_screen(deck_world_xy(obj.position, yaw, 0.0, -hy - 0.25), rect);
+                    painter.line_segment([p_f0, p_tip], stroke);
+                    painter.line_segment([p_f1, p_tip], stroke);
+                    if camera.pixels_per_meter >= 14.0 {
+                        let center = camera.world_to_screen([obj.position[0], obj.position[1]], rect);
+                        let tag = if obj.primitive == "led_wall" { "LED" } else { "SCR" };
+                        painter.text(
+                            center + egui::vec2(0.0, -10.0),
+                            egui::Align2::CENTER_BOTTOM,
+                            format!("{tag} {w:.1}×{h:.1}m"),
+                            egui::FontId::proportional(9.0),
+                            base_col,
+                        );
+                    }
+                }
+                "line_array" | "speaker" | "monitor" => {
+                    // Mark front baffle (-Y) + directional coverage arrow
+                    painter.line_segment([c_scr[0], c_scr[1]], egui::Stroke::new(2.4, base_col));
+                    let p_mid = camera.world_to_screen(deck_world_xy(obj.position, yaw, 0.0, -hy), rect);
+                    let p_tip = camera.world_to_screen(deck_world_xy(obj.position, yaw, 0.0, -hy - 0.45), rect);
+                    painter.line_segment([p_mid, p_tip], stroke);
+                    if obj.primitive == "line_array" && camera.pixels_per_meter >= 14.0 {
+                        let boxes = if obj.step_count > 0 {
+                            obj.step_count
+                        } else {
+                            ((h / 0.35).round() as u32).clamp(3, 12)
+                        };
+                        let center = camera.world_to_screen([obj.position[0], obj.position[1]], rect);
+                        painter.text(
+                            center + egui::vec2(0.0, 10.0),
+                            egui::Align2::CENTER_TOP,
+                            format!("LA ×{boxes} · Z={:.1}m", obj.position[2]),
+                            egui::FontId::proportional(8.5),
+                            base_col,
+                        );
+                    }
+                }
                 _ => {}
             }
         } else {
@@ -3176,6 +3296,29 @@ fn draw_stage_decks_2d(
                         [egui::pos2(elev_rect.left(), deck_bot.y), egui::pos2(elev_rect.right(), deck_bot.y)],
                         stroke,
                     );
+                } else if obj.primitive == "led_wall" {
+                    let cols = (w / 0.5).round().clamp(1.0, 24.0) as usize;
+                    let rows = (h / 0.5).round().clamp(1.0, 16.0) as usize;
+                    let grid_s = egui::Stroke::new(0.6, base_col.gamma_multiply(0.45));
+                    for c_i in 1..cols {
+                        let x = elev_rect.left() + elev_rect.width() * (c_i as f32 / cols as f32);
+                        painter.line_segment([egui::pos2(x, elev_rect.top()), egui::pos2(x, elev_rect.bottom())], grid_s);
+                    }
+                    for r_i in 1..rows {
+                        let y = elev_rect.top() + elev_rect.height() * (r_i as f32 / rows as f32);
+                        painter.line_segment([egui::pos2(elev_rect.left(), y), egui::pos2(elev_rect.right(), y)], grid_s);
+                    }
+                } else if obj.primitive == "line_array" {
+                    let boxes = if obj.step_count > 0 {
+                        (obj.step_count as usize).clamp(2, 24)
+                    } else {
+                        ((h / 0.35).round() as usize).clamp(3, 12)
+                    };
+                    let box_s = egui::Stroke::new(0.8, base_col.gamma_multiply(0.65));
+                    for b_i in 1..boxes {
+                        let y = elev_rect.top() + elev_rect.height() * (b_i as f32 / boxes as f32);
+                        painter.line_segment([egui::pos2(elev_rect.left(), y), egui::pos2(elev_rect.right(), y)], box_s);
+                    }
                 }
             }
         }

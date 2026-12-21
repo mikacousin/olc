@@ -37,6 +37,8 @@ VALID_SCENE_KINDS: tuple[str, ...] = (
     "riser",
     "architecture",
     "truss",
+    "video",
+    "audio",
     "mesh",
 )
 
@@ -51,6 +53,11 @@ VALID_SCENE_PRIMITIVES: tuple[str, ...] = (
     "ramp",
     "stairs",
     "stage_deck",
+    "led_wall",
+    "video_screen",
+    "line_array",
+    "speaker",
+    "monitor",
     "person_standing",
     "person_seated",
     "chair",
