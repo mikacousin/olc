@@ -271,3 +271,52 @@ def test_psd_fx_status_asterisk_and_tooltip() -> None:
     assert tip is not None
     assert "FX 1 (ch 3)" in tip
     assert "FX 3* (ch 1-2): Rate 150%, Size 50%, Delay 1s" in tip
+
+
+def test_split_cue_timing_stops_effect_over_up_time() -> None:
+    """StopEffect in a split-time cue (Up 25 / Down 5) fades out over Up time (25s)."""
+    eff = EffectDefinition(
+        number=7.0,
+        cycle_time=5.0,
+        layers=[
+            EffectLayer(
+                parameter="intensity",
+                waveform=WaveformType.SINE,
+                mode=EffectMode.RELATIVE,
+                size=50.0,
+            )
+        ],
+    )
+    effects = EffectManager()
+    effects.add(eff)
+    show = SimpleNamespace(effects=effects, patch=SimpleNamespace(devices={}))
+    eng = EffectsEngine(lightshow=typing.cast("typing.Any", show))
+    eng.start_effect(7.0, [21, 22], now=0.0)
+
+    step_stop = Step(
+        sequence=1,
+        cue=Cue(
+            sequence=1,
+            number=110.0,
+            effect_refs={21: {"stop": True}, 22: {"stop": True}},
+        ),
+        time_in=25.0,
+        time_out=5.0,
+    )
+    fake_app = SimpleNamespace(effects_engine=eng, live_state=None)
+
+    fade_s = float(step_stop.time_in)
+    _sync_resolved_effects(
+        typing.cast("typing.Any", fake_app),
+        SimpleNamespace(effect_refs={}),
+        fade_time=max(0.0, fade_s),
+        fade_out_time=max(0.0, fade_s),
+        channel_time=step_stop.channel_time,
+        step=step_stop,
+        clear_live_state=True,
+    )
+
+    instances = eng.get_active_instances()
+    assert len(instances) == 1
+    assert instances[0].fade_duration == pytest.approx(25.0)
+    assert instances[0].remove_on_fade_end is True

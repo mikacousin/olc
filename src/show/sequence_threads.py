@@ -1058,21 +1058,18 @@ class ThreadGo(threading.Thread):
                 if self.override_time is not None
                 else float(step.time_in)
             )
-            fade_out_s = (
-                self.override_time
-                if self.override_time is not None
-                else float(step.time_out)
-            )
             ch_times = (
                 None
                 if self.override_time is not None
                 else getattr(step, "channel_time", None)
             )
+            # In Eos, StopEffect with Exit Time = Cue/Sub follows the cue's
+            # main Up time (time_in), while time_out only governs down intensities.
             _sync_resolved_effects(
                 self.app,
                 resolved,
                 fade_time=max(0.0, fade_s),
-                fade_out_time=max(0.0, fade_out_s),
+                fade_out_time=max(0.0, fade_s),
                 channel_time=ch_times,
                 step=None if self.override_time is not None else step,
                 clear_live_state=True,
