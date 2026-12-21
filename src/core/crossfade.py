@@ -107,7 +107,14 @@ class CrossFade:
             resolved_curr = self._resolve_step(main_pb.position)
             self._start_channels = resolved_curr.channels.astype(np.float64)
         if self._start_device_states is None:
-            self._start_device_states = _capture_device_states(main_pb.patch)
+            dev_mixer = (
+                getattr(self.app, "device_mixer", None)
+                if getattr(self, "app", None) is not None
+                else None
+            )
+            self._start_device_states = _capture_device_states(
+                main_pb.patch, device_mixer=dev_mixer
+            )
 
     def _reset_start_state(self) -> None:
         """Clear cached baseline states after transition completion or cancel."""

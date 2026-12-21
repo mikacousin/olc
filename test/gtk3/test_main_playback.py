@@ -76,7 +76,7 @@ def test_main_playback_enriched_columns_and_live_updates(app_gui: Application) -
     step = app_gui.core.lightshow.main_playback.steps[1]
     assert step.cue is not None
     step.cue.execute_preset = 7.0
-    step.cue.effect_refs = {1: {"effect": 3.0}}
+    step.cue.effect_refs = {1: [{"effect": 3.0}]}
 
     app_gui.core.action_registry.execute(
         "step.update_times",

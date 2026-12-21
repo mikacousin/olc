@@ -83,8 +83,8 @@ class CueUpdateAction(Action):
         self.old_device_values: dict[int, dict[str, float]] = {}
         self.new_palette_refs: dict[int, dict[str, tuple[str, float]]] | None = None
         self.old_palette_refs: dict[int, dict[str, tuple[str, float]]] = {}
-        self.new_effect_refs: dict[int, dict[str, typing.Any]] | None = None
-        self.old_effect_refs: dict[int, dict[str, typing.Any]] = {}
+        self.new_effect_refs: dict[int, list[dict[str, typing.Any]]] | None = None
+        self.old_effect_refs: dict[int, list[dict[str, typing.Any]]] = {}
 
     def configure(
         self,
@@ -93,7 +93,7 @@ class CueUpdateAction(Action):
         channels: Mapping[int, int | float],
         device_values: dict[int, dict[str, float]] | None = None,
         palette_refs: dict[int, dict[str, tuple[str, float]]] | None = None,
-        effect_refs: dict[int, dict[str, typing.Any]] | None = None,
+        effect_refs: dict[int, list[dict[str, typing.Any]]] | None = None,
     ) -> None:
         """Configure the action.
 

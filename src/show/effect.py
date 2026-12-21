@@ -1122,33 +1122,64 @@ class EffectManager:
                 self.add(EffectDefinition.from_dict(item))
 
 
-def serialize_effect_refs(
-    refs: dict[int, dict[str, typing.Any]],
-) -> dict[int, dict[str, typing.Any]]:
-    """Serialize cue effect_refs mapping to JSON-friendly dictionaries."""
-    result: dict[int, dict[str, typing.Any]] = {}
-    for ch, entry in refs.items():
-        if not isinstance(entry, dict) or not entry:
+def add_effect_ref(
+    refs: dict[int, list[dict[str, typing.Any]]],
+    channel: int,
+    spec: dict[str, typing.Any],
+) -> None:
+    """Append or replace an effect_ref entry for *channel* without clobbering others."""
+    ch = int(channel)
+    entries = refs.setdefault(ch, [])
+    if spec.get("stop"):
+        s_mask = spec.get("stop_mask")
+        for idx, existing in enumerate(entries):
+            if existing.get("stop") and existing.get("stop_mask") == s_mask:
+                entries[idx] = spec
+                return
+        entries.append(spec)
+        return
+    fx_num = spec.get("effect", spec.get("effect_number"))
+    for idx, existing in enumerate(entries):
+        if existing.get("stop"):
             continue
-        result[int(ch)] = copy.deepcopy(entry)
+        ex_num = existing.get("effect", existing.get("effect_number"))
+        if fx_num is not None and ex_num is not None and float(fx_num) == float(ex_num):
+            entries[idx] = spec
+            return
+    entries.append(spec)
+
+
+def serialize_effect_refs(
+    refs: dict[int, list[dict[str, typing.Any]]],
+) -> dict[int, list[dict[str, typing.Any]]]:
+    """Serialize cue effect_refs mapping to JSON-friendly dictionaries."""
+    result: dict[int, list[dict[str, typing.Any]]] = {}
+    for ch, entries in refs.items():
+        if not isinstance(entries, list):
+            continue
+        cleaned = [copy.deepcopy(e) for e in entries if isinstance(e, dict) and e]
+        if cleaned:
+            result[int(ch)] = cleaned
     return result
 
 
 def deserialize_effect_refs(
     raw: typing.Any,  # noqa: ANN401
-) -> dict[int, dict[str, typing.Any]]:
-    """Deserialize JSON effect_refs payload into integer-keyed mappings."""
+) -> dict[int, list[dict[str, typing.Any]]]:
+    """Deserialize JSON effect_refs payload into integer-keyed list mappings."""
     if not isinstance(raw, dict):
         return {}
-    result: dict[int, dict[str, typing.Any]] = {}
-    for ch_key, entry in raw.items():
-        if not isinstance(entry, dict) or not entry:
+    result: dict[int, list[dict[str, typing.Any]]] = {}
+    for ch_key, entries in raw.items():
+        if not isinstance(entries, list):
             continue
         try:
             ch = int(ch_key)
         except (TypeError, ValueError):
             continue
-        result[ch] = copy.deepcopy(entry)
+        cleaned = [copy.deepcopy(e) for e in entries if isinstance(e, dict) and e]
+        if cleaned:
+            result[ch] = cleaned
     return result
 
 

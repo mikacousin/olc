@@ -363,40 +363,47 @@ class AsciiWriter(WriteFile):
         return "Bkgrd"
 
     def _save_effect_refs(
-        self, effect_refs: Mapping[int, dict[str, typing.Any]]
+        self, effect_refs: Mapping[int, list[dict[str, typing.Any]]]
     ) -> None:
         """Write $$EFFECTCHAN and $$EFFECTDATA lines for cue effect references."""
         if self.stream is None or not effect_refs:
             return
-        stopped_chans: list[int] = []
+        stopped_chans: list[tuple[int, int]] = []
         by_fx: dict[float, tuple[list[tuple[int, int]], dict[str, typing.Any]]] = {}
-        for ch_raw, spec in effect_refs.items():
-            if not isinstance(spec, dict):
+        for ch_raw, specs in effect_refs.items():
+            if not isinstance(specs, list):
                 continue
             ch = int(ch_raw)
-            if spec.get("stop"):
-                stopped_chans.append(ch)
-                continue
-            fx_num = spec.get("effect")
-            if fx_num is None:
-                fx_num = spec.get("effect_number")
-            if fx_num is None:
-                continue
-            fx_id = float(fx_num)
-            order_idx = int(spec.get("order_index", spec.get("selection_index", 0)))
-            if fx_id not in by_fx:
-                by_fx[fx_id] = ([], spec)
-            by_fx[fx_id][0].append((order_idx, ch))
+            for spec in specs:
+                if not isinstance(spec, dict):
+                    continue
+                if spec.get("stop"):
+                    s_mask = int(spec.get("stop_mask", 1))
+                    stopped_chans.append((ch, s_mask))
+                    continue
+                fx_num = spec.get("effect")
+                if fx_num is None:
+                    fx_num = spec.get("effect_number")
+                if fx_num is None:
+                    continue
+                fx_id = float(fx_num)
+                order_idx = int(spec.get("order_index", spec.get("selection_index", 0)))
+                if fx_id not in by_fx:
+                    by_fx[fx_id] = ([], spec)
+                by_fx[fx_id][0].append((order_idx, ch))
 
-        for ch in sorted(stopped_chans):
-            self.stream.write(bytes(f"$$EFFECTCHAN 0 {ch} 1\n", "ascii"))
+        for ch, s_mask in sorted(stopped_chans):
+            self.stream.write(bytes(f"$$EFFECTCHAN 0 {ch} {s_mask}\n", "ascii"))
 
         for fx_id in sorted(by_fx):
             indexed_chans, spec = by_fx[fx_id]
             indexed_chans.sort(key=lambda item: (item[0], item[1]))
             fx_str = self._float_to_str(fx_id)
+            e_mask = int(spec.get("mask", 1))
             for _order, ch in indexed_chans:
-                self.stream.write(bytes(f"$$EFFECTCHAN {fx_str} {ch} 1\n", "ascii"))
+                self.stream.write(
+                    bytes(f"$$EFFECTCHAN {fx_str} {ch} {e_mask}\n", "ascii")
+                )
             rate_scale = float(spec.get("rate_scale", 1.0))
             if abs(rate_scale - 1.0) > 1e-4:
                 pct = self._float_to_str(round(rate_scale * 100.0, 3))

@@ -106,14 +106,12 @@ def test_import_esf3d_autonomous_fixtures_and_show(
         for s in show.main_playback.steps
         if s.cue is not None and s.cue.number == 110.0
     )
-    assert cue110.effect_refs[4] == {
-        "effect": 1.0,
-        "order_index": 0,
-        "channels": [4, 5],
-        "rate_scale": 0.79,
-        "size_scale": 2.01,
-    }
-    assert cue110.effect_refs[5]["order_index"] == 1
+    assert cue110.effect_refs[4][0]["effect"] == 1.0
+    assert cue110.effect_refs[4][0]["order_index"] == 0
+    assert cue110.effect_refs[4][0]["channels"] == [4, 5]
+    assert cue110.effect_refs[4][0]["rate_scale"] == pytest.approx(0.79)
+    assert cue110.effect_refs[4][0]["size_scale"] == pytest.approx(2.01)
+    assert cue110.effect_refs[5][0]["order_index"] == 1
 
     # Cue 115: Gobo_Mode=191 tracked from Cue 110 -> -55=CCW (52155), +55=CW (46148)
     cue115 = next(
@@ -121,8 +119,8 @@ def test_import_esf3d_autonomous_fixtures_and_show(
         for s in show.main_playback.steps
         if s.cue is not None and s.cue.number == 115.0
     )
-    assert cue115.effect_refs[4] == {"stop": True}
-    assert cue115.effect_refs[5] == {"stop": True}
+    assert cue115.effect_refs[4] == [{"stop": True}]
+    assert cue115.effect_refs[5] == [{"stop": True}]
     assert cue115.is_block is True
     assert cue115.is_assert is True
     assert cue115.notes == "Check smoke"
@@ -282,13 +280,11 @@ def test_import_esf3d_tracks_cue26_effect_modifier_updates(
         for s in show.main_playback.steps
         if s.cue is not None and s.cue.number == 112.0
     )
-    assert c112.effect_refs[4] == {
-        "effect": 1.0,
-        "order_index": 0,
-        "channels": [4, 5],
-        "rate_scale": 0.07,
-        "size_scale": 0.77,
-    }
+    assert c112.effect_refs[4][0]["effect"] == 1.0
+    assert c112.effect_refs[4][0]["order_index"] == 0
+    assert c112.effect_refs[4][0]["channels"] == [4, 5]
+    assert c112.effect_refs[4][0]["rate_scale"] == pytest.approx(0.07)
+    assert c112.effect_refs[4][0]["size_scale"] == pytest.approx(0.77)
 
 
 def test_evaluate_discrete_slots_and_point_ranges() -> None:

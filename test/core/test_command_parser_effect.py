@@ -265,8 +265,8 @@ def test_record_cue_captures_unmodulated_base_and_tracks_effects() -> None:
     assert cue1 is not None
     assert cue1.device_values[1]["pan"] == pytest.approx(30.0, abs=2.5)
     assert cue1.device_values[1]["tilt"] == pytest.approx(-15.0, abs=2.5)
-    assert cue1.effect_refs[1]["effect"] == pytest.approx(1.0)
-    assert cue1.effect_refs[2]["effect"] == pytest.approx(1.0)
+    assert cue1.effect_refs[1][0]["effect"] == pytest.approx(1.0)
+    assert cue1.effect_refs[2][0]["effect"] == pytest.approx(1.0)
 
     # Record Cue 2 without touching effect (tracks from Cue 1)
     res_c2 = executor.execute(parser.parse("RECORD CUE 2 TIME 2"))
@@ -278,7 +278,7 @@ def test_record_cue_captures_unmodulated_base_and_tracks_effects() -> None:
     assert res_c3.success
     cue3 = app.lightshow.get_cue(3.0, 1)
     assert cue3 is not None
-    assert cue3.effect_refs[1] == {"stop": True}
+    assert cue3.effect_refs[1] == [{"stop": True}]
 
     # Resolve tracked states across steps 1, 2, 3
     r1 = TrackingEngine.resolve_step_state(
@@ -382,5 +382,5 @@ def test_olc_persistence_roundtrip_effects_and_cue_effect_refs(
     loaded_cue = app2.lightshow.get_cue(1.0, 1)
     assert loaded_cue is not None
     assert 1 in loaded_cue.effect_refs
-    assert loaded_cue.effect_refs[1]["effect"] == pytest.approx(1.0)
-    assert loaded_cue.effect_refs[1]["rate_scale"] == pytest.approx(1.5)
+    assert loaded_cue.effect_refs[1][0]["effect"] == pytest.approx(1.0)
+    assert loaded_cue.effect_refs[1][0]["rate_scale"] == pytest.approx(1.5)

@@ -191,23 +191,28 @@ def _format_fx_spec_details(spec: dict[str, typing.Any]) -> list[str]:
     return details
 
 
-def _format_fx_tooltip(raw_refs: dict[int, dict[str, typing.Any]]) -> str | None:
+def _format_fx_tooltip(
+    raw_refs: dict[int, list[dict[str, typing.Any]]],
+) -> str | None:
     """Format detailed tooltip lines for Cue.effect_refs."""
     stopped: list[int] = []
     grouped: dict[tuple[float, tuple[str, ...]], list[int]] = {}
-    for ch_raw, spec in raw_refs.items():
-        if not isinstance(spec, dict):
+    for ch_raw, specs in raw_refs.items():
+        if not isinstance(specs, list):
             continue
         ch = int(ch_raw)
-        if spec.get("stop"):
-            stopped.append(ch)
-            continue
-        fx_num = spec.get("effect", spec.get("effect_number"))
-        if fx_num is None:
-            continue
-        fx_id = float(fx_num)
-        details = tuple(_format_fx_spec_details(spec))
-        grouped.setdefault((fx_id, details), []).append(ch)
+        for spec in specs:
+            if not isinstance(spec, dict):
+                continue
+            if spec.get("stop"):
+                stopped.append(ch)
+                continue
+            fx_num = spec.get("effect", spec.get("effect_number"))
+            if fx_num is None:
+                continue
+            fx_id = float(fx_num)
+            details = tuple(_format_fx_spec_details(spec))
+            grouped.setdefault((fx_id, details), []).append(ch)
 
     lines: list[str] = []
     for (fx_id, details), chs in sorted(grouped.items()):
@@ -1116,20 +1121,23 @@ class SequenceTab(Gtk.Grid):
         overridden_fx: set[float] = set()
         has_stop = False
         if isinstance(raw_refs, dict):
-            for spec in raw_refs.values():
-                if not isinstance(spec, dict):
+            for specs in raw_refs.values():
+                if not isinstance(specs, list):
                     continue
-                if spec.get("stop"):
-                    has_stop = True
-                    continue
-                fx_num = spec.get("effect")
-                if fx_num is None:
-                    fx_num = spec.get("effect_number")
-                if fx_num is not None:
-                    fx_val = float(fx_num)
-                    started_fx.add(fx_val)
-                    if effect_ref_has_override(spec):
-                        overridden_fx.add(fx_val)
+                for spec in specs:
+                    if not isinstance(spec, dict):
+                        continue
+                    if spec.get("stop"):
+                        has_stop = True
+                        continue
+                    fx_num = spec.get("effect")
+                    if fx_num is None:
+                        fx_num = spec.get("effect_number")
+                    if fx_num is not None:
+                        fx_val = float(fx_num)
+                        started_fx.add(fx_val)
+                        if effect_ref_has_override(spec):
+                            overridden_fx.add(fx_val)
 
         tracked_only_fx: set[float] = set()
         tracked_overridden_fx: set[float] = set()
@@ -1138,17 +1146,20 @@ class SequenceTab(Gtk.Grid):
                 sequence, step, tracking_mode=True
             )
             resolved_fx: set[float] = set()
-            for spec in resolved.values():
-                if not isinstance(spec, dict) or spec.get("stop"):
+            for specs in resolved.values():
+                if not isinstance(specs, list):
                     continue
-                fx_num = spec.get("effect")
-                if fx_num is None:
-                    fx_num = spec.get("effect_number")
-                if fx_num is not None:
-                    fx_val = float(fx_num)
-                    resolved_fx.add(fx_val)
-                    if effect_ref_has_override(spec):
-                        tracked_overridden_fx.add(fx_val)
+                for spec in specs:
+                    if not isinstance(spec, dict) or spec.get("stop"):
+                        continue
+                    fx_num = spec.get("effect")
+                    if fx_num is None:
+                        fx_num = spec.get("effect_number")
+                    if fx_num is not None:
+                        fx_val = float(fx_num)
+                        resolved_fx.add(fx_val)
+                        if effect_ref_has_override(spec):
+                            tracked_overridden_fx.add(fx_val)
             tracked_only_fx = resolved_fx - started_fx
 
         def _fmt_fx(nums: set[float], ov: set[float]) -> str:

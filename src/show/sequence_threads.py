@@ -407,37 +407,38 @@ def _sync_resolved_effects(  # pylint: disable=too-many-locals,too-many-branches
         ],
     ] = {}
     target_channels_by_fx: dict[float, set[int]] = {}
-    for ch_raw, spec in effect_refs.items():
+    for ch_raw, specs in effect_refs.items():
         ch = int(ch_raw)
-        if ch in manual_effect_channels:
+        if ch in manual_effect_channels or not isinstance(specs, list):
             continue
-        if not isinstance(spec, dict) or spec.get("stop"):
-            continue
-        fx_num = spec.get("effect")
-        if fx_num is None:
-            fx_num = spec.get("effect_number")
-        if fx_num is None:
-            continue
-        fx_id = float(fx_num)
-        sel_idx = int(spec.get("order_index", spec.get("selection_index", 0)))
-        raw_dir = spec.get("direction", spec.get("direction_override"))
-        raw_ax = spec.get("axis_deg", spec.get("axis_deg_override"))
-        ov_key: tuple[typing.Any, ...] = (
-            fx_id,
-            round(float(spec.get("rate_scale", 1.0)), 4),
-            round(float(spec.get("size_scale", 1.0)), 4),
-            spec.get("groups", spec.get("groups_override")),
-            spec.get("blocks", spec.get("blocks_override")),
-            spec.get("wings", spec.get("wings_override")),
-            str(raw_dir).strip().lower() if raw_dir is not None else None,
-            round(float(spec.get("delay", 0.0) or 0.0), 4),
-            round(float(spec.get("phase_offset_deg", 0.0) or 0.0), 3),
-            round(float(raw_ax), 3) if raw_ax is not None else None,
-        )
-        if ov_key not in grouped:
-            grouped[ov_key] = (fx_id, [], dict(spec))
-        grouped[ov_key][1].append((sel_idx, ch))
-        target_channels_by_fx.setdefault(fx_id, set()).add(ch)
+        for spec in specs:
+            if not isinstance(spec, dict) or spec.get("stop"):
+                continue
+            fx_num = spec.get("effect")
+            if fx_num is None:
+                fx_num = spec.get("effect_number")
+            if fx_num is None:
+                continue
+            fx_id = float(fx_num)
+            sel_idx = int(spec.get("order_index", spec.get("selection_index", 0)))
+            raw_dir = spec.get("direction", spec.get("direction_override"))
+            raw_ax = spec.get("axis_deg", spec.get("axis_deg_override"))
+            ov_key: tuple[typing.Any, ...] = (
+                fx_id,
+                round(float(spec.get("rate_scale", 1.0)), 4),
+                round(float(spec.get("size_scale", 1.0)), 4),
+                spec.get("groups", spec.get("groups_override")),
+                spec.get("blocks", spec.get("blocks_override")),
+                spec.get("wings", spec.get("wings_override")),
+                str(raw_dir).strip().lower() if raw_dir is not None else None,
+                round(float(spec.get("delay", 0.0) or 0.0), 4),
+                round(float(spec.get("phase_offset_deg", 0.0) or 0.0), 3),
+                round(float(raw_ax), 3) if raw_ax is not None else None,
+            )
+            if ov_key not in grouped:
+                grouped[ov_key] = (fx_id, [], dict(spec))
+            grouped[ov_key][1].append((sel_idx, ch))
+            target_channels_by_fx.setdefault(fx_id, set()).add(ch)
 
     # Stop any running effects (or channels) not present in target resolved state
     default_out = fade_time if fade_out_time is None else max(0.0, float(fade_out_time))
@@ -571,6 +572,7 @@ def _apply_execute_preset(
 
 def _capture_device_states(
     patch: Optional[PatchManager],
+    device_mixer: typing.Any = None,  # noqa: ANN401
 ) -> dict[int, dict[str, typing.Any]]:
     """Capture current physical attribute states of all patched devices."""
     states: dict[int, dict[str, typing.Any]] = {}
@@ -602,15 +604,53 @@ def _capture_device_states(
                     n_val = get_by_label(ch.label)
                     if n_val is not None:
                         norm_params[ch.label.lower()] = float(n_val)
+        base: dict[str, typing.Any] = {}
+        if device_mixer is not None and hasattr(device_mixer, "get_base_state"):
+            base = device_mixer.get_base_state(dev_id, dev=dev)
+        if base.get("color") is not None:
+            parsed_col = _parse_rgb_norm(base["color"])
+            if parsed_col is not None:
+                rgb = parsed_col
+        for k, v in base.items():
+            if k in norm_params and isinstance(v, (int, float)):
+                norm_params[k] = float(v)
         states[dev_id] = {
             "intensity": getattr(dev, "intensity", 0.0),
-            "pan": getattr(dev, "pan_degrees", 0.0),
-            "tilt": getattr(dev, "tilt_degrees", 0.0),
-            "zoom": getattr(dev, "zoom_degrees", None),
-            "focus": getattr(dev, "focus_meters", None),
-            "strobe": getattr(dev, "strobe_hz", None),
-            "cct": getattr(dev, "color_temp_kelvin", None),
-            "iris": getattr(dev, "iris", None),
+            "pan": (
+                base["pan"]
+                if base.get("pan") is not None
+                else getattr(dev, "pan_degrees", 0.0)
+            ),
+            "tilt": (
+                base["tilt"]
+                if base.get("tilt") is not None
+                else getattr(dev, "tilt_degrees", 0.0)
+            ),
+            "zoom": (
+                base["zoom"]
+                if base.get("zoom") is not None
+                else getattr(dev, "zoom_degrees", None)
+            ),
+            "focus": (
+                base["focus"]
+                if base.get("focus") is not None
+                else getattr(dev, "focus_meters", None)
+            ),
+            "strobe": (
+                base["strobe"]
+                if base.get("strobe") is not None
+                else getattr(dev, "strobe_hz", None)
+            ),
+            "cct": (
+                base["cct"]
+                if base.get("cct") is not None
+                else getattr(dev, "color_temp_kelvin", None)
+            ),
+            "iris": (
+                base["iris"]
+                if base.get("iris") is not None
+                else getattr(dev, "iris", None)
+            ),
             "color_rgb": rgb,
             "norm_params": norm_params,
         }
@@ -1130,7 +1170,12 @@ class ThreadGo(threading.Thread):
                 self.old_channels_levels[user_mask] = user_levels[user_mask]
         else:
             self.old_channels_levels = np.zeros(MAX_CHANNELS, dtype=np.uint8)
-        self.old_device_states = _capture_device_states(self.sequence.patch)
+        dev_mixer = (
+            getattr(self.app, "device_mixer", None) if self.app is not None else None
+        )
+        self.old_device_states = _capture_device_states(
+            self.sequence.patch, device_mixer=dev_mixer
+        )
 
         next_step_idx = self.target_step
         if 0 <= next_step_idx < len(self.sequence.steps):
@@ -1756,7 +1801,12 @@ class ThreadGoBack(threading.Thread):
                 self.old_channels_levels[user_mask] = user_levels[user_mask]
         else:
             self.old_channels_levels = np.zeros(MAX_CHANNELS, dtype=np.uint8)
-        self.old_device_states = _capture_device_states(self.sequence.patch)
+        dev_mixer = (
+            getattr(self.app, "device_mixer", None) if self.app is not None else None
+        )
+        self.old_device_states = _capture_device_states(
+            self.sequence.patch, device_mixer=dev_mixer
+        )
 
     def _sync_dmx_levels(self) -> None:
         """Push final levels to DMX while preserving user overrides."""

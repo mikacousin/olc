@@ -211,8 +211,8 @@ def test_sequence_tab_fx_column_display(app_gui: Application) -> None:
                 1.0,
                 {1: 1.0, 2: 1.0},
                 effect_refs={
-                    1: {"effect": 1.0, "order_index": 0, "channels": [1, 2]},
-                    2: {"effect": 1.0, "order_index": 1, "channels": [1, 2]},
+                    1: [{"effect": 1.0, "order_index": 0, "channels": [1, 2]}],
+                    2: [{"effect": 1.0, "order_index": 1, "channels": [1, 2]}],
                 },
             ),
         )
@@ -225,7 +225,7 @@ def test_sequence_tab_fx_column_display(app_gui: Application) -> None:
                 1,
                 3.0,
                 {},
-                effect_refs={1: {"stop": True}, 2: {"stop": True}},
+                effect_refs={1: [{"stop": True}], 2: [{"stop": True}]},
             ),
         )
     )

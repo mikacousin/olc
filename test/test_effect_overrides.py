@@ -160,8 +160,12 @@ def test_sync_cue_effects_groups_by_override_signature() -> None:
     app = SimpleNamespace(effects_engine=eng, live_state=None)
     resolved = SimpleNamespace(
         effect_refs={
-            1: {"effect": 3.0, "order_index": 0, "rate_scale": 1.0, "size_scale": 1.0},
-            2: {"effect": 3.0, "order_index": 0, "rate_scale": 2.0, "size_scale": 0.5},
+            1: [
+                {"effect": 3.0, "order_index": 0, "rate_scale": 1.0, "size_scale": 1.0}
+            ],
+            2: [
+                {"effect": 3.0, "order_index": 0, "rate_scale": 2.0, "size_scale": 0.5}
+            ],
         }
     )
 
@@ -219,10 +223,10 @@ def test_ascii_effect_data_parse_and_write_roundtrip() -> None:
     parser._resolve_effect_refs()
 
     refs = parser.data["sequences"][1]["cues"][1.0]["effect_refs"]
-    assert refs[1]["rate_scale"] == pytest.approx(1.5)
-    assert refs[1]["groups_override"] == 2
-    assert refs[1]["delay"] == pytest.approx(1.5)
-    assert refs[1]["direction_override"] == "reverse"
+    assert refs[1][0]["rate_scale"] == pytest.approx(1.5)
+    assert refs[1][0]["groups_override"] == 2
+    assert refs[1][0]["delay"] == pytest.approx(1.5)
+    assert refs[1][0]["direction_override"] == "reverse"
 
     buf = io.BytesIO()
     writer = AsciiWriter.__new__(AsciiWriter)
@@ -246,9 +250,9 @@ def test_psd_fx_status_asterisk_and_tooltip() -> None:
         sequence=1,
         number=1.0,
         effect_refs={
-            1: {"effect": 3.0, "rate_scale": 1.5, "size_scale": 0.5, "delay": 1.0},
-            2: {"effect": 3.0, "rate_scale": 1.5, "size_scale": 0.5, "delay": 1.0},
-            3: {"effect": 1.0, "rate_scale": 1.0, "size_scale": 1.0},
+            1: [{"effect": 3.0, "rate_scale": 1.5, "size_scale": 0.5, "delay": 1.0}],
+            2: [{"effect": 3.0, "rate_scale": 1.5, "size_scale": 0.5, "delay": 1.0}],
+            3: [{"effect": 1.0, "rate_scale": 1.0, "size_scale": 1.0}],
         },
     )
     cue2 = Cue(sequence=1, number=2.0, effect_refs={})
@@ -298,7 +302,7 @@ def test_split_cue_timing_stops_effect_over_up_time() -> None:
         cue=Cue(
             sequence=1,
             number=110.0,
-            effect_refs={21: {"stop": True}, 22: {"stop": True}},
+            effect_refs={21: [{"stop": True}], 22: [{"stop": True}]},
         ),
         time_in=25.0,
         time_out=5.0,
@@ -397,3 +401,113 @@ def test_interpolate_device_states_preserves_active_zoom_effect() -> None:
     assert dev.zoom_writes == []
     eng.tick(now=1.0)
     assert dev.zoom_degrees == pytest.approx(45.0)
+
+
+def test_concurrent_multi_category_effects_and_stop_mask_tracking() -> None:
+    """Beam effect (5) tracks cleanly alongside Intensity effect (3) on same ch."""
+    from olc.core.tracking import TrackingEngine
+
+    eff3 = EffectDefinition(
+        number=3.0,
+        cycle_time=0.05,
+        layers=[
+            EffectLayer(
+                parameter="intensity",
+                waveform=WaveformType.PULSE,
+                mode=EffectMode.ABSOLUTE,
+            )
+        ],
+    )
+    eff5 = EffectDefinition(
+        number=5.0,
+        cycle_time=5.0,
+        layers=[
+            EffectLayer(
+                parameter="zoom",
+                waveform=WaveformType.SINE,
+                mode=EffectMode.RELATIVE,
+                size=15.0,
+            )
+        ],
+    )
+    effects = EffectManager()
+    effects.add(eff3)
+    effects.add(eff5)
+
+    cue116 = Cue(
+        sequence=1,
+        number=116.0,
+        effect_refs={
+            1: [
+                {
+                    "effect": 5.0,
+                    "order_index": 0,
+                    "channels": [1],
+                    "size_scale": 2.01,
+                    "rate_scale": 1.0,
+                    "mask": 79,
+                }
+            ]
+        },
+    )
+    cue117 = Cue(
+        sequence=1,
+        number=117.0,
+        effect_refs={
+            1: [
+                {
+                    "effect": 3.0,
+                    "order_index": 0,
+                    "channels": [1, 4],
+                    "size_scale": 1.0,
+                    "rate_scale": 1.0,
+                    "mask": 1,
+                }
+            ],
+            4: [
+                {
+                    "effect": 3.0,
+                    "order_index": 1,
+                    "channels": [1, 4],
+                    "size_scale": 1.0,
+                    "rate_scale": 1.0,
+                    "mask": 1,
+                }
+            ],
+        },
+    )
+    cue118 = Cue(
+        sequence=1,
+        number=118.0,
+        effect_refs={1: [{"stop": True, "stop_mask": 1}]},
+    )
+
+    seq = Sequence(index=1)
+    seq.tracking_mode = True
+    seq.steps = [
+        Step(sequence=1, cue=cue116),
+        Step(sequence=1, cue=cue117),
+        Step(sequence=1, cue=cue118),
+    ]
+
+    # Cue 117 resolves BOTH Effect 3 (intensity) and Effect 5 (beam, size_scale=2.01)
+    res117 = TrackingEngine.resolve_step_state(seq, 1, tracking_mode=True)
+    assert [s["effect"] for s in res117.effect_refs[1]] == [3.0, 5.0]
+    assert res117.effect_refs[1][1]["size_scale"] == pytest.approx(2.01)
+
+    lbl117, _ = SequenceTab._format_step_fx_status(seq, 1)
+    assert lbl117 == "FX 3 / FX 5* (T)"
+
+    # Syncing EffectsEngine runs both concurrently with size_scale=2.01 on Effect 5
+    show = SimpleNamespace(effects=effects, patch=SimpleNamespace(devices={}))
+    eng = EffectsEngine(lightshow=typing.cast("typing.Any", show))
+    app = SimpleNamespace(effects_engine=eng, live_state=None)
+    _sync_resolved_effects(typing.cast("typing.Any", app), res117)
+    by_fx = {inst.effect_number: inst for inst in eng.get_active_instances()}
+    assert set(by_fx) == {3.0, 5.0}
+    assert by_fx[5.0].size_scale == pytest.approx(2.01)
+
+    # Cue 118 stops ONLY intensity (stop_mask=1), keeping Beam Effect 5 running!
+    res118 = TrackingEngine.resolve_step_state(seq, 2, tracking_mode=True)
+    assert [s["effect"] for s in res118.effect_refs[1]] == [5.0]
+    eng.stop_all()

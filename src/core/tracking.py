@@ -243,7 +243,7 @@ class ResolvedState:
     device_values: dict[int, dict[str, Any]] = field(default_factory=dict)
     mib_parameters: dict[int, set[str]] = field(default_factory=dict)
     palette_refs: dict[int, dict[str, PaletteRef]] = field(default_factory=dict)
-    effect_refs: dict[int, dict[str, Any]] = field(default_factory=dict)
+    effect_refs: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
     parameter_states: dict[int, dict[str, TrackingDisplayState]] = field(
         default_factory=dict
     )
@@ -451,7 +451,7 @@ class TrackingEngine:
         step_index: int,
         *,
         tracking_mode: bool = False,
-    ) -> dict[int, dict[str, Any]]:
+    ) -> dict[int, list[dict[str, Any]]]:
         """Resolve active effect references at *step_index* (Cue-Only or Tracking)."""
         return TrackingEngine._resolve_effect_refs(sequence, step_index, tracking_mode)
 
@@ -460,7 +460,7 @@ class TrackingEngine:
         sequence: Any,  # noqa: ANN401
         step_index: int,
         tracking_mode: bool,
-    ) -> dict[int, dict[str, Any]]:
+    ) -> dict[int, list[dict[str, Any]]]:
         """Resolve active effect references at *step_index* (Cue-Only or Tracking)."""
         target_cue = sequence.steps[step_index].cue
         if target_cue is None or getattr(target_cue, "number", 0) == 0:
@@ -470,27 +470,49 @@ class TrackingEngine:
             raw_refs = getattr(target_cue, "effect_refs", None)
             if not isinstance(raw_refs, dict):
                 return {}
-            return {
-                int(ch): dict(spec)
-                for ch, spec in raw_refs.items()
-                if isinstance(spec, dict) and not spec.get("stop")
-            }
+            out: dict[int, list[dict[str, Any]]] = {}
+            for ch, specs in raw_refs.items():
+                if not isinstance(specs, list):
+                    continue
+                active = [
+                    dict(s) for s in specs if isinstance(s, dict) and not s.get("stop")
+                ]
+                if active:
+                    out[int(ch)] = active
+            return out
 
-        resolved: dict[int, dict[str, Any]] = {}
-        decided: set[int] = set()
+        resolved: dict[int, list[dict[str, Any]]] = {}
+        stopped_all: set[int] = set()
+        stopped_masks: dict[int, int] = {}
+        decided_masks: dict[int, set[int]] = {}
         for idx in range(step_index, -1, -1):
             cue = sequence.steps[idx].cue
             if cue is None:
                 continue
             raw_refs = getattr(cue, "effect_refs", None)
             if isinstance(raw_refs, dict):
-                for ch_raw, spec in raw_refs.items():
+                for ch_raw, specs in raw_refs.items():
                     ch = int(ch_raw)
-                    if ch in decided or not isinstance(spec, dict):
+                    if ch in stopped_all or not isinstance(specs, list):
                         continue
-                    decided.add(ch)
-                    if not spec.get("stop"):
-                        resolved[ch] = dict(spec)
+                    for spec in specs:
+                        if not isinstance(spec, dict):
+                            continue
+                        if spec.get("stop"):
+                            s_mask = spec.get("stop_mask")
+                            if s_mask is None:
+                                stopped_all.add(ch)
+                                break
+                            stopped_masks[ch] = stopped_masks.get(ch, 0) | int(s_mask)
+                            continue
+                        e_mask = int(spec.get("mask", 1))
+                        if (stopped_masks.get(ch, 0) & e_mask) == e_mask:
+                            continue
+                        ch_decided = decided_masks.setdefault(ch, set())
+                        if e_mask in ch_decided:
+                            continue
+                        ch_decided.add(e_mask)
+                        resolved.setdefault(ch, []).append(dict(spec))
             if getattr(cue, "is_block", False):
                 break
         return resolved

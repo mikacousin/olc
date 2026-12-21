@@ -711,7 +711,7 @@ def test_int_block_stops_intensity_but_tracks_ltp_and_effects() -> None:
     cue1.set_device_parameter(1, "pan", 90.0)
     cue1.set_device_parameter(2, "intensity", 0.8)
     cue1.set_device_parameter(2, "pan", 45.0)
-    cue1.effect_refs = {1: {"effect": 1.0, "order_index": 0, "channels": [1]}}
+    cue1.effect_refs = {1: [{"effect": 1.0, "order_index": 0, "channels": [1]}]}
     seq.add_step(Step(sequence=1, cue=cue1))
 
     cue2 = Cue(1, 2.0, is_int_block=True)
@@ -724,7 +724,7 @@ def test_int_block_stops_intensity_but_tracks_ltp_and_effects() -> None:
     assert res.device_values[1]["pan"] == pytest.approx(90.0)
     assert res.device_values[2]["intensity"] == pytest.approx(0.0)
     assert res.device_values[2]["pan"] == pytest.approx(45.0)
-    assert res.effect_refs[1]["effect"] == 1.0
+    assert res.effect_refs[1][0]["effect"] == 1.0
     assert res.parameter_states[1]["intensity"] == TrackingDisplayState.BLOCK
     assert res.parameter_states[1]["pan"] == TrackingDisplayState.TRACKED_VALUE
     assert res.parameter_states[2]["intensity"] == TrackingDisplayState.INACTIVE

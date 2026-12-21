@@ -803,3 +803,167 @@ def test_speed_rate_size_masters_sync_freeze_and_phase_continuity() -> None:
     zero_size = app.effects_engine.apply_intensity_modulation(base, now=5.6)
     assert zero_size[0] == pytest.approx(0.0, abs=1e-6)
     assert len(app.effects_engine.get_active_instances()) == 2
+
+
+def test_capture_device_states_uses_unmodulated_mixer_base() -> None:
+    """_capture_device_states reads unmodulated mixer base values while effects run."""
+    from olc.show.sequence_threads import _capture_device_states
+
+    app, _ = _make_headless_app()
+    spot = _patch_moving_head(app, 1, 1)
+    app.device_mixer.set_layer_values(
+        "sequence",
+        1,
+        {"pan": 10.0, "zoom": 35.0, "color": "#FF0000"},
+    )
+    app.device_mixer.compose_and_apply(app.lightshow.patch)
+
+    eff = EffectDefinition(
+        number=20.0,
+        label="PanZoomColorMod",
+        cycle_time=4.0,
+        layers=[
+            EffectLayer(
+                parameter="pan",
+                waveform=WaveformType.SINE,
+                mode=EffectMode.RELATIVE,
+                size=40.0,
+            ),
+            EffectLayer(
+                parameter="zoom",
+                waveform=WaveformType.COSINE,
+                mode=EffectMode.RELATIVE,
+                size=15.0,
+            ),
+            EffectLayer(
+                parameter="color",
+                waveform=WaveformType.RAINBOW,
+                mode=EffectMode.ABSOLUTE,
+                size=100.0,
+            ),
+        ],
+        entry_mode=EffectEnvelopeMode.IMMEDIATE,
+    )
+    app.lightshow.effects.add(eff)
+    app.effects_engine.start_effect(20.0, [1], now=0.0)
+    app.effects_engine.tick(now=1.0)  # pan=50, zoom=35, color!=red
+
+    # Live device is modulated away from base pan/color
+    assert spot.pan_degrees == pytest.approx(50.0, abs=1.0)
+
+    captured = _capture_device_states(
+        app.lightshow.patch, device_mixer=app.device_mixer
+    )
+    assert captured[1]["pan"] == pytest.approx(10.0, abs=0.1)
+    assert captured[1]["zoom"] == pytest.approx(35.0, abs=0.1)
+    assert captured[1]["color_rgb"] == pytest.approx((1.0, 0.0, 0.0), abs=0.02)
+
+
+def test_cue_go_preserves_base_zoom_during_tracked_zoom_effect() -> None:
+    """GO with a tracked relative zoom effect must not double-apply offset."""
+    import time
+
+    from olc.core.dmx_backend import DMXBackend
+    from olc.devices.channel import ChannelType
+    from olc.devices.device import FixtureType
+    from olc.devices.fixture import (
+        ChannelDefinition,
+        DmxModeDefinition,
+        FixtureDefinition,
+    )
+    from olc.show.cue import Cue
+    from olc.show.step import Step
+
+    app, _ = _make_headless_app()
+    app.backend = DMXBackend(app.lightshow)
+    app.init_engine(monitor_port=5556, no_listen=True, no_transmit=True)
+    try:
+        mode = DmxModeDefinition(
+            name="ZoomSpot",
+            channel_defs=[
+                ChannelDefinition(ChannelType.INTENSITY, offset=0),
+                ChannelDefinition(
+                    ChannelType.ZOOM, offset=1, physical_min=7.0, physical_max=56.0
+                ),
+            ],
+        )
+        fdef = FixtureDefinition(
+            manufacturer="Test",
+            model="ZoomSpot",
+            fixture_type=FixtureType.MOVING_HEAD,
+            dmx_modes=[mode],
+        )
+        spot = app.lightshow.patch.patch_device(1, fdef, universe=1, address=1)
+        app.lightshow.patch.update_numpy_cache_if_dirty()
+
+        zoom_fx = EffectDefinition(
+            number=5.0,
+            label="ZoomPulse",
+            cycle_time=2.0,
+            layers=[
+                EffectLayer(
+                    parameter="zoom",
+                    waveform=WaveformType.COSINE,
+                    mode=EffectMode.RELATIVE,
+                    size=-15.0,
+                )
+            ],
+            entry_mode=EffectEnvelopeMode.IMMEDIATE,
+        )
+        int_fx = EffectDefinition(
+            number=3.0,
+            label="IntPulse",
+            cycle_time=1.0,
+            layers=[
+                EffectLayer(
+                    parameter="intensity",
+                    waveform=WaveformType.PULSE,
+                    mode=EffectMode.ABSOLUTE,
+                    low_value=0.0,
+                    high_value=100.0,
+                )
+            ],
+            entry_mode=EffectEnvelopeMode.FADE_BY_SIZE,
+        )
+        app.lightshow.effects.add(zoom_fx)
+        app.lightshow.effects.add(int_fx)
+
+        seq = app.lightshow.main_playback
+        seq.tracking_mode = True
+        cue1 = Cue(
+            1,
+            1.0,
+            channels={1: 1.0},
+            device_values={1: {"intensity": 1.0, "zoom": 37.7}},
+            effect_refs={
+                1: [{"effect": 5.0, "order_index": 0, "channels": [1], "mask": 2}]
+            },
+        )
+        cue2 = Cue(
+            1,
+            2.0,
+            channels={},
+            device_values={},
+            effect_refs={
+                1: [{"effect": 3.0, "order_index": 0, "channels": [1], "mask": 1}]
+            },
+        )
+        seq.insert_step(1, Step(1, cue=cue1, time_in=0.2, time_out=0.2))
+        seq.insert_step(2, Step(1, cue=cue2, time_in=0.5, time_out=0.5))
+
+        seq.load_step(1)
+        app.effects_engine.tick(now=time.monotonic())
+        assert spot.zoom_degrees != pytest.approx(37.7, abs=0.5)
+
+        seq.do_go(None, False, override_time=0.2)
+        time.sleep(0.1)
+        assert app.device_mixer._layers["sequence"][1]["zoom"] == pytest.approx(
+            37.7, abs=1e-4
+        )
+        time.sleep(0.2)
+        assert app.device_mixer._layers["sequence"][1]["zoom"] == pytest.approx(
+            37.7, abs=1e-4
+        )
+    finally:
+        app.effects_engine.stop_all()
+        app.backend.stop()

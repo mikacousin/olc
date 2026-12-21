@@ -354,11 +354,13 @@ def _resolve_channel_effect_refs_by_family(
                 if fx_num is not None:
                     effect_numbers.append(float(fx_num))
     elif resolved_step is not None:
-        rfx = getattr(resolved_step, "effect_refs", {}).get(channel)
-        if isinstance(rfx, dict) and not rfx.get("stop"):
-            fx_num = rfx.get("effect", rfx.get("effect_number"))
-            if fx_num is not None:
-                effect_numbers.append(float(fx_num))
+        rfx_list = getattr(resolved_step, "effect_refs", {}).get(channel, [])
+        if isinstance(rfx_list, list):
+            for rfx in rfx_list:
+                if isinstance(rfx, dict) and not rfx.get("stop"):
+                    fx_num = rfx.get("effect", rfx.get("effect_number"))
+                    if fx_num is not None:
+                        effect_numbers.append(float(fx_num))
 
     result: dict[str, PaletteRefDisplay] = {}
     for fx_num in effect_numbers:
@@ -1391,10 +1393,10 @@ def build_cue_channel_snapshot(
     ch_refs = dict(cue_refs.get(ch, {})) if isinstance(cue_refs, dict) else {}
 
     cue_fx_refs = getattr(cue, "effect_refs", {})
-    ch_fx_ref = (
-        dict(cue_fx_refs[ch])
-        if isinstance(cue_fx_refs, dict) and isinstance(cue_fx_refs.get(ch), dict)
-        else None
+    ch_fx_refs = (
+        [dict(s) for s in cue_fx_refs[ch] if isinstance(s, dict)]
+        if isinstance(cue_fx_refs, dict) and isinstance(cue_fx_refs.get(ch), list)
+        else []
     )
 
     active_families: set[str] = set()
@@ -1423,7 +1425,7 @@ def build_cue_channel_snapshot(
         channels=ch_arr,
         device_values={ch: ch_dev_vals} if ch_dev_vals else {},
         palette_refs={ch: ch_refs} if ch_refs else {},
-        effect_refs={ch: ch_fx_ref} if ch_fx_ref else {},
+        effect_refs={ch: ch_fx_refs} if ch_fx_refs else {},
         family_states={ch: fam_states},
     )
     int_state = (

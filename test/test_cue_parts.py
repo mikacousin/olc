@@ -298,7 +298,7 @@ def test_sync_resolved_effects_respects_cue_part_and_discrete_times() -> None:
             started.append((fx_id, channels, fade_in))
 
     fake_app = types.SimpleNamespace(effects_engine=_FakeEffEng(), live_state=None)
-    resolved = types.SimpleNamespace(effect_refs={1: {"effect": 20.0}})
+    resolved = types.SimpleNamespace(effect_refs={1: [{"effect": 20.0}]})
 
     _sync_resolved_effects(
         typing.cast("CoreApplication", fake_app),

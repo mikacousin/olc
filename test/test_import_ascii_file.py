@@ -1554,18 +1554,18 @@ def test_import_eos_effect_definitions_and_cue_refs(
     cue3 = next(c for c in cues if c.number == 3.0)
 
     assert sorted(cue1.effect_refs) == [21, 22, 23]
-    assert cue1.effect_refs[21]["order_index"] == 0
-    assert cue1.effect_refs[23]["order_index"] == 2
-    assert cue1.effect_refs[22]["channels"] == [21, 22, 23]
-    assert cue1.effect_refs[21]["rate_scale"] == pytest.approx(0.79)
-    assert cue1.effect_refs[21]["size_scale"] == pytest.approx(0.5)
+    assert cue1.effect_refs[21][0]["order_index"] == 0
+    assert cue1.effect_refs[23][0]["order_index"] == 2
+    assert cue1.effect_refs[22][0]["channels"] == [21, 22, 23]
+    assert cue1.effect_refs[21][0]["rate_scale"] == pytest.approx(0.79)
+    assert cue1.effect_refs[21][0]["size_scale"] == pytest.approx(0.5)
 
     # Data-only cue updates the tracked effect on the same ordered channels
-    assert cue2.effect_refs[21]["effect"] == 7.0
-    assert cue2.effect_refs[21]["rate_scale"] == pytest.approx(0.30)
+    assert cue2.effect_refs[21][0]["effect"] == 7.0
+    assert cue2.effect_refs[21][0]["rate_scale"] == pytest.approx(0.30)
 
     # EffectChan 0 is a Stop Effect marker
-    assert cue3.effect_refs[22] == {"stop": True}
+    assert cue3.effect_refs[22] == [{"stop": True}]
 
 
 def test_import_eos_effects_action_merge_and_ignore(
@@ -1641,13 +1641,13 @@ def test_import_eos_show_effects(
 
     cue106 = lightshow.get_cue(106.0, 1)
     assert cue106 is not None
-    assert cue106.effect_refs[21]["effect"] == 7.0
-    assert cue106.effect_refs[21]["channels"] == [21, 22, 23, 24, 25, 26]
-    assert cue106.effect_refs[21]["rate_scale"] == pytest.approx(0.79)
+    assert cue106.effect_refs[21][0]["effect"] == 7.0
+    assert cue106.effect_refs[21][0]["channels"] == [21, 22, 23, 24, 25, 26]
+    assert cue106.effect_refs[21][0]["rate_scale"] == pytest.approx(0.79)
 
     cue107 = lightshow.get_cue(107.0, 1)
     assert cue107 is not None
-    assert cue107.effect_refs[1] == {"stop": True}
+    assert cue107.effect_refs[1] == [{"stop": True}]
 
     # Eos CueLists use Tracking mode so effects and $$ChanMove blackouts propagate
     from olc.core.tracking import TrackingEngine
@@ -1676,7 +1676,9 @@ def test_import_eos_show_effects(
         tracking_mode=True,
         patch=lightshow.patch,
     )
-    assert {spec["effect"] for spec in res106.effect_refs.values()} == {7.0, 11.0}
+    assert {
+        spec["effect"] for specs in res106.effect_refs.values() for spec in specs
+    } == {7.0, 11.0}
 
     # Cue 107 stops ch 1..3 (FX 11) while FX 7 on ch 21..26 keeps tracking
     res107 = TrackingEngine.resolve_step_state(
@@ -1685,7 +1687,9 @@ def test_import_eos_show_effects(
         tracking_mode=True,
         patch=lightshow.patch,
     )
-    assert {spec["effect"] for spec in res107.effect_refs.values()} == {7.0}
+    assert {
+        spec["effect"] for specs in res107.effect_refs.values() for spec in specs
+    } == {7.0}
     assert sorted(res107.effect_refs.keys()) == [21, 22, 23, 24, 25, 26]
 
     # Cue 110 stops FX 7 on ch 21..26
@@ -1765,17 +1769,19 @@ def test_ascii_export_import_effects_round_trip(
         {1: 1.0, 2: 0.8, 3: 0.6},
         text="FX Start",
         effect_refs={
-            ch: {
-                "effect": 1.0,
-                "order_index": idx,
-                "channels": [3, 1, 2],
-                "rate_scale": 0.8,
-                "size_scale": 0.6,
-            }
+            ch: [
+                {
+                    "effect": 1.0,
+                    "order_index": idx,
+                    "channels": [3, 1, 2],
+                    "rate_scale": 0.8,
+                    "size_scale": 0.6,
+                }
+            ]
             for idx, ch in enumerate([3, 1, 2])
         },
     )
-    cue2 = Cue(1, 2.0, {}, text="FX Stop ch1", effect_refs={1: {"stop": True}})
+    cue2 = Cue(1, 2.0, {}, text="FX Stop ch1", effect_refs={1: [{"stop": True}]})
     show.main_playback.insert_step(1, Step(1, cue=cue1, text="FX Start"))
     show.main_playback.insert_step(2, Step(1, cue=cue2, text="FX Stop ch1"))
 
@@ -1787,8 +1793,8 @@ def test_ascii_export_import_effects_round_trip(
         {10: 1.0, 11: 1.0},
         text="Sec FX",
         effect_refs={
-            10: {"effect": 2.0, "order_index": 0, "channels": [10, 11]},
-            11: {"effect": 2.0, "order_index": 1, "channels": [10, 11]},
+            10: [{"effect": 2.0, "order_index": 0, "channels": [10, 11]}],
+            11: [{"effect": 2.0, "order_index": 1, "channels": [10, 11]}],
         },
     )
     seq2.cues.add(seq2_cue1)
@@ -1841,21 +1847,21 @@ def test_ascii_export_import_effects_round_trip(
     re_cues = [s.cue for s in reimported.main_playback.steps if s.cue]
     re_cue1 = next(c for c in re_cues if c.number == 1.0)
     re_cue2 = next(c for c in re_cues if c.number == 2.0)
-    assert re_cue1.effect_refs[3]["effect"] == 1.0
-    assert re_cue1.effect_refs[3]["order_index"] == 0
-    assert re_cue1.effect_refs[1]["order_index"] == 1
-    assert re_cue1.effect_refs[2]["order_index"] == 2
-    assert re_cue1.effect_refs[3]["channels"] == [3, 1, 2]
-    assert re_cue1.effect_refs[3]["rate_scale"] == pytest.approx(0.8)
-    assert re_cue1.effect_refs[3]["size_scale"] == pytest.approx(0.6)
-    assert re_cue2.effect_refs[1] == {"stop": True}
+    assert re_cue1.effect_refs[3][0]["effect"] == 1.0
+    assert re_cue1.effect_refs[3][0]["order_index"] == 0
+    assert re_cue1.effect_refs[1][0]["order_index"] == 1
+    assert re_cue1.effect_refs[2][0]["order_index"] == 2
+    assert re_cue1.effect_refs[3][0]["channels"] == [3, 1, 2]
+    assert re_cue1.effect_refs[3][0]["rate_scale"] == pytest.approx(0.8)
+    assert re_cue1.effect_refs[3][0]["size_scale"] == pytest.approx(0.6)
+    assert re_cue2.effect_refs[1] == [{"stop": True}]
 
     # Verify secondary sequence cue effect_refs
     re_seq2 = reimported.get_sequence(2)
     assert re_seq2 is not None
     re_seq2_cue1 = next(c for c in re_seq2.cues if c.number == 1.0)
-    assert re_seq2_cue1.effect_refs[10]["effect"] == 2.0
-    assert re_seq2_cue1.effect_refs[10]["channels"] == [10, 11]
+    assert re_seq2_cue1.effect_refs[10][0]["effect"] == 2.0
+    assert re_seq2_cue1.effect_refs[10][0]["channels"] == [10, 11]
 
     # Verify FaderEffect round-trip
     assert reimported.fader_bank.get_fader_type(1, 1) == FaderType.EFFECT
@@ -1952,7 +1958,7 @@ EndData
     )
     assert res1.device_values[1]["intensity"] == pytest.approx(1.0)
     assert res1.channels[20] == pytest.approx(1.0)
-    assert 21 in res1.effect_refs and res1.effect_refs[21]["effect"] == 7.0
+    assert 21 in res1.effect_refs and res1.effect_refs[21][0]["effect"] == 7.0
 
     # Step 2 (Cue 2): ch 1 blacks out via $$ChanMove 1@H0000 even without $$Param 1@0
     # and Effect 7 continues tracking on dimmer 21 (moved to 0x33/255 via $$ChanMove)
@@ -1961,7 +1967,7 @@ EndData
     )
     assert res2.device_values[1]["intensity"] == pytest.approx(0.0)
     assert res2.channels[20] == pytest.approx(0x33 / 255.0)
-    assert 21 in res2.effect_refs and res2.effect_refs[21]["effect"] == 7.0
+    assert 21 in res2.effect_refs and res2.effect_refs[21][0]["effect"] == 7.0
 
     # Step 3 (Cue 3): blackout cue with ONLY $$ChanMove 21@H00 and empty Chan line
     res3 = TrackingEngine.resolve_step_state(
@@ -3216,11 +3222,13 @@ def test_ascii_effect_stop_mask_keeps_non_intensity_effect_running() -> None:
     refs = parser._build_effect_refs(store, running, scales)
     # Channels 1-3 keep the zoom effect with updated rate; 4-5 only had the strobe
     for ch in (1, 2, 3):
-        assert refs[ch]["effect"] == 5.0
-        assert refs[ch]["rate_scale"] == pytest.approx(0.3)
-        assert refs[ch]["size_scale"] == pytest.approx(1.0)
-    assert refs[4] == {"stop": True}
-    assert refs[5] == {"stop": True}
+        active_fx = [s for s in refs[ch] if not s.get("stop")]
+        assert len(active_fx) == 1
+        assert active_fx[0]["effect"] == 5.0
+        assert active_fx[0]["rate_scale"] == pytest.approx(0.3)
+        assert active_fx[0]["size_scale"] == pytest.approx(1.0)
+    assert refs[4] == [{"stop": True}]
+    assert refs[5] == [{"stop": True}]
 
     # A full mask (79) stops every effect on the channel
     store_all = {
@@ -3229,4 +3237,4 @@ def test_ascii_effect_stop_mask_keeps_non_intensity_effect_running() -> None:
         "data": {},
     }
     refs_all = parser._build_effect_refs(store_all, running, scales)
-    assert refs_all[1] == {"stop": True}
+    assert refs_all[1] == [{"stop": True}]

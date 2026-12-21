@@ -264,7 +264,13 @@ class SneakController:
             self._emit_updated(target_channels)
             return target_channels
 
-        dev_start_states = _capture_device_states(patch) if patch is not None else {}
+        dev_start_states = (
+            _capture_device_states(
+                patch, device_mixer=getattr(self.app, "device_mixer", None)
+            )
+            if patch is not None
+            else {}
+        )
         with self._lock:
             for ch in target_channels:
                 self._sneak_channel_effects(ch, fade_time=duration)
@@ -334,7 +340,7 @@ class SneakController:
         )
         steps = getattr(main_pb, "steps", None) if main_pb is not None else None
         pos = getattr(main_pb, "position", -1) if main_pb is not None else -1
-        bg_fx: dict[str, typing.Any] | None = None
+        bg_fx_list: list[dict[str, typing.Any]] = []
         if isinstance(steps, list) and 0 <= pos < len(steps):
             resolved = TrackingEngine.resolve_step_state(
                 main_pb,
@@ -342,11 +348,18 @@ class SneakController:
                 tracking_mode=bool(getattr(main_pb, "tracking_mode", False)),
                 patch=getattr(lightshow, "patch", None),
             )
-            bg_fx = getattr(resolved, "effect_refs", {}).get(channel)
+            raw_list = getattr(resolved, "effect_refs", {}).get(channel, [])
+            if isinstance(raw_list, list):
+                bg_fx_list = [
+                    s for s in raw_list if isinstance(s, dict) and not s.get("stop")
+                ]
 
-        if bg_fx is not None and not bg_fx.get("stop"):
-            fx_num = bg_fx.get("effect", bg_fx.get("effect_number"))
-            if fx_num is not None:
+        if bg_fx_list:
+            started_any = False
+            for bg_fx in bg_fx_list:
+                fx_num = bg_fx.get("effect", bg_fx.get("effect_number"))
+                if fx_num is None:
+                    continue
                 raw_axis = bg_fx.get("axis_deg", bg_fx.get("axis_deg_override"))
                 eff_eng.start_effect(
                     float(fx_num),
@@ -364,6 +377,8 @@ class SneakController:
                     axis_deg_override=float(raw_axis) if raw_axis is not None else None,
                     delay=float(bg_fx.get("delay", 0.0) or 0.0),
                 )
+                started_any = True
+            if started_any:
                 return
 
         eff_eng.stop_effect(channels=[channel], fade_out=max(0.0, fade_time))

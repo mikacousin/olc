@@ -361,7 +361,12 @@ class FaderPreset(Fader):
                 )
 
                 if not self._ltp_active:
-                    captured = _capture_device_states(patch)
+                    dev_mixer = (
+                        getattr(self.app, "device_mixer", None)
+                        if getattr(self, "app", None) is not None
+                        else None
+                    )
+                    captured = _capture_device_states(patch, device_mixer=dev_mixer)
                     self._ltp_base_states = {}
                     for dev_id, params in target_ltp.items():
                         if dev_id in captured:

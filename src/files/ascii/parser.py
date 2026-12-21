@@ -55,6 +55,7 @@ from olc.files.ascii.gdtf_matcher import (
 from olc.files.eos.a3d import eos_euler_to_olc
 from olc.files.read import ReadFile
 from olc.show.curve import LimitCurve
+from olc.show.effect import add_effect_ref
 from olc.show.fader import LEGACY_FADER_TYPE_GROUP, FaderType
 from olc.show.palette import PaletteCategory, PaletteMode
 
@@ -1864,7 +1865,7 @@ class AsciiParser(ReadFile):
         store: dict[str, typing.Any],
         running: dict[float, list[int]],
         scales: dict[float, dict[str, typing.Any]] | None = None,
-    ) -> dict[int, dict[str, typing.Any]]:
+    ) -> dict[int, list[dict[str, typing.Any]]]:
         """Build Cue.effect_refs-style mapping from a recorded effect store.
 
         ``$$EffectChan 0 <ch> <mask>`` stops only effects whose category mask is
@@ -1874,7 +1875,7 @@ class AsciiParser(ReadFile):
         tracked: dict[float, dict[str, typing.Any]] = (
             scales if scales is not None else {}
         )
-        refs: dict[int, dict[str, typing.Any]] = {}
+        refs: dict[int, list[dict[str, typing.Any]]] = {}
         data = store["data"]
         stop_states: dict[int, int | None] = store.get("stop_states", {})
         stopped: list[int] = []
@@ -1888,6 +1889,7 @@ class AsciiParser(ReadFile):
                 "channels": list(chans),
                 "rate_scale": float(ov.get("rate_scale", 1.0)),
                 "size_scale": float(ov.get("size_scale", 1.0)),
+                "mask": self._effect_masks.get(eff, 1),
             }
             for opt_key in (
                 "axis_deg",
@@ -1911,7 +1913,10 @@ class AsciiParser(ReadFile):
                 if s_mask is None or (e_mask & s_mask) == e_mask:
                     run_chs.remove(ch)
             stopped.append(ch)
-            refs[ch] = {"stop": True}
+            if s_mask is not None:
+                add_effect_ref(refs, ch, {"stop": True, "stop_mask": s_mask})
+            else:
+                add_effect_ref(refs, ch, {"stop": True})
 
         for eff, chans in store["chans"].items():
             if eff == 0.0:
@@ -1935,7 +1940,7 @@ class AsciiParser(ReadFile):
             tracked[eff] = ov_dict
             running[eff] = list(chans)
             for ch in chans:
-                refs[ch] = _spec(eff, ch)
+                add_effect_ref(refs, ch, _spec(eff, ch))
 
         # Data-only updates on an already running (tracked) effect
         for eff, overrides in data.items():
@@ -1948,16 +1953,24 @@ class AsciiParser(ReadFile):
             merged.update(overrides)
             tracked[eff] = merged
             for ch in chans:
-                if ch not in refs:
-                    refs[ch] = _spec(eff, ch)
+                existing_ids = {
+                    e.get("effect") for e in refs.get(ch, []) if not e.get("stop")
+                }
+                if eff not in existing_ids:
+                    add_effect_ref(refs, ch, _spec(eff, ch))
 
-        # Partially stopped channels keep their remaining (non-stopped) effect
+        # Partially stopped channels keep their remaining (non-stopped) effects
         for ch in stopped:
-            if not refs[ch].get("stop"):
-                continue
             remaining = [e for e, run_chs in running.items() if ch in run_chs]
-            if remaining:
-                refs[ch] = _spec(remaining[-1], ch)
+            if not remaining:
+                refs[ch] = [{"stop": True}]
+            else:
+                for e_id in remaining:
+                    existing_ids = {
+                        e.get("effect") for e in refs.get(ch, []) if not e.get("stop")
+                    }
+                    if e_id not in existing_ids:
+                        add_effect_ref(refs, ch, _spec(e_id, ch))
         return refs
 
     def _resolve_effect_refs(self) -> None:

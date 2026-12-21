@@ -74,7 +74,7 @@ class Cue:
     _channels_array: np.ndarray | None
     device_values: dict[int, dict[str, typing.Any]]
     palette_refs: dict[int, dict[str, PaletteRef]]
-    effect_refs: dict[int, dict[str, typing.Any]]
+    effect_refs: dict[int, list[dict[str, typing.Any]]]
     is_block: bool
     is_assert: bool
     is_int_block: bool
@@ -90,7 +90,7 @@ class Cue:
         device_values: dict[int, dict[str, typing.Any]] | None = None,
         is_block: bool = False,
         palette_refs: dict[int, dict[str, PaletteRef]] | None = None,
-        effect_refs: dict[int, dict[str, typing.Any]] | None = None,
+        effect_refs: dict[int, list[dict[str, typing.Any]]] | None = None,
         is_assert: bool = False,
         is_int_block: bool = False,
         notes: str = "",

@@ -67,6 +67,7 @@ from olc.files.eos.personality import (
     parse_personalities,
 )
 from olc.files.eos.wire import decode_showdat
+from olc.show.effect import add_effect_ref
 from olc.show.fader import FaderType
 from olc.show.palette import PaletteCategory, PaletteMode
 
@@ -2285,7 +2286,7 @@ class Esf3dParser:
                     started, stopped, scales, start_masks = raw_eff_tuple
                     for eff_id, e_mask in start_masks.items():
                         effect_masks[eff_id] = effect_masks.get(eff_id, 0) | e_mask
-                    eff_refs: dict[int, dict[str, Any]] = {}
+                    eff_refs: dict[int, list[dict[str, Any]]] = {}
                     # A stop mask only stops effects whose category mask it covers
                     # (mask 1 stops intensity effects, leaving e.g. a zoom effect).
                     for eff_id in list(active_effects):
@@ -2302,17 +2303,28 @@ class Esf3dParser:
                             del active_effects[eff_id]
                     for eff_id, ch_list in started.items():
                         new_sz, new_rt = scales.get(eff_id, (None, None))
-                        sz = new_sz if new_sz is not None else 1.0
-                        rt = new_rt if new_rt is not None else 1.0
+                        prev_sz, prev_rt = (
+                            active_effects[eff_id][1:3]
+                            if eff_id in active_effects
+                            else (1.0, 1.0)
+                        )
+                        sz = new_sz if new_sz is not None else prev_sz
+                        rt = new_rt if new_rt is not None else prev_rt
+                        e_mask = effect_masks.get(eff_id, 1)
                         active_effects[eff_id] = (list(ch_list), sz, rt)
                         for order_idx, ch in enumerate(ch_list):
-                            eff_refs[ch] = {
-                                "effect": eff_id,
-                                "order_index": order_idx,
-                                "channels": list(ch_list),
-                                "rate_scale": rt,
-                                "size_scale": sz,
-                            }
+                            add_effect_ref(
+                                eff_refs,
+                                ch,
+                                {
+                                    "effect": eff_id,
+                                    "order_index": order_idx,
+                                    "channels": list(ch_list),
+                                    "rate_scale": rt,
+                                    "size_scale": sz,
+                                    "mask": e_mask,
+                                },
+                            )
 
                     for eff_id, (new_sz, new_rt) in scales.items():
                         if (
@@ -2323,38 +2335,61 @@ class Esf3dParser:
                             ch_list, prev_sz, prev_rt = active_effects[eff_id]
                             sz = new_sz if new_sz is not None else prev_sz
                             rt = new_rt if new_rt is not None else prev_rt
+                            e_mask = effect_masks.get(eff_id, 1)
                             active_effects[eff_id] = (ch_list, sz, rt)
                             for order_idx, ch in enumerate(ch_list):
-                                if ch not in eff_refs:
-                                    eff_refs[ch] = {
-                                        "effect": eff_id,
-                                        "order_index": order_idx,
-                                        "channels": list(ch_list),
-                                        "rate_scale": rt,
-                                        "size_scale": sz,
-                                    }
+                                existing_ids = {
+                                    e.get("effect")
+                                    for e in eff_refs.get(ch, [])
+                                    if not e.get("stop")
+                                }
+                                if eff_id not in existing_ids:
+                                    add_effect_ref(
+                                        eff_refs,
+                                        ch,
+                                        {
+                                            "effect": eff_id,
+                                            "order_index": order_idx,
+                                            "channels": list(ch_list),
+                                            "rate_scale": rt,
+                                            "size_scale": sz,
+                                            "mask": e_mask,
+                                        },
+                                    )
 
                     # Channels whose effects were (partially) stopped: keep the
-                    # remaining running effect, else emit an explicit stop.
-                    for ch in stopped:
-                        if ch in eff_refs:
-                            continue
+                    # remaining running effect(s) via stop_mask, else emit full stop.
+                    for ch, s_mask in stopped.items():
                         left = [
                             (e_id, spec)
                             for e_id, spec in active_effects.items()
                             if ch in spec[0]
                         ]
                         if left:
-                            e_id, (e_chs, e_sz, e_rt) = left[-1]
-                            eff_refs[ch] = {
-                                "effect": e_id,
-                                "order_index": e_chs.index(ch),
-                                "channels": list(e_chs),
-                                "rate_scale": e_rt,
-                                "size_scale": e_sz,
-                            }
+                            add_effect_ref(
+                                eff_refs, ch, {"stop": True, "stop_mask": s_mask}
+                            )
+                            for e_id, (e_chs, e_sz, e_rt) in left:
+                                existing_ids = {
+                                    e.get("effect")
+                                    for e in eff_refs.get(ch, [])
+                                    if not e.get("stop")
+                                }
+                                if e_id not in existing_ids:
+                                    add_effect_ref(
+                                        eff_refs,
+                                        ch,
+                                        {
+                                            "effect": e_id,
+                                            "order_index": e_chs.index(ch),
+                                            "channels": list(e_chs),
+                                            "rate_scale": e_rt,
+                                            "size_scale": e_sz,
+                                            "mask": effect_masks.get(e_id, 1),
+                                        },
+                                    )
                         else:
-                            eff_refs[ch] = {"stop": True}
+                            add_effect_ref(eff_refs, ch, {"stop": True})
 
                     if eff_refs:
                         cue_dict["effect_refs"] = eff_refs

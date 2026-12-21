@@ -1015,13 +1015,17 @@ class CommandExecutor:
         self,
         lightshow: LightShow,
         *,
-        base_refs: dict[int, dict[str, typing.Any]] | None = None,
-    ) -> dict[int, dict[str, typing.Any]]:
+        base_refs: dict[int, list[dict[str, typing.Any]]] | None = None,
+    ) -> dict[int, list[dict[str, typing.Any]]]:
         """Build cue effect_refs by merging active/running effects with live state."""
+        from olc.show.effect import add_effect_ref
+
+        source_base: dict[int, list[dict[str, typing.Any]]] = {}
         if base_refs is not None:
-            source_base = {int(ch): dict(spec) for ch, spec in base_refs.items()}
+            for ch, specs in base_refs.items():
+                for spec in specs:
+                    add_effect_ref(source_base, int(ch), dict(spec))
         else:
-            source_base = {}
             main_pb = self._get_main_sequence(lightshow)
             steps = getattr(main_pb, "steps", None) if main_pb is not None else None
             pos = getattr(main_pb, "position", -1) if main_pb is not None else -1
@@ -1033,7 +1037,9 @@ class CommandExecutor:
                     patch=getattr(lightshow, "patch", None),
                 )
                 raw_base = getattr(resolved, "effect_refs", {}) or {}
-                source_base = {int(ch): dict(spec) for ch, spec in raw_base.items()}
+                for ch, specs in raw_base.items():
+                    for spec in specs:
+                        add_effect_ref(source_base, int(ch), dict(spec))
 
         # Also include currently running engine instances so recording sequential cues
         # before GO still captures running effects and stomps against earlier cues.
@@ -1044,7 +1050,12 @@ class CommandExecutor:
                     continue
                 for idx, ch in enumerate(inst.channels):
                     ch_int = int(ch)
-                    if ch_int not in source_base:
+                    existing_ids = {
+                        e.get("effect")
+                        for e in source_base.get(ch_int, [])
+                        if not e.get("stop")
+                    }
+                    if float(inst.effect_number) not in existing_ids:
                         entry: dict[str, typing.Any] = {
                             "effect": float(inst.effect_number),
                             "order_index": idx,
@@ -1060,7 +1071,7 @@ class CommandExecutor:
                             entry["wings"] = int(inst.wings_override)
                         if inst.direction_override is not None:
                             entry["direction"] = str(inst.direction_override.value)
-                        source_base[ch_int] = entry
+                        add_effect_ref(source_base, ch_int, entry)
 
         tracking_mode = bool(
             getattr(self._get_main_sequence(lightshow), "tracking_mode", False)
@@ -1072,20 +1083,21 @@ class CommandExecutor:
             else {}
         )
 
-        result: dict[int, dict[str, typing.Any]] = {}
-        for ch, spec in source_base.items():
-            if not spec.get("stop"):
-                result[int(ch)] = dict(spec)
+        result: dict[int, list[dict[str, typing.Any]]] = {}
+        for ch, specs in source_base.items():
+            for spec in specs:
+                if not spec.get("stop"):
+                    add_effect_ref(result, int(ch), dict(spec))
 
         for ch, spec in live_fx.items():
             ch_id = int(ch)
             if spec.get("stop"):
                 if tracking_mode:
-                    result[ch_id] = {"stop": True}
+                    result[ch_id] = [{"stop": True}]
                 else:
                     result.pop(ch_id, None)
             else:
-                result[ch_id] = dict(spec)
+                add_effect_ref(result, ch_id, dict(spec))
 
         return result
 
