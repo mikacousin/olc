@@ -1432,6 +1432,32 @@ impl VizApp {
                         }
                     }
                 }
+                PlanAction::InsertScenery {
+                    name,
+                    kind,
+                    primitive,
+                    position,
+                    rotation,
+                    size,
+                    color,
+                    layer,
+                } => {
+                    self.source.send_command(VizCommand::CreateSceneObject {
+                        name,
+                        kind,
+                        primitive,
+                        asset_id: String::new(),
+                        position,
+                        rotation,
+                        scale: [1.0, 1.0, 1.0],
+                        size,
+                        color,
+                        layer,
+                        skirt: false,
+                        railings: String::new(),
+                        step_count: 0,
+                    });
+                }
                 PlanAction::LinkFixturesToFocusPoint {
                     fixture_ids,
                     focus_point_uid,

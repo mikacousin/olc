@@ -56,6 +56,9 @@ pub fn show_plan_2d(
     if settings.tool != PlanTool::InsertDrapery {
         state.drapery_insert_anchor = None;
     }
+    if settings.tool != PlanTool::InsertScenery {
+        state.scenery_anchor = None;
+    }
     if settings.tool != PlanTool::Focus {
         state.focus_spread_anchor = None;
     }
@@ -405,6 +408,8 @@ pub fn show_plan_2d(
                 state.pipe_insert_anchor = None;
             } else if state.drapery_insert_anchor.is_some() {
                 state.drapery_insert_anchor = None;
+            } else if state.scenery_anchor.is_some() {
+                state.scenery_anchor = None;
             } else if state.focus_spread_anchor.is_some() {
                 state.focus_spread_anchor = None;
                 state.focus_preview.clear();
@@ -1409,6 +1414,100 @@ pub fn show_plan_2d(
                             grid_nx: nx,
                             grid_ny: ny,
                         });
+                    }
+                } else if response.dragged_by(egui::PointerButton::Primary) {
+                    camera.pan_px(response.drag_delta());
+                }
+            }
+            PlanTool::InsertScenery => {
+                if response.clicked_by(egui::PointerButton::Secondary) {
+                    state.scenery_anchor = None;
+                } else if response.clicked_by(egui::PointerButton::Primary)
+                    && proj == PlanProjection::Top
+                {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let pt = resolve_point(camera, pos);
+                        let kind = state.scenery_kind;
+                        if state.scenery_mode == SceneryInsertMode::TwoPoint
+                            && kind.supports_two_point()
+                        {
+                            if let Some(p0) = state.scenery_anchor.take() {
+                                let mut p1 = pt;
+                                let shift_held = ui.input(|i| i.modifiers.shift);
+                                if shift_held && kind == SceneryInsertKind::Wall {
+                                    let dx = p1[0] - p0[0];
+                                    let dy = p1[1] - p0[1];
+                                    let len = dx.hypot(dy);
+                                    if len > 1e-4 {
+                                        let ang = dy.atan2(dx).to_degrees();
+                                        let snapped = (ang / 15.0).round() * 15.0;
+                                        let r = snapped.to_radians();
+                                        p1 = [p0[0] + len * r.cos(), p0[1] + len * r.sin()];
+                                    }
+                                }
+                                let dx = p1[0] - p0[0];
+                                let dy = p1[1] - p0[1];
+                                let (position, rotation, size) = match kind {
+                                    SceneryInsertKind::Wall => {
+                                        let len = dx.hypot(dy).max(0.2);
+                                        let yaw = dy.atan2(dx).to_degrees();
+                                        (
+                                            [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), state.scenery_z],
+                                            [0.0, 0.0, yaw],
+                                            [len, state.scenery_size[1].max(0.05), state.scenery_size[2].max(0.2)],
+                                        )
+                                    }
+                                    SceneryInsertKind::Box | SceneryInsertKind::Plane => (
+                                        [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), state.scenery_z],
+                                        [0.0, 0.0, 0.0],
+                                        [
+                                            dx.abs().max(0.1),
+                                            dy.abs().max(0.1),
+                                            state.scenery_size[2].max(0.02),
+                                        ],
+                                    ),
+                                    SceneryInsertKind::Cylinder
+                                    | SceneryInsertKind::Cone
+                                    | SceneryInsertKind::Sphere => {
+                                        let diam = (2.0 * dx.hypot(dy)).max(0.2);
+                                        let h = if kind == SceneryInsertKind::Sphere {
+                                            diam
+                                        } else {
+                                            state.scenery_size[2].max(0.1)
+                                        };
+                                        (
+                                            [p0[0], p0[1], state.scenery_z],
+                                            [0.0, 0.0, 0.0],
+                                            [diam, diam, h],
+                                        )
+                                    }
+                                    _ => unreachable!(),
+                                };
+                                action = Some(PlanAction::InsertScenery {
+                                    name: kind.label().to_string(),
+                                    kind: kind.kind_str().to_string(),
+                                    primitive: kind.primitive_str().to_string(),
+                                    position,
+                                    rotation,
+                                    size,
+                                    color: state.scenery_color,
+                                    layer: viz_core::LAYER_SCENERY.to_string(),
+                                });
+                            } else {
+                                state.scenery_anchor = Some(pt);
+                            }
+                        } else {
+                            action = Some(PlanAction::InsertScenery {
+                                name: kind.label().to_string(),
+                                kind: kind.kind_str().to_string(),
+                                primitive: kind.primitive_str().to_string(),
+                                position: [pt[0], pt[1], state.scenery_z],
+                                rotation: [0.0, 0.0, state.scenery_yaw_deg],
+                                size: state.scenery_size,
+                                color: state.scenery_color,
+                                layer: viz_core::LAYER_SCENERY.to_string(),
+                            });
+                        }
                     }
                 } else if response.dragged_by(egui::PointerButton::Primary) {
                     camera.pan_px(response.drag_delta());

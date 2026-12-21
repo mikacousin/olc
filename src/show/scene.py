@@ -43,7 +43,10 @@ VALID_SCENE_KINDS: tuple[str, ...] = (
 VALID_SCENE_PRIMITIVES: tuple[str, ...] = (
     "",
     "box",
+    "wall",
     "cylinder",
+    "cone",
+    "sphere",
     "plane",
     "ramp",
     "stairs",

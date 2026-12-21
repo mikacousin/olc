@@ -283,8 +283,6 @@ impl VizApp {
                     self.plan_fit_requested = true;
                 }
                 ui.separator();
-                self.add_scene_menu(ui);
-                ui.separator();
                 ui.selectable_value(&mut self.plan_settings.paper_theme, true, "Paper")
                     .on_hover_text("Drafting sheet theme");
                 ui.selectable_value(&mut self.plan_settings.paper_theme, false, "Dark")
@@ -358,6 +356,7 @@ impl VizApp {
                     | PlanTool::InsertPipe
                     | PlanTool::InsertDrapery
                     | PlanTool::InsertStageDeck
+                    | PlanTool::InsertScenery
                     | PlanTool::Number
                     | PlanTool::Focus
                     | PlanTool::Annotate
@@ -848,6 +847,96 @@ impl VizApp {
                             );
                         }
                     }
+                    PlanTool::InsertScenery => {
+                        ui.label("Type:");
+                        for (idx, k) in SceneryInsertKind::ALL.into_iter().enumerate() {
+                            if idx == 6 {
+                                ui.separator();
+                            }
+                            if ui
+                                .selectable_label(self.plan_state.scenery_kind == k, k.label())
+                                .clicked()
+                            {
+                                self.plan_state.scenery_kind = k;
+                                self.plan_state.scenery_size = k.default_size();
+                                self.plan_state.scenery_color = k.default_color();
+                                self.plan_state.scenery_anchor = None;
+                            }
+                        }
+                        if self.plan_state.scenery_kind.supports_two_point() {
+                            ui.separator();
+                            for m in [SceneryInsertMode::Click, SceneryInsertMode::TwoPoint] {
+                                if ui
+                                    .selectable_label(self.plan_state.scenery_mode == m, m.label())
+                                    .clicked()
+                                {
+                                    self.plan_state.scenery_mode = m;
+                                    self.plan_state.scenery_anchor = None;
+                                }
+                            }
+                        }
+                        ui.separator();
+                        ui.label(if self.plan_state.scenery_kind.is_round() {
+                            "Ø:"
+                        } else {
+                            "W:"
+                        });
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.scenery_size[0])
+                                .speed(0.05)
+                                .range(0.05..=30.0)
+                                .fixed_decimals(2)
+                                .suffix("m"),
+                        );
+                        if self.plan_state.scenery_kind.is_round() {
+                            self.plan_state.scenery_size[1] = self.plan_state.scenery_size[0];
+                        } else {
+                            ui.label("D:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.plan_state.scenery_size[1])
+                                    .speed(0.05)
+                                    .range(0.05..=30.0)
+                                    .fixed_decimals(2)
+                                    .suffix("m"),
+                            );
+                        }
+                        ui.label("H:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.scenery_size[2])
+                                .speed(0.05)
+                                .range(0.02..=20.0)
+                                .fixed_decimals(2)
+                                .suffix("m"),
+                        );
+                        ui.label("Z:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.scenery_z)
+                                .speed(0.05)
+                                .range(0.0..=15.0)
+                                .fixed_decimals(2)
+                                .suffix("m"),
+                        );
+                        if ui.button("Rot +90°").clicked() {
+                            self.plan_state.scenery_yaw_deg =
+                                (self.plan_state.scenery_yaw_deg + 90.0).rem_euclid(360.0);
+                            if self.plan_state.scenery_yaw_deg > 180.0 {
+                                self.plan_state.scenery_yaw_deg -= 360.0;
+                            }
+                        }
+                        ui.separator();
+                        for (lbl, col) in [
+                            ("Grey", [0.68_f32, 0.68, 0.70]),
+                            ("Black", [0.15, 0.16, 0.18]),
+                            ("Wood", [0.52, 0.40, 0.28]),
+                            ("White", [0.88, 0.88, 0.86]),
+                        ] {
+                            let act = (self.plan_state.scenery_color[0] - col[0]).abs() < 0.05
+                                && (self.plan_state.scenery_color[1] - col[1]).abs() < 0.05;
+                            if ui.selectable_label(act, lbl).clicked() {
+                                self.plan_state.scenery_color = col;
+                            }
+                        }
+                    }
                     PlanTool::Annotate => {
                         use viz_core::AnnotationKind;
                         for (idx, kind) in AnnotationKind::ALL.into_iter().enumerate() {
@@ -951,8 +1040,20 @@ impl VizApp {
                 self.send_scene_object_create("Box", "primitive", "box", [2.0, 2.0, 1.0], [0.68, 0.68, 0.70]);
                 ui.close();
             }
+            if ui.button("Wall (4×0.15×3.5 m)").clicked() {
+                self.send_scene_object_create("Wall", "architecture", "wall", [4.0, 0.15, 3.5], [0.78, 0.77, 0.74]);
+                ui.close();
+            }
             if ui.button("Cylinder (Ø1×2 m)").clicked() {
                 self.send_scene_object_create("Cylinder", "primitive", "cylinder", [1.0, 1.0, 2.0], [0.68, 0.68, 0.70]);
+                ui.close();
+            }
+            if ui.button("Cone (Ø1.2×2 m)").clicked() {
+                self.send_scene_object_create("Cone", "primitive", "cone", [1.2, 1.2, 2.0], [0.68, 0.68, 0.70]);
+                ui.close();
+            }
+            if ui.button("Sphere (Ø1 m)").clicked() {
+                self.send_scene_object_create("Sphere", "primitive", "sphere", [1.0, 1.0, 1.0], [0.68, 0.68, 0.70]);
                 ui.close();
             }
             if ui.button("Plane (4×4 m)").clicked() {

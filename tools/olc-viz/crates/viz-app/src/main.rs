@@ -22,8 +22,8 @@ use plan_view::{
     align_positions, all_3d_pipes, approx_scale_denominator, compute_multi_focus_targets,
     distribute_positions, mirror_x_transform, show_plan_2d, sort_for_numbering, AlignAxis,
     AutoNumberOrder, DistributeAxis, FocusMode, InsertMode, PipeInsertMode, PlanAction, PlanCamera,
-    PlanInteractionState, PlanProjection, PlanSettings, PlanTool, SnapStep, StageDeckInsertKind,
-    UnderlayCalibMode,
+    PlanInteractionState, PlanProjection, PlanSettings, PlanTool, SceneryInsertKind,
+    SceneryInsertMode, SnapStep, StageDeckInsertKind, UnderlayCalibMode,
 };
 use symbol_picker::{show_active_symbol_button, show_symbol_picker_contents, SymbolPickerState};
 use underlay::{
@@ -88,7 +88,7 @@ impl ToolSet {
         match self {
             Self::Lighting => "Lighting Tool Set (Insert Fixture, Focus, Auto-Number)",
             Self::Rigging => "Rigging Tool Set (Lighting Pipes)",
-            Self::Stage => "Stage / Soft Goods Tool Set (Drapery, Black Box)",
+            Self::Stage => "Stage & Scenery Tool Set (Drapery, Stage Deck, 3D Volumes & Props, Black Box, Import 3D)",
         }
     }
 
@@ -96,7 +96,9 @@ impl ToolSet {
         match tool {
             PlanTool::Insert | PlanTool::Focus | PlanTool::Number => Some(Self::Lighting),
             PlanTool::InsertPipe => Some(Self::Rigging),
-            PlanTool::InsertDrapery | PlanTool::InsertStageDeck => Some(Self::Stage),
+            PlanTool::InsertDrapery | PlanTool::InsertStageDeck | PlanTool::InsertScenery => {
+                Some(Self::Stage)
+            }
             PlanTool::SelectMove | PlanTool::Ruler | PlanTool::Annotate => None,
         }
     }
@@ -144,6 +146,19 @@ fn cycle_primary_tool_mode(tool: PlanTool, state: &mut PlanInteractionState) -> 
                 StageDeckInsertKind::Stairs => [1.2, 2.0, 1.0],
                 StageDeckInsertKind::Ramp => [1.5, 3.0, 1.0],
             };
+            true
+        }
+        PlanTool::InsertScenery => {
+            let all = SceneryInsertKind::ALL;
+            let idx = all
+                .iter()
+                .position(|k| *k == state.scenery_kind)
+                .map_or(0, |i| (i + 1) % all.len());
+            let next = all[idx];
+            state.scenery_kind = next;
+            state.scenery_size = next.default_size();
+            state.scenery_color = next.default_color();
+            state.scenery_anchor = None;
             true
         }
         PlanTool::Focus => {
@@ -204,6 +219,14 @@ fn cycle_secondary_tool_mode(
         }
         PlanTool::InsertStageDeck => {
             state.deck_skirt = !state.deck_skirt;
+            true
+        }
+        PlanTool::InsertScenery => {
+            state.scenery_mode = match state.scenery_mode {
+                SceneryInsertMode::Click => SceneryInsertMode::TwoPoint,
+                SceneryInsertMode::TwoPoint => SceneryInsertMode::Click,
+            };
+            state.scenery_anchor = None;
             true
         }
         PlanTool::SelectMove | PlanTool::InsertPipe | PlanTool::Number | PlanTool::Ruler => false,

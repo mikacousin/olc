@@ -2471,6 +2471,124 @@ pub(super) fn draw_plan_canvas(
                 &pal,
             );
         }
+    } else if settings.tool == PlanTool::InsertScenery && proj == PlanProjection::Top {
+        if let Some(hp) = hover_pos {
+            let pt = resolve_point(camera, hp);
+            let kind = state.scenery_kind;
+            let ghost_col = egui::Color32::from_rgb(245, 175, 65);
+            let ghost_stroke = egui::Stroke::new(1.5, ghost_col.gamma_multiply(0.9));
+            let ghost_fill = ghost_col.gamma_multiply(0.12);
+
+            let (center, w, d, h, yaw_deg) = if state.scenery_mode == SceneryInsertMode::TwoPoint
+                && kind.supports_two_point()
+            {
+                if let Some(p0) = state.scenery_anchor {
+                    let mut p1 = pt;
+                    if shift_held && kind == SceneryInsertKind::Wall {
+                        let dx = p1[0] - p0[0];
+                        let dy = p1[1] - p0[1];
+                        let len = dx.hypot(dy);
+                        if len > 1e-4 {
+                            let ang = (dy.atan2(dx).to_degrees() / 15.0).round() * 15.0;
+                            let r = ang.to_radians();
+                            p1 = [p0[0] + len * r.cos(), p0[1] + len * r.sin()];
+                        }
+                    }
+                    let dx = p1[0] - p0[0];
+                    let dy = p1[1] - p0[1];
+                    match kind {
+                        SceneryInsertKind::Wall => (
+                            [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])],
+                            dx.hypot(dy).max(0.2),
+                            state.scenery_size[1].max(0.05),
+                            state.scenery_size[2].max(0.2),
+                            dy.atan2(dx).to_degrees(),
+                        ),
+                        SceneryInsertKind::Box | SceneryInsertKind::Plane => (
+                            [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])],
+                            dx.abs().max(0.1),
+                            dy.abs().max(0.1),
+                            state.scenery_size[2].max(0.02),
+                            0.0,
+                        ),
+                        _ => {
+                            let diam = (2.0 * dx.hypot(dy)).max(0.2);
+                            let h = if kind == SceneryInsertKind::Sphere {
+                                diam
+                            } else {
+                                state.scenery_size[2].max(0.1)
+                            };
+                            (p0, diam, diam, h, 0.0)
+                        }
+                    }
+                } else {
+                    (
+                        pt,
+                        state.scenery_size[0],
+                        state.scenery_size[1],
+                        state.scenery_size[2],
+                        state.scenery_yaw_deg,
+                    )
+                }
+            } else {
+                (
+                    pt,
+                    state.scenery_size[0],
+                    state.scenery_size[1],
+                    state.scenery_size[2],
+                    state.scenery_yaw_deg,
+                )
+            };
+
+            let sp = camera.world_to_screen(center, rect);
+            if kind.is_round() {
+                let edge = camera.world_to_screen([center[0] + w * 0.5, center[1]], rect);
+                let r_px = (edge.x - sp.x).abs().max(4.0);
+                painter.circle(sp, r_px, ghost_fill, ghost_stroke);
+                painter.line_segment(
+                    [sp - egui::vec2(5.0, 0.0), sp + egui::vec2(5.0, 0.0)],
+                    ghost_stroke,
+                );
+                painter.line_segment(
+                    [sp - egui::vec2(0.0, 5.0), sp + egui::vec2(0.0, 5.0)],
+                    ghost_stroke,
+                );
+            } else {
+                let (s, c) = yaw_deg.to_radians().sin_cos();
+                let corners: Vec<egui::Pos2> = [
+                    [-w * 0.5, -d * 0.5],
+                    [w * 0.5, -d * 0.5],
+                    [w * 0.5, d * 0.5],
+                    [-w * 0.5, d * 0.5],
+                ]
+                .iter()
+                .map(|&[lx, ly]| {
+                    camera.world_to_screen(
+                        [center[0] + lx * c - ly * s, center[1] + lx * s + ly * c],
+                        rect,
+                    )
+                })
+                .collect();
+                painter.add(egui::Shape::convex_polygon(
+                    corners,
+                    ghost_fill,
+                    ghost_stroke,
+                ));
+            }
+            let lbl = if state.scenery_mode == SceneryInsertMode::TwoPoint
+                && state.scenery_anchor.is_none()
+                && kind.supports_two_point()
+            {
+                format!("+ {} · Click start", kind.label())
+            } else if kind.is_round() {
+                format!("+ {} Ø{w:.2}m · H={h:.2}m", kind.label())
+            } else if kind == SceneryInsertKind::Wall {
+                format!("+ Wall L={w:.2}m · D={d:.2}m · H={h:.2}m")
+            } else {
+                format!("+ {} {w:.2}×{d:.2}m · H={h:.2}m", kind.label())
+            };
+            draw_cursor_hud(&painter, sp + egui::vec2(12.0, -14.0), lbl, ghost_col, &pal);
+        }
     } else if settings.tool == PlanTool::Focus
         && state.focus_mode == FocusMode::Spread
         && !selected_fixtures.is_empty()
@@ -2799,7 +2917,18 @@ fn draw_stage_decks_2d(
     let cyan = egui::Color32::from_rgb(70, 175, 245);
     for obj in &patch.scene_objects {
         if !obj.visible
-            || !matches!(obj.primitive.as_str(), "stage_deck" | "stairs" | "ramp")
+            || !matches!(
+                obj.primitive.as_str(),
+                "stage_deck"
+                    | "stairs"
+                    | "ramp"
+                    | "box"
+                    | "wall"
+                    | "cylinder"
+                    | "cone"
+                    | "sphere"
+                    | "plane"
+            )
         {
             continue;
         }
@@ -2841,6 +2970,29 @@ fn draw_stage_decks_2d(
         };
 
         if proj == PlanProjection::Top {
+            if matches!(obj.primitive.as_str(), "cylinder" | "cone" | "sphere") {
+                let segs = 28usize;
+                let pts: Vec<egui::Pos2> = (0..segs)
+                    .map(|i| {
+                        let a = (i as f32) * std::f32::consts::TAU / (segs as f32);
+                        camera.world_to_screen(
+                            deck_world_xy(obj.position, yaw, hx * a.cos(), hy * a.sin()),
+                            rect,
+                        )
+                    })
+                    .collect();
+                painter.add(egui::Shape::convex_polygon(pts, fill_col, stroke));
+                let cx = camera.world_to_screen([obj.position[0], obj.position[1]], rect);
+                painter.line_segment(
+                    [cx - egui::vec2(4.0, 0.0), cx + egui::vec2(4.0, 0.0)],
+                    egui::Stroke::new(1.0, base_col),
+                );
+                painter.line_segment(
+                    [cx - egui::vec2(0.0, 4.0), cx + egui::vec2(0.0, 4.0)],
+                    egui::Stroke::new(1.0, base_col),
+                );
+                continue;
+            }
             let c_world = [
                 deck_world_xy(obj.position, yaw, -hx, -hy),
                 deck_world_xy(obj.position, yaw, hx, -hy),
@@ -2851,7 +3003,12 @@ fn draw_stage_decks_2d(
                 .iter()
                 .map(|&p| camera.world_to_screen(p, rect))
                 .collect();
-            painter.add(egui::Shape::convex_polygon(c_scr.clone(), fill_col, stroke));
+            let prim_fill = if obj.primitive == "wall" {
+                base_col.gamma_multiply(0.24 * st.alpha)
+            } else {
+                fill_col
+            };
+            painter.add(egui::Shape::convex_polygon(c_scr.clone(), prim_fill, stroke));
 
             match obj.primitive.as_str() {
                 "stage_deck" => {
@@ -2944,8 +3101,7 @@ fn draw_stage_decks_2d(
                         );
                     }
                 }
-                _ => {
-                    // ramp
+                "ramp" => {
                     let p_lo = camera.world_to_screen(deck_world_xy(obj.position, yaw, 0.0, -hy * 0.65), rect);
                     let p_hi = camera.world_to_screen(deck_world_xy(obj.position, yaw, 0.0, hy * 0.65), rect);
                     let p_al = camera.world_to_screen(deck_world_xy(obj.position, yaw, -hx * 0.22, hy * 0.38), rect);
@@ -2974,6 +3130,7 @@ fn draw_stage_decks_2d(
                         );
                     }
                 }
+                _ => {}
             }
         } else {
             // Front or Side elevation
@@ -2992,14 +3149,34 @@ fn draw_stage_decks_2d(
             let p_bl = camera.world_to_screen([umin, zmin], rect);
             let p_tr = camera.world_to_screen([umax, zmax], rect);
             let elev_rect = egui::Rect::from_two_pos(p_bl, p_tr);
-            painter.rect_filled(elev_rect, 0.0, fill_col);
-            painter.rect_stroke(elev_rect, 0.0, stroke, egui::StrokeKind::Inside);
-            if obj.primitive == "stage_deck" && !obj.skirt && h > 0.12 {
-                let deck_bot = camera.world_to_screen([umin, (zmax - 0.10).max(zmin)], rect);
-                painter.line_segment(
-                    [egui::pos2(elev_rect.left(), deck_bot.y), egui::pos2(elev_rect.right(), deck_bot.y)],
-                    stroke,
-                );
+            if obj.primitive == "cone" {
+                let pts = vec![
+                    elev_rect.left_bottom(),
+                    elev_rect.right_bottom(),
+                    egui::pos2(elev_rect.center().x, elev_rect.top()),
+                ];
+                painter.add(egui::Shape::convex_polygon(pts, fill_col, stroke));
+            } else if obj.primitive == "sphere" {
+                let rx = elev_rect.width() * 0.5;
+                let ry = elev_rect.height() * 0.5;
+                let c = elev_rect.center();
+                let pts: Vec<egui::Pos2> = (0..24)
+                    .map(|i| {
+                        let a = (i as f32) * std::f32::consts::TAU / 24.0;
+                        egui::pos2(c.x + rx * a.cos(), c.y + ry * a.sin())
+                    })
+                    .collect();
+                painter.add(egui::Shape::convex_polygon(pts, fill_col, stroke));
+            } else {
+                painter.rect_filled(elev_rect, 0.0, fill_col);
+                painter.rect_stroke(elev_rect, 0.0, stroke, egui::StrokeKind::Inside);
+                if obj.primitive == "stage_deck" && !obj.skirt && h > 0.12 {
+                    let deck_bot = camera.world_to_screen([umin, (zmax - 0.10).max(zmin)], rect);
+                    painter.line_segment(
+                        [egui::pos2(elev_rect.left(), deck_bot.y), egui::pos2(elev_rect.right(), deck_bot.y)],
+                        stroke,
+                    );
+                }
             }
         }
     }

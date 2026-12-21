@@ -1347,3 +1347,13 @@ def test_stage_user_origin_persistence_and_undo_redo(tmp_path: pathlib.Path) -> 
     app2 = CoreApplication(settings)
     app2.action_registry.execute("show.open", olc_path)
     assert app2.lightshow.stage.user_origin == pytest.approx((1.5, -5.0))
+
+
+def test_scene_object_wall_cone_sphere_roundtrip() -> None:
+    """Verify new wall, cone and sphere primitives roundtrip via SceneObject."""
+    from olc.show.scene import SceneObject
+
+    for prim in ("wall", "cone", "sphere"):
+        obj = SceneObject(name=f"Test {prim}", kind="primitive", primitive=prim)
+        restored = SceneObject.from_dict(obj.to_dict())
+        assert restored.primitive == prim

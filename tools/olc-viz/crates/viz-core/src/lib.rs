@@ -1416,7 +1416,7 @@ impl SceneObject {
         }
 
         match self.primitive.as_str() {
-            "box" | "plane" => {
+            "box" | "wall" | "plane" => {
                 push_box(&mut verts, &mut norms, &mut idx, 0.0, 0.0, 0.0, w, d, h);
             }
             "stage_deck" => {
@@ -1469,6 +1469,87 @@ impl SceneObject {
             }
             "cylinder" => {
                 push_cylinder(&mut verts, &mut norms, &mut idx, 0.0, 0.0, 0.0, w * 0.5, d * 0.5, h, 24);
+            }
+            "cone" => {
+                let segs = 24usize;
+                let rx = (w * 0.5).max(0.01);
+                let ry = (d * 0.5).max(0.01);
+                // Bottom cap at Z = 0
+                let bot_c = verts.len() as u32;
+                verts.push([0.0, 0.0, 0.0]);
+                norms.push([0.0, 0.0, -1.0]);
+                for i in 0..segs {
+                    let a = (i as f32) * std::f32::consts::TAU / (segs as f32);
+                    verts.push([rx * a.cos(), ry * a.sin(), 0.0]);
+                    norms.push([0.0, 0.0, -1.0]);
+                }
+                for i in 0..segs {
+                    let next = (i + 1) % segs;
+                    idx.extend_from_slice(&[bot_c, bot_c + 1 + next as u32, bot_c + 1 + i as u32]);
+                }
+                // Conical side surface
+                for i in 0..segs {
+                    let next = (i + 1) % segs;
+                    let a0 = (i as f32) * std::f32::consts::TAU / (segs as f32);
+                    let a1 = (next as f32) * std::f32::consts::TAU / (segs as f32);
+                    let p0 = [rx * a0.cos(), ry * a0.sin(), 0.0];
+                    let p1 = [rx * a1.cos(), ry * a1.sin(), 0.0];
+                    let apex = [0.0, 0.0, h];
+                    let n_for = |a: f32| {
+                        let nx = a.cos() / rx;
+                        let ny = a.sin() / ry;
+                        let nz = 1.0 / h.max(0.01);
+                        let l = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-5);
+                        [nx / l, ny / l, nz / l]
+                    };
+                    let n0 = n_for(a0);
+                    let n1 = n_for(a1);
+                    let na = n_for(0.5 * (a0 + a1));
+                    let b = verts.len() as u32;
+                    verts.extend_from_slice(&[p0, p1, apex]);
+                    norms.extend_from_slice(&[n0, n1, na]);
+                    idx.extend_from_slice(&[b, b + 1, b + 2]);
+                }
+            }
+            "sphere" => {
+                let rings = 12usize;
+                let segs = 24usize;
+                let rx = w * 0.5;
+                let ry = d * 0.5;
+                let rz = h * 0.5;
+                let cz = rz;
+                let base = verts.len() as u32;
+                for r in 0..=rings {
+                    let phi = -std::f32::consts::FRAC_PI_2
+                        + std::f32::consts::PI * (r as f32 / rings as f32);
+                    let cp = phi.cos();
+                    let sp = phi.sin();
+                    for s in 0..=segs {
+                        let theta = std::f32::consts::TAU * (s as f32 / segs as f32);
+                        let ct = theta.cos();
+                        let st = theta.sin();
+                        let nx = cp * ct;
+                        let ny = cp * st;
+                        let nz = sp;
+                        verts.push([rx * nx, ry * ny, cz + rz * nz]);
+                        let nl = (nx / rx.max(0.01)).hypot(ny / ry.max(0.01)).hypot(nz / rz.max(0.01)).max(1e-5);
+                        norms.push([
+                            (nx / rx.max(0.01)) / nl,
+                            (ny / ry.max(0.01)) / nl,
+                            (nz / rz.max(0.01)) / nl,
+                        ]);
+                    }
+                }
+                let stride = (segs + 1) as u32;
+                for r in 0..rings {
+                    for s in 0..segs {
+                        let i0 = base + (r as u32) * stride + (s as u32);
+                        let i1 = i0 + 1;
+                        let i2 = i0 + stride;
+                        let i3 = i2 + 1;
+                        idx.extend_from_slice(&[i0, i1, i3, i0, i3, i2]);
+                    }
+                }
             }
             "ramp" => {
                 let hx = w * 0.5;
@@ -3276,6 +3357,9 @@ mod tests {
             "person_seated",
             "chair",
             "table",
+            "wall",
+            "cone",
+            "sphere",
         ] {
             let obj = SceneObject {
                 name: prim.to_string(),

@@ -1297,7 +1297,10 @@ fn draw_plan_sheet<C: VectorCanvas>(
         };
         for obj in &patch.scene_objects {
             if !obj.visible
-                || !matches!(obj.primitive.as_str(), "stage_deck" | "stairs" | "ramp")
+                || !matches!(
+                    obj.primitive.as_str(),
+                    "stage_deck" | "stairs" | "ramp" | "box" | "wall" | "cylinder" | "cone" | "sphere" | "plane"
+                )
                 || !layer_is_printable(obj.effective_layer())
             {
                 continue;
@@ -1310,6 +1313,20 @@ fn draw_plan_sheet<C: VectorCanvas>(
             let yaw = obj.rotation[2];
 
             if opts.projection == PlanProjection::Top {
+                if matches!(obj.primitive.as_str(), "cylinder" | "cone" | "sphere") {
+                    let segs = 28usize;
+                    let poly: Vec<(f32, f32)> = (0..segs)
+                        .map(|i| {
+                            let a = (i as f32) * std::f32::consts::TAU / (segs as f32);
+                            to_mm(deck_xy(obj.position, yaw, hx * a.cos(), hy * a.sin()))
+                        })
+                        .collect();
+                    canvas.polygon(&poly, Some("#f1f5f9"), Some(("#334155", 0.35)), false);
+                    let (cx, cy) = to_mm([obj.position[0], obj.position[1]]);
+                    canvas.line(cx - 1.0, cy, cx + 1.0, cy, "#334155", 0.25, false);
+                    canvas.line(cx, cy - 1.0, cx, cy + 1.0, "#334155", 0.25, false);
+                    continue;
+                }
                 let pts_mm: Vec<(f32, f32)> = [
                     deck_xy(obj.position, yaw, -hx, -hy),
                     deck_xy(obj.position, yaw, hx, -hy),
@@ -1319,7 +1336,8 @@ fn draw_plan_sheet<C: VectorCanvas>(
                 .iter()
                 .map(|&p| to_mm(p))
                 .collect();
-                canvas.polygon(&pts_mm, Some("#f1f5f9"), Some(("#334155", 0.35)), false);
+                let fill_hex = if obj.primitive == "wall" { "#cbd5e1" } else { "#f1f5f9" };
+                canvas.polygon(&pts_mm, Some(fill_hex), Some(("#334155", 0.35)), false);
                 match obj.primitive.as_str() {
                     "stage_deck" => {
                         if obj.skirt {
@@ -3523,6 +3541,35 @@ mod tests {
         patch.layers.push(hidden);
         let svg_hid = render_plan_svg(&patch, &[], &opts);
         assert!(!svg_hid.contains("H=+0.40m"));
+    }
+
+    #[test]
+    fn scenery_wall_cone_sphere_svg_export() {
+        let mut patch = sample_patch();
+        for (uid, prim, sz) in [
+            ("w1", "wall", [4.0_f32, 0.15, 3.5]),
+            ("c1", "cone", [1.2, 1.2, 2.0]),
+            ("s1", "sphere", [1.0, 1.0, 1.0]),
+        ] {
+            patch.scene_objects.push(viz_core::SceneObject {
+                uid: uid.into(),
+                name: prim.into(),
+                kind: "primitive".into(),
+                primitive: prim.into(),
+                size: sz,
+                layer: viz_core::LAYER_SCENERY.into(),
+                ..Default::default()
+            });
+        }
+        let svg_top = render_plan_svg(
+            &patch,
+            &[],
+            &ExportOptions {
+                projection: PlanProjection::Top,
+                ..Default::default()
+            },
+        );
+        assert!(svg_top.contains("<polygon "));
     }
 
     #[test]

@@ -144,6 +144,7 @@ pub enum PlanTool {
     InsertPipe,
     InsertDrapery,
     InsertStageDeck,
+    InsertScenery,
     Focus,
     Number,
     Ruler,
@@ -179,6 +180,128 @@ impl StageDeckInsertKind {
         match self {
             Self::Deck => "riser",
             Self::Stairs | Self::Ramp => "architecture",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SceneryInsertKind {
+    #[default]
+    Box,
+    Wall,
+    Cylinder,
+    Cone,
+    Sphere,
+    Plane,
+    PersonStanding,
+    PersonSeated,
+    Chair,
+    Table,
+}
+
+impl SceneryInsertKind {
+    pub const ALL: [Self; 10] = [
+        Self::Box,
+        Self::Wall,
+        Self::Cylinder,
+        Self::Cone,
+        Self::Sphere,
+        Self::Plane,
+        Self::PersonStanding,
+        Self::PersonSeated,
+        Self::Chair,
+        Self::Table,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Box => "Box",
+            Self::Wall => "Wall",
+            Self::Cylinder => "Cyl",
+            Self::Cone => "Cone",
+            Self::Sphere => "Sphere",
+            Self::Plane => "Plane",
+            Self::PersonStanding => "Person",
+            Self::PersonSeated => "Seated",
+            Self::Chair => "Chair",
+            Self::Table => "Table",
+        }
+    }
+
+    pub fn primitive_str(self) -> &'static str {
+        match self {
+            Self::Box => "box",
+            Self::Wall => "wall",
+            Self::Cylinder => "cylinder",
+            Self::Cone => "cone",
+            Self::Sphere => "sphere",
+            Self::Plane => "plane",
+            Self::PersonStanding => "person_standing",
+            Self::PersonSeated => "person_seated",
+            Self::Chair => "chair",
+            Self::Table => "table",
+        }
+    }
+
+    pub fn kind_str(self) -> &'static str {
+        match self {
+            Self::Wall => "architecture",
+            Self::PersonStanding | Self::PersonSeated => "person",
+            Self::Chair | Self::Table => "prop",
+            _ => "primitive",
+        }
+    }
+
+    pub fn default_size(self) -> [f32; 3] {
+        match self {
+            Self::Box => [2.0, 2.0, 1.0],
+            Self::Wall => [4.0, 0.15, 3.5],
+            Self::Cylinder => [1.0, 1.0, 2.0],
+            Self::Cone => [1.2, 1.2, 2.0],
+            Self::Sphere => [1.0, 1.0, 1.0],
+            Self::Plane => [4.0, 4.0, 0.05],
+            Self::PersonStanding => [0.5, 0.35, 1.75],
+            Self::PersonSeated => [0.5, 0.6, 1.25],
+            Self::Chair => [0.5, 0.5, 0.9],
+            Self::Table => [1.6, 0.8, 0.75],
+        }
+    }
+
+    pub fn default_color(self) -> [f32; 3] {
+        match self {
+            Self::Box | Self::Cylinder | Self::Cone | Self::Sphere => [0.68, 0.68, 0.70],
+            Self::Wall => [0.78, 0.77, 0.74],
+            Self::Plane => [0.55, 0.55, 0.58],
+            Self::PersonStanding | Self::PersonSeated => [0.76, 0.70, 0.65],
+            Self::Chair => [0.48, 0.38, 0.30],
+            Self::Table => [0.52, 0.42, 0.32],
+        }
+    }
+
+    pub fn supports_two_point(self) -> bool {
+        matches!(
+            self,
+            Self::Box | Self::Wall | Self::Cylinder | Self::Cone | Self::Sphere | Self::Plane
+        )
+    }
+
+    pub fn is_round(self) -> bool {
+        matches!(self, Self::Cylinder | Self::Cone | Self::Sphere)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SceneryInsertMode {
+    #[default]
+    Click,
+    TwoPoint,
+}
+
+impl SceneryInsertMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Click => "Click",
+            Self::TwoPoint => "2-Point",
         }
     }
 }
@@ -483,6 +606,13 @@ pub struct PlanInteractionState {
     pub deck_skirt: bool,
     pub deck_grid_nx: usize,
     pub deck_grid_ny: usize,
+    pub scenery_kind: SceneryInsertKind,
+    pub scenery_mode: SceneryInsertMode,
+    pub scenery_size: [f32; 3],
+    pub scenery_z: f32,
+    pub scenery_yaw_deg: f32,
+    pub scenery_color: [f32; 3],
+    pub scenery_anchor: Option<[f32; 2]>,
     pub number_next: u32,
     pub number_step: u32,
     pub number_skip_occupied: bool,
@@ -629,6 +759,13 @@ impl Default for PlanInteractionState {
             deck_skirt: false,
             deck_grid_nx: 1,
             deck_grid_ny: 1,
+            scenery_kind: SceneryInsertKind::Box,
+            scenery_mode: SceneryInsertMode::Click,
+            scenery_size: SceneryInsertKind::Box.default_size(),
+            scenery_z: 0.0,
+            scenery_yaw_deg: 0.0,
+            scenery_color: SceneryInsertKind::Box.default_color(),
+            scenery_anchor: None,
             number_next: 1,
             number_step: 1,
             number_skip_occupied: true,
@@ -778,6 +915,16 @@ pub enum PlanAction {
         skirt: bool,
         grid_nx: usize,
         grid_ny: usize,
+    },
+    InsertScenery {
+        name: String,
+        kind: String,
+        primitive: String,
+        position: [f32; 3],
+        rotation: [f32; 3],
+        size: [f32; 3],
+        color: [f32; 3],
+        layer: String,
     },
     ClearSelection,
     NumberFixture {

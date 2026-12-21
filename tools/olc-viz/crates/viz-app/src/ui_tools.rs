@@ -27,6 +27,12 @@ impl VizApp {
         self.show_scenery = true;
     }
 
+    pub(crate) fn activate_insert_scenery_tool(&mut self) {
+        self.select_plan_tool(PlanTool::InsertScenery);
+        self.show_scenery = true;
+        self.plan_state.scenery_anchor = None;
+    }
+
     pub(crate) fn handle_undo_redo_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -78,6 +84,8 @@ impl VizApp {
                 Some('d')
             } else if i.key_pressed(egui::Key::K) {
                 Some('k')
+            } else if i.key_pressed(egui::Key::B) {
+                Some('b')
             } else if i.key_pressed(egui::Key::R) {
                 Some('r')
             } else if i.key_pressed(egui::Key::U) {
@@ -101,11 +109,20 @@ impl VizApp {
             Some('p') => self.activate_insert_pipe_tool(),
             Some('d') => self.activate_insert_drapery_tool(),
             Some('k') => self.activate_insert_stage_deck_tool(),
+            Some('b') => self.activate_insert_scenery_tool(),
             Some('r') if self.plan_settings.tool == PlanTool::InsertStageDeck => {
                 self.plan_state.deck_angle_deg =
                     (self.plan_state.deck_angle_deg + 90.0).rem_euclid(360.0);
                 if self.plan_state.deck_angle_deg > 180.0 {
                     self.plan_state.deck_angle_deg -= 360.0;
+                }
+                ctx.request_repaint();
+            }
+            Some('r') if self.plan_settings.tool == PlanTool::InsertScenery => {
+                self.plan_state.scenery_yaw_deg =
+                    (self.plan_state.scenery_yaw_deg + 90.0).rem_euclid(360.0);
+                if self.plan_state.scenery_yaw_deg > 180.0 {
+                    self.plan_state.scenery_yaw_deg -= 360.0;
                 }
                 ctx.request_repaint();
             }
@@ -480,6 +497,37 @@ impl VizApp {
                     }
                     ui.add_space(3.0);
 
+                    // Add Scenery / 3D Volumes & Props (B)
+                    if draw_btn(
+                        ui,
+                        self.plan_settings.tool == PlanTool::InsertScenery,
+                        "B",
+                        "Insert 3D Volumes, Walls & Props (B)\nBox, Wall, Cylinder, Cone, Sphere, Plane, Person, Chair, Table (U: type · O: Click/2-Point · R: +90°)",
+                        &|p, r, c| {
+                            let s = egui::Stroke::new(1.4, c);
+                            let c0 = r.center() + egui::vec2(0.0, 2.0);
+                            let top = c0 + egui::vec2(0.0, -7.0);
+                            let tl = c0 + egui::vec2(-6.5, -3.5);
+                            let tr = c0 + egui::vec2(6.5, -3.5);
+                            let bm = c0 + egui::vec2(0.0, 0.5);
+                            let bl = c0 + egui::vec2(-6.5, 4.0);
+                            let br = c0 + egui::vec2(6.5, 4.0);
+                            let bb = c0 + egui::vec2(0.0, 7.5);
+                            p.line_segment([top, tr], s);
+                            p.line_segment([tr, bm], s);
+                            p.line_segment([bm, tl], s);
+                            p.line_segment([tl, top], s);
+                            p.line_segment([tl, bl], s);
+                            p.line_segment([bl, bb], s);
+                            p.line_segment([bb, br], s);
+                            p.line_segment([br, tr], s);
+                            p.line_segment([bm, bb], s);
+                        },
+                    ) {
+                        self.activate_insert_scenery_tool();
+                    }
+                    ui.add_space(3.0);
+
                     // Quick action: Black Box masking kit generator
                     if draw_btn(
                         ui,
@@ -507,6 +555,32 @@ impl VizApp {
                         },
                     ) {
                         self.black_box_open = true;
+                    }
+                    ui.add_space(3.0);
+
+                    // Import 3D Model (.glb / .obj / .3ds)
+                    if draw_btn(
+                        ui,
+                        false,
+                        "3D",
+                        "Import 3D Model (.glb / .obj / .3ds)…",
+                        &|p, r, c| {
+                            let s = egui::Stroke::new(1.4, c);
+                            let box_r = egui::Rect::from_center_size(
+                                r.center() + egui::vec2(0.0, 1.0),
+                                egui::vec2(14.0, 10.0),
+                            );
+                            p.rect_stroke(box_r, 1.0, s, egui::StrokeKind::Inside);
+                            p.text(
+                                box_r.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "3D",
+                                egui::FontId::proportional(8.5),
+                                c,
+                            );
+                        },
+                    ) {
+                        self.open_scene_model_picker();
                     }
                 }
             }
@@ -738,6 +812,9 @@ impl VizApp {
                     }
                     PlanTool::InsertStageDeck => {
                         "U: Deck/Stairs/Ramp · R: +90° · Alt: free edge snap · Esc: cancel"
+                    }
+                    PlanTool::InsertScenery => {
+                        "U: type · O: Click/2-Point · R: +90° · Shift: 15° snap (Wall) · Esc: cancel"
                     }
                     PlanTool::Focus => {
                         "U: mode · O: Floor/Face Z · Shift/Ctrl+click: multi · Esc: cancel"
