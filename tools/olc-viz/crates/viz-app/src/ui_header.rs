@@ -62,6 +62,8 @@ impl VizApp {
                     self.camera = OrbitCamera::side();
                 }
                 ui.separator();
+                self.active_layer_bar(ui, &patch);
+                ui.separator();
 
                 ui.menu_button("Display ▾", |ui| {
                     ui.checkbox(&mut self.show_labels, "Labels #id");
@@ -282,6 +284,8 @@ impl VizApp {
                 {
                     self.plan_fit_requested = true;
                 }
+                ui.separator();
+                self.active_layer_bar(ui, &patch);
                 ui.separator();
                 ui.selectable_value(&mut self.plan_settings.paper_theme, true, "Paper")
                     .on_hover_text("Drafting sheet theme");
@@ -1025,6 +1029,88 @@ impl VizApp {
                 }
             });
         }
+    }
+
+    fn active_layer_bar(&mut self, ui: &mut egui::Ui, patch: &viz_core::Patch) {
+        let layers = patch.effective_layers();
+        let active = layers
+            .iter()
+            .find(|l| l.id == self.plan_settings.active_layer)
+            .or_else(|| layers.first());
+        let active_label = if let Some(l) = active {
+            let mut prefix = String::new();
+            if l.visibility == viz_core::LayerVisibility::Hidden {
+                prefix.push_str("· ");
+            } else if l.visibility == viz_core::LayerVisibility::Gray {
+                prefix.push_str("◐ ");
+            }
+            if l.locked {
+                prefix.push_str("🔒 ");
+            }
+            format!("{prefix}{}", l.name)
+        } else {
+            self.plan_settings.active_layer.clone()
+        };
+
+        ui.label("Layer:");
+        egui::ComboBox::from_id_salt("header_active_layer")
+            .selected_text(active_label)
+            .width(115.0)
+            .show_ui(ui, |ui| {
+                for l in &layers {
+                    let is_act = self.plan_settings.active_layer == l.id;
+                    let icon = match (l.visibility, l.locked) {
+                        (viz_core::LayerVisibility::Hidden, _) => "· ",
+                        (viz_core::LayerVisibility::Gray, true) => "◐🔒 ",
+                        (viz_core::LayerVisibility::Gray, false) => "◐ ",
+                        (viz_core::LayerVisibility::Visible, true) => "🔒 ",
+                        (viz_core::LayerVisibility::Visible, false) => "👁 ",
+                    };
+                    if ui
+                        .selectable_label(is_act, format!("{icon}{}", l.name))
+                        .clicked()
+                    {
+                        self.plan_settings.active_layer = l.id.clone();
+                    }
+                }
+                ui.separator();
+                if ui.button("Manage Layers…").clicked() {
+                    self.show_nav_panel = true;
+                    self.nav_tab = NavTab::Layers;
+                    ui.close();
+                }
+            });
+
+        let opt_short = match self.plan_settings.layer_options {
+            viz_core::LayerOptions::ActiveOnly => "Active Only",
+            viz_core::LayerOptions::GraySnapOthers => "Gray/Snap",
+            viz_core::LayerOptions::ShowSnapOthers => "Show/Snap",
+            viz_core::LayerOptions::ShowSnapModifyOthers => "All",
+        };
+        let restrictive =
+            self.plan_settings.layer_options != viz_core::LayerOptions::ShowSnapModifyOthers;
+        let opt_text = if restrictive {
+            egui::RichText::new(opt_short).color(egui::Color32::from_rgb(245, 180, 65))
+        } else {
+            egui::RichText::new(opt_short)
+        };
+        egui::ComboBox::from_id_salt("header_layer_options")
+            .selected_text(opt_text)
+            .width(96.0)
+            .show_ui(ui, |ui| {
+                for opt in [
+                    viz_core::LayerOptions::ShowSnapModifyOthers,
+                    viz_core::LayerOptions::ShowSnapOthers,
+                    viz_core::LayerOptions::GraySnapOthers,
+                    viz_core::LayerOptions::ActiveOnly,
+                ] {
+                    ui.selectable_value(
+                        &mut self.plan_settings.layer_options,
+                        opt,
+                        opt.label(),
+                    );
+                }
+            });
     }
 
     fn add_scene_menu(&mut self, ui: &mut egui::Ui) {

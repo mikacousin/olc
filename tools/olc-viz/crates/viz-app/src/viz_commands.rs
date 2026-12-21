@@ -610,6 +610,22 @@ impl VizApp {
         });
     }
 
+    pub(crate) fn active_layer_or_default(
+        &self,
+        default_layer: &str,
+        patch: &viz_core::Patch,
+    ) -> String {
+        if let Some(l) = patch
+            .effective_layers()
+            .iter()
+            .find(|l| l.id == self.plan_settings.active_layer && !l.builtin && !l.locked)
+        {
+            l.id.clone()
+        } else {
+            default_layer.to_string()
+        }
+    }
+
     pub(crate) fn active_layer_for_new_fixture(&self) -> Option<String> {
         let id = self.plan_settings.active_layer.as_str();
         if matches!(
