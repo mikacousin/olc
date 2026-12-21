@@ -707,9 +707,6 @@ def test_fader_edit_options_popover_lock_and_badges(app_gui: Application) -> Non
         process_events()
     finally:
         app_gui.core.lightshow.fader_bank.reset_faders(reset_page_count=True)
-        app_gui.core.lightshow.sequences[:] = [
-            s for s in app_gui.core.lightshow.sequences if s.index != 2
-        ]
         app_gui.core.lightshow.palettes.clear()
         app_gui.core.history.clear()
 
@@ -810,8 +807,5 @@ def test_virtual_console_fader_scribble_strips_contextual_buttons_and_reset(
         process_events()
     finally:
         app_gui.core.lightshow.fader_bank.reset_faders(reset_page_count=True)
-        app_gui.core.lightshow.sequences[:] = [
-            s for s in app_gui.core.lightshow.sequences if s.index != 2
-        ]
         app_gui.core.lightshow.palettes.clear()
         app_gui.core.history.clear()

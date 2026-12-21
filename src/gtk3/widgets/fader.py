@@ -73,17 +73,47 @@ class FaderWidget(Gtk.Scale):
         self.led_color: tuple[float, float, float] = (0.85, 0.52, 0.08)
         self.center_detent: bool = False
         self.is_empty: bool = False
+        self.detents: list[float] = []
+        self.detent_radius: float = 6.0
+        self._shift_held: bool = False
 
         self.text = text
 
         self.set_size_request(self.DEFAULT_WIDTH, -1)
 
         self.connect("button-press-event", self.on_press)
-        self.add_events(Gdk.EventMask.BUTTON_RELEASE_MASK)
+        self.add_events(
+            Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.POINTER_MOTION_MASK
+        )
         self.connect("button-release-event", self.on_release)
+        self.connect("motion-notify-event", self._on_motion)
+        self.connect("change-value", self._on_change_value)
+
+    def _active_detents(self) -> list[float]:
+        if self.detents:
+            return self.detents
+        return [127.5] if self.center_detent else []
+
+    def _on_motion(self, _tgt: Gtk.Widget, ev: Gdk.EventMotion) -> bool:
+        self._shift_held = bool(ev.state & Gdk.ModifierType.SHIFT_MASK)
+        return False
+
+    def _on_change_value(
+        self, _range: Gtk.Range, _scroll: Gtk.ScrollType, value: float
+    ) -> bool:
+        """Snap near configured detents unless Shift is held for fine adjustment."""
+        detents = self._active_detents()
+        if detents and not self._shift_held:
+            clamped = max(0.0, min(255.0, float(value)))
+            for d in detents:
+                if abs(clamped - d) <= self.detent_radius:
+                    self.set_value(d)
+                    return True
+        return False
 
     def on_press(self, _tgt: Gtk.Widget, ev: Gdk.EventButton) -> bool:
         """Fader pressed"""
+        self._shift_held = bool(ev.state & Gdk.ModifierType.SHIFT_MASK)
         if ev.button == 3:
             self.emit("context-menu")
             return True
@@ -122,14 +152,22 @@ class FaderWidget(Gtk.Scale):
         track_bot = height - 10.0
         track_span = max(1.0, track_bot - track_top - 10.0)
 
+        # Cursor height
+        value = self.get_value()
+        is_snapped = any(abs(value - d) < 0.25 for d in self._active_detents())
+
         # Draw lateral graduations (0%, 25%, 50%, 75%, 100%)
         cr.set_line_width(1.0)
         for pct in (0.0, 0.25, 0.5, 0.75, 1.0):
             y_tick = track_bot - 10.0 - pct * track_span
             is_mid = pct == 0.5 and self.center_detent
             if is_mid:
-                cr.set_source_rgba(0.95, 0.78, 0.25, 0.9)
-                tick_len = 8.0
+                if is_snapped:
+                    cr.set_source_rgba(1.0, 0.85, 0.25, 1.0)
+                    tick_len = 10.0
+                else:
+                    cr.set_source_rgba(0.95, 0.78, 0.25, 0.9)
+                    tick_len = 8.0
             else:
                 cr.set_source_rgba(0.45, 0.45, 0.48, 0.55)
                 tick_len = 5.0 if pct in (0.0, 0.5, 1.0) else 3.0
@@ -147,9 +185,6 @@ class FaderWidget(Gtk.Scale):
         rounded_rectangle_fill(cr, area, radius / 2)
         cr.set_source_rgb(0.1, 0.1, 0.1)
         rounded_rectangle(cr, area, radius / 2)
-
-        # Cursor height
-        value = self.get_value()
 
         if self.get_inverted():
             h = height - (((height - layout_h - 10 - (20 / 2)) / 255) * value)
@@ -197,6 +232,8 @@ class FaderWidget(Gtk.Scale):
         cr.set_line_width(1.5)
         if self.is_empty:
             cr.set_source_rgb(0.32, 0.32, 0.34)
+        elif is_snapped:
+            cr.set_source_rgb(1.0, 0.85, 0.25)
         else:
             cr.set_source_rgb(0.92, 0.92, 0.92)
         cr.move_to((width / 2.0) - half_knob + 4.0, h - 10.0)
