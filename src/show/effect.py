@@ -445,6 +445,8 @@ class ActiveEffectInstance:
     wings_override: int | None = None
     direction_override: DistributeDirection | None = None
     phase_offset_deg: float = 0.0
+    axis_deg_override: float | None = None
+    delay: float = 0.0
     start_timestamp: float = 0.0
     fade_start_size: float = 1.0
     fade_target_size: float = 1.0
@@ -471,12 +473,17 @@ class ActiveEffectInstance:
         self.channels = ordered
         self.rate_scale = max(0.0, float(self.rate_scale))
         self.size_scale = max(0.0, float(self.size_scale))
+        self.delay = max(0.0, float(self.delay))
         if self.direction_override is not None and not isinstance(
             self.direction_override, DistributeDirection
         ):
             self.direction_override = DistributeDirection(
                 str(self.direction_override).strip().lower()
             )
+
+    def is_delayed(self, now: float) -> bool:
+        """Return True while the instance is still waiting on its cue delay."""
+        return self.delay > 0.0 and now < (self.start_timestamp + self.delay)
 
     def effective_size_scale(self, now: float) -> float:
         """Compute current size_scale including any active size fade envelope."""
@@ -546,11 +553,20 @@ class ActiveEffectInstance:
         speed_multiplier: float = 1.0,
     ) -> float:
         """Integrate and return accumulated cycles up to timestamp *now*."""
+        effective_start = self.start_timestamp + self.delay
         if self.last_phase_time is None:
             self.last_phase_time = (
-                self.start_timestamp if self.start_timestamp > 0.0 else now
+                effective_start if self.start_timestamp > 0.0 else now
             )
-        dt = now - self.last_phase_time
+        if self.delay > 0.0 and now <= effective_start:
+            self.last_phase_time = max(self.last_phase_time, effective_start)
+            return self.accumulated_cycles
+        ref_t = (
+            max(self.last_phase_time, effective_start)
+            if self.delay > 0.0
+            else self.last_phase_time
+        )
+        dt = now - ref_t
         if dt > 0.0:
             freq = self._compute_freq(
                 now,
@@ -574,11 +590,16 @@ class ActiveEffectInstance:
         speed_multiplier: float = 1.0,
     ) -> float:
         """Project accumulated cycles to timestamp *now* without mutating state."""
+        effective_start = self.start_timestamp + self.delay
+        if self.delay > 0.0 and now <= effective_start:
+            return self.accumulated_cycles
         ref_t = (
             self.start_timestamp
             if self.last_phase_time is None
             else self.last_phase_time
         )
+        if self.delay > 0.0:
+            ref_t = max(ref_t, effective_start)
         dt = max(0.0, now - ref_t)
         if dt <= 0.0:
             return self.accumulated_cycles
@@ -1129,3 +1150,28 @@ def deserialize_effect_refs(
             continue
         result[ch] = copy.deepcopy(entry)
     return result
+
+
+def effect_ref_has_override(
+    spec: typing.Mapping[str, typing.Any] | None,
+) -> bool:
+    """Return True if a cue effect_ref entry overrides any base effect property."""
+    if not isinstance(spec, typing.Mapping) or spec.get("stop"):
+        return False
+    if abs(float(spec.get("rate_scale", 1.0)) - 1.0) > 1e-4:
+        return True
+    if abs(float(spec.get("size_scale", 1.0)) - 1.0) > 1e-4:
+        return True
+    if spec.get("groups", spec.get("groups_override")) is not None:
+        return True
+    if spec.get("blocks", spec.get("blocks_override")) is not None:
+        return True
+    if spec.get("wings", spec.get("wings_override")) is not None:
+        return True
+    if spec.get("direction", spec.get("direction_override")) is not None:
+        return True
+    if float(spec.get("delay", 0.0) or 0.0) > 1e-4:
+        return True
+    if abs(float(spec.get("phase_offset_deg", 0.0) or 0.0)) > 1e-4:
+        return True
+    return spec.get("axis_deg", spec.get("axis_deg_override")) is not None

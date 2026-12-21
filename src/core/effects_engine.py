@@ -800,6 +800,9 @@ class EffectsEngine:
         blocks_override: int | None = None,
         wings_override: int | None = None,
         direction_override: DistributeDirection | None = None,
+        phase_offset_deg: float = 0.0,
+        axis_deg_override: float | None = None,
+        delay: float = 0.0,
         fade_in: float = 0.0,
         now: float | None = None,
     ) -> ActiveEffectInstance | None:
@@ -832,6 +835,8 @@ class EffectsEngine:
                     existing.blocks_override = blocks_override
                     existing.wings_override = wings_override
                     existing.direction_override = direction_override
+                    existing.phase_offset_deg = float(phase_offset_deg)
+                    existing.axis_deg_override = axis_deg_override
                     speed_bpm, speed_mult, rate_m, _size_m = (
                         self._resolve_effect_masters_locked(eff)
                     )
@@ -851,10 +856,9 @@ class EffectsEngine:
                     return existing
 
             # Stomp overlapping channels from instances touching the same parameters
-            self._stomp_overlapping_channels_locked(
-                channels, target_params, exclude_effect=eff_num
-            )
+            self._stomp_overlapping_channels_locked(channels, target_params)
 
+            delay_val = max(0.0, float(delay))
             inst = ActiveEffectInstance(
                 effect_number=eff_num,
                 channels=channels,
@@ -864,11 +868,20 @@ class EffectsEngine:
                 blocks_override=blocks_override,
                 wings_override=wings_override,
                 direction_override=direction_override,
+                phase_offset_deg=float(phase_offset_deg),
+                axis_deg_override=axis_deg_override,
+                delay=delay_val,
                 start_timestamp=t_now,
-                last_phase_time=t_now,
+                last_phase_time=t_now + delay_val,
             )
             self._configure_entry_envelope(
-                inst, eff, size_scale, rate_scale, fade_in, t_now, is_existing=False
+                inst,
+                eff,
+                size_scale,
+                rate_scale,
+                fade_in,
+                t_now + delay_val,
+                is_existing=False,
             )
             self._capture_initial_base_state_locked(inst.channels, eff)
             self._instances.append(inst)
@@ -1029,7 +1042,7 @@ class EffectsEngine:
             result = base_composite.copy()
             for inst in self._instances:
                 eff = show.effects.get(inst.effect_number)
-                if eff is None or not inst.channels:
+                if eff is None or not inst.channels or inst.is_delayed(t_now):
                     continue
                 if eff.is_step_based:
                     speed_bpm, speed_mult, rate_m, size_m = (
@@ -1174,7 +1187,7 @@ class EffectsEngine:
             finished_single_shots: list[ActiveEffectInstance] = []
             for inst in self._instances:
                 eff = show.effects.get(inst.effect_number)
-                if eff is None or not inst.channels:
+                if eff is None or not inst.channels or inst.is_delayed(t_now):
                     continue
                 speed_bpm, speed_mult, rate_m, _size_m = (
                     self._resolve_effect_masters_locked(eff)
@@ -1288,8 +1301,6 @@ class EffectsEngine:
         self,
         new_channels: list[int],
         target_params: set[str],
-        *,
-        exclude_effect: float,
     ) -> None:
         show = self.lightshow
         if show is None:
@@ -1297,14 +1308,11 @@ class EffectsEngine:
         new_set = {int(c) for c in new_channels}
         kept: list[ActiveEffectInstance] = []
         for inst in self._instances:
-            if inst.effect_number == exclude_effect:
-                kept.append(inst)
-                continue
             eff = show.effects.get(inst.effect_number)
             if eff is None:
                 continue
             inst_params = {layer.parameter for layer in eff.layers}
-            if inst_params.intersection(target_params):
+            if inst.channels and inst_params.intersection(target_params):
                 inst.channels = [c for c in inst.channels if c not in new_set]
             if inst.channels:
                 kept.append(inst)
@@ -1455,7 +1463,12 @@ class EffectsEngine:
 
         changed_devs: set[int] = set()
         color_devs: set[int] = set()
-        axis_rad = math.radians(eff.axis_deg) if eff.axis_deg != 0.0 else 0.0
+        eff_axis = (
+            inst.axis_deg_override
+            if inst.axis_deg_override is not None
+            else eff.axis_deg
+        )
+        axis_rad = math.radians(eff_axis) if eff_axis != 0.0 else 0.0
         cos_a = math.cos(axis_rad)
         sin_a = math.sin(axis_rad)
 

@@ -360,10 +360,12 @@ def _sync_resolved_effects(  # pylint: disable=too-many-locals,too-many-branches
     ):
         manual_effect_channels = set(live_state.get_all_effect_refs().keys())
 
-    # Group resolved channel effect specs by effect_number while preserving order
+    # Group resolved channel effect specs by (effect_number, overrides) while
+    # preserving selection order
     grouped: dict[
-        float,
+        tuple[typing.Any, ...],
         tuple[
+            float,
             list[tuple[int, int]],
             dict[str, typing.Any],
         ],
@@ -382,9 +384,23 @@ def _sync_resolved_effects(  # pylint: disable=too-many-locals,too-many-branches
             continue
         fx_id = float(fx_num)
         sel_idx = int(spec.get("order_index", spec.get("selection_index", 0)))
-        if fx_id not in grouped:
-            grouped[fx_id] = ([], dict(spec))
-        grouped[fx_id][0].append((sel_idx, ch))
+        raw_dir = spec.get("direction", spec.get("direction_override"))
+        raw_ax = spec.get("axis_deg", spec.get("axis_deg_override"))
+        ov_key: tuple[typing.Any, ...] = (
+            fx_id,
+            round(float(spec.get("rate_scale", 1.0)), 4),
+            round(float(spec.get("size_scale", 1.0)), 4),
+            spec.get("groups", spec.get("groups_override")),
+            spec.get("blocks", spec.get("blocks_override")),
+            spec.get("wings", spec.get("wings_override")),
+            str(raw_dir).strip().lower() if raw_dir is not None else None,
+            round(float(spec.get("delay", 0.0) or 0.0), 4),
+            round(float(spec.get("phase_offset_deg", 0.0) or 0.0), 3),
+            round(float(raw_ax), 3) if raw_ax is not None else None,
+        )
+        if ov_key not in grouped:
+            grouped[ov_key] = (fx_id, [], dict(spec))
+        grouped[ov_key][1].append((sel_idx, ch))
         target_channels_by_fx.setdefault(fx_id, set()).add(ch)
 
     # Stop any running effects (or channels) not present in target resolved state
@@ -420,7 +436,7 @@ def _sync_resolved_effects(  # pylint: disable=too-many-locals,too-many-branches
                         eff_eng.stop_effect(channels=chs, fade_out=ch_out)
 
     # Start or update target resolved effects (preserving phase when already active)
-    for fx_id, (indexed_channels, first_spec) in grouped.items():
+    for _ov_key, (fx_id, indexed_channels, first_spec) in grouped.items():
         indexed_channels.sort(key=lambda item: (item[0], item[1]))
         ordered_channels = [ch for _idx, ch in indexed_channels]
         fx_fade_in = (
@@ -428,6 +444,7 @@ def _sync_resolved_effects(  # pylint: disable=too-many-locals,too-many-branches
             if ordered_channels
             else max(0.0, float(fade_time))
         )
+        raw_axis = first_spec.get("axis_deg", first_spec.get("axis_deg_override"))
         eff_eng.start_effect(
             fx_id,
             ordered_channels,
@@ -437,6 +454,12 @@ def _sync_resolved_effects(  # pylint: disable=too-many-locals,too-many-branches
             groups_override=first_spec.get("groups", first_spec.get("groups_override")),
             blocks_override=first_spec.get("blocks", first_spec.get("blocks_override")),
             wings_override=first_spec.get("wings", first_spec.get("wings_override")),
+            direction_override=first_spec.get(
+                "direction", first_spec.get("direction_override")
+            ),
+            phase_offset_deg=float(first_spec.get("phase_offset_deg", 0.0) or 0.0),
+            axis_deg_override=float(raw_axis) if raw_axis is not None else None,
+            delay=float(first_spec.get("delay", 0.0) or 0.0),
         )
 
     if (

@@ -405,6 +405,47 @@ class AsciiWriter(WriteFile):
             if abs(size_scale - 1.0) > 1e-4:
                 pct = self._float_to_str(round(size_scale * 100.0, 3))
                 self.stream.write(bytes(f"$$EFFECTDATA {fx_str} SIZE {pct}\n", "ascii"))
+            axis_deg = spec.get("axis_deg", spec.get("axis_deg_override"))
+            if axis_deg is not None and abs(float(axis_deg)) > 1e-4:
+                ax_s = self._float_to_str(round(float(axis_deg), 3))
+                self.stream.write(
+                    bytes(f"$$EFFECTDATA {fx_str} AXIS {ax_s}\n", "ascii")
+                )
+            groups = spec.get("groups", spec.get("groups_override"))
+            if groups is not None:
+                self.stream.write(
+                    bytes(f"$$EFFECTDATA {fx_str} GROUPS {int(groups)}\n", "ascii")
+                )
+            blocks = spec.get("blocks", spec.get("blocks_override"))
+            if blocks is not None:
+                self.stream.write(
+                    bytes(f"$$EFFECTDATA {fx_str} BLOCKS {int(blocks)}\n", "ascii")
+                )
+            wings = spec.get("wings", spec.get("wings_override"))
+            if wings is not None:
+                self.stream.write(
+                    bytes(f"$$EFFECTDATA {fx_str} WINGS {int(wings)}\n", "ascii")
+                )
+            offset = spec.get("phase_offset_deg")
+            if offset is not None and abs(float(offset)) > 1e-4:
+                off_s = self._float_to_str(round(float(offset), 3))
+                self.stream.write(
+                    bytes(f"$$EFFECTDATA {fx_str} OFFSET {off_s}\n", "ascii")
+                )
+            delay = spec.get("delay")
+            if delay is not None and float(delay) > 1e-4:
+                del_s = self._float_to_str(round(float(delay), 3))
+                self.stream.write(
+                    bytes(f"$$EFFECTDATA {fx_str} DELAY {del_s}\n", "ascii")
+                )
+            direction = spec.get("direction", spec.get("direction_override"))
+            if direction is not None:
+                self.stream.write(
+                    bytes(
+                        f"$$EFFECTDATA {fx_str} DIRECTION {str(direction).upper()}\n",
+                        "ascii",
+                    )
+                )
 
     def _sequences(self) -> None:
         if self.stream is None:

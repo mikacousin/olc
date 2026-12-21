@@ -1863,7 +1863,7 @@ class AsciiParser(ReadFile):
         self,
         store: dict[str, typing.Any],
         running: dict[float, list[int]],
-        scales: dict[float, tuple[float, float]] | None = None,
+        scales: dict[float, dict[str, typing.Any]] | None = None,
     ) -> dict[int, dict[str, typing.Any]]:
         """Build Cue.effect_refs-style mapping from a recorded effect store.
 
@@ -1871,7 +1871,9 @@ class AsciiParser(ReadFile):
         covered by ``<mask>`` (mask 1 stops intensity effects but leaves running
         beam/focus/color effects such as a zoom effect untouched).
         """
-        tracked = scales if scales is not None else {}
+        tracked: dict[float, dict[str, typing.Any]] = (
+            scales if scales is not None else {}
+        )
         refs: dict[int, dict[str, typing.Any]] = {}
         data = store["data"]
         stop_states: dict[int, int | None] = store.get("stop_states", {})
@@ -1879,14 +1881,26 @@ class AsciiParser(ReadFile):
 
         def _spec(eff: float, ch: int) -> dict[str, typing.Any]:
             chans = running[eff]
-            rate, size = tracked.get(eff, (1.0, 1.0))
-            return {
+            ov = tracked.get(eff, {})
+            entry: dict[str, typing.Any] = {
                 "effect": eff,
                 "order_index": chans.index(ch),
                 "channels": list(chans),
-                "rate_scale": rate,
-                "size_scale": size,
+                "rate_scale": float(ov.get("rate_scale", 1.0)),
+                "size_scale": float(ov.get("size_scale", 1.0)),
             }
+            for opt_key in (
+                "axis_deg",
+                "groups_override",
+                "blocks_override",
+                "wings_override",
+                "phase_offset_deg",
+                "delay",
+                "direction_override",
+            ):
+                if opt_key in ov and ov[opt_key] is not None:
+                    entry[opt_key] = ov[opt_key]
+            return entry
 
         for ch in store["chans"].get(0.0, []):
             s_mask = stop_states.get(ch)
@@ -1903,9 +1917,22 @@ class AsciiParser(ReadFile):
             if eff == 0.0:
                 continue
             overrides = data.get(eff, {})
-            rate = float(overrides.get("rate_scale", 1.0))
-            size = float(overrides.get("size_scale", 1.0))
-            tracked[eff] = (rate, size)
+            ov_dict: dict[str, typing.Any] = {
+                "rate_scale": float(overrides.get("rate_scale", 1.0)),
+                "size_scale": float(overrides.get("size_scale", 1.0)),
+            }
+            for opt_key in (
+                "axis_deg",
+                "groups_override",
+                "blocks_override",
+                "wings_override",
+                "phase_offset_deg",
+                "delay",
+                "direction_override",
+            ):
+                if opt_key in overrides:
+                    ov_dict[opt_key] = overrides[opt_key]
+            tracked[eff] = ov_dict
             running[eff] = list(chans)
             for ch in chans:
                 refs[ch] = _spec(eff, ch)
@@ -1917,11 +1944,9 @@ class AsciiParser(ReadFile):
             chans = running.get(eff)
             if not chans:
                 continue
-            prev_rate, prev_size = tracked.get(eff, (1.0, 1.0))
-            tracked[eff] = (
-                float(overrides.get("rate_scale", prev_rate)),
-                float(overrides.get("size_scale", prev_size)),
-            )
+            merged = dict(tracked.get(eff, {"rate_scale": 1.0, "size_scale": 1.0}))
+            merged.update(overrides)
+            tracked[eff] = merged
             for ch in chans:
                 if ch not in refs:
                     refs[ch] = _spec(eff, ch)
@@ -1939,7 +1964,7 @@ class AsciiParser(ReadFile):
         """Attach recorded effect calls to each Cue of each sequence, in step order."""
         for seq_num, seq in self.data.get("sequences", {}).items():
             running: dict[float, list[int]] = {}
-            tracked_scales: dict[float, tuple[float, float]] = {}
+            tracked_scales: dict[float, dict[str, typing.Any]] = {}
             steps = seq.get("steps", {})
             for step_nb in sorted(steps):
                 cue_num = steps[step_nb].get("cue")

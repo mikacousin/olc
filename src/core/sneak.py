@@ -343,6 +343,7 @@ class SneakController:
         if bg_fx is not None and not bg_fx.get("stop"):
             fx_num = bg_fx.get("effect", bg_fx.get("effect_number"))
             if fx_num is not None:
+                raw_axis = bg_fx.get("axis_deg", bg_fx.get("axis_deg_override"))
                 eff_eng.start_effect(
                     float(fx_num),
                     [channel],
@@ -352,6 +353,12 @@ class SneakController:
                     groups_override=bg_fx.get("groups", bg_fx.get("groups_override")),
                     blocks_override=bg_fx.get("blocks", bg_fx.get("blocks_override")),
                     wings_override=bg_fx.get("wings", bg_fx.get("wings_override")),
+                    direction_override=bg_fx.get(
+                        "direction", bg_fx.get("direction_override")
+                    ),
+                    phase_offset_deg=float(bg_fx.get("phase_offset_deg", 0.0) or 0.0),
+                    axis_deg_override=float(raw_axis) if raw_axis is not None else None,
+                    delay=float(bg_fx.get("delay", 0.0) or 0.0),
                 )
                 return
 

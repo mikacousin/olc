@@ -32,6 +32,7 @@ from olc.gtk3.widgets.curve import get_curve_display_name
 from olc.gtk3.widgets.curve_popover import CurveSelectionPopover
 from olc.gtk3.widgets.seq_channels_view import SeqChannelsView
 from olc.show.channel_time import format_channel_ranges, group_channel_times
+from olc.show.effect import effect_ref_has_override
 from olc.show.sequence import Sequence
 
 if typing.TYPE_CHECKING:
@@ -149,7 +150,78 @@ def format_step_tooltip(
     if title == "Notes" and cue is not None and cue.notes:
         return cue.notes
 
+    if title == "FX" and cue is not None:
+        raw_refs = getattr(cue, "effect_refs", None)
+        if isinstance(raw_refs, dict) and raw_refs:
+            return _format_fx_tooltip(raw_refs)
+
     return None
+
+
+def _format_fx_spec_details(spec: dict[str, typing.Any]) -> list[str]:
+    """Return human-readable override strings for an effect_refs entry."""
+    details: list[str] = []
+    rate = float(spec.get("rate_scale", 1.0))
+    if abs(rate - 1.0) > 1e-4:
+        details.append(f"Rate {round(rate * 100)}%")
+    size = float(spec.get("size_scale", 1.0))
+    if abs(size - 1.0) > 1e-4:
+        details.append(f"Size {round(size * 100)}%")
+    groups = spec.get("groups", spec.get("groups_override"))
+    if groups is not None:
+        details.append(f"Groups {int(groups)}")
+    blocks = spec.get("blocks", spec.get("blocks_override"))
+    if blocks is not None:
+        details.append(f"Blocks {int(blocks)}")
+    wings = spec.get("wings", spec.get("wings_override"))
+    if wings is not None:
+        details.append(f"Wings {int(wings)}")
+    direction = spec.get("direction", spec.get("direction_override"))
+    if direction is not None:
+        details.append(f"Dir {direction}")
+    delay = float(spec.get("delay", 0.0) or 0.0)
+    if delay > 1e-4:
+        details.append(f"Delay {delay:g}s")
+    offset = float(spec.get("phase_offset_deg", 0.0) or 0.0)
+    if abs(offset) > 1e-4:
+        details.append(f"Offset {offset:g}°")
+    axis = spec.get("axis_deg", spec.get("axis_deg_override"))
+    if axis is not None:
+        details.append(f"Axis {float(axis):g}°")
+    return details
+
+
+def _format_fx_tooltip(raw_refs: dict[int, dict[str, typing.Any]]) -> str | None:
+    """Format detailed tooltip lines for Cue.effect_refs."""
+    stopped: list[int] = []
+    grouped: dict[tuple[float, tuple[str, ...]], list[int]] = {}
+    for ch_raw, spec in raw_refs.items():
+        if not isinstance(spec, dict):
+            continue
+        ch = int(ch_raw)
+        if spec.get("stop"):
+            stopped.append(ch)
+            continue
+        fx_num = spec.get("effect", spec.get("effect_number"))
+        if fx_num is None:
+            continue
+        fx_id = float(fx_num)
+        details = tuple(_format_fx_spec_details(spec))
+        grouped.setdefault((fx_id, details), []).append(ch)
+
+    lines: list[str] = []
+    for (fx_id, details), chs in sorted(grouped.items()):
+        fx_str = str(int(fx_id)) if fx_id.is_integer() else f"{fx_id:g}"
+        star = "*" if details else ""
+        ch_txt = format_channel_ranges(sorted(chs), max_groups=6)
+        if details:
+            lines.append(f"FX {fx_str}{star} (ch {ch_txt}): {', '.join(details)}")
+        else:
+            lines.append(f"FX {fx_str} (ch {ch_txt})")
+    if stopped:
+        ch_txt = format_channel_ranges(sorted(stopped), max_groups=6)
+        lines.append(f"Stop FX (ch {ch_txt})")
+    return "\n".join(lines[:20]) if lines else None
 
 
 # pylint: disable=too-many-instance-attributes, too-many-lines, too-many-public-methods
@@ -1041,6 +1113,7 @@ class SequenceTab(Gtk.Grid):
 
         raw_refs = getattr(cue, "effect_refs", None)
         started_fx: set[float] = set()
+        overridden_fx: set[float] = set()
         has_stop = False
         if isinstance(raw_refs, dict):
             for spec in raw_refs.values():
@@ -1053,9 +1126,13 @@ class SequenceTab(Gtk.Grid):
                 if fx_num is None:
                     fx_num = spec.get("effect_number")
                 if fx_num is not None:
-                    started_fx.add(float(fx_num))
+                    fx_val = float(fx_num)
+                    started_fx.add(fx_val)
+                    if effect_ref_has_override(spec):
+                        overridden_fx.add(fx_val)
 
         tracked_only_fx: set[float] = set()
+        tracked_overridden_fx: set[float] = set()
         if getattr(sequence, "tracking_mode", False):
             resolved = TrackingEngine.resolve_step_effects(
                 sequence, step, tracking_mode=True
@@ -1068,19 +1145,24 @@ class SequenceTab(Gtk.Grid):
                 if fx_num is None:
                     fx_num = spec.get("effect_number")
                 if fx_num is not None:
-                    resolved_fx.add(float(fx_num))
+                    fx_val = float(fx_num)
+                    resolved_fx.add(fx_val)
+                    if effect_ref_has_override(spec):
+                        tracked_overridden_fx.add(fx_val)
             tracked_only_fx = resolved_fx - started_fx
 
-        def _fmt_fx(nums: set[float]) -> str:
-            return ",".join(
-                str(int(n)) if n.is_integer() else f"{n:g}" for n in sorted(nums)
-            )
+        def _fmt_fx(nums: set[float], ov: set[float]) -> str:
+            items: list[str] = []
+            for n in sorted(nums):
+                num_str = str(int(n)) if n.is_integer() else f"{n:g}"
+                items.append(f"{num_str}*" if n in ov else num_str)
+            return ",".join(items)
 
         parts: list[str] = []
         if started_fx:
-            parts.append(f"FX {_fmt_fx(started_fx)}")
+            parts.append(f"FX {_fmt_fx(started_fx, overridden_fx)}")
         if tracked_only_fx:
-            parts.append(f"FX {_fmt_fx(tracked_only_fx)} (T)")
+            parts.append(f"FX {_fmt_fx(tracked_only_fx, tracked_overridden_fx)} (T)")
         if has_stop:
             parts.append("Stop FX")
 

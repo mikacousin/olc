@@ -478,17 +478,39 @@ def convert_eos_effect(
     return _finalize_eos_effect_dict(result, raw)
 
 
-def parse_effect_data_value(key: str, value: str) -> tuple[str, float] | None:
+_VALID_DIRECTIONS = frozenset(
+    {"forward", "reverse", "bounce", "random", "center_out", "edges_in"}
+)
+
+
+def parse_effect_data_value(
+    key: str, value: str
+) -> tuple[str, float | int | str] | None:
     """Parse an Eos ``$$EffectData`` key/value pair into an OLC override."""
+    k = key.strip().lower()
+    if k == "direction":
+        v_str = value.strip().lower()
+        if v_str in _VALID_DIRECTIONS:
+            return "direction_override", v_str
+        return None
     try:
         val = float(value)
     except ValueError:
         return None
-    k = key.strip().lower()
     if k == "rate":
         return "rate_scale", max(0.01, val / 100.0)
     if k == "size":
         return "size_scale", max(0.0, val / 100.0)
     if k == "axis":
         return "axis_deg", val
+    if k in ("groups", "grouping"):
+        return "groups_override", max(0, int(round(val)))
+    if k == "blocks":
+        return "blocks_override", max(1, int(round(val)))
+    if k == "wings":
+        return "wings_override", max(1, int(round(val)))
+    if k in ("offset", "phase"):
+        return "phase_offset_deg", val
+    if k == "delay":
+        return "delay", max(0.0, val)
     return None

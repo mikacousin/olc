@@ -1,6 +1,7 @@
 """Unit and integration tests for ASCII / EOS show file importation."""
 
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import gi
@@ -3203,7 +3204,10 @@ def test_ascii_effect_stop_mask_keeps_non_intensity_effect_running() -> None:
     parser = AsciiParser.__new__(AsciiParser)
     parser._effect_masks = {3.0: 1, 5.0: 79}
     running: dict[float, list[int]] = {5.0: [1, 2, 3], 3.0: [1, 2, 3, 4, 5]}
-    scales: dict[float, tuple[float, float]] = {5.0: (1.0, 2.01), 3.0: (1.0, 1.0)}
+    scales: dict[float, dict[str, Any]] = {
+        5.0: {"rate_scale": 1.0, "size_scale": 2.01},
+        3.0: {"rate_scale": 1.0, "size_scale": 1.0},
+    }
     store = {
         "chans": {0.0: [1, 2, 3, 4, 5]},
         "stop_states": {1: 1, 2: 1, 3: 1, 4: 1, 5: 1},
