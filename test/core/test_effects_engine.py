@@ -876,7 +876,7 @@ def test_cue_go_preserves_base_zoom_during_tracked_zoom_effect() -> None:
 
     app, _ = _make_headless_app()
     app.backend = DMXBackend(app.lightshow)
-    app.init_engine(monitor_port=5556, no_listen=True, no_transmit=True)
+    app.init_engine(monitor_port=None, no_listen=True, no_transmit=True)
     try:
         mode = DmxModeDefinition(
             name="ZoomSpot",
@@ -966,4 +966,4 @@ def test_cue_go_preserves_base_zoom_during_tracked_zoom_effect() -> None:
         )
     finally:
         app.effects_engine.stop_all()
-        app.backend.stop()
+        app.stop()
