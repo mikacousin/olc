@@ -1066,6 +1066,16 @@ class Esf3dParser:
                 rem_assets, rem_objs = legacy_scenery_to_scene_objects(remaining_cands)
                 a3d_assets.update(rem_assets)
                 a3d_objects.extend(rem_objs)
+        if a3d_objects:
+            from olc.files.rigging_detect import (  # pylint: disable=import-outside-toplevel
+                convert_imported_rigging_objects,
+            )
+
+            a3d_objects, a3d_assets, a3d_rig_pipes = convert_imported_rigging_objects(
+                a3d_objects, a3d_assets
+            )
+            if a3d_rig_pipes:
+                data["lighting_pipes"] = a3d_rig_pipes
         if a3d_assets:
             data["scene_assets"] = a3d_assets
         if a3d_objects:

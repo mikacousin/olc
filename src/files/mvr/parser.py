@@ -1671,6 +1671,21 @@ def _build_truss_pipes(
 
         if pts_chunks:
             pts_all = np.concatenate(pts_chunks, axis=0)
+            from olc.files.rigging_detect import (  # pylint: disable=import-outside-toplevel
+                classify_straight_truss,
+                detect_curved_pipe_from_vertices,
+            )
+
+            curved = detect_curved_pipe_from_vertices(
+                pts_all,
+                name=tr.name or f"Truss {idx}",
+                layer=tr.layer_id if tr.layer_id != "rigging" else "",
+                mvr_uuid=tr.uuid,
+            )
+            if curved is not None:
+                out.append(curved)
+                continue
+
             mx = float(pts_all[:, 0].mean())
             my = float(pts_all[:, 1].mean())
             mz = max(0.0, float(pts_all[:, 2].mean()))
@@ -1697,10 +1712,14 @@ def _build_truss_pipes(
                 my + best_axis[1] * best_hi,
                 max(0.0, mz + best_axis[2] * best_hi),
             )
+            rkind, tw, th = classify_straight_truss(
+                pts_all, best_axis, name=tr.name or ""
+            )
         else:
             ax = axes[0]
             p0 = (cx - ax[0] * 4.0, cy - ax[1] * 4.0, max(0.0, cz - ax[2] * 4.0))
             p1 = (cx + ax[0] * 4.0, cy + ax[1] * 4.0, max(0.0, cz + ax[2] * 4.0))
+            rkind, tw, th = "pipe", 0.29, 0.29
 
         y0_r, y1_r = round(p0[1], 3), round(p1[1], 3)
         z0_r, z1_r = round(p0[2], 3), round(p1[2], 3)
@@ -1714,6 +1733,9 @@ def _build_truss_pipes(
             z2=z1_r if abs(z1_r - z0_r) > 1e-3 else None,
             layer=tr.layer_id if tr.layer_id != "rigging" else "",
             mvr_uuid=tr.uuid,
+            kind=rkind,
+            truss_width=tw,
+            truss_height=th,
         )
         out.append(pipe.to_dict())
     return out
@@ -2055,6 +2077,20 @@ def parse_mvr_archive(
                 skip_annotation_layers=skip_annotation_layers,
                 progress=progress,
             )
+            if scene_objects_list:
+                from olc.files.rigging_detect import (  # pylint: disable=import-outside-toplevel
+                    convert_imported_rigging_objects,
+                )
+
+                (
+                    scene_objects_list,
+                    scene_assets_dict,
+                    detected_rig_pipes,
+                ) = convert_imported_rigging_objects(
+                    scene_objects_list, scene_assets_dict
+                )
+                if detected_rig_pipes:
+                    lighting_pipes_list.extend(detected_rig_pipes)
 
     # Build PlanLayers (built-ins + MVR scenery layers + MVR fixture layers)
     layers_out: list[PlanLayer] = default_plan_layers()

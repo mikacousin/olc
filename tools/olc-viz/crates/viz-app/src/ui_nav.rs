@@ -192,6 +192,16 @@ impl VizApp {
                                 y2: None,
                                 z2: None,
                                 layer: Some(viz_core::LAYER_RIGGING.to_string()),
+                                kind: None,
+                                truss_width: None,
+                                truss_height: None,
+                                bay_length: None,
+                                arc_radius: None,
+                                arc_start_deg: None,
+                                arc_sweep_deg: None,
+                                rung_count: None,
+                                ladder_height: None,
+                                color: None,
                             });
                         }
                     }
@@ -205,7 +215,13 @@ impl VizApp {
                         }
                         for p in &patch.pipes {
                             let is_sel = self.selected_pipe_uid.as_deref() == Some(p.uid.as_str());
-                            let lbl = format!("{}  (Y={:.1}m, Z={:.2}m)", p.name, p.y, p.z);
+                            let lbl = format!(
+                                "[{}] {}  (Y={:.1}m, Z={:.2}m)",
+                                p.kind.short_badge(),
+                                p.name,
+                                p.y,
+                                p.z
+                            );
                             if ui.selectable_label(is_sel, lbl).clicked() {
                                 self.selected_fixtures.clear();
                                 self.selected_pipe_uid = Some(p.uid.clone());
@@ -256,6 +272,16 @@ impl VizApp {
                                             y2: None,
                                             z2: None,
                                             layer: Some(viz_core::LAYER_RIGGING.to_string()),
+                                            kind: None,
+                                            truss_width: None,
+                                            truss_height: None,
+                                            bay_length: None,
+                                            arc_radius: None,
+                                            arc_start_deg: None,
+                                            arc_sweep_deg: None,
+                                            rung_count: None,
+                                            ladder_height: None,
+                                            color: None,
                                         });
                                     }
                                 });

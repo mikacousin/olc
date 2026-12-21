@@ -104,6 +104,39 @@ impl VizApp {
                 if !ls.visible || !ls.interactive {
                     continue;
                 }
+                if p.is_curved() {
+                    let pts = p.sample_arc_points(24, 0.0);
+                    let mut prev = project_world_to_screen(vp, pts[0], rect);
+                    for &w in &pts[1..] {
+                        let cur = project_world_to_screen(vp, w, rect);
+                        if let (Some(a), Some(b)) = (prev, cur) {
+                            let d = point_to_segment_2d(pos, a, b);
+                            if d < 14.0 && best.as_ref().is_none_or(|(_, bd)| d < *bd) {
+                                best = Some((p.uid.clone(), d));
+                            }
+                        }
+                        prev = cur;
+                    }
+                    continue;
+                }
+                if p.is_vertical_rig() {
+                    let (z0, z1) = if p.kind == viz_core::PipeKind::Boom {
+                        (0.0, p.ladder_height)
+                    } else {
+                        ((p.z - p.ladder_height).max(0.0), p.z)
+                    };
+                    let cx = if p.kind == viz_core::PipeKind::Boom { p.x_min } else { 0.5 * (p.x_min + p.x_max) };
+                    if let (Some(a), Some(b)) = (
+                        project_world_to_screen(vp, [cx, p.y, z0], rect),
+                        project_world_to_screen(vp, [cx, p.y, z1], rect),
+                    ) {
+                        let d = point_to_segment_2d(pos, a, b);
+                        if d < 14.0 && best.as_ref().is_none_or(|(_, bd)| d < *bd) {
+                            best = Some((p.uid.clone(), d));
+                        }
+                    }
+                    continue;
+                }
                 let p0 = [p.x_min, p.y, p.z];
                 let p1 = [p.x_max, p.y2.unwrap_or(p.y), p.z2.unwrap_or(p.z)];
                 // Sample sub-segments so partially off-screen pipes remain pickable
@@ -638,37 +671,54 @@ impl VizApp {
         let sel_col = egui::Color32::from_rgb(90, 185, 255);
         if let Some(ref sel_pipe_uid) = self.selected_pipe_uid {
             if let Some(p) = patch.pipes.iter().find(|p| &p.uid == sel_pipe_uid) {
-                let p0 = [p.x_min, p.y, p.z];
-                let p1 = [p.x_max, p.y2.unwrap_or(p.y), p.z2.unwrap_or(p.z)];
-                let steps = 8usize;
-                let mut prev = project_world_to_screen(vp, p0, rect);
-                for i in 1..=steps {
-                    let t = i as f32 / steps as f32;
-                    let w = [
-                        p0[0] + (p1[0] - p0[0]) * t,
-                        p0[1] + (p1[1] - p0[1]) * t,
-                        p0[2] + (p1[2] - p0[2]) * t,
-                    ];
-                    let cur = project_world_to_screen(vp, w, rect);
-                    if let (Some(a), Some(b)) = (prev, cur) {
-                        painter.line_segment([a, b], egui::Stroke::new(3.0, sel_col));
+                if p.is_curved() {
+                    let pts = p.sample_arc_points(32, 0.0);
+                    let mut prev = project_world_to_screen(vp, pts[0], rect);
+                    for &w in &pts[1..] {
+                        let cur = project_world_to_screen(vp, w, rect);
+                        if let (Some(a), Some(b)) = (prev, cur) {
+                            painter.line_segment([a, b], egui::Stroke::new(3.0, sel_col));
+                        }
+                        prev = cur;
                     }
-                    prev = cur;
-                }
-                let mid = [
-                    0.5 * (p0[0] + p1[0]),
-                    0.5 * (p0[1] + p1[1]),
-                    0.5 * (p0[2] + p1[2]) + 0.25,
-                ];
-                if let Some(sp) = project_world_to_screen(vp, mid, rect) {
-                    let lbl = if p.name.is_empty() { "Pipe" } else { p.name.as_str() };
-                    painter.text(
-                        sp,
-                        egui::Align2::CENTER_BOTTOM,
-                        lbl,
-                        egui::FontId::proportional(11.5),
-                        sel_col,
-                    );
+                    let mid = pts[pts.len() / 2];
+                    if let Some(sp) = project_world_to_screen(vp, [mid[0], mid[1], mid[2] + 0.25], rect) {
+                        let lbl = if p.name.is_empty() { p.kind.label() } else { p.name.as_str() };
+                        painter.text(sp, egui::Align2::CENTER_BOTTOM, lbl, egui::FontId::proportional(11.5), sel_col);
+                    }
+                } else {
+                    let p0 = [p.x_min, p.y, p.z];
+                    let p1 = [p.x_max, p.y2.unwrap_or(p.y), p.z2.unwrap_or(p.z)];
+                    let steps = 8usize;
+                    let mut prev = project_world_to_screen(vp, p0, rect);
+                    for i in 1..=steps {
+                        let t = i as f32 / steps as f32;
+                        let w = [
+                            p0[0] + (p1[0] - p0[0]) * t,
+                            p0[1] + (p1[1] - p0[1]) * t,
+                            p0[2] + (p1[2] - p0[2]) * t,
+                        ];
+                        let cur = project_world_to_screen(vp, w, rect);
+                        if let (Some(a), Some(b)) = (prev, cur) {
+                            painter.line_segment([a, b], egui::Stroke::new(3.0, sel_col));
+                        }
+                        prev = cur;
+                    }
+                    let mid = [
+                        0.5 * (p0[0] + p1[0]),
+                        0.5 * (p0[1] + p1[1]),
+                        0.5 * (p0[2] + p1[2]) + 0.25,
+                    ];
+                    if let Some(sp) = project_world_to_screen(vp, mid, rect) {
+                        let lbl = if p.name.is_empty() { p.kind.label() } else { p.name.as_str() };
+                        painter.text(
+                            sp,
+                            egui::Align2::CENTER_BOTTOM,
+                            lbl,
+                            egui::FontId::proportional(11.5),
+                            sel_col,
+                        );
+                    }
                 }
             }
         }
@@ -1101,10 +1151,21 @@ impl VizApp {
                         });
                     }
                 }
-                PlanAction::InsertPipe { p0, p1 } => {
+                PlanAction::InsertPipe {
+                    p0,
+                    p1,
+                    kind,
+                    truss_width,
+                    arc_radius,
+                    arc_start_deg,
+                    arc_sweep_deg,
+                    ladder_height,
+                    rung_count,
+                    color,
+                } => {
                     let idx = patch.pipes.len() + 1;
                     self.source.send_command(VizCommand::PipeAdd {
-                        name: Some(format!("Pipe {idx}")),
+                        name: Some(format!("{} {idx}", kind.short_badge())),
                         x_min: p0[0],
                         x_max: p1[0],
                         y: p0[1],
@@ -1112,6 +1173,16 @@ impl VizApp {
                         y2: ((p1[1] - p0[1]).abs() > 1e-4).then_some(p1[1]),
                         z2: ((p1[2] - p0[2]).abs() > 1e-4).then_some(p1[2]),
                         layer: self.active_layer_for_new_fixture(),
+                        kind: Some(kind),
+                        truss_width: Some(truss_width),
+                        truss_height: Some(truss_width),
+                        bay_length: None,
+                        arc_radius: Some(arc_radius),
+                        arc_start_deg: Some(arc_start_deg),
+                        arc_sweep_deg: Some(arc_sweep_deg),
+                        rung_count: Some(rung_count),
+                        ladder_height: Some(ladder_height),
+                        color: (!color.is_empty()).then_some(color),
                     });
                     self.plan_settings.show_pipes = true;
                 }
@@ -1513,6 +1584,16 @@ impl VizApp {
                             y2: Some(p1[1]),
                             z2: Some(p1[2]),
                             layer: None,
+                            kind: None,
+                            truss_width: None,
+                            truss_height: None,
+                            bay_length: None,
+                            arc_radius: None,
+                            arc_start_deg: None,
+                            arc_sweep_deg: None,
+                            rung_count: None,
+                            ladder_height: None,
+                            color: None,
                             move_fixtures: self.pipe_move_fixtures,
                             commit,
                         },

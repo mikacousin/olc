@@ -444,6 +444,7 @@ pub fn all_3d_pipes(patch: &Patch) -> Vec<viz_core::LightingPipe> {
             z2: None,
             diameter: 0.05,
             layer: String::new(),
+            ..Default::default()
         });
     }
     out
@@ -458,10 +459,97 @@ pub fn snap_to_explicit_pipe(
     tol_m: f32,
 ) -> Option<(usize, [f32; 2], f32)> {
     let mut best: Option<(usize, [f32; 2], f32, f32)> = None;
-    for (idx, pipe) in pipes.iter().enumerate() {
-        let (closest, z, dist, _) = pipe.project_point_2d(pt);
+    let mut consider = |idx: usize, closest: [f32; 2], z: f32, dist: f32| {
         if dist <= tol_m && best.is_none_or(|b| dist < b.3) {
             best = Some((idx, closest, z, dist));
+        }
+    };
+    for (idx, pipe) in pipes.iter().enumerate() {
+        match pipe.kind {
+            viz_core::PipeKind::CurvedPipe | viz_core::PipeKind::CurvedTruss => {
+                let c = pipe.arc_center();
+                let dx = pt[0] - c[0];
+                let dy = pt[1] - c[1];
+                let ang_deg = dy.atan2(dx).to_degrees();
+                // Clamp angle to [arc_start_deg, arc_start_deg + arc_sweep_deg]
+                let sw = pipe.arc_sweep_deg;
+                let a0 = pipe.arc_start_deg;
+                let mut rel = (ang_deg - a0).rem_euclid(360.0);
+                let clamped_deg = if sw.abs() >= 359.5 {
+                    ang_deg
+                } else if sw >= 0.0 {
+                    if rel <= sw {
+                        a0 + rel
+                    } else if rel - sw < 360.0 - rel {
+                        a0 + sw
+                    } else {
+                        a0
+                    }
+                } else {
+                    rel -= 360.0;
+                    if rel >= sw {
+                        a0 + rel
+                    } else if (sw - rel).abs() < rel.abs() {
+                        a0 + sw
+                    } else {
+                        a0
+                    }
+                };
+                let rad = clamped_deg.to_radians();
+                let radii: Vec<f32> = if pipe.kind == viz_core::PipeKind::CurvedTruss {
+                    let hw = pipe.truss_width * 0.5;
+                    vec![pipe.arc_radius, (pipe.arc_radius - hw).max(0.1), pipe.arc_radius + hw]
+                } else {
+                    vec![pipe.arc_radius]
+                };
+                for r in radii {
+                    let closest = [c[0] + r * rad.cos(), c[1] + r * rad.sin()];
+                    let dist = (pt[0] - closest[0]).hypot(pt[1] - closest[1]);
+                    consider(idx, closest, c[2], dist);
+                }
+            }
+            viz_core::PipeKind::Ladder | viz_core::PipeKind::Boom => {
+                let c = if pipe.kind == viz_core::PipeKind::Boom {
+                    [pipe.x_min, pipe.y]
+                } else {
+                    let p0 = pipe.p0();
+                    let p1 = pipe.p1();
+                    [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])]
+                };
+                let dist = (pt[0] - c[0]).hypot(pt[1] - c[1]);
+                let z = pipe.ladder_rung_z_levels().last().copied().unwrap_or(pipe.z);
+                consider(idx, c, z, dist);
+            }
+            viz_core::PipeKind::TrussBox
+            | viz_core::PipeKind::TrussTri
+            | viz_core::PipeKind::TrussFlat => {
+                let (closest, z, dist, _) = pipe.project_point_2d(pt);
+                consider(idx, closest, z, dist);
+                let p0 = pipe.p0();
+                let p1 = pipe.p1();
+                let dx = p1[0] - p0[0];
+                let dy = p1[1] - p0[1];
+                let len = dx.hypot(dy);
+                if len > 1e-4 {
+                    let nx = -dy / len;
+                    let ny = dx / len;
+                    let hw = pipe.truss_width * 0.5;
+                    for sign in [-1.0_f32, 1.0] {
+                        let off_pt = [pt[0] - nx * hw * sign, pt[1] - ny * hw * sign];
+                        let (cl, cz, cd, _) = pipe.project_point_2d(off_pt);
+                        consider(
+                            idx,
+                            [cl[0] + nx * hw * sign, cl[1] + ny * hw * sign],
+                            cz,
+                            cd,
+                        );
+                    }
+                }
+            }
+            viz_core::PipeKind::Pipe => {
+                let (closest, z, dist, _) = pipe.project_point_2d(pt);
+                consider(idx, closest, z, dist);
+            }
         }
     }
     best.map(|(idx, xy, z, _)| (idx, xy, z))

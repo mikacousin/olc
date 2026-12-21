@@ -132,6 +132,26 @@ pub enum VizCommand {
         z2: Option<f32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        kind: Option<viz_core::PipeKind>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        truss_width: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        truss_height: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bay_length: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arc_radius: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arc_start_deg: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arc_sweep_deg: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rung_count: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ladder_height: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
     },
     /// Update an explicit lighting pipe (and optionally move fixtures rigged on it).
     PipeUpdate {
@@ -152,6 +172,26 @@ pub enum VizCommand {
         z2: Option<f32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        kind: Option<viz_core::PipeKind>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        truss_width: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        truss_height: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bay_length: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arc_radius: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arc_start_deg: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arc_sweep_deg: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rung_count: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ladder_height: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
         move_fixtures: bool,
         commit: bool,
     },

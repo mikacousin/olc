@@ -425,67 +425,149 @@ impl VizApp {
                         );
                     }
                     PlanTool::InsertPipe => {
-                        ui.label("Pipe Mode:");
-                        for mode in [PipeInsertMode::Fixed, PipeInsertMode::Span] {
-                            let tip = match mode {
-                                PipeInsertMode::Fixed => {
-                                    "1 click places a horizontal pipe of fixed length centered on cursor"
-                                }
-                                PipeInsertMode::Span => {
-                                    "2 clicks: 1st fixes one end, 2nd fixes the opposite end"
-                                }
-                            };
+                        ui.label("Type:");
+                        for k in viz_core::PipeKind::ALL {
                             if ui
                                 .selectable_label(
-                                    self.plan_state.pipe_insert_mode == mode,
-                                    mode.label(),
+                                    self.plan_state.pipe_insert_kind == k,
+                                    k.short_badge(),
                                 )
-                                .on_hover_text(tip)
+                                .on_hover_text(k.label())
                                 .clicked()
                             {
-                                self.plan_state.pipe_insert_mode = mode;
+                                self.plan_state.pipe_insert_kind = k;
                                 self.plan_state.pipe_insert_anchor = None;
                             }
                         }
-                        if self.plan_state.pipe_insert_mode == PipeInsertMode::Fixed {
+                        ui.separator();
+                        match self.plan_state.pipe_insert_kind {
+                            viz_core::PipeKind::CurvedPipe | viz_core::PipeKind::CurvedTruss => {
+                                for (lbl, sw) in [("360°", 360.0f32), ("180°", 180.0), ("90°", 90.0)] {
+                                    if ui
+                                        .selectable_label(
+                                            (self.plan_state.pipe_arc_sweep_deg - sw).abs() < 0.5,
+                                            lbl,
+                                        )
+                                        .clicked()
+                                    {
+                                        self.plan_state.pipe_arc_sweep_deg = sw;
+                                    }
+                                }
+                                ui.label("R:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.plan_state.pipe_arc_radius)
+                                        .speed(0.1)
+                                        .range(0.3..=25.0)
+                                        .fixed_decimals(2)
+                                        .suffix(" m"),
+                                );
+                                ui.label("Start:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.plan_state.pipe_arc_start_deg)
+                                        .speed(1.0)
+                                        .range(-180.0..=180.0)
+                                        .fixed_decimals(0)
+                                        .suffix("°"),
+                                );
+                            }
+                            viz_core::PipeKind::Ladder | viz_core::PipeKind::Boom => {
+                                ui.label("H:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.plan_state.pipe_ladder_height)
+                                        .speed(0.1)
+                                        .range(0.5..=10.0)
+                                        .fixed_decimals(1)
+                                        .suffix(" m"),
+                                );
+                                ui.label("Rungs:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.plan_state.pipe_rung_count)
+                                        .speed(0.1)
+                                        .range(1..=16),
+                                );
+                            }
+                            _ => {
+                                for mode in [PipeInsertMode::Fixed, PipeInsertMode::Span] {
+                                    if ui
+                                        .selectable_label(
+                                            self.plan_state.pipe_insert_mode == mode,
+                                            mode.label(),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.plan_state.pipe_insert_mode = mode;
+                                        self.plan_state.pipe_insert_anchor = None;
+                                    }
+                                }
+                                if self.plan_state.pipe_insert_mode == PipeInsertMode::Fixed {
+                                    ui.label("L:");
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.plan_state.pipe_insert_length)
+                                            .speed(0.25)
+                                            .range(1.0..=40.0)
+                                            .fixed_decimals(1)
+                                            .suffix(" m"),
+                                    );
+                                    ui.label("Ang:");
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut self.plan_state.pipe_insert_angle_deg,
+                                        )
+                                        .speed(1.0)
+                                        .range(-180.0..=180.0)
+                                        .fixed_decimals(0)
+                                        .suffix("°"),
+                                    );
+                                    if ui
+                                        .selectable_label(
+                                            self.plan_state.pipe_insert_angle_deg.abs() < 0.5,
+                                            "0°",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.plan_state.pipe_insert_angle_deg = 0.0;
+                                    }
+                                    if ui
+                                        .selectable_label(
+                                            (self.plan_state.pipe_insert_angle_deg.abs() - 90.0)
+                                                .abs()
+                                                < 0.5,
+                                            "90°",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.plan_state.pipe_insert_angle_deg = 90.0;
+                                    }
+                                }
+                            }
+                        }
+                        if matches!(
+                            self.plan_state.pipe_insert_kind,
+                            viz_core::PipeKind::TrussBox
+                                | viz_core::PipeKind::TrussTri
+                                | viz_core::PipeKind::TrussFlat
+                                | viz_core::PipeKind::CurvedTruss
+                        ) {
                             ui.separator();
-                            ui.label("Length:");
-                            ui.add(
-                                egui::DragValue::new(&mut self.plan_state.pipe_insert_length)
-                                    .speed(0.25)
-                                    .range(1.0..=40.0)
-                                    .fixed_decimals(1)
-                                    .suffix(" m"),
-                            );
-                            ui.label("Angle:");
-                            ui.add(
-                                egui::DragValue::new(&mut self.plan_state.pipe_insert_angle_deg)
-                                    .speed(1.0)
-                                    .range(-180.0..=180.0)
-                                    .fixed_decimals(0)
-                                    .suffix("°"),
-                            );
-                            if ui
-                                .selectable_label(
-                                    self.plan_state.pipe_insert_angle_deg.abs() < 0.5,
-                                    "0°",
-                                )
-                                .on_hover_text("Cour-Jardin (X)")
-                                .clicked()
-                            {
-                                self.plan_state.pipe_insert_angle_deg = 0.0;
+                            for (lbl, w) in [("290", 0.29f32), ("300", 0.30), ("400", 0.40)] {
+                                if ui
+                                    .selectable_label(
+                                        (self.plan_state.pipe_truss_width - w).abs() < 0.01,
+                                        lbl,
+                                    )
+                                    .clicked()
+                                {
+                                    self.plan_state.pipe_truss_width = w;
+                                }
                             }
-                            if ui
-                                .selectable_label(
-                                    (self.plan_state.pipe_insert_angle_deg.abs() - 90.0).abs()
-                                        < 0.5,
-                                    "90°",
-                                )
-                                .on_hover_text("Face-Lointain (Y)")
-                                .clicked()
-                            {
-                                self.plan_state.pipe_insert_angle_deg = 90.0;
-                            }
+                        }
+                        ui.separator();
+                        let is_blk = self.plan_state.pipe_color == "#1c1d22";
+                        if ui.selectable_label(!is_blk, "Alu").clicked() {
+                            self.plan_state.pipe_color.clear();
+                        }
+                        if ui.selectable_label(is_blk, "Black").clicked() {
+                            self.plan_state.pipe_color = "#1c1d22".to_string();
                         }
                         ui.separator();
                         ui.label("Z:");

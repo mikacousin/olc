@@ -482,8 +482,9 @@ class VizCommandHandler:
         raw_z2 = payload.get("z2")
         y1 = float(raw_y2) if raw_y2 is not None else y0
         z1 = max(0.0, float(raw_z2)) if raw_z2 is not None else z0
+        kind = str(payload.get("kind") or "pipe")
         seg_len = ((x1 - x0) ** 2 + (y1 - y0) ** 2 + (z1 - z0) ** 2) ** 0.5
-        if seg_len < 0.2:
+        if kind in ("pipe", "truss_box", "truss_tri", "truss_flat") and seg_len < 0.2:
             x0, x1 = x0 - 2.0, x0 + 2.0
         name = str(payload.get("name") or "").strip()
         if not name:
@@ -498,6 +499,16 @@ class VizCommandHandler:
             z2=z1 if abs(z1 - z0) > 1e-4 else None,
             diameter=max(0.02, min(0.4, float(payload.get("diameter", 0.05)))),
             layer=str(payload.get("layer") or ""),
+            kind=kind,
+            truss_width=float(payload.get("truss_width") or 0.29),
+            truss_height=float(payload.get("truss_height") or 0.29),
+            bay_length=float(payload.get("bay_length") or 0.50),
+            arc_radius=float(payload.get("arc_radius") or 2.0),
+            arc_start_deg=float(payload.get("arc_start_deg", 0.0) or 0.0),
+            arc_sweep_deg=float(payload.get("arc_sweep_deg", 180.0) or 180.0),
+            rung_count=int(payload.get("rung_count") or 4),
+            ladder_height=float(payload.get("ladder_height") or 2.5),
+            color=str(payload.get("color") or ""),
         )
         self.app.lightshow.lighting_pipes.append(pipe)
         self.app.lightshow.set_modified()
@@ -550,6 +561,27 @@ class VizCommandHandler:
             pipe.diameter = max(0.02, min(0.4, float(payload["diameter"])))
         if "layer" in payload and payload["layer"] is not None:
             pipe.layer = str(payload["layer"]).strip()
+        if payload.get("kind") is not None:
+            pipe.kind = str(payload["kind"])
+        if payload.get("truss_width") is not None:
+            pipe.truss_width = float(payload["truss_width"])
+        if payload.get("truss_height") is not None:
+            pipe.truss_height = float(payload["truss_height"])
+        if payload.get("bay_length") is not None:
+            pipe.bay_length = float(payload["bay_length"])
+        if payload.get("arc_radius") is not None:
+            pipe.arc_radius = float(payload["arc_radius"])
+        if payload.get("arc_start_deg") is not None:
+            pipe.arc_start_deg = float(payload["arc_start_deg"])
+        if payload.get("arc_sweep_deg") is not None:
+            pipe.arc_sweep_deg = float(payload["arc_sweep_deg"])
+        if payload.get("rung_count") is not None:
+            pipe.rung_count = int(payload["rung_count"])
+        if payload.get("ladder_height") is not None:
+            pipe.ladder_height = float(payload["ladder_height"])
+        if payload.get("color") is not None:
+            pipe.color = str(payload["color"])
+        pipe.__post_init__()
 
         new_x0, new_y0, new_z0 = pipe.x_min, pipe.y, pipe.z
         new_x1, new_y1, new_z1 = pipe.x_max, pipe.effective_y2, pipe.effective_z2

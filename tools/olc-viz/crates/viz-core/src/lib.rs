@@ -2046,11 +2046,89 @@ impl Drapery {
     }
 }
 
-/// Explicit lighting pipe / truss segment stored in the show.
+fn default_truss_dim() -> f32 {
+    0.29
+}
+
+fn default_bay_length() -> f32 {
+    0.50
+}
+
+fn default_arc_radius() -> f32 {
+    2.0
+}
+
+fn default_arc_sweep() -> f32 {
+    180.0
+}
+
+fn default_rung_count() -> u32 {
+    4
+}
+
+fn default_ladder_height() -> f32 {
+    2.5
+}
+
+/// Parametric rigging type for `LightingPipe`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PipeKind {
+    #[default]
+    Pipe,
+    TrussBox,
+    TrussTri,
+    TrussFlat,
+    CurvedPipe,
+    CurvedTruss,
+    Ladder,
+    Boom,
+}
+
+impl PipeKind {
+    pub const ALL: [PipeKind; 8] = [
+        PipeKind::Pipe,
+        PipeKind::TrussBox,
+        PipeKind::TrussTri,
+        PipeKind::TrussFlat,
+        PipeKind::CurvedPipe,
+        PipeKind::CurvedTruss,
+        PipeKind::Ladder,
+        PipeKind::Boom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pipe => "Pipe",
+            Self::TrussBox => "Truss Box",
+            Self::TrussTri => "Truss Tri",
+            Self::TrussFlat => "Truss Flat",
+            Self::CurvedPipe => "Curved Pipe",
+            Self::CurvedTruss => "Curved Truss",
+            Self::Ladder => "Ladder",
+            Self::Boom => "Boom",
+        }
+    }
+
+    pub fn short_badge(self) -> &'static str {
+        match self {
+            Self::Pipe => "Pipe",
+            Self::TrussBox => "Truss",
+            Self::TrussTri => "Tri",
+            Self::TrussFlat => "Flat",
+            Self::CurvedPipe => "Cerce",
+            Self::CurvedTruss => "C.Truss",
+            Self::Ladder => "Ladder",
+            Self::Boom => "Boom",
+        }
+    }
+}
+
+/// Explicit lighting pipe / truss / cerce / ladder segment stored in the show.
 ///
 /// Endpoints are `(x_min, y, z)` and `(x_max, y2.unwrap_or(y), z2.unwrap_or(z))`,
 /// supporting horizontal X-axis pipes, front-to-back pipes, diagonal pipes,
-/// sloped trusses, and vertical totems with full backward compatibility.
+/// sloped trusses, curved pipes/cerces, and vertical ladders/booms.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LightingPipe {
     pub uid: String,
@@ -2068,6 +2146,53 @@ pub struct LightingPipe {
     pub diameter: f32,
     #[serde(default)]
     pub layer: String,
+    #[serde(default)]
+    pub kind: PipeKind,
+    #[serde(default = "default_truss_dim")]
+    pub truss_width: f32,
+    #[serde(default = "default_truss_dim")]
+    pub truss_height: f32,
+    #[serde(default = "default_bay_length")]
+    pub bay_length: f32,
+    #[serde(default = "default_arc_radius")]
+    pub arc_radius: f32,
+    #[serde(default)]
+    pub arc_start_deg: f32,
+    #[serde(default = "default_arc_sweep")]
+    pub arc_sweep_deg: f32,
+    #[serde(default = "default_rung_count")]
+    pub rung_count: u32,
+    #[serde(default = "default_ladder_height")]
+    pub ladder_height: f32,
+    #[serde(default)]
+    pub color: String,
+}
+
+impl Default for LightingPipe {
+    fn default() -> Self {
+        Self {
+            uid: String::new(),
+            name: "Pipe".to_string(),
+            x_min: -4.0,
+            x_max: 4.0,
+            y: 0.0,
+            z: 5.0,
+            y2: None,
+            z2: None,
+            diameter: default_pipe_diameter(),
+            layer: String::new(),
+            kind: PipeKind::Pipe,
+            truss_width: default_truss_dim(),
+            truss_height: default_truss_dim(),
+            bay_length: default_bay_length(),
+            arc_radius: default_arc_radius(),
+            arc_start_deg: 0.0,
+            arc_sweep_deg: default_arc_sweep(),
+            rung_count: default_rung_count(),
+            ladder_height: default_ladder_height(),
+            color: String::new(),
+        }
+    }
 }
 
 impl LightingPipe {
@@ -2078,6 +2203,68 @@ impl LightingPipe {
         } else {
             self.layer.as_str()
         }
+    }
+
+    pub fn is_curved(&self) -> bool {
+        matches!(self.kind, PipeKind::CurvedPipe | PipeKind::CurvedTruss)
+    }
+
+    pub fn is_truss(&self) -> bool {
+        matches!(
+            self.kind,
+            PipeKind::TrussBox | PipeKind::TrussTri | PipeKind::TrussFlat | PipeKind::CurvedTruss
+        )
+    }
+
+    pub fn is_vertical_rig(&self) -> bool {
+        matches!(self.kind, PipeKind::Ladder | PipeKind::Boom)
+    }
+
+    /// Center `[cx, cy, cz]` for curved pipes / cerces.
+    pub fn arc_center(&self) -> [f32; 3] {
+        [self.x_min, self.y, self.z]
+    }
+
+    /// Sample points along the curved arc with optional radial offset.
+    pub fn sample_arc_points(&self, segments: usize, radial_offset: f32) -> Vec<[f32; 3]> {
+        let segs = segments.max(4);
+        let c = self.arc_center();
+        let r = (self.arc_radius + radial_offset).max(0.05);
+        let a0 = self.arc_start_deg.to_radians();
+        let sw = self.arc_sweep_deg.to_radians();
+        let mut pts = Vec::with_capacity(segs + 1);
+        for i in 0..=segs {
+            let t = i as f32 / segs as f32;
+            let a = a0 + sw * t;
+            pts.push([c[0] + r * a.cos(), c[1] + r * a.sin(), c[2]]);
+        }
+        pts
+    }
+
+    /// Z heights of rungs/arms for `Ladder` (hanging down from `z`) or `Boom` (from `0` up to `ladder_height`).
+    pub fn ladder_rung_z_levels(&self) -> Vec<f32> {
+        let n = self.rung_count.clamp(1, 24) as usize;
+        let h = self.ladder_height.clamp(0.3, 12.0);
+        let mut zs = Vec::with_capacity(n);
+        match self.kind {
+            PipeKind::Boom => {
+                let top = h;
+                let bot = (h * 0.25).min(0.8);
+                for i in 0..n {
+                    let t = if n == 1 { 1.0 } else { i as f32 / (n - 1) as f32 };
+                    zs.push(bot + (top - bot) * t);
+                }
+            }
+            _ => {
+                let top = self.z;
+                let bot = (self.z - h).max(0.0);
+                for i in 0..n {
+                    let t = if n == 1 { 0.5 } else { i as f32 / (n - 1) as f32 };
+                    zs.push(bot + (top - bot) * t);
+                }
+            }
+        }
+        zs
     }
 
     /// Second endpoint Y coordinate (defaults to `self.y`).
@@ -2113,6 +2300,12 @@ impl LightingPipe {
 
     /// 2D horizontal plan length in meters.
     pub fn length_2d(&self) -> f32 {
+        if self.is_curved() {
+            return (self.arc_radius * self.arc_sweep_deg.to_radians().abs()).max(0.1);
+        }
+        if self.is_vertical_rig() {
+            return self.ladder_height.max(0.3);
+        }
         let dx = self.x_max - self.x_min;
         let dy = self.effective_y2() - self.y;
         dx.hypot(dy)

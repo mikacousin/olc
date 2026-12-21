@@ -359,50 +359,42 @@ pub fn build_fixtures_mesh(
     build_fixtures_mesh_subset(fixtures, &all, selected_channel)
 }
 
-/// Build procedural triangles only for the specified fixture indices (fallback path).
-/// Append 3D metallic aluminum tubes for lighting pipes / trusses at any 2D or 3D angle.
+/// Append 3D metallic aluminum/black tubes for lighting pipes, trusses, cerces, ladders & booms.
 pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::LightingPipe]) {
-    const SIDES: usize = 8;
-    let body_color = [0.60, 0.63, 0.68];
-    let cap_color = [0.34, 0.36, 0.40];
+    const SIDES: usize = 6;
     let ident = [
         [1.0, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0],
         [0.0, 0.0, 1.0, 0.0],
         [0.0, 0.0, 0.0, 1.0],
     ];
-    for pipe in pipes {
-        let mut c0 = pipe.p0();
-        let mut c1 = pipe.p1();
+    let push_tube = |out: &mut Vec<FixtureVertex>,
+                     c0: [f32; 3],
+                     c1: [f32; 3],
+                     r: f32,
+                     body_color: [f32; 3],
+                     cap_color: [f32; 3]| {
         let dir = [c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]];
         let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
-        if len < 0.05 {
-            continue;
+        if len < 0.02 {
+            return;
         }
         let d = [dir[0] / len, dir[1] / len, dir[2] / len];
-        // Slight vertical offset (+0.08m) for horizontal overhead pipes so clamps sit cleanly on bar
-        if d[2].abs() < 0.85 {
-            c0[2] += 0.08;
-            c1[2] += 0.08;
-        }
         let up_ref = if d[2].abs() < 0.9 {
             [0.0, 0.0, 1.0]
         } else {
             [1.0, 0.0, 0.0]
         };
-        // u = normalize(cross(d, up_ref))
         let ux = d[1] * up_ref[2] - d[2] * up_ref[1];
         let uy = d[2] * up_ref[0] - d[0] * up_ref[2];
         let uz = d[0] * up_ref[1] - d[1] * up_ref[0];
         let ulen = (ux * ux + uy * uy + uz * uz).sqrt().max(1e-6);
         let u = [ux / ulen, uy / ulen, uz / ulen];
-        // v = cross(u, d)
         let v = [
             u[1] * d[2] - u[2] * d[1],
             u[2] * d[0] - u[0] * d[2],
             u[0] * d[1] - u[1] * d[0],
         ];
-        let r = (pipe.diameter * 0.5).clamp(0.015, 0.20);
         let ring = |center: [f32; 3], i: usize| -> [f32; 3] {
             let a = (i as f32 / SIDES as f32) * std::f32::consts::TAU;
             let ca = a.cos() * r;
@@ -415,16 +407,191 @@ pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::Lighti
         };
         for i in 0..SIDES {
             let j = (i + 1) % SIDES;
-            let p00 = ring(c0, i);
-            let p01 = ring(c0, j);
-            let p11 = ring(c1, j);
-            let p10 = ring(c1, i);
-            push_quad(out, ident, p00, p10, p11, p01, body_color, 0.0);
+            push_quad(out, ident, ring(c0, i), ring(c1, i), ring(c1, j), ring(c0, j), body_color, 0.0);
         }
         for i in 0..SIDES {
             let j = (i + 1) % SIDES;
             push_tri(out, ident, c0, ring(c0, j), ring(c0, i), cap_color, 0.0);
             push_tri(out, ident, c1, ring(c1, i), ring(c1, j), cap_color, 0.0);
+        }
+    };
+
+    for pipe in pipes {
+        let is_black = pipe.color.eq_ignore_ascii_case("#1c1d22")
+            || pipe.color.to_ascii_lowercase().contains("black");
+        let body_color = if is_black { [0.11, 0.12, 0.14] } else { [0.60, 0.63, 0.68] };
+        let cap_color = if is_black { [0.07, 0.07, 0.09] } else { [0.34, 0.36, 0.40] };
+        let main_r = (pipe.diameter * 0.5).clamp(0.015, 0.05);
+        let brace_r = (main_r * 0.55).max(0.010);
+        let tw = pipe.truss_width.clamp(0.08, 2.0);
+        let th = pipe.truss_height.clamp(0.08, 2.0);
+        let bay = pipe.bay_length.clamp(0.20, 2.0);
+
+        match pipe.kind {
+            viz_core::PipeKind::Pipe => {
+                let mut c0 = pipe.p0();
+                let mut c1 = pipe.p1();
+                let len = ((c1[0] - c0[0]).powi(2) + (c1[1] - c0[1]).powi(2) + (c1[2] - c0[2]).powi(2)).sqrt();
+                if len < 0.05 {
+                    continue;
+                }
+                if (c1[2] - c0[2]).abs() / len < 0.85 {
+                    c0[2] += 0.08;
+                    c1[2] += 0.08;
+                }
+                push_tube(out, c0, c1, (pipe.diameter * 0.5).clamp(0.015, 0.20), body_color, cap_color);
+            }
+            viz_core::PipeKind::TrussBox | viz_core::PipeKind::TrussTri | viz_core::PipeKind::TrussFlat => {
+                let mut c0 = pipe.p0();
+                let mut c1 = pipe.p1();
+                let dir = [c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]];
+                let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+                if len < 0.05 {
+                    continue;
+                }
+                let d = [dir[0] / len, dir[1] / len, dir[2] / len];
+                if d[2].abs() < 0.85 {
+                    c0[2] += 0.08;
+                    c1[2] += 0.08;
+                }
+                let up_ref = if d[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+                let ux = d[1] * up_ref[2] - d[2] * up_ref[1];
+                let uy = d[2] * up_ref[0] - d[0] * up_ref[2];
+                let uz = d[0] * up_ref[1] - d[1] * up_ref[0];
+                let ulen = (ux * ux + uy * uy + uz * uz).sqrt().max(1e-6);
+                let u = [ux / ulen, uy / ulen, uz / ulen];
+                let v = [
+                    u[1] * d[2] - u[2] * d[1],
+                    u[2] * d[0] - u[0] * d[2],
+                    u[0] * d[1] - u[1] * d[0],
+                ];
+                let hw = tw * 0.5;
+                let hh = th * 0.5;
+                let offsets: Vec<[f32; 2]> = match pipe.kind {
+                    viz_core::PipeKind::TrussBox => vec![[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]],
+                    viz_core::PipeKind::TrussTri => vec![[-hw, -hh], [hw, -hh], [0.0, hh]],
+                    _ => vec![[-hw, 0.0], [hw, 0.0]],
+                };
+                let pt_at = |t: f32, off: [f32; 2]| -> [f32; 3] {
+                    let base = [
+                        c0[0] + (c1[0] - c0[0]) * t,
+                        c0[1] + (c1[1] - c0[1]) * t,
+                        c0[2] + (c1[2] - c0[2]) * t,
+                    ];
+                    [
+                        base[0] + u[0] * off[0] + v[0] * off[1],
+                        base[1] + u[1] * off[0] + v[1] * off[1],
+                        base[2] + u[2] * off[0] + v[2] * off[1],
+                    ]
+                };
+                for &off in &offsets {
+                    push_tube(out, pt_at(0.0, off), pt_at(1.0, off), main_r, body_color, cap_color);
+                }
+                let n_bays = ((len / bay).round() as usize).clamp(1, 40);
+                for b in 0..=n_bays {
+                    let t = b as f32 / n_bays as f32;
+                    for ci in 0..offsets.len() {
+                        let cj = (ci + 1) % offsets.len();
+                        if offsets.len() == 2 && ci == 1 {
+                            continue;
+                        }
+                        push_tube(out, pt_at(t, offsets[ci]), pt_at(t, offsets[cj]), brace_r, body_color, cap_color);
+                    }
+                    if b < n_bays {
+                        let t_next = (b + 1) as f32 / n_bays as f32;
+                        for ci in 0..offsets.len() {
+                            let cj = (ci + 1) % offsets.len();
+                            if offsets.len() == 2 && ci == 1 {
+                                continue;
+                            }
+                            let (a, b_t) = if b % 2 == 0 { (t, t_next) } else { (t_next, t) };
+                            push_tube(out, pt_at(a, offsets[ci]), pt_at(b_t, offsets[cj]), brace_r, body_color, cap_color);
+                        }
+                    }
+                }
+            }
+            viz_core::PipeKind::CurvedPipe => {
+                let segs = ((pipe.arc_sweep_deg.abs() / 10.0).ceil() as usize).clamp(8, 48);
+                let pts = pipe.sample_arc_points(segs, 0.0);
+                for w in pts.windows(2) {
+                    push_tube(
+                        out,
+                        [w[0][0], w[0][1], w[0][2] + 0.08],
+                        [w[1][0], w[1][1], w[1][2] + 0.08],
+                        main_r,
+                        body_color,
+                        cap_color,
+                    );
+                }
+            }
+            viz_core::PipeKind::CurvedTruss => {
+                let segs = ((pipe.arc_sweep_deg.abs() / 12.0).ceil() as usize).clamp(8, 48);
+                let hw = tw * 0.5;
+                let hh = th * 0.5;
+                let inner_pts = pipe.sample_arc_points(segs, -hw);
+                let outer_pts = pipe.sample_arc_points(segs, hw);
+                for (pts, dz) in [
+                    (&inner_pts, 0.08 - hh),
+                    (&outer_pts, 0.08 - hh),
+                    (&outer_pts, 0.08 + hh),
+                    (&inner_pts, 0.08 + hh),
+                ] {
+                    for w in pts.windows(2) {
+                        push_tube(
+                            out,
+                            [w[0][0], w[0][1], w[0][2] + dz],
+                            [w[1][0], w[1][1], w[1][2] + dz],
+                            main_r,
+                            body_color,
+                            cap_color,
+                        );
+                    }
+                }
+                for i in 0..=segs {
+                    let ib = [inner_pts[i][0], inner_pts[i][1], inner_pts[i][2] + 0.08 - hh];
+                    let ob = [outer_pts[i][0], outer_pts[i][1], outer_pts[i][2] + 0.08 - hh];
+                    let ot = [outer_pts[i][0], outer_pts[i][1], outer_pts[i][2] + 0.08 + hh];
+                    let it = [inner_pts[i][0], inner_pts[i][1], inner_pts[i][2] + 0.08 + hh];
+                    push_tube(out, ib, ob, brace_r, body_color, cap_color);
+                    push_tube(out, ob, ot, brace_r, body_color, cap_color);
+                    push_tube(out, ot, it, brace_r, body_color, cap_color);
+                    push_tube(out, it, ib, brace_r, body_color, cap_color);
+                }
+            }
+            viz_core::PipeKind::Ladder => {
+                let p0 = pipe.p0();
+                let p1 = pipe.p1();
+                let dx = p1[0] - p0[0];
+                let dy = p1[1] - p0[1];
+                let len = dx.hypot(dy);
+                let (ux, uy) = if len > 0.05 { (dx / len, dy / len) } else { (1.0, 0.0) };
+                let hw = (tw * 0.5).max(0.20);
+                let cx = 0.5 * (p0[0] + p1[0]);
+                let cy = 0.5 * (p0[1] + p1[1]);
+                let z_top = pipe.z;
+                let z_bot = (pipe.z - pipe.ladder_height).max(0.0);
+                let l0 = [cx - ux * hw, cy - uy * hw];
+                let l1 = [cx + ux * hw, cy + uy * hw];
+                push_tube(out, [l0[0], l0[1], z_bot], [l0[0], l0[1], z_top], main_r, body_color, cap_color);
+                push_tube(out, [l1[0], l1[1], z_bot], [l1[0], l1[1], z_top], main_r, body_color, cap_color);
+                for rz in pipe.ladder_rung_z_levels() {
+                    push_tube(out, [l0[0], l0[1], rz], [l1[0], l1[1], rz], brace_r, body_color, cap_color);
+                }
+            }
+            viz_core::PipeKind::Boom => {
+                let cx = pipe.x_min;
+                let cy = pipe.y;
+                let h = pipe.ladder_height.clamp(0.3, 12.0);
+                // Heavy base cross/plate at Z=0..0.04
+                push_tube(out, [cx - 0.30, cy, 0.02], [cx + 0.30, cy, 0.02], 0.025, cap_color, cap_color);
+                push_tube(out, [cx, cy - 0.30, 0.02], [cx, cy + 0.30, 0.02], 0.025, cap_color, cap_color);
+                // Vertical mast
+                push_tube(out, [cx, cy, 0.02], [cx, cy, h], main_r * 1.15, body_color, cap_color);
+                let hw = (tw * 0.5).max(0.25);
+                for rz in pipe.ladder_rung_z_levels() {
+                    push_tube(out, [cx - hw, cy, rz], [cx + hw, cy, rz], brace_r, body_color, cap_color);
+                }
+            }
         }
     }
 }
@@ -1692,5 +1859,26 @@ mod tests {
             min_z_clipped >= -1e-4,
             "tilted cone over stage must not pierce z=0, got {min_z_clipped}"
         );
+    }
+
+    #[test]
+    fn append_pipes_mesh_builds_all_rigging_kinds() {
+        for kind in viz_core::PipeKind::ALL {
+            let p = viz_core::LightingPipe {
+                kind,
+                x_min: -2.0,
+                x_max: 2.0,
+                y: 0.0,
+                z: 5.0,
+                arc_radius: 2.0,
+                arc_sweep_deg: 180.0,
+                ladder_height: 2.5,
+                rung_count: 4,
+                ..Default::default()
+            };
+            let mut out = Vec::new();
+            append_pipes_mesh(&mut out, &[p]);
+            assert!(!out.is_empty(), "empty mesh for {:?}", kind);
+        }
     }
 }

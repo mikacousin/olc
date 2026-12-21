@@ -366,6 +366,18 @@ class FocusPoint:
         )
 
 
+VALID_PIPE_KINDS: tuple[str, ...] = (
+    "pipe",
+    "truss_box",
+    "truss_tri",
+    "truss_flat",
+    "curved_pipe",
+    "curved_truss",
+    "ladder",
+    "boom",
+)
+
+
 @dataclass
 class LightingPipe:
     """Explicit lighting pipe / truss segment visible in 2D and 3D.
@@ -385,6 +397,27 @@ class LightingPipe:
     diameter: float = 0.05
     layer: str = ""
     mvr_uuid: str = ""
+    kind: str = "pipe"
+    truss_width: float = 0.29
+    truss_height: float = 0.29
+    bay_length: float = 0.50
+    arc_radius: float = 2.0
+    arc_start_deg: float = 0.0
+    arc_sweep_deg: float = 180.0
+    rung_count: int = 4
+    ladder_height: float = 2.5
+    color: str = ""
+
+    def __post_init__(self) -> None:
+        if self.kind not in VALID_PIPE_KINDS:
+            self.kind = "pipe"
+        self.truss_width = max(0.05, min(2.0, float(self.truss_width)))
+        self.truss_height = max(0.05, min(2.0, float(self.truss_height)))
+        self.bay_length = max(0.15, min(2.0, float(self.bay_length)))
+        self.arc_radius = max(0.20, min(30.0, float(self.arc_radius)))
+        self.arc_sweep_deg = max(-360.0, min(360.0, float(self.arc_sweep_deg)))
+        self.rung_count = max(1, min(24, int(self.rung_count)))
+        self.ladder_height = max(0.30, min(12.0, float(self.ladder_height)))
 
     @property
     def effective_y2(self) -> float:
@@ -415,6 +448,45 @@ class LightingPipe:
             out["layer"] = str(self.layer)
         if self.mvr_uuid:
             out["mvr_uuid"] = str(self.mvr_uuid)
+        if self.kind != "pipe":
+            out["kind"] = self.kind
+        if abs(self.truss_width - 0.29) > 1e-4 or self.kind in (
+            "truss_box",
+            "truss_tri",
+            "truss_flat",
+            "curved_truss",
+            "ladder",
+        ):
+            out["truss_width"] = float(self.truss_width)
+        if abs(self.truss_height - 0.29) > 1e-4 or self.kind in (
+            "truss_box",
+            "truss_tri",
+            "curved_truss",
+        ):
+            out["truss_height"] = float(self.truss_height)
+        if abs(self.bay_length - 0.50) > 1e-4:
+            out["bay_length"] = float(self.bay_length)
+        if (
+            self.kind in ("curved_pipe", "curved_truss")
+            or abs(self.arc_radius - 2.0) > 1e-4
+        ):
+            out["arc_radius"] = float(self.arc_radius)
+        if (
+            self.kind in ("curved_pipe", "curved_truss")
+            or abs(self.arc_start_deg) > 1e-4
+        ):
+            out["arc_start_deg"] = float(self.arc_start_deg)
+        if (
+            self.kind in ("curved_pipe", "curved_truss")
+            or abs(self.arc_sweep_deg - 180.0) > 1e-4
+        ):
+            out["arc_sweep_deg"] = float(self.arc_sweep_deg)
+        if self.kind in ("ladder", "boom") or self.rung_count != 4:
+            out["rung_count"] = int(self.rung_count)
+        if self.kind in ("ladder", "boom") or abs(self.ladder_height - 2.5) > 1e-4:
+            out["ladder_height"] = float(self.ladder_height)
+        if self.color:
+            out["color"] = str(self.color)
         return out
 
     @classmethod
@@ -445,6 +517,16 @@ class LightingPipe:
             diameter=max(0.02, min(0.4, float(data.get("diameter", 0.05)))),
             layer=str(data.get("layer", "")),
             mvr_uuid=str(data.get("mvr_uuid", "")),
+            kind=str(data.get("kind") or "pipe"),
+            truss_width=float(data.get("truss_width", 0.29)),
+            truss_height=float(data.get("truss_height", 0.29)),
+            bay_length=float(data.get("bay_length", 0.50)),
+            arc_radius=float(data.get("arc_radius", 2.0)),
+            arc_start_deg=float(data.get("arc_start_deg", 0.0)),
+            arc_sweep_deg=float(data.get("arc_sweep_deg", 180.0)),
+            rung_count=int(data.get("rung_count", 4)),
+            ladder_height=float(data.get("ladder_height", 2.5)),
+            color=str(data.get("color") or ""),
         )
 
 

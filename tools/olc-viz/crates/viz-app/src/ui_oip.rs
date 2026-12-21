@@ -630,10 +630,258 @@ impl VizApp {
                                     y2: None,
                                     z2: None,
                                     layer: Some(stored),
+                                    kind: None,
+                                    truss_width: None,
+                                    truss_height: None,
+                                    bay_length: None,
+                                    arc_radius: None,
+                                    arc_start_deg: None,
+                                    arc_sweep_deg: None,
+                                    rung_count: None,
+                                    ladder_height: None,
+                                    color: None,
                                     move_fixtures: false,
                                     commit: true,
                                 });
                             }
+                            ui.end_row();
+
+                            ui.label("Kind:");
+                            let mut next_kind = pipe.kind;
+                            egui::ComboBox::from_id_salt("pipe_oip_kind")
+                                .selected_text(pipe.kind.label())
+                                .width(120.0)
+                                .show_ui(ui, |ui| {
+                                    for k in viz_core::PipeKind::ALL {
+                                        if ui.selectable_label(pipe.kind == k, k.label()).clicked() {
+                                            next_kind = k;
+                                        }
+                                    }
+                                });
+                            if next_kind != pipe.kind {
+                                self.source.send_command(VizCommand::PipeUpdate {
+                                    uid: pipe.uid.clone(),
+                                    name: None,
+                                    x_min: None,
+                                    x_max: None,
+                                    y: None,
+                                    z: None,
+                                    y2: None,
+                                    z2: None,
+                                    layer: None,
+                                    kind: Some(next_kind),
+                                    truss_width: None,
+                                    truss_height: None,
+                                    bay_length: None,
+                                    arc_radius: None,
+                                    arc_start_deg: None,
+                                    arc_sweep_deg: None,
+                                    rung_count: None,
+                                    ladder_height: None,
+                                    color: None,
+                                    move_fixtures: false,
+                                    commit: true,
+                                });
+                            }
+                            ui.end_row();
+
+                            if pipe.is_truss() {
+                                ui.label("Section:");
+                                ui.horizontal(|ui| {
+                                    for (lbl, w) in [("290", 0.29f32), ("300", 0.30), ("400", 0.40)] {
+                                        if ui
+                                            .selectable_label(
+                                                (pipe.truss_width - w).abs() < 0.01,
+                                                lbl,
+                                            )
+                                            .clicked()
+                                        {
+                                            self.source.send_command(VizCommand::PipeUpdate {
+                                                uid: pipe.uid.clone(),
+                                                name: None,
+                                                x_min: None,
+                                                x_max: None,
+                                                y: None,
+                                                z: None,
+                                                y2: None,
+                                                z2: None,
+                                                layer: None,
+                                                kind: None,
+                                                truss_width: Some(w),
+                                                truss_height: Some(w),
+                                                bay_length: None,
+                                                arc_radius: None,
+                                                arc_start_deg: None,
+                                                arc_sweep_deg: None,
+                                                rung_count: None,
+                                                ladder_height: None,
+                                                color: None,
+                                                move_fixtures: false,
+                                                commit: true,
+                                            });
+                                        }
+                                    }
+                                });
+                                ui.end_row();
+                            }
+
+                            if pipe.is_curved() {
+                                let mut r_val = pipe.arc_radius;
+                                let mut a0_val = pipe.arc_start_deg;
+                                let mut sw_val = pipe.arc_sweep_deg;
+                                ui.label("Radius:");
+                                let rr = ui.add(
+                                    egui::DragValue::new(&mut r_val)
+                                        .speed(0.05)
+                                        .range(0.3..=25.0)
+                                        .fixed_decimals(2)
+                                        .suffix(" m"),
+                                );
+                                ui.end_row();
+                                ui.label("Arc (°):");
+                                let mut arc_ch = false;
+                                let mut arc_cm = false;
+                                ui.horizontal(|ui| {
+                                    let r0 = ui.add(
+                                        egui::DragValue::new(&mut a0_val)
+                                            .speed(1.0)
+                                            .range(-180.0..=180.0)
+                                            .fixed_decimals(0)
+                                            .prefix("Start "),
+                                    );
+                                    let r1 = ui.add(
+                                        egui::DragValue::new(&mut sw_val)
+                                            .speed(1.0)
+                                            .range(-360.0..=360.0)
+                                            .fixed_decimals(0)
+                                            .prefix("Swp "),
+                                    );
+                                    if r0.changed() || r1.changed() {
+                                        arc_ch = true;
+                                    }
+                                    if r0.drag_stopped() || r0.lost_focus() || r1.drag_stopped() || r1.lost_focus() {
+                                        arc_cm = true;
+                                    }
+                                });
+                                if rr.changed() || arc_ch || rr.drag_stopped() || rr.lost_focus() || arc_cm {
+                                    let cm = rr.drag_stopped() || rr.lost_focus() || arc_cm;
+                                    self.send_throttled(
+                                        VizCommand::PipeUpdate {
+                                            uid: pipe.uid.clone(),
+                                            name: None,
+                                            x_min: None,
+                                            x_max: None,
+                                            y: None,
+                                            z: None,
+                                            y2: None,
+                                            z2: None,
+                                            layer: None,
+                                            kind: None,
+                                            truss_width: None,
+                                            truss_height: None,
+                                            bay_length: None,
+                                            arc_radius: Some(r_val),
+                                            arc_start_deg: Some(a0_val),
+                                            arc_sweep_deg: Some(sw_val),
+                                            rung_count: None,
+                                            ladder_height: None,
+                                            color: None,
+                                            move_fixtures: false,
+                                            commit: cm,
+                                        },
+                                        cm,
+                                    );
+                                }
+                                ui.end_row();
+                            }
+
+                            if pipe.is_vertical_rig() {
+                                let mut lh = pipe.ladder_height;
+                                let mut rc = pipe.rung_count;
+                                ui.label("Height/Rungs:");
+                                ui.horizontal(|ui| {
+                                    let r_h = ui.add(
+                                        egui::DragValue::new(&mut lh)
+                                            .speed(0.1)
+                                            .range(0.5..=10.0)
+                                            .fixed_decimals(1)
+                                            .suffix(" m"),
+                                    );
+                                    let r_n = ui.add(
+                                        egui::DragValue::new(&mut rc)
+                                            .speed(0.1)
+                                            .range(1..=16)
+                                            .suffix(" r"),
+                                    );
+                                    if r_h.changed() || r_n.changed() || r_h.drag_stopped() || r_n.drag_stopped() {
+                                        let cm = r_h.drag_stopped() || r_n.drag_stopped();
+                                        self.send_throttled(
+                                            VizCommand::PipeUpdate {
+                                                uid: pipe.uid.clone(),
+                                                name: None,
+                                                x_min: None,
+                                                x_max: None,
+                                                y: None,
+                                                z: None,
+                                                y2: None,
+                                                z2: None,
+                                                layer: None,
+                                                kind: None,
+                                                truss_width: None,
+                                                truss_height: None,
+                                                bay_length: None,
+                                                arc_radius: None,
+                                                arc_start_deg: None,
+                                                arc_sweep_deg: None,
+                                                rung_count: Some(rc),
+                                                ladder_height: Some(lh),
+                                                color: None,
+                                                move_fixtures: false,
+                                                commit: cm,
+                                            },
+                                            cm,
+                                        );
+                                    }
+                                });
+                                ui.end_row();
+                            }
+
+                            ui.label("Finish:");
+                            ui.horizontal(|ui| {
+                                let is_blk = pipe.color == "#1c1d22";
+                                let mut set_col: Option<&str> = None;
+                                if ui.selectable_label(!is_blk, "Alu").clicked() && is_blk {
+                                    set_col = Some("");
+                                }
+                                if ui.selectable_label(is_blk, "Black").clicked() && !is_blk {
+                                    set_col = Some("#1c1d22");
+                                }
+                                if let Some(col_s) = set_col {
+                                    self.source.send_command(VizCommand::PipeUpdate {
+                                        uid: pipe.uid.clone(),
+                                        name: None,
+                                        x_min: None,
+                                        x_max: None,
+                                        y: None,
+                                        z: None,
+                                        y2: None,
+                                        z2: None,
+                                        layer: None,
+                                        kind: None,
+                                        truss_width: None,
+                                        truss_height: None,
+                                        bay_length: None,
+                                        arc_radius: None,
+                                        arc_start_deg: None,
+                                        arc_sweep_deg: None,
+                                        rung_count: None,
+                                        ladder_height: None,
+                                        color: Some(col_s.to_string()),
+                                        move_fixtures: false,
+                                        commit: true,
+                                    });
+                                }
+                            });
                             ui.end_row();
                         });
                     ui.checkbox(&mut self.pipe_move_fixtures, "Move rigged fixtures");
@@ -682,6 +930,16 @@ impl VizApp {
                                 y2: Some(p1[1]),
                                 z2: Some(p1[2]),
                                 layer: None,
+                                kind: None,
+                                truss_width: None,
+                                truss_height: None,
+                                bay_length: None,
+                                arc_radius: None,
+                                arc_start_deg: None,
+                                arc_sweep_deg: None,
+                                rung_count: None,
+                                ladder_height: None,
+                                color: None,
                                 move_fixtures: self.pipe_move_fixtures,
                                 commit,
                             },

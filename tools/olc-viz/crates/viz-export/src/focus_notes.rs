@@ -1559,6 +1559,7 @@ mod tests {
                 z2: None,
                 diameter: 0.05,
                 layer: String::new(),
+                ..Default::default()
             }],
             focus_points: vec![FocusPoint {
                 uid: "fp-center".into(),

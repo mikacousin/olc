@@ -1527,35 +1527,253 @@ fn draw_plan_sheet<C: VectorCanvas>(
             if !layer_is_printable(ep.effective_layer()) {
                 continue;
             }
-            let p0 = ep.p0();
-            let p1 = ep.p1();
-            let (x0, y0) = to_mm(opts.projection.project(p0));
-            let (x1, y1) = to_mm(opts.projection.project(p1));
-            let dx = x1 - x0;
-            let dy = y1 - y0;
-            let seg_len = dx.hypot(dy);
-            if seg_len < 0.8 {
-                // Pipe viewed end-on: draw small circle
-                canvas.circle(x0, y0, 1.0, None, Some(("#3c424e", 0.45)), false);
+            let stroke_col = if ep.color == "#1c1d22" {
+                "#1c1d22"
             } else {
-                let nx = -dy / seg_len * 0.5;
-                let ny = dx / seg_len * 0.5;
-                canvas.line(x0 + nx, y0 + ny, x1 + nx, y1 + ny, "#3c424e", 0.45, false);
-                canvas.line(x0 - nx, y0 - ny, x1 - nx, y1 - ny, "#3c424e", 0.45, false);
-                let lbl = if ep.name.is_empty() {
-                    format!("Z={:.1}m", ep.z)
-                } else {
-                    format!("{} · Z={:.1}m", ep.name, ep.z)
-                };
-                canvas.text(
-                    x1 + 1.5,
-                    y1 + 0.8,
-                    &lbl,
-                    FontKind::Mono,
-                    2.4,
-                    TextAlign::Start,
-                    "#5a5f69",
-                );
+                "#3c424e"
+            };
+            match ep.kind {
+                viz_core::PipeKind::CurvedPipe | viz_core::PipeKind::CurvedTruss => {
+                    let is_truss = ep.kind == viz_core::PipeKind::CurvedTruss;
+                    let sweep_rad = ep.arc_sweep_deg.abs().to_radians();
+                    let arc_len = ep.arc_radius.max(0.3) * sweep_rad;
+                    let segs = ((arc_len / ep.bay_length.max(0.2)).round() as usize).clamp(12, 64);
+                    let pts = ep.sample_arc_points(segs, 0.0);
+                    let [cx, cy, _] = ep.arc_center();
+                    let half_w_m = if opts.projection == PlanProjection::Top {
+                        (ep.truss_width * 0.5).max(0.08)
+                    } else {
+                        (ep.truss_height * 0.5).max(0.08)
+                    };
+                    if is_truss && opts.projection == PlanProjection::Top {
+                        let inner: Vec<(f32, f32)> = pts
+                            .iter()
+                            .map(|p| {
+                                let dx = p[0] - cx;
+                                let dy = p[1] - cy;
+                                let r = dx.hypot(dy).max(1e-4);
+                                let ri = (r - half_w_m).max(0.05);
+                                to_mm([cx + dx / r * ri, cy + dy / r * ri])
+                            })
+                            .collect();
+                        let outer: Vec<(f32, f32)> = pts
+                            .iter()
+                            .map(|p| {
+                                let dx = p[0] - cx;
+                                let dy = p[1] - cy;
+                                let r = dx.hypot(dy).max(1e-4);
+                                let ro = r + half_w_m;
+                                to_mm([cx + dx / r * ro, cy + dy / r * ro])
+                            })
+                            .collect();
+                        for i in 0..pts.len().saturating_sub(1) {
+                            canvas.line(inner[i].0, inner[i].1, inner[i + 1].0, inner[i + 1].1, stroke_col, 0.42, false);
+                            canvas.line(outer[i].0, outer[i].1, outer[i + 1].0, outer[i + 1].1, stroke_col, 0.42, false);
+                            canvas.line(inner[i].0, inner[i].1, outer[i].0, outer[i].1, stroke_col, 0.22, false);
+                            if i % 2 == 0 {
+                                canvas.line(inner[i].0, inner[i].1, outer[i + 1].0, outer[i + 1].1, stroke_col, 0.22, false);
+                            } else {
+                                canvas.line(outer[i].0, outer[i].1, inner[i + 1].0, inner[i + 1].1, stroke_col, 0.22, false);
+                            }
+                        }
+                        if let (Some(il), Some(ol)) = (inner.last(), outer.last()) {
+                            canvas.line(il.0, il.1, ol.0, ol.1, stroke_col, 0.22, false);
+                        }
+                    } else {
+                        let mm_pts: Vec<(f32, f32)> = pts
+                            .iter()
+                            .map(|p| to_mm(opts.projection.project(*p)))
+                            .collect();
+                        let off = if is_truss {
+                            (half_w_m * mm_per_m).max(0.7)
+                        } else {
+                            0.4
+                        };
+                        for pair in mm_pts.windows(2) {
+                            let dx = pair[1].0 - pair[0].0;
+                            let dy = pair[1].1 - pair[0].1;
+                            let l = dx.hypot(dy);
+                            if l > 0.05 {
+                                let nx = -dy / l * off;
+                                let ny = dx / l * off;
+                                canvas.line(pair[0].0 + nx, pair[0].1 + ny, pair[1].0 + nx, pair[1].1 + ny, stroke_col, 0.4, false);
+                                canvas.line(pair[0].0 - nx, pair[0].1 - ny, pair[1].0 - nx, pair[1].1 - ny, stroke_col, 0.4, false);
+                            }
+                        }
+                    }
+                    if opts.projection == PlanProjection::Top {
+                        let (mcx, mcy) = to_mm([cx, cy]);
+                        canvas.line(mcx - 1.2, mcy, mcx + 1.2, mcy, "#64748b", 0.25, false);
+                        canvas.line(mcx, mcy - 1.2, mcx, mcy + 1.2, "#64748b", 0.25, false);
+                    }
+                    if let Some(last) = pts.last() {
+                        let (lx, ly) = to_mm(opts.projection.project(*last));
+                        let name_part = if ep.name.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{} · ", ep.name)
+                        };
+                        let lbl = format!(
+                            "{name_part}Ø{:.1}m · {:.0}° · Z={:.1}m",
+                            ep.arc_radius * 2.0,
+                            ep.arc_sweep_deg.abs(),
+                            ep.z
+                        );
+                        canvas.text(lx + 1.5, ly + 0.8, &lbl, FontKind::Mono, 2.3, TextAlign::Start, "#5a5f69");
+                    }
+                }
+                viz_core::PipeKind::Ladder | viz_core::PipeKind::Boom => {
+                    let is_boom = ep.kind == viz_core::PipeKind::Boom;
+                    let rung_zs = ep.ladder_rung_z_levels();
+                    let half_w_m = (ep.truss_width * 0.5).max(0.18);
+                    let half_w_mm = (half_w_m * mm_per_m).max(1.4);
+                    if opts.projection == PlanProjection::Top {
+                        let (px, py) = to_mm([ep.x_min, ep.y]);
+                        canvas.circle(px, py, 1.1, None, Some((stroke_col, 0.45)), false);
+                        canvas.line(px - half_w_mm, py, px + half_w_mm, py, stroke_col, 0.4, false);
+                        if is_boom {
+                            canvas.polygon(
+                                &[
+                                    (px - 1.6, py - 1.6),
+                                    (px + 1.6, py - 1.6),
+                                    (px + 1.6, py + 1.6),
+                                    (px - 1.6, py + 1.6),
+                                ],
+                                None,
+                                Some((stroke_col, 0.3)),
+                                false,
+                            );
+                        }
+                        let lbl = if ep.name.is_empty() {
+                            format!("{} H={:.1}m", ep.kind.short_badge(), ep.ladder_height)
+                        } else {
+                            format!("{} · H={:.1}m", ep.name, ep.ladder_height)
+                        };
+                        canvas.text(px + half_w_mm + 1.2, py + 0.8, &lbl, FontKind::Mono, 2.3, TextAlign::Start, "#5a5f69");
+                    } else {
+                        let h = ep.ladder_height.clamp(0.3, 12.0);
+                        let (z_bot, z_top) = if is_boom {
+                            (0.0_f32, h)
+                        } else {
+                            ((ep.z - h).max(0.0), ep.z)
+                        };
+                        let (bx, by) = to_mm(opts.projection.project([ep.x_min, ep.y, z_bot]));
+                        let (tx, ty) = to_mm(opts.projection.project([ep.x_min, ep.y, z_top]));
+                        if is_boom {
+                            canvas.line(bx, by, tx, ty, stroke_col, 0.65, false);
+                            canvas.line(bx - half_w_mm, by, bx + half_w_mm, by, stroke_col, 0.55, false);
+                        } else {
+                            canvas.line(bx - half_w_mm, by, tx - half_w_mm, ty, stroke_col, 0.45, false);
+                            canvas.line(bx + half_w_mm, by, tx + half_w_mm, ty, stroke_col, 0.45, false);
+                        }
+                        for rz in &rung_zs {
+                            let (rx, ry) = to_mm(opts.projection.project([ep.x_min, ep.y, *rz]));
+                            canvas.line(rx - half_w_mm, ry, rx + half_w_mm, ry, stroke_col, 0.35, false);
+                        }
+                        let lbl = if ep.name.is_empty() {
+                            format!("{} H={:.1}m", ep.kind.short_badge(), h)
+                        } else {
+                            format!("{} · H={:.1}m", ep.name, h)
+                        };
+                        canvas.text(tx + half_w_mm + 1.2, ty + 0.8, &lbl, FontKind::Mono, 2.3, TextAlign::Start, "#5a5f69");
+                    }
+                }
+                viz_core::PipeKind::TrussBox
+                | viz_core::PipeKind::TrussTri
+                | viz_core::PipeKind::TrussFlat => {
+                    let p0 = ep.p0();
+                    let p1 = ep.p1();
+                    let (x0, y0) = to_mm(opts.projection.project(p0));
+                    let (x1, y1) = to_mm(opts.projection.project(p1));
+                    let dx = x1 - x0;
+                    let dy = y1 - y0;
+                    let seg_len = dx.hypot(dy);
+                    let half_w_m = if opts.projection == PlanProjection::Top {
+                        (ep.truss_width * 0.5).max(0.08)
+                    } else {
+                        (ep.truss_height * 0.5).max(0.08)
+                    };
+                    let half_w_mm = (half_w_m * mm_per_m).max(0.9);
+                    if seg_len < 0.8 {
+                        canvas.polygon(
+                            &[
+                                (x0 - half_w_mm, y0 - half_w_mm),
+                                (x0 + half_w_mm, y0 - half_w_mm),
+                                (x0 + half_w_mm, y0 + half_w_mm),
+                                (x0 - half_w_mm, y0 + half_w_mm),
+                            ],
+                            None,
+                            Some((stroke_col, 0.45)),
+                            false,
+                        );
+                    } else {
+                        let nx = -dy / seg_len * half_w_mm;
+                        let ny = dx / seg_len * half_w_mm;
+                        canvas.line(x0 + nx, y0 + ny, x1 + nx, y1 + ny, stroke_col, 0.45, false);
+                        canvas.line(x0 - nx, y0 - ny, x1 - nx, y1 - ny, stroke_col, 0.45, false);
+                        if ep.kind == viz_core::PipeKind::TrussTri {
+                            canvas.line(x0, y0, x1, y1, stroke_col, 0.25, true);
+                        }
+                        let world_len = ((p1[0] - p0[0]).powi(2)
+                            + (p1[1] - p0[1]).powi(2)
+                            + (p1[2] - p0[2]).powi(2))
+                        .sqrt();
+                        let bays = ((world_len / ep.bay_length.max(0.15)).round() as usize).clamp(2, 60);
+                        for i in 0..bays {
+                            let t0 = i as f32 / bays as f32;
+                            let t1 = (i + 1) as f32 / bays as f32;
+                            let ax = x0 + dx * t0;
+                            let ay = y0 + dy * t0;
+                            let bx = x0 + dx * t1;
+                            let by = y0 + dy * t1;
+                            canvas.line(ax + nx, ay + ny, ax - nx, ay - ny, stroke_col, 0.22, false);
+                            if i % 2 == 0 {
+                                canvas.line(ax + nx, ay + ny, bx - nx, by - ny, stroke_col, 0.22, false);
+                            } else {
+                                canvas.line(ax - nx, ay - ny, bx + nx, by + ny, stroke_col, 0.22, false);
+                            }
+                        }
+                        canvas.line(x1 + nx, y1 + ny, x1 - nx, y1 - ny, stroke_col, 0.22, false);
+                        let lbl = if ep.name.is_empty() {
+                            format!("{} · Z={:.1}m", ep.kind.short_badge(), ep.z)
+                        } else {
+                            format!("{} · Z={:.1}m", ep.name, ep.z)
+                        };
+                        canvas.text(x1 + 1.5, y1 + 0.8, &lbl, FontKind::Mono, 2.4, TextAlign::Start, "#5a5f69");
+                    }
+                }
+                viz_core::PipeKind::Pipe => {
+                    let p0 = ep.p0();
+                    let p1 = ep.p1();
+                    let (x0, y0) = to_mm(opts.projection.project(p0));
+                    let (x1, y1) = to_mm(opts.projection.project(p1));
+                    let dx = x1 - x0;
+                    let dy = y1 - y0;
+                    let seg_len = dx.hypot(dy);
+                    if seg_len < 0.8 {
+                        // Pipe viewed end-on: draw small circle
+                        canvas.circle(x0, y0, 1.0, None, Some((stroke_col, 0.45)), false);
+                    } else {
+                        let nx = -dy / seg_len * 0.5;
+                        let ny = dx / seg_len * 0.5;
+                        canvas.line(x0 + nx, y0 + ny, x1 + nx, y1 + ny, stroke_col, 0.45, false);
+                        canvas.line(x0 - nx, y0 - ny, x1 - nx, y1 - ny, stroke_col, 0.45, false);
+                        let lbl = if ep.name.is_empty() {
+                            format!("Z={:.1}m", ep.z)
+                        } else {
+                            format!("{} · Z={:.1}m", ep.name, ep.z)
+                        };
+                        canvas.text(
+                            x1 + 1.5,
+                            y1 + 0.8,
+                            &lbl,
+                            FontKind::Mono,
+                            2.4,
+                            TextAlign::Start,
+                            "#5a5f69",
+                        );
+                    }
+                }
             }
         }
         if matches!(opts.projection, PlanProjection::Top | PlanProjection::Front)
@@ -3301,5 +3519,70 @@ mod tests {
         patch.layers.push(hidden);
         let svg_hid = render_plan_svg(&patch, &[], &opts);
         assert!(!svg_hid.contains("H=+0.40m"));
+    }
+
+    #[test]
+    fn rigging_truss_cerce_ladder_svg_export() {
+        let mut patch = sample_patch();
+        patch.pipes.push(viz_core::LightingPipe {
+            uid: "tr1".into(),
+            name: "Pont Face".into(),
+            x_min: -4.0,
+            x_max: 4.0,
+            y: 2.0,
+            z: 6.5,
+            kind: viz_core::PipeKind::TrussBox,
+            truss_width: 0.30,
+            truss_height: 0.30,
+            bay_length: 0.50,
+            ..Default::default()
+        });
+        patch.pipes.push(viz_core::LightingPipe {
+            uid: "cr1".into(),
+            name: "Cerce".into(),
+            x_min: 0.0,
+            x_max: 0.0,
+            y: 0.0,
+            z: 7.0,
+            kind: viz_core::PipeKind::CurvedPipe,
+            arc_radius: 2.5,
+            arc_start_deg: 0.0,
+            arc_sweep_deg: 360.0,
+            ..Default::default()
+        });
+        patch.pipes.push(viz_core::LightingPipe {
+            uid: "ld1".into(),
+            name: "Echelle Cour".into(),
+            x_min: 5.0,
+            x_max: 5.0,
+            y: -1.0,
+            z: 6.0,
+            kind: viz_core::PipeKind::Ladder,
+            ladder_height: 3.0,
+            rung_count: 4,
+            ..Default::default()
+        });
+
+        let svg_top = render_plan_svg(
+            &patch,
+            &[],
+            &ExportOptions {
+                projection: PlanProjection::Top,
+                ..Default::default()
+            },
+        );
+        assert!(svg_top.contains("Pont Face · Z=6.5m"));
+        assert!(svg_top.contains("Cerce · Ø5.0m · 360° · Z=7.0m"));
+        assert!(svg_top.contains("Echelle Cour · H=3.0m"));
+
+        let svg_front = render_plan_svg(
+            &patch,
+            &[],
+            &ExportOptions {
+                projection: PlanProjection::Front,
+                ..Default::default()
+            },
+        );
+        assert!(svg_front.contains("Echelle Cour · H=3.0m"));
     }
 }

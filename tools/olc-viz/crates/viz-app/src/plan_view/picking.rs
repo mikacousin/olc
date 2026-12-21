@@ -22,6 +22,35 @@ pub(super) fn pick_explicit_pipe_at(
     proj: PlanProjection,
 ) -> Option<(usize, PipeDragHandle)> {
     for (idx, pipe) in pipes.iter().enumerate() {
+        if pipe.is_curved() {
+            let pts: Vec<egui::Pos2> = pipe
+                .sample_arc_points(24, 0.0)
+                .iter()
+                .map(|&p| camera.world_to_screen(proj.project(p), rect))
+                .collect();
+            let center_sp = camera.world_to_screen(proj.project(pipe.arc_center()), rect);
+            if pos.distance(center_sp) <= 10.0 {
+                return Some((idx, PipeDragHandle::Body));
+            }
+            for w in pts.windows(2) {
+                if dist_point_to_segment(pos, w[0], w[1]) <= 12.0 {
+                    return Some((idx, PipeDragHandle::Body));
+                }
+            }
+            continue;
+        }
+        if pipe.is_vertical_rig() {
+            let c = if pipe.kind == viz_core::PipeKind::Boom {
+                [pipe.x_min, pipe.y, pipe.ladder_height * 0.5]
+            } else {
+                [0.5 * (pipe.x_min + pipe.x_max), pipe.y, pipe.z - pipe.ladder_height * 0.5]
+            };
+            let sp = camera.world_to_screen(proj.project(c), rect);
+            if pos.distance(sp) <= 14.0 {
+                return Some((idx, PipeDragHandle::Body));
+            }
+            continue;
+        }
         let p0 = camera.world_to_screen(proj.project(pipe.p0()), rect);
         let p1 = camera.world_to_screen(proj.project(pipe.p1()), rect);
         let seg_px = p0.distance(p1);
@@ -37,7 +66,8 @@ pub(super) fn pick_explicit_pipe_at(
         if pos.distance(p1) <= 12.0 {
             return Some((idx, PipeDragHandle::RightEnd));
         }
-        if dist_point_to_segment(pos, p0, p1) <= 11.0 {
+        let tol = if pipe.is_truss() { 15.0 } else { 11.0 };
+        if dist_point_to_segment(pos, p0, p1) <= tol {
             return Some((idx, PipeDragHandle::Body));
         }
     }

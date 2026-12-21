@@ -1238,21 +1238,62 @@ pub fn show_plan_2d(
                     if let Some(pos) = response.interact_pointer_pos() {
                         let snapped = resolve_point(camera, pos);
                         let world_pos = proj.unproject(snapped, [0.0, 0.0, state.insert_height_z]);
-                        let use_fixed = state.pipe_insert_mode == PipeInsertMode::Fixed;
-                        if use_fixed {
-                            let (p0, p1) = compute_pipe_fixed(
-                                world_pos,
-                                state.pipe_insert_length,
-                                state.pipe_insert_angle_deg,
-                            );
-                            action = Some(PlanAction::InsertPipe { p0, p1 });
+                        let k = state.pipe_insert_kind;
+                        let is_single_click = matches!(
+                            k,
+                            viz_core::PipeKind::CurvedPipe
+                                | viz_core::PipeKind::CurvedTruss
+                                | viz_core::PipeKind::Ladder
+                                | viz_core::PipeKind::Boom
+                        ) || state.pipe_insert_mode == PipeInsertMode::Fixed;
+                        if is_single_click {
+                            let (p0, p1) = match k {
+                                viz_core::PipeKind::CurvedPipe
+                                | viz_core::PipeKind::CurvedTruss
+                                | viz_core::PipeKind::Boom => (world_pos, world_pos),
+                                viz_core::PipeKind::Ladder => {
+                                    let hw = state.pipe_truss_width.max(0.4) * 0.5;
+                                    (
+                                        [world_pos[0] - hw, world_pos[1], world_pos[2]],
+                                        [world_pos[0] + hw, world_pos[1], world_pos[2]],
+                                    )
+                                }
+                                _ => compute_pipe_fixed(
+                                    world_pos,
+                                    state.pipe_insert_length,
+                                    state.pipe_insert_angle_deg,
+                                ),
+                            };
+                            action = Some(PlanAction::InsertPipe {
+                                p0,
+                                p1,
+                                kind: k,
+                                truss_width: state.pipe_truss_width,
+                                arc_radius: state.pipe_arc_radius,
+                                arc_start_deg: state.pipe_arc_start_deg,
+                                arc_sweep_deg: state.pipe_arc_sweep_deg,
+                                ladder_height: state.pipe_ladder_height,
+                                rung_count: state.pipe_rung_count,
+                                color: state.pipe_color.clone(),
+                            });
                         } else if let Some(anchor) = state.pipe_insert_anchor.take() {
                             let (p0, p1) = compute_pipe_span(
                                 anchor,
                                 world_pos,
                                 shift_held && proj == PlanProjection::Top,
                             );
-                            action = Some(PlanAction::InsertPipe { p0, p1 });
+                            action = Some(PlanAction::InsertPipe {
+                                p0,
+                                p1,
+                                kind: k,
+                                truss_width: state.pipe_truss_width,
+                                arc_radius: state.pipe_arc_radius,
+                                arc_start_deg: state.pipe_arc_start_deg,
+                                arc_sweep_deg: state.pipe_arc_sweep_deg,
+                                ladder_height: state.pipe_ladder_height,
+                                rung_count: state.pipe_rung_count,
+                                color: state.pipe_color.clone(),
+                            });
                         } else {
                             state.pipe_insert_anchor = Some(world_pos);
                         }

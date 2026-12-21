@@ -460,6 +460,14 @@ pub struct PlanInteractionState {
     pub pipe_insert_length: f32,
     pub pipe_insert_angle_deg: f32,
     pub pipe_insert_anchor: Option<[f32; 3]>,
+    pub pipe_insert_kind: viz_core::PipeKind,
+    pub pipe_truss_width: f32,
+    pub pipe_arc_radius: f32,
+    pub pipe_arc_start_deg: f32,
+    pub pipe_arc_sweep_deg: f32,
+    pub pipe_ladder_height: f32,
+    pub pipe_rung_count: u32,
+    pub pipe_color: String,
     pub drapery_insert_kind: viz_core::DraperyKind,
     pub drapery_insert_mode: PipeInsertMode,
     pub drapery_insert_length: f32,
@@ -598,6 +606,14 @@ impl Default for PlanInteractionState {
             pipe_insert_length: 10.0,
             pipe_insert_angle_deg: 0.0,
             pipe_insert_anchor: None,
+            pipe_insert_kind: viz_core::PipeKind::Pipe,
+            pipe_truss_width: 0.29,
+            pipe_arc_radius: 2.0,
+            pipe_arc_start_deg: 0.0,
+            pipe_arc_sweep_deg: 180.0,
+            pipe_ladder_height: 2.5,
+            pipe_rung_count: 4,
+            pipe_color: String::new(),
             drapery_insert_kind: viz_core::DraperyKind::Leg,
             drapery_insert_mode: PipeInsertMode::Fixed,
             drapery_insert_length: 2.0,
@@ -668,6 +684,14 @@ pub enum PlanAction {
     InsertPipe {
         p0: [f32; 3],
         p1: [f32; 3],
+        kind: viz_core::PipeKind,
+        truss_width: f32,
+        arc_radius: f32,
+        arc_start_deg: f32,
+        arc_sweep_deg: f32,
+        ladder_height: f32,
+        rung_count: u32,
+        color: String,
     },
     InsertDrapery {
         x1: f32,
@@ -1052,6 +1076,7 @@ mod tests {
             z2: None,
             diameter: 0.05,
             layer: String::new(),
+            ..Default::default()
         });
         // Same patch.version hits cache; incrementing patch.version invalidates it
         assert_eq!(st.uncovered_auto_pipes_cached(&patch).len(), 1);
