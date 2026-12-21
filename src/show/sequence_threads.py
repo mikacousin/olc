@@ -811,7 +811,7 @@ def _interpolate_device_states(  # pylint: disable=too-many-locals, too-many-arg
                 explicit_families is not None and family in explicit_families
             )
             if (
-                not is_explicit_family
+                not has_per_dev_factor
                 and mib_factors is not None
                 and dev_id in mib_factors
                 and (
@@ -819,7 +819,8 @@ def _interpolate_device_states(  # pylint: disable=too-many-locals, too-many-arg
                     or param_name in mib_parameters.get(dev_id, set())
                 )
             ):
-                param_alpha = max(0.0, min(1.0, mib_factors[dev_id]))
+                if not is_explicit_family or mib_factors[dev_id] <= 0.0:
+                    param_alpha = max(0.0, min(1.0, mib_factors[dev_id]))
 
             if p_lower in _COLOR_PARAM_NAMES:
                 touched_color = True
@@ -1146,13 +1147,17 @@ class ThreadGo(threading.Thread):
                 * 1000.0,
             )
             for dev_id, mib_params in resolved.mib_parameters.items():
-                has_non_explicit_mib = any(
-                    not step.has_explicit_family_timing(get_parameter_family(p))
-                    for p in mib_params
-                )
-                if has_non_explicit_mib and self._was_device_lit(dev_id):
+                if mib_params and self._was_device_lit(dev_id):
                     t_dark_ms = self._get_device_dark_time_ms(step, dev_id)
-                    self.total_time = max(self.total_time, t_dark_ms + mib_dur_ms)
+                    max_param_mib_ms = mib_dur_ms
+                    for p in mib_params:
+                        fam = get_parameter_family(p)
+                        if step.has_explicit_family_timing(fam):
+                            fam_s = float(getattr(step, f"effective_time_{fam}", 0.0))
+                            max_param_mib_ms = max(
+                                max_param_mib_ms, max(0.0, fam_s * 1000.0)
+                            )
+                    self.total_time = max(self.total_time, t_dark_ms + max_param_mib_ms)
 
             fade_s = (
                 self.override_time
@@ -1469,11 +1474,7 @@ class ThreadGo(threading.Thread):
         )
 
         for dev_id, mib_params in resolved.mib_parameters.items():
-            has_non_explicit = any(
-                not step.has_explicit_family_timing(get_parameter_family(p))
-                for p in mib_params
-            )
-            if not has_non_explicit:
+            if not mib_params:
                 continue
             if self._was_device_lit(dev_id):
                 t_dark_ms = self._get_device_dark_time_ms(step, dev_id)
@@ -1483,6 +1484,22 @@ class ThreadGo(threading.Thread):
                     factor = 1.0
                 else:
                     factor = max(0.0, min(1.0, (i - t_dark_ms) / mib_dur_ms))
+                for p in mib_params:
+                    fam = get_parameter_family(p)
+                    if self.override_time is None and step.has_explicit_family_timing(
+                        fam
+                    ):
+                        fam_dur_ms = max(
+                            0.0,
+                            float(getattr(step, f"effective_time_{fam}", 0.0)) * 1000.0,
+                        )
+                        if i < t_dark_ms:
+                            p_factor = 0.0
+                        elif fam_dur_ms <= 0:
+                            p_factor = 1.0
+                        else:
+                            p_factor = max(0.0, min(1.0, (i - t_dark_ms) / fam_dur_ms))
+                        per_device_param_factors[(dev_id, str(p).lower())] = p_factor
             else:
                 factor = ltp_factor
             mib_factors[dev_id] = factor

@@ -771,3 +771,71 @@ def test_is_assert_forces_ltp_reapplication() -> None:
     assert 1 in changed_assert
     assert not app.live_state.is_param_manual(1, "pan")
     app.emit.assert_any_call("device.parameters_changed", [1])
+
+
+def test_mib_waits_for_dark_even_with_explicit_ifcb_family_times() -> None:
+    """MIB parameters must wait for dark even if pos/col/beam times are explicit."""
+    import typing
+    from types import SimpleNamespace
+
+    import numpy as np
+    import pytest
+
+    from olc.show.sequence_threads import ThreadGo
+
+    patch = PatchManager()
+    patch.patch_device(1, create_moving_head_definition(), universe=1, address=1)
+
+    step = Step(
+        sequence=1,
+        cue=Cue(1, 107.0, {1: 0.0}),
+        time_in=40.0,
+        time_out=40.0,
+        time_position=2.0,
+        time_color=2.0,
+        time_beam=2.0,
+    )
+    seq = create_mock_sequence()
+    seq.lightshow = typing.cast("typing.Any", SimpleNamespace(patch=patch))
+    seq.mib_enabled = True
+    seq.mib_fade_time = 2.0
+
+    resolved = SimpleNamespace(
+        channels=np.zeros(10, dtype=np.float64),
+        device_values={1: {"pan": 20.0, "color": "#22a0ff", "zoom": 21.0}},
+        mib_parameters={1: {"pan", "color", "zoom", "gobo_select_2"}},
+    )
+
+    lc = ThreadGo.__new__(ThreadGo)
+    lc.sequence = seq
+    lc.override_time = None
+    lc.wait = 0.0
+    lc.old_channels_levels = np.array([0.2] + [0.0] * 9, dtype=np.float64)
+    lc.old_device_states = {1: {"intensity": 0.2}}
+
+    # While fixture is still fading out (t=1s and t=20s), all MIB factors are 0.0
+    for elapsed_ms in (1000.0, 20000.0):
+        _ltp, mib_f, _i_out, _i_in, _fam, _exp, per_dev = lc._compute_device_factors_go(
+            elapsed_ms, step, resolved
+        )
+        assert mib_f[1] == pytest.approx(0.0)
+        assert per_dev[(1, "pan")] == pytest.approx(0.0)
+        assert per_dev[(1, "color")] == pytest.approx(0.0)
+        assert per_dev[(1, "zoom")] == pytest.approx(0.0)
+        assert per_dev[(1, "gobo_select_2")] == pytest.approx(0.0)
+
+    # At t=41s (1s after reaching dark at 40s), 2s family mark fade is at 50%
+    _ltp, mib_f, _i_out, _i_in, _fam, _exp, per_dev = lc._compute_device_factors_go(
+        41000.0, step, resolved
+    )
+    assert mib_f[1] == pytest.approx(0.5)
+    assert per_dev[(1, "pan")] == pytest.approx(0.5)
+    assert per_dev[(1, "color")] == pytest.approx(0.5)
+    assert per_dev[(1, "zoom")] == pytest.approx(0.5)
+
+    # At t=42s, MIB completes
+    _ltp, mib_f, _i_out, _i_in, _fam, _exp, per_dev = lc._compute_device_factors_go(
+        42000.0, step, resolved
+    )
+    assert mib_f[1] == pytest.approx(1.0)
+    assert per_dev[(1, "pan")] == pytest.approx(1.0)
