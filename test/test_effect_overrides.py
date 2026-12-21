@@ -320,3 +320,80 @@ def test_split_cue_timing_stops_effect_over_up_time() -> None:
     assert len(instances) == 1
     assert instances[0].fade_duration == pytest.approx(25.0)
     assert instances[0].remove_on_fade_end is True
+
+
+def test_interpolate_device_states_preserves_active_zoom_effect() -> None:
+    """Cue transitions must not overwrite device params modulated by active effects."""
+    from olc.show.sequence_threads import _interpolate_device_states
+
+    eff = EffectDefinition(
+        number=5.0,
+        cycle_time=4.0,
+        layers=[
+            EffectLayer(
+                parameter="zoom",
+                waveform=WaveformType.SINE,
+                mode=EffectMode.RELATIVE,
+                size=15.0,
+            )
+        ],
+    )
+    effects = EffectManager()
+    effects.add(eff)
+
+    class _FakeZoomDev:
+        def __init__(self, fid: int, zoom: float) -> None:
+            self.fixture_id = fid
+            self.zoom_degrees = zoom
+            self.zoom_writes: list[float] = []
+
+        def get_channel(self, ctype: ChannelType) -> object | None:
+            if ctype == ChannelType.ZOOM:
+                return object()
+            return None
+
+        def set_zoom_degrees(self, val: float) -> None:
+            self.zoom_degrees = float(val)
+            self.zoom_writes.append(float(val))
+
+        def apply_device_parameter(self, param: str, val: float) -> None:
+            if param == "zoom":
+                self.set_zoom_degrees(val)
+
+    dev = _FakeZoomDev(1, 37.7)
+    patch = SimpleNamespace(
+        devices={1: dev},
+        get_device=lambda ch: dev if ch == 1 else None,
+    )
+    show = SimpleNamespace(effects=effects, patch=patch)
+    eng = EffectsEngine(lightshow=typing.cast("typing.Any", show))
+
+    # Start zoom effect at quarter cycle (sine(0.25) = +1.0 -> zoom = 37.7 + 15 = 52.7)
+    eng.start_effect(5.0, [1], now=0.0)
+    eng.tick(now=1.0)
+    assert dev.zoom_degrees == pytest.approx(52.7)
+    dev.zoom_writes.clear()
+
+    # 1. Static tracked zoom (start == target == 37.7) must NOT touch dev
+    _interpolate_device_states(
+        typing.cast("typing.Any", patch),
+        {1: {"zoom": 37.7}},
+        {1: {"zoom": 37.7}},
+        0.5,
+        effects_engine=eng,
+    )
+    assert dev.zoom_writes == []
+    assert dev.zoom_degrees == pytest.approx(52.7)
+
+    # 2. Moving zoom (20.0 -> 40.0 at 50% = 30.0) updates base in EffectsEngine
+    #    without writing the unmodulated 30.0 to dev; next tick outputs 30.0 + 15.0
+    _interpolate_device_states(
+        typing.cast("typing.Any", patch),
+        {1: {"zoom": 20.0}},
+        {1: {"zoom": 40.0}},
+        0.5,
+        effects_engine=eng,
+    )
+    assert dev.zoom_writes == []
+    eng.tick(now=1.0)
+    assert dev.zoom_degrees == pytest.approx(45.0)

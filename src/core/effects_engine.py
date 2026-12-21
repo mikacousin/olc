@@ -1861,6 +1861,48 @@ class EffectsEngine:
                 if abs(float(curr) - float(prev_mod)) > 1e-2:
                     ch_base[p_name] = curr
 
+    def set_base_parameter(
+        self,
+        channel: int,
+        parameter: str,
+        value: Any,  # noqa: ANN401
+    ) -> bool:
+        """Update base value when *channel* has an active effect on *parameter*.
+
+        Returns True if an active non-intensity layer modulates *(channel, parameter)*
+        (meaning the caller should not overwrite the device directly).
+        """
+        p_norm = str(parameter).strip().lower()
+        if p_norm == "colour":
+            p_norm = "color"
+        elif p_norm in ("color_temp", "colortemp"):
+            p_norm = "cct"
+        elif p_norm == "shutter":
+            p_norm = "strobe"
+        if not p_norm or p_norm == "intensity":
+            return False
+
+        ch_int = int(channel)
+        show = self.lightshow
+        if show is None:
+            return False
+
+        with self._lock:
+            for inst in self._instances:
+                if ch_int not in inst.channels:
+                    continue
+                eff = show.effects.get(inst.effect_number)
+                if eff is None:
+                    continue
+                layer_params = {layer.parameter for layer in eff.layers}
+                if p_norm in layer_params or (
+                    p_norm in ("pan", "tilt")
+                    and bool(layer_params.intersection({"pan", "tilt"}))
+                ):
+                    self._base_device_state.setdefault(ch_int, {})[p_norm] = value
+                    return True
+        return False
+
     @staticmethod
     def _read_device_parameter(
         dev: LightingDevice,

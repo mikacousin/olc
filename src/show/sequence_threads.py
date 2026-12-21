@@ -183,12 +183,29 @@ def _apply_resolved_device_values(
         return changed_devices, color_changed
 
     live_state = getattr(app, "live_state", None) if app is not None else None
+    eff_eng = getattr(app, "effects_engine", None) if app is not None else None
     for dev_id, params in device_values.items():
         dev = patch.get_device(dev_id)
         if dev is None:
             continue
         before = _snapshot_dev_diff_state(dev)
-        dev.apply_device_values(params)
+        if eff_eng is not None and hasattr(eff_eng, "set_base_parameter"):
+            apply_params: dict[str, typing.Any] = {}
+            for k, v in params.items():
+                p_low = str(k).lower()
+                if p_low in ("color", "colour"):
+                    rgb = _parse_rgb_norm(v)
+                    if rgb is not None and eff_eng.set_base_parameter(
+                        dev_id, "color", rgb
+                    ):
+                        continue
+                elif eff_eng.set_base_parameter(dev_id, p_low, v):
+                    continue
+                apply_params[k] = v
+        else:
+            apply_params = params
+        if apply_params:
+            dev.apply_device_values(apply_params)
         touched_color = any(str(k).lower() in _COLOR_PARAM_NAMES for k in params)
         any_moved, col_moved = _has_device_changed(
             before, dev, touched_color_param=touched_color
@@ -688,6 +705,7 @@ def _interpolate_device_states(  # pylint: disable=too-many-locals, too-many-arg
     explicit_families: Optional[set[str]] = None,
     per_device_param_factors: Optional[dict[tuple[int, str], float]] = None,
     color_changed_out: Optional[set[int]] = None,
+    effects_engine: typing.Any = None,  # noqa: ANN401
 ) -> set[int]:
     """Interpolate continuous physical device parameters at progress factor.
 
@@ -789,21 +807,37 @@ def _interpolate_device_states(  # pylint: disable=too-many-locals, too-many-arg
                 s_key = scalar_map[p_lower]
                 s_opt = start.get(s_key)
                 if s_opt is not None:
+                    if abs(float(target_val) - float(s_opt)) < 1e-6:
+                        continue
                     interp = float(s_opt) + param_alpha * (
                         float(target_val) - float(s_opt)
                     )
+                    if effects_engine is not None and effects_engine.set_base_parameter(
+                        dev_id, p_lower, interp
+                    ):
+                        continue
                     dev.apply_device_parameter(p_lower, interp)
                 else:
-                    dev.apply_device_parameter(p_lower, float(target_val))
+                    t_float = float(target_val)
+                    if effects_engine is not None and effects_engine.set_base_parameter(
+                        dev_id, p_lower, t_float
+                    ):
+                        continue
+                    dev.apply_device_parameter(p_lower, t_float)
             elif p_lower in ("color", "colour"):
                 target_rgb = _parse_rgb_norm(target_val)
                 if target_rgb is not None and hasattr(dev, "set_color_srgb"):
                     r0, g0, b0 = start.get("color_rgb", (0.0, 0.0, 0.0))
-                    dev.set_color_srgb(
+                    rgb_interp = (
                         r0 + param_alpha * (target_rgb[0] - r0),
                         g0 + param_alpha * (target_rgb[1] - g0),
                         b0 + param_alpha * (target_rgb[2] - b0),
                     )
+                    if effects_engine is not None and effects_engine.set_base_parameter(
+                        dev_id, "color", rgb_interp
+                    ):
+                        continue
+                    dev.set_color_srgb(*rgb_interp)
                 else:
                     dev.apply_device_parameter(p_lower, target_val)
             elif isinstance(target_val, (int, float)) and (
@@ -1516,6 +1550,9 @@ class ThreadGo(threading.Thread):
                 explicit_families=explicit_families,
                 per_device_param_factors=per_device_param_factors,
                 color_changed_out=color_changed,
+                effects_engine=getattr(self.app, "effects_engine", None)
+                if self.app is not None
+                else None,
             )
             _emit_device_changes(self.app, changed, color_changed)
 
@@ -1859,6 +1896,9 @@ class ThreadGoBack(threading.Thread):
                 target_device_values,
                 factor,
                 color_changed_out=color_changed,
+                effects_engine=getattr(self.app, "effects_engine", None)
+                if self.app is not None
+                else None,
             )
             _emit_device_changes(self.app, changed, color_changed)
 
