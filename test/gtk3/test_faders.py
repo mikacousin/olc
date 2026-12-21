@@ -707,5 +707,111 @@ def test_fader_edit_options_popover_lock_and_badges(app_gui: Application) -> Non
         process_events()
     finally:
         app_gui.core.lightshow.fader_bank.reset_faders(reset_page_count=True)
+        app_gui.core.lightshow.sequences[:] = [
+            s for s in app_gui.core.lightshow.sequences if s.index != 2
+        ]
+        app_gui.core.lightshow.palettes.clear()
+        app_gui.core.history.clear()
+
+
+def test_virtual_console_fader_scribble_strips_contextual_buttons_and_reset(
+    app_gui: Application,
+) -> None:
+    """Verify scribble strips, colors, contextual buttons, and double-click reset."""
+    from olc.show.effect import EffectDefinition, EffectLayer, EffectMode, WaveformType
+    from olc.show.palette import Palette, PaletteCategory
+    from olc.show.sequence import Sequence
+
+    app_gui.core.lightshow.fader_bank.reset_faders(reset_page_count=True)
+    app_gui.core.lightshow.palettes.add(
+        Palette(PaletteCategory.PRESET, 1.0, "Warm Wash")
+    )
+    seq2 = Sequence(2, text="Seq 2", lightshow=app_gui.core.lightshow)
+    app_gui.core.lightshow.sequences.append(seq2)
+    app_gui.core.lightshow.effects.add(
+        EffectDefinition(
+            number=1.0,
+            label="Pulse",
+            layers=[
+                EffectLayer(
+                    parameter="intensity",
+                    waveform=WaveformType.SINE,
+                    mode=EffectMode.RELATIVE,
+                )
+            ],
+        )
+    )
+    app_gui.activate_action("virtual_console", None)
+    process_events()
+    assert app_gui.virtual_console is not None
+    vc = app_gui.virtual_console
+
+    try:
+        assert len(vc.fader_strips) == 10
+        assert vc.page_number.get_label() == "1"
+        assert vc.page_total_label.get_label().startswith("/ ")
+
+        # Empty fader 1: dimmed, buttons hidden
+        assert vc.fader_strips[0].is_empty is True
+        assert all(b.get_visible() is False for b in vc.fader_buttons[0])
+
+        # Assign Preset 1 to Fader 1 -> amber accent, buttons still hidden
+        app_gui.core.action_registry.execute(
+            "fader.assign", 1, 1, FaderType.PRESET, 1.0
+        )
+        process_events()
+        strip1 = vc.fader_strips[0]
+        assert strip1.is_empty is False
+        assert strip1.title == "Warm Wash"
+        assert strip1.value_text == "0%"
+        assert all(b.get_visible() is False for b in vc.fader_buttons[0])
+
+        # Double-click resets 0% -> 100% ("FL"), then 100% -> 0%
+        vc.faders[0].emit("double-clicked")
+        process_events()
+        assert app_gui.core.lightshow.fader_bank.faders[1][1].level == 1.0
+        assert strip1.value_text == "FL"
+        vc.faders[0].emit("double-clicked")
+        process_events()
+        assert app_gui.core.lightshow.fader_bank.faders[1][1].level == 0.0
+        assert strip1.value_text == "0%"
+
+        # Assign Speed Master 1 to Fader 2 -> Tap / Frz / 120 buttons visible
+        app_gui.core.action_registry.execute(
+            "fader.assign", 1, 2, FaderType.FX_MASTER, ("speed", 1)
+        )
+        process_events()
+        btns2 = vc.fader_buttons[1]
+        assert [b.get_visible() for b in btns2] == [True, True, True]
+        assert [b.get_label() for b in btns2] == ["T", "F", "1×"]
+        assert vc.fader_strip_boxes[1].get_preferred_width()[0] <= 56
+        assert vc.fader_strip_boxes[1].get_preferred_height()[0] == 24
+
+        # Clicking Frz toggles freeze on Speed Master 1
+        btns2[1].emit("clicked")
+        process_events()
+        assert vc.fader_strips[1].value_text == "FRZ"
+
+        # Assign Sequence 2 to Fader 3 -> ◀ / ⏸ / ▶ buttons visible
+        app_gui.core.action_registry.execute(
+            "fader.assign", 1, 3, FaderType.SEQUENCE, 2
+        )
+        process_events()
+        btns3 = vc.fader_buttons[2]
+        assert [b.get_visible() for b in btns3] == [True, True, True]
+        assert [b.get_label() for b in btns3] == ["◀", "⏸", "▶"]
+        assert vc.fader_strip_boxes[2].get_preferred_width()[0] <= 56
+        assert vc.fader_strip_boxes[2].get_preferred_height()[0] == 24
+        # Empty/Preset strip keeps identical fixed height (uniform fader travel)
+        assert vc.fader_strip_boxes[0].get_preferred_height()[0] == 24
+        assert vc.fader_strip_boxes[9].get_preferred_height()[0] == 24
+
+        vc.close()
+        process_events()
+    finally:
+        app_gui.core.lightshow.fader_bank.reset_faders(reset_page_count=True)
+        app_gui.core.lightshow.sequences[:] = [
+            s for s in app_gui.core.lightshow.sequences if s.index != 2
+        ]
         app_gui.core.lightshow.palettes.clear()
         app_gui.core.history.clear()

@@ -26,7 +26,7 @@ from olc.core.parser.highlighter import highlight_commandline_markup
 from olc.core.parser.tokens import TokenType
 from olc.gtk3.widgets.button import ButtonWidget
 from olc.gtk3.widgets.controller import ControllerWidget
-from olc.gtk3.widgets.fader import FaderWidget
+from olc.gtk3.widgets.fader import FaderScribbleStrip, FaderWidget
 from olc.gtk3.widgets.flash import FlashWidget
 from olc.gtk3.widgets.go import GoWidget
 from olc.gtk3.widgets.knob import KnobWidget
@@ -34,8 +34,11 @@ from olc.gtk3.widgets.pause import PauseWidget
 from olc.gtk3.widgets.toggle import ToggleWidget
 from olc.show.fader import (
     Fader,
+    FaderChannels,
     FaderEffect,
     FaderEffectMaster,
+    FaderMain,
+    FaderPreset,
     FaderSequence,
     fader_level_to_centered_scale,
     fader_level_to_rate_scale,
@@ -48,6 +51,49 @@ from olc.show.independent import IndependentType
 if typing.TYPE_CHECKING:
     from olc.core.commandline import CoreCommandLine
     from olc.gtk3.application import Application
+
+
+def _fader_visual_style(fader: Fader) -> tuple[tuple[float, float, float], bool, bool]:
+    """Return *(accent_rgb, is_empty, center_detent)* for a logical Fader."""
+    has_channels = bool(getattr(fader, "channels", None))
+    has_contents = getattr(fader, "contents", None) is not None
+    is_empty = (
+        not fader.text
+        and not has_contents
+        and not has_channels
+        and not isinstance(fader, (FaderMain, FaderEffectMaster))
+    )
+    if is_empty:
+        return (0.28, 0.28, 0.30), True, False
+    if isinstance(fader, FaderMain):
+        return (0.88, 0.68, 0.18), False, False
+    if getattr(fader, "inhibitive", False):
+        return (0.85, 0.22, 0.22), False, False
+    if isinstance(fader, FaderSequence):
+        return (0.22, 0.72, 0.36), False, False
+    if isinstance(fader, FaderEffect):
+        return (0.76, 0.28, 0.78), False, bool(getattr(fader, "modifier_only", False))
+    if isinstance(fader, FaderEffectMaster):
+        return (0.18, 0.68, 0.82), False, fader.master_kind == "rate"
+    if isinstance(fader, FaderPreset):
+        return (0.90, 0.56, 0.16), False, False
+    if isinstance(fader, FaderChannels):
+        return (0.26, 0.52, 0.88), False, False
+    return (0.55, 0.55, 0.60), False, False
+
+
+def _format_fader_badges(fader: Fader) -> list[str]:
+    """Return compact protection/mode badge strings for a fader strip."""
+    badges: list[str] = []
+    if getattr(fader, "solo_mode", False):
+        badges.append("SOLO")
+    if getattr(fader, "inhibitive", False):
+        badges.append("INHIB")
+    if getattr(fader, "exempt_grand_master", False):
+        badges.append("GM")
+    if getattr(fader, "locked", False):
+        badges.append("LOCK")
+    return badges
 
 
 def _make_section(title: str, child: Gtk.Widget) -> Gtk.Box:
@@ -677,9 +723,22 @@ class VirtualConsoleWindow(Gtk.Window):
         self.faders_pad = Gtk.Grid()
         self.faders_pad.set_column_spacing(4)
         self.faders_pad.set_row_spacing(3)
+        self.fader_strips: list[FaderScribbleStrip] = []
         self.faders = []
         self.flashes = []
         for i in range(10):  # 10 Faders per page
+            strip = FaderScribbleStrip(i + 1)
+            strip.connect(
+                "double-clicked",
+                lambda _w, idx=i: self._on_fader_double_clicked(idx),
+            )
+            strip.connect(
+                "context-menu",
+                lambda _w, idx=i: self._on_fader_context_menu(idx),
+            )
+            self.fader_strips.append(strip)
+            self.faders_pad.attach(strip, i, 0, 1, 1)
+
             adjustment = Gtk.Adjustment(
                 value=0,
                 lower=0,
@@ -701,55 +760,79 @@ class VirtualConsoleWindow(Gtk.Window):
             self.faders[i].set_inverted(True)
             self.faders[i].connect("value-changed", self.fader_moved)
             self.faders[i].connect("clicked", self._fader_clicked)
-            self.flashes.append(FlashWidget(""))
+            self.faders[i].connect(
+                "double-clicked",
+                lambda _w, idx=i: self._on_fader_double_clicked(idx),
+            )
+            self.faders[i].connect(
+                "context-menu",
+                lambda _w, idx=i: self._on_fader_context_menu(idx),
+            )
+            self.flashes.append(
+                FlashWidget("", width=56, height=28, compact_flash=True)
+            )
             self.flashes[i].set_halign(Gtk.Align.CENTER)
             self.flashes[i].connect("button-press-event", self._flash_on)
             self.flashes[i].connect("button-release-event", self._flash_off)
             self.flashes[i].connect("clicked", self._on_flash)
-            self.faders_pad.attach(self.faders[i], i, 0, 1, 1)
-            self.faders_pad.attach(self.flashes[i], i, 1, 1, 1)
+            self.faders_pad.attach(self.faders[i], i, 1, 1, 1)
+            self.faders_pad.attach(self.flashes[i], i, 2, 1, 1)
             text = f"flash_{i + 1}"
             self.flashes[i].text = text
+
         fader_bank = self.app.core.lightshow.fader_bank
-        for fader in fader_bank.iter_page_faders():
-            # Flash with fader name (or live FX Master telemetry)
-            self.flashes[fader.index - 1].label = self.format_fader_flash_label(fader)
-            # Fader at fader level
-            level = round(fader.level * 255)
-            self.faders[fader.index - 1].set_value(level)
         self.fader_pages = Gtk.Grid()
+        self.fader_pages.set_row_spacing(3)
+        self.fader_pages.set_valign(Gtk.Align.CENTER)
         self.fader_page_plus = ButtonWidget(label="Page+", text="page_plus")
         self.fader_page_plus.connect("clicked", self._on_fader_page)
         self.fader_page_minus = ButtonWidget(label="Page-", text="page_minus")
         self.fader_page_minus.connect("clicked", self._on_fader_page)
         self.page_number = Gtk.Label(label=str(fader_bank.active_page))
+        self.page_total_label = Gtk.Label(label=f"/ {len(fader_bank.faders)}")
+        self.page_total_label.set_opacity(0.65)
         self.fader_pages.attach(self.fader_page_plus, 0, 0, 1, 1)
         self.fader_pages.attach(self.page_number, 0, 1, 1, 1)
-        self.fader_pages.attach(self.fader_page_minus, 0, 2, 1, 1)
-        self.faders_pad.attach(self.fader_pages, 11, 0, 1, 1)
+        self.fader_pages.attach(self.page_total_label, 0, 2, 1, 1)
+        self.fader_pages.attach(self.fader_page_minus, 0, 3, 1, 1)
+        self.faders_pad.attach(self.fader_pages, 10, 0, 1, 4)
 
+        strip_css = Gtk.CssProvider()
+        strip_css.load_from_data(
+            b"button { min-width: 0; min-height: 18px; "
+            b"padding: 0 1px; font-size: 8px; }"
+        )
         self.fader_strip_boxes: list[Gtk.Box] = []
         self.fader_buttons: list[tuple[Gtk.Button, Gtk.Button, Gtk.Button]] = []
         for i in range(10):
-            strip_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            strip_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=1)
             strip_box.set_homogeneous(True)
             strip_box.set_halign(Gtk.Align.CENTER)
-            strip_box.set_size_request(40, -1)
+            strip_box.set_hexpand(False)
+            strip_box.set_vexpand(False)
+            strip_box.set_size_request(56, 24)
             btns: list[Gtk.Button] = []
             for slot in range(3):
                 btn = Gtk.Button(label="—")
+                btn.get_style_context().add_provider(
+                    strip_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+                )
+                btn.set_no_show_all(True)
+                btn.set_visible(False)
                 btn.set_sensitive(False)
                 btn.connect(
                     "clicked",
                     lambda _w, idx=i, s=slot: self._on_fader_strip_button(idx, s),
                 )
-                strip_box.pack_start(btn, False, False, 0)
+                strip_box.pack_start(btn, True, True, 0)
                 btns.append(btn)
             self.fader_strip_boxes.append(strip_box)
             self.fader_buttons.append((btns[0], btns[1], btns[2]))
-            self.faders_pad.attach(strip_box, i, 2, 1, 1)
+            self.faders_pad.attach(strip_box, i, 3, 1, 1)
         for fader in fader_bank.iter_page_faders():
-            self._update_fader_strip_buttons(fader.index - 1, fader)
+            level = round(fader.level * 255)
+            self.faders[fader.index - 1].set_value(level)
+            self.refresh_fader_strip(fader.index - 1, fader)
 
         self._runner_sub = self._on_runner_changed_event
         self.app.core.subscribe("playback.runner_changed", self._runner_sub)
@@ -1158,14 +1241,18 @@ class VirtualConsoleWindow(Gtk.Window):
         """Update fader page labels and values on virtual console."""
         fader_bank = self.app.core.lightshow.fader_bank
         self.page_number.set_label(str(fader_bank.active_page))
+        if hasattr(self, "page_total_label"):
+            self.page_total_label.set_label(f"/ {len(fader_bank.faders)}")
         for fader in fader_bank.iter_page_faders():
             text = f"fader_{fader.index + ((fader_bank.active_page - 1) * 10)}"
             self.faders[fader.index - 1].text = text
-            val = round(fader.level * 255)
-            self.faders[fader.index - 1].set_value(val)
-            self.flashes[fader.index - 1].label = self.format_fader_flash_label(fader)
-            self.flashes[fader.index - 1].queue_draw()
-            self._update_fader_strip_buttons(fader.index - 1, fader)
+            self.updating_fader = True
+            try:
+                val = round(fader.level * 255)
+                self.faders[fader.index - 1].set_value(val)
+            finally:
+                self.updating_fader = False
+            self.refresh_fader_strip(fader.index - 1, fader)
 
     def _on_vc_destroy(self, _widget: Gtk.Widget) -> None:
         if hasattr(self.app.core, "unsubscribe"):
@@ -1183,45 +1270,239 @@ class VirtualConsoleWindow(Gtk.Window):
         fader_bank = self.app.core.lightshow.fader_bank
         for fader in fader_bank.iter_page_faders():
             if isinstance(fader, FaderSequence):
-                self.flashes[fader.index - 1].label = self.format_fader_flash_label(
-                    fader
-                )
-                self.flashes[fader.index - 1].queue_draw()
+                self.refresh_fader_strip(fader.index - 1, fader)
         return False
 
+    def _format_fader_value_text(self, fader: Fader) -> str:
+        """Format compact live value text for the scribble strip header."""
+        if isinstance(fader, FaderEffect) and getattr(fader, "modifier_only", False):
+            scale = fader_level_to_centered_scale(
+                fader.level, fader.min_scale, fader.max_scale
+            )
+            if fader.control_mode == "rate":
+                return "FRZ" if scale <= 0.0 else f"×{scale:.1f}"
+            return f"{round(scale * 100)}%"
+        if isinstance(fader, FaderSequence) and fader.contents is not None:
+            seq = fader.contents
+            arb = getattr(self.app.core, "playback_arbitrator", None)
+            state = arb.get_state(seq.index) if arb is not None else None
+            if state is not None and state.active and state.cue_number is not None:
+                return f"Q{state.cue_number:g}"
+        if isinstance(fader, FaderEffectMaster):
+            engine = getattr(self.app.core, "effects_engine", None)
+            if fader.master_kind == "speed":
+                bpm = (
+                    engine.get_speed_master_bpm(fader.master_id)
+                    if engine is not None
+                    else fader_level_to_speed_bpm(fader.level)
+                )
+                frozen = (
+                    engine.is_master_frozen("speed", fader.master_id)
+                    if engine is not None
+                    else False
+                )
+                return "FRZ" if (frozen or bpm <= 0.0) else f"{bpm:.0f}"
+            if fader.master_kind == "rate":
+                rate = (
+                    engine.get_rate_master(fader.master_id)
+                    if engine is not None
+                    else fader_level_to_rate_scale(fader.level)
+                )
+                frozen = (
+                    engine.is_master_frozen("rate", fader.master_id)
+                    if engine is not None
+                    else False
+                )
+                return "FRZ" if (frozen or rate <= 0.0) else f"×{rate:.1f}"
+            sz = (
+                engine.get_size_master(fader.master_id)
+                if engine is not None
+                else fader.level
+            )
+            return f"{round(sz * 100)}%"
+        pct = round(max(0.0, min(1.0, fader.level)) * 100)
+        return "FL" if pct >= 100 else f"{pct}%"
+
+    def refresh_fader_strip(self, index: int, fader: Fader | None = None) -> None:
+        """Synchronize scribble strip, fader LED, flash button, and strip controls."""
+        if not (0 <= index < len(self.faders)):
+            return
+        if fader is None:
+            fader = self.app.core.lightshow.fader_bank.get_fader(index + 1)
+        accent, is_empty, center_detent = _fader_visual_style(fader)
+        badges = _format_fader_badges(fader)
+        flash_lbl = self.format_fader_flash_label(fader)
+
+        f_widget = self.faders[index]
+        f_widget.led_color = accent
+        f_widget.is_empty = is_empty
+        f_widget.center_detent = center_detent
+        f_widget.queue_draw()
+
+        fl_widget = self.flashes[index]
+        fl_widget.label = flash_lbl
+        fl_widget.is_empty = is_empty
+        fl_widget.accent_color = accent
+        fl_widget.set_tooltip_text(flash_lbl or f"Fader {index + 1} (Empty)")
+        fl_widget.queue_draw()
+
+        if index < len(self.fader_strips):
+            strip = self.fader_strips[index]
+            title = fader.text or (
+                f"Seq {int(fader.contents.index)}"
+                if isinstance(fader, FaderSequence) and fader.contents is not None
+                else ""
+            )
+            strip.title = title
+            strip.value_text = "" if is_empty else self._format_fader_value_text(fader)
+            strip.badges = badges
+            strip.accent_color = accent
+            strip.is_empty = is_empty
+            strip.is_active = fader.level > 0.0
+            strip.set_tooltip_text(flash_lbl or f"Fader {index + 1}")
+            strip.queue_draw()
+
+        self._update_fader_strip_buttons(index, fader)
+
     def _update_fader_strip_buttons(self, index: int, fader: Fader) -> None:
-        """Configure the 3 generic strip buttons under fader *index* for its type."""
+        """Configure the 3 contextual strip buttons under fader *index* for its type."""
         if not (0 <= index < len(self.fader_buttons)):
             return
-        btn0, btn1, btn2 = self.fader_buttons[index]
+        btns = self.fader_buttons[index]
+        specs: list[tuple[str, str]] = []
         if isinstance(fader, FaderSequence) and fader.contents is not None:
-            specs = (
-                ("◀", "Go Back"),
-                ("⏸", "Pause"),
-                ("▶", "Go"),
-            )
-            for btn, (lbl, tip) in zip((btn0, btn1, btn2), specs, strict=True):
+            specs = [("◀", "Go Back"), ("⏸", "Pause"), ("▶", "Go")]
+        elif isinstance(fader, FaderEffectMaster):
+            if fader.master_kind == "speed":
+                specs = [
+                    ("T", "Tap Tempo"),
+                    ("F", "Freeze / Unfreeze"),
+                    ("1×", "Reset 120 BPM"),
+                ]
+            elif fader.master_kind == "rate":
+                specs = [
+                    (".5", "Half Rate"),
+                    ("F", "Freeze / Unfreeze"),
+                    ("1×", "Reset Rate ×1.0"),
+                ]
+            else:
+                specs = [("0%", "Size 0%"), ("FL", "Size 100%")]
+        elif isinstance(fader, FaderEffect):
+            specs = [("✕", "Stop Effect"), ("1×", "Reset Effect Level")]
+
+        for slot, btn in enumerate(btns):
+            if slot < len(specs):
+                lbl, tip = specs[slot]
                 btn.set_label(lbl)
                 btn.set_tooltip_text(tip)
                 btn.set_sensitive(True)
-        else:
-            for btn in (btn0, btn1, btn2):
-                btn.set_label("—")
-                btn.set_tooltip_text("")
+                btn.set_visible(True)
+            else:
+                btn.set_visible(False)
                 btn.set_sensitive(False)
 
     def _on_fader_strip_button(self, index: int, slot: int) -> None:
-        """Dispatch click on one of the 3 generic strip buttons under a fader."""
+        """Dispatch click on one of the contextual strip buttons under a fader."""
         fader_bank = self.app.core.lightshow.fader_bank
         fader = fader_bank.faders[fader_bank.active_page].get(index + 1)
+        if fader is None:
+            return
         if isinstance(fader, FaderSequence) and fader.contents is not None:
             actions = ("sequence.go_back", "sequence.pause", "sequence.go")
             if 0 <= slot < len(actions):
                 self.app.core.action_registry.execute(
                     actions[slot], fader.contents.index
                 )
-                self.flashes[index].label = self.format_fader_flash_label(fader)
-                self.flashes[index].queue_draw()
+                self.refresh_fader_strip(index, fader)
+            return
+
+        engine = getattr(self.app.core, "effects_engine", None)
+        if isinstance(fader, FaderEffectMaster) and engine is not None:
+            if fader.master_kind == "speed":
+                if slot == 0:
+                    engine.tap_speed_master(fader.master_id)
+                elif slot == 1:
+                    engine.toggle_master_freeze("speed", fader.master_id)
+                elif slot == 2:
+                    engine.set_speed_master_bpm(fader.master_id, 120.0)
+            elif fader.master_kind == "rate":
+                if slot == 0:
+                    engine.scale_rate_master(fader.master_id, 0.5)
+                elif slot == 1:
+                    engine.toggle_master_freeze("rate", fader.master_id)
+                elif slot == 2:
+                    engine.set_rate_master(fader.master_id, 1.0)
+            else:
+                target_lvl = 0.0 if slot == 0 else 1.0
+                self.app.core.action_registry.execute(
+                    "fader.set_level", fader_bank.active_page, index + 1, target_lvl
+                )
+            self.refresh_fader_strip(index, fader)
+            return
+
+        if isinstance(fader, FaderEffect):
+            if slot == 0:
+                target_lvl = 0.0
+            else:
+                target_lvl = 0.5 if getattr(fader, "modifier_only", False) else 1.0
+            self.app.core.action_registry.execute(
+                "fader.set_level", fader_bank.active_page, index + 1, target_lvl
+            )
+            self.refresh_fader_strip(index, fader)
+
+    def _on_fader_double_clicked(self, index: int) -> None:
+        """Reset fader level on double-click (0% <-> 100%, or 50% if centered)."""
+        if self.is_learning_midi:
+            return
+        fader_bank = self.app.core.lightshow.fader_bank
+        fader = fader_bank.get_fader(index + 1)
+        _accent, _empty, center_detent = _fader_visual_style(fader)
+        if center_detent:
+            target = 0.5
+        else:
+            target = 1.0 if fader.level <= 0.01 else 0.0
+        self.app.core.action_registry.execute(
+            "fader.set_level", fader_bank.active_page, index + 1, target
+        )
+        self.refresh_fader_strip(index, fader)
+
+    def _on_fader_context_menu(self, index: int) -> None:
+        """Open a quick context menu for fader options (Lock, Inhib, Solo, Edit)."""
+        fader_bank = self.app.core.lightshow.fader_bank
+        fader = fader_bank.get_fader(index + 1)
+        menu = Gtk.Menu()
+
+        def _toggle_attr(attr: str) -> None:
+            setattr(fader, attr, not bool(getattr(fader, attr, False)))
+            self.refresh_fader_strip(index, fader)
+            fader_tab = self.app.tabs.tabs.get("faders") if self.app.tabs else None
+            if fader_tab is not None and hasattr(fader_tab, "refresh"):
+                typing.cast(typing.Any, fader_tab).refresh()
+
+        for attr, label in (
+            ("locked", "Lock Fader"),
+            ("inhibitive", "Inhibitive"),
+            ("solo_mode", "Solo Mode"),
+        ):
+            item = Gtk.CheckMenuItem(label=label)
+            item.set_active(bool(getattr(fader, attr, False)))
+            item.connect("toggled", lambda _w, a=attr: _toggle_attr(a))
+            menu.append(item)
+
+        menu.append(Gtk.SeparatorMenuItem())
+        reset_item = Gtk.MenuItem(label="Reset Level")
+        reset_item.connect("activate", lambda _w: self._on_fader_double_clicked(index))
+        menu.append(reset_item)
+
+        edit_item = Gtk.MenuItem(label="Edit Faders...")
+        edit_item.connect(
+            "activate",
+            lambda _w: self.app.core.action_registry.execute("gui.tab_open", "faders"),
+        )
+        menu.append(edit_item)
+
+        menu.show_all()
+        menu.popup_at_pointer(None)
 
     def format_fader_flash_label(self, fader: Fader) -> str:
         """Format flash label with live telemetry and protection/solo badges."""
@@ -1344,10 +1625,7 @@ class VirtualConsoleWindow(Gtk.Window):
                     self.faders[fader.index - 1].set_value(round(lvl * 255))
                 finally:
                     self.updating_fader = False
-                self.flashes[fader.index - 1].label = self.format_fader_flash_label(
-                    fader
-                )
-                self.flashes[fader.index - 1].queue_draw()
+                self.refresh_fader_strip(fader.index - 1, fader)
 
     def _on_time(self, _widget: Gtk.Widget) -> None:
         """Time button"""
@@ -2234,6 +2512,7 @@ class VirtualConsoleWindow(Gtk.Window):
                 )
             else:
                 fader_bank.get_fader(index).set_level(value / 255)
+            self.refresh_fader_strip(index - 1)
 
     def _fader_clicked(self, fader: FaderWidget) -> None:
         """Fader clicked

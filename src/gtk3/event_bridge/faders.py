@@ -87,6 +87,8 @@ class FaderBridgeHandler(BaseEventBridgeHandler):
         if self.app.tabs and self.app.tabs.tabs.get("faders") is not None:
             fader_tab = typing.cast(FaderTab, self.app.tabs.tabs["faders"])
             fader_tab.refresh()
+        if self.app.virtual_console:
+            self.app.virtual_console.update_page_display()
         return False
 
     def _on_fader_level_changed(self, fader_index: int, level: float) -> bool:
@@ -100,11 +102,13 @@ class FaderBridgeHandler(BaseEventBridgeHandler):
             Always False.
         """
         if self.app.virtual_console:
-            self.app.virtual_console.updating_fader = True
+            vc = self.app.virtual_console
+            vc.updating_fader = True
             try:
-                self.app.virtual_console.faders[fader_index - 1].set_value(level * 255)
+                vc.faders[fader_index - 1].set_value(level * 255)
             finally:
-                self.app.virtual_console.updating_fader = False
+                vc.updating_fader = False
+            vc.refresh_fader_strip(fader_index - 1)
         return False
 
     def _on_fader_flash_changed(self, fader_index: int, pressed: bool) -> bool:
@@ -127,7 +131,7 @@ class FaderBridgeHandler(BaseEventBridgeHandler):
                 )
             finally:
                 vc.updating_fader = False
-            vc.flashes[fader_index - 1].queue_draw()
+            vc.refresh_fader_strip(fader_index - 1, fader)
         return False
 
     def _on_fader_assignment_changed(self, page: int, index: int) -> bool:
@@ -155,8 +159,7 @@ class FaderBridgeHandler(BaseEventBridgeHandler):
                 vc.faders[index - 1].set_value(round(fader.level * 255))
             finally:
                 vc.updating_fader = False
-            vc.flashes[index - 1].label = vc.format_fader_flash_label(fader)
-            vc.flashes[index - 1].queue_draw()
+            vc.refresh_fader_strip(index - 1, fader)
         return False
 
     def _on_button_pressed(self, name: str, pressed: bool) -> bool:

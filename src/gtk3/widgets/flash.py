@@ -35,15 +35,25 @@ class FlashWidget(Gtk.Widget):
     __gsignals__ = {"clicked": (GObject.SIGNAL_ACTION, None, ())}
 
     def __init__(
-        self, label: str = "", text: str = "None", midi: object = None
+        self,
+        label: str = "",
+        text: str = "None",
+        midi: object = None,
+        *,
+        width: int = 40,
+        height: int = 40,
+        compact_flash: bool = False,
     ) -> None:
         super().__init__()
         self.midi = midi
         self.is_learning = False
 
-        self.width = 40
-        self.height = 40
-        self.radius = 10
+        self.width = width
+        self.height = height
+        self.compact_flash = compact_flash
+        self.is_empty = False
+        self.accent_color: tuple[float, float, float] | None = None
+        self.radius = 8 if compact_flash else 10
         self.font_size = 8
 
         self.pressed = False
@@ -88,20 +98,33 @@ class FlashWidget(Gtk.Widget):
                 cr.set_source_rgb(0.5, 0.3, 0.0)
         elif is_learning:
             cr.set_source_rgb(0.3, 0.2, 0.2)
+        elif self.compact_flash and self.is_empty:
+            cr.set_source_rgb(0.14, 0.14, 0.15)
         else:
             cr.set_source_rgb(0.2, 0.2, 0.2)
         area = (1, self.width - 2, 1, self.height - 2)
         rounded_rectangle_fill(cr, area, self.radius)
+        if self.compact_flash and not self.is_empty and self.accent_color is not None:
+            ar, ag, ab = self.accent_color
+            cr.set_source_rgb(ar, ag, ab)
+            rounded_rectangle_fill(
+                cr, (4, self.width - 5, self.height - 5, self.height - 2), 1
+            )
         cr.set_source_rgb(0.1, 0.1, 0.1)
         rounded_rectangle(cr, area, self.radius)
         # Draw Text
         if self.text == "None":
             cr.set_source_rgb(0.5, 0.5, 0.5)
+        elif self.compact_flash and self.is_empty:
+            cr.set_source_rgb(0.35, 0.35, 0.38)
         else:
             cr.set_source_rgb(0.8, 0.8, 0.8)
 
-        if self.label:
-            layout = create_pango_layout_for_widget(cr, self.label)
+        draw_text = (
+            ("" if self.is_empty else "FLASH") if self.compact_flash else self.label
+        )
+        if draw_text:
+            layout = create_pango_layout_for_widget(cr, draw_text)
             desc = create_system_font_description()
             desc.set_weight(Pango.Weight.BOLD)
             desc.set_size(int(self.font_size * Pango.SCALE))
