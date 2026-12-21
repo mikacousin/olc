@@ -3249,7 +3249,12 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                     let py = beam_origin[1] + right0[1] * off;
                     let pz = beam_origin[2] + right0[2] * off;
                     lights.push(SpotLightGpu {
-                        pos_intensity: [px, py, pz, f.intensity * f.photometric_gain * gain_mul],
+                        pos_intensity: [
+                            px,
+                            py,
+                            pz,
+                            f.intensity * f.strobe_boost.max(1.0) * f.photometric_gain * gain_mul,
+                        ],
                         dir_cos_outer: [dir[0], dir[1], dir[2], outer],
                         color_cos_inner: [f.color[0], f.color[1], f.color[2], inner],
                         right_gobo: [right[0], right[1], right[2], 0.0],
@@ -3313,7 +3318,7 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                             beam_origin[0],
                             beam_origin[1],
                             beam_origin[2],
-                            f.intensity * f.photometric_gain / n_sub as f32,
+                            f.intensity * f.strobe_boost.max(1.0) * f.photometric_gain / n_sub as f32,
                         ],
                         dir_cos_outer: [sub_dir[0], sub_dir[1], sub_dir[2], outer],
                         color_cos_inner: [f.color[0], f.color[1], f.color[2], inner],
@@ -4298,6 +4303,7 @@ mod tests {
             pan_deg: 0.0,
             tilt_deg: 0.0,
             intensity,
+            strobe_boost: 1.0,
             color: [1.0, 1.0, 1.0],
             beam_angle_deg: 25.0,
             beam_inner_ratio: 0.4,

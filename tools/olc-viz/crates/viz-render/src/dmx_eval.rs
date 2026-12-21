@@ -46,6 +46,8 @@ pub struct ResolvedFixture {
     pub pan_deg: f32,
     pub tilt_deg: f32,
     pub intensity: f32,
+    /// HDR flash multiplier (`1.0` normal, up to `1.85` during sharp strobe pulses).
+    pub strobe_boost: f32,
     pub color: [f32; 3],
     pub beam_angle_deg: f32,
     /// Inner-to-outer cone half-angle ratio (`0.32` sharp default, down to `0.03` for heavy frost).
@@ -308,20 +310,174 @@ fn splitmix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
+fn read_strobe_duration(
+    f: &Fixture,
+    get_universe: &impl Fn(u16) -> Option<DmxFrame>,
+) -> Option<(f32, Option<(f32, f32)>, bool)> {
+    let ch = f.channels.iter().find(|c| {
+        if c.fine || c.ultra_fine {
+            return false;
+        }
+        if c.channel_type.eq_ignore_ascii_case("strobe_duration") {
+            return true;
+        }
+        let low = c.label.to_ascii_lowercase();
+        low.contains("duration") && (low.contains("strobe") || low.contains("flash"))
+    })?;
+    let frame = get_universe(ch.universe)?;
+    let idx = ch.address.saturating_sub(1) as usize;
+    if idx >= frame.len() {
+        return None;
+    }
+    let val = frame[idx];
+    let u = val as f32 / 255.0;
+    let is_blinder = val >= 248;
+    let bounds = match (ch.physical_min, ch.physical_max) {
+        (Some(mn), Some(mx)) if mx > mn => Some((mn, mx)),
+        _ => None,
+    };
+    Some((u, bounds, is_blinder))
+}
+
+fn effective_strobe_duty(
+    f: &Fixture,
+    freq_hz: f32,
+    get_universe: &impl Fn(u16) -> Option<DmxFrame>,
+) -> (f32, bool) {
+    if let Some((u, bounds, is_blinder)) = read_strobe_duration(f, get_universe) {
+        if is_blinder {
+            return (1.0, true);
+        }
+        let duty = if let Some((mn, mx)) = bounds {
+            if mx <= 2.5 {
+                let dur_s = (mn + u * (mx - mn)).max(0.004);
+                (dur_s * freq_hz.max(0.1)).clamp(0.05, 0.96)
+            } else {
+                (0.06 + u * 0.88).clamp(0.05, 0.96)
+            }
+        } else {
+            (0.06 + u * 0.88).clamp(0.05, 0.96)
+        };
+        return (duty, false);
+    }
+    (visual_strobe_duty(freq_hz), false)
+}
+
+fn eval_strobe_sample(t: f32, freq_hz: f32, duty: f32, phase_offset: f32, with_afterglow: bool) -> f32 {
+    let phase = (t.max(0.0) * freq_hz + phase_offset).fract();
+    if phase < duty {
+        1.0
+    } else if with_afterglow {
+        let age_sec = (phase - duty) / freq_hz.max(0.1);
+        let decay = (-age_sec / 0.012).exp();
+        if decay < 0.04 {
+            0.0
+        } else {
+            decay
+        }
+    } else {
+        0.0
+    }
+}
+
+fn integrate_strobe_envelope(
+    time_sec: f32,
+    dt_sec: f32,
+    freq_hz: f32,
+    duty: f32,
+    phase_offset: f32,
+) -> (f32, f32) {
+    if duty >= 0.98 {
+        return (1.0, 1.0);
+    }
+    let boost_peak = 1.0 + (1.0 - (duty / 0.45).clamp(0.0, 1.0)) * 0.75;
+    if dt_sec <= 1e-5 {
+        let v = eval_strobe_sample(time_sec, freq_hz, duty, phase_offset, false);
+        return (v, if v > 0.05 { boost_peak } else { 1.0 });
+    }
+    let t0 = (time_sec - dt_sec).max(0.0);
+    let mut sum = 0.0f32;
+    let mut peak = 0.0f32;
+    for i in 0..4 {
+        let ts = t0 + ((i as f32 + 0.5) / 4.0) * dt_sec;
+        let s = eval_strobe_sample(ts, freq_hz, duty, phase_offset, true);
+        sum += s;
+        peak = peak.max(s);
+    }
+    let val = (0.65 * (sum * 0.25) + 0.35 * peak).clamp(0.0, 1.0);
+    let boost = if val > 0.02 { boost_peak } else { 1.0 };
+    (val, boost)
+}
+
+fn eval_random_scintillation(
+    time_sec: f32,
+    dt_sec: f32,
+    freq_hz: f32,
+    fixture_seed: u64,
+) -> (f32, f32) {
+    let f = freq_hz.max(0.2);
+    let pulse_dur = (0.22 / f).clamp(0.008, 0.045);
+    let eval_at = |t: f32| -> f32 {
+        let tc = t.max(0.0);
+        let k_cur = (tc * f).floor() as i64;
+        let mut best = 0.0f32;
+        for k in (k_cur - 1)..=k_cur {
+            if k < 0 {
+                continue;
+            }
+            let h = splitmix64((k as u64) ^ fixture_seed.wrapping_mul(0x9E37_79B9));
+            if (h & 0xFF) >= 92 {
+                continue;
+            }
+            let jitter = 0.08 + (((h >> 8) & 0xFF) as f32 / 255.0) * 0.80;
+            let t_fire = (k as f32 + jitter) / f;
+            if tc >= t_fire {
+                let age = tc - t_fire;
+                if age <= pulse_dur {
+                    best = 1.0;
+                } else {
+                    let decay = (-(age - pulse_dur) / 0.012).exp();
+                    if decay >= 0.04 {
+                        best = best.max(decay);
+                    }
+                }
+            }
+        }
+        best
+    };
+
+    if dt_sec <= 1e-5 {
+        let v = eval_at(time_sec);
+        return (v, if v > 0.05 { 1.80 } else { 1.0 });
+    }
+    let t0 = (time_sec - dt_sec).max(0.0);
+    let mut sum = 0.0f32;
+    let mut peak = 0.0f32;
+    for i in 0..4 {
+        let ts = t0 + ((i as f32 + 0.5) / 4.0) * dt_sec;
+        let s = eval_at(ts);
+        sum += s;
+        peak = peak.max(s);
+    }
+    let val = (0.60 * (sum * 0.25) + 0.40 * peak).clamp(0.0, 1.0);
+    (val, if val > 0.02 { 1.80 } else { 1.0 })
+}
+
 fn eval_shutter_strobe(
     f: &Fixture,
     time_sec: f32,
+    dt_sec: f32,
     get_universe: &impl Fn(u16) -> Option<DmxFrame>,
-) -> f32 {
+) -> (f32, f32) {
     let Some(ch) = by_type(f, "strobe").find(|c| !c.fine && !c.ultra_fine) else {
-        return 1.0;
+        return (1.0, 1.0);
     };
     let Some(frame) = get_universe(ch.universe) else {
-        return 1.0;
+        return (1.0, 1.0);
     };
     let idx = ch.address.saturating_sub(1) as usize;
     if idx >= frame.len() {
-        return 1.0;
+        return (1.0, 1.0);
     }
     let dmx_val = frame[idx];
     let fixture_seed = ((f.channel.unwrap_or(0) as u64) << 16) ^ (ch.address as u64);
@@ -335,29 +491,27 @@ fn eval_shutter_strobe(
                 0.5
             };
 
-            if low.contains("rand") || low.contains("rnd") {
+            if low.contains("rand") || low.contains("rnd") || low.contains("spark") {
                 let freq = resolve_freq_hz(t, r.physical_min, r.physical_max, None, None);
-                let step = (time_sec.max(0.0) * freq).floor() as u64;
-                let h = splitmix64(step ^ fixture_seed.wrapping_mul(0x9E37_79B9));
-                return if (h & 0xFF) < 64 { 1.0 } else { 0.0 };
+                return eval_random_scintillation(time_sec, dt_sec, freq, fixture_seed);
             }
 
             if low.contains("pulse") || low.contains("ramp") {
                 let freq = resolve_freq_hz(t, r.physical_min, r.physical_max, None, None);
                 let phase = (time_sec.max(0.0) * freq).fract();
                 if low.contains("close") {
-                    return 1.0 - phase;
+                    return (1.0 - phase, 1.0);
                 }
                 if low.contains("open") {
-                    return phase;
+                    return (phase, 1.0);
                 }
-                return 1.0 - (phase * 2.0 - 1.0).abs();
+                return (1.0 - (phase * 2.0 - 1.0).abs(), 1.0);
             }
 
             if (low.contains("close") || low.contains("blackout") || low == "off")
                 && !low.contains("open")
             {
-                return 0.0;
+                return (0.0, 1.0);
             }
 
             if low.contains("strobe")
@@ -366,29 +520,32 @@ fn eval_shutter_strobe(
                 || low.contains("burst")
             {
                 let freq = resolve_freq_hz(t, r.physical_min, r.physical_max, None, None);
-                let phase = (time_sec.max(0.0) * freq).fract();
-                return if phase < visual_strobe_duty(freq) {
-                    1.0
-                } else {
+                let (duty, is_blinder) = effective_strobe_duty(f, freq, get_universe);
+                if is_blinder {
+                    return (1.0, 1.0);
+                }
+                let phase_off = if low.contains("sync") || freq <= 10.5 {
                     0.0
+                } else {
+                    ((splitmix64(fixture_seed) & 0xFF) as f32 / 255.0) * 0.18
                 };
+                return integrate_strobe_envelope(time_sec, dt_sec, freq, duty, phase_off);
             }
 
-            return 1.0;
+            return (1.0, 1.0);
         }
     }
 
     if dmx_val == 0 || ch.default_value == Some(dmx_val) || ch.default_value.unwrap_or(0) > 0 {
-        return 1.0;
+        return (1.0, 1.0);
     }
     let t = dmx_val as f32 / 255.0;
     let freq = resolve_freq_hz(t, None, None, ch.physical_min, ch.physical_max);
-    let phase = (time_sec.max(0.0) * freq).fract();
-    if phase < visual_strobe_duty(freq) {
-        1.0
-    } else {
-        0.0
+    let (duty, is_blinder) = effective_strobe_duty(f, freq, get_universe);
+    if is_blinder {
+        return (1.0, 1.0);
     }
+    integrate_strobe_envelope(time_sec, dt_sec, freq, duty, 0.0)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -658,7 +815,8 @@ fn evaluate_one(
     if !has_intensity && (has_rgb || has_cmy) {
         intensity = 1.0;
     }
-    intensity *= eval_shutter_strobe(f, time_sec, get_universe);
+    let (strobe_mul, strobe_boost) = eval_shutter_strobe(f, time_sec, dt, get_universe);
+    intensity *= strobe_mul;
 
     // 3. Pan / Tilt et direction
     let pos = [f.position.x, f.position.y, f.position.z];
@@ -823,6 +981,7 @@ fn evaluate_one(
         pan_deg,
         tilt_deg,
         intensity: intensity.clamp(0.0, 1.0),
+        strobe_boost,
         color,
         beam_angle_deg,
         beam_inner_ratio,
@@ -1894,5 +2053,104 @@ mod tests {
         let u_98 = (98.0 - 21.0) / (117.0 - 21.0);
         let hz_98 = resolve_freq_hz(u_98, Some(0.5), Some(25.0), None, None);
         assert!((hz_98 - 2.34).abs() < 0.05, "got {hz_98}");
+    }
+
+    #[test]
+    fn high_frequency_strobe_has_no_dropped_flashes_and_hdr_boost() {
+        let patch = Patch {
+            version: 1,
+            stage: Stage::default(),
+            scenery_count: 0,
+            scene_objects: Vec::new(),
+            scene_assets_count: 0,
+            scene_assets_hash: String::new(),
+            catalog: Vec::new(),
+            fixtures: vec![Fixture {
+                id: "s1".into(),
+                channel: Some(1),
+                unit: None,
+                name: "Atomic".into(),
+                model: String::new(),
+                fixture_type: FixtureType::Strobe,
+                gdtf: None,
+                mode: None,
+                address: Some(DmxAddress { universe: 1, channel: 1 }),
+                footprint: Some(3),
+                position: Vec3 { x: 0.0, y: 0.0, z: 5.0 },
+                focus_point: Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+                focus_point_uid: String::new(),
+                orientation: Default::default(),
+                beam_angle: 30.0,
+                beam_angle_min: None,
+                beam_angle_max: None,
+                luminous_flux: Some(20000.0),
+                beam_ratio: 1.0,
+                beam_rotation: 0.0,
+                shutters: Default::default(),
+                static_gobo: String::new(),
+                gel: String::new(),
+                gel_color: String::new(),
+                channels: vec![
+                    ch_simple("intensity", "Dimmer", 1, vec![]),
+                    DmxChannel {
+                        channel_type: "strobe".into(),
+                        label: "Strobe".into(),
+                        universe: 1,
+                        address: 2,
+                        physical_min: Some(1.0),
+                        physical_max: Some(25.0),
+                        ..Default::default()
+                    },
+                    DmxChannel {
+                        channel_type: "strobe_duration".into(),
+                        label: "StrobeDuration".into(),
+                        universe: 1,
+                        address: 3,
+                        physical_min: Some(0.007),
+                        physical_max: Some(0.65),
+                        ..Default::default()
+                    },
+                ],
+                virtual_patch: false,
+                layer: String::new(),
+                notes: String::new(),
+            }],
+            pipes: Vec::new(),
+            draperies: Vec::new(),
+            focus_points: Vec::new(),
+            annotations: Vec::new(),
+            layers: Vec::new(),
+            underlay: None,
+        };
+        let mut frame = [0u8; DMX_CHANNELS];
+        frame[0] = 255;
+        frame[1] = 245; // ~22 Hz
+        frame[2] = 0; // 7 ms xenon flash -> sharp pulse + HDR boost
+
+        let mut tracker = GoboPhaseTracker::default();
+        let mut lit_frames = 0usize;
+        let mut saw_boost = false;
+        for step in 0..30 {
+            let t = step as f32 / 60.0;
+            let res = evaluate_fixtures_with_state(&patch, t, Some(&mut tracker), |u| {
+                (u == 1).then_some(frame)
+            });
+            if res[0].intensity > 0.05 {
+                lit_frames += 1;
+            }
+            if res[0].strobe_boost > 1.2 {
+                saw_boost = true;
+            }
+        }
+        assert!(lit_frames >= 12, "expected vibrant 22 Hz scintillation, got {lit_frames} lit frames");
+        assert!(saw_boost, "expected HDR strobe_boost > 1.2 on sharp flashes");
+
+        // Max StrobeDuration (255) -> continuous blinder
+        frame[2] = 255;
+        let blinder = evaluate_fixtures_with_state(&patch, 1.05, Some(&mut tracker), |u| {
+            (u == 1).then_some(frame)
+        });
+        assert!((blinder[0].intensity - 1.0).abs() < 1e-5);
+        assert!((blinder[0].strobe_boost - 1.0).abs() < 1e-5);
     }
 }

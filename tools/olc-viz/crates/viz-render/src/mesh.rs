@@ -211,7 +211,7 @@ pub fn fixture_colors(
         [0.08, 0.08, 0.10]
     };
     let lens_emissive = if f.intensity > 0.01 {
-        0.3 + f.intensity * 1.4
+        (0.3 + f.intensity * 1.4) * f.strobe_boost.max(1.0)
     } else {
         0.0
     };
@@ -1414,6 +1414,7 @@ mod tests {
             pan_deg,
             tilt_deg,
             intensity: 0.8,
+            strobe_boost: 1.0,
             color: [1.0, 0.5, 0.25],
             beam_angle_deg: 25.0,
             beam_inner_ratio: 0.32,

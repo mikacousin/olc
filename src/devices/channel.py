@@ -51,6 +51,7 @@ class ChannelType(Enum):
     COLOR_WHEEL = "color_wheel"
     GOBO_WHEEL = "gobo_wheel"
     STROBE = "strobe"
+    STROBE_DURATION = "strobe_duration"
     ZOOM = "zoom"
     FOCUS = "focus"
     IRIS = "iris"
@@ -90,6 +91,7 @@ BEAM_CHANNEL_TYPES: frozenset[ChannelType] = frozenset(
         ChannelType.FOCUS,
         ChannelType.IRIS,
         ChannelType.STROBE,
+        ChannelType.STROBE_DURATION,
         ChannelType.FROST,
         ChannelType.GOBO_WHEEL,
         ChannelType.PRISM,
