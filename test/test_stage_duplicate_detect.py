@@ -151,3 +151,52 @@ def test_import_file_disables_default_stage_for_mvr_and_esf3d_but_not_olc() -> N
     imp_olc.data.data["scenery"] = floor_scenery
     imp_olc.do_import()
     assert ls_olc.stage.enabled is True
+
+
+def test_detect_stage_floor_from_scene_objects_and_primitives() -> None:
+    """Floor detection works on instanced SceneObject + SceneAsset and primitives."""
+    from olc.show.scene import SceneAsset, SceneObject
+
+    # 1. Instanced SceneAsset shifted in XY via TRS
+    asset = SceneAsset(
+        asset_id="a3d:floor",
+        name="Floor Slab",
+        vertices=[
+            [-8.0, -5.0, 0.0],
+            [8.0, -5.0, 0.0],
+            [8.0, 5.0, 0.0],
+            [-8.0, 5.0, 0.0],
+        ],
+        indices=[0, 1, 2, 0, 2, 3],
+    )
+    obj = SceneObject(
+        uid="so-floor",
+        name="Stage Floor",
+        kind="architecture",
+        asset_id="a3d:floor",
+        position=[0.0, 0.0, 0.0],
+    )
+    res = detect_scenery_stage_floor(
+        [], scene_objects=[obj], scene_assets={"a3d:floor": asset}
+    )
+    assert res.detected is True
+    assert res.width == 16.0
+    assert res.depth == 10.0
+
+    # 2. Procedural box primitive at Z=0
+    prim_floor = SceneObject(
+        uid="so-prim-floor",
+        name="Deck",
+        kind="primitive",
+        primitive="box",
+        size=[14.0, 12.0, 0.1],
+        position=[0.0, 0.0, -0.1],
+    )
+    ls = LightShow()
+    assert ls.stage.enabled is True
+    imp = ImportFile(ls, pathlib.Path("dummy.esf3d"), FileType.ESF3D)
+    imp.data.data["scene_objects"] = [prim_floor]
+    imp.do_import()
+    assert ls.stage.enabled is False
+    assert ls.stage.width == 14.0
+    assert ls.stage.depth == 12.0

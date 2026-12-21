@@ -228,7 +228,11 @@ class ImportFile:
         if self.data.data.get("stage"):
             return
         scenery = self.data.data.get("scenery")
-        if not isinstance(scenery, list) or not scenery:
+        scene_objects = self.data.data.get("scene_objects")
+        scene_assets = self.data.data.get("scene_assets")
+        has_scenery = isinstance(scenery, list) and bool(scenery)
+        has_scene_objs = isinstance(scene_objects, list) and bool(scene_objects)
+        if not has_scenery and not has_scene_objs:
             return
         from olc.files.stage_detect import (  # pylint: disable=import-outside-toplevel
             resolve_stage_from_scenery,
@@ -236,7 +240,12 @@ class ImportFile:
 
         cur_stage = getattr(self.lightshow, "stage", None)
         cur_dict = cur_stage.to_dict() if hasattr(cur_stage, "to_dict") else None
-        updated, _info = resolve_stage_from_scenery(scenery, cur_dict)
+        updated, _info = resolve_stage_from_scenery(
+            scenery or [],
+            cur_dict,
+            scene_objects=scene_objects if has_scene_objs else None,
+            scene_assets=scene_assets if isinstance(scene_assets, dict) else None,
+        )
         if updated is not None:
             self.data.data["stage"] = updated
 

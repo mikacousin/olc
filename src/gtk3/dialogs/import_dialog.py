@@ -492,18 +492,28 @@ class DialogData(Gtk.Dialog):
 
     def _stage_duplicate_option(self, box: Gtk.Box, data: dict) -> None:
         scenery = data.get("scenery")
+        scene_objects = data.get("scene_objects")
+        scene_assets = data.get("scene_assets")
         is_mvr = bool(data.get("mvr_summary"))
         detected_suffix = ""
-        if isinstance(scenery, list) and scenery:
+        has_scenery = isinstance(scenery, list) and bool(scenery)
+        has_scene_objs = isinstance(scene_objects, list) and bool(scene_objects)
+        if has_scenery or has_scene_objs:
             from olc.files.stage_detect import (  # pylint: disable=import-outside-toplevel
                 detect_scenery_stage_floor,
             )
 
-            info = detect_scenery_stage_floor(scenery)
+            info = detect_scenery_stage_floor(
+                scenery or [],
+                scene_objects=scene_objects if has_scene_objs else None,
+                scene_assets=scene_assets if isinstance(scene_assets, dict) else None,
+            )
             if not info.detected and not is_mvr:
                 return
             if info.detected:
                 detected_suffix = f" ({info.width:.1f} × {info.depth:.1f} m)"
+        elif not is_mvr:
+            return
         if not is_mvr:
             box.add(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         label = (

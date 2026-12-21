@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 # Minimum |normal.z| to classify a triangle as quasi-horizontal (~25° slope tolerance)
 _MIN_HORIZONTAL_NZ = 0.90
@@ -69,13 +69,133 @@ def _iter_mesh_triangles(
     return tris
 
 
+def _trs_transform_points(
+    verts: Sequence[Sequence[float]],
+    pos: Sequence[float],
+    rot_deg: Sequence[float],
+    scale: Sequence[float],
+) -> list[list[float]]:
+    """Transform local *verts* into world space using T(pos)*Rz*Ry*Rx*S(scale)."""
+    px, py, pz = float(pos[0]), float(pos[1]), float(pos[2])
+    sx, sy, sz = float(scale[0]), float(scale[1]), float(scale[2])
+    rx, ry, rz = (
+        math.radians(float(rot_deg[0])),
+        math.radians(float(rot_deg[1])),
+        math.radians(float(rot_deg[2])),
+    )
+    if abs(rx) < 1e-6 and abs(ry) < 1e-6 and abs(rz) < 1e-6:
+        return [
+            [float(v[0]) * sx + px, float(v[1]) * sy + py, float(v[2]) * sz + pz]
+            for v in verts
+        ]
+    cx, sx_r = math.cos(rx), math.sin(rx)
+    cy, sy_r = math.cos(ry), math.sin(ry)
+    cz, sz_r = math.cos(rz), math.sin(rz)
+    # R = Rz * Ry * Rx
+    m00 = cy * cz
+    m01 = cz * sx_r * sy_r - cx * sz_r
+    m02 = cx * cz * sy_r + sx_r * sz_r
+    m10 = cy * sz_r
+    m11 = cx * cz + sx_r * sy_r * sz_r
+    m12 = -cz * sx_r + cx * sy_r * sz_r
+    m20 = -sy_r
+    m21 = cy * sx_r
+    m22 = cx * cy
+    out: list[list[float]] = []
+    for v in verts:
+        lx = float(v[0]) * sx
+        ly = float(v[1]) * sy
+        lz = float(v[2]) * sz
+        out.append(
+            [
+                m00 * lx + m01 * ly + m02 * lz + px,
+                m10 * lx + m11 * ly + m12 * lz + py,
+                m20 * lx + m21 * ly + m22 * lz + pz,
+            ]
+        )
+    return out
+
+
+def _scene_objects_to_world_meshes(
+    scene_objects: Sequence[Any] | None,
+    scene_assets: Mapping[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Materialize visible *scene_objects* into world-space mesh dicts."""
+    if not scene_objects:
+        return []
+    assets = scene_assets or {}
+    meshes: list[dict[str, Any]] = []
+    for obj in scene_objects:
+        if isinstance(obj, dict):
+            vis = obj.get("visible", True)
+            asset_id = str(obj.get("asset_id") or "")
+            prim = str(obj.get("primitive") or "")
+            pos = obj.get("position") or (0.0, 0.0, 0.0)
+            rot = obj.get("rotation") or (0.0, 0.0, 0.0)
+            scale = obj.get("scale") or (1.0, 1.0, 1.0)
+            size = obj.get("size") or (1.0, 1.0, 1.0)
+        else:
+            vis = getattr(obj, "visible", True)
+            asset_id = str(getattr(obj, "asset_id", "") or "")
+            prim = str(getattr(obj, "primitive", "") or "")
+            pos = getattr(obj, "position", (0.0, 0.0, 0.0))
+            rot = getattr(obj, "rotation", (0.0, 0.0, 0.0))
+            scale = getattr(obj, "scale", (1.0, 1.0, 1.0))
+            size = getattr(obj, "size", (1.0, 1.0, 1.0))
+        if not vis:
+            continue
+        if asset_id and asset_id in assets:
+            asset = assets[asset_id]
+            verts = (
+                asset.get("vertices")
+                if isinstance(asset, dict)
+                else getattr(asset, "vertices", None)
+            )
+            indices = (
+                asset.get("indices")
+                if isinstance(asset, dict)
+                else getattr(asset, "indices", None)
+            )
+            if verts:
+                meshes.append(
+                    {
+                        "vertices": _trs_transform_points(verts, pos, rot, scale),
+                        "indices": list(indices) if indices else [],
+                    }
+                )
+        elif prim in ("box", "plane", "ramp", "stairs", "cylinder"):
+            hx = max(0.01, float(size[0])) * 0.5
+            hy = max(0.01, float(size[1])) * 0.5
+            hz = max(0.0, float(size[2]))
+            local_verts = [
+                [-hx, -hy, 0.0],
+                [hx, -hy, 0.0],
+                [hx, hy, 0.0],
+                [-hx, hy, 0.0],
+                [-hx, -hy, hz],
+                [hx, -hy, hz],
+                [hx, hy, hz],
+                [-hx, hy, hz],
+            ]
+            meshes.append(
+                {
+                    "vertices": _trs_transform_points(local_verts, pos, rot, scale),
+                    "indices": [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
+                }
+            )
+    return meshes
+
+
 def detect_scenery_stage_floor(
     scenery: Sequence[dict[str, Any]],
     base_width: float = 12.0,
     base_depth: float = 10.0,
+    *,
+    scene_objects: Sequence[Any] | None = None,
+    scene_assets: Mapping[str, Any] | None = None,
 ) -> DetectedStageFloor:
-    """Detect whether *scenery* already contains a stage floor overlapping OLC's
-    default stage.
+    """Detect whether *scenery* (or *scene_objects*) already contains a stage floor
+    overlapping OLC's default stage.
 
     Works identically across all 3D import formats (MVR, ETC Eos Augment3d, etc.) and
     for both dedicated floor slabs and combined venue meshes (floor + walls + ceiling
@@ -87,7 +207,10 @@ def detect_scenery_stage_floor(
     half_d = bd * 0.5
     base_area = bw * bd
 
-    if not scenery:
+    all_meshes = list(scenery or []) + _scene_objects_to_world_meshes(
+        scene_objects, scene_assets
+    )
+    if not all_meshes:
         return DetectedStageFloor(False, bw, bd, 0.0, 0.0)
 
     floor_area_in_stage = 0.0
@@ -97,7 +220,7 @@ def detect_scenery_stage_floor(
     min_y = math.inf
     max_y = -math.inf
 
-    for mesh in scenery:
+    for mesh in all_meshes:
         if not isinstance(mesh, dict):
             continue
         for v0, v1, v2 in _iter_mesh_triangles(mesh):
@@ -185,13 +308,22 @@ def detect_scenery_stage_floor(
 def resolve_stage_from_scenery(
     scenery: Sequence[dict[str, Any]],
     current_stage: dict[str, Any] | None = None,
+    *,
+    scene_objects: Sequence[Any] | None = None,
+    scene_assets: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any] | None, DetectedStageFloor]:
     """Return an updated StageConfig dict (``enabled=False``) when *scenery* includes
     a floor."""
     base = dict(current_stage) if isinstance(current_stage, dict) else {}
     bw = float(base.get("width", 12.0))
     bd = float(base.get("depth", 10.0))
-    res = detect_scenery_stage_floor(scenery, base_width=bw, base_depth=bd)
+    res = detect_scenery_stage_floor(
+        scenery,
+        base_width=bw,
+        base_depth=bd,
+        scene_objects=scene_objects,
+        scene_assets=scene_assets,
+    )
     if not res.detected:
         return None, res
     updated = {
