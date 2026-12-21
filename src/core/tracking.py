@@ -370,8 +370,10 @@ class TrackingEngine:
         """Resolve full conventional and moving light state for a sequence step.
 
         Tracing back through sequence steps:
-        - Non-intensity (LTP) attributes (Pan, Tilt, Color, Zoom, Gobos) are ALWAYS
-          tracked backward until the last Move instruction, unless stopped by a Block.
+        - Non-intensity (LTP) attributes (Pan, Tilt, Color, Zoom, Gobos) are
+          tracked backward until the last Move instruction; Block Cues preserve
+          tracked LTP values (marking them as ``BLOCK``) rather than resetting
+          them to 0.0.
         - Conventional & device intensity (HTP):
           - If tracking_mode is False (Cue-Only): intensities drop to 0 unless
             explicitly specified in the target cue.
@@ -829,7 +831,7 @@ class TrackingEngine:
         dev_id: int,
         param_name: str,
     ) -> Any:  # noqa: ANN401
-        """Resolve LTP parameter (tracked backward until latest Move or Block)."""
+        """Resolve LTP parameter (tracked backward until latest Move)."""
         val, _, _ = cls._resolve_ltp_parameter_with_source(
             sequence, step_index, dev_id, param_name
         )
@@ -853,8 +855,6 @@ class TrackingEngine:
                 and param_name in c.device_values[dev_id]
             ):
                 return c.device_values[dev_id][param_name], idx, c
-            if c.is_block:
-                return DEFAULT_PHYSICAL_VALUES.get(param_name.lower(), 0.0), -1, None
 
         return DEFAULT_PHYSICAL_VALUES.get(param_name.lower(), 0.0), -1, None
 

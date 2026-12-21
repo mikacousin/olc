@@ -169,8 +169,8 @@ def test_device_hard_zero_intensity() -> None:
     assert dev1["intensity"] == 0.0  # Preserves Hard Zero from Cue 2
 
 
-def test_device_block_cue_halts_ltp() -> None:
-    """Verify that Block Cues prevent earlier LTP attributes from tracking through."""
+def test_device_block_cue_preserves_ltp() -> None:
+    """Verify that Block Cues preserve tracked LTP values and mark them BLOCK."""
     seq = create_mock_sequence()
 
     cue1 = Cue(1, 1.0)
@@ -186,7 +186,8 @@ def test_device_block_cue_halts_ltp() -> None:
     state = TrackingEngine.resolve_step_state(seq, step_index=1, tracking_mode=False)
     dev1 = state.device_values[1]
     assert dev1["tilt"] == -10.0
-    assert dev1["pan"] == 0.0  # Halted by block cue, returns default 0.0
+    assert dev1["pan"] == 55.0
+    assert state.parameter_states[1]["pan"] == TrackingDisplayState.BLOCK
 
 
 def test_patch_manager_exchange_fixture_preserves_cues() -> None:
@@ -839,3 +840,39 @@ def test_mib_waits_for_dark_even_with_explicit_ifcb_family_times() -> None:
     )
     assert mib_f[1] == pytest.approx(1.0)
     assert per_dev[(1, "pan")] == pytest.approx(1.0)
+
+
+def test_mib_on_block_cue_protects_zero_target_ltp_params() -> None:
+    """Block Cue fading to dark must keep tracked LTP until dark before MIB to 0."""
+    seq = create_mock_sequence()
+
+    cue1 = Cue(1, 1.0, channels={1: 1.0})
+    cue1.device_values[1] = {
+        "intensity": 1.0,
+        "gobo_select_2": 0.106,
+        "yellow": 0.73,
+        "magenta": 0.24,
+        "pan": 10.0,
+    }
+    seq.add_step(Step(sequence=1, cue=cue1))
+
+    cue2 = Cue(1, 2.0, channels={1: 0.0}, is_block=True)
+    cue2.device_values[1] = {"intensity": 0.0}
+    seq.add_step(Step(sequence=1, cue=cue2))
+
+    cue3 = Cue(1, 3.0, channels={1: 1.0})
+    cue3.device_values[1] = {
+        "intensity": 1.0,
+        "gobo_select_2": 0.0,
+        "yellow": 0.0,
+        "magenta": 0.0,
+        "pan": 25.0,
+    }
+    seq.add_step(Step(sequence=1, cue=cue3))
+
+    resolved = TrackingEngine.resolve_step_state(
+        seq, step_index=1, tracking_mode=True, mib_enabled=True
+    )
+    assert {"gobo_select_2", "yellow", "magenta", "pan"}.issubset(
+        resolved.mib_parameters.get(1, set())
+    )
