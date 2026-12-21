@@ -376,6 +376,13 @@ class Dmx:
                     else:
                         self.frame[index][dst] = out_levels_u8[univ_mask]
 
+            # Compose layered device parameters + non-destructive effects + park
+            app = getattr(self.lightshow, "app", None)
+            dev_mixer = getattr(app, "device_mixer", None)
+            if dev_mixer is not None and hasattr(dev_mixer, "compose_and_apply"):
+                eff_eng = getattr(app, "effects_engine", None)
+                dev_mixer.compose_and_apply(self.patch, effects_engine=eff_eng)
+
             # Distribute multi-parameter device channels (Pan, Tilt, Color, Gobo...)
             if (
                 hasattr(self.patch, "device_channel_refs")

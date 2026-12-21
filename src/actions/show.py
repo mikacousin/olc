@@ -58,6 +58,8 @@ class ShowNewAction(Action):
         # Stop running effects and clear secondary sequences
         if hasattr(self.app, "effects_engine"):
             self.app.effects_engine.stop_all()
+        if hasattr(self.app, "device_mixer"):
+            self.app.device_mixer.clear_all()
         if hasattr(lightshow, "effects"):
             lightshow.effects.clear()
         if hasattr(self.app, "playback_engine"):

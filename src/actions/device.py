@@ -64,6 +64,17 @@ def _mark_live_manual(
     param_list = [p for p in params if p]
     if param_list:
         live_state.mark_manual_params(ch, param_list, break_refs=True)
+        dev_mixer = getattr(app, "device_mixer", None)
+        patch = getattr(getattr(app, "lightshow", None), "patch", None)
+        if dev_mixer is not None and patch is not None:
+            dev = patch.get_device(ch)
+            if dev is not None:
+                from olc.core.device_mixer import read_device_parameter
+
+                for p in param_list:
+                    val = read_device_parameter(dev, p)
+                    if val is not None:
+                        dev_mixer.set_layer_param("user", ch, p, val)
     new_map[ch] = live_state.snapshot_channel(ch)
 
 

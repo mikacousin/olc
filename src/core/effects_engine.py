@@ -25,9 +25,10 @@ from typing import Any
 
 import numpy as np
 
+from olc.core.device_mixer import DeviceParameterMixer, normalize_device_param
 from olc.core.scheduler import ThreadingScheduler, TimerScheduler
 from olc.define import MAX_CHANNELS
-from olc.devices.channel import COLOR_CHANNEL_TYPES, ChannelType
+from olc.devices.channel import ChannelType
 from olc.show.effect import (
     ActiveEffectInstance,
     DistributeDirection,
@@ -383,10 +384,8 @@ class EffectsEngine:
         self._active_interval_ms: int = self.interval_ms
         self._timer_handle: Any = None
         self._instances: list[ActiveEffectInstance] = []
-        # Base unmodulated device values per channel: {channel: {param: base_val}}
-        self._base_device_state: dict[int, dict[str, Any]] = {}
-        # Last value written by the engine on previous tick: {channel: {param: val}}
-        self._last_modulated_state: dict[int, dict[str, Any]] = {}
+        self._fallback_mixer = DeviceParameterMixer()
+        self._explicit_now: float | None = None
         # Tap-tempo history timestamps
         self._tap_timestamps: list[float] = []
         # Decoupled FX Master buses
@@ -635,45 +634,61 @@ class EffectsEngine:
                     return True
         return False
 
+    def _get_mixer(self) -> DeviceParameterMixer:
+        mixer = (
+            getattr(self.app, "device_mixer", None) if self.app is not None else None
+        )
+        return (
+            mixer if isinstance(mixer, DeviceParameterMixer) else self._fallback_mixer
+        )
+
+    def get_active_device_effect_channels(self) -> set[int]:
+        """Return 1-based channels currently targeted by non-intensity effects."""
+        show = self.lightshow
+        if show is None:
+            return set()
+        chs: set[int] = set()
+        with self._lock:
+            for inst in self._instances:
+                eff = show.effects.get(inst.effect_number)
+                if eff is None or eff.is_step_based:
+                    continue
+                if any(layer.parameter != "intensity" for layer in eff.layers):
+                    chs.update(inst.channels)
+        return chs
+
+    def get_active_device_effect_params(self, channel: int) -> set[str]:
+        """Return normalized non-intensity parameter names modulated on *channel*."""
+        show = self.lightshow
+        if show is None:
+            return set()
+        ch_int = int(channel)
+        params: set[str] = set()
+        with self._lock:
+            for inst in self._instances:
+                if ch_int not in inst.channels:
+                    continue
+                eff = show.effects.get(inst.effect_number)
+                if eff is None or eff.is_step_based:
+                    continue
+                for layer in eff.layers:
+                    if layer.parameter != "intensity":
+                        params.add(normalize_device_param(layer.parameter))
+        return params
+
     def get_base_device_value(self, channel: int, parameter: str) -> Any:  # noqa: ANN401
         """Return unmodulated base device value for *(channel, parameter)*."""
-        p_norm = str(parameter).strip().lower()
-        with self._lock:
-            ch_base = self._base_device_state.get(int(channel))
-            if ch_base is not None and p_norm in ch_base:
-                return ch_base[p_norm]
-        return None
+        show = self.lightshow
+        dev = show.patch.devices.get(int(channel)) if show is not None else None
+        return self._get_mixer().get_base_value(int(channel), parameter, dev=dev)
 
     def notify_base_parameter_changed(
         self,
         channels: list[int],
-        parameter: str | None = None,
+        parameter: str | None = None,  # noqa: ARG002
     ) -> None:
-        """Refresh stored base device state after an external manual or cue edit."""
-        show = self.lightshow
-        if show is None:
-            return
-        with self._lock:
-            for ch in channels:
-                ch_int = int(ch)
-                dev = show.patch.devices.get(ch_int)
-                if dev is None:
-                    continue
-                ch_base = self._base_device_state.get(ch_int)
-                if ch_base is None:
-                    continue
-                params = (
-                    [str(parameter).strip().lower()]
-                    if parameter is not None
-                    else list(ch_base.keys())
-                )
-                for p_name in params:
-                    if p_name in ch_base:
-                        curr = self._read_device_parameter(dev, p_name)
-                        if curr is not None:
-                            ch_base[p_name] = curr
-                            if ch_int in self._last_modulated_state:
-                                self._last_modulated_state[ch_int][p_name] = curr
+        """Mark channels dirty in the mixer after an external manual or cue edit."""
+        self._get_mixer().mark_dirty(channels)
 
     @staticmethod
     def _configure_entry_envelope(  # pylint: disable=too-many-arguments, too-many-positional-arguments
@@ -883,9 +898,9 @@ class EffectsEngine:
                 t_now + delay_val,
                 is_existing=False,
             )
-            self._capture_initial_base_state_locked(inst.channels, eff)
             self._instances.append(inst)
             self._ensure_timer_locked()
+        self._get_mixer().mark_dirty(inst.channels)
         return inst
 
     # pylint: disable=too-many-branches
@@ -975,8 +990,6 @@ class EffectsEngine:
                     restored_channels.update(inst.channels)
 
             self._instances = [i for i in remaining if i.channels]
-            for ch in restored_channels:
-                self._restore_channel_base_state_locked(ch)
             if not self._instances:
                 self._stop_timer_locked()
 
@@ -1180,10 +1193,8 @@ class EffectsEngine:
                 else:
                     active_list.append(inst)
             self._instances = active_list
-            for ch in restored_channels:
-                self._restore_channel_base_state_locked(ch)
 
-            # 2. Evaluate all active instances
+            # 2. Advance phases and track affected device channels
             finished_single_shots: list[ActiveEffectInstance] = []
             for inst in self._instances:
                 eff = show.effects.get(inst.effect_number)
@@ -1207,17 +1218,17 @@ class EffectsEngine:
                     continue
                 if any(layer.parameter == "intensity" for layer in eff.layers):
                     has_intensity_effect = True
-                dev_changed, col_changed = self._evaluate_device_layers_locked(
-                    show, eff, inst, t_now
-                )
-                changed_devices.update(dev_changed)
-                color_changed.update(col_changed)
+                dev_layers = [
+                    layer for layer in eff.layers if layer.parameter != "intensity"
+                ]
+                if dev_layers:
+                    changed_devices.update(inst.channels)
+                    if any(layer.parameter == "color" for layer in dev_layers):
+                        color_changed.update(inst.channels)
 
             if finished_single_shots:
                 done_ids = {id(i) for i in finished_single_shots}
                 self._instances = [i for i in self._instances if id(i) not in done_ids]
-                for ch in restored_channels:
-                    self._restore_channel_base_state_locked(ch)
 
             still_running = bool(self._instances)
             if not still_running:
@@ -1243,16 +1254,30 @@ class EffectsEngine:
                 emit_color = sorted(pending_color)
                 emit_non_color = sorted(pending_non_color)
 
-        # 3. Push DMX frame and emit UI refresh events outside lock
-        if has_intensity_effect or changed_devices or restored_channels:
-            if (
-                self.app is not None
-                and self.app.backend is not None
-                and getattr(self.app.backend, "dmx", None) is not None
-            ):
-                self.app.backend.dmx.set_levels()
+        # 3. Compose device parameters & push DMX frame outside lock
+        dirty_dev_chs = changed_devices | restored_channels
+        mixer = self._get_mixer()
+        if dirty_dev_chs:
+            mixer.mark_dirty(dirty_dev_chs)
 
-        if self.app is not None and should_emit_ui:
+        has_dmx = (
+            self.app is not None
+            and self.app.backend is not None
+            and getattr(self.app.backend, "dmx", None) is not None
+        )
+        if dirty_dev_chs and (now is not None or not has_dmx):
+            patch_obj = getattr(show, "patch", None)
+            if patch_obj is not None:
+                mixer.compose_and_apply(patch_obj, effects_engine=self, now=t_now)
+
+        if (has_intensity_effect or dirty_dev_chs) and has_dmx and self.app is not None:
+            self._explicit_now = t_now if now is not None else None
+            try:
+                self.app.backend.dmx.set_levels()  # type: ignore[union-attr]
+            finally:
+                self._explicit_now = None
+
+        if self.app is not None and hasattr(self.app, "emit") and should_emit_ui:
             if emit_color:
                 self.app.emit("device.color_changed", emit_color, None)
             if emit_non_color:
@@ -1426,131 +1451,146 @@ class EffectsEngine:
         return out
 
     # pylint: disable=too-many-locals, too-many-branches, too-many-statements
-    def _evaluate_device_layers_locked(
+    def apply_device_modulation(
         self,
-        show: LightShow,
-        eff: EffectDefinition,
-        inst: ActiveEffectInstance,
-        t_now: float,
-    ) -> tuple[set[int], set[int]]:
-        dev_layers = [layer for layer in eff.layers if layer.parameter != "intensity"]
-        if not dev_layers:
-            return set(), set()
+        channel: int,
+        dev: LightingDevice,
+        base_params: dict[str, Any],
+        *,
+        now: float | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Non-destructively modulate *base_params* across active effects."""
+        result = dict(base_params)
+        show = self.lightshow
+        if show is None or dev is None:
+            return result, False
 
-        speed_bpm, speed_mult, rate_m, size_m = self._resolve_effect_masters_locked(eff)
-        theta = self._compute_instance_thetas(eff, inst)
-        size_all = inst.effective_channel_size_scales(t_now, theta) * size_m
-        cycles = inst.advance_phase(
-            t_now,
-            eff.cycle_time,
-            master_rate=rate_m,
-            speed_bpm=speed_bpm,
-            speed_multiplier=speed_mult,
-        )
-
-        # Precompute waveform array per device layer
-        layer_waves: list[tuple[EffectLayer, np.ndarray]] = []
-        for layer in dev_layers:
-            phi_raw = (
-                cycles * layer.freq_mult
-                - theta
-                + (layer.phase_offset_deg + inst.phase_offset_deg) / 360.0
+        t_now = (
+            float(now)
+            if now is not None
+            else (
+                self._explicit_now
+                if self._explicit_now is not None
+                else time.monotonic()
             )
-            cyc_idx = np.floor(phi_raw).astype(np.int64)
-            phi = np.mod(phi_raw, 1.0)
-            wave = self._eval_layer_waveform(show, layer, phi, cyc_idx, inst.channels)
-            layer_waves.append((layer, wave))
-
-        changed_devs: set[int] = set()
-        color_devs: set[int] = set()
-        eff_axis = (
-            inst.axis_deg_override
-            if inst.axis_deg_override is not None
-            else eff.axis_deg
         )
-        axis_rad = math.radians(eff_axis) if eff_axis != 0.0 else 0.0
-        cos_a = math.cos(axis_rad)
-        sin_a = math.sin(axis_rad)
+        ch_int = int(channel)
+        touched_color = False
 
-        for idx, ch in enumerate(inst.channels):
-            dev = show.patch.devices.get(ch)
-            if dev is None:
-                continue
+        with self._lock:
+            for inst in self._instances:
+                if ch_int not in inst.channels or inst.is_delayed(t_now):
+                    continue
+                eff = show.effects.get(inst.effect_number)
+                if eff is None or eff.is_step_based:
+                    continue
+                dev_layers = [
+                    layer for layer in eff.layers if layer.parameter != "intensity"
+                ]
+                if not dev_layers:
+                    continue
 
-            size_mult = float(size_all[idx])
-            self._sync_external_base_updates_locked(ch, dev, dev_layers)
-            ch_base = self._base_device_state.setdefault(ch, {})
-            ch_last = self._last_modulated_state.setdefault(ch, {})
+                idx = inst.channels.index(ch_int)
+                speed_bpm, speed_mult, rate_m, size_m = (
+                    self._resolve_effect_masters_locked(eff)
+                )
+                theta = self._compute_instance_thetas(eff, inst)
+                size_all = inst.effective_channel_size_scales(t_now, theta) * size_m
+                size_mult = float(size_all[idx])
+                cycles = inst.phase_cycles_at(
+                    t_now,
+                    eff.cycle_time,
+                    master_rate=rate_m,
+                    speed_bpm=speed_bpm,
+                    speed_multiplier=speed_mult,
+                )
 
-            d_pan = 0.0
-            d_tilt = 0.0
-            has_rel_pan = False
-            has_rel_tilt = False
+                eff_axis = (
+                    inst.axis_deg_override
+                    if inst.axis_deg_override is not None
+                    else eff.axis_deg
+                )
+                axis_rad = math.radians(eff_axis) if eff_axis != 0.0 else 0.0
+                cos_a = math.cos(axis_rad)
+                sin_a = math.sin(axis_rad)
 
-            for layer, wave_arr in layer_waves:
-                w_val = float(wave_arr[idx])
-                p_name = layer.parameter
+                d_pan = 0.0
+                d_tilt = 0.0
+                has_rel_pan = False
+                has_rel_tilt = False
 
-                if p_name == "pan" and layer.mode == EffectMode.RELATIVE:
-                    d_pan += layer.size * size_mult * w_val
-                    has_rel_pan = True
-                elif p_name == "tilt" and layer.mode == EffectMode.RELATIVE:
-                    d_tilt += layer.size * size_mult * w_val
-                    has_rel_tilt = True
-                elif p_name in ("pan", "tilt") and layer.mode == EffectMode.ABSOLUTE:
-                    base_ang = float(
-                        ch_base.get(
-                            p_name,
-                            dev.pan_degrees if p_name == "pan" else dev.tilt_degrees,
-                        )
+                for layer in dev_layers:
+                    phi_raw = (
+                        cycles * layer.freq_mult
+                        - float(theta[idx])
+                        + (layer.phase_offset_deg + inst.phase_offset_deg) / 360.0
                     )
-                    low_a, high_a = self._resolve_angle_bounds(
-                        show, layer, ch, p_name, base_ang
+                    cyc_idx = np.floor(np.array([phi_raw])).astype(np.int64)
+                    phi = np.mod(np.array([phi_raw]), 1.0)
+                    w_val = float(
+                        self._eval_layer_waveform(show, layer, phi, cyc_idx, [ch_int])[
+                            0
+                        ]
                     )
-                    target_a = low_a + (high_a - low_a) * w_val
-                    final_a = base_ang + (target_a - base_ang) * min(1.0, size_mult)
-                    if p_name == "pan" and dev.get_channel(ChannelType.PAN) is not None:
-                        dev.set_pan_degrees(final_a)
-                        ch_last["pan"] = dev.pan_degrees
-                        changed_devs.add(ch)
+                    p_name = layer.parameter
+
+                    if p_name == "pan" and layer.mode == EffectMode.RELATIVE:
+                        d_pan += layer.size * size_mult * w_val
+                        has_rel_pan = True
+                    elif p_name == "tilt" and layer.mode == EffectMode.RELATIVE:
+                        d_tilt += layer.size * size_mult * w_val
+                        has_rel_tilt = True
                     elif (
-                        p_name == "tilt"
-                        and dev.get_channel(ChannelType.TILT) is not None
+                        p_name in ("pan", "tilt") and layer.mode == EffectMode.ABSOLUTE
                     ):
-                        dev.set_tilt_degrees(final_a)
-                        ch_last["tilt"] = dev.tilt_degrees
-                        changed_devs.add(ch)
-                elif p_name == "color":
-                    if self._apply_color_layer_locked(
-                        show, dev, ch, layer, w_val, size_mult, ch_base, ch_last
-                    ):
-                        changed_devs.add(ch)
-                        color_devs.add(ch)
-                else:
-                    if self._apply_scalar_device_layer_locked(
-                        dev, ch, layer, w_val, size_mult, ch_base, ch_last
-                    ):
-                        changed_devs.add(ch)
+                        base_ang = float(
+                            result.get(
+                                p_name,
+                                dev.pan_degrees
+                                if p_name == "pan"
+                                else dev.tilt_degrees,
+                            )
+                        )
+                        low_a, high_a = self._resolve_angle_bounds(
+                            show, layer, ch_int, p_name, base_ang
+                        )
+                        target_a = low_a + (high_a - low_a) * w_val
+                        final_a = base_ang + (target_a - base_ang) * min(1.0, size_mult)
+                        if (
+                            p_name == "pan"
+                            and dev.get_channel(ChannelType.PAN) is not None
+                        ):
+                            result["pan"] = final_a
+                        elif (
+                            p_name == "tilt"
+                            and dev.get_channel(ChannelType.TILT) is not None
+                        ):
+                            result["tilt"] = final_a
+                    elif p_name == "color":
+                        if self._apply_color_layer_to_dict(
+                            show, dev, ch_int, layer, w_val, size_mult, result
+                        ):
+                            touched_color = True
+                    else:
+                        self._apply_scalar_layer_to_dict(
+                            dev, ch_int, layer, w_val, size_mult, result
+                        )
 
-            if has_rel_pan or has_rel_tilt:
-                if axis_rad != 0.0:
-                    rot_pan = d_pan * cos_a - d_tilt * sin_a
-                    rot_tilt = d_pan * sin_a + d_tilt * cos_a
-                    d_pan, d_tilt = rot_pan, rot_tilt
-                if has_rel_pan or (axis_rad != 0.0 and has_rel_tilt):
-                    if dev.get_channel(ChannelType.PAN) is not None:
-                        base_p = float(ch_base.get("pan", dev.pan_degrees))
-                        dev.set_pan_degrees(base_p + d_pan)
-                        ch_last["pan"] = dev.pan_degrees
-                        changed_devs.add(ch)
-                if has_rel_tilt or (axis_rad != 0.0 and has_rel_pan):
-                    if dev.get_channel(ChannelType.TILT) is not None:
-                        base_t = float(ch_base.get("tilt", dev.tilt_degrees))
-                        dev.set_tilt_degrees(base_t + d_tilt)
-                        ch_last["tilt"] = dev.tilt_degrees
-                        changed_devs.add(ch)
+                if has_rel_pan or has_rel_tilt:
+                    if axis_rad != 0.0:
+                        rot_pan = d_pan * cos_a - d_tilt * sin_a
+                        rot_tilt = d_pan * sin_a + d_tilt * cos_a
+                        d_pan, d_tilt = rot_pan, rot_tilt
+                    if has_rel_pan or (axis_rad != 0.0 and has_rel_tilt):
+                        if dev.get_channel(ChannelType.PAN) is not None:
+                            base_p = float(result.get("pan", dev.pan_degrees))
+                            result["pan"] = base_p + d_pan
+                    if has_rel_tilt or (axis_rad != 0.0 and has_rel_pan):
+                        if dev.get_channel(ChannelType.TILT) is not None:
+                            base_t = float(result.get("tilt", dev.tilt_degrees))
+                            result["tilt"] = base_t + d_tilt
 
-        return changed_devs, color_devs
+        return result, touched_color
 
     def _resolve_angle_bounds(
         self,
@@ -1588,7 +1628,7 @@ class EffectsEngine:
                 high_a = float(pal.device_values[channel][param])
         return low_a, high_a
 
-    def _apply_color_layer_locked(
+    def _apply_color_layer_to_dict(
         self,
         show: LightShow,
         dev: LightingDevice,
@@ -1596,15 +1636,13 @@ class EffectsEngine:
         layer: EffectLayer,
         w_val: float,
         size_mult: float,
-        ch_base: dict[str, Any],
-        ch_last: dict[str, Any],
+        result: dict[str, Any],
     ) -> bool:
         if not dev.has_color_capability:
             return False
-        base_rgb = ch_base.get("color")
+        base_rgb = result.get("color")
         if not isinstance(base_rgb, tuple):
             base_rgb = dev.get_preview_rgb() or (1.0, 1.0, 1.0)
-            ch_base["color"] = base_rgb
 
         if layer.waveform == WaveformType.RAINBOW:
             hue = w_val % 1.0
@@ -1633,8 +1671,7 @@ class EffectsEngine:
         r = max(0.0, min(1.0, base_rgb[0] + (r_t - base_rgb[0]) * blend))
         g = max(0.0, min(1.0, base_rgb[1] + (g_t - base_rgb[1]) * blend))
         b = max(0.0, min(1.0, base_rgb[2] + (b_t - base_rgb[2]) * blend))
-        self._write_device_rgb(dev, (r, g, b))
-        ch_last["color"] = dev.get_preview_rgb() or (r, g, b)
+        result["color"] = (r, g, b)
         return True
 
     @staticmethod
@@ -1712,19 +1749,18 @@ class EffectsEngine:
                 return float(raw)
         return None
 
-    def _apply_scalar_device_layer_locked(
+    def _apply_scalar_layer_to_dict(
         self,
         dev: LightingDevice,
         channel: int,
         layer: EffectLayer,
         w_val: float,
         size_mult: float,
-        ch_base: dict[str, Any],
-        ch_last: dict[str, Any],
+        result: dict[str, Any],
     ) -> bool:
         p_name = layer.parameter
         if p_name == "zoom" and dev.get_channel(ChannelType.ZOOM) is not None:
-            base_z = float(ch_base.get("zoom", dev.zoom_degrees or 20.0))
+            base_z = float(result.get("zoom", dev.zoom_degrees or 20.0))
             if layer.mode == EffectMode.RELATIVE:
                 target_z = base_z + layer.size * size_mult * w_val
             else:
@@ -1757,109 +1793,48 @@ class EffectsEngine:
                 target_z = base_z + ((low_z + (high_z - low_z) * w_val) - base_z) * min(
                     1.0, size_mult
                 )
-            dev.set_zoom_degrees(target_z)
-            ch_last["zoom"] = dev.zoom_degrees
+            result["zoom"] = target_z
             return True
 
         if p_name == "focus" and dev.get_channel(ChannelType.FOCUS) is not None:
-            base_f = float(ch_base.get("focus", dev.focus_meters or 5.0))
-            target_f = base_f + layer.size * size_mult * w_val
-            dev.set_focus_meters(target_f)
-            ch_last["focus"] = dev.focus_meters
+            base_f = float(result.get("focus", dev.focus_meters or 5.0))
+            result["focus"] = base_f + layer.size * size_mult * w_val
             return True
 
         if p_name == "iris" and dev.get_channel(ChannelType.IRIS) is not None:
-            base_i = float(
-                ch_base.get(
-                    "iris",
-                    dev.get_parameter_normalized(ChannelType.IRIS) or 0.5,
+            if getattr(dev, "iris", None) is not None:
+                base_i = float(result.get("iris", dev.iris))
+                result["iris"] = max(
+                    0.0, min(100.0, base_i + layer.size * size_mult * w_val)
                 )
-            )
-            delta_i = (layer.size / 100.0) * size_mult * w_val
-            target_i = max(0.0, min(1.0, base_i + delta_i))
-            dev.set_parameter_normalized(ChannelType.IRIS, target_i)
-            ch_last["iris"] = dev.get_parameter_normalized(ChannelType.IRIS)
+            else:
+                base_i = float(
+                    result.get(
+                        "iris",
+                        dev.get_parameter_normalized(ChannelType.IRIS) or 0.5,
+                    )
+                )
+                delta_i = (layer.size / 100.0) * size_mult * w_val
+                result["iris"] = max(0.0, min(1.0, base_i + delta_i))
             return True
 
         if (
             p_name in ("strobe", "shutter")
             and dev.get_channel(ChannelType.STROBE) is not None
         ):
-            base_s = float(ch_base.get("strobe", dev.strobe_hz or 0.0))
-            target_s = max(0.0, base_s + layer.size * size_mult * w_val)
-            dev.set_strobe_hz(target_s)
-            ch_last["strobe"] = dev.strobe_hz
+            base_s = float(result.get("strobe", dev.strobe_hz or 0.0))
+            result["strobe"] = max(0.0, base_s + layer.size * size_mult * w_val)
             return True
 
         if (
             p_name in ("cct", "color_temp")
             and dev.get_channel(ChannelType.COLOR_TEMP) is not None
         ):
-            base_c = float(ch_base.get("cct", dev.color_temp_kelvin or 3200.0))
-            target_c = base_c + layer.size * size_mult * w_val
-            dev.set_color_temp_kelvin(target_c)
-            ch_last["cct"] = dev.color_temp_kelvin
+            base_c = float(result.get("cct", dev.color_temp_kelvin or 3200.0))
+            result["cct"] = base_c + layer.size * size_mult * w_val
             return True
 
         return False
-
-    def _capture_initial_base_state_locked(
-        self,
-        channels: list[int],
-        eff: EffectDefinition,
-    ) -> None:
-        show = self.lightshow
-        if show is None:
-            return
-        params = {
-            layer.parameter for layer in eff.layers if layer.parameter != "intensity"
-        }
-        if eff.axis_deg != 0.0 and params.intersection({"pan", "tilt"}):
-            params.update({"pan", "tilt"})
-        if not params:
-            return
-        for ch in channels:
-            dev = show.patch.devices.get(ch)
-            if dev is None:
-                continue
-            ch_base = self._base_device_state.setdefault(ch, {})
-            ch_last = self._last_modulated_state.setdefault(ch, {})
-            for p_name in params:
-                if p_name not in ch_base:
-                    val = self._read_device_parameter(dev, p_name)
-                    if val is not None:
-                        ch_base[p_name] = val
-                        ch_last[p_name] = val
-
-    def _sync_external_base_updates_locked(
-        self,
-        channel: int,
-        dev: LightingDevice,
-        layers: list[EffectLayer],
-    ) -> None:
-        ch_base = self._base_device_state.setdefault(channel, {})
-        ch_last = self._last_modulated_state.setdefault(channel, {})
-        params = {layer.parameter for layer in layers}
-        if params.intersection({"pan", "tilt"}):
-            params.update({"pan", "tilt"})
-        for p_name in params:
-            curr = self._read_device_parameter(dev, p_name)
-            if curr is None:
-                continue
-            if p_name not in ch_base or p_name not in ch_last:
-                ch_base[p_name] = curr
-                ch_last[p_name] = curr
-                continue
-            prev_mod = ch_last[p_name]
-            if isinstance(curr, tuple) and isinstance(prev_mod, tuple):
-                if any(
-                    abs(float(a) - float(b)) > 1e-2
-                    for a, b in zip(curr, prev_mod, strict=False)
-                ):
-                    ch_base[p_name] = curr
-            elif isinstance(curr, (int, float)) and isinstance(prev_mod, (int, float)):
-                if abs(float(curr) - float(prev_mod)) > 1e-2:
-                    ch_base[p_name] = curr
 
     def set_base_parameter(
         self,
@@ -1867,115 +1842,37 @@ class EffectsEngine:
         parameter: str,
         value: Any,  # noqa: ANN401
     ) -> bool:
-        """Update base value when *channel* has an active effect on *parameter*.
-
-        Returns True if an active non-intensity layer modulates *(channel, parameter)*
-        (meaning the caller should not overwrite the device directly).
-        """
-        p_norm = str(parameter).strip().lower()
-        if p_norm == "colour":
-            p_norm = "color"
-        elif p_norm in ("color_temp", "colortemp"):
-            p_norm = "cct"
-        elif p_norm == "shutter":
-            p_norm = "strobe"
+        """Update base value in the mixer when *channel* has an active effect."""
+        p_norm = normalize_device_param(parameter)
         if not p_norm or p_norm == "intensity":
             return False
-
         ch_int = int(channel)
-        show = self.lightshow
-        if show is None:
-            return False
-
-        with self._lock:
-            for inst in self._instances:
-                if ch_int not in inst.channels:
-                    continue
-                eff = show.effects.get(inst.effect_number)
-                if eff is None:
-                    continue
-                layer_params = {layer.parameter for layer in eff.layers}
-                if p_norm in layer_params or (
-                    p_norm in ("pan", "tilt")
-                    and bool(layer_params.intersection({"pan", "tilt"}))
-                ):
-                    self._base_device_state.setdefault(ch_int, {})[p_norm] = value
-                    return True
+        active_params = self.get_active_device_effect_params(ch_int)
+        if p_norm in active_params or (
+            p_norm in ("pan", "tilt")
+            and bool(active_params.intersection({"pan", "tilt"}))
+        ):
+            self._get_mixer().set_layer_param("sequence", ch_int, p_norm, value)
+            return True
         return False
-
-    @staticmethod
-    def _read_device_parameter(
-        dev: LightingDevice,
-        parameter: str,
-    ) -> Any:  # noqa: ANN401
-        p_norm = str(parameter).strip().lower()
-        if p_norm == "pan":
-            return (
-                dev.pan_degrees
-                if dev.get_channel(ChannelType.PAN) is not None
-                else None
-            )
-        if p_norm == "tilt":
-            return (
-                dev.tilt_degrees
-                if dev.get_channel(ChannelType.TILT) is not None
-                else None
-            )
-        if p_norm == "color":
-            return dev.get_preview_rgb() if dev.has_color_capability else None
-        if p_norm == "zoom":
-            return dev.zoom_degrees
-        if p_norm == "focus":
-            return dev.focus_meters
-        if p_norm == "iris":
-            return dev.get_parameter_normalized(ChannelType.IRIS)
-        if p_norm in ("strobe", "shutter"):
-            return dev.strobe_hz
-        if p_norm in ("cct", "color_temp"):
-            return dev.color_temp_kelvin
-        return None
-
-    def _restore_channel_base_state_locked(self, channel: int) -> None:
-        show = self.lightshow
-        ch_base = self._base_device_state.pop(channel, None)
-        self._last_modulated_state.pop(channel, None)
-        if show is None or not ch_base:
-            return
-        dev = show.patch.devices.get(channel)
-        if dev is None:
-            return
-        for p_name, base_val in ch_base.items():
-            if p_name == "pan" and isinstance(base_val, (int, float)):
-                dev.set_pan_degrees(float(base_val))
-            elif p_name == "tilt" and isinstance(base_val, (int, float)):
-                dev.set_tilt_degrees(float(base_val))
-            elif p_name == "color" and isinstance(base_val, tuple):
-                self._write_device_rgb(dev, base_val)
-            elif p_name == "zoom" and isinstance(base_val, (int, float)):
-                dev.set_zoom_degrees(float(base_val))
-            elif p_name == "focus" and isinstance(base_val, (int, float)):
-                dev.set_focus_meters(float(base_val))
-            elif p_name == "iris" and isinstance(base_val, (int, float)):
-                dev.set_parameter_normalized(ChannelType.IRIS, float(base_val))
-            elif p_name == "strobe" and isinstance(base_val, (int, float)):
-                dev.set_strobe_hz(float(base_val))
-            elif p_name == "cct" and isinstance(base_val, (int, float)):
-                dev.set_color_temp_kelvin(float(base_val))
-            else:
-                for ctype in COLOR_CHANNEL_TYPES:
-                    if ctype.value == p_name and isinstance(base_val, (int, float)):
-                        dev.set_parameter_normalized(ctype, float(base_val))
 
     def _notify_dmx_and_ui(self, channels: set[int]) -> None:
         if not channels:
             return
-        if (
+        mixer = self._get_mixer()
+        mixer.mark_dirty(channels)
+        has_dmx = (
             self.app is not None
             and self.app.backend is not None
             and getattr(self.app.backend, "dmx", None) is not None
-        ):
-            self.app.backend.dmx.set_levels()
-        if self.app is not None:
+        )
+        if has_dmx and self.app is not None:
+            self.app.backend.dmx.set_levels()  # type: ignore[union-attr]
+        elif self.lightshow is not None:
+            patch_obj = getattr(self.lightshow, "patch", None)
+            if patch_obj is not None:
+                mixer.compose_and_apply(patch_obj, effects_engine=self)
+        if self.app is not None and hasattr(self.app, "emit"):
             sorted_chs = sorted(channels)
             self.app.emit("device.color_changed", sorted_chs, None)
             self.app.emit("device.parameter_changed", sorted_chs, "effect", None)

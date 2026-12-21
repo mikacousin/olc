@@ -21,6 +21,7 @@ from olc.actions import register_all_actions
 from olc.core.binding import MidiBinding, OscBinding
 from olc.core.commandline import CoreCommandLine
 from olc.core.crossfade import CrossFade
+from olc.core.device_mixer import DeviceParameterMixer
 from olc.core.dmx_backend import DMXBackend
 from olc.core.edit_context import EditContext
 from olc.core.effects_engine import EffectsEngine
@@ -123,6 +124,7 @@ class CoreApplication(EventDispatcher):
             emitter=lambda ev: self.emit(TASK_PROGRESS_EVENT, ev)
         )
         self.live_state = LiveParameterState()
+        self.device_mixer = DeviceParameterMixer()
         self.playback_arbitrator = PlaybackArbitrator()
         self.playback_engine = PlaybackEngine(typing.cast(typing.Any, self))
         self.effects_engine = EffectsEngine(
@@ -512,6 +514,7 @@ class CoreApplication(EventDispatcher):
     def stop(self) -> None:
         """Gracefully stop DMX, OSC, and MIDI services."""
         self.effects_engine.stop_all()
+        self.device_mixer.clear_all()
         self.playback_arbitrator.clear()
         self.playback_engine.clear()
         if self.backend:

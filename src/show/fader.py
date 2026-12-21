@@ -207,6 +207,17 @@ class FaderPreset(Fader):
         patch = getattr(lightshow, "patch", None) if lightshow is not None else None
         changed_devs: set[int] = set()
         color_changed: set[int] = set()
+        dev_mixer = (
+            getattr(self.app, "device_mixer", None) if self.app is not None else None
+        )
+        if dev_mixer is not None and self._ltp_base_states:
+            chs = list(self._ltp_base_states.keys())
+            dev_mixer.clear_layer("faders", channels=chs)
+            changed_devs.update(chs)
+            self._ltp_base_states.clear()
+            self._ltp_active = False
+            return changed_devs, color_changed
+
         if patch is not None and self._ltp_base_states:
             # pylint: disable=import-outside-toplevel
             from olc.devices.channel import ChannelType
@@ -366,6 +377,13 @@ class FaderPreset(Fader):
                     target_ltp,
                     factor=factor,
                     color_changed_out=color_changed,
+                    effects_engine=getattr(self.app, "effects_engine", None)
+                    if self.app is not None
+                    else None,
+                    device_mixer=getattr(self.app, "device_mixer", None)
+                    if self.app is not None
+                    else None,
+                    mixer_layer="faders",
                 )
             elif self._ltp_active:
                 changed_devs, color_changed = self._restore_ltp_base_states()

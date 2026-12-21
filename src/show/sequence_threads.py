@@ -23,6 +23,7 @@ from typing import Optional
 
 import numpy as np
 
+from olc.core.device_mixer import DeviceParameterMixer
 from olc.core.tracking import DEFAULT_MIB_FADE_TIME, TrackingEngine
 from olc.define import MAX_CHANNELS
 from olc.devices.channel import COLOR_CHANNEL_TYPES, ChannelType
@@ -183,30 +184,48 @@ def _apply_resolved_device_values(
         return changed_devices, color_changed
 
     live_state = getattr(app, "live_state", None) if app is not None else None
+    raw_mixer = getattr(app, "device_mixer", None) if app is not None else None
+    dev_mixer = raw_mixer if isinstance(raw_mixer, DeviceParameterMixer) else None
     eff_eng = getattr(app, "effects_engine", None) if app is not None else None
     for dev_id, params in device_values.items():
         dev = patch.get_device(dev_id)
         if dev is None:
             continue
         before = _snapshot_dev_diff_state(dev)
-        if eff_eng is not None and hasattr(eff_eng, "set_base_parameter"):
-            apply_params: dict[str, typing.Any] = {}
-            for k, v in params.items():
-                p_low = str(k).lower()
-                if p_low in ("color", "colour"):
-                    rgb = _parse_rgb_norm(v)
-                    if rgb is not None and eff_eng.set_base_parameter(
-                        dev_id, "color", rgb
-                    ):
-                        continue
-                elif eff_eng.set_base_parameter(dev_id, p_low, v):
-                    continue
-                apply_params[k] = v
-        else:
-            apply_params = params
-        if apply_params:
-            dev.apply_device_values(apply_params)
         touched_color = any(str(k).lower() in _COLOR_PARAM_NAMES for k in params)
+        if dev_mixer is not None:
+            non_int_params = {
+                k: v for k, v in params.items() if str(k).lower() != "intensity"
+            }
+            if "intensity" in params:
+                dev.apply_device_values({"intensity": params["intensity"]})
+            if non_int_params:
+                if clear_live_state or force_assert:
+                    dev_mixer.clear_layer(
+                        "user",
+                        channels=[dev_id],
+                        params=list(non_int_params.keys()),
+                    )
+                dev_mixer.set_layer_values("sequence", dev_id, non_int_params)
+                dev_mixer.compose_and_apply(patch, effects_engine=eff_eng)
+        else:
+            if eff_eng is not None and hasattr(eff_eng, "set_base_parameter"):
+                apply_params: dict[str, typing.Any] = {}
+                for k, v in params.items():
+                    p_low = str(k).lower()
+                    if p_low in ("color", "colour"):
+                        rgb = _parse_rgb_norm(v)
+                        if rgb is not None and eff_eng.set_base_parameter(
+                            dev_id, "color", rgb
+                        ):
+                            continue
+                    elif eff_eng.set_base_parameter(dev_id, p_low, v):
+                        continue
+                    apply_params[k] = v
+            else:
+                apply_params = params
+            if apply_params:
+                dev.apply_device_values(apply_params)
         any_moved, col_moved = _has_device_changed(
             before, dev, touched_color_param=touched_color
         )
@@ -706,6 +725,8 @@ def _interpolate_device_states(  # pylint: disable=too-many-locals, too-many-arg
     per_device_param_factors: Optional[dict[tuple[int, str], float]] = None,
     color_changed_out: Optional[set[int]] = None,
     effects_engine: typing.Any = None,  # noqa: ANN401
+    device_mixer: typing.Any = None,  # noqa: ANN401
+    mixer_layer: str = "sequence",
 ) -> set[int]:
     """Interpolate continuous physical device parameters at progress factor.
 
@@ -812,6 +833,12 @@ def _interpolate_device_states(  # pylint: disable=too-many-locals, too-many-arg
                     interp = float(s_opt) + param_alpha * (
                         float(target_val) - float(s_opt)
                     )
+                    if device_mixer is not None:
+                        device_mixer.set_layer_param(
+                            mixer_layer, dev_id, p_lower, interp
+                        )
+                        changed_devices.add(dev_id)
+                        continue
                     if effects_engine is not None and effects_engine.set_base_parameter(
                         dev_id, p_lower, interp
                     ):
@@ -819,6 +846,12 @@ def _interpolate_device_states(  # pylint: disable=too-many-locals, too-many-arg
                     dev.apply_device_parameter(p_lower, interp)
                 else:
                     t_float = float(target_val)
+                    if device_mixer is not None:
+                        device_mixer.set_layer_param(
+                            mixer_layer, dev_id, p_lower, t_float
+                        )
+                        changed_devices.add(dev_id)
+                        continue
                     if effects_engine is not None and effects_engine.set_base_parameter(
                         dev_id, p_lower, t_float
                     ):
@@ -833,12 +866,28 @@ def _interpolate_device_states(  # pylint: disable=too-many-locals, too-many-arg
                         g0 + param_alpha * (target_rgb[1] - g0),
                         b0 + param_alpha * (target_rgb[2] - b0),
                     )
+                    if device_mixer is not None:
+                        device_mixer.set_layer_param(
+                            mixer_layer, dev_id, "color", rgb_interp
+                        )
+                        changed_devices.add(dev_id)
+                        if color_changed_out is not None:
+                            color_changed_out.add(dev_id)
+                        continue
                     if effects_engine is not None and effects_engine.set_base_parameter(
                         dev_id, "color", rgb_interp
                     ):
                         continue
                     dev.set_color_srgb(*rgb_interp)
                 else:
+                    if device_mixer is not None:
+                        device_mixer.set_layer_param(
+                            mixer_layer, dev_id, p_lower, target_val
+                        )
+                        changed_devices.add(dev_id)
+                        if color_changed_out is not None:
+                            color_changed_out.add(dev_id)
+                        continue
                     dev.apply_device_parameter(p_lower, target_val)
             elif isinstance(target_val, (int, float)) and (
                 p_lower in norm_emitter_names
@@ -870,10 +919,28 @@ def _interpolate_device_states(  # pylint: disable=too-many-locals, too-many-arg
                 )
                 if s_opt is not None:
                     interp_norm = float(s_opt) + param_alpha * (t_norm - float(s_opt))
+                    if device_mixer is not None:
+                        device_mixer.set_layer_param(
+                            mixer_layer, dev_id, p_lower, interp_norm
+                        )
+                        changed_devices.add(dev_id)
+                        continue
                     dev.apply_device_parameter(p_lower, interp_norm)
                 elif param_alpha > 0.0:
+                    if device_mixer is not None:
+                        device_mixer.set_layer_param(
+                            mixer_layer, dev_id, p_lower, t_norm
+                        )
+                        changed_devices.add(dev_id)
+                        continue
                     dev.apply_device_parameter(p_lower, t_norm)
             elif param_alpha > 0.0:
+                if device_mixer is not None:
+                    device_mixer.set_layer_param(
+                        mixer_layer, dev_id, p_lower, target_val
+                    )
+                    changed_devices.add(dev_id)
+                    continue
                 dev.apply_device_parameter(p_lower, target_val)
 
         any_moved, col_moved = _has_device_changed(
@@ -1553,6 +1620,10 @@ class ThreadGo(threading.Thread):
                 effects_engine=getattr(self.app, "effects_engine", None)
                 if self.app is not None
                 else None,
+                device_mixer=getattr(self.app, "device_mixer", None)
+                if self.app is not None
+                else None,
+                mixer_layer="sequence",
             )
             _emit_device_changes(self.app, changed, color_changed)
 
@@ -1899,6 +1970,10 @@ class ThreadGoBack(threading.Thread):
                 effects_engine=getattr(self.app, "effects_engine", None)
                 if self.app is not None
                 else None,
+                device_mixer=getattr(self.app, "device_mixer", None)
+                if self.app is not None
+                else None,
+                mixer_layer="sequence",
             )
             _emit_device_changes(self.app, changed, color_changed)
 

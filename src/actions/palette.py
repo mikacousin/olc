@@ -629,6 +629,9 @@ class PaletteApplyAction(Action):
                 attrs = {k: v for k, v in resolved_devs.items() if k != "intensity"}
                 if attrs and hasattr(dev, "apply_device_values"):
                     dev.apply_device_values(attrs)
+                    dev_mixer = getattr(self.app, "device_mixer", None)
+                    if dev_mixer is not None:
+                        dev_mixer.set_layer_values("user", ch, attrs)
                     for attr_name in attrs:
                         applied_refs[str(attr_name).lower()] = pal_ref
                     device_changed.append(ch)

@@ -553,16 +553,12 @@ def test_eos_zoom_effects_stepbased_palette_and_engine() -> None:
         low_palette=("beam", 1.0),
         high_palette=("beam", 2.0),
     )
-    ch_base: dict[str, object] = {"zoom": 20.0}
-    ch_last: dict[str, object] = {}
-    assert engine._apply_scalar_device_layer_locked(
-        dev, 1, layer, 0.0, 1.0, ch_base, ch_last
-    )
-    assert dev.zoom_degrees == pytest.approx(60.0, abs=0.5)
-    assert engine._apply_scalar_device_layer_locked(
-        dev, 1, layer, 1.0, 1.0, ch_base, ch_last
-    )
-    assert dev.zoom_degrees == pytest.approx(10.0, abs=0.5)
+    res_low: dict[str, object] = {"zoom": 20.0}
+    assert engine._apply_scalar_layer_to_dict(dev, 1, layer, 0.0, 1.0, res_low)
+    assert res_low["zoom"] == pytest.approx(60.0, abs=0.5)
+    res_high: dict[str, object] = {"zoom": 20.0}
+    assert engine._apply_scalar_layer_to_dict(dev, 1, layer, 1.0, 1.0, res_high)
+    assert res_high["zoom"] == pytest.approx(10.0, abs=0.5)
 
 
 def _make_synthetic_cmy_spd() -> dict[str, object]:

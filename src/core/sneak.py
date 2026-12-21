@@ -254,6 +254,10 @@ class SneakController:
                     self._sneak_channel_effects(ch, fade_time=0.0)
                     if live_state is not None:
                         live_state.clear_channel(ch)
+                    dev_mixer = getattr(self.app, "device_mixer", None)
+                    if dev_mixer is not None:
+                        dev_mixer.clear_layer("user", channels=[ch])
+                        dev_mixer.clear_layer("sneak", channels=[ch])
                 self._check_timer()
             dmx.set_levels()
             _emit_device_changes(self.app, changed_devs, color_devs)
@@ -580,12 +584,23 @@ class SneakController:
                     {ch: dev_fade.target_values},
                     fraction,
                     color_changed_out=col_chg,
+                    effects_engine=getattr(self.app, "effects_engine", None),
+                    device_mixer=getattr(self.app, "device_mixer", None),
+                    mixer_layer="sneak",
                 )
                 changed_devs.update(changed)
                 color_devs.update(col_chg)
                 if fraction >= 1.0:
                     finished_channels.append(ch)
                     self._device_fades.pop(ch, None)
+                    dev_mixer = getattr(self.app, "device_mixer", None)
+                    if dev_mixer is not None:
+                        dev_mixer.clear_layer("user", channels=[ch])
+                        dev_mixer.clear_layer("sneak", channels=[ch])
+                        if dev_fade.target_values:
+                            dev_mixer.set_layer_values(
+                                "sequence", ch, dev_fade.target_values
+                            )
 
             if live_state is not None:
                 for ch in finished_channels:

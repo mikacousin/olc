@@ -1284,14 +1284,18 @@ class CommandExecutor:
                 self._release_manual_overrides(cue.channels)
                 live_state = getattr(self.app, "live_state", None)
                 if live_state is not None:
-                    for ch in (
+                    cleared_chs = (
                         set(cue.channels)
                         | set(cue.device_values)
                         | set(cue.effect_refs)
-                    ):
+                    )
+                    for ch in cleared_chs:
                         live_state.clear_channel(ch)
                     if hasattr(live_state, "clear_effect_refs"):
                         live_state.clear_effect_refs()
+                    dev_mixer = getattr(self.app, "device_mixer", None)
+                    if dev_mixer is not None and cleared_chs:
+                        dev_mixer.clear_layer("user", channels=cleared_chs)
 
         return CommandResult(
             True, f"Recorded {self._format_cue_label(seq_id, node.cue_id)}"
@@ -1424,15 +1428,19 @@ class CommandExecutor:
                 self._release_manual_overrides(cue.channels)
                 live_state = getattr(self.app, "live_state", None)
                 if live_state is not None:
-                    for ch in (
+                    cleared_chs = (
                         set(cue.channels)
                         | set(cue.device_values)
                         | set(new_device_values)
                         | set(cue.effect_refs)
-                    ):
+                    )
+                    for ch in cleared_chs:
                         live_state.clear_channel(ch)
                     if hasattr(live_state, "clear_effect_refs"):
                         live_state.clear_effect_refs()
+                    dev_mixer = getattr(self.app, "device_mixer", None)
+                    if dev_mixer is not None and cleared_chs:
+                        dev_mixer.clear_layer("user", channels=cleared_chs)
 
         return CommandResult(True, f"Updated {self._format_cue_label(seq_id, cue_num)}")
 
