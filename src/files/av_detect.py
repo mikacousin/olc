@@ -47,17 +47,18 @@ _SCREEN_RE = re.compile(
 )
 _SCREEN_EXCLUDE_RE = re.compile(r"\b(scrim|cyc|cyclorama|tulle)\b", re.IGNORECASE)
 _LINE_ARRAY_RE = re.compile(
-    r"\b(line\s*array|linearray|k1\b|k2\b|kara\b|kiva\b|l-?acoustics|"
+    r"\b(line\s*array|linearray|grappe|k1\b|k2\b|kara\b|kiva\b|l-?acoustics|"
     r"d&b\b|gsl\b|ksl\b|v-?series|j-?series|leopard|panther|lyon|"
     r"pa\s*hang|pa\s*(?:left|right|l|r)\b)\b",
     re.IGNORECASE,
 )
 _MONITOR_RE = re.compile(
-    r"\b(wedge|floor\s*monitor|stage\s*monitor|monitor|retour)\b",
+    r"\b(wedge|floor\s*monitor|stage\s*monitor|monitor|retour|bain\s+de\s+pied)\b",
     re.IGNORECASE,
 )
 _SPEAKER_RE = re.compile(
-    r"\b(speaker|enceinte|subwoofer|sub\b|ks28|sb28|b22|sl-?sub|"
+    r"\b(speaker|haut[\s-]*parleur|enceinte|caisson|baffle|diffusion|"
+    r"subwoofer|sub\b|ks28|sb28|b22|sl-?sub|"
     r"front\s*fill|frontfill|out\s*fill|outfill|side\s*fill|sidefill)\b",
     re.IGNORECASE,
 )

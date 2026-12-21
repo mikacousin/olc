@@ -858,7 +858,7 @@ impl VizApp {
                         "U: type · O: 2-Point/Mirror · R: +90° · Shift: 15° snap · Esc: cancel"
                     }
                     PlanTool::Focus => {
-                        "U: mode · O: Floor/Face Z · Shift/Ctrl+click: multi · Esc: cancel"
+                        "Click/drag: aim · Shift/Ctrl+click: select fixtures · U: mode · O: Floor/Face Z · Esc: clear"
                     }
                     PlanTool::Number => "Click plot-only fixtures to assign sequential channels",
                     PlanTool::Ruler => "Drag between two points · Alt: free",

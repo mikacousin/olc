@@ -1646,15 +1646,15 @@ pub fn show_plan_2d(
                         if response.clicked_by(egui::PointerButton::Primary) {
                             if let Some(pos) = response.interact_pointer_pos() {
                                 if state.focus_spread_anchor.is_none() {
-                                    if let Some((picked, _)) = pick_fixture_at(
-                                        pos,
-                                        camera,
-                                        rect,
-                                        &interactive_fixtures,
-                                        proj,
-                                        18.0,
-                                    ) {
-                                        if multi_mod {
+                                    if multi_mod {
+                                        if let Some((picked, _)) = pick_fixture_at(
+                                            pos,
+                                            camera,
+                                            rect,
+                                            &interactive_fixtures,
+                                            proj,
+                                            18.0,
+                                        ) {
                                             if let Some(i) = selected_fixtures
                                                 .iter()
                                                 .position(|s| s == &picked)
@@ -1663,11 +1663,8 @@ pub fn show_plan_2d(
                                             } else {
                                                 selected_fixtures.push(picked);
                                             }
-                                        } else {
-                                            selected_fixtures.clear();
-                                            selected_fixtures.push(picked);
+                                            state.focus_preview.clear();
                                         }
-                                        state.focus_preview.clear();
                                     } else {
                                         let raw = camera.screen_to_world(pos, rect);
                                         let pt = snap_world_point(raw, settings.snap, alt_held);
@@ -1718,10 +1715,15 @@ pub fn show_plan_2d(
                         }
                     } else if response.clicked_by(egui::PointerButton::Primary) {
                         if let Some(pos) = response.interact_pointer_pos() {
-                            if let Some((picked, _)) =
-                                pick_fixture_at(pos, camera, rect, &interactive_fixtures, proj, 18.0)
-                            {
-                                if multi_mod {
+                            if multi_mod {
+                                if let Some((picked, _)) = pick_fixture_at(
+                                    pos,
+                                    camera,
+                                    rect,
+                                    &interactive_fixtures,
+                                    proj,
+                                    18.0,
+                                ) {
                                     if let Some(i) =
                                         selected_fixtures.iter().position(|s| s == &picked)
                                     {
@@ -1729,11 +1731,8 @@ pub fn show_plan_2d(
                                     } else {
                                         selected_fixtures.push(picked);
                                     }
-                                } else {
-                                    selected_fixtures.clear();
-                                    selected_fixtures.push(picked);
+                                    state.focus_preview.clear();
                                 }
-                                state.focus_preview.clear();
                             } else if let Some(fp_idx) = pick_focus_point_at(
                                 pos,
                                 camera,

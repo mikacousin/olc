@@ -128,3 +128,37 @@ def test_convert_imported_av_objects_supports_dict_objects() -> None:
     assert out_objs[0]["primitive"] == "video_screen"
     assert out_objs[0]["layer"] == "av"
     assert out_assets == {}
+
+
+def test_convert_imported_av_objects_french_vectorworks_speaker() -> None:
+    """French Vectorworks 'Haut-parleur' converts to speaker while pipes stay intact."""
+    assets = {
+        "a_hp": _box_asset("a_hp", 0.61, 0.61, 0.91),
+        "a_pipe": _box_asset("a_pipe", 24.0, 0.05, 0.05),
+    }
+    objects = [
+        SceneObject(
+            uid="hp1",
+            name="Haut-parleur",
+            kind="prop",
+            asset_id="a_hp",
+            position=[-5.34, 8.89, -0.91],
+            layer="son",
+        ),
+        SceneObject(
+            uid="p1",
+            name="Porteuse de lumière",
+            kind="prop",
+            asset_id="a_pipe",
+            position=[0.0, 8.28, 0.0],
+            layer="son",
+        ),
+    ]
+    out_objs, out_assets, count = convert_imported_av_objects(objects, assets)
+    assert count == 1
+    by_uid = {o.uid: o for o in out_objs}
+    assert by_uid["hp1"].kind == "audio"
+    assert by_uid["hp1"].primitive == "speaker"
+    assert by_uid["hp1"].layer == "av"
+    assert by_uid["p1"].primitive == ""
+    assert set(out_assets.keys()) == {"a_pipe"}
