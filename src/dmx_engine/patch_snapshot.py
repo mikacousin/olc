@@ -31,7 +31,9 @@ This module only depends on the standard library and (lazily) on pyzmq.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import struct
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
@@ -454,13 +456,26 @@ def build_snapshot(
     if scene_rows:
         payload["scene_objects"] = scene_rows
     if scene_assets:
-        from olc.show.scene import (  # pylint: disable=import-outside-toplevel
-            compute_scene_assets_hash,
-        )
-
         payload["scene_assets_count"] = len(scene_assets)
-        payload["scene_assets_hash"] = compute_scene_assets_hash(scene_assets)
+        payload["scene_assets_hash"] = _scene_assets_hash(scene_assets)
     return json.dumps(payload).encode("utf-8")
+
+
+def _scene_assets_hash(assets: Mapping[str, Any]) -> str:
+    """Return a short deterministic digest for *assets*."""
+    h = hashlib.sha1()
+    for aid in sorted(assets.keys()):
+        a = assets[aid]
+        h.update(str(aid).encode("utf-8"))
+        h.update(
+            struct.pack(
+                "<III",
+                len(getattr(a, "vertices", ())),
+                len(getattr(a, "normals", ())),
+                len(getattr(a, "indices", ())),
+            )
+        )
+    return h.hexdigest()[:16]
 
 
 class PatchSnapshotServer:
