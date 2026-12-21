@@ -1185,6 +1185,12 @@ pub struct SceneObject {
     pub visible: bool,
     #[serde(default)]
     pub locked: bool,
+    #[serde(default)]
+    pub skirt: bool,
+    #[serde(default)]
+    pub railings: String,
+    #[serde(default)]
+    pub step_count: u32,
 }
 
 impl Default for SceneObject {
@@ -1205,6 +1211,9 @@ impl Default for SceneObject {
             group_id: String::new(),
             visible: true,
             locked: false,
+            skirt: false,
+            railings: String::new(),
+            step_count: 0,
         }
     }
 }
@@ -1367,9 +1376,96 @@ impl SceneObject {
             }
         }
 
+        fn push_sloped_rail(
+            verts: &mut Vec<[f32; 3]>,
+            norms: &mut Vec<[f32; 3]>,
+            idx: &mut Vec<u32>,
+            x: f32,
+            y0: f32,
+            z0: f32,
+            y1: f32,
+            z1: f32,
+            thick: f32,
+        ) {
+            let ht = thick * 0.5;
+            let dy = y1 - y0;
+            let dz = z1 - z0;
+            let len = dy.hypot(dz).max(1e-4);
+            let ny = -dz / len;
+            let nz = dy / len;
+            let p0b = [x - ht, y0 + ny * (-ht), z0 + nz * (-ht)];
+            let p0t = [x - ht, y0 + ny * ht, z0 + nz * ht];
+            let p1t = [x - ht, y1 + ny * ht, z1 + nz * ht];
+            let p1b = [x - ht, y1 + ny * (-ht), z1 + nz * (-ht)];
+            let q0b = [x + ht, p0b[1], p0b[2]];
+            let q0t = [x + ht, p0t[1], p0t[2]];
+            let q1t = [x + ht, p1t[1], p1t[2]];
+            let q1b = [x + ht, p1b[1], p1b[2]];
+            let faces: [([[f32; 3]; 4], [f32; 3]); 4] = [
+                ([p0t, p1t, q1t, q0t], [0.0, ny, nz]),
+                ([q0b, q1b, p1b, p0b], [0.0, -ny, -nz]),
+                ([p0b, p1b, p1t, p0t], [-1.0, 0.0, 0.0]),
+                ([q0t, q1t, q1b, q0b], [1.0, 0.0, 0.0]),
+            ];
+            for (q, n) in faces {
+                let b = verts.len() as u32;
+                verts.extend_from_slice(&q);
+                norms.extend_from_slice(&[n, n, n, n]);
+                idx.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+            }
+        }
+
         match self.primitive.as_str() {
             "box" | "plane" => {
                 push_box(&mut verts, &mut norms, &mut idx, 0.0, 0.0, 0.0, w, d, h);
+            }
+            "stage_deck" => {
+                let deck_t = h.min(0.10);
+                let deck_z0 = (h - deck_t).max(0.0);
+                if self.skirt {
+                    push_box(&mut verts, &mut norms, &mut idx, 0.0, 0.0, 0.0, w, d, h);
+                } else {
+                    push_box(&mut verts, &mut norms, &mut idx, 0.0, 0.0, deck_z0, w, d, deck_t);
+                    if deck_z0 > 0.01 {
+                        let leg_w = 0.05_f32.min(w * 0.2).min(d * 0.2);
+                        let ox = (w * 0.5 - 0.06).max(0.0);
+                        let oy = (d * 0.5 - 0.06).max(0.0);
+                        for (lx, ly) in [(-ox, -oy), (ox, -oy), (ox, oy), (-ox, oy)] {
+                            push_box(&mut verts, &mut norms, &mut idx, lx, ly, 0.0, leg_w, leg_w, deck_z0);
+                        }
+                    }
+                }
+                let rail_flags = self.railings.to_ascii_uppercase();
+                let rh = 1.05_f32;
+                let post_w = 0.04_f32;
+                let inset = 0.025_f32;
+                for side in ['N', 'S', 'E', 'W'] {
+                    if !rail_flags.contains(side) {
+                        continue;
+                    }
+                    let along_x = matches!(side, 'N' | 'S');
+                    let span = if along_x { w } else { d };
+                    let n_posts = ((span / 2.0).ceil() as usize + 1).clamp(2, 8);
+                    for i in 0..n_posts {
+                        let t = i as f32 / (n_posts - 1) as f32 - 0.5;
+                        let (px, py) = match side {
+                            'N' => (t * (w - post_w), d * 0.5 - inset),
+                            'S' => (t * (w - post_w), -d * 0.5 + inset),
+                            'E' => (w * 0.5 - inset, t * (d - post_w)),
+                            _ => (-w * 0.5 + inset, t * (d - post_w)),
+                        };
+                        push_box(&mut verts, &mut norms, &mut idx, px, py, h, post_w, post_w, rh);
+                    }
+                    for rz in [h + rh - 0.03, h + 0.55] {
+                        let (cx, cy, bw, bd) = match side {
+                            'N' => (0.0, d * 0.5 - inset, w, post_w),
+                            'S' => (0.0, -d * 0.5 + inset, w, post_w),
+                            'E' => (w * 0.5 - inset, 0.0, post_w, d),
+                            _ => (-w * 0.5 + inset, 0.0, post_w, d),
+                        };
+                        push_box(&mut verts, &mut norms, &mut idx, cx, cy, rz, bw, bd, 0.035);
+                    }
+                }
             }
             "cylinder" => {
                 push_cylinder(&mut verts, &mut norms, &mut idx, 0.0, 0.0, 0.0, w * 0.5, d * 0.5, h, 24);
@@ -1401,15 +1497,37 @@ impl SceneObject {
                     norms.extend_from_slice(&[n, n, n]);
                     idx.extend_from_slice(&[b, b + 1, b + 2]);
                 }
+                let rail_flags = self.railings.to_ascii_uppercase();
+                for (flag, rx) in [('L', -hx + 0.03), ('R', hx - 0.03)] {
+                    if rail_flags.contains(flag) {
+                        push_box(&mut verts, &mut norms, &mut idx, rx, -hy + 0.03, 0.0, 0.04, 0.04, 0.95);
+                        push_box(&mut verts, &mut norms, &mut idx, rx, hy - 0.03, h, 0.04, 0.04, 0.95);
+                        push_sloped_rail(&mut verts, &mut norms, &mut idx, rx, -hy + 0.03, 0.95, hy - 0.03, h + 0.95, 0.04);
+                    }
+                }
             }
             "stairs" => {
-                let n_steps = ((h / 0.20).round() as usize).clamp(2, 16);
+                let n_steps = if self.step_count > 0 {
+                    (self.step_count as usize).clamp(2, 32)
+                } else {
+                    ((h / 0.20).round() as usize).clamp(2, 16)
+                };
                 let step_d = d / (n_steps as f32);
                 let step_h = h / (n_steps as f32);
                 for s in 0..n_steps {
                     let cy = -d * 0.5 + step_d * (s as f32 + 0.5);
                     let bh = step_h * ((s + 1) as f32);
                     push_box(&mut verts, &mut norms, &mut idx, 0.0, cy, 0.0, w, step_d, bh);
+                }
+                let rail_flags = self.railings.to_ascii_uppercase();
+                for (flag, rx) in [('L', -w * 0.5 + 0.03), ('R', w * 0.5 - 0.03)] {
+                    if rail_flags.contains(flag) {
+                        let y0 = -d * 0.5 + 0.03;
+                        let y1 = d * 0.5 - 0.03;
+                        push_box(&mut verts, &mut norms, &mut idx, rx, y0, step_h, 0.04, 0.04, 0.95);
+                        push_box(&mut verts, &mut norms, &mut idx, rx, y1, h, 0.04, 0.04, 0.95);
+                        push_sloped_rail(&mut verts, &mut norms, &mut idx, rx, y0, step_h + 0.95, y1, h + 0.95, 0.04);
+                    }
                 }
             }
             "person_standing" => {
@@ -1515,6 +1633,7 @@ impl SceneObject {
 pub const LAYER_UNDERLAY: &str = "underlay";
 pub const LAYER_STAGE: &str = "stage";
 pub const LAYER_SCENERY: &str = "scenery";
+pub const LAYER_DECKS: &str = "decks";
 pub const LAYER_DRAPERY: &str = "drapery";
 pub const LAYER_RIGGING: &str = "rigging";
 pub const LAYER_LIGHTING: &str = "lighting";
@@ -1709,6 +1828,17 @@ pub fn default_plan_layers() -> Vec<PlanLayer> {
             opacity: 1.0,
             default_z: Some(0.0),
             order: 20,
+            builtin: true,
+        },
+        PlanLayer {
+            id: LAYER_DECKS.to_string(),
+            name: "Stage Decks".to_string(),
+            visibility: LayerVisibility::Visible,
+            locked: false,
+            printable: true,
+            opacity: 1.0,
+            default_z: Some(0.0),
+            order: 22,
             builtin: true,
         },
         PlanLayer {
@@ -2717,10 +2847,11 @@ mod tests {
     fn patch_effective_layers_fills_defaults_and_sorts_by_order() {
         let mut p = Patch::default();
         let defs = p.effective_layers();
-        assert_eq!(defs.len(), 7);
+        assert_eq!(defs.len(), 8);
         assert_eq!(defs[0].id, LAYER_UNDERLAY);
-        assert_eq!(defs[3].id, LAYER_DRAPERY);
-        assert_eq!(defs[6].id, LAYER_ANNOTATIONS);
+        assert_eq!(defs[3].id, LAYER_DECKS);
+        assert_eq!(defs[4].id, LAYER_DRAPERY);
+        assert_eq!(defs[7].id, LAYER_ANNOTATIONS);
 
         p.layers.push(PlanLayer {
             id: "floor".into(),
@@ -2734,7 +2865,7 @@ mod tests {
             builtin: false,
         });
         let merged = p.effective_layers();
-        assert_eq!(merged.len(), 8);
+        assert_eq!(merged.len(), 9);
         let floor_idx = merged.iter().position(|l| l.id == "floor").unwrap();
         let rig_idx = merged.iter().position(|l| l.id == LAYER_RIGGING).unwrap();
         let light_idx = merged.iter().position(|l| l.id == LAYER_LIGHTING).unwrap();
@@ -2869,6 +3000,7 @@ mod tests {
             "plane",
             "ramp",
             "stairs",
+            "stage_deck",
             "person_standing",
             "person_seated",
             "chair",
@@ -2891,5 +3023,34 @@ mod tests {
             let w_min_z = world.vertices.iter().map(|v| v[2]).fold(f32::INFINITY, f32::min);
             assert!((w_min_z - 0.5).abs() < 1e-4);
         }
+
+        // Stage deck with skirt and railings vs legs, plus explicit stair step_count
+        let deck_legs = SceneObject {
+            primitive: "stage_deck".into(),
+            size: [2.0, 1.0, 0.4],
+            railings: "N".into(),
+            ..Default::default()
+        };
+        let m_legs = deck_legs.build_primitive_mesh().unwrap();
+        let max_z_legs = m_legs.vertices.iter().map(|v| v[2]).fold(0.0f32, f32::max);
+        assert!((max_z_legs - 1.45).abs() < 0.02, "got {max_z_legs}");
+
+        let deck_skirt = SceneObject {
+            primitive: "stage_deck".into(),
+            size: [2.0, 1.0, 0.4],
+            skirt: true,
+            ..Default::default()
+        };
+        let m_skirt = deck_skirt.build_primitive_mesh().unwrap();
+        assert!(m_skirt.indices.len() < m_legs.indices.len());
+
+        let stairs = SceneObject {
+            primitive: "stairs".into(),
+            size: [1.2, 2.0, 1.0],
+            step_count: 6,
+            railings: "LR".into(),
+            ..Default::default()
+        };
+        assert!(stairs.build_primitive_mesh().unwrap().vertices.len() > 24 * 6);
     }
 }

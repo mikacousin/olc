@@ -52,6 +52,11 @@ impl VizApp {
         size: [f32; 3],
         color: [f32; 3],
     ) {
+        let layer = if matches!(primitive, "stage_deck" | "stairs" | "ramp") {
+            "decks".to_string()
+        } else {
+            String::new()
+        };
         self.source.send_command(VizCommand::CreateSceneObject {
             name: name.to_string(),
             kind: kind.to_string(),
@@ -62,7 +67,10 @@ impl VizApp {
             scale: [1.0, 1.0, 1.0],
             size,
             color,
-            layer: String::new(),
+            layer,
+            skirt: false,
+            railings: String::new(),
+            step_count: 0,
         });
     }
 

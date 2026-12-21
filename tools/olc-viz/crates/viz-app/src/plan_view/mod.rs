@@ -143,10 +143,44 @@ pub enum PlanTool {
     Insert,
     InsertPipe,
     InsertDrapery,
+    InsertStageDeck,
     Focus,
     Number,
     Ruler,
     Annotate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StageDeckInsertKind {
+    #[default]
+    Deck,
+    Stairs,
+    Ramp,
+}
+
+impl StageDeckInsertKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Deck => "Deck",
+            Self::Stairs => "Stairs",
+            Self::Ramp => "Ramp",
+        }
+    }
+
+    pub fn primitive(self) -> &'static str {
+        match self {
+            Self::Deck => "stage_deck",
+            Self::Stairs => "stairs",
+            Self::Ramp => "ramp",
+        }
+    }
+
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::Deck => "riser",
+            Self::Stairs | Self::Ramp => "architecture",
+        }
+    }
 }
 
 /// Axis for CAD alignment operations.
@@ -435,6 +469,12 @@ pub struct PlanInteractionState {
     pub drapery_insert_pleated: bool,
     pub drapery_insert_mirror_pair: bool,
     pub drapery_insert_anchor: Option<[f32; 2]>,
+    pub deck_kind: StageDeckInsertKind,
+    pub deck_size: [f32; 3],
+    pub deck_angle_deg: f32,
+    pub deck_skirt: bool,
+    pub deck_grid_nx: usize,
+    pub deck_grid_ny: usize,
     pub number_next: u32,
     pub number_step: u32,
     pub number_skip_occupied: bool,
@@ -567,6 +607,12 @@ impl Default for PlanInteractionState {
             drapery_insert_pleated: true,
             drapery_insert_mirror_pair: false,
             drapery_insert_anchor: None,
+            deck_kind: StageDeckInsertKind::Deck,
+            deck_size: [2.0, 1.0, 0.40],
+            deck_angle_deg: 0.0,
+            deck_skirt: false,
+            deck_grid_nx: 1,
+            deck_grid_ny: 1,
             number_next: 1,
             number_step: 1,
             number_skip_occupied: true,
@@ -699,6 +745,15 @@ pub enum PlanAction {
     },
     DeleteSceneObject {
         uid: String,
+    },
+    InsertStageDeck {
+        kind: StageDeckInsertKind,
+        position: [f32; 3],
+        size: [f32; 3],
+        rotation_z: f32,
+        skirt: bool,
+        grid_nx: usize,
+        grid_ny: usize,
     },
     ClearSelection,
     NumberFixture {

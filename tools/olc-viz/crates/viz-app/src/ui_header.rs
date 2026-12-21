@@ -357,6 +357,7 @@ impl VizApp {
                 PlanTool::Insert
                     | PlanTool::InsertPipe
                     | PlanTool::InsertDrapery
+                    | PlanTool::InsertStageDeck
                     | PlanTool::Number
                     | PlanTool::Focus
                     | PlanTool::Annotate
@@ -660,6 +661,111 @@ impl VizApp {
                             );
                         }
                     }
+                    PlanTool::InsertStageDeck => {
+                        ui.label("Type:");
+                        for k in [
+                            StageDeckInsertKind::Deck,
+                            StageDeckInsertKind::Stairs,
+                            StageDeckInsertKind::Ramp,
+                        ] {
+                            if ui
+                                .selectable_label(self.plan_state.deck_kind == k, k.label())
+                                .clicked()
+                            {
+                                self.plan_state.deck_kind = k;
+                                self.plan_state.deck_size = match k {
+                                    StageDeckInsertKind::Deck => [2.0, 1.0, 0.40],
+                                    StageDeckInsertKind::Stairs => [1.2, 2.0, 1.0],
+                                    StageDeckInsertKind::Ramp => [1.5, 3.0, 1.0],
+                                };
+                            }
+                        }
+                        if self.plan_state.deck_kind == StageDeckInsertKind::Deck {
+                            ui.separator();
+                            for (lbl, sz) in [
+                                ("2×1", [2.0f32, 1.0]),
+                                ("2×2", [2.0, 2.0]),
+                                ("1×1", [1.0, 1.0]),
+                            ] {
+                                let act = (self.plan_state.deck_size[0] - sz[0]).abs() < 0.05
+                                    && (self.plan_state.deck_size[1] - sz[1]).abs() < 0.05;
+                                if ui.selectable_label(act, lbl).clicked() {
+                                    self.plan_state.deck_size[0] = sz[0];
+                                    self.plan_state.deck_size[1] = sz[1];
+                                }
+                            }
+                        }
+                        ui.separator();
+                        ui.label("W:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.deck_size[0])
+                                .speed(0.1)
+                                .range(0.3..=12.0)
+                                .fixed_decimals(2)
+                                .suffix("m"),
+                        );
+                        ui.label("D:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.deck_size[1])
+                                .speed(0.1)
+                                .range(0.3..=12.0)
+                                .fixed_decimals(2)
+                                .suffix("m"),
+                        );
+                        ui.label("H:");
+                        for h_val in [0.20_f32, 0.40, 0.60, 0.80, 1.00] {
+                            let act = (self.plan_state.deck_size[2] - h_val).abs() < 0.02;
+                            if ui.selectable_label(act, format!("{h_val:.1}")).clicked() {
+                                self.plan_state.deck_size[2] = h_val;
+                            }
+                        }
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.deck_size[2])
+                                .speed(0.05)
+                                .range(0.05..=4.0)
+                                .fixed_decimals(2)
+                                .suffix("m"),
+                        );
+                        ui.separator();
+                        if ui
+                            .selectable_label(self.plan_state.deck_angle_deg.abs() < 0.5, "0°")
+                            .clicked()
+                        {
+                            self.plan_state.deck_angle_deg = 0.0;
+                        }
+                        if ui
+                            .selectable_label(
+                                (self.plan_state.deck_angle_deg - 90.0).abs() < 0.5,
+                                "90°",
+                            )
+                            .clicked()
+                        {
+                            self.plan_state.deck_angle_deg = 90.0;
+                        }
+                        ui.add(
+                            egui::DragValue::new(&mut self.plan_state.deck_angle_deg)
+                                .speed(1.0)
+                                .range(-180.0..=180.0)
+                                .fixed_decimals(0)
+                                .suffix("°"),
+                        );
+                        if self.plan_state.deck_kind == StageDeckInsertKind::Deck {
+                            ui.checkbox(&mut self.plan_state.deck_skirt, "Skirt");
+                            ui.separator();
+                            ui.label("Grid:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.plan_state.deck_grid_nx)
+                                    .speed(0.1)
+                                    .range(1..=8),
+                            );
+                            ui.label("×");
+                            ui.add(
+                                egui::DragValue::new(&mut self.plan_state.deck_grid_ny)
+                                    .speed(0.1)
+                                    .range(1..=8),
+                            );
+                        }
+                    }
                     PlanTool::Annotate => {
                         use viz_core::AnnotationKind;
                         for (idx, kind) in AnnotationKind::ALL.into_iter().enumerate() {
@@ -752,6 +858,12 @@ impl VizApp {
 
     fn add_scene_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("+ Add Scene ▾", |ui| {
+            ui.label(egui::RichText::new("Stage").small().weak());
+            if ui.button("Stage Deck (2×1×0.4 m)").clicked() {
+                self.send_scene_object_create("Stage Deck", "riser", "stage_deck", [2.0, 1.0, 0.40], [0.45, 0.45, 0.48]);
+                ui.close();
+            }
+            ui.separator();
             ui.label(egui::RichText::new("Primitives").small().weak());
             if ui.button("Box (2×2×1 m)").clicked() {
                 self.send_scene_object_create("Box", "primitive", "box", [2.0, 2.0, 1.0], [0.68, 0.68, 0.70]);

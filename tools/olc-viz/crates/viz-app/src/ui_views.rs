@@ -351,6 +351,9 @@ impl VizApp {
                                         layer: None,
                                         visible: None,
                                         locked: None,
+                                        skirt: None,
+                                        railings: None,
+                                        step_count: None,
                                         commit: false,
                                     },
                                     false,
@@ -376,6 +379,9 @@ impl VizApp {
                                 layer: None,
                                 visible: None,
                                 locked: None,
+                                skirt: None,
+                                railings: None,
+                                step_count: None,
                                 commit: true,
                             },
                             true,
@@ -553,6 +559,9 @@ impl VizApp {
                 obj.uid.hash(&mut h);
                 obj.primitive.hash(&mut h);
                 obj.asset_id.hash(&mut h);
+                obj.skirt.hash(&mut h);
+                obj.railings.hash(&mut h);
+                obj.step_count.hash(&mut h);
                 for f in obj.position.iter().chain(obj.rotation.iter()).chain(obj.scale.iter()).chain(obj.size.iter()).chain(obj.color.iter()) {
                     f.to_bits().hash(&mut h);
                 }
@@ -936,7 +945,12 @@ impl VizApp {
                 _ => {
                     let mut combined = (*raw_scenery).clone();
                     for obj in &patch.scene_objects {
-                        if obj.visible {
+                        if obj.visible
+                            && !matches!(
+                                obj.primitive.as_str(),
+                                "stage_deck" | "stairs" | "ramp"
+                            )
+                        {
                             if let Some(mesh) = obj.materialize_world_mesh(scene_assets.get(&obj.asset_id)) {
                                 combined.push(mesh);
                             }
@@ -1296,6 +1310,9 @@ impl VizApp {
                             layer: None,
                             visible: None,
                             locked: None,
+                            skirt: None,
+                            railings: None,
+                            step_count: None,
                             commit,
                         },
                         commit,
@@ -1307,6 +1324,42 @@ impl VizApp {
                         .send_command(VizCommand::DeleteSceneObject { uid });
                     self.selected_scene_object_uid = None;
                     self.scene_obj_synced_uid = None;
+                }
+                PlanAction::InsertStageDeck {
+                    kind,
+                    position,
+                    size,
+                    rotation_z,
+                    skirt,
+                    grid_nx,
+                    grid_ny,
+                } => {
+                    let (s, c) = rotation_z.to_radians().sin_cos();
+                    let w = size[0];
+                    let d = size[1];
+                    for ix in 0..grid_nx.max(1) {
+                        for iy in 0..grid_ny.max(1) {
+                            let ox = (ix as f32) * w;
+                            let oy = (iy as f32) * d;
+                            let px = position[0] + ox * c - oy * s;
+                            let py = position[1] + ox * s + oy * c;
+                            self.source.send_command(VizCommand::CreateSceneObject {
+                                name: format!("Stage {}", kind.label()),
+                                kind: kind.kind().to_string(),
+                                primitive: kind.primitive().to_string(),
+                                asset_id: String::new(),
+                                position: [px, py, position[2]],
+                                rotation: [0.0, 0.0, rotation_z],
+                                scale: [1.0, 1.0, 1.0],
+                                size,
+                                color: [0.45, 0.45, 0.48],
+                                layer: viz_core::LAYER_DECKS.to_string(),
+                                skirt: kind == StageDeckInsertKind::Deck && skirt,
+                                railings: String::new(),
+                                step_count: 0,
+                            });
+                        }
+                    }
                 }
                 PlanAction::LinkFixturesToFocusPoint {
                     fixture_ids,

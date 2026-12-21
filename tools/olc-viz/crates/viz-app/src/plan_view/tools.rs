@@ -1338,6 +1338,38 @@ pub fn show_plan_2d(
                     camera.pan_px(response.drag_delta());
                 }
             }
+            PlanTool::InsertStageDeck => {
+                if response.clicked_by(egui::PointerButton::Primary) {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let mut pt = resolve_point(camera, pos);
+                        if !alt_held && proj == PlanProjection::Top {
+                            pt = snap_deck_edge_2d(
+                                pt,
+                                state.deck_size,
+                                state.deck_angle_deg,
+                                &patch.scene_objects,
+                            );
+                        }
+                        let world_pos = proj.unproject(pt, [0.0, 0.0, 0.0]);
+                        let (nx, ny) = if state.deck_kind == StageDeckInsertKind::Deck {
+                            (state.deck_grid_nx.clamp(1, 8), state.deck_grid_ny.clamp(1, 8))
+                        } else {
+                            (1, 1)
+                        };
+                        action = Some(PlanAction::InsertStageDeck {
+                            kind: state.deck_kind,
+                            position: [world_pos[0], world_pos[1], 0.0],
+                            size: state.deck_size,
+                            rotation_z: state.deck_angle_deg,
+                            skirt: state.deck_skirt,
+                            grid_nx: nx,
+                            grid_ny: ny,
+                        });
+                    }
+                } else if response.dragged_by(egui::PointerButton::Primary) {
+                    camera.pan_px(response.drag_delta());
+                }
+            }
             PlanTool::Focus => {
                 let selected_items: Vec<(String, [f32; 3])> = selected_fixtures
                     .iter()
@@ -1711,4 +1743,60 @@ pub fn show_plan_2d(
     );
 
     action
+}
+
+pub(super) fn snap_deck_edge_2d(
+    pt: [f32; 2],
+    size: [f32; 3],
+    angle_deg: f32,
+    objects: &[viz_core::SceneObject],
+) -> [f32; 2] {
+    let (s, c) = angle_deg.to_radians().sin_cos();
+    let new_w = (size[0] * c.abs() + size[1] * s.abs()).max(0.1);
+    let new_d = (size[0] * s.abs() + size[1] * c.abs()).max(0.1);
+    let mut best_x = pt[0];
+    let mut best_dx = 0.25_f32;
+    let mut best_y = pt[1];
+    let mut best_dy = 0.25_f32;
+    for obj in objects {
+        if !obj.visible || obj.primitive != "stage_deck" {
+            continue;
+        }
+        let (os, oc) = obj.rotation[2].to_radians().sin_cos();
+        let ow = (obj.size[0] * oc.abs() + obj.size[1] * os.abs()).max(0.1);
+        let od = (obj.size[0] * os.abs() + obj.size[1] * oc.abs()).max(0.1);
+        let y_overlap = (pt[1] - obj.position[1]).abs() <= 0.5 * (new_d + od) + 0.15;
+        let x_overlap = (pt[0] - obj.position[0]).abs() <= 0.5 * (new_w + ow) + 0.15;
+        if y_overlap {
+            for sign in [-1.0_f32, 1.0] {
+                let target_x = obj.position[0] + sign * 0.5 * (ow + new_w);
+                let dist = (pt[0] - target_x).abs();
+                if dist < best_dx {
+                    best_dx = dist;
+                    best_x = target_x;
+                }
+            }
+            let dist_ax = (pt[0] - obj.position[0]).abs();
+            if dist_ax < best_dx {
+                best_dx = dist_ax;
+                best_x = obj.position[0];
+            }
+        }
+        if x_overlap {
+            for sign in [-1.0_f32, 1.0] {
+                let target_y = obj.position[1] + sign * 0.5 * (od + new_d);
+                let dist = (pt[1] - target_y).abs();
+                if dist < best_dy {
+                    best_dy = dist;
+                    best_y = target_y;
+                }
+            }
+            let dist_ay = (pt[1] - obj.position[1]).abs();
+            if dist_ay < best_dy {
+                best_dy = dist_ay;
+                best_y = obj.position[1];
+            }
+        }
+    }
+    [best_x, best_y]
 }

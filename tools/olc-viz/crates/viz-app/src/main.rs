@@ -22,7 +22,8 @@ use plan_view::{
     align_positions, all_3d_pipes, approx_scale_denominator, compute_multi_focus_targets,
     distribute_positions, mirror_x_transform, show_plan_2d, sort_for_numbering, AlignAxis,
     AutoNumberOrder, DistributeAxis, FocusMode, InsertMode, PipeInsertMode, PlanAction, PlanCamera,
-    PlanInteractionState, PlanProjection, PlanSettings, PlanTool, SnapStep, UnderlayCalibMode,
+    PlanInteractionState, PlanProjection, PlanSettings, PlanTool, SnapStep, StageDeckInsertKind,
+    UnderlayCalibMode,
 };
 use symbol_picker::{show_active_symbol_button, show_symbol_picker_contents, SymbolPickerState};
 use underlay::{
@@ -95,7 +96,7 @@ impl ToolSet {
         match tool {
             PlanTool::Insert | PlanTool::Focus | PlanTool::Number => Some(Self::Lighting),
             PlanTool::InsertPipe => Some(Self::Rigging),
-            PlanTool::InsertDrapery => Some(Self::Stage),
+            PlanTool::InsertDrapery | PlanTool::InsertStageDeck => Some(Self::Stage),
             PlanTool::SelectMove | PlanTool::Ruler | PlanTool::Annotate => None,
         }
     }
@@ -130,6 +131,19 @@ fn cycle_primary_tool_mode(tool: PlanTool, state: &mut PlanInteractionState) -> 
                 viz_core::DraperyKind::Scrim => viz_core::DraperyKind::Leg,
             };
             state.apply_drapery_preset(next);
+            true
+        }
+        PlanTool::InsertStageDeck => {
+            state.deck_kind = match state.deck_kind {
+                StageDeckInsertKind::Deck => StageDeckInsertKind::Stairs,
+                StageDeckInsertKind::Stairs => StageDeckInsertKind::Ramp,
+                StageDeckInsertKind::Ramp => StageDeckInsertKind::Deck,
+            };
+            state.deck_size = match state.deck_kind {
+                StageDeckInsertKind::Deck => [2.0, 1.0, 0.40],
+                StageDeckInsertKind::Stairs => [1.2, 2.0, 1.0],
+                StageDeckInsertKind::Ramp => [1.5, 3.0, 1.0],
+            };
             true
         }
         PlanTool::Focus => {
@@ -187,6 +201,10 @@ fn cycle_secondary_tool_mode(
             } else {
                 false
             }
+        }
+        PlanTool::InsertStageDeck => {
+            state.deck_skirt = !state.deck_skirt;
+            true
         }
         PlanTool::SelectMove | PlanTool::InsertPipe | PlanTool::Number | PlanTool::Ruler => false,
     }

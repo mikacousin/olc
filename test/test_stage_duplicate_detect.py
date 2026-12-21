@@ -200,3 +200,81 @@ def test_detect_stage_floor_from_scene_objects_and_primitives() -> None:
     assert ls.stage.enabled is False
     assert ls.stage.width == 14.0
     assert ls.stage.depth == 12.0
+
+
+def test_convert_imported_stage_decks_and_reject_false_positives() -> None:
+    """Auto-convert stage_deck/stairs/ramp while skipping false positives."""
+    import pytest
+
+    from olc.files.stage_detect import convert_imported_stage_decks
+    from olc.show.scene import SceneAsset, SceneObject
+
+    deck_asset = SceneAsset(
+        asset_id="mvr:deck.glb",
+        name="Praticable",
+        vertices=[
+            [-1.0, -0.5, 0.0],
+            [1.0, -0.5, 0.0],
+            [1.0, 0.5, 0.0],
+            [-1.0, 0.5, 0.0],
+            [-1.0, -0.5, 0.4],
+            [1.0, -0.5, 0.4],
+            [1.0, 0.5, 0.4],
+            [-1.0, 0.5, 0.4],
+        ],
+        indices=[0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
+    )
+    venue_asset = SceneAsset(
+        asset_id="mvr:venue.glb",
+        name="Stage Floor",
+        vertices=[
+            [-8.0, -6.0, 0.0],
+            [8.0, -6.0, 0.0],
+            [8.0, 6.0, 0.0],
+            [-8.0, 6.0, 0.0],
+            [-8.0, -6.0, 0.2],
+        ],
+    )
+    led_ramp_asset = SceneAsset(
+        asset_id="mvr:led.glb",
+        name="Rampe LED",
+        vertices=[
+            [-0.5, -0.1, 0.0],
+            [0.5, -0.1, 0.0],
+            [0.5, 0.1, 0.2],
+            [-0.5, 0.1, 0.2],
+        ],
+    )
+
+    objs = [
+        SceneObject(
+            uid="d1",
+            name="Praticable 2x1",
+            asset_id="mvr:deck.glb",
+            position=[2.0, 1.0, 0.0],
+        ),
+        SceneObject(uid="v1", name="Stage Deck Huge", asset_id="mvr:venue.glb"),
+        SceneObject(uid="l1", name="Rampe LED Face", asset_id="mvr:led.glb"),
+        SceneObject(
+            uid="s1", name="Escalier Cour", primitive="box", size=[1.2, 2.0, 0.8]
+        ),
+    ]
+    assets = {
+        "mvr:deck.glb": deck_asset,
+        "mvr:venue.glb": venue_asset,
+        "mvr:led.glb": led_ramp_asset,
+    }
+    out_objs, out_assets, count = convert_imported_stage_decks(objs, assets)
+    assert count == 2
+    assert out_objs[0].primitive == "stage_deck"
+    assert out_objs[0].layer == "decks"
+    assert out_objs[0].size == pytest.approx([2.0, 1.0, 0.4])
+    assert out_objs[0].skirt is True
+    assert out_objs[3].primitive == "stairs"
+    assert out_objs[3].layer == "decks"
+    # Huge 16x12m floor and "Rampe LED Face" remain untouched meshes
+    assert out_objs[1].asset_id == "mvr:venue.glb"
+    assert out_objs[2].asset_id == "mvr:led.glb"
+    # Pruned unused deck asset
+    assert "mvr:deck.glb" not in out_assets
+    assert "mvr:venue.glb" in out_assets

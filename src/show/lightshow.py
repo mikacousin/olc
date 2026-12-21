@@ -587,6 +587,7 @@ def default_plan_layers() -> list[PlanLayer]:
         PlanLayer("underlay", "Underlay", "visible", True, True, 0.7, 0.0, 0, True),
         PlanLayer("stage", "Stage & Grid", "visible", True, True, 1.0, 0.0, 10, True),
         PlanLayer("scenery", "Scenery", "visible", True, True, 1.0, 0.0, 20, True),
+        PlanLayer("decks", "Stage Decks", "visible", False, True, 1.0, 0.0, 22, True),
         PlanLayer("drapery", "Drapery", "visible", False, True, 1.0, 7.0, 25, True),
         PlanLayer(
             "rigging", "Rigging / Pipes", "visible", False, True, 1.0, 6.0, 30, True

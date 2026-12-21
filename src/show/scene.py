@@ -47,6 +47,7 @@ VALID_SCENE_PRIMITIVES: tuple[str, ...] = (
     "plane",
     "ramp",
     "stairs",
+    "stage_deck",
     "person_standing",
     "person_seated",
     "chair",
@@ -286,6 +287,9 @@ class SceneObject:
     group_id: str = ""
     visible: bool = True
     locked: bool = False
+    skirt: bool = False
+    railings: str = ""
+    step_count: int = 0
 
     def __post_init__(self) -> None:
         if not self.uid:
@@ -301,6 +305,11 @@ class SceneObject:
             max(0.01, abs(v)) for v in _vec3_floats(self.size, (1.0, 1.0, 1.0))
         ]
         self.color = _rgb_floats(self.color)
+        self.skirt = bool(self.skirt)
+        self.railings = "".join(
+            ch for ch in str(self.railings or "").upper() if ch in "NSEWLR"
+        )
+        self.step_count = max(0, int(self.step_count or 0))
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize scene object to a compact JSON-friendly dictionary."""
@@ -328,6 +337,12 @@ class SceneObject:
             out["visible"] = False
         if self.locked:
             out["locked"] = True
+        if self.skirt:
+            out["skirt"] = True
+        if self.railings:
+            out["railings"] = self.railings
+        if self.step_count > 0:
+            out["step_count"] = int(self.step_count)
         return out
 
     @classmethod
@@ -353,6 +368,9 @@ class SceneObject:
             group_id=str(data.get("group_id") or ""),
             visible=bool(data.get("visible", True)),
             locked=bool(data.get("locked", False)),
+            skirt=bool(data.get("skirt", False)),
+            railings=str(data.get("railings") or ""),
+            step_count=int(data.get("step_count") or 0),
         )
 
 

@@ -16,6 +16,10 @@ use viz_core::{
 };
 
 /// Command sent from the visualizer to OLC (on `monitor_port + 1`).
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum VizCommand {
@@ -376,6 +380,12 @@ pub enum VizCommand {
         color: [f32; 3],
         #[serde(skip_serializing_if = "String::is_empty")]
         layer: String,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        skirt: bool,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        railings: String,
+        #[serde(skip_serializing_if = "is_zero_u32")]
+        step_count: u32,
     },
     /// Update an existing SceneObject by UID.
     UpdateSceneObject {
@@ -402,6 +412,12 @@ pub enum VizCommand {
         visible: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         locked: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        skirt: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        railings: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        step_count: Option<u32>,
         commit: bool,
     },
     /// Delete a SceneObject by UID.
@@ -3267,6 +3283,9 @@ pub mod zmq {
                 size: [2.0, 1.0, 0.5],
                 color: [0.7, 0.7, 0.7],
                 layer: String::new(),
+                skirt: false,
+                railings: String::new(),
+                step_count: 0,
             };
             let cv: serde_json::Value = serde_json::to_value(&c_cmd).unwrap();
             assert_eq!(cv["cmd"], "create_scene_object");
@@ -3285,6 +3304,9 @@ pub mod zmq {
                 layer: None,
                 visible: None,
                 locked: None,
+                skirt: None,
+                railings: None,
+                step_count: None,
                 commit: true,
             };
             let uv: serde_json::Value = serde_json::to_value(&u_cmd).unwrap();

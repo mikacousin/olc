@@ -1223,9 +1223,111 @@ impl VizApp {
                     });
 
                     ui.add_space(4.0);
+                    if matches!(updated.primitive.as_str(), "stage_deck" | "stairs" | "ramp") {
+                        ui.add_enabled_ui(!updated.locked, |ui| {
+                            if updated.primitive == "stage_deck" {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label("Deck:");
+                                    for (lbl, sz) in [
+                                        ("2×1", [2.0f32, 1.0]),
+                                        ("2×2", [2.0, 2.0]),
+                                        ("1×1", [1.0, 1.0]),
+                                    ] {
+                                        if ui.small_button(lbl).clicked() {
+                                            updated.size[0] = sz[0];
+                                            updated.size[1] = sz[1];
+                                            changed = true;
+                                            commit = true;
+                                        }
+                                    }
+                                    if ui.checkbox(&mut updated.skirt, "Skirt").changed() {
+                                        changed = true;
+                                        commit = true;
+                                    }
+                                });
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("H:");
+                                for hv in [0.20f32, 0.40, 0.60, 0.80, 1.00] {
+                                    if ui.small_button(format!("{hv:.1}")).clicked() {
+                                        updated.size[2] = hv;
+                                        changed = true;
+                                        commit = true;
+                                    }
+                                }
+                            });
+                            if updated.primitive == "stairs" {
+                                ui.horizontal(|ui| {
+                                    ui.label("Steps (0=Auto):");
+                                    let mut sc = updated.step_count as i32;
+                                    let sr = ui.add(
+                                        egui::DragValue::new(&mut sc).speed(0.1).range(0..=32),
+                                    );
+                                    if sr.changed() {
+                                        updated.step_count = sc.max(0) as u32;
+                                        changed = true;
+                                    }
+                                    if sr.drag_stopped() || sr.lost_focus() {
+                                        commit = true;
+                                    }
+                                });
+                            } else if updated.primitive == "ramp" {
+                                let pct = (updated.size[2] / updated.size[1].max(0.05)) * 100.0;
+                                ui.label(egui::RichText::new(format!("Slope: {pct:.1}%")).small());
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label("Railings:");
+                                let sides: &[char] = if updated.primitive == "stage_deck" {
+                                    &['N', 'S', 'E', 'W']
+                                } else {
+                                    &['L', 'R']
+                                };
+                                for &ch in sides {
+                                    let has = updated.railings.to_ascii_uppercase().contains(ch);
+                                    if ui.selectable_label(has, ch.to_string()).clicked() {
+                                        let mut next: String = updated
+                                            .railings
+                                            .to_ascii_uppercase()
+                                            .chars()
+                                            .filter(|&c| c != ch)
+                                            .collect();
+                                        if !has {
+                                            next.push(ch);
+                                        }
+                                        updated.railings = next;
+                                        changed = true;
+                                        commit = true;
+                                    }
+                                }
+                            });
+                        });
+                    }
+
+                    ui.add_space(4.0);
+                    let mut dup_offset: Option<[f32; 3]> = None;
                     ui.horizontal_wrapped(|ui| {
                         if ui.small_button("Duplicate").clicked() {
                             dup_me = true;
+                        }
+                        if matches!(updated.primitive.as_str(), "stage_deck" | "stairs" | "ramp") {
+                            let (s, c) = updated.rotation[2].to_radians().sin_cos();
+                            if ui.small_button("Dup +X").clicked() {
+                                dup_offset = Some([updated.size[0] * c, updated.size[0] * s, 0.0]);
+                            }
+                            if ui.small_button("Dup +Y").clicked() {
+                                dup_offset = Some([-updated.size[1] * s, updated.size[1] * c, 0.0]);
+                            }
+                            if ui
+                                .add_enabled(!updated.locked, egui::Button::new("Rot +90°").small())
+                                .clicked()
+                            {
+                                updated.rotation[2] = (updated.rotation[2] + 90.0).rem_euclid(360.0);
+                                if updated.rotation[2] > 180.0 {
+                                    updated.rotation[2] -= 360.0;
+                                }
+                                changed = true;
+                                commit = true;
+                            }
                         }
                         if ui
                             .add_enabled(!updated.locked, egui::Button::new("Snap Z=0").small())
@@ -1257,10 +1359,10 @@ impl VizApp {
                             .send_command(VizCommand::DeleteSceneObject { uid: obj.uid });
                         self.selected_scene_object_uid = None;
                         self.scene_obj_synced_uid = None;
-                    } else if dup_me {
+                    } else if dup_me || dup_offset.is_some() {
                         self.source.send_command(VizCommand::DuplicateSceneObject {
                             uid: obj.uid,
-                            offset: [0.5, 0.5, 0.0],
+                            offset: dup_offset.unwrap_or([0.5, 0.5, 0.0]),
                         });
                     } else if changed || commit {
                         if mat_changed {
@@ -1281,6 +1383,9 @@ impl VizApp {
                                 layer: Some(updated.layer),
                                 visible: Some(updated.visible),
                                 locked: Some(updated.locked),
+                                skirt: Some(updated.skirt),
+                                railings: Some(updated.railings),
+                                step_count: Some(updated.step_count),
                                 commit,
                             },
                             commit,

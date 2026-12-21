@@ -1505,6 +1505,11 @@ def _build_mvr_scene_objects(  # pylint: disable=too-many-locals,too-many-branch
             ).to_dict()
         )
 
+    from olc.files.stage_detect import (  # pylint: disable=import-outside-toplevel
+        convert_imported_stage_decks,
+    )
+
+    objects, assets, _converted = convert_imported_stage_decks(objects, assets)
     return assets, objects, total_tris, skipped_layers_cnt, skipped_budget_cnt
 
 

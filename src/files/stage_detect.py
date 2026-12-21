@@ -163,7 +163,7 @@ def _scene_objects_to_world_meshes(
                         "indices": list(indices) if indices else [],
                     }
                 )
-        elif prim in ("box", "plane", "ramp", "stairs", "cylinder"):
+        elif prim in ("box", "plane", "ramp", "stairs", "stage_deck", "cylinder"):
             hx = max(0.01, float(size[0])) * 0.5
             hy = max(0.01, float(size[1])) * 0.5
             hz = max(0.0, float(size[2]))
@@ -335,3 +335,246 @@ def resolve_stage_from_scenery(
         "enabled": False,
     }
     return updated, res
+
+
+_DECK_KEYWORDS = (
+    "stage deck",
+    "stagedeck",
+    "praticable",
+    "pratic",
+    "riser",
+    "podium",
+    "estrade",
+)
+_STAIRS_KEYWORDS = (
+    "stage steps",
+    "stairs",
+    "stair",
+    "escalier",
+    "marches",
+    "steps",
+)
+_RAMP_KEYWORDS = ("stage ramp", "ramp", "rampe")
+_RAMP_EXCLUDE = ("led", "footlight", "lumineuse", "batten", "bar", "tube")
+
+
+def _classify_deck_primitive(name: str, layer: str) -> str | None:
+    text = f"{name} {layer}".lower()
+    if any(kw in text for kw in _STAIRS_KEYWORDS):
+        return "stairs"
+    if any(kw in text for kw in _RAMP_KEYWORDS) and not any(
+        ex in text for ex in _RAMP_EXCLUDE
+    ):
+        return "ramp"
+    if any(kw in text for kw in _DECK_KEYWORDS):
+        return "stage_deck"
+    return None
+
+
+def _estimate_stair_steps(
+    verts: Sequence[Sequence[float]], z_min: float, h: float
+) -> int:
+    """Estimate distinct horizontal tread levels when >= 2, else 0 (auto)."""
+    if h <= 0.1 or len(verts) < 6:
+        return 0
+    buckets = sorted(
+        {round(float(v[2]) - z_min, 2) for v in verts if float(v[2]) > z_min + 0.03}
+    )
+    if 2 <= len(buckets) <= 24:
+        return len(buckets)
+    return 0
+
+
+def convert_imported_stage_decks(
+    scene_objects: Sequence[Any],
+    scene_assets: Mapping[str, Any],
+) -> tuple[list[Any], dict[str, Any], int]:
+    """Detect imported ``stage_deck``/``stairs``/``ramp`` meshes and convert them to
+    parametric ``SceneObject``s on the unlocked ``"decks"`` layer.
+
+    Works on both ``SceneObject`` instances (ESF3D) and serialized dicts (MVR).
+    Prunes ``SceneAsset``s that are no longer referenced after conversion.
+    """
+    converted_objs: list[Any] = []
+    converted_count = 0
+
+    for obj in scene_objects:
+        is_dict = isinstance(obj, dict)
+        name = (
+            str(obj.get("name") or "")
+            if is_dict
+            else str(getattr(obj, "name", "") or "")
+        )
+        layer = (
+            str(obj.get("layer") or "")
+            if is_dict
+            else str(getattr(obj, "layer", "") or "")
+        )
+        prim_existing = (
+            str(obj.get("primitive") or "")
+            if is_dict
+            else str(getattr(obj, "primitive", "") or "")
+        )
+        asset_id = (
+            str(obj.get("asset_id") or "")
+            if is_dict
+            else str(getattr(obj, "asset_id", "") or "")
+        )
+
+        target_prim = _classify_deck_primitive(name, layer)
+        if target_prim is None or (prim_existing and prim_existing != "box"):
+            converted_objs.append(obj)
+            continue
+
+        pos = (
+            list(obj.get("position") or [0.0, 0.0, 0.0])
+            if is_dict
+            else list(getattr(obj, "position", [0.0, 0.0, 0.0]))
+        )
+        rot = (
+            list(obj.get("rotation") or [0.0, 0.0, 0.0])
+            if is_dict
+            else list(getattr(obj, "rotation", [0.0, 0.0, 0.0]))
+        )
+        scale = (
+            list(obj.get("scale") or [1.0, 1.0, 1.0])
+            if is_dict
+            else list(getattr(obj, "scale", [1.0, 1.0, 1.0]))
+        )
+        size = (
+            list(obj.get("size") or [1.0, 1.0, 1.0])
+            if is_dict
+            else list(getattr(obj, "size", [1.0, 1.0, 1.0]))
+        )
+
+        verts: Sequence[Sequence[float]] = ()
+        if asset_id and asset_id in scene_assets:
+            asset = scene_assets[asset_id]
+            verts = (
+                asset.get("vertices") or ()
+                if isinstance(asset, dict)
+                else getattr(asset, "vertices", ()) or ()
+            )
+
+        if verts:
+            xs = [float(v[0]) * abs(float(scale[0])) for v in verts]
+            ys = [float(v[1]) * abs(float(scale[1])) for v in verts]
+            zs = [float(v[2]) * abs(float(scale[2])) for v in verts]
+            min_x, max_x = min(xs), max(xs)
+            min_y, max_y = min(ys), max(ys)
+            min_z, max_z = min(zs), max(zs)
+            w, d, h = max_x - min_x, max_y - min_y, max_z - min_z
+            cx_local = 0.5 * (min_x + max_x)
+            cy_local = 0.5 * (min_y + max_y)
+            world_offset = _trs_transform_points(
+                [
+                    [
+                        cx_local / max(1e-6, abs(float(scale[0]))),
+                        cy_local / max(1e-6, abs(float(scale[1]))),
+                        min_z / max(1e-6, abs(float(scale[2]))),
+                    ]
+                ],
+                pos,
+                rot,
+                scale,
+            )[0]
+            new_pos = [
+                round(world_offset[0], 4),
+                round(world_offset[1], 4),
+                round(world_offset[2], 4),
+            ]
+        elif prim_existing == "box":
+            w = float(size[0]) * abs(float(scale[0]))
+            d = float(size[1]) * abs(float(scale[1]))
+            h = float(size[2]) * abs(float(scale[2]))
+            new_pos = [
+                round(float(pos[0]), 4),
+                round(float(pos[1]), 4),
+                round(float(pos[2]), 4),
+            ]
+        else:
+            converted_objs.append(obj)
+            continue
+
+        # Geometric sanity guards to prevent false positives on venue floors
+        if target_prim == "stage_deck":
+            if not (0.4 <= w <= 8.0 and 0.4 <= d <= 8.0 and 0.08 <= h <= 3.0):
+                converted_objs.append(obj)
+                continue
+            if new_pos[2] < -0.15:
+                converted_objs.append(obj)
+                continue
+            kind = "riser"
+            step_cnt = 0
+            # Detect skirt when bottom vertices span most of the deck width/depth
+            skirt = False
+            if verts:
+                bot_pts = [
+                    (
+                        float(v[0]) * abs(float(scale[0])),
+                        float(v[1]) * abs(float(scale[1])),
+                    )
+                    for v in verts
+                    if abs(float(v[2]) * abs(float(scale[2])) - min_z) < 0.03
+                ]
+                if len(bot_pts) >= 4:
+                    bx_span = max(p[0] for p in bot_pts) - min(p[0] for p in bot_pts)
+                    skirt = bx_span >= w * 0.85 and len(verts) <= 48
+        elif target_prim == "stairs":
+            if not (0.3 <= w <= 6.0 and 0.3 <= d <= 6.0 and 0.15 <= h <= 4.0):
+                converted_objs.append(obj)
+                continue
+            kind = "architecture"
+            skirt = False
+            step_cnt = _estimate_stair_steps(verts, min_z, h) if verts else 0
+        else:  # ramp
+            if not (0.4 <= w <= 10.0 and 0.4 <= d <= 10.0 and 0.10 <= h <= 3.0):
+                converted_objs.append(obj)
+                continue
+            kind = "architecture"
+            skirt = False
+            step_cnt = 0
+
+        new_size = [round(w, 3), round(d, 3), round(h, 3)]
+        if is_dict:
+            updated = dict(obj)
+            updated["kind"] = kind
+            updated["primitive"] = target_prim
+            updated["asset_id"] = ""
+            updated["position"] = new_pos
+            updated["scale"] = [1.0, 1.0, 1.0]
+            updated["size"] = new_size
+            updated["layer"] = "decks"
+            if skirt:
+                updated["skirt"] = True
+            else:
+                updated.pop("skirt", None)
+            if step_cnt > 0:
+                updated["step_count"] = step_cnt
+            else:
+                updated.pop("step_count", None)
+            converted_objs.append(updated)
+        else:
+            obj.kind = kind
+            obj.primitive = target_prim
+            obj.asset_id = ""
+            obj.position = new_pos
+            obj.scale = [1.0, 1.0, 1.0]
+            obj.size = new_size
+            obj.layer = "decks"
+            obj.skirt = skirt
+            obj.step_count = step_cnt
+            obj.__post_init__()
+            converted_objs.append(obj)
+        converted_count += 1
+
+    used_assets = {
+        str(o.get("asset_id") or "")
+        if isinstance(o, dict)
+        else str(getattr(o, "asset_id", "") or "")
+        for o in converted_objs
+    }
+    pruned_assets = {
+        aid: asset for aid, asset in scene_assets.items() if aid in used_assets
+    }
+    return converted_objs, pruned_assets, converted_count

@@ -171,6 +171,9 @@ class SceneUpdateAction(_SceneSnapshotAction):
             "group_id",
             "visible",
             "locked",
+            "skirt",
+            "railings",
+            "step_count",
         ):
             if key in self.updates and self.updates[key] is not None:
                 setattr(target, key, self.updates[key])

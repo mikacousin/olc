@@ -1075,6 +1075,11 @@ def parse_working_a3d_scene_objects(
                             )
                         )
 
+            from olc.files.stage_detect import (  # pylint: disable=import-outside-toplevel
+                convert_imported_stage_decks,
+            )
+
+            objects, assets, _converted = convert_imported_stage_decks(objects, assets)
             return assets, objects, drapery_candidates
     except (zipfile.BadZipFile, json.JSONDecodeError, UnicodeDecodeError, KeyError):
         return {}, [], []

@@ -22,6 +22,11 @@ impl VizApp {
         self.plan_state.drapery_insert_anchor = None;
     }
 
+    pub(crate) fn activate_insert_stage_deck_tool(&mut self) {
+        self.select_plan_tool(PlanTool::InsertStageDeck);
+        self.show_scenery = true;
+    }
+
     pub(crate) fn handle_undo_redo_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -71,6 +76,10 @@ impl VizApp {
                 Some('p')
             } else if i.key_pressed(egui::Key::D) {
                 Some('d')
+            } else if i.key_pressed(egui::Key::K) {
+                Some('k')
+            } else if i.key_pressed(egui::Key::R) {
+                Some('r')
             } else if i.key_pressed(egui::Key::U) {
                 Some('u')
             } else if i.key_pressed(egui::Key::O) {
@@ -91,6 +100,15 @@ impl VizApp {
             }
             Some('p') => self.activate_insert_pipe_tool(),
             Some('d') => self.activate_insert_drapery_tool(),
+            Some('k') => self.activate_insert_stage_deck_tool(),
+            Some('r') if self.plan_settings.tool == PlanTool::InsertStageDeck => {
+                self.plan_state.deck_angle_deg =
+                    (self.plan_state.deck_angle_deg + 90.0).rem_euclid(360.0);
+                if self.plan_state.deck_angle_deg > 180.0 {
+                    self.plan_state.deck_angle_deg -= 360.0;
+                }
+                ctx.request_repaint();
+            }
             Some('u') if cycle_primary_tool_mode(self.plan_settings.tool, &mut self.plan_state) => {
                 ctx.request_repaint();
             }
@@ -441,6 +459,27 @@ impl VizApp {
                     }
                     ui.add_space(3.0);
 
+                    // Add Stage Deck / Steps / Ramp (K)
+                    if draw_btn(
+                        ui,
+                        self.plan_settings.tool == PlanTool::InsertStageDeck,
+                        "K",
+                        "Insert Stage Deck / Stairs / Ramp (K)\nModular risers, stairs & ramps with edge snap (U: type · R: +90°)",
+                        &|p, r, c| {
+                            let s = egui::Stroke::new(1.4, c);
+                            let box_r = egui::Rect::from_center_size(
+                                r.center() + egui::vec2(0.0, 1.0),
+                                egui::vec2(16.0, 10.0),
+                            );
+                            p.rect_stroke(box_r, 0.5, s, egui::StrokeKind::Inside);
+                            p.line_segment([box_r.left_top(), box_r.right_bottom()], s);
+                            p.line_segment([box_r.right_top(), box_r.left_bottom()], s);
+                        },
+                    ) {
+                        self.activate_insert_stage_deck_tool();
+                    }
+                    ui.add_space(3.0);
+
                     // Quick action: Black Box masking kit generator
                     if draw_btn(
                         ui,
@@ -696,6 +735,9 @@ impl VizApp {
                     }
                     PlanTool::InsertDrapery => {
                         "U: type · O: Fixed/Span · Alt: free · Esc/R-click: cancel"
+                    }
+                    PlanTool::InsertStageDeck => {
+                        "U: Deck/Stairs/Ramp · R: +90° · Alt: free edge snap · Esc: cancel"
                     }
                     PlanTool::Focus => {
                         "U: mode · O: Floor/Face Z · Shift/Ctrl+click: multi · Esc: cancel"

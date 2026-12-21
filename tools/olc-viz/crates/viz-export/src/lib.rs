@@ -1288,6 +1288,142 @@ fn draw_plan_sheet<C: VectorCanvas>(
     }
     canvas.end_layer();
 
+    // 4a. Parametric Stage Decks, Stairs & Ramps
+    canvas.begin_layer("layer-decks");
+    if opts.show_scenery {
+        let deck_xy = |pos: [f32; 3], yaw_deg: f32, lx: f32, ly: f32| -> [f32; 2] {
+            let (s, c) = yaw_deg.to_radians().sin_cos();
+            [pos[0] + lx * c - ly * s, pos[1] + lx * s + ly * c]
+        };
+        for obj in &patch.scene_objects {
+            if !obj.visible
+                || !matches!(obj.primitive.as_str(), "stage_deck" | "stairs" | "ramp")
+                || !layer_is_printable(obj.effective_layer())
+            {
+                continue;
+            }
+            let w = (obj.size[0] * obj.scale[0].abs()).max(0.05);
+            let d = (obj.size[1] * obj.scale[1].abs()).max(0.05);
+            let h = (obj.size[2] * obj.scale[2].abs()).max(0.02);
+            let hx = w * 0.5;
+            let hy = d * 0.5;
+            let yaw = obj.rotation[2];
+
+            if opts.projection == PlanProjection::Top {
+                let pts_mm: Vec<(f32, f32)> = [
+                    deck_xy(obj.position, yaw, -hx, -hy),
+                    deck_xy(obj.position, yaw, hx, -hy),
+                    deck_xy(obj.position, yaw, hx, hy),
+                    deck_xy(obj.position, yaw, -hx, hy),
+                ]
+                .iter()
+                .map(|&p| to_mm(p))
+                .collect();
+                canvas.polygon(&pts_mm, Some("#f1f5f9"), Some(("#334155", 0.35)), false);
+                match obj.primitive.as_str() {
+                    "stage_deck" => {
+                        if obj.skirt {
+                            let inset = 0.06_f32.min(hx * 0.4).min(hy * 0.4);
+                            let in_mm: Vec<(f32, f32)> = [
+                                deck_xy(obj.position, yaw, -hx + inset, -hy + inset),
+                                deck_xy(obj.position, yaw, hx - inset, -hy + inset),
+                                deck_xy(obj.position, yaw, hx - inset, hy - inset),
+                                deck_xy(obj.position, yaw, -hx + inset, hy - inset),
+                            ]
+                            .iter()
+                            .map(|&p| to_mm(p))
+                            .collect();
+                            canvas.polygon(&in_mm, None, Some(("#64748b", 0.2)), false);
+                        }
+                        canvas.line(pts_mm[0].0, pts_mm[0].1, pts_mm[2].0, pts_mm[2].1, "#94a3b8", 0.18, false);
+                        canvas.line(pts_mm[1].0, pts_mm[1].1, pts_mm[3].0, pts_mm[3].1, "#94a3b8", 0.18, false);
+                        let flags = obj.railings.to_ascii_uppercase();
+                        for (ch, ia, ib) in [('S', 0, 1), ('E', 1, 2), ('N', 2, 3), ('W', 3, 0)] {
+                            if flags.contains(ch) {
+                                canvas.line(pts_mm[ia].0, pts_mm[ia].1, pts_mm[ib].0, pts_mm[ib].1, "#0f172a", 0.65, false);
+                            }
+                        }
+                        let (cx, cy) = to_mm([obj.position[0], obj.position[1]]);
+                        canvas.text(
+                            cx,
+                            cy - 0.8,
+                            &format!("{w:.1}x{d:.1}m"),
+                            FontKind::Sans,
+                            2.1,
+                            TextAlign::Center,
+                            "#1e293b",
+                        );
+                        canvas.text(
+                            cx,
+                            cy + 1.6,
+                            &format!("H=+{:.2}m", obj.position[2] + h),
+                            FontKind::Sans,
+                            1.9,
+                            TextAlign::Center,
+                            "#475569",
+                        );
+                    }
+                    "stairs" => {
+                        let n_steps = if obj.step_count > 0 {
+                            (obj.step_count as usize).clamp(2, 32)
+                        } else {
+                            ((h / 0.20).round() as usize).clamp(2, 16)
+                        };
+                        for s in 1..n_steps {
+                            let ly = -hy + d * (s as f32 / n_steps as f32);
+                            let (ax, ay) = to_mm(deck_xy(obj.position, yaw, -hx, ly));
+                            let (bx, by) = to_mm(deck_xy(obj.position, yaw, hx, ly));
+                            canvas.line(ax, ay, bx, by, "#475569", 0.22, false);
+                        }
+                        let (lx, ly) = to_mm(deck_xy(obj.position, yaw, 0.0, -hy * 0.6));
+                        let (hx_mm, hy_mm) = to_mm(deck_xy(obj.position, yaw, 0.0, hy * 0.6));
+                        canvas.line(lx, ly, hx_mm, hy_mm, "#1e293b", 0.3, false);
+                        let (cx, cy) = to_mm([obj.position[0], obj.position[1]]);
+                        canvas.text(
+                            cx,
+                            cy + 1.2,
+                            &format!("UP H={h:.2}m"),
+                            FontKind::Sans,
+                            1.9,
+                            TextAlign::Center,
+                            "#1e293b",
+                        );
+                    }
+                    _ => {
+                        let (lx, ly) = to_mm(deck_xy(obj.position, yaw, 0.0, -hy * 0.6));
+                        let (hx_mm, hy_mm) = to_mm(deck_xy(obj.position, yaw, 0.0, hy * 0.6));
+                        canvas.line(lx, ly, hx_mm, hy_mm, "#1e293b", 0.3, false);
+                        let slope_pct = (h / d.max(0.05)) * 100.0;
+                        let (cx, cy) = to_mm([obj.position[0], obj.position[1]]);
+                        canvas.text(
+                            cx,
+                            cy + 0.5,
+                            &format!("H={h:.2}m ({slope_pct:.0}%)"),
+                            FontKind::Sans,
+                            1.9,
+                            TextAlign::Center,
+                            "#1e293b",
+                        );
+                    }
+                }
+            } else {
+                let p0 = to_mm(opts.projection.project([obj.position[0] - hx, obj.position[1] - hy, obj.position[2]]));
+                let p1 = to_mm(opts.projection.project([obj.position[0] + hx, obj.position[1] + hy, obj.position[2] + h]));
+                let x_min = p0.0.min(p1.0);
+                let x_max = p0.0.max(p1.0);
+                let y_min = p0.1.min(p1.1);
+                let y_max = p0.1.max(p1.1);
+                canvas.polygon(
+                    &[(x_min, y_min), (x_max, y_min), (x_max, y_max), (x_min, y_max)],
+                    Some("#f1f5f9"),
+                    Some(("#334155", 0.35)),
+                    false,
+                );
+            }
+        }
+    }
+    canvas.end_layer();
+
     // 4b. Parametric drapery (legs, borders, curtains, cycs, scrims)
     canvas.begin_layer("layer-drapery");
     if opts.show_drapery {
@@ -3118,5 +3254,52 @@ mod tests {
         patch.layers.push(hidden_layer);
         let svg_hidden = render_plan_svg(&patch, &[], &opts_top);
         assert!(!extract_group(&svg_hidden).contains("<line "));
+    }
+
+    #[test]
+    fn stage_deck_stairs_ramp_svg_export_and_layer_filter() {
+        let mut patch = sample_patch();
+        patch.scene_objects.push(viz_core::SceneObject {
+            uid: "dk1".into(),
+            name: "Deck 1".into(),
+            kind: "riser".into(),
+            primitive: "stage_deck".into(),
+            size: [2.0, 1.0, 0.40],
+            skirt: true,
+            railings: "N".into(),
+            layer: viz_core::LAYER_DECKS.into(),
+            ..Default::default()
+        });
+        patch.scene_objects.push(viz_core::SceneObject {
+            uid: "st1".into(),
+            name: "Stairs 1".into(),
+            kind: "architecture".into(),
+            primitive: "stairs".into(),
+            position: [2.0, 0.0, 0.0],
+            size: [1.2, 2.0, 1.0],
+            step_count: 5,
+            layer: viz_core::LAYER_DECKS.into(),
+            ..Default::default()
+        });
+
+        let opts = ExportOptions {
+            projection: PlanProjection::Top,
+            ..Default::default()
+        };
+        let svg = render_plan_svg(&patch, &[], &opts);
+        assert!(svg.contains("id=\"layer-decks\""));
+        assert!(svg.contains("2.0x1.0m"));
+        assert!(svg.contains("H=+0.40m"));
+        assert!(svg.contains("UP H=1.00m"));
+
+        // Non-printable decks layer excludes deck geometry
+        let mut hidden = viz_core::default_plan_layers()
+            .into_iter()
+            .find(|l| l.id == viz_core::LAYER_DECKS)
+            .unwrap();
+        hidden.printable = false;
+        patch.layers.push(hidden);
+        let svg_hid = render_plan_svg(&patch, &[], &opts);
+        assert!(!svg_hid.contains("H=+0.40m"));
     }
 }

@@ -447,6 +447,9 @@ impl VizApp {
                                     layer: None,
                                     visible: Some(updated.visible),
                                     locked: Some(updated.locked),
+                                    skirt: None,
+                                    railings: None,
+                                    step_count: None,
                                     commit: true,
                                 });
                             }
