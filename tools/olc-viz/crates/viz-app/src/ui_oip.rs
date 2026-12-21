@@ -1815,9 +1815,17 @@ impl VizApp {
                                         .selectable_label(common_uid.is_none(), "None (Free)")
                                         .clicked()
                                     {
-                                        for f in &selected_list {
-                                            self.send_fixture_focus_link(f, String::new(), None);
-                                        }
+                                        let cmds: Vec<VizCommand> = selected_list
+                                            .iter()
+                                            .filter_map(|f| {
+                                                self.build_fixture_focus_link_cmd(
+                                                    f,
+                                                    String::new(),
+                                                    None,
+                                                )
+                                            })
+                                            .collect();
+                                        self.send_batch("Unlink Focus Point", cmds);
                                     }
                                     for fp in &patch.focus_points {
                                         if ui
@@ -1827,13 +1835,17 @@ impl VizApp {
                                             )
                                             .clicked()
                                         {
-                                            for f in &selected_list {
-                                                self.send_fixture_focus_link(
-                                                    f,
-                                                    fp.uid.clone(),
-                                                    Some(fp.pos()),
-                                                );
-                                            }
+                                            let cmds: Vec<VizCommand> = selected_list
+                                                .iter()
+                                                .filter_map(|f| {
+                                                    self.build_fixture_focus_link_cmd(
+                                                        f,
+                                                        fp.uid.clone(),
+                                                        Some(fp.pos()),
+                                                    )
+                                                })
+                                                .collect();
+                                            self.send_batch("Link Focus Point", cmds);
                                         }
                                     }
                                 });
@@ -1846,21 +1858,25 @@ impl VizApp {
                             [("X", AlignAxis::X), ("Y", AlignAxis::Y), ("Z", AlignAxis::Z)]
                         {
                             if ui.button(lbl).clicked() {
-                                for (fid, pos) in align_positions(&all_items, axis) {
-                                    if let Some(f) = selected_list.iter().find(|f| f.id == fid) {
-                                        self.send_fixture_update_raw(
-                                            f,
-                                            Some(pos),
-                                            None,
-                                            None,
-                                            None,
-                                            None,
-                                            None,
-                                            None,
-                                            true,
-                                        );
-                                    }
-                                }
+                                let cmds: Vec<VizCommand> = align_positions(&all_items, axis)
+                                    .into_iter()
+                                    .filter_map(|(fid, pos)| {
+                                        selected_list.iter().find(|f| f.id == fid).and_then(|f| {
+                                            self.build_fixture_update_cmd(
+                                                f,
+                                                Some(pos),
+                                                None,
+                                                None,
+                                                None,
+                                                None,
+                                                None,
+                                                None,
+                                                true,
+                                            )
+                                        })
+                                    })
+                                    .collect();
+                                self.send_batch("Align Fixtures", cmds);
                             }
                         }
                     });
@@ -1871,22 +1887,27 @@ impl VizApp {
                             for (lbl, axis) in [("X", DistributeAxis::X), ("Y", DistributeAxis::Y)]
                             {
                                 if ui.button(lbl).clicked() {
-                                    for (fid, pos) in distribute_positions(&all_items, axis) {
-                                        if let Some(f) = selected_list.iter().find(|f| f.id == fid)
-                                        {
-                                            self.send_fixture_update_raw(
-                                                f,
-                                                Some(pos),
-                                                None,
-                                                None,
-                                                None,
-                                                None,
-                                                None,
-                                                None,
-                                                true,
-                                            );
-                                        }
-                                    }
+                                    let cmds: Vec<VizCommand> = distribute_positions(&all_items, axis)
+                                        .into_iter()
+                                        .filter_map(|(fid, pos)| {
+                                            selected_list.iter().find(|f| f.id == fid).and_then(
+                                                |f| {
+                                                    self.build_fixture_update_cmd(
+                                                        f,
+                                                        Some(pos),
+                                                        None,
+                                                        None,
+                                                        None,
+                                                        None,
+                                                        None,
+                                                        None,
+                                                        true,
+                                                    )
+                                                },
+                                            )
+                                        })
+                                        .collect();
+                                    self.send_batch("Distribute Fixtures", cmds);
                                 }
                             }
                         });
@@ -1926,15 +1947,16 @@ impl VizApp {
                                 )
                                 .clicked()
                         {
-                            for (uid, _) in &plot_items {
-                                self.source
-                                    .send_command(VizCommand::PlotDelete { uid: uid.clone() });
-                            }
+                            let mut del_cmds: Vec<VizCommand> = plot_items
+                                .iter()
+                                .map(|(uid, _)| VizCommand::PlotDelete { uid: uid.clone() })
+                                .collect();
                             if !patched_channels.is_empty() {
-                                self.source.send_command(VizCommand::DeviceDelete {
+                                del_cmds.push(VizCommand::DeviceDelete {
                                     channels: patched_channels,
                                 });
                             }
+                            self.send_batch("Delete Fixtures", del_cmds);
                             self.selected_fixtures.clear();
                         }
                     });
@@ -1974,9 +1996,16 @@ impl VizApp {
                                 let gel_enter = gel_r.has_focus()
                                     && ui.input(|i| i.key_pressed(egui::Key::Enter));
                                 if ui.button("Set").clicked() || gel_enter {
-                                    for f in &selected_list {
-                                        self.send_fixture_gel(f, self.batch_gel_buf.clone());
-                                    }
+                                    let cmds: Vec<VizCommand> = selected_list
+                                        .iter()
+                                        .filter_map(|f| {
+                                            self.build_fixture_gel_cmd(
+                                                f,
+                                                self.batch_gel_buf.clone(),
+                                            )
+                                        })
+                                        .collect();
+                                    self.send_batch("Set Gel", cmds);
                                 }
                                 if !self.batch_gel_buf.trim().is_empty()
                                     && ui
@@ -1986,13 +2015,17 @@ impl VizApp {
                                         )
                                         .clicked()
                                 {
-                                    for f in &selected_list {
-                                        let next = viz_core::gels::append_gel_code(
-                                            &f.gel,
-                                            &self.batch_gel_buf,
-                                        );
-                                        self.send_fixture_gel(f, next);
-                                    }
+                                    let cmds: Vec<VizCommand> = selected_list
+                                        .iter()
+                                        .filter_map(|f| {
+                                            let next = viz_core::gels::append_gel_code(
+                                                &f.gel,
+                                                &self.batch_gel_buf,
+                                            );
+                                            self.build_fixture_gel_cmd(f, next)
+                                        })
+                                        .collect();
+                                    self.send_batch("Append Gel", cmds);
                                 }
                                 if ui
                                     .small_button("Pick")
@@ -2007,9 +2040,13 @@ impl VizApp {
                                     .clicked()
                                 {
                                     self.batch_gel_buf.clear();
-                                    for f in &selected_list {
-                                        self.send_fixture_gel(f, String::new());
-                                    }
+                                    let cmds: Vec<VizCommand> = selected_list
+                                        .iter()
+                                        .filter_map(|f| {
+                                            self.build_fixture_gel_cmd(f, String::new())
+                                        })
+                                        .collect();
+                                    self.send_batch("Clear Gel", cmds);
                                 }
                             });
                             ui.end_row();
@@ -2055,9 +2092,11 @@ impl VizApp {
                                 } else {
                                     nl
                                 };
-                                for f in &selected_list {
-                                    self.send_fixture_layer(f, stored.clone());
-                                }
+                                let cmds: Vec<VizCommand> = selected_list
+                                    .iter()
+                                    .filter_map(|f| self.build_fixture_layer_cmd(f, stored.clone()))
+                                    .collect();
+                                self.send_batch("Set Layer", cmds);
                             }
                             ui.end_row();
                         });
@@ -2098,23 +2137,29 @@ impl VizApp {
                             }
                         });
                         if (zoom_changed || zoom_commit) && self.batch_throttle_ok(zoom_commit) {
-                            for f in &selected_list {
-                                let (lo, hi, fixed) = beam_angle_bounds(f);
-                                if !fixed {
-                                    let clamped = self.batch_zoom.clamp(lo, hi);
-                                    self.send_fixture_update_raw(
-                                        f,
-                                        None,
-                                        None,
-                                        None,
-                                        Some(clamped),
-                                        None,
-                                        None,
-                                        None,
-                                        zoom_commit,
-                                    );
-                                }
-                            }
+                            let cmds: Vec<VizCommand> = selected_list
+                                .iter()
+                                .filter_map(|f| {
+                                    let (lo, hi, fixed) = beam_angle_bounds(f);
+                                    if !fixed {
+                                        let clamped = self.batch_zoom.clamp(lo, hi);
+                                        self.build_fixture_update_cmd(
+                                            f,
+                                            None,
+                                            None,
+                                            None,
+                                            Some(clamped),
+                                            None,
+                                            None,
+                                            None,
+                                            zoom_commit,
+                                        )
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect();
+                            self.send_batch("Set Zoom", cmds);
                         }
                     }
 

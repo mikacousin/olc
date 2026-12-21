@@ -617,6 +617,7 @@ impl VizApp {
             let pairs = self.black_box_pairs.clamp(1, 8);
             let y_front = -half_d + 1.0;
             let y_back = (half_d - 1.2).max(y_front + 0.5);
+            let mut bb_cmds: Vec<VizCommand> = Vec::new();
             for i in 0..pairs {
                 let t = if pairs == 1 {
                     0.5
@@ -626,7 +627,7 @@ impl VizApp {
                 let y = y_front + t * (y_back - y_front);
                 let num = i + 1;
                 // SL Leg (-X)
-                self.source.send_command(VizCommand::DraperyAdd {
+                bb_cmds.push(VizCommand::DraperyAdd {
                     name: Some(format!("Leg SL {num}")),
                     kind: Some(viz_core::DraperyKind::Leg),
                     x1: -half_w,
@@ -643,7 +644,7 @@ impl VizApp {
                     layer: None,
                 });
                 // SR Leg (+X)
-                self.source.send_command(VizCommand::DraperyAdd {
+                bb_cmds.push(VizCommand::DraperyAdd {
                     name: Some(format!("Leg SR {num}")),
                     kind: Some(viz_core::DraperyKind::Leg),
                     x1: half_w - leg_w,
@@ -660,7 +661,7 @@ impl VizApp {
                     layer: None,
                 });
                 // Matching overhead Border just downstage of the leg pair
-                self.source.send_command(VizCommand::DraperyAdd {
+                bb_cmds.push(VizCommand::DraperyAdd {
                     name: Some(format!("Border {num}")),
                     kind: Some(viz_core::DraperyKind::Border),
                     x1: -half_w,
@@ -678,7 +679,7 @@ impl VizApp {
                 });
             }
             if self.black_box_backdrop {
-                self.source.send_command(VizCommand::DraperyAdd {
+                bb_cmds.push(VizCommand::DraperyAdd {
                     name: Some("Backdrop".into()),
                     kind: Some(viz_core::DraperyKind::Curtain),
                     x1: -half_w,
@@ -696,7 +697,7 @@ impl VizApp {
                 });
             }
             if self.black_box_cyc {
-                self.source.send_command(VizCommand::DraperyAdd {
+                bb_cmds.push(VizCommand::DraperyAdd {
                     name: Some("Cyclorama".into()),
                     kind: Some(viz_core::DraperyKind::Cyc),
                     x1: -half_w,
@@ -713,6 +714,7 @@ impl VizApp {
                     layer: None,
                 });
             }
+            self.send_batch("Black Box Masking Kit", bb_cmds);
             self.plan_settings.show_drapery = true;
             self.black_box_open = false;
         }
@@ -853,29 +855,39 @@ impl VizApp {
                 .filter_map(|id| patch.fixtures.iter().find(|f| &f.id == id).cloned())
                 .collect();
             if let Some(code) = chosen_gel {
-                for f in &targets {
-                    self.send_fixture_gel(f, code.clone());
-                }
+                let cmds: Vec<VizCommand> = targets
+                    .iter()
+                    .filter_map(|f| self.build_fixture_gel_cmd(f, code.clone()))
+                    .collect();
+                self.send_batch("Set Gel", cmds);
                 self.oip_gel_buf = code.clone();
                 self.batch_gel_buf = code;
             } else if let Some(code) = append_gel {
                 let mut last_expr = String::new();
+                let mut cmds: Vec<VizCommand> = Vec::new();
                 for f in &targets {
                     let next = viz_core::gels::append_gel_code(&f.gel, &code);
-                    self.send_fixture_gel(f, next.clone());
+                    if let Some(cmd) = self.build_fixture_gel_cmd(f, next.clone()) {
+                        cmds.push(cmd);
+                    }
                     last_expr = next;
                 }
+                self.send_batch("Append Gel", cmds);
                 if targets.len() == 1 || shared_gel.is_some() {
                     self.oip_gel_buf = last_expr.clone();
                     self.batch_gel_buf = last_expr;
                 }
             } else if let Some(idx) = remove_idx {
                 let mut last_expr = String::new();
+                let mut cmds: Vec<VizCommand> = Vec::new();
                 for f in &targets {
                     let next = viz_core::gels::remove_gel_at(&f.gel, idx);
-                    self.send_fixture_gel(f, next.clone());
+                    if let Some(cmd) = self.build_fixture_gel_cmd(f, next.clone()) {
+                        cmds.push(cmd);
+                    }
                     last_expr = next;
                 }
+                self.send_batch("Remove Gel", cmds);
                 self.oip_gel_buf = last_expr.clone();
                 self.batch_gel_buf = last_expr;
             }

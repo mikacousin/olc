@@ -472,6 +472,11 @@ pub enum VizCommand {
         path: String,
         position: [f32; 3],
     },
+    /// Execute a sequence of mutating commands inside a single atomic Undo step.
+    Batch {
+        label: String,
+        commands: Vec<VizCommand>,
+    },
     /// Internal visualizer request to fetch GDTF 3D models for the chosen quality.
     #[serde(skip)]
     FetchGdtfModels { quality: FixtureModelQuality },
@@ -2500,6 +2505,7 @@ pub mod zmq {
                                     | VizCommand::DeleteSceneObject { .. }
                                     | VizCommand::DuplicateSceneObject { .. }
                                     | VizCommand::ImportSceneModel { .. }
+                                    | VizCommand::Batch { .. }
                                     | VizCommand::Undo
                                     | VizCommand::Redo
                             );

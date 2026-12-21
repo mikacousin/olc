@@ -1056,20 +1056,30 @@ impl VizApp {
             match action {
                 PlanAction::SetPositions { updates, commit } => {
                     self.source.apply_fixture_positions_local(&updates);
-                    for (fixture_id, position) in updates {
-                        if let Some(f) = patch.fixtures.iter().find(|f| f.id == fixture_id).cloned()
-                        {
-                            self.send_fixture_transform(
-                                &f,
-                                Some(position),
-                                None,
-                                None,
-                                None,
-                                None,
-                                None,
-                                commit,
-                            );
-                        }
+                    if self.batch_throttle_ok(commit) {
+                        let cmds: Vec<VizCommand> = updates
+                            .into_iter()
+                            .filter_map(|(fixture_id, position)| {
+                                patch
+                                    .fixtures
+                                    .iter()
+                                    .find(|f| f.id == fixture_id)
+                                    .and_then(|f| {
+                                        self.build_fixture_update_cmd(
+                                            f,
+                                            Some(position),
+                                            None,
+                                            None,
+                                            None,
+                                            None,
+                                            None,
+                                            None,
+                                            commit,
+                                        )
+                                    })
+                            })
+                            .collect();
+                        self.send_batch("Move Fixtures", cmds);
                     }
                 }
                 PlanAction::SetFocus { updates, commit } => {
@@ -1218,7 +1228,7 @@ impl VizApp {
                     } else {
                         format!("{} {idx}", kind.label())
                     };
-                    self.source.send_command(VizCommand::DraperyAdd {
+                    let mut cmds = vec![VizCommand::DraperyAdd {
                         name: Some(base_name),
                         kind: Some(kind),
                         x1,
@@ -1233,9 +1243,9 @@ impl VizApp {
                         color: Some(color.clone()),
                         opacity: Some(opacity),
                         layer: layer.clone(),
-                    });
+                    }];
                     if mirror_pair {
-                        self.source.send_command(VizCommand::DraperyAdd {
+                        cmds.push(VizCommand::DraperyAdd {
                             name: Some(format!("{} SR {idx}", kind.label())),
                             kind: Some(kind),
                             x1: -x2,
@@ -1252,6 +1262,7 @@ impl VizApp {
                             layer,
                         });
                     }
+                    self.send_batch("Insert Drapery", cmds);
                     self.plan_settings.show_drapery = true;
                 }
                 PlanAction::SelectDrapery { uid } => {
@@ -1408,13 +1419,14 @@ impl VizApp {
                     let (s, c) = rotation_z.to_radians().sin_cos();
                     let w = size[0];
                     let d = size[1];
+                    let mut cmds = Vec::new();
                     for ix in 0..grid_nx.max(1) {
                         for iy in 0..grid_ny.max(1) {
                             let ox = (ix as f32) * w;
                             let oy = (iy as f32) * d;
                             let px = position[0] + ox * c - oy * s;
                             let py = position[1] + ox * s + oy * c;
-                            self.source.send_command(VizCommand::CreateSceneObject {
+                            cmds.push(VizCommand::CreateSceneObject {
                                 name: format!("Stage {}", kind.label()),
                                 kind: kind.kind().to_string(),
                                 primitive: kind.primitive().to_string(),
@@ -1431,6 +1443,7 @@ impl VizApp {
                             });
                         }
                     }
+                    self.send_batch("Insert Stage Decks", cmds);
                 }
                 PlanAction::InsertScenery {
                     name,
@@ -1476,7 +1489,7 @@ impl VizApp {
                     } else {
                         name.clone()
                     };
-                    self.source.send_command(VizCommand::CreateSceneObject {
+                    let mut cmds = vec![VizCommand::CreateSceneObject {
                         name: first_name,
                         kind: kind.clone(),
                         primitive: primitive.clone(),
@@ -1490,13 +1503,13 @@ impl VizApp {
                         skirt: false,
                         railings: String::new(),
                         step_count,
-                    });
+                    }];
                     if do_mirror {
                         let mirror_name = format!(
                             "{name} {}",
                             if position[0] < 0.0 { "SL" } else { "SR" }
                         );
-                        self.source.send_command(VizCommand::CreateSceneObject {
+                        cmds.push(VizCommand::CreateSceneObject {
                             name: mirror_name,
                             kind,
                             primitive,
@@ -1512,21 +1525,26 @@ impl VizApp {
                             step_count,
                         });
                     }
+                    self.send_batch("Insert A/V", cmds);
                 }
                 PlanAction::LinkFixturesToFocusPoint {
                     fixture_ids,
                     focus_point_uid,
                     focus_pos,
                 } => {
-                    for fid in fixture_ids {
-                        if let Some(f) = patch.fixtures.iter().find(|f| f.id == fid).cloned() {
-                            self.send_fixture_focus_link(
-                                &f,
-                                focus_point_uid.clone(),
-                                Some(focus_pos),
-                            );
-                        }
-                    }
+                    let cmds: Vec<VizCommand> = fixture_ids
+                        .iter()
+                        .filter_map(|fid| {
+                            patch.fixtures.iter().find(|f| &f.id == fid).and_then(|f| {
+                                self.build_fixture_focus_link_cmd(
+                                    f,
+                                    focus_point_uid.clone(),
+                                    Some(focus_pos),
+                                )
+                            })
+                        })
+                        .collect();
+                    self.send_batch("Link Focus Point", cmds);
                 }
                 PlanAction::InsertAnnotation {
                     kind,
@@ -1616,10 +1634,11 @@ impl VizApp {
                     }
                 }
                 PlanAction::DeleteSelected { fixture_ids } => {
+                    let mut cmds: Vec<VizCommand> = Vec::new();
                     let mut patched_channels: Vec<u32> = Vec::new();
                     for fid in &fixture_ids {
                         if let Some(uid) = fid.strip_prefix("plot:") {
-                            self.source.send_command(VizCommand::PlotDelete {
+                            cmds.push(VizCommand::PlotDelete {
                                 uid: uid.to_string(),
                             });
                         } else if let Some(ch) = patch
@@ -1634,10 +1653,11 @@ impl VizApp {
                         }
                     }
                     if !patched_channels.is_empty() {
-                        self.source.send_command(VizCommand::DeviceDelete {
+                        cmds.push(VizCommand::DeviceDelete {
                             channels: patched_channels,
                         });
                     }
+                    self.send_batch("Delete Fixtures", cmds);
                     self.selected_fixtures
                         .retain(|id| !fixture_ids.iter().any(|del| del == id));
                 }

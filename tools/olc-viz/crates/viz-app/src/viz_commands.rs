@@ -74,16 +74,30 @@ impl VizApp {
         });
     }
 
-    pub(crate) fn send_fixture_focus_link(
-        &mut self,
+    pub(crate) fn send_batch(&self, label: &str, mut cmds: Vec<VizCommand>) {
+        if cmds.is_empty() {
+            return;
+        }
+        if cmds.len() == 1 {
+            self.source.send_command(cmds.remove(0));
+        } else {
+            self.source.send_command(VizCommand::Batch {
+                label: label.to_string(),
+                commands: cmds,
+            });
+        }
+    }
+
+    pub(crate) fn build_fixture_focus_link_cmd(
+        &self,
         f: &viz_core::Fixture,
         focus_point_uid: String,
         focus_pos: Option<[f32; 3]>,
-    ) {
+    ) -> Option<VizCommand> {
         self.source
             .apply_fixture_focus_link_local(&f.id, &focus_point_uid, focus_pos);
         if let Some(ch) = f.channel {
-            self.source.send_command(VizCommand::Set3D {
+            Some(VizCommand::Set3D {
                 device_id: ch,
                 part: f.patch_part(),
                 position: None,
@@ -98,9 +112,9 @@ impl VizApp {
                 layer: None,
                 notes: None,
                 commit: true,
-            });
+            })
         } else if let Some(uid) = f.plot_uid() {
-            self.source.send_command(VizCommand::PlotUpdate {
+            Some(VizCommand::PlotUpdate {
                 uid: uid.to_string(),
                 position: None,
                 focus_point: focus_pos,
@@ -118,7 +132,20 @@ impl VizApp {
                 layer: None,
                 notes: None,
                 commit: true,
-            });
+            })
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn send_fixture_focus_link(
+        &mut self,
+        f: &viz_core::Fixture,
+        focus_point_uid: String,
+        focus_pos: Option<[f32; 3]>,
+    ) {
+        if let Some(cmd) = self.build_fixture_focus_link_cmd(f, focus_point_uid, focus_pos) {
+            self.source.send_command(cmd);
         }
     }
 
@@ -132,7 +159,7 @@ impl VizApp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn send_fixture_update_raw(
+    pub(crate) fn build_fixture_update_cmd(
         &self,
         f: &viz_core::Fixture,
         position: Option<[f32; 3]>,
@@ -143,7 +170,7 @@ impl VizApp {
         beam_rotation: Option<f32>,
         shutters: Option<Shutters>,
         commit: bool,
-    ) {
+    ) -> Option<VizCommand> {
         self.source.apply_fixture_edit_local(
             &f.id,
             viz_source::FixtureLocalEdit {
@@ -159,7 +186,7 @@ impl VizApp {
             },
         );
         if let Some(ch) = f.channel {
-            self.source.send_command(VizCommand::Set3D {
+            Some(VizCommand::Set3D {
                 device_id: ch,
                 part: f.patch_part(),
                 position,
@@ -172,12 +199,11 @@ impl VizApp {
                 shutters,
                 gel: None,
                 layer: None,
-
                 notes: None,
                 commit,
-            });
+            })
         } else if let Some(uid) = f.plot_uid() {
-            self.source.send_command(VizCommand::PlotUpdate {
+            Some(VizCommand::PlotUpdate {
                 uid: uid.to_string(),
                 position,
                 focus_point,
@@ -193,10 +219,39 @@ impl VizApp {
                 model: None,
                 mode: None,
                 layer: None,
-
                 notes: None,
                 commit,
-            });
+            })
+        } else {
+            None
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_fixture_update_raw(
+        &self,
+        f: &viz_core::Fixture,
+        position: Option<[f32; 3]>,
+        focus_point: Option<[f32; 3]>,
+        orientation: Option<[f32; 3]>,
+        beam_angle: Option<f32>,
+        beam_ratio: Option<f32>,
+        beam_rotation: Option<f32>,
+        shutters: Option<Shutters>,
+        commit: bool,
+    ) {
+        if let Some(cmd) = self.build_fixture_update_cmd(
+            f,
+            position,
+            focus_point,
+            orientation,
+            beam_angle,
+            beam_ratio,
+            beam_rotation,
+            shutters,
+            commit,
+        ) {
+            self.source.send_command(cmd);
         }
     }
 
@@ -212,20 +267,24 @@ impl VizApp {
         if !self.batch_throttle_ok(commit) {
             return;
         }
-        for f in fixtures {
-            let pos = [f.position.x, f.position.y, z];
-            self.send_fixture_update_raw(
-                f,
-                Some(pos),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                commit,
-            );
-        }
+        let cmds: Vec<VizCommand> = fixtures
+            .iter()
+            .filter_map(|f| {
+                let pos = [f.position.x, f.position.y, z];
+                self.build_fixture_update_cmd(
+                    f,
+                    Some(pos),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    commit,
+                )
+            })
+            .collect();
+        self.send_batch("Set Z Height", cmds);
     }
 
     pub(crate) fn send_focus_batch(
@@ -243,17 +302,18 @@ impl VizApp {
             return;
         }
         self.last_cmd_sent = now;
+        let mut cmds: Vec<VizCommand> = Vec::with_capacity(updates.len());
         for (fixture_id, target) in updates {
             if let Some(f) = patch.fixtures.iter().find(|f| &f.id == fixture_id) {
                 if let Some(ch) = f.channel {
-                    self.source.send_command(VizCommand::SetFocus {
+                    cmds.push(VizCommand::SetFocus {
                         device_id: ch,
                         part: f.patch_part(),
                         target: *target,
                         commit,
                     });
                 } else if let Some(uid) = f.plot_uid() {
-                    self.source.send_command(VizCommand::PlotUpdate {
+                    cmds.push(VizCommand::PlotUpdate {
                         uid: uid.to_string(),
                         position: None,
                         focus_point: Some(*target),
@@ -269,13 +329,13 @@ impl VizApp {
                         model: None,
                         mode: None,
                         layer: None,
-
                         notes: None,
                         commit,
                     });
                 }
             }
         }
+        self.send_batch("Set Focus", cmds);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -431,7 +491,11 @@ impl VizApp {
         }
     }
 
-    pub(crate) fn send_fixture_gel(&mut self, f: &viz_core::Fixture, gel: String) {
+    pub(crate) fn build_fixture_gel_cmd(
+        &self,
+        f: &viz_core::Fixture,
+        gel: String,
+    ) -> Option<VizCommand> {
         self.source.apply_fixture_edit_local(
             &f.id,
             viz_source::FixtureLocalEdit {
@@ -440,7 +504,7 @@ impl VizApp {
             },
         );
         if let Some(ch) = f.channel {
-            self.source.send_command(VizCommand::Set3D {
+            Some(VizCommand::Set3D {
                 device_id: ch,
                 part: f.patch_part(),
                 position: None,
@@ -455,9 +519,9 @@ impl VizApp {
                 layer: None,
                 notes: None,
                 commit: true,
-            });
+            })
         } else if let Some(uid) = f.plot_uid() {
-            self.source.send_command(VizCommand::PlotUpdate {
+            Some(VizCommand::PlotUpdate {
                 uid: uid.to_string(),
                 position: None,
                 focus_point: None,
@@ -475,49 +539,69 @@ impl VizApp {
                 layer: None,
                 notes: None,
                 commit: true,
-            });
+            })
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn send_fixture_gel(&self, f: &viz_core::Fixture, gel: String) {
+        if let Some(cmd) = self.build_fixture_gel_cmd(f, gel) {
+            self.source.send_command(cmd);
+        }
+    }
+
+    pub(crate) fn build_fixture_layer_cmd(
+        &self,
+        f: &viz_core::Fixture,
+        layer: String,
+    ) -> Option<VizCommand> {
+        self.source.apply_fixture_layer_local(&f.id, &layer);
+        if let Some(ch) = f.channel {
+            Some(VizCommand::Set3D {
+                device_id: ch,
+                part: f.patch_part(),
+                position: None,
+                focus_point: None,
+                focus_point_uid: None,
+                orientation: None,
+                beam_angle: None,
+                beam_ratio: None,
+                beam_rotation: None,
+                shutters: None,
+                gel: None,
+                layer: Some(layer),
+                notes: None,
+                commit: true,
+            })
+        } else if let Some(uid) = f.plot_uid() {
+            Some(VizCommand::PlotUpdate {
+                uid: uid.to_string(),
+                position: None,
+                focus_point: None,
+                focus_point_uid: None,
+                orientation: None,
+                beam_angle: None,
+                beam_ratio: None,
+                beam_rotation: None,
+                shutters: None,
+                label: None,
+                gel: None,
+                manufacturer: None,
+                model: None,
+                mode: None,
+                layer: Some(layer),
+                notes: None,
+                commit: true,
+            })
+        } else {
+            None
         }
     }
 
     pub(crate) fn send_fixture_layer(&self, f: &viz_core::Fixture, layer: String) {
-        self.source.apply_fixture_layer_local(&f.id, &layer);
-        if let Some(ch) = f.channel {
-            self.source.send_command(VizCommand::Set3D {
-                device_id: ch,
-                part: f.patch_part(),
-                position: None,
-                focus_point: None,
-                focus_point_uid: None,
-                orientation: None,
-                beam_angle: None,
-                beam_ratio: None,
-                beam_rotation: None,
-                shutters: None,
-                gel: None,
-                layer: Some(layer),
-                notes: None,
-                commit: true,
-            });
-        } else if let Some(uid) = f.plot_uid() {
-            self.source.send_command(VizCommand::PlotUpdate {
-                uid: uid.to_string(),
-                position: None,
-                focus_point: None,
-                focus_point_uid: None,
-                orientation: None,
-                beam_angle: None,
-                beam_ratio: None,
-                beam_rotation: None,
-                shutters: None,
-                label: None,
-                gel: None,
-                manufacturer: None,
-                model: None,
-                mode: None,
-                layer: Some(layer),
-                notes: None,
-                commit: true,
-            });
+        if let Some(cmd) = self.build_fixture_layer_cmd(f, layer) {
+            self.source.send_command(cmd);
         }
     }
 

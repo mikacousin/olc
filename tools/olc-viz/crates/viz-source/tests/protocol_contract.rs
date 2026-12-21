@@ -492,3 +492,18 @@ fn golden_scenery_bin_decodes_exact_mesh_and_material() {
     assert!((mat.roughness - 0.7).abs() < 1e-4);
     assert!(!mat.transparent);
 }
+
+#[test]
+fn batch_command_serializes_with_nested_commands() {
+    let cmd = viz_source::VizCommand::Batch {
+        label: "Move Fixtures".into(),
+        commands: vec![
+            viz_source::VizCommand::DeleteSceneObject { uid: "a".into() },
+            viz_source::VizCommand::DeleteSceneObject { uid: "b".into() },
+        ],
+    };
+    let json = serde_json::to_string(&cmd).expect("serialize Batch");
+    assert!(json.contains("\"cmd\":\"batch\""));
+    assert!(json.contains("\"label\":\"Move Fixtures\""));
+    assert!(json.contains("\"delete_scene_object\""));
+}

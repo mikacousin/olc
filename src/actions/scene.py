@@ -148,12 +148,24 @@ class SceneUpdateAction(_SceneSnapshotAction):
 
     def execute(self) -> dict[str, Any]:
         """Apply updates to the matching ``SceneObject``."""
-        self._before_objs, self._before_assets = self._capture()
+        drag_cache: dict[str, dict[str, Any]] | None = getattr(
+            self.app, "_viz_drag_snapshots", None
+        )
+        if drag_cache is None:
+            drag_cache = {}
+            self.app._viz_drag_snapshots = drag_cache  # noqa: SLF001
+        drag_key = f"scene.update:{self.uid}"
+        cur_objs, cur_assets = self._capture()
+        if not self.commit:
+            drag_cache.setdefault(drag_key, {"objs": cur_objs, "assets": cur_assets})
+
         target = next(
             (o for o in self.app.lightshow.scene_objects if o.uid == self.uid),
             None,
         )
         if target is None:
+            if self.commit:
+                drag_cache.pop(drag_key, None)
             return {"ok": False, "error": f"Unknown scene object {self.uid}"}
 
         for key in (
@@ -179,8 +191,19 @@ class SceneUpdateAction(_SceneSnapshotAction):
                 setattr(target, key, self.updates[key])
         target.__post_init__()
 
+        if not self.commit:
+            self.can_undo = False
+            self._notify()
+            return {"ok": True, "uid": target.uid, "scene_object": target.to_dict()}
+
+        snap = drag_cache.pop(drag_key, None)
+        if snap is not None:
+            self._before_objs = snap["objs"]
+            self._before_assets = snap["assets"]
+        else:
+            self._before_objs, self._before_assets = cur_objs, cur_assets
         self._after_objs, self._after_assets = self._capture()
-        self.can_undo = self.commit
+        self.can_undo = True
         self._notify()
         return {"ok": True, "uid": target.uid, "scene_object": target.to_dict()}
 

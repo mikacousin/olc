@@ -90,58 +90,6 @@ class VizCommandHandler:
             return encode_scene_assets_bin(
                 getattr(self.app.lightshow, "scene_assets", None) or {}
             )
-        if cmd == "create_scene_object":
-            params = {k: v for k, v in payload.items() if k != "cmd"}
-            return self.app._run_viz_action(
-                lambda: typing.cast(
-                    "dict[str, typing.Any]",
-                    self.app.action_registry.execute("scene.create", params),
-                )
-            )
-        if cmd == "update_scene_object":
-            uid = str(payload.get("uid") or "")
-            updates = {k: v for k, v in payload.items() if k not in ("cmd", "uid")}
-            return self.app._run_viz_action(
-                lambda: typing.cast(
-                    "dict[str, typing.Any]",
-                    self.app.action_registry.execute("scene.update", uid, **updates),
-                )
-            )
-        if cmd == "delete_scene_object":
-            uid = str(payload.get("uid") or "")
-            return self.app._run_viz_action(
-                lambda: typing.cast(
-                    "dict[str, typing.Any]",
-                    self.app.action_registry.execute("scene.delete", uid),
-                )
-            )
-        if cmd == "duplicate_scene_object":
-            uid = str(payload.get("uid") or "")
-            raw_off = payload.get("offset")
-            offset = (
-                (float(raw_off[0]), float(raw_off[1]), float(raw_off[2]))
-                if isinstance(raw_off, (list, tuple)) and len(raw_off) >= 3
-                else (0.5, 0.0, 0.0)
-            )
-            return self.app._run_viz_action(
-                lambda: typing.cast(
-                    "dict[str, typing.Any]",
-                    self.app.action_registry.execute(
-                        "scene.duplicate", uid, offset=offset
-                    ),
-                )
-            )
-        if cmd == "import_scene_model":
-            path = str(payload.get("path") or "")
-            pos = payload.get("position")
-            return self.app._run_viz_action(
-                lambda: typing.cast(
-                    "dict[str, typing.Any]",
-                    self.app.action_registry.execute(
-                        "scene.import_model", path, position=pos
-                    ),
-                )
-            )
         if cmd == "get_scenery":
             return {"scenery": list(getattr(self.app.lightshow, "scenery", ()))}
         if cmd == "get_gobo":
@@ -169,6 +117,70 @@ class VizCommandHandler:
                             if geom is not None:
                                 return geom
             return {"ok": False, "error": f"No GDTF geometry for {gdtf_id}"}
+        if cmd == "batch":
+            return self.app._run_viz_action(lambda: self._handle_batch(payload))
+        return self.app._run_viz_action(
+            lambda: self._dispatch_mutating_unlocked(payload)
+        )
+
+    def _handle_batch(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
+        """Execute a list of mutating viz commands inside one atomic Undo step."""
+        label = str(payload.get("label") or "Batch edit")
+        commands = payload.get("commands")
+        if not isinstance(commands, list):
+            return {"ok": False, "error": "Invalid batch commands"}
+        results: list[dict[str, typing.Any]] = []
+        with self.app.history.batch(label):
+            for sub in commands:
+                if isinstance(sub, dict):
+                    results.append(self._dispatch_mutating_unlocked(sub))
+        return {"ok": True, "count": len(results), "results": results}
+
+    def _dispatch_mutating_unlocked(
+        self, payload: dict[str, typing.Any]
+    ) -> dict[str, typing.Any]:
+        """Execute a single mutating viz command (caller holds ``_viz_lock``)."""
+        cmd = payload.get("cmd")
+        if cmd == "create_scene_object":
+            params = {k: v for k, v in payload.items() if k != "cmd"}
+            return typing.cast(
+                "dict[str, typing.Any]",
+                self.app.action_registry.execute("scene.create", params),
+            )
+        if cmd == "update_scene_object":
+            uid = str(payload.get("uid") or "")
+            updates = {k: v for k, v in payload.items() if k not in ("cmd", "uid")}
+            return typing.cast(
+                "dict[str, typing.Any]",
+                self.app.action_registry.execute("scene.update", uid, **updates),
+            )
+        if cmd == "delete_scene_object":
+            uid = str(payload.get("uid") or "")
+            return typing.cast(
+                "dict[str, typing.Any]",
+                self.app.action_registry.execute("scene.delete", uid),
+            )
+        if cmd == "duplicate_scene_object":
+            uid = str(payload.get("uid") or "")
+            raw_off = payload.get("offset")
+            offset = (
+                (float(raw_off[0]), float(raw_off[1]), float(raw_off[2]))
+                if isinstance(raw_off, (list, tuple)) and len(raw_off) >= 3
+                else (0.5, 0.0, 0.0)
+            )
+            return typing.cast(
+                "dict[str, typing.Any]",
+                self.app.action_registry.execute("scene.duplicate", uid, offset=offset),
+            )
+        if cmd == "import_scene_model":
+            path = str(payload.get("path") or "")
+            pos = payload.get("position")
+            return typing.cast(
+                "dict[str, typing.Any]",
+                self.app.action_registry.execute(
+                    "scene.import_model", path, position=pos
+                ),
+            )
         if cmd == "set_focus":
             device_id = int(payload["device_id"])
             raw_target = payload["target"]
@@ -200,7 +212,7 @@ class VizCommandHandler:
                     return {"ok": False, "error": f"Unknown device {device_id}"}
                 return {"ok": True, "focus_point": list(dev.focus_point)}
 
-            return self.app._run_viz_action(_do_focus)
+            return _do_focus()
 
         if cmd == "set_3d":
             device_id = int(payload["device_id"])
@@ -344,7 +356,7 @@ class VizCommandHandler:
                     "notes": dev.notes,
                 }
 
-            return self.app._run_viz_action(_do_3d)
+            return _do_3d()
 
         if cmd == "set_stage":
             kwargs: dict[str, typing.Any] = {
@@ -368,7 +380,7 @@ class VizCommandHandler:
                 )
                 return {"ok": True, "stage": self.app.lightshow.stage.to_dict()}
 
-            return self.app._run_viz_action(_do_stage)
+            return _do_stage()
 
         viz_plot_actions: dict[str, str] = {
             "plot_add": "plot.add",
@@ -395,24 +407,22 @@ class VizCommandHandler:
         }
         action_name = viz_plot_actions.get(cmd)
         if action_name is not None:
-            return self.app._run_viz_action(
-                lambda: typing.cast(
-                    dict[str, typing.Any],
-                    self.app.action_registry.execute(action_name, payload),
-                )
+            return typing.cast(
+                dict[str, typing.Any],
+                self.app.action_registry.execute(action_name, payload),
             )
 
         if cmd == "device_delete":
-            return self.app._run_viz_action(lambda: self._viz_device_delete(payload))
+            return self._viz_device_delete(payload)
 
         if cmd == "undo":
-            return self.app._run_viz_action(self._viz_undo)
+            return self._viz_undo()
 
         if cmd == "redo":
-            return self.app._run_viz_action(self._viz_redo)
+            return self._viz_redo()
 
         if cmd == "import_mvr":
-            return self.app._run_viz_action(lambda: self._viz_import_mvr(payload))
+            return self._viz_import_mvr(payload)
 
         return {"ok": False, "error": f"Unknown command: {cmd}"}
 

@@ -369,3 +369,79 @@ def test_golden_dmx_meta_has_valid_topics() -> None:
     assert doc["deleted_universe"]["meta"]["deleted"] is True
     assert doc["shutdown"]["topic"] == "system"
     assert doc["shutdown"]["meta"]["status"] == "shutdown"
+
+
+def test_viz_batch_groups_multiple_commands_into_single_undo() -> None:
+    """Batch viz command executes N sub-commands under 1 atomic Undo/Redo step."""
+    app = CoreApplication(settings=None)
+    assert len(app.history.undo_stack) == 0
+
+    cmds = [
+        {
+            "cmd": "create_scene_object",
+            "name": f"Deck {i}",
+            "kind": "riser",
+            "primitive": "stage_deck",
+            "position": [float(i) * 2.0, 0.0, 0.0],
+            "size": [2.0, 1.0, 0.4],
+        }
+        for i in range(3)
+    ]
+    reply = app._handle_viz_command(  # pylint: disable=protected-access
+        {"cmd": "batch", "label": "Insert Decks", "commands": cmds}
+    )
+    assert isinstance(reply, dict) and reply.get("ok") is True
+    assert len(app.lightshow.scene_objects) == 3
+    assert len(app.history.undo_stack) == 1
+
+    app.history.undo()
+    assert len(app.lightshow.scene_objects) == 0
+
+    app.history.redo()
+    assert len(app.lightshow.scene_objects) == 3
+
+
+def test_viz_scene_update_drag_restores_initial_position_on_undo() -> None:
+    """Dragging a SceneObject (commit=False then commit=True) restores initial pos."""
+    app = CoreApplication(settings=None)
+    created = app._handle_viz_command(  # pylint: disable=protected-access
+        {
+            "cmd": "create_scene_object",
+            "name": "Wall",
+            "kind": "architecture",
+            "primitive": "wall",
+            "position": [1.0, 2.0, 0.0],
+            "size": [4.0, 0.15, 3.5],
+        }
+    )
+    assert isinstance(created, dict) and created.get("ok") is True
+    uid = created["uid"]
+    base_undo_len = len(app.history.undo_stack)
+
+    for x in (1.5, 2.5, 4.0):
+        app._handle_viz_command(  # pylint: disable=protected-access
+            {
+                "cmd": "update_scene_object",
+                "uid": uid,
+                "position": [x, 2.0, 0.0],
+                "commit": False,
+            }
+        )
+    assert len(app.history.undo_stack) == base_undo_len
+
+    app._handle_viz_command(  # pylint: disable=protected-access
+        {
+            "cmd": "update_scene_object",
+            "uid": uid,
+            "position": [5.0, 2.0, 0.0],
+            "commit": True,
+        }
+    )
+    assert len(app.history.undo_stack) == base_undo_len + 1
+    assert app.lightshow.scene_objects[0].position == [5.0, 2.0, 0.0]
+
+    app.history.undo()
+    assert app.lightshow.scene_objects[0].position == [1.0, 2.0, 0.0]
+
+    app.history.redo()
+    assert app.lightshow.scene_objects[0].position == [5.0, 2.0, 0.0]
