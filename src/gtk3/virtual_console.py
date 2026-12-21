@@ -18,9 +18,11 @@ from __future__ import annotations
 import threading
 import typing
 
-from gi.repository import Gdk, GLib, Gtk
+from gi.repository import Gdk, GLib, Gtk, Pango
 
 from olc.core.commandline import toggle_patch_keyword, trailing_patch_keyword
+from olc.core.edit_context import EditContext
+from olc.core.parser.highlighter import highlight_commandline_markup
 from olc.core.parser.tokens import TokenType
 from olc.gtk3.widgets.button import ButtonWidget
 from olc.gtk3.widgets.controller import ControllerWidget
@@ -48,6 +50,24 @@ if typing.TYPE_CHECKING:
     from olc.gtk3.application import Application
 
 
+def _make_section(title: str, child: Gtk.Widget) -> Gtk.Box:
+    """Wrap *child* in a titled console section box with a subtle header."""
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+    lbl = Gtk.Label()
+    escaped_title = GLib.markup_escape_text(title)
+    lbl.set_markup(
+        f"<span size='x-small' weight='bold' foreground='#9E9E9E'>"
+        f"{escaped_title}</span>"
+    )
+    lbl.set_xalign(0.0)
+    box.pack_start(lbl, False, False, 0)
+    box.pack_start(
+        Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0
+    )
+    box.pack_start(child, True, True, 0)
+    return box
+
+
 # pylint: disable=too-many-instance-attributes
 class VirtualConsoleWindow(Gtk.Window):
     """Virtual Console Window"""
@@ -60,6 +80,7 @@ class VirtualConsoleWindow(Gtk.Window):
     is_holding_f1: bool
     updating_blackout: bool
     updating_crossfade: bool
+    updating_edit_context: bool
 
     # pylint: disable=too-many-statements
     def __init__(self, app: Application) -> None:
@@ -70,6 +91,7 @@ class VirtualConsoleWindow(Gtk.Window):
         self.updating_independent = False
         self.updating_blackout = False
         self.updating_crossfade = False
+        self.updating_edit_context = False
 
         super().__init__(title="Virtual Console")
         self.set_default_size(400, 300)
@@ -83,6 +105,16 @@ class VirtualConsoleWindow(Gtk.Window):
         self.header.set_show_close_button(True)
         self.header.props.title = "Virtual Console"
         self.set_titlebar(self.header)
+
+        self.live_btn = Gtk.ToggleButton(label="Live")
+        self.live_btn.set_tooltip_text("Switch to Live view")
+        self.live_btn.connect("toggled", self._on_live_toggled)
+        self.header.pack_start(self.live_btn)
+
+        self.blind_btn = Gtk.ToggleButton(label="Blind")
+        self.blind_btn.set_tooltip_text("Switch to Blind / Sequences view")
+        self.blind_btn.connect("toggled", self._on_blind_toggled)
+        self.header.pack_start(self.blind_btn)
 
         self.edit_context_label = Gtk.Label()
         self.header.pack_start(self.edit_context_label)
@@ -125,176 +157,208 @@ class VirtualConsoleWindow(Gtk.Window):
         initial_blackout = bool(getattr(self.app.core, "blackout_active", False))
         self.update_blackout_display(initial_blackout)
 
-        # Zone 1: Numeric Pad & Target Keys (4x5)
+        # Zone 1: Keypad & Intensity (4x7)
         self.num_pad = Gtk.Grid()
-        self.channel = ButtonWidget(label="Channel", text="channel", shortcut_text="C")
+        self.num_pad.set_row_spacing(2)
+        self.num_pad.set_column_spacing(2)
+        self.channel = ButtonWidget(
+            label="Channel", text="channel", shortcut_text="C", role="target"
+        )
         self.channel.connect("clicked", self._on_channel)
-        self.group = ButtonWidget(label="Group", text="group", shortcut_text="G")
+        self.group = ButtonWidget(
+            label="Group", text="group", shortcut_text="G", role="target"
+        )
         self.group.connect("clicked", self._on_group)
-        self.cue = ButtonWidget(label="Cue", text="cue", shortcut_text="Q")
-        self.cue.connect("clicked", self._on_cue)
-        self.address = ButtonWidget(label="Address", text="address", shortcut_text="⇧D")
+        self.address = ButtonWidget(
+            label="Address", text="address", shortcut_text="⇧D", role="target"
+        )
         self.address.connect("clicked", self._on_address)
-
-        self.seven = ButtonWidget(label="7", text="number_7", shortcut_text="7")
-        self.seven.connect("clicked", self._on_7)
-        self.eight = ButtonWidget(label="8", text="number_8", shortcut_text="8")
-        self.eight.connect("clicked", self._on_8)
-        self.nine = ButtonWidget(label="9", text="number_9", shortcut_text="9")
-        self.nine.connect("clicked", self._on_9)
         self.thru = ButtonWidget(label="Thru", text="thru", shortcut_text="T")
         self.thru.connect("clicked", self._on_thru)
 
-        self.four = ButtonWidget(label="4", text="number_4", shortcut_text="4")
-        self.four.connect("clicked", self._on_4)
-        self.five = ButtonWidget(label="5", text="number_5", shortcut_text="5")
-        self.five.connect("clicked", self._on_5)
-        self.six = ButtonWidget(label="6", text="number_6", shortcut_text="6")
-        self.six.connect("clicked", self._on_6)
+        self.seven = ButtonWidget(
+            label="7", text="number_7", shortcut_text="7", role="numpad"
+        )
+        self.seven.connect("clicked", self._on_7)
+        self.eight = ButtonWidget(
+            label="8", text="number_8", shortcut_text="8", role="numpad"
+        )
+        self.eight.connect("clicked", self._on_8)
+        self.nine = ButtonWidget(
+            label="9", text="number_9", shortcut_text="9", role="numpad"
+        )
+        self.nine.connect("clicked", self._on_9)
         self.plus = ButtonWidget(label="+", text="plus", shortcut_text="+")
         self.plus.connect("clicked", self._on_plus)
 
-        self.one = ButtonWidget(label="1", text="number_1", shortcut_text="1")
-        self.one.connect("clicked", self._on_1)
-        self.two = ButtonWidget(label="2", text="number_2", shortcut_text="2")
-        self.two.connect("clicked", self._on_2)
-        self.three = ButtonWidget(label="3", text="number_3", shortcut_text="3")
-        self.three.connect("clicked", self._on_3)
+        self.four = ButtonWidget(
+            label="4", text="number_4", shortcut_text="4", role="numpad"
+        )
+        self.four.connect("clicked", self._on_4)
+        self.five = ButtonWidget(
+            label="5", text="number_5", shortcut_text="5", role="numpad"
+        )
+        self.five.connect("clicked", self._on_5)
+        self.six = ButtonWidget(
+            label="6", text="number_6", shortcut_text="6", role="numpad"
+        )
+        self.six.connect("clicked", self._on_6)
         self.minus = ButtonWidget(label="-", text="minus", shortcut_text="-")
         self.minus.connect("clicked", self._on_minus)
 
-        self.zero = ButtonWidget(label="0", text="number_0", shortcut_text="0")
+        self.one = ButtonWidget(
+            label="1", text="number_1", shortcut_text="1", role="numpad"
+        )
+        self.one.connect("clicked", self._on_1)
+        self.two = ButtonWidget(
+            label="2", text="number_2", shortcut_text="2", role="numpad"
+        )
+        self.two.connect("clicked", self._on_2)
+        self.three = ButtonWidget(
+            label="3", text="number_3", shortcut_text="3", role="numpad"
+        )
+        self.three.connect("clicked", self._on_3)
+        self.at_level = ButtonWidget(
+            label="At", text="at", shortcut_text="A", role="intensity"
+        )
+        self.at_level.connect("clicked", self._on_at)
+
+        self.clear = ButtonWidget(
+            label="Clear", text="clear", shortcut_text="Esc / ⇧C", role="clear"
+        )
+        self.clear.connect("clicked", self._on_clear)
+        self.zero = ButtonWidget(
+            label="0", text="number_0", shortcut_text="0", role="numpad"
+        )
         self.zero.connect("clicked", self._on_zero)
-        self.dot = ButtonWidget(label=".", text="dot", shortcut_text=".")
+        self.dot = ButtonWidget(label=".", text="dot", shortcut_text=".", role="numpad")
         self.dot.connect("clicked", self._on_dot)
-        self.slash = ButtonWidget(label="/", text="slash", shortcut_text="/")
+        self.slash = ButtonWidget(
+            label="/", text="slash", shortcut_text="/", role="numpad"
+        )
         self.slash.connect("clicked", self._on_slash)
-        self.enter = ButtonWidget(label="Enter", text="enter", shortcut_text="↵ / Ent")
+
+        self.backspace = ButtonWidget(
+            label="⌫", text="backspace", shortcut_text="⌫", role="clear"
+        )
+        self.backspace.connect("clicked", self._on_backspace)
+        self.full = ButtonWidget(
+            label="Full", text="full", shortcut_text="F / ⇧A", role="intensity"
+        )
+        self.full.connect("clicked", self._on_full)
+        self.enter = ButtonWidget(
+            label="Enter",
+            text="enter",
+            shortcut_text="↵ / Ent",
+            role="enter",
+            width=102,
+        )
         self.enter.connect("clicked", self._on_enter)
 
-        self.channels_format = ButtonWidget(
-            label="Format", text="gui.channels_format", shortcut_text="⇧Alt+F"
+        self.out = ButtonWidget(
+            label="Out",
+            text="out",
+            shortcut_text="O / ⇧O",
+            role="intensity",
+            width=102,
         )
-        self.channels_format.connect("clicked", self._on_channels_format)
-        self.channels_data = ButtonWidget(
-            label="Data", text="gui.channels_data", shortcut_text="⇧Alt+D"
+        self.out.connect("clicked", self._on_out)
+        self.percent_plus = ButtonWidget(
+            label="+%", text="percent_plus", shortcut_text="^↑", role="intensity"
         )
-        self.channels_data.connect("clicked", self._on_channels_data)
-        self.channels_labels = ButtonWidget(
-            label="Labels", text="gui.channels_labels", shortcut_text="⇧Alt+L"
+        self.percent_plus.connect("clicked", self._on_percent_plus)
+        self.percent_minus = ButtonWidget(
+            label="-%", text="percent_minus", shortcut_text="^↓", role="intensity"
         )
-        self.channels_labels.connect("clicked", self._on_channels_labels)
-        self.channels_flexi = ButtonWidget(
-            label="Flexi", text="gui.channels_flexi", shortcut_text="^F"
-        )
-        self.channels_flexi.connect("clicked", self._on_channels_flexi)
-        self.independent_btn = ButtonWidget(
-            label="Inde", text="independent", shortcut_text="Alt+N"
-        )
-        self.independent_btn.connect("clicked", self._on_independent)
+        self.percent_minus.connect("clicked", self._on_percent_minus)
 
-        # Attach Zone 1
+        # Attach Zone 1 (Keypad & Intensity, 4x7)
         self.num_pad.attach(self.channel, 0, 0, 1, 1)
         self.num_pad.attach(self.group, 1, 0, 1, 1)
-        self.num_pad.attach(self.cue, 2, 0, 1, 1)
-        self.num_pad.attach(self.address, 3, 0, 1, 1)
+        self.num_pad.attach(self.address, 2, 0, 1, 1)
+        self.num_pad.attach(self.thru, 3, 0, 1, 1)
 
         self.num_pad.attach(self.seven, 0, 1, 1, 1)
         self.num_pad.attach(self.eight, 1, 1, 1, 1)
         self.num_pad.attach(self.nine, 2, 1, 1, 1)
-        self.num_pad.attach(self.thru, 3, 1, 1, 1)
+        self.num_pad.attach(self.plus, 3, 1, 1, 1)
 
         self.num_pad.attach(self.four, 0, 2, 1, 1)
         self.num_pad.attach(self.five, 1, 2, 1, 1)
         self.num_pad.attach(self.six, 2, 2, 1, 1)
-        self.num_pad.attach(self.plus, 3, 2, 1, 1)
+        self.num_pad.attach(self.minus, 3, 2, 1, 1)
 
         self.num_pad.attach(self.one, 0, 3, 1, 1)
         self.num_pad.attach(self.two, 1, 3, 1, 1)
         self.num_pad.attach(self.three, 2, 3, 1, 1)
-        self.num_pad.attach(self.minus, 3, 3, 1, 1)
+        self.num_pad.attach(self.at_level, 3, 3, 1, 1)
 
-        self.num_pad.attach(self.zero, 0, 4, 1, 1)
-        self.num_pad.attach(self.dot, 1, 4, 1, 1)
-        self.num_pad.attach(self.slash, 2, 4, 1, 1)
-        self.num_pad.attach(self.enter, 3, 4, 1, 1)
-        self.num_pad.attach(self.channels_format, 0, 5, 1, 1)
-        self.num_pad.attach(self.channels_data, 1, 5, 1, 1)
-        self.num_pad.attach(self.channels_labels, 2, 5, 1, 1)
-        self.num_pad.attach(self.channels_flexi, 3, 5, 1, 1)
-        self.num_pad.attach(self.independent_btn, 0, 6, 2, 1)
+        self.num_pad.attach(self.clear, 0, 4, 1, 1)
+        self.num_pad.attach(self.zero, 1, 4, 1, 1)
+        self.num_pad.attach(self.dot, 2, 4, 1, 1)
+        self.num_pad.attach(self.slash, 3, 4, 1, 1)
 
-        # Zone 2: Levels, Actions & Command Line Editing (4x7)
+        self.num_pad.attach(self.backspace, 0, 5, 1, 1)
+        self.num_pad.attach(self.full, 1, 5, 1, 1)
+        self.num_pad.attach(self.enter, 2, 5, 2, 1)
+
+        self.num_pad.attach(self.out, 0, 6, 2, 1)
+        self.num_pad.attach(self.percent_plus, 2, 6, 1, 1)
+        self.num_pad.attach(self.percent_minus, 3, 6, 1, 1)
+
+        # Zone 2: Cue, Record, Timing, System & Display (4x7)
         self.actions_pad = Gtk.Grid()
-        self.at_level = ButtonWidget(label="At", text="at", shortcut_text="A")
-        self.at_level.connect("clicked", self._on_at)
-        self.full = ButtonWidget(label="Full", text="full", shortcut_text="F / ⇧A")
-        self.full.connect("clicked", self._on_full)
-        self.out = ButtonWidget(label="Out", text="out", shortcut_text="O / ⇧O")
-        self.out.connect("clicked", self._on_out)
-        self.clear = ButtonWidget(label="Clear", text="clear", shortcut_text="Esc / ⇧C")
-        self.clear.connect("clicked", self._on_clear)
-
-        self.percent_plus = ButtonWidget(
-            label="+%", text="percent_plus", shortcut_text="^↑"
+        self.actions_pad.set_row_spacing(2)
+        self.actions_pad.set_column_spacing(2)
+        self.cue = ButtonWidget(
+            label="Cue", text="cue", shortcut_text="Q", role="target"
         )
-        self.percent_plus.connect("clicked", self._on_percent_plus)
-        self.percent_minus = ButtonWidget(
-            label="-%", text="percent_minus", shortcut_text="^↓"
+        self.cue.connect("clicked", self._on_cue)
+        self.part = ButtonWidget(
+            label="Part", text="part", shortcut_text="Alt+Q", role="target"
         )
-        self.percent_minus.connect("clicked", self._on_percent_minus)
-        self.block = ButtonWidget(label="Block", text="block", shortcut_text="B")
-        self.block.connect("clicked", self._on_block)
-        self.backspace = ButtonWidget(label="⌫", text="backspace", shortcut_text="⌫")
-        self.backspace.connect("clicked", self._on_backspace)
+        self.part.connect("clicked", self._on_part)
+        self.seq = ButtonWidget(
+            label="Seq", text="seq", shortcut_text="S", role="target"
+        )
+        self.seq.connect("clicked", self._on_seq)
+        self.independent_btn = ButtonWidget(
+            label="Inde", text="independent", shortcut_text="Alt+N", role="target"
+        )
+        self.independent_btn.connect("clicked", self._on_independent)
 
         self.record = ButtonWidget(
-            label="Record", text="record", shortcut_text="R / ⇧R"
+            label="Record", text="record", shortcut_text="R / ⇧R", role="record"
         )
         self.record.connect("clicked", self._on_record)
         self.update = ButtonWidget(
-            label="Update", text="update", shortcut_text="U / ⇧U"
+            label="Update", text="update", shortcut_text="U / ⇧U", role="record"
         )
         self.update.connect("clicked", self._on_update)
-        self.delete = ButtonWidget(label="Delete", text="delete", shortcut_text="D")
-        self.delete.connect("clicked", self._on_delete)
         self.goto = ButtonWidget(label="Goto", text="goto", shortcut_text="⇧Q")
         self.goto.connect("clicked", self._on_goto)
+        self.delete = ButtonWidget(
+            label="Delete", text="delete", shortcut_text="D", role="danger"
+        )
+        self.delete.connect("clicked", self._on_delete)
 
         self.time = ButtonWidget(label="Time", text="time", shortcut_text="I")
         self.time.connect("clicked", self._on_time)
         self.delay = ButtonWidget(label="Delay", text="delay", shortcut_text="Y")
         self.delay.connect("clicked", self._on_delay)
-        self.sneak = ButtonWidget(label="Sneak", text="sneak", shortcut_text="N")
+        self.wait_btn = ButtonWidget(label="Wait", text="wait", shortcut_text="Alt+W")
+        self.wait_btn.connect("clicked", self._on_wait)
+        self.sneak = ButtonWidget(
+            label="Sneak", text="sneak", shortcut_text="N", role="clear"
+        )
         self.sneak.connect("clicked", self._on_sneak)
+
+        self.block = ButtonWidget(label="Block", text="block", shortcut_text="B")
+        self.block.connect("clicked", self._on_block)
         self.unblock = ButtonWidget(
             label="Unblock", text="unblock", shortcut_text="Alt+B"
         )
         self.unblock.connect("clicked", self._on_unblock)
-
-        self.park = ButtonWidget(label="Park", text="park", shortcut_text="⇧P")
-        self.park.connect("clicked", self._on_park)
-        self.unpark = ButtonWidget(label="Unpark", text="unpark", shortcut_text="Alt+P")
-        self.unpark.connect("clicked", self._on_unpark)
-        self.undo = ButtonWidget(label="Undo", text="undo", shortcut_text="^Z")
-        self.undo.connect("clicked", self._on_undo)
-        self.redo = ButtonWidget(label="Redo", text="redo", shortcut_text="⇧^Z")
-        self.redo.connect("clicked", self._on_redo)
-        self.patch = ButtonWidget(label="Patch", text="patch", shortcut_text="P")
-        self.patch.connect("clicked", self._on_patch)
-        self.check = ButtonWidget(label="Check", text="check", shortcut_text="⇧K")
-        self.check.connect("clicked", self._on_check)
-        self.palette = ButtonWidget(
-            label="Palette", text="palette", shortcut_text="Alt+L"
-        )
-        self.palette.connect("clicked", self._on_palette)
-        self.preset = ButtonWidget(
-            label="Preset", text="preset_key", shortcut_text="Alt+R"
-        )
-        self.preset.connect("clicked", self._on_preset)
-
-        self.label_btn = ButtonWidget(label="Label", text="label", shortcut_text="^L")
-        self.label_btn.connect("clicked", self._on_label)
         self.assert_btn = ButtonWidget(
             label="Assert", text="assert", shortcut_text="Alt+A"
         )
@@ -303,101 +367,189 @@ class VirtualConsoleWindow(Gtk.Window):
             label="Release", text="release", shortcut_text="Alt+X"
         )
         self.release_btn.connect("clicked", self._on_release)
-        self.stop_btn = ButtonWidget(label="Stop", text="stop", shortcut_text="Alt+S")
+
+        self.park = ButtonWidget(label="Park", text="park", shortcut_text="⇧P")
+        self.park.connect("clicked", self._on_park)
+        self.unpark = ButtonWidget(label="Unpark", text="unpark", shortcut_text="Alt+P")
+        self.unpark.connect("clicked", self._on_unpark)
+        self.patch = ButtonWidget(label="Patch", text="patch", shortcut_text="P")
+        self.patch.connect("clicked", self._on_patch)
+        self.check = ButtonWidget(label="Check", text="check", shortcut_text="⇧K")
+        self.check.connect("clicked", self._on_check)
+
+        self.label_btn = ButtonWidget(label="Label", text="label", shortcut_text="^L")
+        self.label_btn.connect("clicked", self._on_label)
+        self.undo = ButtonWidget(label="Undo", text="undo", shortcut_text="^Z")
+        self.undo.connect("clicked", self._on_undo)
+        self.redo = ButtonWidget(label="Redo", text="redo", shortcut_text="⇧^Z")
+        self.redo.connect("clicked", self._on_redo)
+        self.stop_btn = ButtonWidget(
+            label="Stop", text="stop", shortcut_text="Alt+S", role="clear"
+        )
         self.stop_btn.connect("clicked", self._on_stop)
 
-        # Attach Zone 2
-        self.actions_pad.attach(self.at_level, 0, 0, 1, 1)
-        self.actions_pad.attach(self.full, 1, 0, 1, 1)
-        self.actions_pad.attach(self.out, 2, 0, 1, 1)
-        self.actions_pad.attach(self.clear, 3, 0, 1, 1)
+        self.channels_format = ButtonWidget(
+            label="Format",
+            text="gui.channels_format",
+            shortcut_text="⇧Alt+F",
+            role="display",
+        )
+        self.channels_format.connect("clicked", self._on_channels_format)
+        self.channels_data = ButtonWidget(
+            label="Data",
+            text="gui.channels_data",
+            shortcut_text="⇧Alt+D",
+            role="display",
+        )
+        self.channels_data.connect("clicked", self._on_channels_data)
+        self.channels_labels = ButtonWidget(
+            label="Labels",
+            text="gui.channels_labels",
+            shortcut_text="⇧Alt+L",
+            role="display",
+        )
+        self.channels_labels.connect("clicked", self._on_channels_labels)
+        self.channels_flexi = ButtonWidget(
+            label="Flexi",
+            text="gui.channels_flexi",
+            shortcut_text="^F",
+            role="display",
+        )
+        self.channels_flexi.connect("clicked", self._on_channels_flexi)
 
-        self.actions_pad.attach(self.percent_plus, 0, 1, 1, 1)
-        self.actions_pad.attach(self.percent_minus, 1, 1, 1, 1)
-        self.actions_pad.attach(self.block, 2, 1, 1, 1)
-        self.actions_pad.attach(self.backspace, 3, 1, 1, 1)
+        # Attach Zone 2 (Cue & System, 4x7)
+        self.actions_pad.attach(self.cue, 0, 0, 1, 1)
+        self.actions_pad.attach(self.part, 1, 0, 1, 1)
+        self.actions_pad.attach(self.seq, 2, 0, 1, 1)
+        self.actions_pad.attach(self.independent_btn, 3, 0, 1, 1)
 
-        self.actions_pad.attach(self.record, 0, 2, 1, 1)
-        self.actions_pad.attach(self.update, 1, 2, 1, 1)
-        self.actions_pad.attach(self.delete, 2, 2, 1, 1)
-        self.actions_pad.attach(self.goto, 3, 2, 1, 1)
+        self.actions_pad.attach(self.record, 0, 1, 1, 1)
+        self.actions_pad.attach(self.update, 1, 1, 1, 1)
+        self.actions_pad.attach(self.goto, 2, 1, 1, 1)
+        self.actions_pad.attach(self.delete, 3, 1, 1, 1)
 
-        self.actions_pad.attach(self.time, 0, 3, 1, 1)
-        self.actions_pad.attach(self.delay, 1, 3, 1, 1)
-        self.actions_pad.attach(self.sneak, 2, 3, 1, 1)
-        self.actions_pad.attach(self.unblock, 3, 3, 1, 1)
+        self.actions_pad.attach(self.time, 0, 2, 1, 1)
+        self.actions_pad.attach(self.delay, 1, 2, 1, 1)
+        self.actions_pad.attach(self.wait_btn, 2, 2, 1, 1)
+        self.actions_pad.attach(self.sneak, 3, 2, 1, 1)
+
+        self.actions_pad.attach(self.block, 0, 3, 1, 1)
+        self.actions_pad.attach(self.unblock, 1, 3, 1, 1)
+        self.actions_pad.attach(self.assert_btn, 2, 3, 1, 1)
+        self.actions_pad.attach(self.release_btn, 3, 3, 1, 1)
 
         self.actions_pad.attach(self.park, 0, 4, 1, 1)
         self.actions_pad.attach(self.unpark, 1, 4, 1, 1)
-        self.actions_pad.attach(self.undo, 2, 4, 1, 1)
-        self.actions_pad.attach(self.redo, 3, 4, 1, 1)
-        self.actions_pad.attach(self.patch, 0, 5, 1, 1)
-        self.actions_pad.attach(self.check, 1, 5, 1, 1)
-        self.actions_pad.attach(self.palette, 2, 5, 1, 1)
-        self.actions_pad.attach(self.preset, 3, 5, 1, 1)
+        self.actions_pad.attach(self.patch, 2, 4, 1, 1)
+        self.actions_pad.attach(self.check, 3, 4, 1, 1)
 
-        self.actions_pad.attach(self.label_btn, 0, 6, 1, 1)
-        self.actions_pad.attach(self.assert_btn, 1, 6, 1, 1)
-        self.actions_pad.attach(self.release_btn, 2, 6, 1, 1)
-        self.actions_pad.attach(self.stop_btn, 3, 6, 1, 1)
+        self.actions_pad.attach(self.label_btn, 0, 5, 1, 1)
+        self.actions_pad.attach(self.undo, 1, 5, 1, 1)
+        self.actions_pad.attach(self.redo, 2, 5, 1, 1)
+        self.actions_pad.attach(self.stop_btn, 3, 5, 1, 1)
 
-        # Zone 3: Moving Lights & Selection Tools (2x6)
+        self.actions_pad.attach(self.channels_format, 0, 6, 1, 1)
+        self.actions_pad.attach(self.channels_data, 1, 6, 1, 1)
+        self.actions_pad.attach(self.channels_labels, 2, 6, 1, 1)
+        self.actions_pad.attach(self.channels_flexi, 3, 6, 1, 1)
+
+        # Zone 3: Attributes (IFCB), Palettes & Selection (3x7)
         self.tools_pad = Gtk.Grid()
+        self.tools_pad.set_row_spacing(2)
+        self.tools_pad.set_column_spacing(2)
+        self.intensity = ButtonWidget(
+            label="Intensity", text="intensity", shortcut_text="Alt+I", role="attr"
+        )
+        self.intensity.connect("clicked", self._on_intensity)
+        self.position = ButtonWidget(
+            label="Position", text="position", shortcut_text="⇧Alt+P", role="attr"
+        )
+        self.position.connect("clicked", self._on_position)
+        self.focus = ButtonWidget(
+            label="Focus", text="focus", shortcut_text="Alt+F", role="attr"
+        )
+        self.focus.connect("clicked", self._on_focus)
+
+        self.color = ButtonWidget(
+            label="Color", text="color", shortcut_text="Alt+C", role="attr"
+        )
+        self.color.connect("clicked", self._on_color)
+        self.beam = ButtonWidget(
+            label="Beam", text="beam", shortcut_text="Alt+M", role="attr"
+        )
+        self.beam.connect("clicked", self._on_beam)
+        self.effect = ButtonWidget(
+            label="Effect", text="effect", shortcut_text="Alt+E", role="attr"
+        )
+        self.effect.connect("clicked", self._on_effect)
+
+        self.ip_btn = ButtonWidget(label="IP", text="ip", role="target")
+        self.ip_btn.connect("clicked", self._on_ip)
+        self.fp_btn = ButtonWidget(label="FP", text="fp", role="target")
+        self.fp_btn.connect("clicked", self._on_fp)
+        self.cp_btn = ButtonWidget(label="CP", text="cp", role="target")
+        self.cp_btn.connect("clicked", self._on_cp)
+
+        self.bp_btn = ButtonWidget(label="BP", text="bp", role="target")
+        self.bp_btn.connect("clicked", self._on_bp)
+        self.palette = ButtonWidget(
+            label="Palette", text="palette", shortcut_text="Alt+L", role="target"
+        )
+        self.palette.connect("clicked", self._on_palette)
+        self.preset = ButtonWidget(
+            label="Preset", text="preset_key", shortcut_text="Alt+R", role="target"
+        )
+        self.preset.connect("clicked", self._on_preset)
+
         self.home = ButtonWidget(label="Home", text="home", shortcut_text="H / ⇧H")
         self.home.connect("clicked", self._on_home)
         self.locate = ButtonWidget(
-            label="Locate", text="locate", shortcut_text="L / ⇧L"
+            label="Locate", text="locate", shortcut_text="L / ⇧L", width=102
         )
         self.locate.connect("clicked", self._on_locate)
 
-        self.position = ButtonWidget(
-            label="Position", text="position", shortcut_text="⇧Alt+P"
-        )
-        self.position.connect("clicked", self._on_position)
-        self.focus = ButtonWidget(label="Focus", text="focus", shortcut_text="Alt+F")
-        self.focus.connect("clicked", self._on_focus)
-
-        self.color = ButtonWidget(label="Color", text="color", shortcut_text="Alt+C")
-        self.color.connect("clicked", self._on_color)
-        self.beam = ButtonWidget(label="Beam", text="beam", shortcut_text="Alt+M")
-        self.beam.connect("clicked", self._on_beam)
-
         self.all = ButtonWidget(label="All", text="all", shortcut_text="M")
         self.all.connect("clicked", self._on_all)
-        self.seq = ButtonWidget(label="Seq", text="seq", shortcut_text="S")
-        self.seq.connect("clicked", self._on_seq)
-
         self.odd = ButtonWidget(label="Odd", text="odd", shortcut_text="J")
         self.odd.connect("clicked", self._on_odd)
         self.even = ButtonWidget(label="Even", text="even", shortcut_text="E")
         self.even.connect("clicked", self._on_even)
 
-        self.intensity = ButtonWidget(
-            label="Intensity", text="intensity", shortcut_text="Alt+I"
+        self.last_btn = ButtonWidget(
+            label="Last", text="channel_last", shortcut_text="←"
         )
-        self.intensity.connect("clicked", self._on_intensity)
-        self.effect = ButtonWidget(label="Effect", text="effect", shortcut_text="Alt+E")
-        self.effect.connect("clicked", self._on_effect)
-        self.part = ButtonWidget(label="Part", text="part", shortcut_text="Alt+Q")
-        self.part.connect("clicked", self._on_part)
-        self.wait_btn = ButtonWidget(label="Wait", text="wait", shortcut_text="Alt+W")
-        self.wait_btn.connect("clicked", self._on_wait)
+        self.last_btn.connect("clicked", self._on_last_channel)
+        self.next_btn = ButtonWidget(
+            label="Next", text="channel_next", shortcut_text="→", width=102
+        )
+        self.next_btn.connect("clicked", self._on_next_channel)
 
-        # Attach Zone 3
-        self.tools_pad.attach(self.home, 0, 0, 1, 1)
-        self.tools_pad.attach(self.locate, 1, 0, 1, 1)
-        self.tools_pad.attach(self.position, 0, 1, 1, 1)
-        self.tools_pad.attach(self.focus, 1, 1, 1, 1)
-        self.tools_pad.attach(self.color, 0, 2, 1, 1)
-        self.tools_pad.attach(self.beam, 1, 2, 1, 1)
-        self.tools_pad.attach(self.all, 0, 3, 1, 1)
-        self.tools_pad.attach(self.seq, 1, 3, 1, 1)
-        self.tools_pad.attach(self.odd, 0, 4, 1, 1)
-        self.tools_pad.attach(self.even, 1, 4, 1, 1)
-        self.tools_pad.attach(self.intensity, 0, 5, 1, 1)
-        self.tools_pad.attach(self.effect, 1, 5, 1, 1)
-        self.tools_pad.attach(self.part, 0, 6, 1, 1)
-        self.tools_pad.attach(self.wait_btn, 1, 6, 1, 1)
+        # Attach Zone 3 (Attributes & Palettes, 3x7)
+        self.tools_pad.attach(self.intensity, 0, 0, 1, 1)
+        self.tools_pad.attach(self.position, 1, 0, 1, 1)
+        self.tools_pad.attach(self.focus, 2, 0, 1, 1)
+
+        self.tools_pad.attach(self.color, 0, 1, 1, 1)
+        self.tools_pad.attach(self.beam, 1, 1, 1, 1)
+        self.tools_pad.attach(self.effect, 2, 1, 1, 1)
+
+        self.tools_pad.attach(self.ip_btn, 0, 2, 1, 1)
+        self.tools_pad.attach(self.fp_btn, 1, 2, 1, 1)
+        self.tools_pad.attach(self.cp_btn, 2, 2, 1, 1)
+
+        self.tools_pad.attach(self.bp_btn, 0, 3, 1, 1)
+        self.tools_pad.attach(self.palette, 1, 3, 1, 1)
+        self.tools_pad.attach(self.preset, 2, 3, 1, 1)
+
+        self.tools_pad.attach(self.home, 0, 4, 1, 1)
+        self.tools_pad.attach(self.locate, 1, 4, 2, 1)
+
+        self.tools_pad.attach(self.all, 0, 5, 1, 1)
+        self.tools_pad.attach(self.odd, 1, 5, 1, 1)
+        self.tools_pad.attach(self.even, 2, 5, 1, 1)
+
+        self.tools_pad.attach(self.last_btn, 0, 6, 1, 1)
+        self.tools_pad.attach(self.next_btn, 1, 6, 2, 1)
 
         # Navigation Pad (Up, Down, Left, Right)
         self.modify_pad = Gtk.Grid()
@@ -604,27 +756,64 @@ class VirtualConsoleWindow(Gtk.Window):
         self.app.core.subscribe("playback.main_sequence_changed", self._runner_sub)
         self.connect("destroy", self._on_vc_destroy)
 
-        # General Grid (7 Columns)
-        self.grid = Gtk.Grid()
-        self.grid.set_row_spacing(10)
-        self.grid.set_column_spacing(10)
-        self.grid.attach(self.num_pad, 0, 0, 1, 2)
-        self.grid.attach(self.actions_pad, 1, 0, 1, 2)
-        self.grid.attach(self.tools_pad, 2, 0, 1, 2)
-        self.grid.attach(self.modify_pad, 3, 0, 1, 1)
-        self.grid.attach(self.wheel, 3, 1, 1, 1)
-        self.grid.attach(self.crossfade_pad, 4, 0, 1, 2)
-        self.grid.attach(self.independents, 5, 0, 1, 1)
-        self.grid.attach(self.go_pad, 5, 1, 1, 1)
-        self.grid.attach(self.faders_pad, 6, 0, 1, 2)
+        # Mirrored Command Line Readout Bar
+        self.cmdline_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.cmdline_bar.set_margin_start(10)
+        self.cmdline_bar.set_margin_end(10)
+        self.cmdline_bar.set_margin_top(6)
+        self.cmdline_bar.set_margin_bottom(2)
+        self.cmdline_prompt_label = Gtk.Label()
+        self.cmdline_bar.pack_start(self.cmdline_prompt_label, False, False, 0)
+        self.cmdline_text_label = Gtk.Label()
+        self.cmdline_text_label.set_xalign(0.0)
+        self.cmdline_text_label.set_use_markup(True)
+        self.cmdline_text_label.set_ellipsize(Pango.EllipsizeMode.START)
+        self.cmdline_bar.pack_start(self.cmdline_text_label, True, True, 0)
 
-        self.add(self.grid)
+        # Master Playback composite section (Independents + Crossfade + Go)
+        playback_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        playback_box.pack_start(self.independents, False, False, 0)
+        master_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        master_row.pack_start(self.crossfade_pad, False, False, 0)
+        master_row.pack_start(self.go_pad, True, True, 0)
+        playback_box.pack_start(master_row, True, True, 0)
+
+        # Navigation & Intensity Wheel composite section
+        nav_wheel_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        nav_wheel_box.pack_start(self.modify_pad, False, False, 0)
+        nav_wheel_box.pack_start(self.wheel, True, True, 0)
+
+        # General Grid (6 pro-console sections: Playback LEFT -> Programming RIGHT)
+        self.grid = Gtk.Grid()
+        self.grid.set_row_spacing(8)
+        self.grid.set_column_spacing(12)
+        self.grid.set_margin_start(8)
+        self.grid.set_margin_end(8)
+        self.grid.set_margin_bottom(8)
+        self.grid.attach(_make_section("FADERS", self.faders_pad), 0, 0, 1, 1)
+        self.grid.attach(_make_section("PLAYBACK", playback_box), 1, 0, 1, 1)
+        self.grid.attach(_make_section("CUE & SYSTEM", self.actions_pad), 2, 0, 1, 1)
+        self.grid.attach(_make_section("KEYPAD & INTENSITY", self.num_pad), 3, 0, 1, 1)
+        self.grid.attach(_make_section("LEVEL & NAV", nav_wheel_box), 4, 0, 1, 1)
+        self.grid.attach(
+            _make_section("ATTRIBUTES & PALETTES", self.tools_pad), 5, 0, 1, 1
+        )
+
+        self.root_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.root_box.pack_start(self.cmdline_bar, False, False, 0)
+        self.root_box.pack_start(
+            Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0
+        )
+        self.root_box.pack_start(self.grid, True, True, 0)
+        self.add(self.root_box)
 
         # Listen for events to dynamically update button sensitivity
         self.app.core.subscribe("commandline.changed", self._on_commandline_changed)
         self.app.core.subscribe("park.changed", self._on_park_changed)
         self.app.core.subscribe("history.changed", self._on_history_changed)
         self.app.core.subscribe("effect.master_changed", self._on_effect_master_changed)
+        self._apply_edit_context(getattr(self.app.core, "edit_context", None))
+        self._update_cmdline_bar(self.commandline.get_string())
         self.update_button_sensitivity()
         if (
             hasattr(self.app.core, "lightshow")
@@ -740,12 +929,34 @@ class VirtualConsoleWindow(Gtk.Window):
         self.app.virtual_console = None
         return False
 
-    def _on_commandline_changed(self, _text: str) -> None:
-        """Handle commandline buffer changes by refreshing button sensitivity."""
+    def _update_cmdline_bar(self, text: str) -> None:
+        """Render syntax-highlighted command line text in the Virtual Console bar."""
+        if not hasattr(self, "cmdline_text_label"):
+            return
+        if text:
+            markup = highlight_commandline_markup(text)
+            self.cmdline_text_label.set_markup(
+                f"<span font_family='monospace' size='large'>{markup}_</span>"
+            )
+        else:
+            self.cmdline_text_label.set_markup(
+                "<span font_family='monospace' size='large' foreground='#666666'>"
+                "_</span>"
+            )
+
+    def _on_commandline_changed(self, text: str) -> None:
+        """Handle commandline buffer changes by refreshing bar and sensitivity."""
         if threading.current_thread() is threading.main_thread():
+            self._update_cmdline_bar(text)
             self.update_button_sensitivity()
         else:
-            GLib.idle_add(lambda: (self.update_button_sensitivity(), False)[1])
+            GLib.idle_add(
+                lambda: (
+                    self._update_cmdline_bar(text),
+                    self.update_button_sensitivity(),
+                    False,
+                )[2]
+            )
 
     def _on_history_changed(self, _data: object) -> None:
         """Handle undo/redo history changed event."""
@@ -778,6 +989,10 @@ class VirtualConsoleWindow(Gtk.Window):
         ("check", TokenType.CHECK),
         ("palette", TokenType.PALETTE),
         ("preset", TokenType.PRESET),
+        ("ip_btn", TokenType.IP),
+        ("fp_btn", TokenType.FP),
+        ("cp_btn", TokenType.CP),
+        ("bp_btn", TokenType.BP),
         ("home", TokenType.HOME),
         ("locate", TokenType.LOCATE),
         ("intensity", TokenType.INTENSITY),
@@ -1456,6 +1671,58 @@ class VirtualConsoleWindow(Gtk.Window):
                 "commandline.append_char", f"{prefix}PRESET "
             )
 
+    def _on_ip(self, _widget: Gtk.Widget) -> None:
+        """Intensity Palette (IP) button"""
+        if self.is_learning_midi:
+            self._select_midi_learn_target("ip")
+        else:
+            curr = self.app.core.commandline.get_string()
+            prefix = " " if (curr and not curr.endswith(" ")) else ""
+            self.app.core.action_registry.execute(
+                "commandline.append_char", f"{prefix}IP "
+            )
+
+    def _on_fp(self, _widget: Gtk.Widget) -> None:
+        """Focus Palette (FP) button"""
+        if self.is_learning_midi:
+            self._select_midi_learn_target("fp")
+        else:
+            curr = self.app.core.commandline.get_string()
+            prefix = " " if (curr and not curr.endswith(" ")) else ""
+            self.app.core.action_registry.execute(
+                "commandline.append_char", f"{prefix}FP "
+            )
+
+    def _on_cp(self, _widget: Gtk.Widget) -> None:
+        """Color Palette (CP) button"""
+        if self.is_learning_midi:
+            self._select_midi_learn_target("cp")
+        else:
+            curr = self.app.core.commandline.get_string()
+            prefix = " " if (curr and not curr.endswith(" ")) else ""
+            self.app.core.action_registry.execute(
+                "commandline.append_char", f"{prefix}CP "
+            )
+
+    def _on_bp(self, _widget: Gtk.Widget) -> None:
+        """Beam Palette (BP) button"""
+        if self.is_learning_midi:
+            self._select_midi_learn_target("bp")
+        else:
+            curr = self.app.core.commandline.get_string()
+            prefix = " " if (curr and not curr.endswith(" ")) else ""
+            self.app.core.action_registry.execute(
+                "commandline.append_char", f"{prefix}BP "
+            )
+
+    def _on_last_channel(self, _widget: Gtk.Widget) -> None:
+        """Select previous channel (Last)"""
+        self._on_left(_widget)
+
+    def _on_next_channel(self, _widget: Gtk.Widget) -> None:
+        """Select next channel (Next)"""
+        self._on_right(_widget)
+
     def _on_undo(self, _widget: Gtk.Widget) -> None:
         """Undo button"""
         if self.is_learning_midi:
@@ -2093,12 +2360,36 @@ class VirtualConsoleWindow(Gtk.Window):
         dir_val = 1 if direction == Gdk.ScrollDirection.UP else -1
         self.app.core.action_registry.execute("channel.wheel_adjust", step, dir_val)
 
+    def _on_live_toggled(self, btn: Gtk.ToggleButton) -> None:
+        """Switch main window / edit context to Live mode."""
+        if self.updating_edit_context:
+            return
+        if not btn.get_active():
+            self._apply_edit_context(getattr(self.app.core, "edit_context", None))
+            return
+        if self.app.window is not None and hasattr(self.app.window, "notebook"):
+            nb = typing.cast(Gtk.Notebook, self.app.window.notebook)
+            nb.set_current_page(0)
+            if hasattr(self.app.window, "sync_edit_context"):
+                self.app.window.sync_edit_context()
+                return
+        self.app.core.set_edit_context(EditContext(mode="live"))
+
+    def _on_blind_toggled(self, btn: Gtk.ToggleButton) -> None:
+        """Switch main window / edit context to Blind (Sequences) mode."""
+        if self.updating_edit_context:
+            return
+        if not btn.get_active():
+            self._apply_edit_context(getattr(self.app.core, "edit_context", None))
+            return
+        self.app.core.action_registry.execute("gui.tab_open", "sequences")
+
     def _on_edit_context_changed(self, context: object) -> None:
         """Schedule Virtual Console header badge update on the GTK main loop."""
         GLib.idle_add(self._apply_edit_context, context)
 
     def _apply_edit_context(self, context: object) -> bool:
-        """Render the Live/Blind badge in the Virtual Console HeaderBar."""
+        """Render the Live/Blind badge and toggle buttons in Virtual Console."""
         if context is not None and hasattr(context, "format_badge"):
             label_txt, color_hex = typing.cast(typing.Any, context).format_badge()
         else:
@@ -2106,6 +2397,19 @@ class VirtualConsoleWindow(Gtk.Window):
         self.edit_context_label.set_markup(
             f'<span foreground="{color_hex}" weight="bold">{label_txt}</span>'
         )
+        if hasattr(self, "cmdline_prompt_label"):
+            self.cmdline_prompt_label.set_markup(
+                f'<span foreground="{color_hex}" weight="bold">{label_txt} &gt; </span>'
+            )
+        is_live = getattr(context, "mode", "live") == "live"
+        self.updating_edit_context = True
+        try:
+            if hasattr(self, "live_btn"):
+                self.live_btn.set_active(is_live)
+            if hasattr(self, "blind_btn"):
+                self.blind_btn.set_active(not is_live)
+        finally:
+            self.updating_edit_context = False
         return False
 
     def _inde_clicked(self, widget: KnobWidget | ToggleWidget) -> None:

@@ -38,8 +38,28 @@ class ButtonWidget(Gtk.Widget):
     RADIUS = 10
     FONT_SIZE = 10
 
+    _ROLE_COLORS: dict[str, tuple[float, float, float]] = {
+        "default": (0.20, 0.20, 0.20),
+        "numpad": (0.29, 0.29, 0.32),
+        "enter": (0.14, 0.36, 0.56),
+        "record": (0.50, 0.15, 0.15),
+        "danger": (0.40, 0.10, 0.14),
+        "intensity": (0.23, 0.27, 0.33),
+        "clear": (0.34, 0.25, 0.14),
+        "target": (0.18, 0.25, 0.28),
+        "attr": (0.24, 0.20, 0.31),
+        "display": (0.17, 0.23, 0.21),
+    }
+
     def __init__(
-        self, label: str = "", text: str = "None", shortcut_text: str = ""
+        self,
+        label: str = "",
+        text: str = "None",
+        shortcut_text: str = "",
+        *,
+        role: str = "default",
+        width: int | None = None,
+        height: int | None = None,
     ) -> None:
         Gtk.Widget.__init__(self)
         self.is_learning = False
@@ -49,8 +69,11 @@ class ButtonWidget(Gtk.Widget):
         self.text = text
         self.shortcut_text = shortcut_text
         self.show_shortcut = False
+        self.role = role
+        self._btn_width = width if width is not None else self.WIDTH
+        self._btn_height = height if height is not None else self.HEIGHT
 
-        self.set_size_request(self.WIDTH, self.HEIGHT)
+        self.set_size_request(self._btn_width, self._btn_height)
 
         self.add_events(Gdk.EventMask.BUTTON_RELEASE_MASK)
 
@@ -88,6 +111,10 @@ class ButtonWidget(Gtk.Widget):
         Args:
             cr: Cairo context
         """
+        alloc = self.get_allocation()
+        w = alloc.width if alloc.width > 1 else self._btn_width
+        h = alloc.height if alloc.height > 1 else self._btn_height
+
         # Draw rounded box
         is_disabled = not self.get_sensitive() and not self.is_learning
         if self.text == "None":
@@ -102,8 +129,11 @@ class ButtonWidget(Gtk.Widget):
         elif self.is_learning:
             cr.set_source_rgb(0.3, 0.2, 0.2)
         else:
-            cr.set_source_rgb(0.2, 0.2, 0.2)
-        area = (1, self.WIDTH - 2, 1, self.HEIGHT - 2)
+            r_col, g_col, b_col = self._ROLE_COLORS.get(
+                self.role, self._ROLE_COLORS["default"]
+            )
+            cr.set_source_rgb(r_col, g_col, b_col)
+        area = (1, w - 2, 1, h - 2)
         rounded_rectangle_fill(cr, area, self.RADIUS)
         if is_disabled:
             cr.set_source_rgb(0.08, 0.08, 0.08)
@@ -116,10 +146,10 @@ class ButtonWidget(Gtk.Widget):
         elif is_disabled:
             cr.set_source_rgb(0.35, 0.35, 0.35)
         else:
-            cr.set_source_rgb(0.8, 0.8, 0.8)
+            cr.set_source_rgb(0.88, 0.88, 0.88)
 
         has_badge = bool(self.show_shortcut and self.shortcut_text)
-        max_width_px = self.WIDTH - 8
+        max_width_px = w - 8
 
         if self.label:
             layout = create_pango_layout_for_widget(cr, self.label)
@@ -151,9 +181,9 @@ class ButtonWidget(Gtk.Widget):
                 layout.set_spacing(int(1 * Pango.SCALE))
 
             _ink, logical = layout.get_pixel_extents()
-            x_pos = (self.WIDTH - max_width_px) / 2.0
+            x_pos = (w - max_width_px) / 2.0
             y_offset = 4.0 if has_badge else 0.0
-            y_pos = (self.HEIGHT - logical.height) / 2.0 - y_offset
+            y_pos = (h - logical.height) / 2.0 - y_offset
 
             cr.move_to(x_pos, y_pos)
             PangoCairo.show_layout(cr, layout)
@@ -169,8 +199,8 @@ class ButtonWidget(Gtk.Widget):
             badge_layout.set_font_description(bdesc)
             _bink, blogical = badge_layout.get_pixel_extents()
             bw = blogical.width
-            badge_x = max(2.0, min(float(self.WIDTH - bw - 4), (self.WIDTH - bw) / 2.0))
-            cr.move_to(badge_x, float(self.HEIGHT - blogical.height - 3))
+            badge_x = max(2.0, min(float(w - bw - 4), (w - bw) / 2.0))
+            cr.move_to(badge_x, float(h - blogical.height - 3))
             PangoCairo.show_layout(cr, badge_layout)
 
         return False

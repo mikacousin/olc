@@ -602,3 +602,51 @@ def test_virtual_console_contract_all_command_prefixes(app_gui: Application) -> 
     cmdline.clear()
     vc.close()
     process_events()
+
+
+def test_virtual_console_pro_layout_and_controls(app_gui: Application) -> None:
+    """Verify pro-console layout roles, palette keys, Grand Master, and cmdline bar."""
+    app_gui.activate_action("virtual_console", None)
+    process_events()
+    assert app_gui.virtual_console is not None
+    vc = app_gui.virtual_console
+
+    # Semantic color roles & double-width Enter
+    assert vc.enter.role == "enter"
+    assert vc.enter._btn_width == 102
+    assert vc.record.role == "record"
+    assert vc.delete.role == "danger"
+    assert vc.seven.role == "numpad"
+    assert vc.at_level.role == "intensity"
+    assert vc.intensity.role == "attr"
+    assert vc.channels_format.role == "display"
+
+    # New pro controls exist
+    for attr_name in (
+        "ip_btn",
+        "fp_btn",
+        "cp_btn",
+        "bp_btn",
+        "last_btn",
+        "next_btn",
+        "live_btn",
+        "blind_btn",
+        "cmdline_text_label",
+    ):
+        assert hasattr(vc, attr_name)
+
+    # IP / CP palette keys append expected tokens
+    cmdline = app_gui.core.commandline
+    cmdline.clear()
+    app_gui.core.action_registry.execute("commandline.append_char", "1 ")
+    process_events()
+    assert vc.ip_btn.get_sensitive() is True
+    assert vc.cp_btn.get_sensitive() is True
+    vc.cp_btn.emit("clicked")
+    process_events()
+    assert cmdline.get_string() == "1 CP "
+    assert "CP" in vc.cmdline_text_label.get_text()
+
+    cmdline.clear()
+    vc.close()
+    process_events()
