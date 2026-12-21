@@ -726,6 +726,36 @@ def _is_continuous_norm_param(
     return False
 
 
+def _is_continuous_scalar_param(
+    dev: typing.Any,  # noqa: ANN401
+    p_lower: str,
+    s_val: float,
+    t_val: float,
+) -> bool:
+    """Return True if a scalar parameter stays in one continuous DMX range."""
+    if p_lower in ("cct", "colortemp"):
+        ctype: Optional[ChannelType] = ChannelType.COLOR_TEMP
+    else:
+        try:
+            ctype = ChannelType(p_lower)
+        except ValueError:
+            return True
+    get_ch = getattr(dev, "get_channel", None)
+    ch = get_ch(ctype) if callable(get_ch) else None
+    ranges = getattr(ch, "ranges", None) if ch is not None else None
+    if not isinstance(ranges, list) or len(ranges) <= 1:
+        return True
+    p_min = float(getattr(ch, "physical_min", 0.0))
+    p_max = float(getattr(ch, "physical_max", 1.0))
+
+    def _to_norm(val: float) -> float:
+        if p_max > p_min:
+            return max(0.0, min(1.0, (val - p_min) / (p_max - p_min)))
+        return max(0.0, min(1.0, val))
+
+    return _is_continuous_norm_param(dev, ctype.value, _to_norm(s_val), _to_norm(t_val))
+
+
 def _build_fade_target_device_values(
     resolved: typing.Any,  # noqa: ANN401
     old_device_states: dict[int, dict[str, typing.Any]],
@@ -871,9 +901,16 @@ def _interpolate_device_states(  # pylint: disable=too-many-locals, too-many-arg
                 if s_opt is not None:
                     if abs(float(target_val) - float(s_opt)) < 1e-6:
                         continue
-                    interp = float(s_opt) + param_alpha * (
-                        float(target_val) - float(s_opt)
-                    )
+                    if not _is_continuous_scalar_param(
+                        dev, p_lower, float(s_opt), float(target_val)
+                    ):
+                        if param_alpha <= 0.0:
+                            continue
+                        interp = float(target_val)
+                    else:
+                        interp = float(s_opt) + param_alpha * (
+                            float(target_val) - float(s_opt)
+                        )
                     if device_mixer is not None:
                         device_mixer.set_layer_param(
                             mixer_layer, dev_id, p_lower, interp

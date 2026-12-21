@@ -876,3 +876,74 @@ def test_mib_on_block_cue_protects_zero_target_ltp_params() -> None:
     assert {"gobo_select_2", "yellow", "magenta", "pan"}.issubset(
         resolved.mib_parameters.get(1, set())
     )
+
+
+def test_multi_range_strobe_snaps_across_modes_and_fades_within_range() -> None:
+    """Multi-range Shutter_Strobe snaps across modes and fades inside one range."""
+    import pytest
+
+    from olc.devices.channel import ChannelRange, ChannelType
+    from olc.devices.device import FixtureType
+    from olc.devices.fixture import (
+        ChannelDefinition,
+        DmxModeDefinition,
+        FixtureDefinition,
+    )
+    from olc.show.sequence_threads import (
+        _capture_device_states,
+        _interpolate_device_states,
+    )
+
+    mode = DmxModeDefinition(
+        name="MultiStrobe",
+        channel_defs=[
+            ChannelDefinition(ChannelType.INTENSITY, offset=0),
+            ChannelDefinition(
+                ChannelType.STROBE,
+                offset=1,
+                physical_min=0.0,
+                physical_max=1.0,
+                ranges=[
+                    ChannelRange("Closed", ChannelType.STROBE, 0, 10),
+                    ChannelRange("Open", ChannelType.STROBE, 11, 20),
+                    ChannelRange("Strobe 1 to 25 Hz", ChannelType.STROBE, 21, 117),
+                    ChannelRange("Open 2", ChannelType.STROBE, 118, 126),
+                    ChannelRange("Pulse Open +", ChannelType.STROBE, 127, 180),
+                    ChannelRange("Open 3", ChannelType.STROBE, 181, 191),
+                    ChannelRange("Rnd +", ChannelType.STROBE, 192, 245),
+                    ChannelRange("Open 4", ChannelType.STROBE, 246, 255),
+                ],
+            ),
+        ],
+    )
+    fdef = FixtureDefinition(
+        manufacturer="Test",
+        model="MultiStrobe",
+        fixture_type=FixtureType.MOVING_HEAD,
+        dmx_modes=[mode],
+    )
+    patch = PatchManager()
+    dev = patch.patch_device(1, fdef, universe=1, address=1)
+    sch = dev.get_channel(ChannelType.STROBE)
+    assert sch is not None
+
+    # 1. Cross-range fade: Open 4 (DMX 255) -> Strobe (DMX 98)
+    dev.apply_device_parameter("strobe", 1.0)
+    assert sch.value == 255
+    start_states = _capture_device_states(patch)
+    target = {1: {"strobe": 98.0 / 255.0}}
+
+    _interpolate_device_states(patch, start_states, target, factor=0.0)
+    assert sch.value == 255
+
+    _interpolate_device_states(patch, start_states, target, factor=0.1)
+    assert sch.value == 98
+
+    # 2. Same-range fade: Strobe (DMX 30) -> Strobe (DMX 100), both in [21-117]
+    dev.apply_device_parameter("strobe", 30.0 / 255.0)
+    assert sch.value == 30
+    start_same = _capture_device_states(patch)
+    target_same = {1: {"strobe": 100.0 / 255.0}}
+
+    _interpolate_device_states(patch, start_same, target_same, factor=0.5)
+    assert sch.value == pytest.approx(65, abs=1)
