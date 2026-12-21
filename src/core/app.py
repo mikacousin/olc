@@ -367,7 +367,7 @@ class CoreApplication(EventDispatcher):
         self,
         hz: float = 44.0,
         monitor_port: int | None = None,
-        monitor_fps: float = 44.0,
+        monitor_fps: float = 60.0,
         no_listen: bool = False,
         loopback: bool = False,
         no_transmit: bool = False,

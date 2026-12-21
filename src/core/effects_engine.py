@@ -380,6 +380,7 @@ class EffectsEngine:
             scheduler if scheduler is not None else ThreadingScheduler()
         )
         self.interval_ms = max(5, int(interval_ms))
+        self._active_interval_ms: int = self.interval_ms
         self._timer_handle: Any = None
         self._instances: list[ActiveEffectInstance] = []
         # Base unmodulated device values per channel: {channel: {param: base_val}}
@@ -1233,10 +1234,26 @@ class EffectsEngine:
                 self._timer_handle = None
             raise
 
+    def _desired_interval_ms_locked(self) -> int:
+        show = self.lightshow
+        if show is not None:
+            for inst in self._instances:
+                eff = show.effects.get(inst.effect_number)
+                if eff is not None and 0.0 < float(eff.cycle_time) < 0.20:
+                    return min(self.interval_ms, 10)
+        return self.interval_ms
+
     def _ensure_timer_locked(self) -> None:
-        if self._timer_handle is None and self._instances:
+        if not self._instances:
+            return
+        desired = self._desired_interval_ms_locked()
+        if self._timer_handle is not None and self._active_interval_ms != desired:
+            self.scheduler.source_remove(self._timer_handle)
+            self._timer_handle = None
+        if self._timer_handle is None:
+            self._active_interval_ms = desired
             self._timer_handle = self.scheduler.timeout_add(
-                self.interval_ms, self._on_timer_tick
+                desired, self._on_timer_tick
             )
 
     def _stop_timer_locked(self) -> None:

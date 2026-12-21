@@ -558,10 +558,18 @@ enum WheelRotation {
 
 /// Tracks integrated gobo wheel angles across frames so changing rotation speed
 /// during a cue fade accelerates/decelerates smoothly instead of jumping by `t * dω/dt`.
+#[derive(Debug, Clone, Copy, Default)]
+struct FixtureIntensityState {
+    prev_raw: f32,
+    filtered: f32,
+    transient_boost: f32,
+}
+
 #[derive(Debug, Default)]
 pub struct GoboPhaseTracker {
     last_time_sec: Option<f32>,
     angles: std::collections::HashMap<(String, u8), f32>,
+    intensity_state: std::collections::HashMap<String, FixtureIntensityState>,
 }
 
 impl GoboPhaseTracker {
@@ -593,6 +601,63 @@ impl GoboPhaseTracker {
                 *entry
             }
         }
+    }
+
+    fn update_intensity(
+        &mut self,
+        fixture_id: &str,
+        raw_intensity: f32,
+        dt: f32,
+        is_halogen: bool,
+    ) -> (f32, f32) {
+        let raw = raw_intensity.clamp(0.0, 1.0);
+        if dt <= 1e-5 {
+            let st = FixtureIntensityState {
+                prev_raw: raw,
+                filtered: raw,
+                transient_boost: 1.0,
+            };
+            self.intensity_state.insert(fixture_id.to_string(), st);
+            return (raw, 1.0);
+        }
+        let st = self
+            .intensity_state
+            .entry(fixture_id.to_string())
+            .or_insert(FixtureIntensityState {
+                prev_raw: raw,
+                filtered: raw,
+                transient_boost: 1.0,
+            });
+        if is_halogen {
+            let tau = if raw >= st.filtered { 0.025 } else { 0.060 };
+            let alpha = 1.0 - (-dt / tau).exp();
+            st.filtered += (raw - st.filtered) * alpha;
+            if raw < 0.002 && st.filtered < 0.01 {
+                st.filtered = 0.0;
+            }
+            st.transient_boost = 1.0;
+        } else {
+            if raw >= st.filtered {
+                st.filtered = raw;
+            } else {
+                let alpha = 1.0 - (-dt / 0.012).exp();
+                st.filtered += (raw - st.filtered) * alpha;
+                if raw < 0.002 && st.filtered < 0.02 {
+                    st.filtered = 0.0;
+                }
+            }
+            if dt <= 0.08 && raw - st.prev_raw > 0.50 {
+                st.transient_boost = 1.55;
+            } else {
+                let b_alpha = 1.0 - (-dt / 0.025).exp();
+                st.transient_boost += (1.0 - st.transient_boost) * b_alpha;
+                if st.transient_boost < 1.001 {
+                    st.transient_boost = 1.0;
+                }
+            }
+        }
+        st.prev_raw = raw;
+        (st.filtered.clamp(0.0, 1.0), st.transient_boost.max(1.0))
     }
 }
 
@@ -785,7 +850,7 @@ fn evaluate_one(
     let has_cmy = c.is_some() || m.is_some() || y.is_some();
     let gel_stack = resolve_gel_stack(&f.gel);
 
-    let color = if has_rgb {
+    let mut color = if has_rgb {
         let wv = w.unwrap_or(0.0);
         let av = a.unwrap_or(0.0);
         [
@@ -815,8 +880,18 @@ fn evaluate_one(
     if !has_intensity && (has_rgb || has_cmy) {
         intensity = 1.0;
     }
-    let (strobe_mul, strobe_boost) = eval_shutter_strobe(f, time_sec, dt, get_universe);
+    let (strobe_mul, mut strobe_boost) = eval_shutter_strobe(f, time_sec, dt, get_universe);
     intensity *= strobe_mul;
+    let is_halogen = f.fixture_type == FixtureType::Dimmer && !has_rgb && !has_cmy;
+    if let Some(tr) = tracker.as_deref_mut() {
+        let (vis_int, trans_boost) = tr.update_intensity(&f.id, intensity, dt, is_halogen);
+        intensity = vis_int;
+        strobe_boost = strobe_boost.max(trans_boost);
+        if is_halogen && intensity > 0.01 && intensity < 0.85 {
+            color[1] *= 0.78 + 0.22 * intensity;
+            color[2] *= 0.55 + 0.45 * intensity;
+        }
+    }
 
     // 3. Pan / Tilt et direction
     let pos = [f.position.x, f.position.y, f.position.z];
@@ -2152,5 +2227,115 @@ mod tests {
         });
         assert!((blinder[0].intensity - 1.0).abs() < 1e-5);
         assert!((blinder[0].strobe_boost - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn dimmer_pulse_effect_applies_led_transient_boost_and_halogen_inertia() {
+        let patch = Patch {
+            version: 1,
+            stage: Stage::default(),
+            scenery_count: 0,
+            scene_objects: Vec::new(),
+            scene_assets_count: 0,
+            scene_assets_hash: String::new(),
+            catalog: Vec::new(),
+            fixtures: vec![
+                Fixture {
+                    id: "led1".into(),
+                    channel: Some(1),
+                    unit: None,
+                    name: "LED Wash".into(),
+                    model: String::new(),
+                    fixture_type: FixtureType::LedPar,
+                    gdtf: None,
+                    mode: None,
+                    address: Some(DmxAddress { universe: 1, channel: 1 }),
+                    footprint: Some(4),
+                    position: Vec3::ZERO,
+                    focus_point: Vec3::ZERO,
+                    focus_point_uid: String::new(),
+                    orientation: Default::default(),
+                    beam_angle: 25.0,
+                    beam_angle_min: None,
+                    beam_angle_max: None,
+                    luminous_flux: Some(10000.0),
+                    beam_ratio: 1.0,
+                    beam_rotation: 0.0,
+                    shutters: Default::default(),
+                    static_gobo: String::new(),
+                    gel: String::new(),
+                    gel_color: String::new(),
+                    channels: vec![
+                        ch_simple("intensity", "Dimmer", 1, vec![]),
+                        ch_simple("red", "Red", 2, vec![]),
+                    ],
+                    virtual_patch: false,
+                    layer: String::new(),
+                    notes: String::new(),
+                },
+                Fixture {
+                    id: "hal1".into(),
+                    channel: Some(2),
+                    unit: None,
+                    name: "Halogen Par".into(),
+                    model: String::new(),
+                    fixture_type: FixtureType::Dimmer,
+                    gdtf: None,
+                    mode: None,
+                    address: Some(DmxAddress { universe: 1, channel: 5 }),
+                    footprint: Some(1),
+                    position: Vec3::ZERO,
+                    focus_point: Vec3::ZERO,
+                    focus_point_uid: String::new(),
+                    orientation: Default::default(),
+                    beam_angle: 25.0,
+                    beam_angle_min: None,
+                    beam_angle_max: None,
+                    luminous_flux: Some(10000.0),
+                    beam_ratio: 1.0,
+                    beam_rotation: 0.0,
+                    shutters: Default::default(),
+                    static_gobo: String::new(),
+                    gel: String::new(),
+                    gel_color: String::new(),
+                    channels: vec![ch_simple("intensity", "Dimmer", 5, vec![])],
+                    virtual_patch: false,
+                    layer: String::new(),
+                    notes: String::new(),
+                },
+            ],
+            pipes: Vec::new(),
+            draperies: Vec::new(),
+            focus_points: Vec::new(),
+            annotations: Vec::new(),
+            layers: Vec::new(),
+            underlay: None,
+        };
+        let mut frame = [0u8; DMX_CHANNELS];
+        frame[1] = 255;
+        let mut tracker = GoboPhaseTracker::default();
+
+        // Frame 0: dark
+        let _ = evaluate_fixtures_with_state(&patch, 0.0, Some(&mut tracker), |u| {
+            (u == 1).then_some(frame)
+        });
+        // Frame 1 (16.7ms later): sudden 0 -> 255 pulse
+        frame[0] = 255;
+        frame[4] = 255;
+        let res_on = evaluate_fixtures_with_state(&patch, 1.0 / 60.0, Some(&mut tracker), |u| {
+            (u == 1).then_some(frame)
+        });
+        assert!(res_on[0].strobe_boost > 1.3, "LED pulse should trigger transient HDR boost");
+        assert!((res_on[1].strobe_boost - 1.0).abs() < 1e-5, "Halogen has no HDR LED spike");
+        assert!(res_on[1].intensity < 0.75, "Halogen filament ramps gradually");
+
+        // Frame 2 (33.3ms): DMX drops back to 0 -> Halogen retains warm filament afterglow
+        frame[0] = 0;
+        frame[4] = 0;
+        let res_off = evaluate_fixtures_with_state(&patch, 2.0 / 60.0, Some(&mut tracker), |u| {
+            (u == 1).then_some(frame)
+        });
+        assert!(res_off[1].intensity > res_off[0].intensity);
+        assert!(res_off[1].color[2] < 0.85, "Halogen dims with warm red-shift");
     }
 }
