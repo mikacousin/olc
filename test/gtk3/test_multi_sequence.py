@@ -97,6 +97,18 @@ def test_gtk3_multi_sequence_fader_edit_vc_and_sequence_tab(
         seq_tab.seq_release_all_btn.emit("clicked")
         process_events()
         assert app_gui.core.playback_arbitrator.active_sequences() == []
+
+        # 4. _refresh_sequence_fader_labels updates strip & locked fader works on P2
+        fader.set_level(1.0)
+        fader.locked = True
+        process_events()
+        assert vc._refresh_sequence_fader_labels() is False
+        assert vc.fader_strips[0].value_text == "Q10"
+        app_gui.core.action_registry.execute("fader.set_page", 2)
+        process_events()
+        # Locked FaderSequence on Page 1 still responds to strip Pause/Go on Page 2
+        vc._on_fader_strip_button(0, 1)  # Pause (safe no-op when idle)
+        process_events()
     finally:
         app_gui.core.playback_arbitrator.clear()
         ls.main_playback.priority = PlaybackPriority.NORMAL

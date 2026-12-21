@@ -82,9 +82,24 @@ def _fader_visual_style(fader: Fader) -> tuple[tuple[float, float, float], bool,
     return (0.55, 0.55, 0.60), False, False
 
 
+def _is_sequence_paused(seq: typing.Any) -> bool:  # noqa: ANN401
+    """Return True if *seq* currently has a paused transition thread."""
+    if not getattr(seq, "on_go", False):
+        return False
+    thread = getattr(seq, "thread", None)
+    pause_ev = getattr(thread, "pause", None) if thread is not None else None
+    return pause_ev is not None and not pause_ev.is_set()
+
+
 def _format_fader_badges(fader: Fader) -> list[str]:
     """Return compact protection/mode badge strings for a fader strip."""
     badges: list[str] = []
+    if (
+        isinstance(fader, FaderSequence)
+        and fader.contents is not None
+        and _is_sequence_paused(fader.contents)
+    ):
+        badges.append("PAUSED")
     if getattr(fader, "solo_mode", False):
         badges.append("SOLO")
     if getattr(fader, "inhibitive", False):
@@ -1265,7 +1280,7 @@ class VirtualConsoleWindow(Gtk.Window):
         GLib.idle_add(self._refresh_sequence_fader_labels)
 
     def _refresh_sequence_fader_labels(self) -> bool:
-        if self.get_parent() is None:
+        if self.app.virtual_console is not self:
             return False
         fader_bank = self.app.core.lightshow.fader_bank
         for fader in fader_bank.iter_page_faders():
@@ -1286,8 +1301,11 @@ class VirtualConsoleWindow(Gtk.Window):
             seq = fader.contents
             arb = getattr(self.app.core, "playback_arbitrator", None)
             state = arb.get_state(seq.index) if arb is not None else None
+            paused = _is_sequence_paused(seq)
             if state is not None and state.active and state.cue_number is not None:
-                return f"Q{state.cue_number:g}"
+                return f"⏸Q{state.cue_number:g}" if paused else f"Q{state.cue_number:g}"
+            if paused:
+                return "⏸"
         if isinstance(fader, FaderEffectMaster):
             engine = getattr(self.app.core, "effects_engine", None)
             if fader.master_kind == "speed":
@@ -1404,7 +1422,7 @@ class VirtualConsoleWindow(Gtk.Window):
     def _on_fader_strip_button(self, index: int, slot: int) -> None:
         """Dispatch click on one of the contextual strip buttons under a fader."""
         fader_bank = self.app.core.lightshow.fader_bank
-        fader = fader_bank.faders[fader_bank.active_page].get(index + 1)
+        fader = fader_bank.get_fader(index + 1)
         if fader is None:
             return
         if isinstance(fader, FaderSequence) and fader.contents is not None:

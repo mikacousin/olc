@@ -391,3 +391,47 @@ def test_sequence_backward_with_intensity_only_in_device_values() -> None:
         assert app.backend.dmx.frame[0][29] == 0
     finally:
         app.stop()
+
+
+def test_sequence_go_at_zero_fader_level_and_go_back_returns_true() -> None:
+    """Go on a FaderSequence at 0% outputs 0 DMX; Go Back returns True."""
+    import time
+
+    app = _make_app()
+    assert app.backend is not None
+    try:
+        _patch_rgb(app, 1, 1)
+        ls = app.lightshow
+        ls.patch.update_numpy_cache_if_dirty()
+
+        seq2 = Sequence(2, text="SubSeq", lightshow=ls)
+        _populate_seq(
+            seq2,
+            [
+                (1.0, {1: 0.0}, {}),
+                (2.0, {1: 1.0}, {}),
+            ],
+        )
+        seq2.steps[1].time_in = 0.0
+        seq2.steps[2].time_in = 0.0
+        ls.sequences.append(seq2)
+        app.action_registry.execute("fader.assign", 1, 1, FaderType.SEQUENCE, 2)
+
+        # Go to Cue 1 (0%), then Cue 2 (100%) while fader is still at 0.0
+        assert app.action_registry.execute("sequence.go", 2) is True
+        time.sleep(0.05)
+        assert app.action_registry.execute("sequence.go", 2) is True
+        time.sleep(0.1)
+        st = app.playback_arbitrator.get_state(2)
+        assert st is not None
+        assert st.fader_level == 0.0
+        assert app.backend.dmx.frame[0][0] == 0
+
+        # Raise fader to 1.0 -> DMX goes to 255; Go Back -> True and returns to Cue 1
+        app.action_registry.execute("fader.set_level", 1, 1, 1.0)
+        assert app.backend.dmx.frame[0][0] == 255
+        assert app.action_registry.execute("sequence.go_back", 2) is True
+        time.sleep(0.15)
+        assert seq2.position == 1
+    finally:
+        app.stop()

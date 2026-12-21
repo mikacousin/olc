@@ -1068,6 +1068,22 @@ def _resolve_sequence(
     return lightshow.get_sequence(float(sequence_index))
 
 
+def _sync_sequence_fader_level(app: CoreApplication, seq: Sequence) -> None:
+    """Ensure PlaybackArbitrator has the linked FaderSequence's current level."""
+    arb = getattr(app, "playback_arbitrator", None)
+    fader_bank = getattr(app.lightshow, "fader_bank", None)
+    if arb is None or fader_bank is None:
+        return
+    levels: list[float] = []
+    for page_faders in getattr(fader_bank, "faders", {}).values():
+        for fader in page_faders.values():
+            contents = getattr(fader, "contents", None)
+            if isinstance(contents, Sequence) and contents.index == seq.index:
+                levels.append(float(fader.level))
+    if levels:
+        arb.set_fader_level(seq.index, max(levels))
+
+
 class SequenceGoAction(Action):
     """Trigger Go on a specific Sequence."""
 
@@ -1087,6 +1103,7 @@ class SequenceGoAction(Action):
         seq = _resolve_sequence(self.app.lightshow, self.sequence_index)
         if seq is None:
             return False
+        _sync_sequence_fader_level(self.app, seq)
         seq.do_go(None)
         return True
 
@@ -1110,6 +1127,7 @@ class SequenceGoBackAction(Action):
         seq = _resolve_sequence(self.app.lightshow, self.sequence_index)
         if seq is None:
             return False
+        _sync_sequence_fader_level(self.app, seq)
         return bool(seq.go_back(None, None))
 
 

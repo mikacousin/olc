@@ -784,7 +784,7 @@ class Sequence:
         self.on_go = True
         self.thread = ThreadGoBack(typing.cast(typing.Any, self))
         self.thread.start()
-        return False
+        return True
 
     def pause(self, _action: object, _param: None) -> None:
         """Toggle pause"""
