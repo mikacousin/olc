@@ -211,6 +211,7 @@ class PatchPart:  # pylint: disable=too-many-instance-attributes
     layer: str = ""
     notes: str = ""
     mvr_uuid: str = ""
+    placed: bool = False
 
     def __post_init__(self) -> None:
         self.part_number = max(2, int(self.part_number))
@@ -234,6 +235,7 @@ class PatchPart:  # pylint: disable=too-many-instance-attributes
         self.beam_ratio = max(1.0, min(4.0, float(self.beam_ratio)))
         self.beam_rotation = max(-180.0, min(180.0, float(self.beam_rotation)))
         self.shutters = normalize_shutters(self.shutters)
+        self.placed = bool(self.placed)
 
     def is_two_fer(self, parent_universe: int, parent_address: int) -> bool:
         """True if this part shares Part 1's DMX output (two-fer / doublette)."""
@@ -291,6 +293,8 @@ class PatchPart:  # pylint: disable=too-many-instance-attributes
             res["notes"] = self.notes
         if self.mvr_uuid:
             res["mvr_uuid"] = self.mvr_uuid
+        if self.placed:
+            res["placed"] = True
         return res
 
     @classmethod
@@ -318,6 +322,7 @@ class PatchPart:  # pylint: disable=too-many-instance-attributes
             layer=str(data.get("layer", "")),
             notes=str(data.get("notes", "")),
             mvr_uuid=str(data.get("mvr_uuid", "")),
+            placed=bool(data.get("placed", False)),
         )
 
 
@@ -355,6 +360,7 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
         layer: str = "",
         mvr_uuid: str = "",
         parts: Optional[list[PatchPart]] = None,
+        placed: bool = False,
     ) -> None:
         self.fixture_id = fixture_id
         self.label = label
@@ -406,6 +412,7 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
         self.swap_pan_tilt: bool = bool(swap_pan_tilt)
         self.layer: str = str(layer)
         self.mvr_uuid: str = str(mvr_uuid)
+        self.placed: bool = bool(placed)
         self.parts: list[PatchPart] = list(parts) if parts else []
         self._enabled = True
         self._locked = False
@@ -2055,6 +2062,8 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             result["focus_point_uid"] = self.focus_point_uid
         if self.mvr_uuid:
             result["mvr_uuid"] = self.mvr_uuid
+        if self.placed:
+            result["placed"] = True
         if self.parts:
             result["parts"] = [p.to_dict() for p in self.parts]
         return result
@@ -2130,6 +2139,7 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             swap_pan_tilt=bool(data.get("swap_pan_tilt", False)),
             layer=str(data.get("layer", "")),
             mvr_uuid=str(data.get("mvr_uuid", "")),
+            placed=bool(data.get("placed", False)),
         )
         device._enabled = bool(data.get("enabled", True))
         device._locked = bool(data.get("locked", False))

@@ -445,3 +445,44 @@ def test_viz_scene_update_drag_restores_initial_position_on_undo() -> None:
 
     app.history.redo()
     assert app.lightshow.scene_objects[0].position == [5.0, 2.0, 0.0]
+
+
+def test_device_placed_flag_round_trip_and_set_3d() -> None:
+    """Verify placed flag defaults to False, auto-sets on set_3d, and supports undo."""
+    from olc.devices.device import PatchPart
+
+    dev = LightingDevice(
+        fixture_id=10,
+        label="Wash",
+        fixture_type=FixtureType.MOVING_HEAD,
+        channels=[Channel(ChannelType.INTENSITY, 1, 1)],
+    )
+    assert dev.placed is False
+    part = PatchPart(part_number=2)
+    assert part.placed is False
+    part.placed = True
+    assert PatchPart.from_dict(part.to_dict()).placed is True
+
+    app = CoreApplication(SimpleNamespace())
+    app.lightshow.patch.patch_empty()
+    app.lightshow.patch.restore_device(dev)
+
+    snap0 = json.loads(build_snapshot([dev], version=1))
+    assert snap0["devices"][0]["placed"] is False
+
+    app.action_registry.execute("device.set_3d", 10, position=(1.0, 2.0, 5.0))
+    assert dev.placed is True
+    assert dev.position == (1.0, 2.0, 5.0)
+    snap1 = json.loads(build_snapshot([dev], version=2))
+    assert snap1["devices"][0]["placed"] is True
+
+    app.history.undo()
+    assert dev.placed is False
+
+    app.history.redo()
+    assert dev.placed is True
+
+    app.action_registry.execute("device.set_3d", 10, placed=False)
+    assert dev.placed is False
+    app.history.undo()
+    assert dev.placed is True

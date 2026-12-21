@@ -365,6 +365,9 @@ class ParsedData:
         if "position" in meta:
             p = meta["position"]
             dev_obj.position = (float(p[0]), float(p[1]), float(p[2]))
+            dev_obj.placed = bool(meta.get("placed", True))
+        elif "placed" in meta:
+            dev_obj.placed = bool(meta["placed"])
         if "orientation" in meta:
             o = meta["orientation"]
             dev_obj.orientation = (float(o[0]), float(o[1]), float(o[2]))

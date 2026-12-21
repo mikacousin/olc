@@ -630,7 +630,7 @@ class AsciiWriter(WriteFile):
                 for line in dev.notes.splitlines():
                     if line.strip():
                         self.stream.write(bytes(f"   $$Notes {line}\n", "utf8"))
-            if tuple(dev.position) != (0.0, 0.0, 4.0):
+            if dev.placed:
                 px, py, pz = dev.position
                 self.stream.write(
                     bytes(

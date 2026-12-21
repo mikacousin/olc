@@ -407,6 +407,9 @@ pub fn uncovered_auto_pipes(patch: &Patch) -> Vec<DetectedPipe> {
         .fixtures
         .iter()
         .filter(|f| {
+            if !f.placed {
+                return false;
+            }
             let pos = [f.position.x, f.position.y, f.position.z];
             !patch
                 .pipes
@@ -424,7 +427,8 @@ pub fn fixtures_on_detected_pipe(patch: &Patch, pipe: &DetectedPipe) -> Vec<Stri
         .fixtures
         .iter()
         .filter(|f| {
-            f.position.z > 1.0
+            f.placed
+                && f.position.z > 1.0
                 && (f.position.y - pipe.y).abs() <= 0.25
                 && (f.position.z - pipe.z).abs() <= 0.35
                 && f.position.x >= pipe.x_min - 0.1

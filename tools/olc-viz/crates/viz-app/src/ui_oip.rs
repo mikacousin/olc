@@ -2768,6 +2768,25 @@ impl VizApp {
                     (Some(ch), None) => ui.strong(format!("Object Info #{ch}")),
                     (None, _) => ui.strong("Object Info (Plan only)"),
                 };
+                if f.channel.is_some() {
+                    if !f.placed {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(245, 190, 80),
+                                "Not placed in 3D",
+                            );
+                            if ui.small_button("Place in Scene").clicked() {
+                                self.send_fixture_placed(&f, true, Some([0.0, 0.0, 5.0]));
+                            }
+                        });
+                    } else if ui
+                        .small_button("Remove from 3D")
+                        .on_hover_text("Hide from 3D/2D scene without unpatching")
+                        .clicked()
+                    {
+                        self.send_fixture_placed(&f, false, None);
+                    }
+                }
                 let mut pos = [f.position.x, f.position.y, f.position.z];
                 let mut yaw = f.orientation.yaw;
                 let mut beam_angle = f.beam_angle;

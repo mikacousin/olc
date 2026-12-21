@@ -793,6 +793,7 @@ pub fn evaluate_fixtures_with_state(
     patch
         .fixtures
         .iter()
+        .filter(|f| f.placed)
         .map(|f| evaluate_one(f, time_sec, dt, tracker.as_deref_mut(), &get_universe))
         .collect()
 }
@@ -1172,6 +1173,7 @@ mod tests {
                     },
                 ],
                 virtual_patch: false,
+                placed: true,
                 layer: String::new(),
                 notes: String::new(),
             }],
@@ -1263,6 +1265,7 @@ mod tests {
             gel_color: String::new(),
             channels: chans,
             virtual_patch: false,
+            placed: true,
             layer: String::new(),
             notes: String::new(),
         });
@@ -1397,6 +1400,7 @@ mod tests {
                     ch_simple("gobo_wheel", "Gobo2WheelIndex", 5, vec![]),
                 ],
                 virtual_patch: false,
+                placed: true,
                 layer: String::new(),
                 notes: String::new(),
             }],
@@ -1484,6 +1488,7 @@ mod tests {
                     ch_simple("generic", "beam_fx_index/speed", 6, vec![]),
                 ],
                 virtual_patch: false,
+                placed: true,
                 layer: String::new(),
                 notes: String::new(),
             }],
@@ -1531,6 +1536,7 @@ mod tests {
             gel_color: gel_color.into(),
             channels: vec![ch_simple("intensity", "intens", ch as u16, vec![])],
             virtual_patch: false,
+            placed: true,
             layer: String::new(),
             notes: String::new(),
         };
@@ -1599,6 +1605,7 @@ mod tests {
             gel_color: String::new(),
             channels: vec![ch_simple("intensity", "intens", ch as u16, vec![])],
             virtual_patch: false,
+            placed: true,
             layer: String::new(),
             notes: String::new(),
         };
@@ -1711,6 +1718,7 @@ mod tests {
                     pos_fine,
                 ],
                 virtual_patch: false,
+                placed: true,
                 layer: String::new(),
                 notes: String::new(),
             }],
@@ -1837,6 +1845,7 @@ mod tests {
                 ch_simple("strobe", "Shutter", 2, strobe_ranges.clone()),
             ],
             virtual_patch: false,
+            placed: true,
             layer: String::new(),
             notes: String::new(),
         };
@@ -1960,6 +1969,7 @@ mod tests {
                     },
                 ],
                 virtual_patch: false,
+                placed: true,
                 layer: String::new(),
                 notes: String::new(),
             }],
@@ -2037,6 +2047,7 @@ mod tests {
                         },
                     ],
                     virtual_patch: false,
+                    placed: true,
                 layer: String::new(),
                 notes: String::new(),
                 },
@@ -2084,6 +2095,7 @@ mod tests {
                         },
                     ],
                     virtual_patch: false,
+                    placed: true,
                 layer: String::new(),
                 notes: String::new(),
                 },
@@ -2187,6 +2199,7 @@ mod tests {
                     },
                 ],
                 virtual_patch: false,
+                placed: true,
                 layer: String::new(),
                 notes: String::new(),
             }],
@@ -2270,6 +2283,7 @@ mod tests {
                         ch_simple("red", "Red", 2, vec![]),
                     ],
                     virtual_patch: false,
+                    placed: true,
                     layer: String::new(),
                     notes: String::new(),
                 },
@@ -2300,6 +2314,7 @@ mod tests {
                     gel_color: String::new(),
                     channels: vec![ch_simple("intensity", "Dimmer", 5, vec![])],
                     virtual_patch: false,
+                    placed: true,
                     layer: String::new(),
                     notes: String::new(),
                 },

@@ -1150,6 +1150,9 @@ fn draw_plan_sheet<C: VectorCanvas>(
         PlanProjection::Side => (-half_d, half_d, 0.0, 8.0),
     };
     for f in &patch.fixtures {
+        if !f.placed {
+            continue;
+        }
         let uv = opts.projection.project([f.position.x, f.position.y, f.position.z]);
         min_u = min_u.min(uv[0] - 0.8);
         max_u = max_u.max(uv[0] + 0.8);
@@ -1192,7 +1195,7 @@ fn draw_plan_sheet<C: VectorCanvas>(
     let mut printable_fixtures: Vec<&Fixture> = patch
         .fixtures
         .iter()
-        .filter(|f| layer_is_printable(f.effective_layer()))
+        .filter(|f| f.placed && layer_is_printable(f.effective_layer()))
         .collect();
     printable_fixtures.sort_by_key(|f| layer_order_of(f.effective_layer()));
 
@@ -2454,7 +2457,7 @@ fn draw_gel_cut_list_pages(patch: &Patch, opts: &ExportOptions) -> Vec<PdfPageCa
     let printable_fixtures: Vec<&Fixture> = patch
         .fixtures
         .iter()
-        .filter(|f| layer_is_printable(f.effective_layer()))
+        .filter(|f| f.placed && layer_is_printable(f.effective_layer()))
         .collect();
     let rows = viz_core::gels::build_gel_cut_list_by_fixture(
         printable_fixtures
@@ -3030,6 +3033,7 @@ mod tests {
                     gel_color: "#88bbff".into(),
                     channels: Vec::new(),
                     virtual_patch: false,
+                    placed: true,
                     layer: String::new(),
                     notes: String::new(),
                 },
@@ -3060,6 +3064,7 @@ mod tests {
                     gel_color: String::new(),
                     channels: Vec::new(),
                     virtual_patch: false,
+                    placed: true,
                     layer: String::new(),
                     notes: String::new(),
                 },
@@ -3769,5 +3774,54 @@ mod tests {
         let pipes_group = &svg_cerce[pipes_start..pipes_start + pipes_end];
         // Only the cerce label contains Z=7.0m (no extra auto-pipe label)
         assert_eq!(pipes_group.matches("Z=7.0m").count(), 1);
+    }
+
+    #[test]
+    fn unplaced_fixtures_are_excluded_from_2d_export() {
+        let mut p = Patch::default();
+        let mut unplaced = Fixture {
+            id: "olc:1".into(),
+            channel: Some(1),
+            unit: None,
+            name: "HiddenUnplaced".into(),
+            model: "Dimmer".into(),
+            fixture_type: viz_core::FixtureType::Dimmer,
+            gdtf: None,
+            mode: None,
+            address: None,
+            footprint: None,
+            position: viz_core::Vec3::new(0.0, 0.0, 4.0),
+            focus_point: viz_core::Vec3::new(0.0, 0.0, 0.0),
+            focus_point_uid: String::new(),
+            orientation: viz_core::Orientation::default(),
+            beam_angle: 25.0,
+            beam_angle_min: None,
+            beam_angle_max: None,
+            luminous_flux: None,
+            beam_ratio: 1.0,
+            beam_rotation: 0.0,
+            shutters: viz_core::Shutters::default(),
+            static_gobo: String::new(),
+            gel: String::new(),
+            gel_color: String::new(),
+            channels: Vec::new(),
+            virtual_patch: false,
+            placed: false,
+            layer: String::new(),
+            notes: String::new(),
+        };
+        let mut placed = unplaced.clone();
+        placed.id = "olc:2".into();
+        placed.channel = Some(2);
+        placed.name = "VisiblePlaced".into();
+        placed.placed = true;
+        placed.position = viz_core::Vec3::new(1.0, 0.0, 5.0);
+        unplaced.placed = false;
+        p.fixtures.push(unplaced);
+        p.fixtures.push(placed);
+
+        let svg = render_plan_svg(&p, &[], &ExportOptions::default());
+        assert!(!svg.contains("HiddenUnplaced"));
+        assert!(svg.contains("VisiblePlaced"));
     }
 }

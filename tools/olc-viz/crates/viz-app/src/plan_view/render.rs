@@ -1048,7 +1048,9 @@ pub(super) fn draw_plan_canvas(
         }
     }
 
-    let mut fixture_draw_order: Vec<usize> = (0..patch.fixtures.len()).collect();
+    let mut fixture_draw_order: Vec<usize> = (0..patch.fixtures.len())
+        .filter(|&i| patch.fixtures[i].placed)
+        .collect();
     fixture_draw_order.sort_by_key(|&i| {
         layer_order
             .get(patch.fixtures[i].effective_layer())

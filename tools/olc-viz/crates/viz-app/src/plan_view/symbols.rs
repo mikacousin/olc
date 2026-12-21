@@ -799,6 +799,9 @@ pub(super) fn build_fixture_svg_strokes_gpu(
     let proj_idx = proj_cache_idx(proj);
     let plot_only_col = egui::Color32::from_rgb(50, 145, 165);
     for f in &patch.fixtures {
+        if !f.placed {
+            continue;
+        }
         if selected_fixtures.iter().any(|id| id == &f.id) {
             continue;
         }

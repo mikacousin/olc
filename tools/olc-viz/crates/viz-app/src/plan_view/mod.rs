@@ -1171,6 +1171,7 @@ mod tests {
             gel_color: String::new(),
             channels: Vec::new(),
             virtual_patch: false,
+            placed: true,
             layer: String::new(),
             notes: String::new(),
         }

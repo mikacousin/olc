@@ -1317,7 +1317,7 @@ class Esf3dParser:
             )
 
             # 3D position & orientation from tree[5][66] or working.a3d fallback
-            position = (0.0, 0.0, 0.0)
+            position = (0.0, 0.0, 4.0)
             orientation = (0.0, 0.0, 0.0)
             has_transform = False
             if len(item) > 66 and isinstance(item[66], list) and len(item[66]) >= 8:
@@ -1375,6 +1375,7 @@ class Esf3dParser:
                         c_obj.universe = 0
                         c_obj.address = 0
                 dev.position = position
+                dev.placed = has_transform
                 dev.orientation = orientation
                 dev.focus_point = focus_point
                 if beam_angle is not None:
@@ -1427,6 +1428,7 @@ class Esf3dParser:
                 meta: dict[str, Any] = {}
                 if has_transform:
                     meta["position"] = position
+                    meta["placed"] = True
                     meta["orientation"] = orientation
                     meta["focus_point"] = focus_point
                 if beam_angle is not None:
@@ -1469,6 +1471,7 @@ class Esf3dParser:
                         )
                     ],
                     position=position,
+                    placed=has_transform,
                     orientation=orientation,
                     focus_point=focus_point,
                     beam_angle=beam_angle if beam_angle is not None else 25.0,

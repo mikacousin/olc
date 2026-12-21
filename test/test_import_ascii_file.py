@@ -3238,3 +3238,47 @@ def test_ascii_effect_stop_mask_keeps_non_intensity_effect_running() -> None:
     }
     refs_all = parser._build_effect_refs(store_all, running, scales)
     assert refs_all[1] == [{"stop": True}]
+
+
+def test_ascii_import_export_placed_flag(tmp_path: Path) -> None:
+    """ASCII import marks placed=True only on $$Position; export honors it."""
+    from olc.core.app import CoreApplication
+    from olc.devices.device import FixtureType, LightingDevice
+    from olc.files.ascii.writer import AsciiWriter
+    from olc.files.file_type import FileType
+    from olc.files.import_file import ImportFile
+
+    ascii_text = (
+        "IDENT 3:0\n"
+        "PATCH 1 1<1@HFF 2<2@HFF\n"
+        "$Patch 1 1 1 1\n"
+        "   $$Text Ch1 Unplaced\n"
+        "$Patch 2 1 2 1\n"
+        "   $$Text Ch2 Placed\n"
+        "   $$Position 1.5 -2.0 6.0\n"
+        "ENDDATA\n"
+    )
+    ascii_path = tmp_path / "placed_test.asc"
+    ascii_path.write_text(ascii_text, encoding="utf-8")
+
+    app = CoreApplication(MagicMock())
+    imp = ImportFile(app.lightshow, str(ascii_path), FileType.ASCII)
+    p = AsciiParser(imp, 0.0)
+    p.contents = ascii_text
+    p.parse()
+    assert p.data["patch_meta"][2]["placed"] is True
+    assert "placed" not in p.data["patch_meta"].get(1, {})
+
+    out_path = tmp_path / "out.asc"
+    dev1 = LightingDevice(1, "Unplaced", FixtureType.DIMMER, placed=False)
+    dev2 = LightingDevice(
+        2, "Placed", FixtureType.DIMMER, position=(1.5, -2.0, 6.0), placed=True
+    )
+    app.lightshow.patch.patch_empty()
+    app.lightshow.patch.restore_device(dev1)
+    app.lightshow.patch.restore_device(dev2)
+    writer = AsciiWriter(out_path, app.lightshow)
+    writer.write()
+    exported = out_path.read_text(encoding="utf-8")
+    assert exported.count("$$Position") == 1
+    assert "$$Position 1.5 -2 6" in exported

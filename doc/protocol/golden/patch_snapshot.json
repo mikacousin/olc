@@ -1,10 +1,290 @@
 {
+  "version": 42,
+  "stage": {
+    "width": 14.0,
+    "depth": 10.0,
+    "color": "#1c1d22",
+    "grid_spacing": 1.0,
+    "fog_density": 0.45,
+    "enabled": true,
+    "user_origin": [
+      0.0,
+      0.0
+    ]
+  },
+  "devices": [
+    {
+      "id": 101,
+      "label": "Face Jardin",
+      "manufacturer": "Robe",
+      "model": "Robin 600",
+      "mode": "Mode 1",
+      "gdtf": "Robe@Robin600",
+      "fixture_type": "moving_head",
+      "universe": 1,
+      "address": 1,
+      "footprint": 4,
+      "position": [
+        -2.5,
+        -3.0,
+        6.0
+      ],
+      "placed": false,
+      "focus_point": [
+        1.0,
+        2.0,
+        1.6
+      ],
+      "orientation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "beam_angle": 22.0,
+      "beam_ratio": 1.25,
+      "beam_rotation": 15.0,
+      "static_gobo": "builtin:dots",
+      "gel": "L201",
+      "gel_color": "#7eb2ff",
+      "channels": [
+        {
+          "type": "intensity",
+          "universe": 1,
+          "address": 1,
+          "label": "Dimmer"
+        },
+        {
+          "type": "pan",
+          "universe": 1,
+          "address": 2,
+          "label": "Pan",
+          "physical_min": -270.0,
+          "physical_max": 270.0
+        },
+        {
+          "type": "tilt",
+          "universe": 1,
+          "address": 3,
+          "label": "Tilt",
+          "physical_min": -135.0,
+          "physical_max": 135.0
+        },
+        {
+          "type": "gobo_wheel",
+          "universe": 1,
+          "address": 4,
+          "label": "Gobo 1",
+          "ranges": [
+            {
+              "label": "Open",
+              "min": 0,
+              "max": 15,
+              "gobo_id": "builtin:open"
+            },
+            {
+              "label": "Breakup",
+              "min": 16,
+              "max": 47,
+              "gobo_id": "custom:breakup1"
+            }
+          ]
+        }
+      ],
+      "beam_angle_min": 10.0,
+      "beam_angle_max": 45.0,
+      "layer": "custom_lx",
+      "focus_point_uid": "fp_1"
+    },
+    {
+      "id": 201,
+      "label": "Touring Dimmer",
+      "manufacturer": "Generic",
+      "model": "Dimmer",
+      "mode": "",
+      "gdtf": "",
+      "fixture_type": "dimmer",
+      "universe": 60001,
+      "address": 1,
+      "footprint": 1,
+      "position": [
+        0.0,
+        -2.0,
+        5.5
+      ],
+      "placed": false,
+      "focus_point": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "orientation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "beam_angle": 25.0,
+      "beam_ratio": 1.0,
+      "beam_rotation": 0.0,
+      "static_gobo": "",
+      "gel": "",
+      "gel_color": "",
+      "channels": [
+        {
+          "type": "intensity",
+          "universe": 60001,
+          "address": 1,
+          "label": "intensity"
+        }
+      ],
+      "virtual_patch": true
+    }
+  ],
+  "scenery_count": 1,
+  "plot_fixtures": [
+    {
+      "uid": "pf_1",
+      "label": "Decoupe 1",
+      "manufacturer": "ETC",
+      "model": "Source Four 26",
+      "mode": "1ch",
+      "gdtf": "",
+      "fixture_type": "dimmer",
+      "position": [
+        2.0,
+        -3.5,
+        6.0
+      ],
+      "focus_point": [
+        1.0,
+        2.0,
+        1.6
+      ],
+      "orientation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "beam_angle": 26.0,
+      "beam_ratio": 1.0,
+      "beam_rotation": 0.0,
+      "gel": "R02",
+      "gel_color": "#ffd2c1",
+      "static_gobo": "",
+      "layer": "custom_lx",
+      "focus_point_uid": "fp_1"
+    }
+  ],
+  "lighting_pipes": [
+    {
+      "uid": "pipe_1",
+      "name": "LX 1",
+      "x_min": -5.0,
+      "x_max": 5.0,
+      "y": -2.0,
+      "z": 6.5,
+      "diameter": 0.05,
+      "z2": 7.0,
+      "layer": "rigging"
+    }
+  ],
+  "draperies": [
+    {
+      "uid": "dr_leg",
+      "name": "Pendrillon C",
+      "kind": "leg",
+      "x1": -5.0,
+      "y1": 0.0,
+      "x2": -3.0,
+      "y2": 0.0,
+      "z_top": 7.0,
+      "height": 7.0,
+      "pleated": true,
+      "pleat_depth": 0.12,
+      "opening": 0.0,
+      "color": "#141418",
+      "opacity": 1.0
+    },
+    {
+      "uid": "dr_border",
+      "name": "Frise 1",
+      "kind": "border",
+      "x1": -6.0,
+      "y1": 1.0,
+      "x2": 6.0,
+      "y2": 1.0,
+      "z_top": 7.5,
+      "height": 1.5,
+      "pleated": true,
+      "pleat_depth": 0.12,
+      "opening": 0.0,
+      "color": "#141418",
+      "opacity": 1.0
+    },
+    {
+      "uid": "dr_curtain",
+      "name": "Rideau",
+      "kind": "curtain",
+      "x1": -6.0,
+      "y1": -4.0,
+      "x2": 6.0,
+      "y2": -4.0,
+      "z_top": 7.5,
+      "height": 7.5,
+      "pleated": true,
+      "pleat_depth": 0.12,
+      "opening": 0.25,
+      "color": "#141418",
+      "opacity": 1.0
+    },
+    {
+      "uid": "dr_cyc",
+      "name": "Cyclo",
+      "kind": "cyc",
+      "x1": -6.0,
+      "y1": 5.0,
+      "x2": 6.0,
+      "y2": 5.0,
+      "z_top": 7.0,
+      "height": 7.0,
+      "pleated": false,
+      "pleat_depth": 0.12,
+      "opening": 0.0,
+      "color": "#e8e8ec",
+      "opacity": 1.0
+    },
+    {
+      "uid": "dr_scrim",
+      "name": "Tulle",
+      "kind": "scrim",
+      "x1": -6.0,
+      "y1": 3.0,
+      "x2": 6.0,
+      "y2": 3.0,
+      "z_top": 7.0,
+      "height": 7.0,
+      "pleated": true,
+      "pleat_depth": 0.12,
+      "opening": 0.0,
+      "color": "#141418",
+      "opacity": 0.45
+    }
+  ],
+  "focus_points": [
+    {
+      "uid": "fp_1",
+      "name": "A1",
+      "x": 1.0,
+      "y": 2.0,
+      "z": 1.6,
+      "radius": 0.4,
+      "color": "#ffb84d",
+      "layer": "focus_points"
+    }
+  ],
   "annotations": [
     {
-      "color": "#f0c040",
+      "uid": "ann_01",
       "kind": "dim_linear",
-      "layer": "annotations",
-      "offset": 0.8,
       "points": [
         [
           0.0,
@@ -15,14 +295,14 @@
           0.0
         ]
       ],
+      "offset": 0.8,
       "projection": "top",
-      "uid": "ann_01"
+      "layer": "annotations",
+      "color": "#f0c040"
     },
     {
-      "color": "#f0c040",
+      "uid": "ann_02",
       "kind": "dim_aligned",
-      "layer": "annotations",
-      "offset": 0.5,
       "points": [
         [
           0.0,
@@ -33,14 +313,14 @@
           2.0
         ]
       ],
+      "offset": 0.5,
       "projection": "top",
-      "uid": "ann_02"
+      "layer": "annotations",
+      "color": "#f0c040"
     },
     {
-      "color": "#f0c040",
+      "uid": "ann_03",
       "kind": "dim_chain",
-      "layer": "annotations",
-      "offset": 0.6,
       "points": [
         [
           0.0,
@@ -55,14 +335,14 @@
           0.0
         ]
       ],
+      "offset": 0.6,
       "projection": "top",
-      "uid": "ann_03"
+      "layer": "annotations",
+      "color": "#f0c040"
     },
     {
-      "color": "#f0c040",
+      "uid": "ann_04",
       "kind": "dim_baseline",
-      "layer": "annotations",
-      "offset": 0.6,
       "points": [
         [
           0.0,
@@ -77,14 +357,14 @@
           0.0
         ]
       ],
+      "offset": 0.6,
       "projection": "top",
-      "uid": "ann_04"
+      "layer": "annotations",
+      "color": "#f0c040"
     },
     {
-      "color": "#f0c040",
+      "uid": "ann_05",
       "kind": "dim_angular",
-      "layer": "annotations",
-      "offset": 1.2,
       "points": [
         [
           0.0,
@@ -99,15 +379,14 @@
           2.0
         ]
       ],
+      "offset": 1.2,
       "projection": "top",
-      "uid": "ann_05"
+      "layer": "annotations",
+      "color": "#f0c040"
     },
     {
-      "color": "#f0c040",
-      "diameter": true,
+      "uid": "ann_06",
       "kind": "dim_radial",
-      "layer": "annotations",
-      "offset": 0.0,
       "points": [
         [
           0.0,
@@ -118,29 +397,30 @@
           0.0
         ]
       ],
+      "offset": 0.0,
       "projection": "top",
-      "uid": "ann_06"
+      "layer": "annotations",
+      "diameter": true,
+      "color": "#f0c040"
     },
     {
-      "color": "#f0c040",
-      "elevation_z": 6.5,
+      "uid": "ann_07",
       "kind": "dim_elevation",
-      "layer": "annotations",
-      "offset": 0.0,
       "points": [
         [
           1.0,
           -2.0
         ]
       ],
+      "offset": 0.0,
       "projection": "top",
-      "uid": "ann_07"
+      "layer": "annotations",
+      "elevation_z": 6.5,
+      "color": "#f0c040"
     },
     {
-      "color": "#f0c040",
+      "uid": "ann_08",
       "kind": "center_line",
-      "layer": "annotations",
-      "offset": 0.0,
       "points": [
         [
           0.0,
@@ -151,15 +431,15 @@
           5.0
         ]
       ],
+      "offset": 0.0,
       "projection": "top",
+      "layer": "annotations",
       "text": "CL",
-      "uid": "ann_08"
+      "color": "#f0c040"
     },
     {
-      "color": "#f0c040",
+      "uid": "ann_09",
       "kind": "plaster_line",
-      "layer": "annotations",
-      "offset": 0.0,
       "points": [
         [
           -6.0,
@@ -170,15 +450,15 @@
           -4.0
         ]
       ],
+      "offset": 0.0,
       "projection": "top",
+      "layer": "annotations",
       "text": "PL",
-      "uid": "ann_09"
+      "color": "#f0c040"
     },
     {
-      "color": "#f0c040",
+      "uid": "ann_10",
       "kind": "ref_marker",
-      "layer": "annotations",
-      "offset": 0.0,
       "points": [
         [
           0.0,
@@ -189,15 +469,15 @@
           0.0
         ]
       ],
+      "offset": 0.0,
       "projection": "top",
+      "layer": "annotations",
       "text": "A",
-      "uid": "ann_10"
+      "color": "#f0c040"
     },
     {
-      "color": "#f0c040",
+      "uid": "ann_11",
       "kind": "callout",
-      "layer": "annotations",
-      "offset": 0.0,
       "points": [
         [
           1.0,
@@ -208,357 +488,79 @@
           2.5
         ]
       ],
+      "offset": 0.0,
       "projection": "top",
+      "layer": "annotations",
       "text": "Check trim",
-      "uid": "ann_11"
+      "color": "#f0c040"
     },
     {
-      "color": "#f0c040",
+      "uid": "ann_12",
       "kind": "note",
-      "layer": "annotations",
-      "offset": 0.0,
       "points": [
         [
           -3.0,
           3.0
         ]
       ],
+      "offset": 0.0,
       "projection": "top",
+      "layer": "annotations",
       "text": "Stage Left",
-      "uid": "ann_12"
-    }
-  ],
-  "catalog": [
-    {
-      "beam_angle": 22.0,
-      "beam_angle_max": 45.0,
-      "beam_angle_min": 10.0,
-      "beam_ratio": 1.25,
-      "fixture_type": "moving_head",
-      "gdtf": "Robe@Robin600",
-      "manufacturer": "Robe",
-      "mode": "Mode 1",
-      "model": "Robin 600"
-    }
-  ],
-  "devices": [
-    {
-      "address": 1,
-      "beam_angle": 22.0,
-      "beam_angle_max": 45.0,
-      "beam_angle_min": 10.0,
-      "beam_ratio": 1.25,
-      "beam_rotation": 15.0,
-      "channels": [
-        {
-          "address": 1,
-          "label": "Dimmer",
-          "type": "intensity",
-          "universe": 1
-        },
-        {
-          "address": 2,
-          "label": "Pan",
-          "physical_max": 270.0,
-          "physical_min": -270.0,
-          "type": "pan",
-          "universe": 1
-        },
-        {
-          "address": 3,
-          "label": "Tilt",
-          "physical_max": 135.0,
-          "physical_min": -135.0,
-          "type": "tilt",
-          "universe": 1
-        },
-        {
-          "address": 4,
-          "label": "Gobo 1",
-          "ranges": [
-            {
-              "gobo_id": "builtin:open",
-              "label": "Open",
-              "max": 15,
-              "min": 0
-            },
-            {
-              "gobo_id": "custom:breakup1",
-              "label": "Breakup",
-              "max": 47,
-              "min": 16
-            }
-          ],
-          "type": "gobo_wheel",
-          "universe": 1
-        }
-      ],
-      "fixture_type": "moving_head",
-      "focus_point": [
-        1.0,
-        2.0,
-        1.6
-      ],
-      "focus_point_uid": "fp_1",
-      "footprint": 4,
-      "gdtf": "Robe@Robin600",
-      "gel": "L201",
-      "gel_color": "#7eb2ff",
-      "id": 101,
-      "label": "Face Jardin",
-      "layer": "custom_lx",
-      "manufacturer": "Robe",
-      "mode": "Mode 1",
-      "model": "Robin 600",
-      "orientation": [
-        0.0,
-        0.0,
-        0.0
-      ],
-      "position": [
-        -2.5,
-        -3.0,
-        6.0
-      ],
-      "static_gobo": "builtin:dots",
-      "universe": 1
-    },
-    {
-      "address": 1,
-      "beam_angle": 25.0,
-      "beam_ratio": 1.0,
-      "beam_rotation": 0.0,
-      "channels": [
-        {
-          "address": 1,
-          "label": "intensity",
-          "type": "intensity",
-          "universe": 60001
-        }
-      ],
-      "fixture_type": "dimmer",
-      "focus_point": [
-        0.0,
-        0.0,
-        0.0
-      ],
-      "footprint": 1,
-      "gdtf": "",
-      "gel": "",
-      "gel_color": "",
-      "id": 201,
-      "label": "Touring Dimmer",
-      "manufacturer": "Generic",
-      "mode": "",
-      "model": "Dimmer",
-      "orientation": [
-        0.0,
-        0.0,
-        0.0
-      ],
-      "position": [
-        0.0,
-        -2.0,
-        5.5
-      ],
-      "static_gobo": "",
-      "universe": 60001,
-      "virtual_patch": true
-    }
-  ],
-  "draperies": [
-    {
-      "color": "#141418",
-      "height": 7.0,
-      "kind": "leg",
-      "name": "Pendrillon C",
-      "opacity": 1.0,
-      "opening": 0.0,
-      "pleat_depth": 0.12,
-      "pleated": true,
-      "uid": "dr_leg",
-      "x1": -5.0,
-      "x2": -3.0,
-      "y1": 0.0,
-      "y2": 0.0,
-      "z_top": 7.0
-    },
-    {
-      "color": "#141418",
-      "height": 1.5,
-      "kind": "border",
-      "name": "Frise 1",
-      "opacity": 1.0,
-      "opening": 0.0,
-      "pleat_depth": 0.12,
-      "pleated": true,
-      "uid": "dr_border",
-      "x1": -6.0,
-      "x2": 6.0,
-      "y1": 1.0,
-      "y2": 1.0,
-      "z_top": 7.5
-    },
-    {
-      "color": "#141418",
-      "height": 7.5,
-      "kind": "curtain",
-      "name": "Rideau",
-      "opacity": 1.0,
-      "opening": 0.25,
-      "pleat_depth": 0.12,
-      "pleated": true,
-      "uid": "dr_curtain",
-      "x1": -6.0,
-      "x2": 6.0,
-      "y1": -4.0,
-      "y2": -4.0,
-      "z_top": 7.5
-    },
-    {
-      "color": "#e8e8ec",
-      "height": 7.0,
-      "kind": "cyc",
-      "name": "Cyclo",
-      "opacity": 1.0,
-      "opening": 0.0,
-      "pleat_depth": 0.12,
-      "pleated": false,
-      "uid": "dr_cyc",
-      "x1": -6.0,
-      "x2": 6.0,
-      "y1": 5.0,
-      "y2": 5.0,
-      "z_top": 7.0
-    },
-    {
-      "color": "#141418",
-      "height": 7.0,
-      "kind": "scrim",
-      "name": "Tulle",
-      "opacity": 0.45,
-      "opening": 0.0,
-      "pleat_depth": 0.12,
-      "pleated": true,
-      "uid": "dr_scrim",
-      "x1": -6.0,
-      "x2": 6.0,
-      "y1": 3.0,
-      "y2": 3.0,
-      "z_top": 7.0
-    }
-  ],
-  "focus_points": [
-    {
-      "color": "#ffb84d",
-      "layer": "focus_points",
-      "name": "A1",
-      "radius": 0.4,
-      "uid": "fp_1",
-      "x": 1.0,
-      "y": 2.0,
-      "z": 1.6
+      "color": "#f0c040"
     }
   ],
   "layers": [
     {
-      "builtin": true,
       "id": "lighting",
-      "locked": false,
       "name": "Lighting",
+      "visibility": "visible",
+      "locked": false,
+      "printable": true,
       "opacity": 1.0,
       "order": 10,
-      "printable": true,
-      "visibility": "visible"
+      "builtin": true
     },
     {
-      "builtin": false,
-      "default_z": 6.5,
       "id": "custom_lx",
-      "locked": false,
       "name": "Custom LX",
+      "visibility": "visible",
+      "locked": false,
+      "printable": true,
       "opacity": 0.85,
       "order": 20,
-      "printable": true,
-      "visibility": "visible"
+      "builtin": false,
+      "default_z": 6.5
     }
   ],
-  "lighting_pipes": [
-    {
-      "diameter": 0.05,
-      "layer": "rigging",
-      "name": "LX 1",
-      "uid": "pipe_1",
-      "x_max": 5.0,
-      "x_min": -5.0,
-      "y": -2.0,
-      "z": 6.5,
-      "z2": 7.0
-    }
-  ],
-  "plot_fixtures": [
-    {
-      "beam_angle": 26.0,
-      "beam_ratio": 1.0,
-      "beam_rotation": 0.0,
-      "fixture_type": "dimmer",
-      "focus_point": [
-        1.0,
-        2.0,
-        1.6
-      ],
-      "focus_point_uid": "fp_1",
-      "gdtf": "",
-      "gel": "R02",
-      "gel_color": "#ffd2c1",
-      "label": "Decoupe 1",
-      "layer": "custom_lx",
-      "manufacturer": "ETC",
-      "mode": "1ch",
-      "model": "Source Four 26",
-      "orientation": [
-        0.0,
-        0.0,
-        0.0
-      ],
-      "position": [
-        2.0,
-        -3.5,
-        6.0
-      ],
-      "static_gobo": "",
-      "uid": "pf_1"
-    }
-  ],
-  "scenery_count": 1,
-  "stage": {
-    "color": "#1c1d22",
-    "depth": 10.0,
-    "enabled": true,
-    "fog_density": 0.45,
-    "grid_spacing": 1.0,
-    "user_origin": [
-      0.0,
-      0.0
-    ],
-    "width": 14.0
-  },
   "underlay": {
+    "path": "/tmp/theatre.pdf",
+    "page": 1,
     "dpi": 200,
-    "grayscale": true,
-    "hidden_dxf_layers": [
-      "GRID"
-    ],
-    "invert": false,
     "origin": [
       0.5,
       -0.25
     ],
-    "page": 1,
-    "path": "/tmp/theatre.pdf",
-    "rotation_deg": 2.5,
     "scale_x": 0.01,
-    "scale_y": 0.01
+    "scale_y": 0.01,
+    "rotation_deg": 2.5,
+    "invert": false,
+    "grayscale": true,
+    "hidden_dxf_layers": [
+      "GRID"
+    ]
   },
-  "version": 42
+  "catalog": [
+    {
+      "manufacturer": "Robe",
+      "model": "Robin 600",
+      "mode": "Mode 1",
+      "fixture_type": "moving_head",
+      "beam_angle": 22.0,
+      "beam_ratio": 1.25,
+      "gdtf": "Robe@Robin600",
+      "beam_angle_min": 10.0,
+      "beam_angle_max": 45.0
+    }
+  ]
 }

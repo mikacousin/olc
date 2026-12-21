@@ -2286,6 +2286,7 @@ def parse_mvr_archive(
                 gel_color=rf.gel_color,
                 layer=rf.layer_id,
                 mvr_uuid=rf.uuid,
+                placed=True,
             )
             devices_dict[eff_fid] = dev.to_dict()
             if rf.function:
@@ -2328,6 +2329,7 @@ def parse_mvr_archive(
                 gel_color=rf.gel_color,
                 layer=rf.layer_id,
                 mvr_uuid=rf.uuid,
+                placed=True,
             )
             parts_list.append(part_obj.to_dict())
         else:
@@ -2625,6 +2627,7 @@ def _merge_mvr_by_uuid(
         if existing is not None:
             matched_dev_ids.add(existing.fixture_id)
             existing.position = incoming.position
+            existing.placed = True
             existing.focus_point = incoming.focus_point
             if incoming.focus_point_uid:
                 existing.focus_point_uid = incoming.focus_point_uid

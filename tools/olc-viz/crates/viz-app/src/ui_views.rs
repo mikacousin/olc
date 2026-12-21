@@ -884,8 +884,41 @@ impl VizApp {
                 }
             }
         }
+        // Floating banner when all fixtures are unplaced in 3D
+        self.show_unplaced_banner(ui, rect, &patch);
         // Interactive 3D ViewCube overlay (top-right corner)
         viewcube::show_viewcube(ui, rect, &mut self.camera, &mut self.camera_transition);
+    }
+
+    pub(crate) fn show_unplaced_banner(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        patch: &viz_core::Patch,
+    ) {
+        if patch.fixtures.is_empty() || patch.fixtures.iter().any(|f| f.placed) {
+            return;
+        }
+        let count = patch.fixtures.iter().filter(|f| f.channel.is_some()).count();
+        if count == 0 {
+            return;
+        }
+        let pos = egui::pos2(rect.center().x - 170.0, rect.top() + 10.0);
+        egui::Area::new(ui.make_persistent_id("unplaced_fixtures_banner"))
+            .fixed_pos(pos)
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(egui::Color32::from_rgba_unmultiplied(32, 36, 44, 230))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{count} fixtures not placed in 3D"));
+                            if ui.small_button("Auto-layout Grid").clicked() {
+                                self.auto_layout_unplaced_fixtures(patch, &[]);
+                            }
+                        });
+                    });
+            });
     }
 
     pub(crate) fn plan_2d(&mut self, ui: &mut egui::Ui) {
@@ -1736,6 +1769,7 @@ impl VizApp {
                 }
             }
         }
+        self.show_unplaced_banner(ui, ui.max_rect(), &patch);
     }
 
     pub(crate) fn set_user_origin(&mut self, origin: [f32; 2], commit: bool) {

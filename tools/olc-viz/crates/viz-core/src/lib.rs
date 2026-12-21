@@ -412,6 +412,8 @@ pub struct Fixture {
     pub channels: Vec<DmxChannel>,
     #[serde(default)]
     pub virtual_patch: bool,
+    #[serde(default = "default_true")]
+    pub placed: bool,
     #[serde(default)]
     pub layer: String,
     #[serde(default)]
@@ -943,6 +945,7 @@ impl CatalogEntry {
             gel_color: String::new(),
             channels: Vec::new(),
             virtual_patch: false,
+            placed: true,
             layer: String::new(),
             notes: String::new(),
         }
@@ -3139,6 +3142,7 @@ mod tests {
             gel_color: String::new(),
             channels: Vec::new(),
             virtual_patch: false,
+            placed: true,
             layer: String::new(),
             notes: String::new(),
         };

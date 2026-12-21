@@ -157,13 +157,13 @@ pub fn show_plan_2d(
     let interactive_fixtures: Vec<Fixture> = patch
         .fixtures
         .iter()
-        .filter(|f| get_layer_state(f.effective_layer()).interactive)
+        .filter(|f| f.placed && get_layer_state(f.effective_layer()).interactive)
         .cloned()
         .collect();
     let snappable_fixtures: Vec<Fixture> = patch
         .fixtures
         .iter()
-        .filter(|f| get_layer_state(f.effective_layer()).snappable)
+        .filter(|f| f.placed && get_layer_state(f.effective_layer()).snappable)
         .cloned()
         .collect();
     let interactive_pipes: Vec<viz_core::LightingPipe> = patch

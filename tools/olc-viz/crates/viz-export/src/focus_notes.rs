@@ -188,6 +188,9 @@ pub fn collect_focus_notes(patch: &Patch, opts: &FocusNotesOptions) -> Vec<Focus
 
     let mut rows: Vec<FocusNoteRow> = Vec::new();
     for f in &patch.fixtures {
+        if !f.placed {
+            continue;
+        }
         if !opts.include_plot_only && f.channel.is_none() {
             continue;
         }
@@ -1514,6 +1517,7 @@ mod tests {
                     gel_color: "#88bbff".into(),
                     channels: Vec::new(),
                     virtual_patch: false,
+                    placed: true,
                     layer: String::new(),
                     notes: "Soft edge, cut proscenium, \"warm\" key".into(),
                 },
@@ -1544,6 +1548,7 @@ mod tests {
                     gel_color: "#ffd9a0".into(),
                     channels: Vec::new(),
                     virtual_patch: false,
+                    placed: true,
                     layer: String::new(),
                     notes: String::new(),
                 },

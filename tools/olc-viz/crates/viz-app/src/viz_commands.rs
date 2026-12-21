@@ -111,6 +111,7 @@ impl VizApp {
                 gel: None,
                 layer: None,
                 notes: None,
+                placed: None,
                 commit: true,
             })
         } else if let Some(uid) = f.plot_uid() {
@@ -200,6 +201,7 @@ impl VizApp {
                 gel: None,
                 layer: None,
                 notes: None,
+                placed: None,
                 commit,
             })
         } else if let Some(uid) = f.plot_uid() {
@@ -398,6 +400,7 @@ impl VizApp {
                         layer: None,
 
                         notes: None,
+                        placed: None,
                         commit,
                     },
                     commit,
@@ -460,6 +463,7 @@ impl VizApp {
                     layer: None,
 
                     notes: None,
+                    placed: None,
                     commit,
                 },
                 commit,
@@ -518,6 +522,7 @@ impl VizApp {
                 gel: Some(gel),
                 layer: None,
                 notes: None,
+                placed: None,
                 commit: true,
             })
         } else if let Some(uid) = f.plot_uid() {
@@ -572,6 +577,7 @@ impl VizApp {
                 gel: None,
                 layer: Some(layer),
                 notes: None,
+                placed: None,
                 commit: true,
             })
         } else if let Some(uid) = f.plot_uid() {
@@ -628,6 +634,7 @@ impl VizApp {
                 gel: None,
                 layer: None,
                 notes: Some(notes),
+                placed: None,
                 commit: true,
             });
         } else if let Some(uid) = f.plot_uid() {
@@ -725,6 +732,125 @@ impl VizApp {
         } else {
             Some(id.to_string())
         }
+    }
+
+    pub(crate) fn send_fixture_placed(
+        &mut self,
+        f: &viz_core::Fixture,
+        placed: bool,
+        position: Option<[f32; 3]>,
+    ) {
+        self.source.apply_fixture_edit_local(
+            &f.id,
+            viz_source::FixtureLocalEdit {
+                position,
+                placed: Some(placed),
+                ..Default::default()
+            },
+        );
+        if let Some(ch) = f.channel {
+            self.source.send_command(VizCommand::Set3D {
+                device_id: ch,
+                part: f.patch_part(),
+                position,
+                focus_point: None,
+                focus_point_uid: None,
+                orientation: None,
+                beam_angle: None,
+                beam_ratio: None,
+                beam_rotation: None,
+                shutters: None,
+                gel: None,
+                layer: None,
+                notes: None,
+                placed: Some(placed),
+                commit: true,
+            });
+        }
+    }
+
+    pub(crate) fn auto_layout_unplaced_fixtures(
+        &mut self,
+        patch: &viz_core::Patch,
+        target_ids: &[String],
+    ) {
+        let mut targets: Vec<&viz_core::Fixture> = if !target_ids.is_empty() {
+            patch
+                .fixtures
+                .iter()
+                .filter(|f| !f.placed && f.channel.is_some() && target_ids.contains(&f.id))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if targets.is_empty() {
+            targets = patch
+                .fixtures
+                .iter()
+                .filter(|f| !f.placed && f.channel.is_some())
+                .collect();
+        }
+        if targets.is_empty() {
+            return;
+        }
+
+        let sel_pipe = self
+            .selected_pipe_uid
+            .as_deref()
+            .and_then(|uid| patch.pipes.iter().find(|p| p.uid == uid));
+        let count = targets.len();
+        let mut cmds: Vec<VizCommand> = Vec::with_capacity(count);
+        let mut local_updates: Vec<(String, [f32; 3])> = Vec::with_capacity(count);
+
+        for (i, f) in targets.iter().enumerate() {
+            let pos = if let Some(pipe) = sel_pipe {
+                let t = if count <= 1 {
+                    0.5
+                } else {
+                    i as f32 / (count - 1) as f32
+                };
+                let y1 = pipe.y;
+                let y2 = pipe.y2.unwrap_or(pipe.y);
+                let z1 = pipe.z;
+                let z2 = pipe.z2.unwrap_or(pipe.z);
+                [
+                    pipe.x_min + (pipe.x_max - pipe.x_min) * t,
+                    y1 + (y2 - y1) * t,
+                    z1 + (z2 - z1) * t,
+                ]
+            } else {
+                let cols = count.min(10);
+                let rows = count.div_ceil(10);
+                let col = i % 10;
+                let row = i / 10;
+                let spacing = 0.6_f32;
+                let x = (col as f32 - (cols as f32 - 1.0) * 0.5) * spacing;
+                let y = ((rows as f32 - 1.0) * 0.5 - row as f32) * spacing;
+                [x, y, 5.0]
+            };
+            local_updates.push((f.id.clone(), pos));
+            if let Some(ch) = f.channel {
+                cmds.push(VizCommand::Set3D {
+                    device_id: ch,
+                    part: f.patch_part(),
+                    position: Some(pos),
+                    focus_point: None,
+                    focus_point_uid: None,
+                    orientation: None,
+                    beam_angle: None,
+                    beam_ratio: None,
+                    beam_rotation: None,
+                    shutters: None,
+                    gel: None,
+                    layer: None,
+                    notes: None,
+                    placed: Some(true),
+                    commit: true,
+                });
+            }
+        }
+        self.source.apply_fixture_positions_local(&local_updates);
+        self.send_batch("Auto-layout fixtures", cmds);
     }
 
     pub(crate) fn duplicate_fixture_as_plot(&mut self, f: &viz_core::Fixture) {

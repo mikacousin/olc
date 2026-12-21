@@ -68,6 +68,13 @@ enum NavTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavFixtureFilter {
+    All,
+    Placed,
+    Unplaced,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ToolSet {
     Lighting,
     Rigging,
@@ -370,6 +377,7 @@ struct VizApp {
     show_oip_panel: bool,
     active_tool_set: ToolSet,
     nav_tab: NavTab,
+    nav_fixture_filter: NavFixtureFilter,
     nav_filter: String,
     scene_nav_filter: String,
     selected_layer_id: String,
@@ -487,6 +495,7 @@ impl VizApp {
             show_oip_panel: true,
             active_tool_set: ToolSet::Lighting,
             nav_tab: NavTab::Fixtures,
+            nav_fixture_filter: NavFixtureFilter::All,
             nav_filter: String::new(),
             scene_nav_filter: String::new(),
             selected_layer_id: viz_core::LAYER_LIGHTING.to_string(),

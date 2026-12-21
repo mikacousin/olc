@@ -1518,6 +1518,7 @@ class AsciiParser(ReadFile):
                 except ValueError:
                     return
                 target["position"] = [pos[0], pos[1], pos[2]]
+                target["placed"] = True
                 if "orientation" in target:
                     o = target["orientation"]
                     target["focus_point"] = list(

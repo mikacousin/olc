@@ -111,6 +111,40 @@ impl VizApp {
                     );
                     ui.separator();
                 }
+                let unplaced_count = patch.fixtures.iter().filter(|f| !f.placed).count();
+                if unplaced_count == 0 && self.nav_fixture_filter != NavFixtureFilter::All {
+                    self.nav_fixture_filter = NavFixtureFilter::All;
+                }
+                if unplaced_count > 0 {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(
+                            &mut self.nav_fixture_filter,
+                            NavFixtureFilter::All,
+                            "All",
+                        );
+                        ui.selectable_value(
+                            &mut self.nav_fixture_filter,
+                            NavFixtureFilter::Placed,
+                            "Placed",
+                        );
+                        ui.selectable_value(
+                            &mut self.nav_fixture_filter,
+                            NavFixtureFilter::Unplaced,
+                            format!("Unplaced ({unplaced_count})"),
+                        );
+                    });
+                    if ui
+                        .small_button("Auto-layout Grid")
+                        .on_hover_text(
+                            "Place selected (or all) unplaced fixtures in a 0.6 m grid at Z = 5 m",
+                        )
+                        .clicked()
+                    {
+                        let sel = self.selected_fixtures.clone();
+                        self.auto_layout_unplaced_fixtures(&patch, &sel);
+                    }
+                    ui.add_space(2.0);
+                }
                 let q = self.nav_filter.trim().to_ascii_lowercase();
                 let (shift_held, cmd_held) =
                     ui.input(|i| (i.modifiers.shift, i.modifiers.command));
@@ -121,15 +155,31 @@ impl VizApp {
                             ui.label("No fixtures");
                         }
                         for (row_idx, f) in patch.fixtures.iter().enumerate() {
-                            let text = match f.channel {
+                            match self.nav_fixture_filter {
+                                NavFixtureFilter::All => {}
+                                NavFixtureFilter::Placed if !f.placed => continue,
+                                NavFixtureFilter::Unplaced if f.placed => continue,
+                                _ => {}
+                            }
+                            let base_text = match f.channel {
                                 Some(ch) => format!("#{ch} {}", f.name),
                                 None => format!("[Plan] {}", f.name),
+                            };
+                            let text = if f.placed {
+                                base_text
+                            } else {
+                                format!("{base_text} [unplaced]")
                             };
                             if !q.is_empty() && !text.to_ascii_lowercase().contains(&q) {
                                 continue;
                             }
                             let selected = self.selected_fixtures.iter().any(|id| id == &f.id);
-                            if ui.selectable_label(selected, text).clicked() {
+                            let rich = if f.placed {
+                                egui::RichText::new(text)
+                            } else {
+                                egui::RichText::new(text).weak()
+                            };
+                            if ui.selectable_label(selected, rich).clicked() {
                                 self.selected_pipe_uid = None;
                                 if shift_held {
                                     let anchor_idx = self

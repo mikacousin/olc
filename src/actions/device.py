@@ -1281,6 +1281,7 @@ class DeviceSet3DAction(Action):
         beam_rotation: float | None = None,
         shutters: dict[str, typing.Any] | None = None,
         has_shutters: bool = False,
+        placed: bool | None = None,
         commit: bool = True,
     ) -> None:
         """Configure device ID and 3D attributes to update."""
@@ -1319,6 +1320,10 @@ class DeviceSet3DAction(Action):
             )
         if has_shutters or shutters is not None:
             self._updates["shutters"] = normalize_shutters(shutters)
+        if placed is not None:
+            self._updates["placed"] = bool(placed)
+        elif position is not None:
+            self._updates["placed"] = True
 
     def _apply_state(
         self, state: dict[str, typing.Any], *, mark_modified: bool = True
@@ -1334,6 +1339,7 @@ class DeviceSet3DAction(Action):
         dev.beam_ratio = state["beam_ratio"]
         dev.beam_rotation = state["beam_rotation"]
         dev.shutters = state["shutters"]
+        dev.placed = bool(state.get("placed", dev.placed))
         if mark_modified:
             self.app.lightshow.set_modified()
         if hasattr(self.app, "publish_patch"):
@@ -1355,6 +1361,7 @@ class DeviceSet3DAction(Action):
             "beam_ratio": dev.beam_ratio,
             "beam_rotation": dev.beam_rotation,
             "shutters": dev.shutters,
+            "placed": dev.placed,
         }
         self._new_state = {**self._old_state, **self._updates}
         self._apply_state(self._new_state, mark_modified=self.commit)

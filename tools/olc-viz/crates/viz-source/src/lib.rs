@@ -57,6 +57,8 @@ pub enum VizCommand {
         layer: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         notes: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        placed: Option<bool>,
         commit: bool,
     },
     SetStage {
@@ -540,6 +542,7 @@ pub struct FixtureLocalEdit {
     pub shutters: Option<viz_core::Shutters>,
     pub gel: Option<String>,
     pub notes: Option<String>,
+    pub placed: Option<bool>,
 }
 
 #[derive(Default)]
@@ -553,6 +556,7 @@ struct PendingFixtureOverlay {
     shutters: Option<(viz_core::Shutters, Instant)>,
     gel: Option<(String, Instant)>,
     notes: Option<(String, Instant)>,
+    placed: Option<(bool, Instant)>,
 }
 
 fn vec3_close(a: viz_core::Vec3, b: [f32; 3]) -> bool {
@@ -651,6 +655,13 @@ impl PendingFixtureOverlay {
                 f.notes = n.clone();
             }
         }
+        if let Some((pl, ts)) = self.placed {
+            if now.duration_since(ts) > OPTIMISTIC_GRACE || f.placed == pl {
+                self.placed = None;
+            } else {
+                f.placed = pl;
+            }
+        }
         self.position.is_some()
             || self.focus_point.is_some()
             || self.orientation.is_some()
@@ -660,6 +671,7 @@ impl PendingFixtureOverlay {
             || self.shutters.is_some()
             || self.gel.is_some()
             || self.notes.is_some()
+            || self.placed.is_some()
     }
 }
 
@@ -764,6 +776,14 @@ impl SharedState {
                 if let Some(pos) = edit.position {
                     f.position = viz_core::Vec3::new(pos[0], pos[1], pos[2]);
                     ov.position = Some((pos, now));
+                    if edit.placed.is_none() {
+                        f.placed = true;
+                        ov.placed = Some((true, now));
+                    }
+                }
+                if let Some(pl) = edit.placed {
+                    f.placed = pl;
+                    ov.placed = Some((pl, now));
                 }
                 if let Some(fp) = edit.focus_point {
                     f.focus_point = viz_core::Vec3::new(fp[0], fp[1], fp[2]);
@@ -824,8 +844,10 @@ impl SharedState {
             for (fid, pos) in updates {
                 if let Some(f) = next.fixtures.iter_mut().find(|f| &f.id == fid) {
                     f.position = viz_core::Vec3::new(pos[0], pos[1], pos[2]);
+                    f.placed = true;
                     let ov = s.optimistic_edits.entry(fid.clone()).or_default();
                     ov.position = Some((*pos, now));
+                    ov.placed = Some((true, now));
                 }
             }
             s.patch = Arc::new(next);
@@ -1311,6 +1333,7 @@ impl SharedState {
                     gel: String::new(),
                     gel_color: String::new(),
                     virtual_patch: false,
+                    placed: true,
                     layer: String::new(),
                     notes: String::new(),
                 },
@@ -1348,6 +1371,7 @@ impl SharedState {
                         DmxChannel { channel_type: "tilt".into(), universe: 1, address: 12, physical_min: Some(0.0), physical_max: Some(75.0), ..Default::default() },
                     ],
                     virtual_patch: false,
+                    placed: true,
                     layer: String::new(),
                     notes: String::new(),
                 },
@@ -1383,6 +1407,7 @@ impl SharedState {
                         DmxChannel { channel_type: "blue".into(), universe: 1, address: 16, ..Default::default() },
                     ],
                     virtual_patch: false,
+                    placed: true,
                     layer: String::new(),
                     notes: String::new(),
                 },
@@ -1413,6 +1438,7 @@ impl SharedState {
                     gel_color: String::new(),
                     channels: vec![DmxChannel { channel_type: "intensity".into(), universe: 1, address: 17, ..Default::default() }],
                     virtual_patch: false,
+                    placed: true,
                     layer: String::new(),
                     notes: String::new(),
                 },
@@ -1737,6 +1763,8 @@ pub mod zmq {
         channels: Vec<DmxChannel>,
         #[serde(default)]
         virtual_patch: bool,
+        #[serde(default = "default_true_wire")]
+        placed: bool,
         #[serde(default)]
         layer: String,
         #[serde(default)]
@@ -1755,6 +1783,10 @@ pub mod zmq {
 
     fn default_beam_ratio() -> f32 {
         1.0
+    }
+
+    fn default_true_wire() -> bool {
+        true
     }
 
     fn non_empty(s: String) -> Option<String> {
@@ -1815,6 +1847,7 @@ pub mod zmq {
                     gel_color: d.gel_color,
                     channels: d.channels,
                     virtual_patch: d.virtual_patch,
+                    placed: d.placed,
                     layer: d.layer,
                     notes: d.notes,
                 }
@@ -1861,6 +1894,7 @@ pub mod zmq {
                 gel_color: pf.gel_color,
                 channels: Vec::new(),
                 virtual_patch: false,
+                placed: true,
                 layer: pf.layer,
                 notes: pf.notes,
             });
@@ -2856,6 +2890,7 @@ pub mod zmq {
                 gel: None,
                 layer: None,
                 notes: None,
+                placed: None,
                 commit: true,
             };
             let json = serde_json::to_string(&cmd).expect("serialize");
@@ -3281,6 +3316,7 @@ pub mod zmq {
                 gel: None,
                 layer: None,
                 notes: None,
+                placed: None,
                 commit: true,
             };
             let v: serde_json::Value = serde_json::to_value(&cmd).unwrap();
@@ -3366,6 +3402,52 @@ pub mod zmq {
             let dv: serde_json::Value = serde_json::to_value(&d_cmd).unwrap();
             assert_eq!(dv["cmd"], "delete_scene_object");
             assert_eq!(dv["uid"], "u1");
+        }
+
+        #[test]
+        fn placed_flag_deserializes_and_optimistic_edit_updates_it() {
+            let json_bytes = br#"{
+                "version": 1,
+                "devices": [
+                    {
+                        "id": 1,
+                        "label": "Unplaced",
+                        "fixture_type": "dimmer",
+                        "universe": 1,
+                        "address": 1,
+                        "footprint": 1,
+                        "position": [0.0, 0.0, 4.0],
+                        "placed": false
+                    },
+                    {
+                        "id": 2,
+                        "label": "Placed",
+                        "fixture_type": "dimmer",
+                        "universe": 1,
+                        "address": 2,
+                        "footprint": 1,
+                        "position": [1.0, 2.0, 5.0],
+                        "placed": true
+                    }
+                ]
+            }"#;
+            let patch = parse_patch(json_bytes).expect("parse_patch");
+            assert_eq!(patch.fixtures.len(), 2);
+            assert!(!patch.fixtures[0].placed);
+            assert!(patch.fixtures[1].placed);
+
+            let state = SharedState::new();
+            state.set_patch(patch);
+            state.apply_fixture_edit_local(
+                "olc:1",
+                FixtureLocalEdit {
+                    position: Some([2.0, 3.0, 5.0]),
+                    ..Default::default()
+                },
+            );
+            let updated = state.patch();
+            assert!(updated.fixtures[0].placed);
+            assert_eq!(updated.fixtures[0].position.x, 2.0);
         }
     }
 }

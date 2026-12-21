@@ -163,6 +163,7 @@ fn golden_viz_commands_match_rust_serialization_exactly() {
             gel: Some("L201".into()),
             layer: Some("custom_lx".into()),
             notes: None,
+            placed: None,
             commit: true,
         },
         VizCommand::SetStage {

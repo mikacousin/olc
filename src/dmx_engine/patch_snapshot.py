@@ -215,6 +215,7 @@ def _device_row(
         "address": address,
         "footprint": footprint,
         "position": _vec3_list(getattr(device, "position", None), (0.0, 0.0, 4.0)),
+        "placed": bool(getattr(device, "placed", False)),
         "focus_point": _vec3_list(
             getattr(device, "focus_point", None), (0.0, 0.0, 0.0)
         ),
@@ -301,6 +302,7 @@ def _device_part_row(
         "address": address,
         "footprint": footprint,
         "position": _vec3_list(getattr(part, "position", None), (0.0, 0.0, 4.0)),
+        "placed": bool(getattr(part, "placed", False)),
         "focus_point": _vec3_list(getattr(part, "focus_point", None), (0.0, 0.0, 0.0)),
         "orientation": _vec3_list(getattr(part, "orientation", None), (0.0, 0.0, 0.0)),
         "beam_angle": float(getattr(part, "beam_angle", device.beam_angle)),

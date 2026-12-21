@@ -229,6 +229,8 @@ class VizCommandHandler:
             if "shutters" in payload:
                 kwargs_3d["shutters"] = payload["shutters"]
                 kwargs_3d["has_shutters"] = True
+            if "placed" in payload and payload["placed"] is not None:
+                kwargs_3d["placed"] = bool(payload["placed"])
             has_gel = "gel" in payload and payload["gel"] is not None
             new_gel = str(payload["gel"]).strip() if has_gel else ""
             has_layer = "layer" in payload and payload["layer"] is not None
@@ -265,6 +267,8 @@ class VizCommandHandler:
                         for k, v in kwargs_3d.items()
                         if k not in ("commit", "has_shutters")
                     }
+                    if "position" in part_updates and "placed" not in part_updates:
+                        part_updates["placed"] = True
                     if has_gel:
                         from olc.devices.color_pick.gels import (  # pylint: disable=import-outside-toplevel
                             resolve_gel_hex,
