@@ -19,6 +19,11 @@
 
 ![Virtual console](pictures/virtual_console.png)
 
+### 3D Visualizer & 2D CAD Plot (`olc-viz`)
+
+![olc-viz 3D Stage](pictures/olc_viz_3d.png)
+![olc-viz 2D Plan](pictures/olc_viz_2d.png)
+
 ## Key Features
 
 - **Multi-Protocol 44 Hz DMX Engine (`CoreEngine`)**:

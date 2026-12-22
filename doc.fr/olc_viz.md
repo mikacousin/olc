@@ -12,6 +12,8 @@
 
 ## Vue Scène 3D
 
+![olc-viz Scène 3D](../pictures/olc_viz_3d.png)
+
 - **Pipeline HDR linéaire (`Rgba16Float`) + ACES Filmic** avec bloom Kawase à 4 niveaux et réglage d'exposition.
 - **Faisceaux volumétriques par ray-marching** (`Off` / `Simple` / `Med` / `High`) avec *god rays*, diffusion de phase Henyey-Greenstein et suréchantillonnage bilatéral sensible à la profondeur.
 - **Jusqu'à 128 projecteurs actifs et 64 *shadow maps* en cache** pour l'occlusion sur les décors et draperies.
@@ -24,6 +26,8 @@
 - **Navigation** : `ViewCube` orthographique/isométrique, sélection 3D des projecteurs, perches et draperies, et sélecteur de calque actif dans la barre supérieure.
 
 ## Éditeur de Plan CAD 2D
+
+![olc-viz Plan 2D](../pictures/olc_viz_2d.png)
 
 - **Jeux d'outils & Raccourcis** :
   - **Basic** : `V` Sélection/Déplacement, `M` Règle, `T` Cotations/Annotations (12 types de cotes, axes CL/PL/Ref et bulles), Pan/Zoom.

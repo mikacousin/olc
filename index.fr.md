@@ -19,6 +19,11 @@
 
 ![Console virtuelle](pictures/virtual_console.png)
 
+### Visualiseur 3D & Plan de feu CAD 2D (`olc-viz`)
+
+![olc-viz Scène 3D](pictures/olc_viz_3d.png)
+![olc-viz Plan 2D](pictures/olc_viz_2d.png)
+
 ## Fonctionnalités principales
 
 - **Moteur DMX multi-protocole 44 Hz (`CoreEngine`)** :

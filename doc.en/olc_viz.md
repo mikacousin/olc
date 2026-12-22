@@ -12,6 +12,8 @@
 
 ## 3D Stage Viewport
 
+![olc-viz 3D Stage](../pictures/olc_viz_3d.png)
+
 - **Linear HDR (`Rgba16Float`) + ACES Filmic tone mapping** with 4-level Kawase bloom and exposure controls.
 - **Ray-marched volumetric beams** (`Off` / `Simple` / `Med` / `High`) with god rays, Henyey-Greenstein phase scattering, and depth-aware bilateral upsampling.
 - **Up to 128 active lights & 64 cached shadow maps** for opaque scenery and draperies.
@@ -24,6 +26,8 @@
 - **Navigation**: `ViewCube` orthographic/isometric snaps, 3D picking for fixtures, pipes, and draperies, and active layer selector in the top header.
 
 ## 2D CAD Plan View
+
+![olc-viz 2D Plan](../pictures/olc_viz_2d.png)
 
 - **Tool Sets & Shortcuts**:
   - **Basic**: `V` Select/Move, `M` Ruler, `T` Annotate/Dimensions (12 dimension/axis/callout types), Pan/Zoom.
