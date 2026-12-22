@@ -6,8 +6,6 @@
 
 **Open Lighting Console (`olc`)** is an Open Source Linux lighting console built for theater, live performance, and architectural experimentation. It combines a 44 Hz headless `CoreEngine`, an ETC Eos-inspired command line, multi-parameter intelligent fixture control, parametric and step-based effects, a GTK3 graphical interface, and the decoupled `olc-viz` 3D visualizer / 2D CAD plot editor.
 
-> [!NOTE]
-> The documentation has been completely updated in both languages:
 > - **[Read the English User Manual](doc.en/index.md)**
 > - **[Lire le manuel utilisateur en français](doc.fr/index.md)**
 
