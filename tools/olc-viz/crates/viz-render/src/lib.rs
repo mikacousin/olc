@@ -429,7 +429,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let sh = u_shutters[i];
             if (cone > 0.001 && z_proj > 0.05 && (sh.p0.w + sh.p1.w + sh.p2.w + sh.p3.w) > 0.5) {
                 let right0 = l.right_gobo.xyz;
-                let up0 = cross(l.dir_cos_outer.xyz, right0);
+                let up0 = cross(right0, l.dir_cos_outer.xyz);
                 let cos_o = clamp(l.dir_cos_outer.w, 0.05, 0.999);
                 let tan_x = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
                 let tan_y = tan_x * beam_ratio;
@@ -681,7 +681,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
             let sh = u_shutters[i];
             if (cone > 0.001 && z_proj > 0.05 && (sh.p0.w + sh.p1.w + sh.p2.w + sh.p3.w) > 0.5) {
                 let right0 = l.right_gobo.xyz;
-                let up0 = cross(l.dir_cos_outer.xyz, right0);
+                let up0 = cross(right0, l.dir_cos_outer.xyz);
                 let cos_o = clamp(l.dir_cos_outer.w, 0.05, 0.999);
                 let tan_x = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
                 let tan_y = tan_x * beam_ratio;
@@ -1244,7 +1244,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let tan_x = tan_o;
             let tan_y = tan_x * beam_ratio;
             let su = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
-            let sv = dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
+            let sv = -dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
             if (sh.p0.w > 0.5) {
                 let f0 = select(0.025, 0.22, sh.p0.w > 1.5);
                 cone = cone * smoothstep(-f0, f0, sh.p0.z - (su * sh.p0.x + sv * sh.p0.y));

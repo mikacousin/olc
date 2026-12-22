@@ -2393,11 +2393,22 @@ impl VizApp {
                                 sh_changed = true;
                                 sh_commit = true;
                             }
+                            ui.selectable_value(&mut self.oip_shutter_physical_handles, false, "Beam")
+                                .on_hover_text("Edit projected beam edges directly (WYSIWYG)");
+                            ui.selectable_value(
+                                &mut self.oip_shutter_physical_handles,
+                                true,
+                                "Handles",
+                            )
+                            .on_hover_text(
+                                "Edit physical shutter handles (inverted 180° by lens)",
+                            );
                         });
                         let (sc, scom) = show_shutter_pad(
                             ui,
                             &mut self.batch_shutters,
                             self.oip_shutter_blade,
+                            self.oip_shutter_physical_handles,
                         );
                         if sc {
                             sh_changed = true;
@@ -2410,7 +2421,12 @@ impl VizApp {
                                 ui.selectable_value(&mut self.oip_shutter_blade, i, lbl);
                             }
                         });
-                        let bi = self.oip_shutter_blade.min(3);
+                        let bi_raw = self.oip_shutter_blade.min(3);
+                        let bi = if self.oip_shutter_physical_handles {
+                            (bi_raw + 2) % 4
+                        } else {
+                            bi_raw
+                        };
                         let mut ins_pct = self.batch_shutters.blades[bi][0] * 100.0;
                         ui.horizontal(|ui| {
                             ui.label("In:");
@@ -3468,7 +3484,7 @@ impl VizApp {
                                     }
                                 });
                                 let (sc, scom) =
-                                    show_shutter_pad(ui, &mut shutters, self.oip_shutter_blade);
+                                    show_shutter_pad(ui, &mut shutters, self.oip_shutter_blade, false);
                                 if sc {
                                     shutters_changed = true;
                                 }
@@ -3622,9 +3638,27 @@ impl VizApp {
                                     shutters_changed = true;
                                     shutters_commit = true;
                                 }
+                                ui.selectable_value(
+                                    &mut self.oip_shutter_physical_handles,
+                                    false,
+                                    "Beam",
+                                )
+                                .on_hover_text("Edit projected beam edges directly (WYSIWYG)");
+                                ui.selectable_value(
+                                    &mut self.oip_shutter_physical_handles,
+                                    true,
+                                    "Handles",
+                                )
+                                .on_hover_text(
+                                    "Edit physical shutter handles (inverted 180° by lens)",
+                                );
                             });
-                            let (sc, scom) =
-                                show_shutter_pad(ui, &mut shutters, self.oip_shutter_blade);
+                            let (sc, scom) = show_shutter_pad(
+                                ui,
+                                &mut shutters,
+                                self.oip_shutter_blade,
+                                self.oip_shutter_physical_handles,
+                            );
                             if sc {
                                 shutters_changed = true;
                             }
@@ -3636,7 +3670,12 @@ impl VizApp {
                                     ui.selectable_value(&mut self.oip_shutter_blade, i, lbl);
                                 }
                             });
-                            let bi = self.oip_shutter_blade.min(3);
+                            let bi_raw = self.oip_shutter_blade.min(3);
+                            let bi = if self.oip_shutter_physical_handles {
+                                (bi_raw + 2) % 4
+                            } else {
+                                bi_raw
+                            };
                             let mut ins_pct = shutters.blades[bi][0] * 100.0;
                             ui.horizontal(|ui| {
                                 ui.label("In:");
@@ -3997,19 +4036,27 @@ pub(crate) fn show_shutter_pad(
     ui: &mut egui::Ui,
     shutters: &mut Shutters,
     active_blade: usize,
+    physical_handles: bool,
 ) -> (bool, bool) {
     let size = 128.0f32;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click_and_drag());
     let center = rect.center();
     let r = size * 0.44;
-    let bi = active_blade.min(3);
+    let bi_raw = active_blade.min(3);
+    let bi = if physical_handles {
+        (bi_raw + 2) % 4
+    } else {
+        bi_raw
+    };
+
+    let sign = if physical_handles { -1.0_f32 } else { 1.0_f32 };
 
     let mut changed = false;
     let mut commit = false;
     if (resp.dragged() || resp.clicked()) && resp.interact_pointer_pos().is_some() {
         let p = resp.interact_pointer_pos().unwrap();
-        let u = (p.x - center.x) / r;
-        let v = -(p.y - center.y) / r; // +v = up
+        let u = sign * (p.x - center.x) / r;
+        let v = -sign * (p.y - center.y) / r; // +v = up (flipped 180° in Handles mode)
         let plane = shutters.half_planes()[bi];
         let proj = u * plane[0] + v * plane[1];
         // d = 1 - 2 * ins => ins = (1 - proj) / 2
@@ -4056,7 +4103,7 @@ pub(crate) fn show_shutter_pad(
     if poly.len() >= 3 {
         let screen_pts: Vec<egui::Pos2> = poly
             .iter()
-            .map(|&[u, v]| egui::pos2(center.x + u * r, center.y - v * r))
+            .map(|&[u, v]| egui::pos2(center.x + sign * u * r, center.y - sign * v * r))
             .collect();
         painter.add(egui::Shape::convex_polygon(
             screen_pts,
@@ -4069,8 +4116,14 @@ pub(crate) fn show_shutter_pad(
     let [nx, ny, d, _] = planes[bi];
     let tx = -ny;
     let ty = nx;
-    let a = egui::pos2(center.x + (nx * d - tx * 1.05) * r, center.y - (ny * d - ty * 1.05) * r);
-    let b = egui::pos2(center.x + (nx * d + tx * 1.05) * r, center.y - (ny * d + ty * 1.05) * r);
+    let a = egui::pos2(
+        center.x + sign * (nx * d - tx * 1.05) * r,
+        center.y - sign * (ny * d - ty * 1.05) * r,
+    );
+    let b = egui::pos2(
+        center.x + sign * (nx * d + tx * 1.05) * r,
+        center.y - sign * (ny * d + ty * 1.05) * r,
+    );
     painter.line_segment([a, b], egui::Stroke::new(1.8, egui::Color32::from_rgb(90, 185, 255)));
 
     (changed, commit)
