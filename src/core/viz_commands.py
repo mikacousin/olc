@@ -240,6 +240,8 @@ class VizCommandHandler:
                 )
             if "static_iris" in payload and payload["static_iris"] is not None:
                 kwargs_3d["static_iris"] = float(payload["static_iris"])
+            if "beam_softness" in payload and payload["beam_softness"] is not None:
+                kwargs_3d["beam_softness"] = float(payload["beam_softness"])
             if "accessories" in payload and payload["accessories"] is not None:
                 kwargs_3d["accessories"] = list(payload["accessories"])
             if "placed" in payload and payload["placed"] is not None:
@@ -1303,6 +1305,8 @@ class VizCommandHandler:
             )
         if "static_iris" in payload and payload["static_iris"] is not None:
             pf.static_iris = max(5.0, min(100.0, float(payload["static_iris"])))
+        if "beam_softness" in payload and payload["beam_softness"] is not None:
+            pf.beam_softness = max(0.0, min(1.0, float(payload["beam_softness"])))
         if "accessories" in payload and payload["accessories"] is not None:
             from olc.devices.device import (  # pylint: disable=import-outside-toplevel
                 normalize_accessories,

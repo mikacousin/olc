@@ -2232,6 +2232,7 @@ impl VizApp {
                                                             static_gobo: None,
                                                             static_gobo_rotation: None,
                                                             static_iris: None,
+                                                            beam_softness: None,
                                                             accessories: None,
                                                             commit: true,
                                                         },
@@ -2888,6 +2889,7 @@ impl VizApp {
                                                     static_gobo: None,
                                                     static_gobo_rotation: None,
                                                     static_iris: None,
+                                                    beam_softness: None,
                                                     accessories: None,
                                                     commit: true,
                                                 });
@@ -3282,6 +3284,35 @@ impl VizApp {
                                     beam_commit = true;
                                 }
                             });
+                        }
+                        if shape == FixtureShape::Profile {
+                            if is_fixed_beam {
+                                ui.add_space(4.0);
+                            }
+                            let mut edge_pct = f.beam_softness * 100.0;
+                            ui.horizontal(|ui| {
+                                ui.label("Edge:");
+                                let r = ui.add(
+                                    egui::Slider::new(&mut edge_pct, 0.0..=100.0)
+                                        .fixed_decimals(0)
+                                        .suffix("%"),
+                                );
+                                if r.changed() || r.drag_stopped() || r.lost_focus() {
+                                    self.send_fixture_beam_softness(
+                                        &f,
+                                        edge_pct / 100.0,
+                                        r.drag_stopped() || r.lost_focus(),
+                                    );
+                                }
+                                if ui.small_button("Sharp").clicked() {
+                                    self.send_fixture_beam_softness(&f, 0.0, true);
+                                }
+                                if ui.small_button("Soft").clicked() {
+                                    self.send_fixture_beam_softness(&f, 0.7, true);
+                                }
+                            });
+                        }
+                        if !is_fixed_beam {
                             let dx = f.focus_point.x - f.position.x;
                             let dy = f.focus_point.y - f.position.y;
                             let dz = f.focus_point.z - f.position.z;
@@ -3340,6 +3371,7 @@ impl VizApp {
                                                     static_gobo: None,
                                                     static_gobo_rotation: None,
                                                     static_iris: None,
+                                                    beam_softness: None,
                                                     accessories: None,
                                                     commit: true,
                                                 });
@@ -3951,6 +3983,7 @@ impl VizApp {
                             static_gobo: None,
                             static_gobo_rotation: None,
                             static_iris: None,
+                            beam_softness: None,
                             accessories: None,
                             commit: true,
                         });

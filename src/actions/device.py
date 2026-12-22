@@ -1284,6 +1284,7 @@ class DeviceSet3DAction(Action):
         static_gobo: str | None = None,
         static_gobo_rotation: float | None = None,
         static_iris: float | None = None,
+        beam_softness: float | None = None,
         accessories: list[str] | None = None,
         placed: bool | None = None,
         commit: bool = True,
@@ -1333,6 +1334,8 @@ class DeviceSet3DAction(Action):
             )
         if static_iris is not None:
             self._updates["static_iris"] = max(5.0, min(100.0, float(static_iris)))
+        if beam_softness is not None:
+            self._updates["beam_softness"] = max(0.0, min(1.0, float(beam_softness)))
         if accessories is not None:
             self._updates["accessories"] = normalize_accessories(accessories)
         if placed is not None:
@@ -1359,6 +1362,7 @@ class DeviceSet3DAction(Action):
             state.get("static_gobo_rotation", dev.static_gobo_rotation)
         )
         dev.static_iris = float(state.get("static_iris", dev.static_iris))
+        dev.beam_softness = float(state.get("beam_softness", dev.beam_softness))
         if "accessories" in state:
             dev.accessories = list(state["accessories"])
         dev.placed = bool(state.get("placed", dev.placed))
@@ -1386,6 +1390,7 @@ class DeviceSet3DAction(Action):
             "static_gobo": dev.static_gobo,
             "static_gobo_rotation": dev.static_gobo_rotation,
             "static_iris": dev.static_iris,
+            "beam_softness": dev.beam_softness,
             "accessories": list(getattr(dev, "accessories", []) or []),
             "placed": dev.placed,
         }

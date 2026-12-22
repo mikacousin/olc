@@ -1169,6 +1169,7 @@ mod tests {
             static_gobo: String::new(),
             static_gobo_rotation: 0.0,
             static_iris: 100.0,
+            beam_softness: 0.0,
             accessories: Vec::new(),
             gel: String::new(),
             gel_color: String::new(),

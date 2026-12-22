@@ -154,6 +154,7 @@ class PlotFixture:
     static_gobo: str = ""
     static_gobo_rotation: float = 0.0
     static_iris: float = 100.0
+    beam_softness: float = 0.0
     accessories: list[str] = field(default_factory=list)
     layer: str = ""
     mvr_uuid: str = ""
@@ -191,6 +192,8 @@ class PlotFixture:
             )
         if self.static_iris < 99.9:
             out["static_iris"] = max(5.0, min(100.0, float(self.static_iris)))
+        if self.beam_softness > 1e-3:
+            out["beam_softness"] = max(0.0, min(1.0, float(self.beam_softness)))
         if self.accessories:
             out["accessories"] = list(self.accessories)
         if self.layer:
@@ -253,6 +256,7 @@ class PlotFixture:
                 -180.0, min(180.0, float(data.get("static_gobo_rotation", 0.0)))
             ),
             static_iris=max(5.0, min(100.0, float(data.get("static_iris", 100.0)))),
+            beam_softness=max(0.0, min(1.0, float(data.get("beam_softness", 0.0)))),
             accessories=normalize_accessories(data.get("accessories")),
             layer=str(data.get("layer", "")),
             mvr_uuid=str(data.get("mvr_uuid", "")),

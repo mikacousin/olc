@@ -1343,6 +1343,8 @@ class PatchUpdatePartAction(Action):
                 part.accessories = normalize_accessories(val)
             elif key == "static_iris":
                 part.static_iris = max(5.0, min(100.0, float(val)))
+            elif key == "beam_softness":
+                part.beam_softness = max(0.0, min(1.0, float(val)))
             elif key == "static_gobo_rotation":
                 part.static_gobo_rotation = max(-180.0, min(180.0, float(val)))
             elif key == "curve_id":

@@ -253,6 +253,9 @@ def _device_row(
     s_iris = float(getattr(device, "static_iris", 100.0))
     if s_iris < 99.9:
         row["static_iris"] = s_iris
+    b_soft = float(getattr(device, "beam_softness", 0.0) or 0.0)
+    if b_soft > 1e-3:
+        row["beam_softness"] = b_soft
     accs = list(getattr(device, "accessories", []) or [])
     if accs:
         row["accessories"] = accs
@@ -340,6 +343,9 @@ def _device_part_row(
     s_iris = float(getattr(part, "static_iris", 100.0))
     if s_iris < 99.9:
         row["static_iris"] = s_iris
+    b_soft = float(getattr(part, "beam_softness", 0.0) or 0.0)
+    if b_soft > 1e-3:
+        row["beam_softness"] = b_soft
     accs = list(getattr(part, "accessories", []) or [])
     if accs:
         row["accessories"] = accs

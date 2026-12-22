@@ -64,6 +64,8 @@ pub enum VizCommand {
         #[serde(skip_serializing_if = "Option::is_none")]
         static_iris: Option<f32>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        beam_softness: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         accessories: Option<Vec<String>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         placed: Option<bool>,
@@ -403,6 +405,8 @@ pub enum VizCommand {
         #[serde(skip_serializing_if = "Option::is_none")]
         static_iris: Option<f32>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        beam_softness: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         accessories: Option<Vec<String>>,
         commit: bool,
     },
@@ -561,6 +565,7 @@ pub struct FixtureLocalEdit {
     pub static_gobo: Option<String>,
     pub static_gobo_rotation: Option<f32>,
     pub static_iris: Option<f32>,
+    pub beam_softness: Option<f32>,
     pub accessories: Option<Vec<String>>,
     pub placed: Option<bool>,
 }
@@ -579,6 +584,7 @@ struct PendingFixtureOverlay {
     static_gobo: Option<(String, Instant)>,
     static_gobo_rotation: Option<(f32, Instant)>,
     static_iris: Option<(f32, Instant)>,
+    beam_softness: Option<(f32, Instant)>,
     accessories: Option<(Vec<String>, Instant)>,
     placed: Option<(bool, Instant)>,
 }
@@ -702,6 +708,14 @@ impl PendingFixtureOverlay {
                 f.static_iris = iris;
             }
         }
+        if let Some((soft, ts)) = self.beam_softness {
+            if now.duration_since(ts) > OPTIMISTIC_GRACE || (f.beam_softness - soft).abs() < 1e-2
+            {
+                self.beam_softness = None;
+            } else {
+                f.beam_softness = soft;
+            }
+        }
         if let Some((ref accs, ts)) = self.accessories {
             if now.duration_since(ts) > OPTIMISTIC_GRACE || f.accessories == *accs {
                 self.accessories = None;
@@ -728,6 +742,7 @@ impl PendingFixtureOverlay {
             || self.static_gobo.is_some()
             || self.static_gobo_rotation.is_some()
             || self.static_iris.is_some()
+            || self.beam_softness.is_some()
             || self.accessories.is_some()
             || self.placed.is_some()
     }
@@ -896,6 +911,10 @@ impl SharedState {
                 if let Some(iris) = edit.static_iris {
                     f.static_iris = iris;
                     ov.static_iris = Some((iris, now));
+                }
+                if let Some(soft) = edit.beam_softness {
+                    f.beam_softness = soft;
+                    ov.beam_softness = Some((soft, now));
                 }
                 if let Some(accs) = edit.accessories {
                     f.accessories = accs.clone();
@@ -1406,6 +1425,7 @@ impl SharedState {
                     static_gobo: String::new(),
                     static_gobo_rotation: 0.0,
                     static_iris: 100.0,
+                    beam_softness: 0.0,
                     accessories: Vec::new(),
                     gel: String::new(),
                     gel_color: String::new(),
@@ -1439,6 +1459,7 @@ impl SharedState {
                     static_gobo: String::new(),
                     static_gobo_rotation: 0.0,
                     static_iris: 100.0,
+                    beam_softness: 0.0,
                     accessories: Vec::new(),
                     gel: String::new(),
                     gel_color: String::new(),
@@ -1480,6 +1501,7 @@ impl SharedState {
                     static_gobo: String::new(),
                     static_gobo_rotation: 0.0,
                     static_iris: 100.0,
+                    beam_softness: 0.0,
                     accessories: Vec::new(),
                     gel: String::new(),
                     gel_color: String::new(),
@@ -1519,6 +1541,7 @@ impl SharedState {
                     static_gobo: "builtin:breakup".into(),
                     static_gobo_rotation: 0.0,
                     static_iris: 100.0,
+                    beam_softness: 0.0,
                     accessories: Vec::new(),
                     gel: String::new(),
                     gel_color: String::new(),
@@ -1793,6 +1816,8 @@ pub mod zmq {
         #[serde(default = "default_static_iris_wire")]
         static_iris: f32,
         #[serde(default)]
+        beam_softness: f32,
+        #[serde(default)]
         accessories: Vec<String>,
         #[serde(default)]
         gel: String,
@@ -1851,6 +1876,8 @@ pub mod zmq {
         static_gobo_rotation: f32,
         #[serde(default = "default_static_iris_wire")]
         static_iris: f32,
+        #[serde(default)]
+        beam_softness: f32,
         #[serde(default)]
         accessories: Vec<String>,
         #[serde(default)]
@@ -1947,6 +1974,7 @@ pub mod zmq {
                     static_gobo: d.static_gobo,
                     static_gobo_rotation: d.static_gobo_rotation.clamp(-180.0, 180.0),
                     static_iris: d.static_iris.clamp(5.0, 100.0),
+                    beam_softness: d.beam_softness.clamp(0.0, 1.0),
                     accessories: d.accessories,
                     gel: d.gel,
                     gel_color: d.gel_color,
@@ -1997,6 +2025,7 @@ pub mod zmq {
                 static_gobo: pf.static_gobo,
                 static_gobo_rotation: pf.static_gobo_rotation.clamp(-180.0, 180.0),
                 static_iris: pf.static_iris.clamp(5.0, 100.0),
+                beam_softness: pf.beam_softness.clamp(0.0, 1.0),
                 accessories: pf.accessories,
                 gel: pf.gel,
                 gel_color: pf.gel_color,
@@ -3001,6 +3030,7 @@ pub mod zmq {
                 static_gobo: None,
                 static_gobo_rotation: None,
                 static_iris: None,
+                beam_softness: None,
                 accessories: None,
                 placed: None,
                 commit: true,
@@ -3431,6 +3461,7 @@ pub mod zmq {
                 static_gobo: None,
                 static_gobo_rotation: None,
                 static_iris: None,
+                beam_softness: None,
                 accessories: None,
                 placed: None,
                 commit: true,

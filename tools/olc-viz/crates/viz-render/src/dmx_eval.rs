@@ -60,6 +60,7 @@ pub struct ResolvedFixture {
     pub beam_rotation_deg: f32,
     pub shutters: Shutters,
     pub soft_shutters: bool,
+    pub shutter_softness: f32,
     pub gobos: [GoboWheelState; 2],
     pub gobo_blur_lod: f32,
     /// Engaged prism (`None` when out of the beam or absent).
@@ -1013,7 +1014,13 @@ fn evaluate_one(
     let focus_blur = read_channel_norm(by_type(f, "focus"), get_universe)
         .map(|(n, _)| (n - 0.5).abs() * 2.0 * 1.8)
         .unwrap_or(0.0);
-    let gobo_blur_lod = (frost_blur + focus_blur).clamp(0.0, 4.0);
+    let shape = f.shape();
+    let profile_soft = if shape == FixtureShape::Profile {
+        f.beam_softness.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let gobo_blur_lod = (frost_blur + focus_blur + profile_soft * 2.8).clamp(0.0, 4.0);
 
     // 7. Atmospheric machines (Fogger / Hazer): DMX channel 1 drives 3D stage fog, never emits light
     let is_atmo = f.is_atmospheric();
@@ -1032,19 +1039,24 @@ fn evaluate_one(
     let intensity = if is_atmo { 0.0 } else { intensity };
     let luminous_flux = f.effective_luminous_flux();
     let [hole_r, mut hole_d] = f.parabolic_center_hole(beam_angle_deg);
+    let base_inner_ratio = if shape == FixtureShape::Profile {
+        0.32 * (1.0 - 0.78 * profile_soft)
+    } else {
+        0.32
+    };
     let (beam_angle_deg, beam_inner_ratio, gobo_blur_lod, beam_ratio) =
         if let Some(diff) = gel_stack.diffusion {
             hole_d *= (1.0 - 0.75 * diff.softness).clamp(0.15, 1.0);
             (
                 (beam_angle_deg + diff.spread_deg).clamp(2.0, 120.0),
-                (0.32 * (1.0 - 0.88 * diff.softness)).clamp(0.03, 0.32),
+                (base_inner_ratio * (1.0 - 0.88 * diff.softness)).clamp(0.03, 0.48),
                 (gobo_blur_lod + diff.gobo_blur).min(4.0),
                 f.beam_ratio.max(diff.anisotropic).clamp(1.0, 4.0),
             )
         } else {
             (
                 beam_angle_deg,
-                0.32,
+                base_inner_ratio,
                 gobo_blur_lod,
                 f.beam_ratio.clamp(1.0, 4.0),
             )
@@ -1054,8 +1066,14 @@ fn evaluate_one(
     let gain = photometric_gain(luminous_flux, iris_gain_angle, gel_trans);
     let prism = resolve_prism(by_type(f, "prism"), get_universe, beam_angle_deg);
 
-    let shape = f.shape();
     let soft_shutters = shape != FixtureShape::Profile && f.has_accessory("barndoor");
+    let shutter_softness = if soft_shutters {
+        1.0
+    } else if shape == FixtureShape::Profile {
+        profile_soft
+    } else {
+        0.0
+    };
     let effective_shutters = if shape == FixtureShape::Profile || soft_shutters {
         f.shutters
     } else {
@@ -1090,6 +1108,7 @@ fn evaluate_one(
         beam_rotation_deg: f.beam_rotation,
         shutters: effective_shutters,
         soft_shutters,
+        shutter_softness,
         gobos,
         gobo_blur_lod,
         prism,
@@ -1145,6 +1164,7 @@ mod tests {
                 static_gobo: String::new(),
                 static_gobo_rotation: 0.0,
                 static_iris: 100.0,
+                beam_softness: 0.0,
                 accessories: Vec::new(),
                 gel: String::new(),
                 gel_color: String::new(),
@@ -1291,6 +1311,7 @@ mod tests {
             static_gobo: String::new(),
             static_gobo_rotation: 0.0,
             static_iris: 100.0,
+            beam_softness: 0.0,
             accessories: Vec::new(),
             gel: String::new(),
             gel_color: String::new(),
@@ -1423,6 +1444,7 @@ mod tests {
                 static_gobo: String::new(),
                 static_gobo_rotation: 0.0,
                 static_iris: 100.0,
+                beam_softness: 0.0,
                 accessories: Vec::new(),
                 gel: String::new(),
                 gel_color: String::new(),
@@ -1513,6 +1535,7 @@ mod tests {
                 static_gobo: String::new(),
                 static_gobo_rotation: 0.0,
                 static_iris: 100.0,
+                beam_softness: 0.0,
                 accessories: Vec::new(),
                 gel: String::new(),
                 gel_color: String::new(),
@@ -1571,6 +1594,7 @@ mod tests {
             static_gobo: String::new(),
             static_gobo_rotation: 0.0,
             static_iris: 100.0,
+            beam_softness: 0.0,
             accessories: Vec::new(),
             gel: String::new(),
             gel_color: gel_color.into(),
@@ -1643,6 +1667,7 @@ mod tests {
             static_gobo: String::new(),
             static_gobo_rotation: 0.0,
             static_iris: 100.0,
+            beam_softness: 0.0,
             accessories: Vec::new(),
             gel: gel.into(),
             gel_color: String::new(),
@@ -1754,6 +1779,7 @@ mod tests {
                 static_gobo: String::new(),
                 static_gobo_rotation: 0.0,
                 static_iris: 100.0,
+                beam_softness: 0.0,
                 accessories: Vec::new(),
                 gel: String::new(),
                 gel_color: String::new(),
@@ -1886,6 +1912,7 @@ mod tests {
             static_gobo: String::new(),
             static_gobo_rotation: 0.0,
             static_iris: 100.0,
+            beam_softness: 0.0,
             accessories: Vec::new(),
             gel: String::new(),
             gel_color: String::new(),
@@ -2005,6 +2032,7 @@ mod tests {
                 static_gobo: String::new(),
                 static_gobo_rotation: 0.0,
                 static_iris: 100.0,
+                beam_softness: 0.0,
                 accessories: Vec::new(),
                 gel: String::new(),
                 gel_color: String::new(),
@@ -2087,6 +2115,7 @@ mod tests {
                     static_gobo: String::new(),
                     static_gobo_rotation: 0.0,
                     static_iris: 100.0,
+                    beam_softness: 0.0,
                     accessories: Vec::new(),
                     gel: String::new(),
                     gel_color: String::new(),
@@ -2131,6 +2160,7 @@ mod tests {
                     static_gobo: String::new(),
                     static_gobo_rotation: 0.0,
                     static_iris: 100.0,
+                    beam_softness: 0.0,
                     accessories: Vec::new(),
                     gel: String::new(),
                     gel_color: String::new(),
@@ -2235,6 +2265,7 @@ mod tests {
                 static_gobo: String::new(),
                 static_gobo_rotation: 0.0,
                 static_iris: 100.0,
+                beam_softness: 0.0,
                 accessories: Vec::new(),
                 gel: String::new(),
                 gel_color: String::new(),
@@ -2339,6 +2370,7 @@ mod tests {
                     static_gobo: String::new(),
                     static_gobo_rotation: 0.0,
                     static_iris: 100.0,
+                    beam_softness: 0.0,
                     accessories: Vec::new(),
                     gel: String::new(),
                     gel_color: String::new(),
@@ -2376,6 +2408,7 @@ mod tests {
                     static_gobo: String::new(),
                     static_gobo_rotation: 0.0,
                     static_iris: 100.0,
+                    beam_softness: 0.0,
                     accessories: Vec::new(),
                     gel: String::new(),
                     gel_color: String::new(),
@@ -2454,6 +2487,7 @@ mod tests {
             static_gobo: "builtin:dots".into(),
             static_gobo_rotation: 45.0,
             static_iris: 50.0,
+            beam_softness: 0.0,
             accessories: vec!["barndoor".into()],
             gel: String::new(),
             gel_color: String::new(),
@@ -2485,5 +2519,67 @@ mod tests {
         let res_no_bd = evaluate_fixtures(&patch_no_bd, 0.0, |_| None);
         assert!(!res_no_bd[0].soft_shutters);
         assert!(!res_no_bd[0].shutters.is_active());
+    }
+
+    #[test]
+    fn profile_beam_softness_drives_edge_shutters_and_gobo_blur() {
+        let mut prof = Fixture {
+            id: "olc:10".into(),
+            channel: Some(10),
+            unit: None,
+            name: "ETC Source Four".into(),
+            model: "Source Four 26".into(),
+            fixture_type: FixtureType::Dimmer,
+            gdtf: None,
+            mode: None,
+            address: Some(DmxAddress {
+                universe: 1,
+                channel: 10,
+            }),
+            footprint: Some(1),
+            position: Vec3::new(0.0, 0.0, 5.0),
+            focus_point: Vec3::new(0.0, 0.0, 0.0),
+            focus_point_uid: String::new(),
+            orientation: Orientation::default(),
+            beam_angle: 26.0,
+            beam_angle_min: None,
+            beam_angle_max: None,
+            luminous_flux: None,
+            beam_ratio: 1.0,
+            beam_rotation: 0.0,
+            shutters: Shutters::default(),
+            static_gobo: "builtin:dots".into(),
+            static_gobo_rotation: 0.0,
+            static_iris: 100.0,
+            beam_softness: 0.0,
+            accessories: Vec::new(),
+            gel: String::new(),
+            gel_color: String::new(),
+            channels: vec![ch_simple("intensity", "Dimmer", 10, vec![])],
+            virtual_patch: false,
+            placed: true,
+            layer: String::new(),
+            notes: String::new(),
+        };
+        let p_sharp = Patch {
+            version: 1,
+            fixtures: vec![prof.clone()],
+            ..Patch::default()
+        };
+        let r_sharp = evaluate_fixtures(&p_sharp, 0.0, |_| None);
+        assert!(r_sharp[0].beam_inner_ratio >= 0.31);
+        assert!((r_sharp[0].gobo_blur_lod - 0.0).abs() < 1e-4);
+        assert!((r_sharp[0].shutter_softness - 0.0).abs() < 1e-4);
+
+        prof.beam_softness = 1.0;
+        let p_soft = Patch {
+            version: 2,
+            fixtures: vec![prof],
+            ..Patch::default()
+        };
+        let r_soft = evaluate_fixtures(&p_soft, 0.0, |_| None);
+        assert!(r_soft[0].beam_inner_ratio <= 0.10);
+        assert!(r_soft[0].gobo_blur_lod >= 2.5);
+        assert!((r_soft[0].shutter_softness - 1.0).abs() < 1e-4);
     }
 }

@@ -409,6 +409,8 @@ pub struct Fixture {
     #[serde(default = "default_static_iris")]
     pub static_iris: f32,
     #[serde(default)]
+    pub beam_softness: f32,
+    #[serde(default)]
     pub accessories: Vec<String>,
     #[serde(default)]
     pub gel: String,
@@ -976,6 +978,7 @@ impl CatalogEntry {
             static_gobo: String::new(),
             static_gobo_rotation: 0.0,
             static_iris: 100.0,
+            beam_softness: 0.0,
             accessories: Vec::new(),
             gel: String::new(),
             gel_color: String::new(),
@@ -3188,6 +3191,7 @@ mod tests {
             static_gobo: String::new(),
             static_gobo_rotation: 0.0,
             static_iris: 100.0,
+            beam_softness: 0.0,
             accessories: Vec::new(),
             gel: String::new(),
             gel_color: String::new(),

@@ -266,6 +266,7 @@ class PatchPart:  # pylint: disable=too-many-instance-attributes
     static_gobo: str = ""
     static_gobo_rotation: float = 0.0
     static_iris: float = 100.0
+    beam_softness: float = 0.0
     accessories: list[str] = field(default_factory=list)
     gel: str = ""
     gel_color: str = ""
@@ -301,6 +302,7 @@ class PatchPart:  # pylint: disable=too-many-instance-attributes
             -180.0, min(180.0, float(self.static_gobo_rotation))
         )
         self.static_iris = max(5.0, min(100.0, float(self.static_iris)))
+        self.beam_softness = max(0.0, min(1.0, float(self.beam_softness)))
         self.accessories = normalize_accessories(self.accessories)
         self.placed = bool(self.placed)
 
@@ -356,6 +358,8 @@ class PatchPart:  # pylint: disable=too-many-instance-attributes
             res["static_gobo_rotation"] = self.static_gobo_rotation
         if self.static_iris < 99.9:
             res["static_iris"] = self.static_iris
+        if self.beam_softness > 1e-3:
+            res["beam_softness"] = self.beam_softness
         if self.accessories:
             res["accessories"] = list(self.accessories)
         if self.gel:
@@ -395,6 +399,7 @@ class PatchPart:  # pylint: disable=too-many-instance-attributes
             static_gobo=str(data.get("static_gobo", "")),
             static_gobo_rotation=float(data.get("static_gobo_rotation", 0.0)),
             static_iris=float(data.get("static_iris", 100.0)),
+            beam_softness=float(data.get("beam_softness", 0.0)),
             accessories=normalize_accessories(data.get("accessories")),
             gel=str(data.get("gel", "")),
             gel_color=str(data.get("gel_color", "")),
@@ -435,6 +440,7 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
         static_gobo: str = "",
         static_gobo_rotation: float = 0.0,
         static_iris: float = 100.0,
+        beam_softness: float = 0.0,
         accessories: list[str] | None = None,
         gel: str = "",
         gel_color: str = "",
@@ -493,6 +499,7 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             -180.0, min(180.0, float(static_gobo_rotation))
         )
         self.static_iris: float = max(5.0, min(100.0, float(static_iris)))
+        self.beam_softness: float = max(0.0, min(1.0, float(beam_softness)))
         self.accessories: list[str] = normalize_accessories(accessories)
         self.gel: str = str(gel)
         self.gel_color: str = str(gel_color)
@@ -2147,6 +2154,8 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             result["static_gobo_rotation"] = self.static_gobo_rotation
         if self.static_iris < 99.9:
             result["static_iris"] = self.static_iris
+        if self.beam_softness > 1e-3:
+            result["beam_softness"] = self.beam_softness
         if self.accessories:
             result["accessories"] = list(self.accessories)
         if self.layer:
@@ -2229,6 +2238,7 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             static_gobo=str(data.get("static_gobo", "")),
             static_gobo_rotation=float(data.get("static_gobo_rotation", 0.0)),
             static_iris=float(data.get("static_iris", 100.0)),
+            beam_softness=float(data.get("beam_softness", 0.0)),
             accessories=normalize_accessories(data.get("accessories")),
             gel=str(data.get("gel", "")),
             gel_color=str(data.get("gel_color", "")),

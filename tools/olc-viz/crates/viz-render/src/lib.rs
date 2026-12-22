@@ -432,25 +432,24 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 let up0 = cross(right0, l.dir_cos_outer.xyz);
                 let cos_o = clamp(l.dir_cos_outer.w, 0.05, 0.999);
                 let tan_o = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
-                let max_sh_w = max(max(sh.p0.w, sh.p1.w), max(sh.p2.w, sh.p3.w));
-                let tan_x = select(tan_o, l.shadow_meta.w, l.shadow_meta.w > 0.001 && max_sh_w < 1.5);
+                let tan_x = select(tan_o, l.shadow_meta.w, l.shadow_meta.w > 0.001);
                 let tan_y = tan_x * beam_ratio;
                 let su = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
                 let sv = dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
                 if (sh.p0.w > 0.5) {
-                    let f0 = select(0.025, 0.22, sh.p0.w > 1.5);
+                    let f0 = mix(0.015, 0.22, clamp(sh.p0.w - 1.0, 0.0, 1.0));
                     cone = cone * smoothstep(-f0, f0, sh.p0.z - (su * sh.p0.x + sv * sh.p0.y));
                 }
                 if (sh.p1.w > 0.5) {
-                    let f1 = select(0.025, 0.22, sh.p1.w > 1.5);
+                    let f1 = mix(0.015, 0.22, clamp(sh.p1.w - 1.0, 0.0, 1.0));
                     cone = cone * smoothstep(-f1, f1, sh.p1.z - (su * sh.p1.x + sv * sh.p1.y));
                 }
                 if (sh.p2.w > 0.5) {
-                    let f2 = select(0.025, 0.22, sh.p2.w > 1.5);
+                    let f2 = mix(0.015, 0.22, clamp(sh.p2.w - 1.0, 0.0, 1.0));
                     cone = cone * smoothstep(-f2, f2, sh.p2.z - (su * sh.p2.x + sv * sh.p2.y));
                 }
                 if (sh.p3.w > 0.5) {
-                    let f3 = select(0.025, 0.22, sh.p3.w > 1.5);
+                    let f3 = mix(0.015, 0.22, clamp(sh.p3.w - 1.0, 0.0, 1.0));
                     cone = cone * smoothstep(-f3, f3, sh.p3.z - (su * sh.p3.x + sv * sh.p3.y));
                 }
             }
@@ -687,25 +686,24 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
                 let up0 = cross(right0, l.dir_cos_outer.xyz);
                 let cos_o = clamp(l.dir_cos_outer.w, 0.05, 0.999);
                 let tan_o = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
-                let max_sh_w = max(max(sh.p0.w, sh.p1.w), max(sh.p2.w, sh.p3.w));
-                let tan_x = select(tan_o, l.shadow_meta.w, l.shadow_meta.w > 0.001 && max_sh_w < 1.5);
+                let tan_x = select(tan_o, l.shadow_meta.w, l.shadow_meta.w > 0.001);
                 let tan_y = tan_x * beam_ratio;
                 let su = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
                 let sv = dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
                 if (sh.p0.w > 0.5) {
-                    let f0 = select(0.025, 0.22, sh.p0.w > 1.5);
+                    let f0 = mix(0.015, 0.22, clamp(sh.p0.w - 1.0, 0.0, 1.0));
                     cone = cone * smoothstep(-f0, f0, sh.p0.z - (su * sh.p0.x + sv * sh.p0.y));
                 }
                 if (sh.p1.w > 0.5) {
-                    let f1 = select(0.025, 0.22, sh.p1.w > 1.5);
+                    let f1 = mix(0.015, 0.22, clamp(sh.p1.w - 1.0, 0.0, 1.0));
                     cone = cone * smoothstep(-f1, f1, sh.p1.z - (su * sh.p1.x + sv * sh.p1.y));
                 }
                 if (sh.p2.w > 0.5) {
-                    let f2 = select(0.025, 0.22, sh.p2.w > 1.5);
+                    let f2 = mix(0.015, 0.22, clamp(sh.p2.w - 1.0, 0.0, 1.0));
                     cone = cone * smoothstep(-f2, f2, sh.p2.z - (su * sh.p2.x + sv * sh.p2.y));
                 }
                 if (sh.p3.w > 0.5) {
-                    let f3 = select(0.025, 0.22, sh.p3.w > 1.5);
+                    let f3 = mix(0.015, 0.22, clamp(sh.p3.w - 1.0, 0.0, 1.0));
                     cone = cone * smoothstep(-f3, f3, sh.p3.z - (su * sh.p3.x + sv * sh.p3.y));
                 }
             }
@@ -1247,25 +1245,24 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
 
         if (has_shutters) {
-            let max_sh_w = max(max(sh.p0.w, sh.p1.w), max(sh.p2.w, sh.p3.w));
-            let tan_x = select(tan_o, l.shadow_meta.w, l.shadow_meta.w > 0.001 && max_sh_w < 1.5);
+            let tan_x = select(tan_o, l.shadow_meta.w, l.shadow_meta.w > 0.001);
             let tan_y = tan_x * beam_ratio;
             let su = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
             let sv = -dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
             if (sh.p0.w > 0.5) {
-                let f0 = select(0.025, 0.22, sh.p0.w > 1.5);
+                let f0 = mix(0.015, 0.22, clamp(sh.p0.w - 1.0, 0.0, 1.0));
                 cone = cone * smoothstep(-f0, f0, sh.p0.z - (su * sh.p0.x + sv * sh.p0.y));
             }
             if (sh.p1.w > 0.5) {
-                let f1 = select(0.025, 0.22, sh.p1.w > 1.5);
+                let f1 = mix(0.015, 0.22, clamp(sh.p1.w - 1.0, 0.0, 1.0));
                 cone = cone * smoothstep(-f1, f1, sh.p1.z - (su * sh.p1.x + sv * sh.p1.y));
             }
             if (sh.p2.w > 0.5) {
-                let f2 = select(0.025, 0.22, sh.p2.w > 1.5);
+                let f2 = mix(0.015, 0.22, clamp(sh.p2.w - 1.0, 0.0, 1.0));
                 cone = cone * smoothstep(-f2, f2, sh.p2.z - (su * sh.p2.x + sv * sh.p2.y));
             }
             if (sh.p3.w > 0.5) {
-                let f3 = select(0.025, 0.22, sh.p3.w > 1.5);
+                let f3 = mix(0.015, 0.22, clamp(sh.p3.w - 1.0, 0.0, 1.0));
                 cone = cone * smoothstep(-f3, f3, sh.p3.z - (su * sh.p3.x + sv * sh.p3.y));
             }
             if (cone <= 0.002) {
@@ -3349,10 +3346,11 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                         shadow_meta: [shadow_layer, f.center_hole[0], f.center_hole[1], tan_gate],
                     });
                     let mut planes = f.shutters.half_planes();
-                    if f.soft_shutters {
+                    let s_soft = f.shutter_softness.clamp(0.0, 1.0);
+                    if s_soft > 0.0 {
                         for p in &mut planes {
                             if p[3] > 0.5 {
-                                p[3] = 2.0;
+                                p[3] = 1.0 + s_soft;
                             }
                         }
                     }
@@ -4340,6 +4338,7 @@ mod tests {
             beam_rotation_deg: 0.0,
             shutters: viz_core::Shutters::default(),
             soft_shutters: false,
+            shutter_softness: 0.0,
             gobos: Default::default(),
             gobo_blur_lod: 0.0,
             prism: None,

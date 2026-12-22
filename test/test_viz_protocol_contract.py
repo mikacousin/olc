@@ -552,12 +552,15 @@ def test_accessories_and_static_optics_roundtrip_and_undo() -> None:
         20,
         accessories=["barndoor", "iris"],
         static_iris=40.0,
+        beam_softness=0.75,
         static_gobo_rotation=90.0,
     )
     assert dev.accessories == ["barndoor", "iris"]
     assert dev.static_iris == 40.0
+    assert dev.beam_softness == 0.75
     assert dev.static_gobo_rotation == 90.0
     app.history.undo()
     assert dev.accessories == ["barndoor", "top_hat"]
     assert dev.static_iris == 60.0
+    assert dev.beam_softness == 0.0
     assert dev.static_gobo_rotation == 45.0

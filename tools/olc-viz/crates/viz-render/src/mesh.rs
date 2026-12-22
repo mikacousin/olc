@@ -1424,6 +1424,7 @@ mod tests {
             beam_rotation_deg: 0.0,
             shutters: Default::default(),
             soft_shutters: false,
+            shutter_softness: 0.0,
             gobos: Default::default(),
             gobo_blur_lod: 0.0,
             prism: None,
