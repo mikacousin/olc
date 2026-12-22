@@ -436,16 +436,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 let su = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
                 let sv = dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
                 if (sh.p0.w > 0.5) {
-                    cone = cone * smoothstep(-0.025, 0.025, sh.p0.z - (su * sh.p0.x + sv * sh.p0.y));
+                    let f0 = select(0.025, 0.22, sh.p0.w > 1.5);
+                    cone = cone * smoothstep(-f0, f0, sh.p0.z - (su * sh.p0.x + sv * sh.p0.y));
                 }
                 if (sh.p1.w > 0.5) {
-                    cone = cone * smoothstep(-0.025, 0.025, sh.p1.z - (su * sh.p1.x + sv * sh.p1.y));
+                    let f1 = select(0.025, 0.22, sh.p1.w > 1.5);
+                    cone = cone * smoothstep(-f1, f1, sh.p1.z - (su * sh.p1.x + sv * sh.p1.y));
                 }
                 if (sh.p2.w > 0.5) {
-                    cone = cone * smoothstep(-0.025, 0.025, sh.p2.z - (su * sh.p2.x + sv * sh.p2.y));
+                    let f2 = select(0.025, 0.22, sh.p2.w > 1.5);
+                    cone = cone * smoothstep(-f2, f2, sh.p2.z - (su * sh.p2.x + sv * sh.p2.y));
                 }
                 if (sh.p3.w > 0.5) {
-                    cone = cone * smoothstep(-0.025, 0.025, sh.p3.z - (su * sh.p3.x + sv * sh.p3.y));
+                    let f3 = select(0.025, 0.22, sh.p3.w > 1.5);
+                    cone = cone * smoothstep(-f3, f3, sh.p3.z - (su * sh.p3.x + sv * sh.p3.y));
                 }
             }
             let ndotl = max(dot(-ldir, n), 0.0);
@@ -684,16 +688,20 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
                 let su = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
                 let sv = dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
                 if (sh.p0.w > 0.5) {
-                    cone = cone * smoothstep(-0.025, 0.025, sh.p0.z - (su * sh.p0.x + sv * sh.p0.y));
+                    let f0 = select(0.025, 0.22, sh.p0.w > 1.5);
+                    cone = cone * smoothstep(-f0, f0, sh.p0.z - (su * sh.p0.x + sv * sh.p0.y));
                 }
                 if (sh.p1.w > 0.5) {
-                    cone = cone * smoothstep(-0.025, 0.025, sh.p1.z - (su * sh.p1.x + sv * sh.p1.y));
+                    let f1 = select(0.025, 0.22, sh.p1.w > 1.5);
+                    cone = cone * smoothstep(-f1, f1, sh.p1.z - (su * sh.p1.x + sv * sh.p1.y));
                 }
                 if (sh.p2.w > 0.5) {
-                    cone = cone * smoothstep(-0.025, 0.025, sh.p2.z - (su * sh.p2.x + sv * sh.p2.y));
+                    let f2 = select(0.025, 0.22, sh.p2.w > 1.5);
+                    cone = cone * smoothstep(-f2, f2, sh.p2.z - (su * sh.p2.x + sv * sh.p2.y));
                 }
                 if (sh.p3.w > 0.5) {
-                    cone = cone * smoothstep(-0.025, 0.025, sh.p3.z - (su * sh.p3.x + sv * sh.p3.y));
+                    let f3 = select(0.025, 0.22, sh.p3.w > 1.5);
+                    cone = cone * smoothstep(-f3, f3, sh.p3.z - (su * sh.p3.x + sv * sh.p3.y));
                 }
             }
             let ndotl = max(abs(dot(-ldir, n)), 0.0);
@@ -1238,16 +1246,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let su = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
             let sv = dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
             if (sh.p0.w > 0.5) {
-                cone = cone * smoothstep(-0.025, 0.025, sh.p0.z - (su * sh.p0.x + sv * sh.p0.y));
+                let f0 = select(0.025, 0.22, sh.p0.w > 1.5);
+                cone = cone * smoothstep(-f0, f0, sh.p0.z - (su * sh.p0.x + sv * sh.p0.y));
             }
             if (sh.p1.w > 0.5) {
-                cone = cone * smoothstep(-0.025, 0.025, sh.p1.z - (su * sh.p1.x + sv * sh.p1.y));
+                let f1 = select(0.025, 0.22, sh.p1.w > 1.5);
+                cone = cone * smoothstep(-f1, f1, sh.p1.z - (su * sh.p1.x + sv * sh.p1.y));
             }
             if (sh.p2.w > 0.5) {
-                cone = cone * smoothstep(-0.025, 0.025, sh.p2.z - (su * sh.p2.x + sv * sh.p2.y));
+                let f2 = select(0.025, 0.22, sh.p2.w > 1.5);
+                cone = cone * smoothstep(-f2, f2, sh.p2.z - (su * sh.p2.x + sv * sh.p2.y));
             }
             if (sh.p3.w > 0.5) {
-                cone = cone * smoothstep(-0.025, 0.025, sh.p3.z - (su * sh.p3.x + sv * sh.p3.y));
+                let f3 = select(0.025, 0.22, sh.p3.w > 1.5);
+                cone = cone * smoothstep(-f3, f3, sh.p3.z - (su * sh.p3.x + sv * sh.p3.y));
             }
             if (cone <= 0.002) {
                 continue;
@@ -3327,9 +3339,15 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                         gobo2_rot_layer: [rc2, rs2, gobo_layer2, cyc_flag],
                         shadow_meta: [shadow_layer, f.center_hole[0], f.center_hole[1], 0.0],
                     });
-                    shutters.push(ShutterGpu {
-                        planes: f.shutters.half_planes(),
-                    });
+                    let mut planes = f.shutters.half_planes();
+                    if f.soft_shutters {
+                        for p in &mut planes {
+                            if p[3] > 0.5 {
+                                p[3] = 2.0;
+                            }
+                        }
+                    }
+                    shutters.push(ShutterGpu { planes });
                 }
             }
         }
@@ -4311,6 +4329,7 @@ mod tests {
             beam_ratio: 1.0,
             beam_rotation_deg: 0.0,
             shutters: viz_core::Shutters::default(),
+            soft_shutters: false,
             gobos: Default::default(),
             gobo_blur_lod: 0.0,
             prism: None,

@@ -57,6 +57,7 @@ pub struct ResolvedFixture {
     pub beam_ratio: f32,
     pub beam_rotation_deg: f32,
     pub shutters: Shutters,
+    pub soft_shutters: bool,
     pub gobos: [GoboWheelState; 2],
     pub gobo_blur_lod: f32,
     /// Engaged prism (`None` when out of the beam or absent).
@@ -934,10 +935,19 @@ fn evaluate_one(
     // 4b. Iris: narrows the cone (sharp edge kept); the photometric gain keeps the pre-iris angle
     // so the peak intensity stays constant while the delivered flux drops with the aperture.
     let zoomed_angle_deg = beam_angle_deg;
-    let beam_angle_deg = match iris_open_fraction(by_type(f, "iris"), get_universe) {
+    let mut beam_angle_deg = match iris_open_fraction(by_type(f, "iris"), get_universe) {
         Some(frac) => apply_iris(beam_angle_deg, frac),
-        None => beam_angle_deg,
+        None => {
+            if f.static_iris < 99.9 {
+                apply_iris(beam_angle_deg, (f.static_iris / 100.0).clamp(0.05, 1.0))
+            } else {
+                beam_angle_deg
+            }
+        }
     };
+    if f.has_accessory("top_hat") || f.has_accessory("eggcrate") {
+        beam_angle_deg = (beam_angle_deg * 0.94).max(2.0);
+    }
     let iris_delta_deg = (zoomed_angle_deg - beam_angle_deg).max(0.0);
 
     // 5. Active gobos (up to 2 simultaneous DMX wheels or static_gobo on fixed fixture)
@@ -983,7 +993,10 @@ fn evaluate_one(
         }
     }
     if engaged_count == 0 {
-        let rot0 = resolve_wheel_angle(f, 1, time_sec, dt, tracker.as_deref_mut(), get_universe);
+        let mut rot0 = resolve_wheel_angle(f, 1, time_sec, dt, tracker.as_deref_mut(), get_universe);
+        if !f.static_gobo.is_empty() {
+            rot0 += f.static_gobo_rotation.to_radians();
+        }
         gobos[0] = GoboWheelState {
             gobo_id: f.static_gobo.clone(),
             slot_index: 0,
@@ -1039,6 +1052,14 @@ fn evaluate_one(
     let gain = photometric_gain(luminous_flux, iris_gain_angle, gel_trans);
     let prism = resolve_prism(by_type(f, "prism"), get_universe, beam_angle_deg);
 
+    let shape = f.shape();
+    let soft_shutters = shape != FixtureShape::Profile && f.has_accessory("barndoor");
+    let effective_shutters = if shape == FixtureShape::Profile || soft_shutters {
+        f.shutters
+    } else {
+        Shutters::default()
+    };
+
     ResolvedFixture {
         id: f.id.clone(),
         channel_id: f.channel,
@@ -1064,7 +1085,8 @@ fn evaluate_one(
         center_hole: [hole_r, hole_d],
         beam_ratio,
         beam_rotation_deg: f.beam_rotation,
-        shutters: f.shutters,
+        shutters: effective_shutters,
+        soft_shutters,
         gobos,
         gobo_blur_lod,
         prism,
@@ -1118,6 +1140,9 @@ mod tests {
                 beam_rotation: 0.0,
                 shutters: Default::default(),
                 static_gobo: String::new(),
+                static_gobo_rotation: 0.0,
+                static_iris: 100.0,
+                accessories: Vec::new(),
                 gel: String::new(),
                 gel_color: String::new(),
                 channels: vec![
@@ -1261,6 +1286,9 @@ mod tests {
             beam_rotation: 0.0,
             shutters: Default::default(),
             static_gobo: String::new(),
+            static_gobo_rotation: 0.0,
+            static_iris: 100.0,
+            accessories: Vec::new(),
             gel: String::new(),
             gel_color: String::new(),
             channels: chans,
@@ -1390,6 +1418,9 @@ mod tests {
                 beam_rotation: 0.0,
                 shutters: Default::default(),
                 static_gobo: String::new(),
+                static_gobo_rotation: 0.0,
+                static_iris: 100.0,
+                accessories: Vec::new(),
                 gel: String::new(),
                 gel_color: String::new(),
                 channels: vec![
@@ -1477,6 +1508,9 @@ mod tests {
                 beam_rotation: 0.0,
                 shutters: Default::default(),
                 static_gobo: String::new(),
+                static_gobo_rotation: 0.0,
+                static_iris: 100.0,
+                accessories: Vec::new(),
                 gel: String::new(),
                 gel_color: String::new(),
                 channels: vec![
@@ -1532,6 +1566,9 @@ mod tests {
             beam_rotation: 0.0,
             shutters: Default::default(),
             static_gobo: String::new(),
+            static_gobo_rotation: 0.0,
+            static_iris: 100.0,
+            accessories: Vec::new(),
             gel: String::new(),
             gel_color: gel_color.into(),
             channels: vec![ch_simple("intensity", "intens", ch as u16, vec![])],
@@ -1601,6 +1638,9 @@ mod tests {
             beam_rotation: 0.0,
             shutters: Default::default(),
             static_gobo: String::new(),
+            static_gobo_rotation: 0.0,
+            static_iris: 100.0,
+            accessories: Vec::new(),
             gel: gel.into(),
             gel_color: String::new(),
             channels: vec![ch_simple("intensity", "intens", ch as u16, vec![])],
@@ -1709,6 +1749,9 @@ mod tests {
                 beam_rotation: 0.0,
                 shutters: Default::default(),
                 static_gobo: String::new(),
+                static_gobo_rotation: 0.0,
+                static_iris: 100.0,
+                accessories: Vec::new(),
                 gel: String::new(),
                 gel_color: String::new(),
                 channels: vec![
@@ -1838,6 +1881,9 @@ mod tests {
             beam_rotation: 0.0,
             shutters: Default::default(),
             static_gobo: String::new(),
+            static_gobo_rotation: 0.0,
+            static_iris: 100.0,
+            accessories: Vec::new(),
             gel: String::new(),
             gel_color: String::new(),
             channels: vec![
@@ -1954,6 +2000,9 @@ mod tests {
                 beam_rotation: 0.0,
                 shutters: Default::default(),
                 static_gobo: String::new(),
+                static_gobo_rotation: 0.0,
+                static_iris: 100.0,
+                accessories: Vec::new(),
                 gel: String::new(),
                 gel_color: String::new(),
                 channels: vec![
@@ -2033,6 +2082,9 @@ mod tests {
                     beam_rotation: 0.0,
                     shutters: Default::default(),
                     static_gobo: String::new(),
+                    static_gobo_rotation: 0.0,
+                    static_iris: 100.0,
+                    accessories: Vec::new(),
                     gel: String::new(),
                     gel_color: String::new(),
                     channels: vec![
@@ -2074,6 +2126,9 @@ mod tests {
                     beam_rotation: 0.0,
                     shutters: Default::default(),
                     static_gobo: String::new(),
+                    static_gobo_rotation: 0.0,
+                    static_iris: 100.0,
+                    accessories: Vec::new(),
                     gel: String::new(),
                     gel_color: String::new(),
                     channels: vec![
@@ -2175,6 +2230,9 @@ mod tests {
                 beam_rotation: 0.0,
                 shutters: Default::default(),
                 static_gobo: String::new(),
+                static_gobo_rotation: 0.0,
+                static_iris: 100.0,
+                accessories: Vec::new(),
                 gel: String::new(),
                 gel_color: String::new(),
                 channels: vec![
@@ -2276,6 +2334,9 @@ mod tests {
                     beam_rotation: 0.0,
                     shutters: Default::default(),
                     static_gobo: String::new(),
+                    static_gobo_rotation: 0.0,
+                    static_iris: 100.0,
+                    accessories: Vec::new(),
                     gel: String::new(),
                     gel_color: String::new(),
                     channels: vec![
@@ -2310,6 +2371,9 @@ mod tests {
                     beam_rotation: 0.0,
                     shutters: Default::default(),
                     static_gobo: String::new(),
+                    static_gobo_rotation: 0.0,
+                    static_iris: 100.0,
+                    accessories: Vec::new(),
                     gel: String::new(),
                     gel_color: String::new(),
                     channels: vec![ch_simple("intensity", "Dimmer", 5, vec![])],
@@ -2352,5 +2416,70 @@ mod tests {
         });
         assert!(res_off[1].intensity > res_off[0].intensity);
         assert!(res_off[1].color[2] < 0.85, "Halogen dims with warm red-shift");
+    }
+
+    #[test]
+    fn evaluates_static_iris_gobo_rotation_and_soft_barndoors() {
+        let mut pc = Fixture {
+            id: "olc:1".into(),
+            channel: Some(1),
+            unit: None,
+            name: "PC 1kW".into(),
+            model: "310 HPC".into(),
+            fixture_type: FixtureType::Dimmer,
+            gdtf: None,
+            mode: None,
+            address: Some(DmxAddress {
+                universe: 1,
+                channel: 1,
+            }),
+            footprint: Some(1),
+            position: Vec3::new(0.0, 0.0, 5.0),
+            focus_point: Vec3::new(0.0, 0.0, 0.0),
+            focus_point_uid: String::new(),
+            orientation: Orientation::default(),
+            beam_angle: 40.0,
+            beam_angle_min: None,
+            beam_angle_max: None,
+            luminous_flux: None,
+            beam_ratio: 1.0,
+            beam_rotation: 0.0,
+            shutters: Shutters {
+                blades: [[0.4, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
+                rotation: 0.0,
+            },
+            static_gobo: "builtin:dots".into(),
+            static_gobo_rotation: 45.0,
+            static_iris: 50.0,
+            accessories: vec!["barndoor".into()],
+            gel: String::new(),
+            gel_color: String::new(),
+            channels: vec![ch_simple("intensity", "Dimmer", 1, vec![])],
+            virtual_patch: false,
+            placed: true,
+            layer: String::new(),
+            notes: String::new(),
+        };
+        let patch = Patch {
+            version: 1,
+            fixtures: vec![pc.clone()],
+            ..Patch::default()
+        };
+        let res = evaluate_fixtures(&patch, 0.0, |_| None);
+        assert_eq!(res.len(), 1);
+        assert!(res[0].soft_shutters);
+        assert!(res[0].shutters.is_active());
+        assert!(res[0].beam_angle_deg < 30.0);
+        assert!((res[0].gobos[0].rot_rad - 45.0f32.to_radians()).abs() < 1e-4);
+
+        // Without barndoor accessory on non-Profile, shutters are not applied
+        pc.accessories.clear();
+        let patch_no_bd = Patch {
+            fixtures: vec![pc],
+            ..patch
+        };
+        let res_no_bd = evaluate_fixtures(&patch_no_bd, 0.0, |_| None);
+        assert!(!res_no_bd[0].soft_shutters);
+        assert!(!res_no_bd[0].shutters.is_active());
     }
 }

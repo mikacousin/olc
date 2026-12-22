@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from .channel import (
@@ -160,6 +160,63 @@ def compute_focus_point_from_orientation(
     )
 
 
+_ACCESSORY_ALIASES: dict[str, str] = {
+    "barndoor": "barndoor",
+    "barndoors": "barndoor",
+    "barn door": "barndoor",
+    "barn doors": "barndoor",
+    "volet": "barndoor",
+    "volets": "barndoor",
+    "iris": "iris",
+    "gobo holder": "gobo_holder",
+    "goboholder": "gobo_holder",
+    "gobo_holder": "gobo_holder",
+    "porte-gobo": "gobo_holder",
+    "porte gobo": "gobo_holder",
+    "top hat": "top_hat",
+    "tophat": "top_hat",
+    "top_hat": "top_hat",
+    "half hat": "half_hat",
+    "halfhat": "half_hat",
+    "half_hat": "half_hat",
+    "eggcrate": "eggcrate",
+    "egg crate": "eggcrate",
+    "louver": "eggcrate",
+    "nid d'abeille": "eggcrate",
+    "snoot": "top_hat",
+    "color frame": "color_frame",
+    "colorframe": "color_frame",
+    "color_frame": "color_frame",
+    "gel frame": "color_frame",
+    "porte-filtre": "color_frame",
+    "porte filtre": "color_frame",
+    "safety bond": "safety_bond",
+    "safety cable": "safety_bond",
+    "safety_bond": "safety_bond",
+    "safety": "safety_bond",
+    "elingue": "safety_bond",
+    "élingue": "safety_bond",
+}
+
+
+def normalize_accessories(raw: object) -> list[str]:
+    """Normalize a list of passive accessory identifiers, preserving order."""
+    if not isinstance(raw, (list, tuple, set)):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        s = str(item or "").strip()
+        if not s:
+            continue
+        canon = _ACCESSORY_ALIASES.get(s.lower(), s)
+        key = canon.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(canon)
+    return out
+
+
 def normalize_shutters(raw: object) -> dict[str, Any] | None:
     """Validate framing shutters dict, or return None when all blades are open."""
     if not isinstance(raw, dict):
@@ -206,6 +263,10 @@ class PatchPart:  # pylint: disable=too-many-instance-attributes
     beam_ratio: float = 1.0
     beam_rotation: float = 0.0
     shutters: dict[str, Any] | None = None
+    static_gobo: str = ""
+    static_gobo_rotation: float = 0.0
+    static_iris: float = 100.0
+    accessories: list[str] = field(default_factory=list)
     gel: str = ""
     gel_color: str = ""
     layer: str = ""
@@ -235,6 +296,12 @@ class PatchPart:  # pylint: disable=too-many-instance-attributes
         self.beam_ratio = max(1.0, min(4.0, float(self.beam_ratio)))
         self.beam_rotation = max(-180.0, min(180.0, float(self.beam_rotation)))
         self.shutters = normalize_shutters(self.shutters)
+        self.static_gobo = str(self.static_gobo)
+        self.static_gobo_rotation = max(
+            -180.0, min(180.0, float(self.static_gobo_rotation))
+        )
+        self.static_iris = max(5.0, min(100.0, float(self.static_iris)))
+        self.accessories = normalize_accessories(self.accessories)
         self.placed = bool(self.placed)
 
     def is_two_fer(self, parent_universe: int, parent_address: int) -> bool:
@@ -283,6 +350,14 @@ class PatchPart:  # pylint: disable=too-many-instance-attributes
             res["focus_point_uid"] = self.focus_point_uid
         if self.shutters is not None:
             res["shutters"] = self.shutters
+        if self.static_gobo:
+            res["static_gobo"] = self.static_gobo
+        if abs(self.static_gobo_rotation) > 1e-3:
+            res["static_gobo_rotation"] = self.static_gobo_rotation
+        if self.static_iris < 99.9:
+            res["static_iris"] = self.static_iris
+        if self.accessories:
+            res["accessories"] = list(self.accessories)
         if self.gel:
             res["gel"] = self.gel
         if self.gel_color:
@@ -317,6 +392,10 @@ class PatchPart:  # pylint: disable=too-many-instance-attributes
             beam_ratio=float(data.get("beam_ratio", 1.0)),
             beam_rotation=float(data.get("beam_rotation", 0.0)),
             shutters=data.get("shutters"),
+            static_gobo=str(data.get("static_gobo", "")),
+            static_gobo_rotation=float(data.get("static_gobo_rotation", 0.0)),
+            static_iris=float(data.get("static_iris", 100.0)),
+            accessories=normalize_accessories(data.get("accessories")),
             gel=str(data.get("gel", "")),
             gel_color=str(data.get("gel_color", "")),
             layer=str(data.get("layer", "")),
@@ -354,6 +433,9 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
         beam_rotation: float = 0.0,
         shutters: dict[str, Any] | None = None,
         static_gobo: str = "",
+        static_gobo_rotation: float = 0.0,
+        static_iris: float = 100.0,
+        accessories: list[str] | None = None,
         gel: str = "",
         gel_color: str = "",
         swap_pan_tilt: bool = False,
@@ -407,6 +489,11 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
         self.beam_rotation: float = max(-180.0, min(180.0, float(beam_rotation)))
         self.shutters: dict[str, Any] | None = normalize_shutters(shutters)
         self.static_gobo: str = str(static_gobo)
+        self.static_gobo_rotation: float = max(
+            -180.0, min(180.0, float(static_gobo_rotation))
+        )
+        self.static_iris: float = max(5.0, min(100.0, float(static_iris)))
+        self.accessories: list[str] = normalize_accessories(accessories)
         self.gel: str = str(gel)
         self.gel_color: str = str(gel_color)
         self.swap_pan_tilt: bool = bool(swap_pan_tilt)
@@ -2056,6 +2143,12 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             result["beam_angle_max"] = self.beam_angle_max
         if self.shutters is not None:
             result["shutters"] = self.shutters
+        if abs(self.static_gobo_rotation) > 1e-3:
+            result["static_gobo_rotation"] = self.static_gobo_rotation
+        if self.static_iris < 99.9:
+            result["static_iris"] = self.static_iris
+        if self.accessories:
+            result["accessories"] = list(self.accessories)
         if self.layer:
             result["layer"] = self.layer
         if self.focus_point_uid:
@@ -2134,6 +2227,9 @@ class LightingDevice:  # pylint: disable=too-many-instance-attributes, too-many-
             beam_rotation=float(data.get("beam_rotation", 0.0)),
             shutters=data.get("shutters"),
             static_gobo=str(data.get("static_gobo", "")),
+            static_gobo_rotation=float(data.get("static_gobo_rotation", 0.0)),
+            static_iris=float(data.get("static_iris", 100.0)),
+            accessories=normalize_accessories(data.get("accessories")),
             gel=str(data.get("gel", "")),
             gel_color=str(data.get("gel_color", "")),
             swap_pan_tilt=bool(data.get("swap_pan_tilt", False)),

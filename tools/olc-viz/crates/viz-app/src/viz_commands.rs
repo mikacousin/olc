@@ -111,6 +111,10 @@ impl VizApp {
                 gel: None,
                 layer: None,
                 notes: None,
+                static_gobo: None,
+                static_gobo_rotation: None,
+                static_iris: None,
+                accessories: None,
                 placed: None,
                 commit: true,
             })
@@ -132,6 +136,10 @@ impl VizApp {
                 mode: None,
                 layer: None,
                 notes: None,
+                static_gobo: None,
+                static_gobo_rotation: None,
+                static_iris: None,
+                accessories: None,
                 commit: true,
             })
         } else {
@@ -201,6 +209,10 @@ impl VizApp {
                 gel: None,
                 layer: None,
                 notes: None,
+                static_gobo: None,
+                static_gobo_rotation: None,
+                static_iris: None,
+                accessories: None,
                 placed: None,
                 commit,
             })
@@ -222,6 +234,10 @@ impl VizApp {
                 mode: None,
                 layer: None,
                 notes: None,
+                static_gobo: None,
+                static_gobo_rotation: None,
+                static_iris: None,
+                accessories: None,
                 commit,
             })
         } else {
@@ -332,6 +348,10 @@ impl VizApp {
                         mode: None,
                         layer: None,
                         notes: None,
+                        static_gobo: None,
+                        static_gobo_rotation: None,
+                        static_iris: None,
+                        accessories: None,
                         commit,
                     });
                 }
@@ -400,6 +420,10 @@ impl VizApp {
                         layer: None,
 
                         notes: None,
+                        static_gobo: None,
+                        static_gobo_rotation: None,
+                        static_iris: None,
+                        accessories: None,
                         placed: None,
                         commit,
                     },
@@ -426,6 +450,10 @@ impl VizApp {
                     layer: None,
 
                     notes: None,
+                    static_gobo: None,
+                    static_gobo_rotation: None,
+                    static_iris: None,
+                    accessories: None,
                     commit,
                 },
                 commit,
@@ -463,6 +491,10 @@ impl VizApp {
                     layer: None,
 
                     notes: None,
+                    static_gobo: None,
+                    static_gobo_rotation: None,
+                    static_iris: None,
+                    accessories: None,
                     placed: None,
                     commit,
                 },
@@ -488,6 +520,10 @@ impl VizApp {
                     layer: None,
 
                     notes: None,
+                    static_gobo: None,
+                    static_gobo_rotation: None,
+                    static_iris: None,
+                    accessories: None,
                     commit,
                 },
                 commit,
@@ -522,6 +558,10 @@ impl VizApp {
                 gel: Some(gel),
                 layer: None,
                 notes: None,
+                static_gobo: None,
+                static_gobo_rotation: None,
+                static_iris: None,
+                accessories: None,
                 placed: None,
                 commit: true,
             })
@@ -543,6 +583,10 @@ impl VizApp {
                 mode: None,
                 layer: None,
                 notes: None,
+                static_gobo: None,
+                static_gobo_rotation: None,
+                static_iris: None,
+                accessories: None,
                 commit: true,
             })
         } else {
@@ -577,6 +621,10 @@ impl VizApp {
                 gel: None,
                 layer: Some(layer),
                 notes: None,
+                static_gobo: None,
+                static_gobo_rotation: None,
+                static_iris: None,
+                accessories: None,
                 placed: None,
                 commit: true,
             })
@@ -598,6 +646,10 @@ impl VizApp {
                 mode: None,
                 layer: Some(layer),
                 notes: None,
+                static_gobo: None,
+                static_gobo_rotation: None,
+                static_iris: None,
+                accessories: None,
                 commit: true,
             })
         } else {
@@ -634,6 +686,10 @@ impl VizApp {
                 gel: None,
                 layer: None,
                 notes: Some(notes),
+                static_gobo: None,
+                static_gobo_rotation: None,
+                static_iris: None,
+                accessories: None,
                 placed: None,
                 commit: true,
             });
@@ -655,6 +711,10 @@ impl VizApp {
                 mode: None,
                 layer: None,
                 notes: Some(notes),
+                static_gobo: None,
+                static_gobo_rotation: None,
+                static_iris: None,
+                accessories: None,
                 commit: true,
             });
         }
@@ -734,6 +794,80 @@ impl VizApp {
         }
     }
 
+    pub(crate) fn send_fixture_optics_accessories(
+        &mut self,
+        f: &viz_core::Fixture,
+        static_gobo: Option<String>,
+        static_gobo_rotation: Option<f32>,
+        static_iris: Option<f32>,
+        accessories: Option<Vec<String>>,
+        commit: bool,
+    ) {
+        self.source.apply_fixture_edit_local(
+            &f.id,
+            viz_source::FixtureLocalEdit {
+                static_gobo: static_gobo.clone(),
+                static_gobo_rotation,
+                static_iris,
+                accessories: accessories.clone(),
+                ..Default::default()
+            },
+        );
+        if let Some(ch) = f.channel {
+            self.send_throttled(
+                VizCommand::Set3D {
+                    device_id: ch,
+                    part: f.patch_part(),
+                    position: None,
+                    focus_point: None,
+                    focus_point_uid: None,
+                    orientation: None,
+                    beam_angle: None,
+                    beam_ratio: None,
+                    beam_rotation: None,
+                    shutters: None,
+                    gel: None,
+                    layer: None,
+                    notes: None,
+                    static_gobo,
+                    static_gobo_rotation,
+                    static_iris,
+                    accessories,
+                    placed: None,
+                    commit,
+                },
+                commit,
+            );
+        } else if let Some(uid) = f.plot_uid() {
+            self.send_throttled(
+                VizCommand::PlotUpdate {
+                    uid: uid.to_string(),
+                    position: None,
+                    focus_point: None,
+                    focus_point_uid: None,
+                    orientation: None,
+                    beam_angle: None,
+                    beam_ratio: None,
+                    beam_rotation: None,
+                    shutters: None,
+                    label: None,
+                    gel: None,
+                    manufacturer: None,
+                    model: None,
+                    mode: None,
+                    layer: None,
+                    notes: None,
+                    static_gobo,
+                    static_gobo_rotation,
+                    static_iris,
+                    accessories,
+                    commit,
+                },
+                commit,
+            );
+        }
+    }
+
     pub(crate) fn send_fixture_placed(
         &mut self,
         f: &viz_core::Fixture,
@@ -763,6 +897,10 @@ impl VizApp {
                 gel: None,
                 layer: None,
                 notes: None,
+                static_gobo: None,
+                static_gobo_rotation: None,
+                static_iris: None,
+                accessories: None,
                 placed: Some(placed),
                 commit: true,
             });
@@ -844,6 +982,10 @@ impl VizApp {
                     gel: None,
                     layer: None,
                     notes: None,
+                    static_gobo: None,
+                    static_gobo_rotation: None,
+                    static_iris: None,
+                    accessories: None,
                     placed: Some(true),
                     commit: true,
                 });

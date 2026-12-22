@@ -2229,6 +2229,10 @@ impl VizApp {
                                                                 .then(|| entry.mode.clone()),
                                                             layer: None,
                                                             notes: None,
+                                                            static_gobo: None,
+                                                            static_gobo_rotation: None,
+                                                            static_iris: None,
+                                                            accessories: None,
                                                             commit: true,
                                                         },
                                                     );
@@ -2865,6 +2869,10 @@ impl VizApp {
                                                         .then(|| entry.mode.clone()),
                                                     layer: None,
                                                     notes: None,
+                                                    static_gobo: None,
+                                                    static_gobo_rotation: None,
+                                                    static_iris: None,
+                                                    accessories: None,
                                                     commit: true,
                                                 });
                                                 self.oip_synced_id = None;
@@ -3313,6 +3321,10 @@ impl VizApp {
                                                         .then(|| entry.mode.clone()),
                                                     layer: None,
                                                     notes: None,
+                                                    static_gobo: None,
+                                                    static_gobo_rotation: None,
+                                                    static_iris: None,
+                                                    accessories: None,
                                                     commit: true,
                                                 });
                                                 self.oip_synced_id = None;
@@ -3397,6 +3409,207 @@ impl VizApp {
                                     rot_commit = true;
                                 }
                             });
+                        }
+
+                        // Conventional Optics & Accessories
+                        if f.fixture_type != viz_core::FixtureType::MovingHead
+                            && !f.is_atmospheric()
+                        {
+                            ui.separator();
+                            ui.strong("Optics & Accessories");
+                            const ACC_ITEMS: [(&str, &str); 7] = [
+                                ("barndoor", "Barndoor"),
+                                ("iris", "Iris"),
+                                ("gobo_holder", "Gobo Holder"),
+                                ("top_hat", "Top Hat"),
+                                ("half_hat", "Half Hat"),
+                                ("eggcrate", "Eggcrate"),
+                                ("color_frame", "Color Frame"),
+                            ];
+                            let mut acc_list = f.accessories.clone();
+                            let mut acc_changed = false;
+                            ui.horizontal_wrapped(|ui| {
+                                for &(key, lbl) in &ACC_ITEMS {
+                                    let mut has =
+                                        acc_list.iter().any(|a| a.eq_ignore_ascii_case(key));
+                                    if ui.checkbox(&mut has, lbl).changed() {
+                                        if has {
+                                            if !acc_list.iter().any(|a| a.eq_ignore_ascii_case(key)) {
+                                                acc_list.push(key.to_string());
+                                            }
+                                        } else {
+                                            acc_list.retain(|a| !a.eq_ignore_ascii_case(key));
+                                        }
+                                        acc_changed = true;
+                                    }
+                                }
+                            });
+                            if acc_changed {
+                                self.send_fixture_optics_accessories(
+                                    &f,
+                                    None,
+                                    None,
+                                    None,
+                                    Some(acc_list.clone()),
+                                    true,
+                                );
+                            }
+
+                            if shape != FixtureShape::Profile
+                                && acc_list.iter().any(|a| a.eq_ignore_ascii_case("barndoor"))
+                            {
+                                ui.add_space(2.0);
+                                ui.horizontal(|ui| {
+                                    ui.strong("Barndoors");
+                                    if ui.small_button("Reset").clicked() {
+                                        shutters = Shutters::default();
+                                        shutters_changed = true;
+                                        shutters_commit = true;
+                                    }
+                                });
+                                let (sc, scom) =
+                                    show_shutter_pad(ui, &mut shutters, self.oip_shutter_blade);
+                                if sc {
+                                    shutters_changed = true;
+                                }
+                                if scom {
+                                    shutters_commit = true;
+                                }
+                                ui.horizontal(|ui| {
+                                    for (i, lbl) in [(0, "T"), (1, "R"), (2, "B"), (3, "L")] {
+                                        ui.selectable_value(&mut self.oip_shutter_blade, i, lbl);
+                                    }
+                                });
+                                let bi = self.oip_shutter_blade.min(3);
+                                let mut ins_pct = shutters.blades[bi][0] * 100.0;
+                                ui.horizontal(|ui| {
+                                    ui.label("In:");
+                                    let r = ui.add(
+                                        egui::Slider::new(&mut ins_pct, 0.0..=100.0)
+                                            .fixed_decimals(0)
+                                            .suffix("%"),
+                                    );
+                                    if r.changed() {
+                                        shutters.blades[bi][0] = ins_pct / 100.0;
+                                        shutters_changed = true;
+                                    }
+                                    if r.drag_stopped() || r.lost_focus() {
+                                        shutters_commit = true;
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Rot:");
+                                    let r = ui.add(
+                                        egui::Slider::new(&mut shutters.rotation, -90.0..=90.0)
+                                            .fixed_decimals(0)
+                                            .suffix("°"),
+                                    );
+                                    if r.changed() {
+                                        shutters_changed = true;
+                                    }
+                                    if r.drag_stopped() || r.lost_focus() {
+                                        shutters_commit = true;
+                                    }
+                                });
+                            }
+
+                            if shape == FixtureShape::Profile
+                                || acc_list.iter().any(|a| a.eq_ignore_ascii_case("iris"))
+                            {
+                                let mut iris_val = f.static_iris;
+                                ui.horizontal(|ui| {
+                                    ui.label("Iris:");
+                                    let r = ui.add(
+                                        egui::Slider::new(&mut iris_val, 5.0..=100.0)
+                                            .fixed_decimals(0)
+                                            .suffix("%"),
+                                    );
+                                    if r.changed() || r.drag_stopped() || r.lost_focus() {
+                                        self.send_fixture_optics_accessories(
+                                            &f,
+                                            None,
+                                            None,
+                                            Some(iris_val),
+                                            None,
+                                            r.drag_stopped() || r.lost_focus(),
+                                        );
+                                    }
+                                });
+                            }
+
+                            if shape == FixtureShape::Profile
+                                || acc_list.iter().any(|a| a.eq_ignore_ascii_case("gobo_holder"))
+                                || !f.static_gobo.is_empty()
+                            {
+                                const GOBOS: [(&str, &str); 7] = [
+                                    ("", "Open"),
+                                    ("builtin:dots", "Dots"),
+                                    ("builtin:breakup", "Breakup"),
+                                    ("builtin:bars", "Bars"),
+                                    ("builtin:star", "Star"),
+                                    ("builtin:rings", "Rings"),
+                                    ("builtin:window", "Window"),
+                                ];
+                                let cur_lbl = GOBOS
+                                    .iter()
+                                    .find(|(id, _)| *id == f.static_gobo)
+                                    .map(|(_, l)| *l)
+                                    .unwrap_or_else(|| {
+                                        if f.static_gobo.is_empty() {
+                                            "Open"
+                                        } else {
+                                            f.static_gobo.as_str()
+                                        }
+                                    });
+                                let mut next_gobo: Option<String> = None;
+                                ui.horizontal(|ui| {
+                                    ui.label("Gobo:");
+                                    egui::ComboBox::from_id_salt("oip_static_gobo_combo")
+                                        .selected_text(cur_lbl)
+                                        .width(110.0)
+                                        .show_ui(ui, |ui| {
+                                            for &(gid, glbl) in &GOBOS {
+                                                if ui
+                                                    .selectable_label(f.static_gobo == gid, glbl)
+                                                    .clicked()
+                                                {
+                                                    next_gobo = Some(gid.to_string());
+                                                }
+                                            }
+                                        });
+                                });
+                                if let Some(ng) = next_gobo {
+                                    self.send_fixture_optics_accessories(
+                                        &f,
+                                        Some(ng),
+                                        None,
+                                        None,
+                                        None,
+                                        true,
+                                    );
+                                }
+                                if !f.static_gobo.is_empty() {
+                                    let mut grot = f.static_gobo_rotation;
+                                    ui.horizontal(|ui| {
+                                        ui.label("Gobo Rot:");
+                                        let r = ui.add(
+                                            egui::Slider::new(&mut grot, -180.0..=180.0)
+                                                .fixed_decimals(0)
+                                                .suffix("°"),
+                                        );
+                                        if r.changed() || r.drag_stopped() || r.lost_focus() {
+                                            self.send_fixture_optics_accessories(
+                                                &f,
+                                                None,
+                                                Some(grot),
+                                                None,
+                                                None,
+                                                r.drag_stopped() || r.lost_focus(),
+                                            );
+                                        }
+                                    });
+                                }
+                            }
                         }
 
                         // Profile / Découpe: interactive 4-blade framing shutters
@@ -3675,6 +3888,10 @@ impl VizApp {
                             mode: None,
                             layer: None,
                             notes: None,
+                            static_gobo: None,
+                            static_gobo_rotation: None,
+                            static_iris: None,
+                            accessories: None,
                             commit: true,
                         });
                     }

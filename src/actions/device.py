@@ -1281,11 +1281,16 @@ class DeviceSet3DAction(Action):
         beam_rotation: float | None = None,
         shutters: dict[str, typing.Any] | None = None,
         has_shutters: bool = False,
+        static_gobo: str | None = None,
+        static_gobo_rotation: float | None = None,
+        static_iris: float | None = None,
+        accessories: list[str] | None = None,
         placed: bool | None = None,
         commit: bool = True,
     ) -> None:
         """Configure device ID and 3D attributes to update."""
         from olc.devices.device import (  # pylint: disable=import-outside-toplevel
+            normalize_accessories,
             normalize_shutters,
         )
 
@@ -1320,6 +1325,16 @@ class DeviceSet3DAction(Action):
             )
         if has_shutters or shutters is not None:
             self._updates["shutters"] = normalize_shutters(shutters)
+        if static_gobo is not None:
+            self._updates["static_gobo"] = str(static_gobo)
+        if static_gobo_rotation is not None:
+            self._updates["static_gobo_rotation"] = max(
+                -180.0, min(180.0, float(static_gobo_rotation))
+            )
+        if static_iris is not None:
+            self._updates["static_iris"] = max(5.0, min(100.0, float(static_iris)))
+        if accessories is not None:
+            self._updates["accessories"] = normalize_accessories(accessories)
         if placed is not None:
             self._updates["placed"] = bool(placed)
         elif position is not None:
@@ -1339,6 +1354,13 @@ class DeviceSet3DAction(Action):
         dev.beam_ratio = state["beam_ratio"]
         dev.beam_rotation = state["beam_rotation"]
         dev.shutters = state["shutters"]
+        dev.static_gobo = str(state.get("static_gobo", dev.static_gobo))
+        dev.static_gobo_rotation = float(
+            state.get("static_gobo_rotation", dev.static_gobo_rotation)
+        )
+        dev.static_iris = float(state.get("static_iris", dev.static_iris))
+        if "accessories" in state:
+            dev.accessories = list(state["accessories"])
         dev.placed = bool(state.get("placed", dev.placed))
         if mark_modified:
             self.app.lightshow.set_modified()
@@ -1361,6 +1383,10 @@ class DeviceSet3DAction(Action):
             "beam_ratio": dev.beam_ratio,
             "beam_rotation": dev.beam_rotation,
             "shutters": dev.shutters,
+            "static_gobo": dev.static_gobo,
+            "static_gobo_rotation": dev.static_gobo_rotation,
+            "static_iris": dev.static_iris,
+            "accessories": list(getattr(dev, "accessories", []) or []),
             "placed": dev.placed,
         }
         self._new_state = {**self._old_state, **self._updates}

@@ -486,3 +486,78 @@ def test_device_placed_flag_round_trip_and_set_3d() -> None:
     assert dev.placed is False
     app.history.undo()
     assert dev.placed is True
+
+
+def test_accessories_and_static_optics_roundtrip_and_undo() -> None:
+    """Verify accessories, static_iris, and static_gobo_rotation round-trip & undo."""
+    from olc.devices.device import PatchPart, normalize_accessories
+    from olc.show.lightshow import PlotFixture
+
+    norm = normalize_accessories(["Volets", "barndoors", "Top Hat", "iris", "IRIS"])
+    assert norm == [
+        "barndoor",
+        "top_hat",
+        "iris",
+    ]
+
+    dev = LightingDevice(
+        fixture_id=20,
+        label="PC 1kW",
+        fixture_type=FixtureType.DIMMER,
+        channels=[Channel(ChannelType.INTENSITY, 1, 5)],
+        static_gobo="builtin:dots",
+        static_gobo_rotation=45.0,
+        static_iris=60.0,
+        accessories=["Volets", "Top Hat"],
+    )
+    rt_dev = LightingDevice.from_dict(dev.to_dict())
+    assert rt_dev.accessories == ["barndoor", "top_hat"]
+    assert rt_dev.static_iris == 60.0
+    assert rt_dev.static_gobo_rotation == 45.0
+
+    part = PatchPart(
+        part_number=2,
+        static_gobo="builtin:bars",
+        static_gobo_rotation=-30.0,
+        static_iris=50.0,
+        accessories=["Barndoor"],
+    )
+    rt_part = PatchPart.from_dict(part.to_dict())
+    assert rt_part.static_gobo == "builtin:bars"
+    assert rt_part.static_gobo_rotation == -30.0
+    assert rt_part.static_iris == 50.0
+    assert rt_part.accessories == ["barndoor"]
+
+    pf = PlotFixture(
+        label="Plot PC",
+        static_iris=75.0,
+        static_gobo_rotation=15.0,
+        accessories=["color_frame"],
+    )
+    rt_pf = PlotFixture.from_dict(pf.to_dict())
+    assert rt_pf.static_iris == 75.0
+    assert rt_pf.static_gobo_rotation == 15.0
+    assert rt_pf.accessories == ["color_frame"]
+
+    app = CoreApplication(SimpleNamespace())
+    app.lightshow.patch.patch_empty()
+    app.lightshow.patch.restore_device(dev)
+    snap = json.loads(build_snapshot([dev], version=1))
+    assert snap["devices"][0]["accessories"] == ["barndoor", "top_hat"]
+    assert snap["devices"][0]["static_iris"] == 60.0
+    assert snap["devices"][0]["static_gobo_rotation"] == 45.0
+
+    app.action_registry.execute(
+        "device.set_3d",
+        20,
+        accessories=["barndoor", "iris"],
+        static_iris=40.0,
+        static_gobo_rotation=90.0,
+    )
+    assert dev.accessories == ["barndoor", "iris"]
+    assert dev.static_iris == 40.0
+    assert dev.static_gobo_rotation == 90.0
+    app.history.undo()
+    assert dev.accessories == ["barndoor", "top_hat"]
+    assert dev.static_iris == 60.0
+    assert dev.static_gobo_rotation == 45.0

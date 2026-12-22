@@ -58,6 +58,14 @@ pub enum VizCommand {
         #[serde(skip_serializing_if = "Option::is_none")]
         notes: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        static_gobo: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        static_gobo_rotation: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        static_iris: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        accessories: Option<Vec<String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         placed: Option<bool>,
         commit: bool,
     },
@@ -388,6 +396,14 @@ pub enum VizCommand {
         layer: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         notes: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        static_gobo: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        static_gobo_rotation: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        static_iris: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        accessories: Option<Vec<String>>,
         commit: bool,
     },
     /// Delete a plot-only fixture by UID.
@@ -542,6 +558,10 @@ pub struct FixtureLocalEdit {
     pub shutters: Option<viz_core::Shutters>,
     pub gel: Option<String>,
     pub notes: Option<String>,
+    pub static_gobo: Option<String>,
+    pub static_gobo_rotation: Option<f32>,
+    pub static_iris: Option<f32>,
+    pub accessories: Option<Vec<String>>,
     pub placed: Option<bool>,
 }
 
@@ -556,6 +576,10 @@ struct PendingFixtureOverlay {
     shutters: Option<(viz_core::Shutters, Instant)>,
     gel: Option<(String, Instant)>,
     notes: Option<(String, Instant)>,
+    static_gobo: Option<(String, Instant)>,
+    static_gobo_rotation: Option<(f32, Instant)>,
+    static_iris: Option<(f32, Instant)>,
+    accessories: Option<(Vec<String>, Instant)>,
     placed: Option<(bool, Instant)>,
 }
 
@@ -655,6 +679,36 @@ impl PendingFixtureOverlay {
                 f.notes = n.clone();
             }
         }
+        if let Some((ref sg, ts)) = self.static_gobo {
+            if now.duration_since(ts) > OPTIMISTIC_GRACE || f.static_gobo == *sg {
+                self.static_gobo = None;
+            } else {
+                f.static_gobo = sg.clone();
+            }
+        }
+        if let Some((rot, ts)) = self.static_gobo_rotation {
+            if now.duration_since(ts) > OPTIMISTIC_GRACE
+                || (f.static_gobo_rotation - rot).abs() < 1e-2
+            {
+                self.static_gobo_rotation = None;
+            } else {
+                f.static_gobo_rotation = rot;
+            }
+        }
+        if let Some((iris, ts)) = self.static_iris {
+            if now.duration_since(ts) > OPTIMISTIC_GRACE || (f.static_iris - iris).abs() < 1e-2 {
+                self.static_iris = None;
+            } else {
+                f.static_iris = iris;
+            }
+        }
+        if let Some((ref accs, ts)) = self.accessories {
+            if now.duration_since(ts) > OPTIMISTIC_GRACE || f.accessories == *accs {
+                self.accessories = None;
+            } else {
+                f.accessories = accs.clone();
+            }
+        }
         if let Some((pl, ts)) = self.placed {
             if now.duration_since(ts) > OPTIMISTIC_GRACE || f.placed == pl {
                 self.placed = None;
@@ -671,6 +725,10 @@ impl PendingFixtureOverlay {
             || self.shutters.is_some()
             || self.gel.is_some()
             || self.notes.is_some()
+            || self.static_gobo.is_some()
+            || self.static_gobo_rotation.is_some()
+            || self.static_iris.is_some()
+            || self.accessories.is_some()
             || self.placed.is_some()
     }
 }
@@ -826,6 +884,22 @@ impl SharedState {
                 if let Some(notes) = edit.notes {
                     f.notes = notes.clone();
                     ov.notes = Some((notes, now));
+                }
+                if let Some(sg) = edit.static_gobo {
+                    f.static_gobo = sg.clone();
+                    ov.static_gobo = Some((sg, now));
+                }
+                if let Some(rot) = edit.static_gobo_rotation {
+                    f.static_gobo_rotation = rot;
+                    ov.static_gobo_rotation = Some((rot, now));
+                }
+                if let Some(iris) = edit.static_iris {
+                    f.static_iris = iris;
+                    ov.static_iris = Some((iris, now));
+                }
+                if let Some(accs) = edit.accessories {
+                    f.accessories = accs.clone();
+                    ov.accessories = Some((accs, now));
                 }
                 s.patch = Arc::new(next);
             }
@@ -1330,6 +1404,9 @@ impl SharedState {
                         DmxChannel { channel_type: "frost".into(), label: "Frost".into(), universe: 1, address: 20, ..Default::default() },
                     ],
                     static_gobo: String::new(),
+                    static_gobo_rotation: 0.0,
+                    static_iris: 100.0,
+                    accessories: Vec::new(),
                     gel: String::new(),
                     gel_color: String::new(),
                     virtual_patch: false,
@@ -1360,6 +1437,9 @@ impl SharedState {
                     beam_rotation: 0.0,
                     shutters: Default::default(),
                     static_gobo: String::new(),
+                    static_gobo_rotation: 0.0,
+                    static_iris: 100.0,
+                    accessories: Vec::new(),
                     gel: String::new(),
                     gel_color: String::new(),
                     channels: vec![
@@ -1398,6 +1478,9 @@ impl SharedState {
                     beam_rotation: 0.0,
                     shutters: Default::default(),
                     static_gobo: String::new(),
+                    static_gobo_rotation: 0.0,
+                    static_iris: 100.0,
+                    accessories: Vec::new(),
                     gel: String::new(),
                     gel_color: String::new(),
                     channels: vec![
@@ -1434,6 +1517,9 @@ impl SharedState {
                     beam_rotation: 0.0,
                     shutters: Default::default(),
                     static_gobo: "builtin:breakup".into(),
+                    static_gobo_rotation: 0.0,
+                    static_iris: 100.0,
+                    accessories: Vec::new(),
                     gel: String::new(),
                     gel_color: String::new(),
                     channels: vec![DmxChannel { channel_type: "intensity".into(), universe: 1, address: 17, ..Default::default() }],
@@ -1703,6 +1789,12 @@ pub mod zmq {
         #[serde(default)]
         static_gobo: String,
         #[serde(default)]
+        static_gobo_rotation: f32,
+        #[serde(default = "default_static_iris_wire")]
+        static_iris: f32,
+        #[serde(default)]
+        accessories: Vec<String>,
+        #[serde(default)]
         gel: String,
         #[serde(default)]
         gel_color: String,
@@ -1756,6 +1848,12 @@ pub mod zmq {
         #[serde(default)]
         static_gobo: String,
         #[serde(default)]
+        static_gobo_rotation: f32,
+        #[serde(default = "default_static_iris_wire")]
+        static_iris: f32,
+        #[serde(default)]
+        accessories: Vec<String>,
+        #[serde(default)]
         gel: String,
         #[serde(default)]
         gel_color: String,
@@ -1787,6 +1885,10 @@ pub mod zmq {
 
     fn default_true_wire() -> bool {
         true
+    }
+
+    fn default_static_iris_wire() -> f32 {
+        100.0
     }
 
     fn non_empty(s: String) -> Option<String> {
@@ -1843,6 +1945,9 @@ pub mod zmq {
                     beam_rotation: d.beam_rotation.clamp(-180.0, 180.0),
                     shutters: d.shutters.unwrap_or_default(),
                     static_gobo: d.static_gobo,
+                    static_gobo_rotation: d.static_gobo_rotation.clamp(-180.0, 180.0),
+                    static_iris: d.static_iris.clamp(5.0, 100.0),
+                    accessories: d.accessories,
                     gel: d.gel,
                     gel_color: d.gel_color,
                     channels: d.channels,
@@ -1890,6 +1995,9 @@ pub mod zmq {
                 beam_rotation: pf.beam_rotation.clamp(-180.0, 180.0),
                 shutters: pf.shutters.unwrap_or_default(),
                 static_gobo: pf.static_gobo,
+                static_gobo_rotation: pf.static_gobo_rotation.clamp(-180.0, 180.0),
+                static_iris: pf.static_iris.clamp(5.0, 100.0),
+                accessories: pf.accessories,
                 gel: pf.gel,
                 gel_color: pf.gel_color,
                 channels: Vec::new(),
@@ -2890,6 +2998,10 @@ pub mod zmq {
                 gel: None,
                 layer: None,
                 notes: None,
+                static_gobo: None,
+                static_gobo_rotation: None,
+                static_iris: None,
+                accessories: None,
                 placed: None,
                 commit: true,
             };
@@ -3316,6 +3428,10 @@ pub mod zmq {
                 gel: None,
                 layer: None,
                 notes: None,
+                static_gobo: None,
+                static_gobo_rotation: None,
+                static_iris: None,
+                accessories: None,
                 placed: None,
                 commit: true,
             };

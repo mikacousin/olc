@@ -405,6 +405,12 @@ pub struct Fixture {
     #[serde(default)]
     pub static_gobo: String,
     #[serde(default)]
+    pub static_gobo_rotation: f32,
+    #[serde(default = "default_static_iris")]
+    pub static_iris: f32,
+    #[serde(default)]
+    pub accessories: Vec<String>,
+    #[serde(default)]
     pub gel: String,
     #[serde(default)]
     pub gel_color: String,
@@ -941,6 +947,9 @@ impl CatalogEntry {
             beam_rotation: 0.0,
             shutters: Shutters::default(),
             static_gobo: String::new(),
+            static_gobo_rotation: 0.0,
+            static_iris: 100.0,
+            accessories: Vec::new(),
             gel: String::new(),
             gel_color: String::new(),
             channels: Vec::new(),
@@ -1153,6 +1162,18 @@ fn default_scale_one() -> [f32; 3] {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_static_iris() -> f32 {
+    100.0
+}
+
+impl Fixture {
+    pub fn has_accessory(&self, key: &str) -> bool {
+        self.accessories
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(key))
+    }
 }
 
 /// Editable 3D stage object (parametric primitive or instanced `SceneAsset`).
@@ -3138,6 +3159,9 @@ mod tests {
             beam_rotation: 0.0,
             shutters: Shutters::default(),
             static_gobo: String::new(),
+            static_gobo_rotation: 0.0,
+            static_iris: 100.0,
+            accessories: Vec::new(),
             gel: String::new(),
             gel_color: String::new(),
             channels: Vec::new(),

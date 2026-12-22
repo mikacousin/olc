@@ -1290,7 +1290,10 @@ class PatchUpdatePartAction(Action):
         self.app.emit("patch.changed")
 
     def execute(self) -> bool:
-        from olc.devices.device import normalize_shutters  # pylint: disable=import-outside-toplevel
+        from olc.devices.device import (  # pylint: disable=import-outside-toplevel
+            normalize_accessories,
+            normalize_shutters,
+        )
 
         patch = self.app.lightshow.patch
         dev = patch.get_device(self.device_id)
@@ -1336,6 +1339,12 @@ class PatchUpdatePartAction(Action):
                 continue
             if key == "shutters":
                 part.shutters = normalize_shutters(val)
+            elif key == "accessories":
+                part.accessories = normalize_accessories(val)
+            elif key == "static_iris":
+                part.static_iris = max(5.0, min(100.0, float(val)))
+            elif key == "static_gobo_rotation":
+                part.static_gobo_rotation = max(-180.0, min(180.0, float(val)))
             elif key == "curve_id":
                 part.curve_id = int(val)
             elif key == "proportion":

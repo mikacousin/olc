@@ -101,6 +101,8 @@ pub struct FocusNoteRow {
     pub gel: String,
     pub gel_color: String,
     pub static_gobo: String,
+    pub static_iris: f32,
+    pub accessories: Vec<String>,
     pub shutters: Shutters,
     pub notes: String,
 }
@@ -238,6 +240,8 @@ pub fn collect_focus_notes(patch: &Patch, opts: &FocusNotesOptions) -> Vec<Focus
             gel: f.gel.clone(),
             gel_color: f.gel_color.clone(),
             static_gobo: f.static_gobo.clone(),
+            static_iris: f.static_iris,
+            accessories: f.accessories.clone(),
             shutters: f.shutters,
             notes: f.notes.clone(),
         });
@@ -335,15 +339,21 @@ pub fn render_focus_notes_csv(patch: &Patch, opts: &FocusNotesOptions) -> String
     let rows = collect_focus_notes(patch, opts);
     let mut out = String::from("\u{FEFF}");
     out.push_str(
-        "Done,Channel,Name,Model,Pipe,PosX,PosY,PosZ,Gel,Gobo,FocusPoint,FocusX,FocusY,FocusZ,ThrowM,BeamAngleDeg,BeamDiamM,Shutters,Notes\r\n",
+        "Done,Channel,Name,Model,Pipe,PosX,PosY,PosZ,Gel,Gobo,IrisPct,Accessories,FocusPoint,FocusX,FocusY,FocusZ,ThrowM,BeamAngleDeg,BeamDiamM,Shutters,Notes\r\n",
     );
     let [ox, oy] = patch.stage.user_origin;
     for r in &rows {
         let ch = r.channel.map(|c| c.to_string()).unwrap_or_default();
         let shutters = format_shutters_short(&r.shutters);
+        let iris_str = if r.static_iris < 99.9 {
+            format!("{:.0}%", r.static_iris)
+        } else {
+            String::new()
+        };
+        let acc_str = r.accessories.join(" ");
         let _ = writeln!(
             out,
-            "[ ],{},{},{},{},{:.2},{:.2},{:.2},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.1},{:.2},{},{}\r",
+            "[ ],{},{},{},{},{:.2},{:.2},{:.2},{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.1},{:.2},{},{}\r",
             csv_escape(&ch),
             csv_escape(&r.name),
             csv_escape(&r.model),
@@ -353,6 +363,8 @@ pub fn render_focus_notes_csv(patch: &Patch, opts: &FocusNotesOptions) -> String
             r.position[2],
             csv_escape(&r.gel),
             csv_escape(&r.static_gobo),
+            csv_escape(&iris_str),
+            csv_escape(&acc_str),
             csv_escape(&r.focus_name),
             r.focus_point[0] - ox,
             r.focus_point[1] - oy,
@@ -1431,6 +1443,30 @@ pub fn render_focus_notes_cards_pdf(patch: &Patch, opts: &FocusNotesOptions) -> 
                     "#1a1e26",
                 );
             }
+            if row.static_iris < 99.9 {
+                sy += 3.6;
+                page.text(
+                    info_x,
+                    sy,
+                    &format!("Iris: {:.0}%", row.static_iris),
+                    FontKind::Sans,
+                    2.1,
+                    TextAlign::Start,
+                    "#1a1e26",
+                );
+            }
+            if !row.accessories.is_empty() {
+                sy += 3.6;
+                page.text(
+                    info_x,
+                    sy,
+                    &format!("Acc: {}", truncate_chars(&row.accessories.join(", "), 18)),
+                    FontKind::Sans,
+                    2.0,
+                    TextAlign::Start,
+                    "#4a5160",
+                );
+            }
 
             // Bottom notes box
             let notes_y = plan_y + plan_h + 2.5;
@@ -1513,6 +1549,9 @@ mod tests {
                     beam_rotation: 0.0,
                     shutters,
                     static_gobo: "breakup.png".into(),
+                    static_gobo_rotation: 0.0,
+                    static_iris: 100.0,
+                    accessories: Vec::new(),
                     gel: "L201".into(),
                     gel_color: "#88bbff".into(),
                     channels: Vec::new(),
@@ -1544,6 +1583,9 @@ mod tests {
                     beam_rotation: 30.0,
                     shutters: Shutters::default(),
                     static_gobo: String::new(),
+                    static_gobo_rotation: 0.0,
+                    static_iris: 100.0,
+                    accessories: Vec::new(),
                     gel: "R02".into(),
                     gel_color: "#ffd9a0".into(),
                     channels: Vec::new(),
@@ -1672,6 +1714,8 @@ mod tests {
                 gel: String::new(),
                 gel_color: String::new(),
                 static_gobo: String::new(),
+                static_iris: 100.0,
+                accessories: Vec::new(),
                 shutters,
                 notes: String::new(),
             }

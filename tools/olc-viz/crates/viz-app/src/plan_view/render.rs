@@ -1084,14 +1084,25 @@ pub(super) fn draw_plan_canvas(
                 .map(|(_, t)| *t)
                 .unwrap_or([f.focus_point.x, f.focus_point.y, f.focus_point.z]);
             let plane_z = if eff_pos[2] > 0.25 { 0.0 } else { eff_focus[2] };
+            let eff_angle = if f.static_iris < 99.9 {
+                (f.beam_angle * (f.static_iris.clamp(5.0, 100.0) / 100.0)).max(2.0)
+            } else {
+                f.beam_angle
+            };
+            let eff_shutters = if f.shape() == FixtureShape::Profile || f.has_accessory("barndoor")
+            {
+                f.shutters
+            } else {
+                viz_core::Shutters::default()
+            };
             let footprint_xy = viz_core::project_beam_footprint_xy(
                 eff_pos,
                 eff_focus,
-                f.beam_angle,
+                eff_angle,
                 f.beam_ratio,
                 f.beam_rotation,
                 f.shape(),
-                &f.shutters,
+                &eff_shutters,
                 plane_z,
                 max_range,
             );
@@ -1400,6 +1411,48 @@ pub(super) fn draw_plan_canvas(
                 fill,
                 stroke,
             );
+        }
+
+        if proj == PlanProjection::Top && camera.pixels_per_meter >= 14.0 {
+            let acc_stroke = egui::Stroke::new(stroke.width.max(1.1), stroke.color);
+            if f.has_accessory("barndoor") {
+                let l0 = rot_pt(pos, [-0.42, 0.86], angle, clearance);
+                let l1 = rot_pt(pos, [-0.74, 1.24], angle, clearance);
+                let r0 = rot_pt(pos, [0.42, 0.86], angle, clearance);
+                let r1 = rot_pt(pos, [0.74, 1.24], angle, clearance);
+                painter.line_segment([l0, l1], acc_stroke);
+                painter.line_segment([r0, r1], acc_stroke);
+            }
+            if f.has_accessory("top_hat") || f.has_accessory("half_hat") {
+                let p0 = rot_pt(pos, [-0.42, 0.88], angle, clearance);
+                let p1 = rot_pt(pos, [-0.42, 1.18], angle, clearance);
+                let p2 = rot_pt(pos, [0.42, 1.18], angle, clearance);
+                let p3 = rot_pt(pos, [0.42, 0.88], angle, clearance);
+                painter.line_segment([p0, p1], acc_stroke);
+                painter.line_segment([p1, p2], acc_stroke);
+                painter.line_segment([p2, p3], acc_stroke);
+            }
+            if camera.pixels_per_meter >= 20.0 {
+                let has_iris = f.has_accessory("iris") || f.static_iris < 99.9;
+                let has_gobo = f.has_accessory("gobo_holder") || !f.static_gobo.is_empty();
+                let mut badge = String::new();
+                if has_iris {
+                    badge.push('I');
+                }
+                if has_gobo {
+                    badge.push('G');
+                }
+                if !badge.is_empty() {
+                    let bp = rot_pt(pos, [0.58, -0.58], angle, clearance);
+                    painter.text(
+                        bp,
+                        egui::Align2::CENTER_CENTER,
+                        badge,
+                        egui::FontId::monospace(8.0),
+                        stroke.color,
+                    );
+                }
+            }
         }
 
         // Subtle "FL" badge for floor-mounted moving heads (roll ≈ 180°)

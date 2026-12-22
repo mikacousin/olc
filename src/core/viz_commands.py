@@ -229,6 +229,19 @@ class VizCommandHandler:
             if "shutters" in payload:
                 kwargs_3d["shutters"] = payload["shutters"]
                 kwargs_3d["has_shutters"] = True
+            if "static_gobo" in payload and payload["static_gobo"] is not None:
+                kwargs_3d["static_gobo"] = str(payload["static_gobo"])
+            if (
+                "static_gobo_rotation" in payload
+                and payload["static_gobo_rotation"] is not None
+            ):
+                kwargs_3d["static_gobo_rotation"] = float(
+                    payload["static_gobo_rotation"]
+                )
+            if "static_iris" in payload and payload["static_iris"] is not None:
+                kwargs_3d["static_iris"] = float(payload["static_iris"])
+            if "accessories" in payload and payload["accessories"] is not None:
+                kwargs_3d["accessories"] = list(payload["accessories"])
             if "placed" in payload and payload["placed"] is not None:
                 kwargs_3d["placed"] = bool(payload["placed"])
             has_gel = "gel" in payload and payload["gel"] is not None
@@ -1279,6 +1292,23 @@ class VizCommandHandler:
             )
 
             pf.shutters = normalize_shutters(payload["shutters"])
+        if "static_gobo" in payload and payload["static_gobo"] is not None:
+            pf.static_gobo = str(payload["static_gobo"])
+        if (
+            "static_gobo_rotation" in payload
+            and payload["static_gobo_rotation"] is not None
+        ):
+            pf.static_gobo_rotation = max(
+                -180.0, min(180.0, float(payload["static_gobo_rotation"]))
+            )
+        if "static_iris" in payload and payload["static_iris"] is not None:
+            pf.static_iris = max(5.0, min(100.0, float(payload["static_iris"])))
+        if "accessories" in payload and payload["accessories"] is not None:
+            from olc.devices.device import (  # pylint: disable=import-outside-toplevel
+                normalize_accessories,
+            )
+
+            pf.accessories = normalize_accessories(payload["accessories"])
         if "label" in payload and payload["label"] is not None:
             pf.label = str(payload["label"])
         if "gel" in payload and payload["gel"] is not None:

@@ -209,6 +209,28 @@ class _RawMvrFixture:
     layer_id: str
     layer_name: str
     custom: dict[str, float] = field(default_factory=dict)
+    accessories: list[str] = field(default_factory=list)
+
+
+_MVR_ACCESSORY_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("barndoor", ("barndoor", "barn door", "volet")),
+    ("top_hat", ("top hat", "tophat", "snoot")),
+    ("half_hat", ("half hat", "halfhat")),
+    ("eggcrate", ("eggcrate", "egg crate", "louver", "nid d'abeille")),
+    ("gobo_holder", ("gobo holder", "porte-gobo", "porte gobo")),
+    ("color_frame", ("color frame", "gel frame", "porte-filtre", "porte filtre")),
+    ("iris", ("iris",)),
+    ("safety_bond", ("safety bond", "safety cable", "elingue", "élingue")),
+)
+
+
+def _classify_mvr_accessory(name: str, gdtf_spec: str) -> str | None:
+    """Classify an MVR ChildList fixture as a passive accessory key, if matched."""
+    hay = f"{name} {gdtf_spec}".lower()
+    for key, needles in _MVR_ACCESSORY_PATTERNS:
+        if any(n in hay for n in needles):
+            return key
+    return None
 
 
 _DIGITS_RE = re.compile(r"\d+")
@@ -1982,6 +2004,25 @@ def parse_mvr_archive(
                     universe, address = (0, 0)
                 pos, ori = matrix_to_pos_ori(world_mat)
                 used_layers[eff_layer_id] = (eff_layer_name, layer_uuid)
+                parent_accessories: list[str] = []
+                child_list = el.find("ChildList")
+                sub_children: list[ET.Element] = []
+                if child_list is not None:
+                    for child in child_list:
+                        c_tag = child.tag.split("}")[-1]
+                        if c_tag == "Fixture" and not _parse_dmx_addresses(child):
+                            c_name = (child.attrib.get("name") or "").strip()
+                            c_spec = (child.findtext("GDTFSpec") or "").strip()
+                            acc_key = _classify_mvr_accessory(c_name, c_spec)
+                            if acc_key is not None:
+                                if acc_key not in parent_accessories:
+                                    parent_accessories.append(acc_key)
+                                continue
+                            if not c_spec and c_name and _parse_fixture_id(child) <= 0:
+                                if c_name not in parent_accessories:
+                                    parent_accessories.append(c_name)
+                                continue
+                        sub_children.append(child)
                 raw_fixtures.append(
                     _RawMvrFixture(
                         uuid=fx_uuid,
@@ -2007,13 +2048,11 @@ def parse_mvr_archive(
                         layer_id=eff_layer_id,
                         layer_name=eff_layer_name,
                         custom=_parse_custom_commands(el),
+                        accessories=parent_accessories,
                     )
                 )
-                # Also traverse Fixture/ChildList (attached sub-fixtures / accessories)
-                child_list = el.find("ChildList")
-                if child_list is not None:
-                    for child in child_list:
-                        _walk(child, world_mat, layer_id, layer_name, layer_uuid)
+                for child in sub_children:
+                    _walk(child, world_mat, layer_id, layer_name, layer_uuid)
                 return
 
             child_list = el.find("ChildList")
@@ -2282,6 +2321,7 @@ def parse_mvr_archive(
                 luminous_flux=flux,
                 beam_ratio=beam_ratio,
                 static_gobo=rf.static_gobo,
+                accessories=list(rf.accessories),
                 gel=rf.gel_name,
                 gel_color=rf.gel_color,
                 layer=rf.layer_id,
@@ -2325,6 +2365,7 @@ def parse_mvr_archive(
                 orientation=rf.ori,
                 beam_angle=beam_angle,
                 beam_ratio=beam_ratio,
+                accessories=list(rf.accessories),
                 gel=rf.gel_name,
                 gel_color=rf.gel_color,
                 layer=rf.layer_id,
@@ -2352,6 +2393,7 @@ def parse_mvr_archive(
                 beam_angle_max=beam_max,
                 beam_ratio=beam_ratio,
                 static_gobo=rf.static_gobo,
+                accessories=list(rf.accessories),
                 gel=rf.gel_name,
                 gel_color=rf.gel_color,
                 layer=rf.layer_id,
@@ -2483,6 +2525,14 @@ def _merge_incoming_parts(
                 ex_part.gel = inc_part.gel
             if inc_part.gel_color:
                 ex_part.gel_color = inc_part.gel_color
+            if inc_part.accessories:
+                from olc.devices.device import (  # pylint: disable=import-outside-toplevel
+                    normalize_accessories,
+                )
+
+                ex_part.accessories = normalize_accessories(
+                    list(ex_part.accessories) + list(inc_part.accessories)
+                )
             if inc_part.beam_angle and abs(ex_part.beam_angle - 25.0) < 1e-3:
                 ex_part.beam_angle = inc_part.beam_angle
             if inc_part.beam_ratio and abs(ex_part.beam_ratio - 1.0) < 1e-3:
@@ -2719,6 +2769,14 @@ def _merge_mvr_by_uuid(
                 existing.gel_color = incoming.gel_color
             if incoming.static_gobo:
                 existing.static_gobo = incoming.static_gobo
+            if incoming.accessories:
+                from olc.devices.device import (  # pylint: disable=import-outside-toplevel
+                    normalize_accessories,
+                )
+
+                existing.accessories = normalize_accessories(
+                    list(existing.accessories) + list(incoming.accessories)
+                )
             if incoming.gdtf_id and not getattr(existing, "gdtf_id", ""):
                 existing.gdtf_id = incoming.gdtf_id
             if (

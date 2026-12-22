@@ -247,6 +247,15 @@ def _device_row(
     shutters = getattr(device, "shutters", None)
     if shutters is not None:
         row["shutters"] = shutters
+    sg_rot = float(getattr(device, "static_gobo_rotation", 0.0) or 0.0)
+    if abs(sg_rot) > 1e-3:
+        row["static_gobo_rotation"] = sg_rot
+    s_iris = float(getattr(device, "static_iris", 100.0))
+    if s_iris < 99.9:
+        row["static_iris"] = s_iris
+    accs = list(getattr(device, "accessories", []) or [])
+    if accs:
+        row["accessories"] = accs
     layer = str(getattr(device, "layer", "") or "")
     if layer:
         row["layer"] = layer
@@ -308,7 +317,9 @@ def _device_part_row(
         "beam_angle": float(getattr(part, "beam_angle", device.beam_angle)),
         "beam_ratio": float(getattr(part, "beam_ratio", device.beam_ratio)),
         "beam_rotation": float(getattr(part, "beam_rotation", device.beam_rotation)),
-        "static_gobo": str(getattr(device, "static_gobo", "")),
+        "static_gobo": str(
+            getattr(part, "static_gobo", "") or getattr(device, "static_gobo", "")
+        ),
         "gel": str(getattr(part, "gel", "")),
         "gel_color": str(
             getattr(part, "effective_gel_color", "") or getattr(part, "gel_color", "")
@@ -323,6 +334,15 @@ def _device_part_row(
     shutters = getattr(part, "shutters", None)
     if shutters is not None:
         row["shutters"] = shutters
+    sg_rot = float(getattr(part, "static_gobo_rotation", 0.0) or 0.0)
+    if abs(sg_rot) > 1e-3:
+        row["static_gobo_rotation"] = sg_rot
+    s_iris = float(getattr(part, "static_iris", 100.0))
+    if s_iris < 99.9:
+        row["static_iris"] = s_iris
+    accs = list(getattr(part, "accessories", []) or [])
+    if accs:
+        row["accessories"] = accs
     layer = str(getattr(part, "layer", "") or "")
     if layer:
         row["layer"] = layer

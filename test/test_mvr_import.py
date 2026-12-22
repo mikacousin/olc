@@ -2416,3 +2416,44 @@ def test_mvr_import_patch_action_modes(tmp_path: pathlib.Path) -> None:
     )
     assert app_i.lightshow.patch.devices[10].placed is False
     assert 99 in app_i.lightshow.patch.devices
+
+
+def test_mvr_childlist_passive_accessories_attach_to_parent(
+    tmp_path: pathlib.Path,
+) -> None:
+    """MVR ChildList passive accessories attach to parent instead of PlotFixture."""
+    from olc.files.mvr.parser import parse_mvr_archive
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer uuid="LAY-ACC" name="LX">
+        <ChildList>
+          <Fixture uuid="FX-PC" name="Juliat 310 PC">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,5000}</Matrix>
+            <FixtureIDNumeric>12</FixtureIDNumeric>
+            <Addresses><Address break="1">1.12</Address></Addresses>
+            <ChildList>
+              <Fixture uuid="ACC-BD" name="Barndoor 4-leaf">
+                <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,0}</Matrix>
+              </Fixture>
+              <Fixture uuid="ACC-TH" name="Top Hat">
+                <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,0}</Matrix>
+              </Fixture>
+            </ChildList>
+          </Fixture>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "accessories.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+
+    parsed = parse_mvr_archive(mvr_path, recenter_xy=False)
+    assert parsed["plot_fixtures"] == []
+    dev12 = parsed["devices"][12]
+    assert dev12["accessories"] == ["barndoor", "top_hat"]

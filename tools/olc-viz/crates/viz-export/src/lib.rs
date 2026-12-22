@@ -9,6 +9,38 @@ mod footprint;
 mod pdf;
 
 use std::collections::{BTreeMap, HashMap};
+
+/// Count passive accessories across printable fixtures for paperwork / SVG export.
+pub fn build_accessories_summary(fixtures: &[&Fixture]) -> Vec<(String, usize)> {
+    let display_name = |key: &str| -> String {
+        match key.to_ascii_lowercase().as_str() {
+            "barndoor" => "Barndoor".to_string(),
+            "iris" => "Iris".to_string(),
+            "gobo_holder" => "Gobo Holder".to_string(),
+            "top_hat" => "Top Hat".to_string(),
+            "half_hat" => "Half Hat".to_string(),
+            "eggcrate" => "Eggcrate".to_string(),
+            "color_frame" => "Color Frame".to_string(),
+            "safety_bond" => "Safety Bond".to_string(),
+            other => other.to_string(),
+        }
+    };
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for f in fixtures {
+        let mut has_frame = false;
+        for acc in &f.accessories {
+            if acc.eq_ignore_ascii_case("color_frame") {
+                has_frame = true;
+            }
+            let lbl = display_name(acc);
+            *counts.entry(lbl).or_insert(0) += 1;
+        }
+        if !has_frame && !f.gel.trim().is_empty() {
+            *counts.entry("Color Frame".to_string()).or_insert(0) += 1;
+        }
+    }
+    counts.into_iter().collect()
+}
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -1949,6 +1981,25 @@ fn draw_plan_sheet<C: VectorCanvas>(
                 fill,
             );
         }
+        if opts.projection == PlanProjection::Top {
+            let ext = f
+                .gdtf
+                .as_deref()
+                .and_then(|g| footprints.get(g))
+                .map(|fp| (fp.max_extent_m() * mm_per_m).max(sym_r))
+                .unwrap_or_else(|| sym_r * f.physical_scale().0.max(1.0));
+            canvas.push_local(cx, cy, angle);
+            if f.has_accessory("barndoor") {
+                canvas.line(-ext * 0.42, ext * 0.86, -ext * 0.74, ext * 1.24, "#1c1e24", 0.35, false);
+                canvas.line(ext * 0.42, ext * 0.86, ext * 0.74, ext * 1.24, "#1c1e24", 0.35, false);
+            }
+            if f.has_accessory("top_hat") || f.has_accessory("half_hat") {
+                canvas.line(-ext * 0.42, ext * 0.88, -ext * 0.42, ext * 1.18, "#1c1e24", 0.35, false);
+                canvas.line(-ext * 0.42, ext * 1.18, ext * 0.42, ext * 1.18, "#1c1e24", 0.35, false);
+                canvas.line(ext * 0.42, ext * 1.18, ext * 0.42, ext * 0.88, "#1c1e24", 0.35, false);
+            }
+            canvas.pop_local();
+        }
     }
     canvas.end_layer();
 
@@ -2313,6 +2364,66 @@ fn draw_plan_sheet<C: VectorCanvas>(
                         let ry = g_y + 8.0 + i as f32 * g_row_h;
                         draw_gel_cut_row_compact(canvas, cx, col_w, ry, row);
                     }
+                }
+                canvas.end_layer();
+            }
+        }
+
+        // 9c. Accessories Summary (if any accessories or color frames exist)
+        let acc_rows = build_accessories_summary(&printable_fixtures);
+        if !acc_rows.is_empty() {
+            let a_row_h = 3.8f32;
+            let a_h = 6.8 + acc_rows.len() as f32 * a_row_h + 1.8;
+            let gel_offset = if opts.gel_cut_list != GelCutListMode::Off && !gel_rows.is_empty() {
+                if opts.gel_cut_list == GelCutListMode::Auto {
+                    (6.8 + gel_rows.len() as f32 * 3.8 + 1.8) + 2.0
+                } else {
+                    10.0
+                }
+            } else {
+                0.0
+            };
+            let a_y = sum_y - gel_offset - a_h - 2.0;
+            if a_y >= margin + 2.0 {
+                let total_acc: usize = acc_rows.iter().map(|(_, c)| *c).sum();
+                canvas.begin_layer("layer-accessories-summary");
+                canvas.rect(
+                    tb_x,
+                    a_y,
+                    tb_w,
+                    a_h,
+                    Some("#ffffff"),
+                    Some(("#1c1e24", 0.4)),
+                );
+                canvas.text(
+                    tb_x + 2.5,
+                    a_y + 4.3,
+                    &format!("Accessories ({total_acc})"),
+                    FontKind::SansBold,
+                    2.6,
+                    TextAlign::Start,
+                    "#16181e",
+                );
+                for (i, (acc_name, acc_cnt)) in acc_rows.iter().enumerate() {
+                    let ry = a_y + 8.0 + i as f32 * a_row_h;
+                    canvas.text(
+                        tb_x + 3.0,
+                        ry,
+                        acc_name,
+                        FontKind::Sans,
+                        2.3,
+                        TextAlign::Start,
+                        "#16181e",
+                    );
+                    canvas.text(
+                        tb_x + tb_w - 2.5,
+                        ry,
+                        &format!("×{acc_cnt}"),
+                        FontKind::Mono,
+                        2.3,
+                        TextAlign::End,
+                        "#5a5f69",
+                    );
                 }
                 canvas.end_layer();
             }
@@ -3029,6 +3140,9 @@ mod tests {
                     beam_rotation: 0.0,
                     shutters: Default::default(),
                     static_gobo: String::new(),
+                    static_gobo_rotation: 0.0,
+                    static_iris: 100.0,
+                    accessories: Vec::new(),
                     gel: "L201".into(),
                     gel_color: "#88bbff".into(),
                     channels: Vec::new(),
@@ -3060,6 +3174,9 @@ mod tests {
                     beam_rotation: 0.0,
                     shutters: Default::default(),
                     static_gobo: String::new(),
+                    static_gobo_rotation: 0.0,
+                    static_iris: 100.0,
+                    accessories: Vec::new(),
                     gel: String::new(),
                     gel_color: String::new(),
                     channels: Vec::new(),
@@ -3802,6 +3919,9 @@ mod tests {
             beam_rotation: 0.0,
             shutters: viz_core::Shutters::default(),
             static_gobo: String::new(),
+            static_gobo_rotation: 0.0,
+            static_iris: 100.0,
+            accessories: Vec::new(),
             gel: String::new(),
             gel_color: String::new(),
             channels: Vec::new(),
@@ -3823,5 +3943,60 @@ mod tests {
         let svg = render_plan_svg(&p, &[], &ExportOptions::default());
         assert!(!svg.contains("HiddenUnplaced"));
         assert!(svg.contains("VisiblePlaced"));
+    }
+
+    #[test]
+    fn accessories_summary_counts_explicit_and_implicit_color_frames() {
+        let mut f1 = Fixture {
+            id: "olc:1".into(),
+            channel: Some(1),
+            unit: None,
+            name: "PC 1".into(),
+            model: "PC".into(),
+            fixture_type: viz_core::FixtureType::Dimmer,
+            gdtf: None,
+            mode: None,
+            address: None,
+            footprint: None,
+            position: viz_core::Vec3::new(0.0, 0.0, 5.0),
+            focus_point: viz_core::Vec3::new(0.0, 0.0, 0.0),
+            focus_point_uid: String::new(),
+            orientation: viz_core::Orientation::default(),
+            beam_angle: 25.0,
+            beam_angle_min: None,
+            beam_angle_max: None,
+            luminous_flux: None,
+            beam_ratio: 1.0,
+            beam_rotation: 0.0,
+            shutters: viz_core::Shutters::default(),
+            static_gobo: String::new(),
+            static_gobo_rotation: 0.0,
+            static_iris: 100.0,
+            accessories: vec!["barndoor".into(), "top_hat".into()],
+            gel: "L201".into(),
+            gel_color: "#c0d8ff".into(),
+            channels: Vec::new(),
+            virtual_patch: false,
+            placed: true,
+            layer: String::new(),
+            notes: String::new(),
+        };
+        let mut f2 = f1.clone();
+        f2.id = "olc:2".into();
+        f2.accessories = vec!["barndoor".into(), "color_frame".into()];
+        f1.gel = "L201".into();
+
+        let refs = [&f1, &f2];
+        let summary = build_accessories_summary(&refs);
+        assert!(summary.contains(&("Barndoor".to_string(), 2)));
+        assert!(summary.contains(&("Top Hat".to_string(), 1)));
+        assert!(summary.contains(&("Color Frame".to_string(), 2)));
+
+        let mut p = Patch::default();
+        p.fixtures.push(f1);
+        p.fixtures.push(f2);
+        let svg = render_plan_svg(&p, &[], &ExportOptions::default());
+        assert!(svg.contains("layer-accessories-summary"));
+        assert!(svg.contains("Barndoor"));
     }
 }
