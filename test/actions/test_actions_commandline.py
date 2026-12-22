@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from olc.actions.commandline import CommandLineAppendCharAction
 from olc.core.app import CoreApplication
 
@@ -226,6 +228,7 @@ def test_virtual_console_commandline_buttons() -> None:
     )
 
 
+@pytest.mark.gui
 def test_virtual_console_button_sensitivity() -> None:
     """Test VirtualConsoleWindow updates button sensitivity based on command text."""
     from olc.core.parser.tokens import TokenType
@@ -356,6 +359,7 @@ def test_virtual_console_button_sensitivity() -> None:
     assert btn.pressed is False
 
 
+@pytest.mark.gui
 def test_commandline_widget_rendering_and_events() -> None:
     """Test CommandLineWidget prompt, Pango markup rendering, and error feedback."""
     from olc.gtk3.widgets.commandline import CommandLineWidget

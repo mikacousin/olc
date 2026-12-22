@@ -15,18 +15,30 @@
     <p>Some features:</p>
     <ul>
       <li>Multi-protocol DMX engine (Art-Net, sACN, Enttec DMX USB Pro/Mk2) and HTP DMX-In</li>
-      <li>ETC Eos-style command line with Virtual Console and keyboard shortcuts</li>
-      <li>Intelligent fixtures, GDTF import, and N-LED scientific color picker (CIE 1931 xy, Lee/Rosco gels)</li>
-      <li>USITT ASCII and ETC Eos show import and export</li>
-      <li>Patch management and passive real-time DMX Outputs monitor</li>
-      <li>Main Playback with Tracking, Move In Black (MIB), and per-family IFCB timings</li>
-      <li>IFCB Palettes, Presets, and Parametric Effects engine</li>
-      <li>Ordered Groups, configurable multi-page Faders, and Curves editor</li>
-      <li>Track channels view, Live Summary+ tiles, and hybrid expandable Table view</li>
+      <li>ETC Eos-style command line with Live/Blind contexts, Virtual Console, and keyboard shortcuts</li>
+      <li>Intelligent fixtures, GDTF import, Multipatch, GoboLibrary, and scientific color picker (N-LED NNLS and subtractive CMY+CTO, CIE 1931 xy, Lee/Rosco gels)</li>
+      <li>Native binary ETC Eos (.esf3d/.esf2), MVR (DIN SPEC 15801), and USITT ASCII show import and export</li>
+      <li>Multi-sequence playback (PlaybackArbitrator), Cue Parts, Tracking, Move In Black (MIB), and per-family IFCB timings</li>
+      <li>IFCB Palettes (Selective/By-Type/Universal), Presets, Parametric and Step-Based Effects with FX Masters</li>
+      <li>Ordered Groups, configurable multi-page Faders (Solo/Swop/Lock, magnetic center detent), and Curves editor</li>
+      <li>Decoupled 3D HDR visualizer and Vectorworks-style 2D CAD lighting plot editor (olc-viz) over 60 Hz ZeroMQ</li>
       <li>Virtual Console with easy MIDI learn and bidirectional OSC / OSCQuery / TouchOSC templates</li>
     </ul>
   </description>
   <releases>
+    <release version="0.13.0.beta" date="2026-12-22">
+      <description>
+        <p>Major release introducing the decoupled 3D HDR visualizer and 2D CAD plot editor (olc-viz), multi-sequence playback, native Cue Parts, step-based effects, binary ETC Eos and MVR importers, subtractive CMY+CTO colorimetry, and a redesigned pro Virtual Console.</p>
+        <ul>
+          <li>Decoupled Rust/wgpu 3D Stage Visualizer and 2D CAD Plot Editor (olc-viz) synchronized over 60 Hz ZeroMQ with shared Undo/Redo, volumetric beams, 64 shadow maps, Focus 3D, parametric rigging/decks/scenery/AV, conventional accessories, and PDF/SVG/Focus Notes export</li>
+          <li>Multi-sequence playback engine (PlaybackArbitrator with HTP/LTP and priority stack), Playbacks overview tab, configurable main sequence, Live/Blind edit contexts, native Eos-style Cue Parts, Block/Assert flags, and real-time IFCB crossfade countdowns</li>
+          <li>Native binary ETC Eos (.esf3d/.esf2) showfile importer and MVR (DIN SPEC 15801) importer with smart patch merge, multipatch support, and unplaced fixture tracking</li>
+          <li>Step-based effects with GTK3 editor and Eos chaser conversion, decoupled FX Master buses (Speed/Rate/Size), cue-level effect overrides, multi-instance playback, and 100 Hz fast effects</li>
+          <li>Subtractive CMY+CTO colorimetry, GoboLibrary with Eos/GDTF extraction and 11 procedural gobos, Selective/By-Type/Universal palette modes with Lock protection, and Multipatch (PatchPart) with atomic multi-fixture editing</li>
+          <li>Redesigned Virtual Console with role-based colors, CLI mirror, colored scribble strips, magnetic center detent on faders, 3 contextual strip buttons per fader, and Solo/Swop/Inhibitive/Lock fader flags</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.12.1.beta" date="2026-11-23">
       <description>
         <p>Fix GDTF import bug.</p>
@@ -61,9 +73,17 @@
       <image>https://raw.githubusercontent.com/mikacousin/olc/assets/olc.png</image>
       <caption>Main Window</caption>
     </screenshot>
-    <screenshot type="default">
+    <screenshot>
       <image>https://raw.githubusercontent.com/mikacousin/olc/assets/virtualconsole.png</image>
       <caption>Virtual Console</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/mikacousin/olc/assets/olc_viz_3d.png</image>
+      <caption>olc-viz 3D Stage Visualizer</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/mikacousin/olc/assets/olc_viz_2d.png</image>
+      <caption>olc-viz 2D CAD Lighting Plot</caption>
     </screenshot>
   </screenshots>
   <translation type="gettext">olc</translation>
