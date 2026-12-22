@@ -2249,3 +2249,99 @@ def test_mvr_import_cleans_empty_main_playback(tmp_path: pathlib.Path) -> None:
     imp.do_import()
     assert len(app.lightshow.main_playback.steps) == 3
     assert app.lightshow.main_playback.steps[1].cue is cue1
+
+
+def test_mvr_smart_merge_merges_multipatch_parts(tmp_path: pathlib.Path) -> None:
+    """Smart merge adds/updates MVR Part 2+ and keeps unplaced console-only parts."""
+    from olc.devices.device import Channel, ChannelType, FixtureType, LightingDevice
+    from olc.files.mvr.parser import update_mvr_in_lightshow
+
+    app = CoreApplication(settings=None)
+    # Ch 115: Part 1 only in console; MVR has 2 fixtures for ch 115 (adds Part 2 placed)
+    dev115 = LightingDevice(
+        fixture_id=115,
+        label="Dimmer 115",
+        fixture_type=FixtureType.DIMMER,
+        channels=[Channel(ChannelType.INTENSITY, universe=1, address=15)],
+        placed=False,
+    )
+    # Ch 151: Part 1 + unplaced Part 2 in console; MVR has only 1 fixture for ch 151
+    dev151 = LightingDevice(
+        fixture_id=151,
+        label="Dimmer 151",
+        fixture_type=FixtureType.DIMMER,
+        channels=[Channel(ChannelType.INTENSITY, universe=1, address=25)],
+        placed=False,
+    )
+    dev151.add_part(part_number=2, universe=1, address=28)
+    # Ch 160: Part 1 + unplaced Part 2 in console; MVR has 2 fixtures -> updates Part 2
+    dev160 = LightingDevice(
+        fixture_id=160,
+        label="Dimmer 160",
+        fixture_type=FixtureType.DIMMER,
+        channels=[Channel(ChannelType.INTENSITY, universe=1, address=30)],
+        placed=False,
+    )
+    dev160.add_part(part_number=2, universe=1, address=31)
+
+    app.lightshow.patch.devices[115] = dev115
+    app.lightshow.patch.devices[151] = dev151
+    app.lightshow.patch.devices[160] = dev160
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer uuid="LAY-MP" name="LX">
+        <ChildList>
+          <Fixture uuid="FX-115-A" name="PAR 115 A">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{-2000,0,8500}</Matrix>
+            <FixtureIDNumeric>115</FixtureIDNumeric>
+            <Addresses><Address break="1">1.15</Address></Addresses>
+          </Fixture>
+          <Fixture uuid="FX-115-B" name="PAR 115 B">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{-1000,0,8500}</Matrix>
+            <FixtureIDNumeric>115</FixtureIDNumeric>
+            <Addresses><Address break="1">1.15</Address></Addresses>
+          </Fixture>
+          <Fixture uuid="FX-151-A" name="PAR 151">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{1000,0,7500}</Matrix>
+            <FixtureIDNumeric>151</FixtureIDNumeric>
+            <Addresses><Address break="1">1.25</Address></Addresses>
+          </Fixture>
+          <Fixture uuid="FX-160-A" name="PAR 160 A">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{2000,0,8000}</Matrix>
+            <FixtureIDNumeric>160</FixtureIDNumeric>
+            <Addresses><Address break="1">1.30</Address></Addresses>
+          </Fixture>
+          <Fixture uuid="FX-160-B" name="PAR 160 B">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{3000,0,8000}</Matrix>
+            <FixtureIDNumeric>160</FixtureIDNumeric>
+            <Addresses><Address break="1">1.31</Address></Addresses>
+          </Fixture>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "mp_merge.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+
+    update_mvr_in_lightshow(app.lightshow, mvr_path, recenter_xy=False)
+
+    assert dev115.placed is True
+    assert len(dev115.parts) == 1
+    assert dev115.parts[0].part_number == 2
+    assert dev115.parts[0].placed is True
+    assert dev115.parts[0].position == pytest.approx((-1.0, 0.0, 8.5))
+
+    assert dev151.placed is True
+    assert len(dev151.parts) == 1
+    assert dev151.parts[0].placed is False
+
+    assert dev160.placed is True
+    assert len(dev160.parts) == 1
+    assert dev160.parts[0].placed is True
+    assert dev160.parts[0].position == pytest.approx((3.0, 0.0, 8.0))

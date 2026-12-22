@@ -161,9 +161,10 @@ impl VizApp {
                                 NavFixtureFilter::Unplaced if f.placed => continue,
                                 _ => {}
                             }
-                            let base_text = match f.channel {
-                                Some(ch) => format!("#{ch} {}", f.name),
-                                None => format!("[Plan] {}", f.name),
+                            let base_text = match (f.channel, f.patch_part()) {
+                                (Some(ch), Some(p)) => format!("#{ch} P{p} {}", f.name),
+                                (Some(ch), None) => format!("#{ch} {}", f.name),
+                                (None, _) => format!("[Plan] {}", f.name),
                             };
                             let text = if f.placed {
                                 base_text

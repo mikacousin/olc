@@ -2422,6 +2422,80 @@ def _device_primary_dmx(dev: LightingDevice) -> tuple[int, int] | None:
     return None
 
 
+def _merge_incoming_parts(
+    existing: LightingDevice,
+    incoming_parts: list[typing.Any],
+    fp_uid_remap: dict[str, str],
+) -> None:
+    """Merge incoming MVR multipatch/two-fer parts into *existing.parts*."""
+    matched_pnums: set[int] = set()
+    by_uuid = {
+        p.mvr_uuid.lower(): p for p in existing.parts if getattr(p, "mvr_uuid", "")
+    }
+    for inc_part in incoming_parts:
+        if inc_part.focus_point_uid and inc_part.focus_point_uid in fp_uid_remap:
+            inc_part.focus_point_uid = fp_uid_remap[inc_part.focus_point_uid]
+        p_uid_k = (getattr(inc_part, "mvr_uuid", "") or "").lower()
+        ex_part = None
+        if p_uid_k:
+            cand = by_uuid.get(p_uid_k)
+            if cand is not None and cand.part_number not in matched_pnums:
+                ex_part = cand
+        if (
+            ex_part is None
+            and inc_part.universe is not None
+            and inc_part.address is not None
+        ):
+            for cand in existing.parts:
+                if cand.part_number in matched_pnums:
+                    continue
+                if (
+                    cand.universe == inc_part.universe
+                    and cand.address == inc_part.address
+                ):
+                    c_uid = (getattr(cand, "mvr_uuid", "") or "").lower()
+                    if not c_uid or (p_uid_k and c_uid == p_uid_k):
+                        ex_part = cand
+                        break
+        if ex_part is None:
+            for cand in existing.parts:
+                if cand.part_number in matched_pnums:
+                    continue
+                if cand.part_number == inc_part.part_number:
+                    c_uid = (getattr(cand, "mvr_uuid", "") or "").lower()
+                    if not c_uid or (p_uid_k and c_uid == p_uid_k):
+                        ex_part = cand
+                        break
+
+        if ex_part is not None:
+            matched_pnums.add(ex_part.part_number)
+            ex_part.position = inc_part.position
+            ex_part.placed = True
+            ex_part.focus_point = inc_part.focus_point
+            if inc_part.focus_point_uid:
+                ex_part.focus_point_uid = inc_part.focus_point_uid
+            ex_part.orientation = inc_part.orientation
+            if inc_part.mvr_uuid and not ex_part.mvr_uuid:
+                ex_part.mvr_uuid = inc_part.mvr_uuid
+            if inc_part.layer:
+                ex_part.layer = inc_part.layer
+            if inc_part.gel:
+                ex_part.gel = inc_part.gel
+            if inc_part.gel_color:
+                ex_part.gel_color = inc_part.gel_color
+            if inc_part.beam_angle and abs(ex_part.beam_angle - 25.0) < 1e-3:
+                ex_part.beam_angle = inc_part.beam_angle
+            if inc_part.beam_ratio and abs(ex_part.beam_ratio - 1.0) < 1e-3:
+                ex_part.beam_ratio = inc_part.beam_ratio
+        else:
+            next_pnum = max((p.part_number for p in existing.parts), default=1) + 1
+            inc_part.part_number = next_pnum
+            inc_part.placed = True
+            existing.parts.append(inc_part)
+            matched_pnums.add(next_pnum)
+    existing.parts.sort(key=lambda p: p.part_number)
+
+
 def _merge_mvr_by_uuid(
     lightshow: LightShow,
     parsed_dict: dict[str, typing.Any],
@@ -2667,6 +2741,9 @@ def _merge_mvr_by_uuid(
                 and abs(float(getattr(existing, "beam_ratio", 1.0)) - 1.0) < 1e-3
             ):
                 existing.beam_ratio = incoming.beam_ratio
+            if incoming.parts:
+                _merge_incoming_parts(existing, incoming.parts, fp_uid_remap)
+                lightshow.patch.invalidate_cache()
             updated_devices += 1
             if match_kind == "uuid":
                 updated_by_uuid += 1
