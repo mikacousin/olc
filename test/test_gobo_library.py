@@ -40,6 +40,9 @@ from olc.files.import_file import ImportFile
 def test_resolve_builtin_gobo_keywords_and_fallback() -> None:
     """Keyword matching maps common gobo names; unknown names fall back by slot."""
     assert resolve_builtin_gobo("Open", 0) == "builtin:open"
+    assert resolve_builtin_gobo("Star", 0) == "builtin:star"
+    assert resolve_builtin_gobo("builtin:star", 0) == "builtin:star"
+    assert resolve_builtin_gobo("Dots", 0) == "builtin:stars"
     assert resolve_builtin_gobo("Star Field", 3) == "builtin:stars"
     assert resolve_builtin_gobo("Leaf Breakup", 2) == "builtin:breakup"
     assert resolve_builtin_gobo("Unknown Custom", 0) == "builtin:open"

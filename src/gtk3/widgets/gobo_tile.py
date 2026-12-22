@@ -128,6 +128,17 @@ def _draw_builtin_pattern(
         cr.move_to(cx, cy - r * 0.65)
         cr.line_to(cx, cy + r * 0.65)
         cr.stroke()
+    elif pattern_id == "builtin:star":
+        for i in range(10):
+            ang = -math.pi / 2 + i * math.pi / 5.0
+            rad = r * (0.78 if i % 2 == 0 else 0.32)
+            x, y = cx + math.cos(ang) * rad, cy + math.sin(ang) * rad
+            if i == 0:
+                cr.move_to(x, y)
+            else:
+                cr.line_to(x, y)
+        cr.close_path()
+        cr.fill()
     else:  # builtin:spiral or fallback
         cr.set_line_width(max(1.5, r * 0.13))
         steps = 36

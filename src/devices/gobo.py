@@ -37,11 +37,12 @@ BUILTIN_GOBO_IDS: tuple[str, ...] = (
     "builtin:triangle",
     "builtin:cross",
     "builtin:spiral",
+    "builtin:star",
 )
 
 BUILTIN_GOBO_LABELS: dict[str, str] = {
     "builtin:open": "Open",
-    "builtin:stars": "Stars",
+    "builtin:stars": "Dots",
     "builtin:breakup": "Breakup",
     "builtin:bars": "Bars",
     "builtin:radial": "Radial",
@@ -50,11 +51,24 @@ BUILTIN_GOBO_LABELS: dict[str, str] = {
     "builtin:triangle": "Triangle",
     "builtin:cross": "Cross",
     "builtin:spiral": "Spiral",
+    "builtin:star": "Star",
 }
 
 _KEYWORD_TO_BUILTIN: tuple[tuple[tuple[str, ...], str], ...] = (
     (("open", "clear", "no gobo", "empty"), "builtin:open"),
-    (("star", "dot", "circle", "bubble", "shower"), "builtin:stars"),
+    (
+        (
+            "star field",
+            "starfield",
+            "stardust",
+            "stars",
+            "dot",
+            "circle",
+            "bubble",
+            "shower",
+        ),
+        "builtin:stars",
+    ),
     (
         ("break", "leaf", "leaves", "foliage", "forest", "tree", "cloud"),
         "builtin:breakup",
@@ -66,6 +80,7 @@ _KEYWORD_TO_BUILTIN: tuple[tuple[tuple[str, ...], str], ...] = (
     (("tri", "delta", "pyramid"), "builtin:triangle"),
     (("cross", "plus", "x-ray"), "builtin:cross"),
     (("spiral", "vortex", "swirl", "tunnel"), "builtin:spiral"),
+    (("star",), "builtin:star"),
 )
 
 

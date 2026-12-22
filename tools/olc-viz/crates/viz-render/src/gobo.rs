@@ -2,10 +2,10 @@
 
 pub const GOBO_SIZE: u32 = 128;
 pub const GOBO_MIP_LEVELS: u32 = 5;
-pub const BUILTIN_COUNT: u32 = 10;
+pub const BUILTIN_COUNT: u32 = 11;
 pub const MAX_GOBO_LAYERS: u32 = 256;
 
-const BUILTIN_IDS: [&str; 10] = [
+const BUILTIN_IDS: [&str; 11] = [
     "builtin:open",
     "builtin:stars",
     "builtin:breakup",
@@ -16,6 +16,7 @@ const BUILTIN_IDS: [&str; 10] = [
     "builtin:triangle",
     "builtin:cross",
     "builtin:spiral",
+    "builtin:star",
 ];
 
 pub fn resolve_builtin_index(label_or_id: &str, slot_index: usize) -> u32 {
@@ -25,7 +26,7 @@ pub fn resolve_builtin_index(label_or_id: &str, slot_index: usize) -> u32 {
     }
     for (idx, kw_list) in [
         (0, &["open", "clear", "no gobo", "empty"][..]),
-        (1, &["star", "dot", "circle", "bubble", "shower"][..]),
+        (1, &["star field", "starfield", "stardust", "stars", "dot", "circle", "bubble", "shower"][..]),
         (2, &["break", "leaf", "leaves", "foliage", "forest", "tree", "cloud"][..]),
         (3, &["bar", "line", "stripe", "blind", "slit", "venetian"][..]),
         (4, &["rad", "sun", "burst", "ray", "spoke", "cone", "fan"][..]),
@@ -34,6 +35,7 @@ pub fn resolve_builtin_index(label_or_id: &str, slot_index: usize) -> u32 {
         (7, &["tri", "delta", "pyramid"][..]),
         (8, &["cross", "plus", "x-ray"][..]),
         (9, &["spiral", "vortex", "swirl", "tunnel"][..]),
+        (10, &["star"][..]),
     ] {
         if kw_list.iter().any(|k| low.contains(k)) {
             return idx;
@@ -145,10 +147,27 @@ pub fn generate_builtin_layer(index: u32) -> Vec<u8> {
                         0.0
                     }
                 }
-                _ => {
+                9 => {
                     // Spiral
                     let ang = y.atan2(x) + r * 8.0;
                     if ang.sin() > 0.15 { 1.0 } else { 0.0 }
+                }
+                _ => {
+                    // 5-pointed star
+                    let outer_r = 0.78_f32;
+                    let inner_r = 0.32_f32;
+                    let sector = std::f32::consts::TAU / 5.0;
+                    let half_s = sector * 0.5;
+                    let ang = y.atan2(x) + std::f32::consts::FRAC_PI_2;
+                    let alpha = (ang + half_s).rem_euclid(sector) - half_s;
+                    let theta = alpha.abs();
+                    let nx = inner_r * half_s.sin();
+                    let ny = outer_r - inner_r * half_s.cos();
+                    if r * (theta.cos() * nx + theta.sin() * ny) <= outer_r * nx {
+                        1.0
+                    } else {
+                        0.0
+                    }
                 }
             };
             buf[py * n + px] = ((val * edge).clamp(0.0, 1.0) * 255.0) as u8;
@@ -220,8 +239,13 @@ mod tests {
     #[test]
     fn resolves_keywords_and_generates_non_empty_masks() {
         assert_eq!(resolve_builtin_index("builtin:open", 0), 0);
+        assert_eq!(resolve_builtin_index("builtin:star", 0), 10);
+        assert_eq!(resolve_builtin_index("Star", 0), 10);
+        assert_eq!(resolve_builtin_index("builtin:stars", 0), 1);
+        assert_eq!(resolve_builtin_index("builtin:dots", 0), 1);
         assert_eq!(resolve_builtin_index("Star Field", 2), 1);
         assert_eq!(resolve_builtin_index("Leaf Breakup", 3), 2);
+        assert_ne!(generate_builtin_layer(1), generate_builtin_layer(10));
         for idx in 0..BUILTIN_COUNT {
             let m = generate_builtin_layer(idx);
             assert_eq!(m.len(), (GOBO_SIZE * GOBO_SIZE) as usize);

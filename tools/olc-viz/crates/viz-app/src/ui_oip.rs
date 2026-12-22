@@ -3610,14 +3610,18 @@ impl VizApp {
                                 .iter()
                                 .any(|a| a.eq_ignore_ascii_case("gobo_holder"))
                             {
-                                const GOBOS: [(&str, &str); 7] = [
+                                const GOBOS: [(&str, &str); 11] = [
                                     ("", "Open"),
-                                    ("builtin:dots", "Dots"),
+                                    ("builtin:stars", "Dots"),
+                                    ("builtin:star", "Star"),
                                     ("builtin:breakup", "Breakup"),
                                     ("builtin:bars", "Bars"),
-                                    ("builtin:star", "Star"),
-                                    ("builtin:rings", "Rings"),
-                                    ("builtin:window", "Window"),
+                                    ("builtin:radial", "Radial"),
+                                    ("builtin:ring", "Ring"),
+                                    ("builtin:grid", "Grid"),
+                                    ("builtin:triangle", "Triangle"),
+                                    ("builtin:cross", "Cross"),
+                                    ("builtin:spiral", "Spiral"),
                                 ];
                                 let cur_lbl = GOBOS
                                     .iter()
