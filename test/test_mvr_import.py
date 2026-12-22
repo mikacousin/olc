@@ -2207,3 +2207,45 @@ def test_show_import_mvr_populates_scene_objects(tmp_path: pathlib.Path) -> None
     assert obj.name == "Deck Box"
     assert obj.asset_id == "mvr:box.glb"
     assert app.lightshow.scene_assets[obj.asset_id].vertices
+
+
+def test_mvr_import_cleans_empty_main_playback(tmp_path: pathlib.Path) -> None:
+    """MvrParser.read_sync cleans the default empty MainPlayback sequence."""
+    from olc.files.file_type import FileType
+    from olc.files.import_file import ImportFile
+    from olc.show.cue import Cue
+    from olc.show.step import Step
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer uuid="LAY-1" name="LX">
+        <ChildList>
+          <Fixture uuid="FX-1" name="Spot 1">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,5000}</Matrix>
+            <FixtureIDNumeric>1</FixtureIDNumeric>
+            <Addresses><Address break="1">1.1</Address></Addresses>
+          </Fixture>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "no_seq.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+
+    app = CoreApplication(settings=None)
+    cue1 = Cue(1, 1.0, channels={1: 1.0}, text="Keep Me")
+    app.lightshow.main_playback.cues.add(cue1)
+    app.lightshow.main_playback.insert_step(1, Step(sequence=1, cue=cue1))
+
+    imp = ImportFile(app.lightshow, str(mvr_path), FileType.MVR)
+    imp.parse_sync(auto_import=False)
+    assert imp.data.data["sequences"] == {}
+
+    imp.do_import()
+    assert len(app.lightshow.main_playback.steps) == 3
+    assert app.lightshow.main_playback.steps[1].cue is cue1

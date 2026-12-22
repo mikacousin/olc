@@ -275,6 +275,7 @@ def test_build_snapshot_includes_stage_3d_and_optical_channels() -> None:
             "address": 0,
             "footprint": 0,
             "position": [1.0, 2.0, 4.5],
+            "placed": False,
             "focus_point": [0.0, 0.0, 0.0],
             "orientation": [0.0, 0.0, 0.0],
             "beam_angle": 25.0,

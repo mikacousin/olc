@@ -3036,5 +3036,6 @@ class MvrParser:
         data["scene_assets"] = parsed.get("scene_assets") or {}
         data["scene_objects"] = parsed.get("scene_objects") or []
         data["mvr_summary"] = parsed["summary"]
+        self.imported.data.clean()
         if auto_import:
             self.imported.do_import()
