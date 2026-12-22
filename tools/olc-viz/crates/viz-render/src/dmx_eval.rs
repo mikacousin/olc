@@ -50,6 +50,8 @@ pub struct ResolvedFixture {
     pub strobe_boost: f32,
     pub color: [f32; 3],
     pub beam_angle_deg: f32,
+    /// Pre-iris zoom gate angle in degrees (gobo and framing shutters live at this focal plane).
+    pub gate_angle_deg: f32,
     /// Inner-to-outer cone half-angle ratio (`0.32` sharp default, down to `0.03` for heavy frost).
     pub beam_inner_ratio: f32,
     /// Parabolic beamlight central dark spot `(hole_radius, hole_depth)` in `[0.0, 1.0]`.
@@ -1081,6 +1083,7 @@ fn evaluate_one(
         strobe_boost,
         color,
         beam_angle_deg,
+        gate_angle_deg: zoomed_angle_deg,
         beam_inner_ratio,
         center_hole: [hole_r, hole_d],
         beam_ratio,
@@ -2469,6 +2472,7 @@ mod tests {
         assert_eq!(res.len(), 1);
         assert!(res[0].soft_shutters);
         assert!(res[0].shutters.is_active());
+        assert!((res[0].gate_angle_deg - 40.0).abs() < 1e-4);
         assert!(res[0].beam_angle_deg < 30.0);
         assert!((res[0].gobos[0].rot_rad - 45.0f32.to_radians()).abs() < 1e-4);
 

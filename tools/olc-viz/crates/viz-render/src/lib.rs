@@ -431,7 +431,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 let right0 = l.right_gobo.xyz;
                 let up0 = cross(right0, l.dir_cos_outer.xyz);
                 let cos_o = clamp(l.dir_cos_outer.w, 0.05, 0.999);
-                let tan_x = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
+                let tan_o = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
+                let max_sh_w = max(max(sh.p0.w, sh.p1.w), max(sh.p2.w, sh.p3.w));
+                let tan_x = select(tan_o, l.shadow_meta.w, l.shadow_meta.w > 0.001 && max_sh_w < 1.5);
                 let tan_y = tan_x * beam_ratio;
                 let su = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
                 let sv = dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
@@ -463,7 +465,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 let up0 = cross(l.dir_cos_outer.xyz, right0);
                 let cos_o = clamp(l.dir_cos_outer.w, 0.05, 0.999);
                 let tan_half = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
-                let denom = z_proj * max(tan_half, 0.02);
+                let tan_gobo = select(tan_half, l.shadow_meta.w, l.shadow_meta.w > 0.001);
+                let denom = z_proj * max(tan_gobo, 0.02);
                 let dx = dot(ldir, right0) / denom * 0.5;
                 let dy = dot(ldir, up0) / denom * 0.5;
                 if (g_layer1 > 0) {
@@ -683,7 +686,9 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
                 let right0 = l.right_gobo.xyz;
                 let up0 = cross(right0, l.dir_cos_outer.xyz);
                 let cos_o = clamp(l.dir_cos_outer.w, 0.05, 0.999);
-                let tan_x = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
+                let tan_o = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
+                let max_sh_w = max(max(sh.p0.w, sh.p1.w), max(sh.p2.w, sh.p3.w));
+                let tan_x = select(tan_o, l.shadow_meta.w, l.shadow_meta.w > 0.001 && max_sh_w < 1.5);
                 let tan_y = tan_x * beam_ratio;
                 let su = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
                 let sv = dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
@@ -715,7 +720,8 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
                 let up0 = cross(l.dir_cos_outer.xyz, right0);
                 let cos_o = clamp(l.dir_cos_outer.w, 0.05, 0.999);
                 let tan_half = sqrt(max(1.0 - cos_o * cos_o, 0.0)) / cos_o;
-                let denom = z_proj * max(tan_half, 0.02);
+                let tan_gobo = select(tan_half, l.shadow_meta.w, l.shadow_meta.w > 0.001);
+                let denom = z_proj * max(tan_gobo, 0.02);
                 let dx = dot(ldir, right0) / denom * 0.5;
                 let dy = dot(ldir, up0) / denom * 0.5;
                 if (g_layer1 > 0) {
@@ -1241,7 +1247,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
 
         if (has_shutters) {
-            let tan_x = tan_o;
+            let max_sh_w = max(max(sh.p0.w, sh.p1.w), max(sh.p2.w, sh.p3.w));
+            let tan_x = select(tan_o, l.shadow_meta.w, l.shadow_meta.w > 0.001 && max_sh_w < 1.5);
             let tan_y = tan_x * beam_ratio;
             let su = dot(ldir, right0) / (z_proj * max(tan_x, 0.02));
             let sv = -dot(ldir, up0) / (z_proj * max(tan_y, 0.02));
@@ -1276,7 +1283,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
         var gobo = 1.0;
         if (g_layer1 > 0 || g_layer2 > 0) {
-            let denom = z_proj * max(tan_o, 0.02);
+            let tan_gobo = select(tan_o, l.shadow_meta.w, l.shadow_meta.w > 0.001);
+            let denom = z_proj * max(tan_gobo, 0.02);
             let dx = dot(ldir, right0) / denom * 0.5;
             let dy = dot(ldir, up0) / denom * 0.5;
             if (g_layer1 > 0) {
@@ -3205,6 +3213,7 @@ impl egui_wgpu::CallbackTrait for StageCallback {
             let gobo_layer1 = res.resolve_gobo_layer(&f.gobos[0]) as f32;
             let outer = (f.beam_angle_deg * 0.5).to_radians().cos();
             let inner = (f.beam_angle_deg * f.beam_inner_ratio).to_radians().cos();
+            let tan_gate = (f.gate_angle_deg * 0.5).clamp(1.0, 80.0).to_radians().tan();
             let (rs1, rc1) = f.gobos[0].rot_rad.sin_cos();
             let gobo_layer2 = res.resolve_gobo_layer(&f.gobos[1]) as f32;
             let (rs2, rc2) = f.gobos[1].rot_rad.sin_cos();
@@ -3337,7 +3346,7 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                         right_gobo: [sub_right[0], sub_right[1], sub_right[2], gobo_layer1],
                         rot_blur: [rc1, rs1, f.gobo_blur_lod, f.beam_ratio.clamp(1.0, 4.0)],
                         gobo2_rot_layer: [rc2, rs2, gobo_layer2, cyc_flag],
-                        shadow_meta: [shadow_layer, f.center_hole[0], f.center_hole[1], 0.0],
+                        shadow_meta: [shadow_layer, f.center_hole[0], f.center_hole[1], tan_gate],
                     });
                     let mut planes = f.shutters.half_planes();
                     if f.soft_shutters {
@@ -4324,6 +4333,7 @@ mod tests {
             strobe_boost: 1.0,
             color: [1.0, 1.0, 1.0],
             beam_angle_deg: 25.0,
+            gate_angle_deg: 25.0,
             beam_inner_ratio: 0.4,
             center_hole: [0.0, 0.0],
             beam_ratio: 1.0,

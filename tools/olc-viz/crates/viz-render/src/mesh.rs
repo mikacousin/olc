@@ -1417,6 +1417,7 @@ mod tests {
             strobe_boost: 1.0,
             color: [1.0, 0.5, 0.25],
             beam_angle_deg: 25.0,
+            gate_angle_deg: 25.0,
             beam_inner_ratio: 0.32,
             center_hole: [0.0, 0.0],
             beam_ratio: 1.0,
