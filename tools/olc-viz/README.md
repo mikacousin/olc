@@ -6,12 +6,12 @@
 
 | Crate | Role | Status |
 |---|---|---|
-| `viz-core` | Pure Z-up data model (meters/degrees): stage, 3D scenery (`SceneryMesh`), fixtures & DMX channels, lighting pipes, draperies, named focus points, 12 annotation/dimension types, design layers, calibrated underlay, gel & diffusion catalog, photometry | working + tests |
-| `viz-source` | `DmxSource` trait, isolated Tokio `SUB` (DMX levels & virtual `viz_universe:*`) and `REQ/REP` worker (patch, binary `OLCS` v1 scenery, gobos, GDTF geometry with backoff retries, 26 bidirectional commands including `undo`/`redo`), `--demo` mode | working + unit, roundtrip & golden contract tests |
+| `viz-core` | Pure Z-up data model (meters/degrees): stage, parametric rigging (trusses, curved pipes/cerces, ladders, booms), stage decks/stairs/ramps, 3D scenery (`SceneAsset`/`SceneObject`), A/V equipment (LED walls, screens, line arrays, speakers, wedges), fixtures & DMX channels, conventional accessories (`barndoors`, `iris`, `gobo_holder`, `top_hat`, `half_hat`, `color_frame`) & `beam_softness`, draperies, named focus points, 12 annotation/dimension types, design layers, persistent User Origin `(0,0)`, placed/unplaced state, calibrated underlay, gel & diffusion catalog, photometry | working + tests |
+| `viz-source` | `DmxSource` trait, isolated Tokio `SUB` (60 Hz DMX levels & virtual `viz_universe:*`) and `REQ/REP` worker (patch, binary `OLCS` v1 scenery, gobos, GDTF geometry with backoff retries, bidirectional commands including `VizCommand::Batch` atomic undo, scenery/decks/AV/accessories/edge, `undo`/`redo`), `--demo` mode | working + unit, roundtrip & golden contract tests |
 | `viz-gdtf` | GDTF 3D geometry parser (`description.xml`, GLB/base64 meshes, 2D SVG symbols, triangle decimation) | working + tests |
-| `viz-render` | `wgpu` renderer: linear HDR (`Rgba16Float`) + ACES Filmic tone mapping + 4-level Kawase bloom, ray-marched volumetric beams (`Off`/`Simple`/`Med`/`High`) with god rays, Henyey-Greenstein phase & depth-aware bilateral upsample, 128 lights / 64 cached shadow maps, dual gobo wheels, 4-blade shutters, instanced GDTF 3D fixtures, GPU 2D plan lines (`plan_lines`) | working + tests |
-| `viz-export` | Vector 2D lighting plot exporter: SVG and multi-page PDF (architectural scales, title block, instrument legend, gel cut list, printable layers, dimensions/axes, draperies, focus points, 2D GDTF footprints) | working + tests |
-| `viz-app` | `olc-viz` binary: 3D Stage viewport (ViewCube, Focus 3D, HDR exposure/bloom/shadow/beam controls), Vectorworks-style 2D CAD Plan view (Basic + Light/Rig/Stage tool sets, OIP, Navigation tabs, Symbol Selector, Gel Picker & Cut List, native DXF/DWG & PDF/image underlay with OSnap), DMX grid view, `Ctrl+Z`/`Ctrl+Shift+Z` undo/redo | working + tests |
+| `viz-render` | `wgpu` renderer: linear HDR (`Rgba16Float`) + ACES Filmic tone mapping + 4-level Kawase bloom, ray-marched volumetric beams (`Off`/`Simple`/`Med`/`High`) with god rays, Henyey-Greenstein phase & depth-aware bilateral upsample, 128 lights / 64 cached shadow maps, dual gobo wheels + 11 procedural gobos (`Star`, `Dots`, …), iris & prism splitting, 4-blade shutters (`Beam`/`Handles` modes) & profile `Edge` softness, soft barndoors, halogen filament inertia, LED HDR transient boost, sub-frame strobe + `StrobeDuration`, instanced GDTF 3D fixtures, GPU 2D plan lines (`plan_lines`) | working + tests |
+| `viz-export` | Vector 2D lighting plot exporter: SVG and multi-page PDF (architectural scales, title block, instrument legend, gel cut list, conventional accessories paperwork summary, Focus Notes export, printable layers, dimensions/axes, parametric rigging, stage decks, A/V, draperies, focus points, 2D GDTF footprints) | working + tests |
+| `viz-app` | `olc-viz` binary: 3D Stage viewport (ViewCube, Focus 3D, 3D pipe/drapery picking, HDR/exposure/bloom/shadow/beam controls), Vectorworks-style 2D CAD Plan view (Basic + Light/Rig/Stage/AV tool sets, live 2D beam footprints, OIP with compatible accessory filtering, Rig/Drapery/Scene Objects/Unplaced nav tabs + auto-layout, active layer header selector, Symbol Selector, Gel Picker & Cut List, native DXF/DWG & PDF/image underlay with OSnap), DMX grid view, `Ctrl+Z`/`Ctrl+Shift+Z` undo/redo | working + tests |
 
 ## Usage
 
@@ -31,7 +31,7 @@ cargo test --workspace
 
 ### Controls & Shortcuts
 - **3D Stage**: left-drag = orbit, `Shift`+left-drag or middle/right-drag = pan, scroll = zoom, ViewCube for orthographic/isometric snaps. *Focus 3D* aims selected fixtures live in OLC (`device.set_focus`, inverse Pan/Tilt kinematics on moving heads).
-- **2D Plan**: `V` Select/Move, `I` Insert Fixture, `P` Insert Pipe, `D` Insert Drapery, `F` Focus, `N` Number, `M` Ruler, `T` Annotate/Dimensions; `U`/`O` cycle tool modes; `Alt` temporarily bypasses snap; `Ctrl+Z` / `Ctrl+Shift+Z` (`Ctrl+Y`) trigger OLC undo/redo.
+- **2D Plan**: `V` Select/Move, `I` Insert Fixture, `P` Insert Pipe, `D` Insert Drapery, `B` Scenery/3D Volumes, `InsertAV` (LED walls, screens, audio), `F` Focus, `N` Number, `M` Ruler, `T` Annotate/Dimensions; `U`/`O` cycle tool modes; `Alt` temporarily bypasses snap; `Ctrl+Z` / `Ctrl+Shift+Z` (`Ctrl+Y`) trigger OLC undo/redo.
 
 ## Building and Installing with Meson
 

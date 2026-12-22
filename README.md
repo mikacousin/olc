@@ -19,21 +19,23 @@ Virtual Console:
 - **Multi-Protocol DMX Engine**
   - Hot-configurable multi-universe output over **Art-Net**, **sACN (E1.31)**, and **Enttec DMX USB Pro / Mk2**, with **HTP DMX-In** merging.
   - Continuous `[0.0..1.0]` floating-point internal levels with **8 / 16 / 24-bit** channel resolution and virtual dimmers.
-- **Intelligent Fixtures, GDTF & N-LED Colorimetry**
-  - Built-in **Fixture Library** tab with definition editor, **DIN SPEC 15800 (`.gdtf`)** import, and live patch synchronization.
-  - **IFCB Device Inspector** featuring 16-bit Pan/Tilt rotary encoders, a 2D Pan/Tilt pad, `Home` / `Locate` controls, and a scientific color picker (multi-emitter NNLS solver, **CIE 1931 xy** diagram, gamut hull, Duv tint, and **Lee / Rosco** gel swatchbooks with Delta E matching).
-- **Live Views & Show Playback**
-  - Three `LiveView` layouts (**Compact**, **Summary+**, and expandable **Table** view with live color swatches), five readout modes (`Auto`, `Label`, `Ref`, `Percent`, `DMX`), and Flexi channel filters (`Patched`, `Active`, `Devices`, `Selected`, `Manual`).
-  - **TrackingEngine** with console status colors (including manual red overrides for live palette/preset recalls), **Move In Black (MIB)** look-ahead, per-family IFCB cue timings, timed **Sneak**, **Park / Unpark** (channels and DMX addresses), **Channel Check**, and **Address Check**.
-- **Palettes, Presets, Groups, Parametric Effects & Faders**
-  - **IFCB Palettes** (`IP`, `FP`, `CP`, `BP`) and **Presets (`PR`)** with cascade propagation, `Direct Select`, and a collapsible content Inspector.
+- **Intelligent Fixtures, GDTF, Gobos & Colorimetry**
+  - Built-in **Fixture Library** tab with definition editor, **DIN SPEC 15800 (`.gdtf`)** import, **Multipatch (`PatchPart`)** (two-fer / multi-dimmer), atomic multi-fixture editing, and live patch synchronization.
+  - **IFCB Device Inspector** featuring 16-bit Pan/Tilt rotary encoders, a 2D Pan/Tilt pad, `Home` / `Locate` controls, a **GoboLibrary** (Eos/GDTF extraction, multi-wheel selector, static gobos), and a scientific color picker (additive NNLS and subtractive **CMY + CTO** Neugebauer/Bradford-LMS solvers, **CIE 1931 xy** diagram, gamut hull, Duv tint, and **Lee / Rosco** gel swatchbooks with Delta E matching).
+- **Live Views, Edit Contexts & Multi-Sequence Playback**
+  - Three `LiveView` layouts (**Compact**, **Summary+**, and expandable **Table** view with live color swatches), five readout modes (`Auto`, `Label`, `Ref`, `Percent`, `DMX`), Flexi filters (`Patched`, `Active`, `Devices`, `Selected`, `Manual`), and **`Live` / `Blind`** edit contexts with dynamic badges.
+  - **PlaybackArbitrator** (HTP/LTP + priority stack) with dedicated **`Playbacks`** tab, configurable main sequence, **Cue Parts** (native Eos-style per-parameter times and collapsible rows), **Tracking / Cue-Only**, **Move In Black (MIB)** look-ahead, per-family IFCB delays & fade times with real-time countdowns, `Block`/`Assert` flags, timed **Sneak**, **Park / Unpark** (channels and DMX addresses), and **Channel / Address Check**.
+- **Palettes, Presets, Groups, Effects & Faders**
+  - **IFCB Palettes** (`IP`, `FP`, `CP`, `BP`) and **Presets (`PR`)** with **Selective / By-Type / Universal** (`S`/`T`/`U`) modes, `Lock` protection, cascade propagation, absolute recall, `Direct Select`, and a collapsible content Inspector.
   - Ordered **Groups** with sequence rank badges (`#1`, `#2`, …), `Direct Select`, `Reverse`, `Sort`, and CLI CRUD.
-  - **Parametric Effects Engine** (10 built-in templates, `Effects` tab with 1D/2D Cairo preview, cue tracking, and Size/Rate/Both faders).
-  - Hot-resizable multi-page **Faders** (assignable to Presets or Effects, with page `Fix` pinning and skip-empty-pages navigation), modernized **Curves** editor, readable **Undo History**, and workspace persistence inside `.olc` show files.
+  - **Effects Engine** supporting both **parametric effects** (10 built-in templates, 1D/2D Cairo preview, 100 Hz fast mode) and **step-based effects** (GTK3 step editor, Eos chaser conversion), cue-level overrides, multi-instance playback, and decoupled **FX Master** buses (`Speed` / `Rate` / `Size`).
+  - Hot-resizable multi-page **Faders** (`Main Fader`, `Sequence`, `Preset`, `Effect`, `FX Master`) with `Fix` pinning, `Solo`/`Swop`/`Inhibitive`/`Exclude Record`/`Lock` flags, magnetic center detent (`Shift` bypass), and 3 contextual strip buttons (`Back`, `Pause`, `GO`/`Release`), plus modernized **Curves** editor, **Undo History**, and workspace persistence inside `.olc`.
 - **Command Line, Virtual Console & Interoperability**
-  - **ETC Eos-style LL(1) command line**, full-width CLI bar, and synchronized **Virtual Console** with optional keyboard shortcut overlays (`F1`).
-  - Advanced **USITT ASCII / ETC Eos** show import and export (personalities, palettes, cue parts, effects, curves, subs, IFCB timings).
-  - Easy **MIDI learning** and bidirectional pure-Python `asyncio` **OSC** with **OSCQuery**, **mDNS** discovery, and ready-to-use **TouchOSC** Phone/Tablet templates (`data/templates/touchosc/`).
+  - **ETC Eos-style LL(1) command line** (`LIVE`/`BLIND`, `LABEL`, `ASSERT`/`RELEASE`/`STOP`, `SEQ`, `PART`, `CUE`, `INDEPENDENT`) and redesigned pro **Virtual Console** with role colors, CLI mirror, colored scribble strips, and optional keyboard shortcut overlays (`F1`).
+  - Native binary **ETC Eos (`.esf3d` / `.esf2`)** import, **MVR (DIN SPEC 15801)** import with smart patch merge, and **USITT ASCII / ETC Eos** import/export.
+  - Easy **MIDI learning** (with motorized feedback & Mackie LCD) and bidirectional pure-Python `asyncio` **OSC** with **OSCQuery**, **mDNS** discovery, and **TouchOSC** templates (`data/templates/touchosc/`).
+- **3D Visualizer & 2D CAD Plot (`olc-viz`)**
+  - Decoupled Rust (`eframe` + `wgpu`) **3D Stage Visualizer** (linear HDR + ACES Filmic bloom, ray-marched volumetric beams, 64 shadow maps, Focus 3D, realistic optics/gobos/iris/prism/shutters/halogens/strobes) and Vectorworks-style **2D CAD Plot Editor** (parametric rigging, stage decks, scenery, A/V, conventional accessories, DXF/DWG/PDF underlays, and PDF/SVG/Focus Notes export) synchronized at 60 Hz over ZeroMQ with shared Undo/Redo.
 
 ## Usage
 
@@ -81,6 +83,7 @@ Any help creating packages for other distributions is welcome.
 - **GDTF fixture import**: `pygdtf` (`pip install pygdtf`)
 - **Enhanced OSC / OSCQuery mDNS discovery**: `zeroconf` (pure-Python mDNS responder fallback is built in)
 - **`sacn-monitor` GUI utility**: GTK4 + libadwaita (`gtk4`, `libadwaita`)
+- **`olc-viz` 3D visualizer & 2D CAD**: Rust toolchain (`cargo`, `rustc`) — controlled by Meson `-Dviz=auto` (`enabled` / `disabled`)
 
 #### Ubuntu / Debian
 
@@ -114,6 +117,7 @@ olc
 
 Open Lighting Console installs helper utilities and remote-control templates alongside the main application:
 
+- **`olc-viz`** (3D Visualizer & 2D CAD Plot): Decoupled Rust (`eframe` + `wgpu`) 3D lighting visualizer and Vectorworks-style 2D CAD plot editor synchronized with OLC over ZeroMQ (see [tools/olc-viz/README.md](tools/olc-viz/README.md)).
 - **`olc-headless`** (Headless Service): Launches `CoreApplication`, `CoreEngine`, and the OSC server as a background service without any GUI dependencies.
 - **`olcd`** (OLC Daemon): Minimal headless `CoreEngine` test runner generating continuous DMX test ramps while exposing OSC control (**currently for testing purposes**).
 - **`olc-monitor`** (OLC Monitor): Interactive Terminal User Interface (TUI) built on `textual` and `zmq` streaming live DMX channel values and engine frequency statistics from an active `olc` or `olcd` process.
