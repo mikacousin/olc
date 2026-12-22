@@ -109,7 +109,11 @@ class ImportFile:
         )
         self.actions = {
             "curves": Action.REPLACE,
-            "patch": Action.REPLACE,
+            "patch": (
+                Action.MERGE
+                if (self.file_type is FileType.MVR and has_existing_patch)
+                else Action.REPLACE
+            ),
             "sequences": {},
             "groups": Action.REPLACE,
             "palettes": Action.REPLACE,

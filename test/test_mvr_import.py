@@ -2345,3 +2345,74 @@ def test_mvr_smart_merge_merges_multipatch_parts(tmp_path: pathlib.Path) -> None
     assert len(dev160.parts) == 1
     assert dev160.parts[0].placed is True
     assert dev160.parts[0].position == pytest.approx((3.0, 0.0, 8.0))
+
+
+def test_mvr_import_patch_action_modes(tmp_path: pathlib.Path) -> None:
+    """show.import respects Patch=MERGE/REPLACE/IGNORE without mvr_merge_by_uuid."""
+    from olc.devices.device import Channel, ChannelType, FixtureType, LightingDevice
+    from olc.files.import_types import Action
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Layers>
+      <Layer uuid="LAY-ACT" name="LX">
+        <ChildList>
+          <Fixture uuid="FX-10" name="MVR Spot 10">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{1000,2000,6000}</Matrix>
+            <FixtureIDNumeric>10</FixtureIDNumeric>
+            <Addresses><Address break="1">1.50</Address></Addresses>
+          </Fixture>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>
+"""
+    mvr_path = tmp_path / "modes.mvr"
+    with zipfile.ZipFile(mvr_path, "w") as mz:
+        mz.writestr("GeneralSceneDescription.xml", xml)
+
+    def _seed_app() -> CoreApplication:
+        a = CoreApplication(settings=None)
+        a.lightshow.patch.devices[10] = LightingDevice(
+            fixture_id=10,
+            label="Old 10",
+            fixture_type=FixtureType.DIMMER,
+            channels=[Channel(ChannelType.INTENSITY, universe=2, address=5)],
+            placed=False,
+        )
+        a.lightshow.patch.devices[99] = LightingDevice(
+            fixture_id=99,
+            label="Keep 99",
+            fixture_type=FixtureType.DIMMER,
+            channels=[Channel(ChannelType.INTENSITY, universe=2, address=6)],
+            placed=False,
+        )
+        return a
+
+    # 1. Action.MERGE: updates 3D coords on 10, preserves DMX (2, 5) and keeps 99
+    app_m = _seed_app()
+    app_m.action_registry.execute(
+        "show.import", str(mvr_path), {"patch": Action.MERGE, "recenter_xy": False}
+    )
+    assert app_m.lightshow.patch.devices[10].placed is True
+    assert app_m.lightshow.patch.devices[10].channels[0].universe == 2
+    assert 99 in app_m.lightshow.patch.devices
+
+    # 2. Action.REPLACE: overwrites patch with MVR (99 removed, 10 gets DMX 1.50)
+    app_r = _seed_app()
+    app_r.action_registry.execute(
+        "show.import", str(mvr_path), {"patch": Action.REPLACE, "recenter_xy": False}
+    )
+    assert 99 not in app_r.lightshow.patch.devices
+    assert app_r.lightshow.patch.devices[10].channels[0].universe == 1
+    assert app_r.lightshow.patch.devices[10].channels[0].address == 50
+
+    # 3. Action.IGNORE: keeps existing patch untouched (10 remains unplaced, 99 kept)
+    app_i = _seed_app()
+    app_i.action_registry.execute(
+        "show.import", str(mvr_path), {"patch": Action.IGNORE, "recenter_xy": False}
+    )
+    assert app_i.lightshow.patch.devices[10].placed is False
+    assert 99 in app_i.lightshow.patch.devices

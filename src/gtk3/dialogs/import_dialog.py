@@ -59,6 +59,7 @@ class DialogData(Gtk.Dialog):
         self._gdtf_progress_bar: TaskProgressBar | None = None
         self._gdtf_btn_search: Gtk.Button | None = None
         self._gdtf_btn_dl_all: Gtk.Button | None = None
+        self._is_mvr: bool = bool(data.get("mvr_summary"))
         self.connect("destroy", self._on_destroy)
 
         self.add_buttons(
@@ -110,9 +111,25 @@ class DialogData(Gtk.Dialog):
         label = Gtk.Label(label="Patch:")
         combo = Gtk.ComboBoxText()
         combo.connect("changed", self._on_patch_changed)
-        for action in actions:
+        if self._is_mvr:
+            labels = [
+                _("Replace (overwrite patch with MVR)"),
+                _("Merge (update 3D, preserve DMX & cues)"),
+                _("Ignore (scenery & rigging only)"),
+            ]
+        else:
+            labels = list(actions)
+        for action in labels:
             combo.append_text(action)
-        combo.set_active(0)
+        cur_action = self.actions.get("patch", Action.REPLACE)
+        if self._is_mvr and self.actions.get("mvr_merge_by_uuid", False):
+            cur_action = Action.MERGE
+        active_idx = (
+            1
+            if cur_action is Action.MERGE
+            else (2 if cur_action is Action.IGNORE else 0)
+        )
+        combo.set_active(active_idx)
         hbox.pack_start(label, True, True, 0)
         hbox.add(combo)
         box.add(hbox)
@@ -267,6 +284,8 @@ class DialogData(Gtk.Dialog):
             self.actions["patch"] = Action.MERGE
         elif active == 2:
             self.actions["patch"] = Action.IGNORE
+        if self._is_mvr:
+            self.actions["mvr_merge_by_uuid"] = self.actions["patch"] is Action.MERGE
 
     def _on_seq_changed(self, widget: Gtk.ComboBoxText, sequence: int) -> None:
         active = widget.get_active()
@@ -395,22 +414,6 @@ class DialogData(Gtk.Dialog):
         recenter_check.connect("toggled", self._on_mvr_recenter_toggled)
         box.add(recenter_check)
 
-        merge_check = Gtk.CheckButton(
-            label=_(
-                "Merge with existing patch (update 3D coordinates, preserve DMX & cues)"
-            )
-        )
-        merge_check.set_tooltip_text(
-            _(
-                "Match existing fixtures by MVR UUID, channel number, or DMX address "
-                "to update 3D positions, focus, optics, gels, pipes, draperies, "
-                "focus points and scenery without overwriting DMX patch or cues."
-            )
-        )
-        merge_check.set_active(bool(self.actions.get("mvr_merge_by_uuid", False)))
-        merge_check.connect("toggled", self._on_mvr_merge_uuid_toggled)
-        box.add(merge_check)
-
         norm_vw_check = Gtk.CheckButton(
             label=_("Normalize synthetic Vectorworks GDTFs (4ch/0ch → 1ch Dimmer)")
         )
@@ -474,9 +477,6 @@ class DialogData(Gtk.Dialog):
 
     def _on_mvr_recenter_toggled(self, widget: Gtk.CheckButton) -> None:
         self.actions["mvr_recenter_xy"] = widget.get_active()
-
-    def _on_mvr_merge_uuid_toggled(self, widget: Gtk.CheckButton) -> None:
-        self.actions["mvr_merge_by_uuid"] = widget.get_active()
 
     def _on_mvr_normalize_vw_toggled(self, widget: Gtk.CheckButton) -> None:
         self.actions["mvr_normalize_vw_synthetic_gdtf"] = widget.get_active()

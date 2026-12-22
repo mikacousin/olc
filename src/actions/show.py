@@ -619,12 +619,13 @@ class ShowImportAction(Action):
             )
 
         # Execute import (or incremental MVR UUID merge)
-        merge_by_uuid = file_type is FileType.MVR and bool(
-            (self.options or {}).get(
-                "mvr_merge_by_uuid",
-                imported.actions.get("mvr_merge_by_uuid", False),
-            )
-        )
+        opts = self.options or {}
+        if file_type is FileType.MVR and "mvr_merge_by_uuid" in opts:
+            merge_by_uuid = bool(opts["mvr_merge_by_uuid"])
+        elif file_type is FileType.MVR:
+            merge_by_uuid = imported.actions.get("patch") is ImportAction.MERGE
+        else:
+            merge_by_uuid = False
         if merge_by_uuid:
             from olc.files.mvr.parser import (  # pylint: disable=import-outside-toplevel
                 _merge_mvr_by_uuid,
@@ -641,6 +642,8 @@ class ShowImportAction(Action):
             self.app.last_mvr_summary = _merge_mvr_by_uuid(
                 lightshow, parsed_dict, include_scenery=inc_scenery
             )
+            if imported.data.data.get("groups"):
+                imported._do_import_groups()  # pylint: disable=protected-access
             if inc_scenery and imported.actions.get(
                 "auto_disable_duplicate_stage", True
             ):
