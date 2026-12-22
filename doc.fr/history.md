@@ -1,6 +1,6 @@
 [English](../doc.en/history.md) | [← Sommaire](index.md)
 
-# 18. Historique (`Undo History`)
+# 19. Historique (`Undo History`)
 
 L'onglet **Undo History** (`Shift+Ctrl+H`) affiche la pile chronologique complète des opérations annulables et rétablissables :
 
@@ -16,4 +16,4 @@ L'onglet **Undo History** (`Shift+Ctrl+H`) affiche la pile chronologique complè
 
 ---
 
-*Précédent : [17. Console virtuelle (Virtual Console)](virtual_console.md) — Suivant : [19. Préférences (Preferences) →](settings.md)*
+*Précédent : [18. Console virtuelle (Virtual Console)](virtual_console.md) — Suivant : [20. Préférences (Preferences) →](settings.md)*

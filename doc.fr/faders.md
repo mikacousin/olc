@@ -1,6 +1,6 @@
 [English](../doc.en/faders.md) | [← Sommaire](index.md)
 
-# 13. Faders multi-pages (`Faders`)
+# 14. Faders multi-pages (`Faders`)
 
 L'onglet **Faders** (`Shift+Ctrl+F`) permet de configurer les banques de **10 faders par page** affichées dans la Console Virtuelle, synchronisées en MIDI et en OSC :
 
@@ -22,10 +22,13 @@ Chaque emplacement affiche un bloc de configuration comprenant :
   - *(vide)* : emplacement non assigné.
   - **`Preset`** : restitue un `Preset` enregistré (intensité HTP + paramètres).
   - **`Sequence`** : affecte une séquence auxiliaire (par exemple `2 : Mains`, `11 : Lat`).
-  - **`Effect`** : pilote un effet paramétrique en direct, avec choix de mode (**`Mode: Size`**, **`Mode: Rate`** ou **`Mode: Size+Rate`**) et portée de circuits.
-  - **`Main Fader`** : sert de général maître sur l'ensemble de la sortie.
-- **Bouton Contenu** : sélectionne l'élément cible (numéro et nom du `Preset`, de la `Sequence` ou de l'`Effect`).
+  - **`Effect`** : pilote un effet en direct, avec choix de mode (**`Mode: Size`**, **`Mode: Rate`** ou **`Mode: Size+Rate`**) et portée de circuits.
+  - **`FX Master`** : bus maître global découplé (**`Speed`**, **`Rate`** ou **`Size`**) pour les effets.
+  - **`Main Fader`** : sert de général maître sur l'ensemble de la sortie (affectable sur n'importe quel fader).
+- **Bouton Contenu** : sélectionne l'élément cible (`Preset`, `Sequence`, `Effect` ou `FX Master`).
+- **Options de protection & comportement** (popover & badges) : **`Solo`**, **`Swop Protect`**, **`Inhibitive`**, **`Exclude Record`**, **`Exempt Grand Master`** et **`Lock`**.
+- **Cran magnétique central & Bandeau contextuel** : les faders centrés (`Rate` / `FX Master`) accrochent légèrement à 50 % avec surbrillance visuelle (maintenir **`Shift`** pour contourner). Dans la Console Virtuelle, chaque fader dispose d'un *scribble strip* coloré et de 3 boutons contextuels (`Back`, `Pause`, `GO` / `Release` pour les séquences, ou raccourcis reset/vitesse pour les effets).
 
 ---
 
-*Précédent : [12. Séquences, Tracking & MIB](sequences.md) — Suivant : [14. Courbes de gradation (Curves) →](curves.md)*
+*Précédent : [13. Restitution multi-séquences (`Playbacks`)](playbacks.md) — Suivant : [15. Courbes de gradation (Curves) →](curves.md)*

@@ -1,6 +1,6 @@
 [Français](../doc.fr/track_channels.md) | [← Table of Contents](index.md)
 
-# 15. Track Channels
+# 16. Track Channels
 
 The **Track Channels** tab (`Shift+Ctrl+T`) shows a step-by-step cue history spreadsheet for one or more selected channels across `Main Playback`:
 
@@ -18,4 +18,4 @@ Levels are rendered using console **tracking colors** (fade up, fade down, track
 
 ---
 
-*Previous: [14. Dimmer Curves (Curves)](curves.md) — Next: [16. Independents →](independents.md)*
+*Previous: [15. Dimmer Curves (Curves)](curves.md) — Next: [17. Independents →](independents.md)*

@@ -8,6 +8,8 @@ Open Lighting Console features a dedicated **LL(1) predictive parser** (`Command
 
 - Tokens appear syntax-highlighted in the bottom bar as you type (`CHANNEL`, `GROUP`, `AT`, `FULL`, `THRU`, `EFFECT`, `RECORD`, `SNEAK`, etc.).
 - **`Tab`**: auto-completes the current keyword or switches focus depending on context.
+- **Automatic free-text mode after `LABEL`**: typing `LABEL` (or `Ctrl+L`) automatically switches the CLI into free-text quoting mode for cue/group/sequence labels.
+- **`LIVE` / `BLIND`**: switches between Live stage programming and Blind cue editing context.
 - **`Return`**: executes the composed command.
 - **`BackSpace`**: deletes the last token or character.
 - **`Escape`** or **`Shift+C`**: clears the command line and active selection.
@@ -39,14 +41,16 @@ Open Lighting Console features a dedicated **LL(1) predictive parser** (`Command
 
 - `RECORD GROUP [<n>] [LABEL "<name>"]` / `UPDATE GROUP <n>` / `DELETE GROUP <n>` / `LABEL GROUP <n> "<name>"`: manages ordered groups.
 - `RECORD|UPDATE|DELETE IP|FP|CP|BP|INTENSITY|FOCUS|COLOR|BEAM|PRESET <n>`: records, updates, or deletes a palette or preset.
-- `[<selection>] IP|FP|CP|BP|PRESET <n>` *(or `INTENSITY|FOCUS|COLOR|BEAM [PALETTE] <n>`)*: applies a palette or preset to the selection (or all stored channels when no live selection is active).
-- `[<selection>] EFFECT <n>`: starts parametric effect `n`.
+- `[<selection>] IP|FP|CP|BP|PRESET <n>` *(or `INTENSITY|FOCUS|COLOR|BEAM [PALETTE] <n>`)*: applies a palette or preset to the selection (or all stored channels when no live selection is active); supports absolute recall.
+- `[<selection>] EFFECT <n>`: starts parametric or step-based effect `n`.
 - `STOP [EFFECT [<n>]]`: stops effect `n` or stops all running effects.
 
-## Cues, Sneak, Park & Check
+## Sequences, Cue Parts & Cues
 
-- `RECORD [CUE] <n> [TIME <t>]`: records cue `n` with optional fade time.
-- `UPDATE [CUE] [<n>]`: updates cue `n` (or active cue if `<n>` is omitted).
+- `RECORD SEQ <n>` / `DELETE SEQ <n>` / `LABEL SEQ <n> "<name>"`: creates, deletes, or renames sequences.
+- `SEQ <n> ASSERT` / `SEQ <n> RELEASE` / `SEQ <n> STOP`: asserts, releases, or stops a specific sequence.
+- `RECORD [CUE] <n> [PART <p>] [TIME <t>] [WAIT <w>] [LABEL "<name>"]`: records cue `n` (or cue part `p`) with optional fade, wait, and label.
+- `UPDATE [CUE] [<n>] [PART <p>]`: updates cue `n` (or active cue / part if omitted).
 - `DELETE [CUE] <n>`: deletes cue `n`.
 - `GOTO [CUE] <n> [TIME <t>]`: jumps directly to cue `n`.
 - `BLOCK [CUE] <n>` / `UNBLOCK [CUE] <n>`: blocks or unblocks a cue in Tracking mode.
@@ -73,7 +77,8 @@ When no text entry is focused, direct key presses insert CLI tokens:
 | `P` | `PATCH` / `UNPATCH` | `Alt+L` / `Alt+R` | `PALETTE` / `PRESET` |
 | `H` / `L` | `HOME` / `LOCATE` | `Alt+E` | `EFFECT` |
 | `R` / `U` / `D` | `RECORD` / `UPDATE` / `DELETE` | `Alt+B` | `UNBLOCK` |
-| `B` / `I` / `Y` | `BLOCK` / `TIME` / `DELAY` | `Ctrl+Alt+<key>` *(Stream Deck / POS)* | Dedicated non-conflicting command layer |
+| `B` / `I` / `Y` | `BLOCK` / `TIME` / `DELAY` | `Ctrl+L` / `Alt+A` / `Alt+X` / `Alt+S` | `LABEL` / `ASSERT` / `RELEASE` / `STOP` |
+| `Ctrl+Alt+<key>` *(Stream Deck / POS)* | Dedicated non-conflicting command layer | | |
 
 ---
 

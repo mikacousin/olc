@@ -1,6 +1,6 @@
 [Français](../doc.fr/faders.md) | [← Table of Contents](index.md)
 
-# 13. Multi-Page Faders (`Faders`)
+# 14. Multi-Page Faders (`Faders`)
 
 The **Faders** tab (`Shift+Ctrl+F`) configures banks of **10 faders per page**, mirrored across Virtual Console, MIDI, and OSC:
 
@@ -22,10 +22,13 @@ Each slot presents:
   - *(empty)*: unassigned slot.
   - **`Preset`**: plays back a stored `Preset` (HTP intensity + attributes).
   - **`Sequence`**: assigns an auxiliary cue sequence (e.g. `2 : Mains`, `11 : Lat`).
-  - **`Effect`**: drives a parametric effect live with **`Mode: Size`**, **`Mode: Rate`**, or **`Mode: Size+Rate`** and channel scope controls.
-  - **`Main Fader`**: acts as grand master output dimmer.
-- **Content Selector**: picks the target `Preset`, `Sequence`, or `Effect`.
+  - **`Effect`**: drives an effect live with **`Mode: Size`**, **`Mode: Rate`**, or **`Mode: Size+Rate`** and channel scope controls.
+  - **`FX Master`**: decoupled global **`Speed`**, **`Rate`**, or **`Size`** master bus for effects.
+  - **`Main Fader`**: acts as grand master output dimmer (assignable on any fader slot).
+- **Content Selector**: picks the target `Preset`, `Sequence`, `Effect`, or `FX Master`.
+- **Protection & Behavior Flags** (popover & badges): **`Solo`**, **`Swop Protect`**, **`Inhibitive`**, **`Exclude Record`**, **`Exempt Grand Master`**, and **`Lock`**.
+- **Magnetic Center Detent & Contextual Strip**: centered faders (e.g. `Rate` / `FX Master`) snap gently to their 50% detent with visual highlight (hold **`Shift`** to bypass). In the Virtual Console, each fader includes a colored scribble strip and 3 contextual strip buttons (`Back`, `Pause`, `GO` / `Release` for sequences, or reset/multiplier shortcuts for effects).
 
 ---
 
-*Previous: [12. Sequences, Tracking & MIB](sequences.md) — Next: [14. Dimmer Curves (Curves) →](curves.md)*
+*Previous: [13. Multi-Sequence Playback (`Playbacks`)](playbacks.md) — Next: [15. Dimmer Curves (Curves) →](curves.md)*

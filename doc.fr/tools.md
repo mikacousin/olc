@@ -1,8 +1,11 @@
 [English](../doc.en/tools.md) | [← Sommaire](index.md)
 
-# 22. Outils compagnons & Architecture headless
+# 23. Outils compagnons & Architecture headless
 
 L'installation d'Open Lighting Console fournit un ensemble d'utilitaires en ligne de commande et graphiques autour du moteur sans interface **`CoreEngine`** :
+
+## `olc-viz` — Visualiseur 3D & Éditeur de plan CAD 2D
+Application Rust découplée (`eframe` + `wgpu`) dédiée à la visualisation 3D HDR et au dessin de plan de feu CAD 2D synchronisée avec `olc` via ZeroMQ à 60 Hz (compilée via Meson `-Dviz=auto`). Voir [24. Visualiseur 3D & Plan de feu CAD 2D (`olc-viz`)](olc_viz.md).
 
 ## `olc-headless` — Service sans interface graphique
 Lance `CoreApplication`, le moteur `CoreEngine` (avec socket de télémétrie ZeroMQ sur le port `5555`) et le serveur OSC en tâche de fond sans aucune dépendance GTK3 :
@@ -39,4 +42,4 @@ Le script `tools/generate_touchosc_templates.py` permet de régénérer les arch
 
 ---
 
-*Précédent : [21. OSC, OSCQuery & TouchOSC](osc.md) — Retour : [Sommaire](index.md)*
+*Précédent : [22. OSC, OSCQuery & TouchOSC](osc.md) — Suivant : [24. Visualiseur 3D & Plan de feu CAD 2D (`olc-viz`) →](olc_viz.md)*

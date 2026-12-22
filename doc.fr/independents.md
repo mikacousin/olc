@@ -1,6 +1,6 @@
 [English](../doc.en/independents.md) | [← Sommaire](index.md)
 
-# 16. Indépendants (`Independents`)
+# 17. Indépendants (`Independents`)
 
 L'onglet **Independents** (`Ctrl+I`) gère **6 canaux auxiliaires permanents** dont le niveau est indépendant de la restitution séquentielle (`Main Playback`) et du `Main Fader` — typiquement utilisés pour l'éclairage de salle, les machines à brouillard/ventilation ou des services de plateau :
 
@@ -19,4 +19,4 @@ L'onglet **Independents** (`Ctrl+I`) gère **6 canaux auxiliaires permanents** d
 
 ---
 
-*Précédent : [15. Suivi des circuits (Track Channels)](track_channels.md) — Suivant : [17. Console virtuelle (Virtual Console) →](virtual_console.md)*
+*Précédent : [16. Suivi des circuits (Track Channels)](track_channels.md) — Suivant : [18. Console virtuelle (Virtual Console) →](virtual_console.md)*

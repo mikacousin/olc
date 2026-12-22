@@ -1,6 +1,6 @@
 [English](../doc.en/settings.md) | [← Sommaire](index.md)
 
-# 19. Préférences (`Preferences`)
+# 20. Préférences (`Preferences`)
 
 L'onglet **Preferences** (accessible depuis le menu principal) est découpé en **5 sous-onglets** permettant de configurer à chaud l'ergonomie, les protocoles réseau, le MIDI et les sorties DMX :
 
@@ -17,6 +17,7 @@ L'onglet **Preferences** (accessible depuis le menu principal) est découpé en 
 - **`Home Preset (0 = None)`** : numéro d'un `Preset` à rappeler comme état initial (`0.0` pour aucun).
 - **`Number of fader pages`** : nombre total de pages du banc de faders (redimensionnable à chaud).
 - **`Skip empty fader pages`** : saute automatiquement les pages dont tous les faders sont vides lors de `Page+` / `Page-`.
+- **`Desktop notifications`** : active ou désactive les notifications système sur le bureau.
 
 ## 2. Onglet `OSC`
 
@@ -45,4 +46,4 @@ Le bouton **`+ Add Universe`** ajoute de nouveaux univers DMX à chaud (chaque b
 
 ---
 
-*Précédent : [18. Historique (Undo History)](history.md) — Suivant : [20. MIDI & Surfaces Mackie Control →](midi.md)*
+*Précédent : [19. Historique (Undo History)](history.md) — Suivant : [21. MIDI & Surfaces Mackie Control →](midi.md)*

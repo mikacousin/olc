@@ -1,6 +1,6 @@
 [English](../doc.en/curves.md) | [← Sommaire](index.md)
 
-# 14. Courbes de gradation (`Curves`)
+# 15. Courbes de gradation (`Curves`)
 
 L'onglet **Curves** permet de consulter et créer les lois de réponse liant niveau logique et sortie DMX (`0..255`), assignables ensuite dans l'onglet `Patch` :
 
@@ -24,4 +24,4 @@ L'onglet **Curves** permet de consulter et créer les lois de réponse liant niv
 
 ---
 
-*Précédent : [13. Faders multi-pages](faders.md) — Suivant : [15. Suivi des circuits (Track Channels) →](track_channels.md)*
+*Précédent : [14. Faders multi-pages](faders.md) — Suivant : [16. Suivi des circuits (Track Channels) →](track_channels.md)*

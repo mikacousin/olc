@@ -11,11 +11,12 @@ La fenêtre principale d'Open Lighting Console s'organise autour d'une barre d'e
 - **Barre d'en-tête (`HeaderBar`)** : affiche le nom du fichier courant (ex. `b.olc`), le sous-titre en temps réel (`Cue : 5.0 "..." - Next Cue : 7.0 ...`), le bouton du menu principal et les contrôles de fenêtre.
 - **Volet gauche (`LiveView`)** : consacré aux **Circuits (`Channels`)** et aux onglets qu'on choisit d'y déplacer.
 - **Volet droit (`Playback`)** : regroupe la restitution principale (**`Main Playback`**) — liste précédente au-dessus, graphique de transfert **A/B Crossfade** au centre, liste suivante en dessous — ainsi que les autres éditeurs ouverts sous forme d'onglets.
-- **Ligne de commande (en bas)** : affiche le préfixe contextuel (`Live >`), les jetons colorés par catégorie syntaxique et les suggestions d'auto-complétion.
+- **Ligne de commande (en bas)** : affiche le badge de contexte actif (**`Live >`** ou **`Blind >`**), les jetons colorés par catégorie syntaxique et les suggestions d'auto-complétion.
+- **Contexte d'édition `Live` / `Blind`** : basculez entre l'édition en direct et l'édition en aveugle (*Blind*) des mémoires/séquences (badges dynamiques dans la CLI et la Console Virtuelle). Cliquer sur des circuits dans les vues Tuiles ou Table synchronise également la sélection avec la ligne de commande.
 
 ## Gestion des onglets
 
-Tous les outils accessibles depuis le menu principal (`Patch`, `Fixtures`, `DMX Outputs`, `Curves`, `Cues`, `Groups`, `Palettes`, `Effects`, `Sequences`, `Faders`, `Track Channels`, `Independents`, `Device Inspector`, `History`, `Preferences`) s'ouvrent sous forme d'onglets :
+Tous les outils accessibles depuis le menu principal (`Patch`, `Fixtures`, `DMX Outputs`, `Curves`, `Cues`, `Groups`, `Palettes`, `Effects`, `Sequences`, `Playbacks`, `Faders`, `Track Channels`, `Independents`, `Device Inspector`, `History`, `Preferences`) s'ouvrent sous forme d'onglets :
 
 - **`Shift+Tab`** : déplace l'onglet actif entre le volet gauche et le volet droit afin d'afficher simultanément deux outils complémentaires (par exemple `Channels` à gauche et `Effects` ou `Device Inspector` à droite, ou encore `Palettes` à gauche et `Main Playback` à droite).
 - **`Ctrl+W`** : ferme l'onglet courant (hors `Channels` et `Main Playback`, qui restent permanents).

@@ -1,6 +1,6 @@
 [Français](../doc.fr/osc.md) | [← Table of Contents](index.md)
 
-# 21. OSC, OSCQuery & TouchOSC
+# 22. OSC, OSCQuery & TouchOSC
 
 Open Lighting Console embeds a bidirectional **`asyncio` OSC server** with **mDNS** discovery, an **OSCQuery** schema endpoint, dynamic **Pub/Sub** client subscriptions, and ready-to-use **TouchOSC** layouts.
 
@@ -51,4 +51,4 @@ Both templates can be regenerated with `tools/generate_touchosc_templates.py`.
 
 ---
 
-*Previous: [20. MIDI & Mackie Control Surfaces](midi.md) — Next: [22. Companion Tools & Headless Architecture →](tools.md)*
+*Previous: [21. MIDI & Mackie Control Surfaces](midi.md) — Next: [23. Companion Tools & Headless Architecture →](tools.md)*

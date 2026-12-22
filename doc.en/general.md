@@ -11,11 +11,12 @@ The Open Lighting Console main window pairs two resizable panes separated by a c
 - **Header Bar**: shows the active show filename (e.g. `b.olc`), live subtitle (`Cue : 5.0 "..." - Next Cue : 7.0 ...`), the application menu button, and window controls.
 - **Left Pane (`LiveView`)**: hosts the **`Channels`** tab and any editor tab moved to the left pane.
 - **Right Pane (`Playback`)**: hosts **`Main Playback`** — previous cue list on top, **A/B Crossfade** graph in the center, upcoming cue list below — along with additional editor tabs.
-- **Command Line (bottom)**: shows the active prompt (`Live >`), syntax-highlighted command tokens, and inline auto-completion suggestions.
+- **Command Line (bottom)**: shows the active edit context badge (**`Live >`** or **`Blind >`**), syntax-highlighted command tokens, and inline auto-completion suggestions.
+- **`Live` / `Blind` Edit Context**: switch between live stage programming and blind cue/sequence editing (with dynamic badges in the CLI bar and Virtual Console). Clicking channels in the tile or table views also synchronizes the active selection with the command line.
 
 ## Tab Management
 
-All tabs opened from the application menu (`Patch`, `Fixtures`, `DMX Outputs`, `Curves`, `Cues`, `Groups`, `Palettes`, `Effects`, `Sequences`, `Faders`, `Track Channels`, `Independents`, `Device Inspector`, `History`, `Preferences`) share flexible placement:
+All tabs opened from the application menu (`Patch`, `Fixtures`, `DMX Outputs`, `Curves`, `Cues`, `Groups`, `Palettes`, `Effects`, `Sequences`, `Playbacks`, `Faders`, `Track Channels`, `Independents`, `Device Inspector`, `History`, `Preferences`) share flexible placement:
 
 - **`Shift+Tab`**: moves the active tab between the left pane and the right pane so you can view any two editors side by side (e.g. `Channels` next to `Effects` or `Device Inspector`, or `Palettes` beside `Main Playback`).
 - **`Ctrl+W`**: closes the active tab (except permanent `Channels` and `Main Playback`).

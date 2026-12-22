@@ -1,6 +1,6 @@
 [English](../doc.en/osc.md) | [← Sommaire](index.md)
 
-# 21. OSC, OSCQuery & TouchOSC
+# 22. OSC, OSCQuery & TouchOSC
 
 Open Lighting Console embarque un serveur **OSC (`asyncio`)** complet avec découverte réseau **mDNS**, arbre **OSCQuery**, abonnement dynamique **Pub/Sub** et modèles **TouchOSC** prêts à l'emploi.
 
@@ -51,4 +51,4 @@ Ils peuvent être régénérés à tout moment via `tools/generate_touchosc_temp
 
 ---
 
-*Précédent : [20. MIDI & Surfaces Mackie Control](midi.md) — Suivant : [22. Outils compagnons & Architecture headless →](tools.md)*
+*Précédent : [21. MIDI & Surfaces Mackie Control](midi.md) — Suivant : [23. Outils compagnons & Architecture headless →](tools.md)*

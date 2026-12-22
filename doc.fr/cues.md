@@ -14,8 +14,9 @@ L'onglet **Cues** offre une vue directe sur l'ensemble des mémoires enregistré
 
 ## Création, mise à jour & suppression
 
+- **Cue Parts** : une mémoire peut être découpée en plusieurs **Parties (`Part 1`, `Part 2`, …)** avec temps/délais indépendants, badges `P` sur les circuits et lignes pliables.
 - **Via la ligne de commande** :
-  - `RECORD 12` ou `RECORD CUE 12 TIME 6` : enregistre l'état courant dans la mémoire `12`.
+  - `RECORD 12` ou `RECORD CUE 12 PART 2 TIME 6` : enregistre l'état courant dans la mémoire `12` (ou la partie `2`).
   - `UPDATE 12` ou `UPDATE` : met à jour la mémoire `12` ou la mémoire active sur scène.
   - `DELETE 12` : supprime la mémoire `12`.
   - `GOTO 12` ou `GOTO CUE 12 TIME 2` : appelle immédiatement la mémoire `12`.
@@ -23,4 +24,4 @@ L'onglet **Cues** offre une vue directe sur l'ensemble des mémoires enregistré
 
 ---
 
-*Précédent : [10. Effets paramétriques](effects.md) — Suivant : [12. Séquences, Tracking & MIB →](sequences.md)*
+*Précédent : [10. Effets paramétriques & pas-à-pas](effects.md) — Suivant : [12. Séquences, Tracking & MIB →](sequences.md)*

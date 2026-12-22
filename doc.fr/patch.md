@@ -17,9 +17,12 @@ L'onglet **Patch** propose une vue centrée sur les circuits et les projecteurs 
 - **`Patch 1:1`** : associe directement les adresses aux circuits en correspondance directe 1 pour 1.
 - **`Unpatch all`** : libère l'ensemble du patch (avec demande de confirmation).
 
-### Tableau & Édition directe
+### Tableau, Multipatch & Édition directe
 Le tableau affiche : **`Channel`**, **`Label / Name`**, **`Fixture`**, **`Mode`**, **`Universe`**, **`Address`**, **`Footprint`** (empreinte DMX en canaux) et **`Curve`** (courbe de gradation assignée).
 
+- **Multipatch (`PatchPart`)** : associez plusieurs adresses DMX ou appareils physiques (ex. deux projecteurs sur un même circuit) sous un même numéro de circuit logique.
+- **Édition multi-projecteurs atomique** : sélectionnez plusieurs lignes pour modifier en une seule opération annulable le modèle (`Fixture`), le mode (`Mode`), l'échange (`Exchange`), l'univers, l'adresse ou les coordonnées **3D & Focus**.
+- **Gélatines & Placement 3D** : attribuez des gélatines **Lee / Rosco** aux gradateurs/circuits via le popover intégré, et éditez les coordonnées 3D ainsi que l'état *placé / non placé* pour `olc-viz`.
 - Double-cliquez sur le label, le projecteur, le mode, l'adresse ou la courbe pour modifier l'élément directement via les menus contextuels intégrés.
 - Vous pouvez aussi patcher/dépatcher au clavier :
   - `1 AT` -> `1 PATCH AT 1/10` ou `21 THRU 24 PATCH AT 2/1`

@@ -17,9 +17,12 @@ The **Patch** tab offers a device-centric overview of channels, intelligent fixt
 - **`Patch 1:1`**: patches DMX addresses directly 1-to-1 with channels.
 - **`Unpatch all`**: clears the entire patch (with confirmation dialog).
 
-### Columns & Inline Editing
+### Columns, Multipatch & Inline Editing
 Each row shows **`Channel`**, **`Label / Name`**, **`Fixture`**, **`Mode`**, **`Universe`**, **`Address`**, **`Footprint`** (DMX channel count), and **`Curve`** (assigned dimmer curve).
 
+- **Multipatch (`PatchPart`)**: attach multiple physical DMX addresses/fixtures (e.g. two-fers or multi-dimmers) under the same logical channel number.
+- **Atomic multi-fixture editing**: select multiple rows to edit Fixture, Mode, Exchange, Universe, Address, or **3D & Focus** coordinates in a single undoable action.
+- **Gels & 3D Placement**: assign **Lee / Rosco** gels directly to dimmers and channels via inline popovers, and inspect or edit 3D coordinates and *placed / unplaced* status for `olc-viz`.
 - Click/double-click labels, fixtures, modes, addresses, or curves to edit via inline popovers.
 - Command-line patching works identically:
   - `1 PATCH AT 1/10` or `21 THRU 24 PATCH AT 2/1`

@@ -1,6 +1,6 @@
 [Français](../doc.fr/midi.md) | [← Table of Contents](index.md)
 
-# 20. MIDI & Mackie Control Surfaces
+# 21. MIDI & Mackie Control Surfaces
 
 Open Lighting Console supports generic **MIDI** controllers as well as motorized **Mackie Control Universal (MCU)** surfaces powered by `mido` and `python-rtmidi`.
 
@@ -32,4 +32,4 @@ When your hardware supports bidirectional feedback:
 
 ---
 
-*Previous: [19. Preferences](settings.md) — Next: [21. OSC, OSCQuery & TouchOSC →](osc.md)*
+*Previous: [20. Preferences](settings.md) — Next: [22. OSC, OSCQuery & TouchOSC →](osc.md)*

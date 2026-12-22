@@ -1,8 +1,8 @@
 [Français](../doc.fr/effects.md) | [← Table of Contents](index.md)
 
-# 10. Parametric Effects (`Effects`)
+# 10. Parametric & Step-Based Effects (`Effects`)
 
-Open Lighting Console replaces legacy static chasers with a real-time **44 Hz floating-point parametric effects engine** (`Shift+Ctrl+E` or `Alt+E`):
+Open Lighting Console provides a **real-time effects engine** (`Shift+Ctrl+E` or `Alt+E`) supporting both **parametric wave effects** (up to 100 Hz for fast strobes/chases) and **step-based effects** (with GTK3 step editor and Eos chaser conversion):
 
 ![Effects tab showing 2D Pan/Tilt XY Visualizer and layers](../pictures/effects.png)
 
@@ -43,11 +43,16 @@ Bottom controls (**`Apply`**, **`Stop`**, **`All Off`**) run the selected effect
   - `Wave` (`sine`, `cosine`, `triangle`, `square`, …)
   - `Size`, `Ph°` (phase offset), `Freq` (frequency multiplier), `Duty%`, `Soft%`, `Low`, `High`.
 
-## Cue Tracking, Faders & CLI
+## Step-Based Effects & Eos Chasers
+
+- Switch an effect to **step-based** mode to program discrete step sequences (step durations, fade/dwell, channels/levels) via the dedicated GTK3 step editor.
+- Eos ASCII chaser effects are automatically converted into editable step-based effects on import.
+
+## Cue Tracking, Overrides, FX Masters & CLI
 
 - **CLI**: `<selection> EFFECT 2` starts effect `2`; `STOP EFFECT 2` or `STOP` stops it.
-- **Sequences & Tracking**: effect start/stop events record into cues and track downstream in Tracking mode (`FX` column in `Sequences`).
-- **Faders**: assigning an **`Effect`** to a fader lets you control **`Mode: Size`**, **`Mode: Rate`**, or **`Mode: Size+Rate`** live.
+- **Sequences & Tracking**: effect start/stop events and **cue-level effect overrides** record into cues, support multi-instance playback, and display an asterisk (`*`) indicator in the PSD (`FX` column in `Sequences`).
+- **Faders & FX Masters**: assign an **`Effect`** to a fader (`Mode: Size`, `Rate`, or `Size+Rate`), or use decoupled **`FX Master`** buses (`Speed`, `Rate`, `Size`) to scale effects globally.
 
 ---
 

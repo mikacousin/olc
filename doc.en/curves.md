@@ -1,6 +1,6 @@
 [Français](../doc.fr/curves.md) | [← Table of Contents](index.md)
 
-# 14. Dimmer Curves (`Curves`)
+# 15. Dimmer Curves (`Curves`)
 
 The **Curves** tab lets you inspect and build custom response curves mapping logical channel levels to physical DMX output (`0..255`), assignable in the `Patch` tab:
 
@@ -24,4 +24,4 @@ The **Curves** tab lets you inspect and build custom response curves mapping log
 
 ---
 
-*Previous: [13. Multi-Page Faders](faders.md) — Next: [15. Track Channels →](track_channels.md)*
+*Previous: [14. Multi-Page Faders](faders.md) — Next: [16. Track Channels →](track_channels.md)*

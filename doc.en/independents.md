@@ -1,6 +1,6 @@
 [Français](../doc.fr/independents.md) | [← Table of Contents](index.md)
 
-# 16. Independents
+# 17. Independents
 
 The **Independents** tab (`Ctrl+I`) provides **6 persistent auxiliary channels** unaffected by cue playback (`Main Playback`) or the `Main Fader`—commonly used for house lights, hazers/fans, or stage worklights:
 
@@ -19,4 +19,4 @@ The **Independents** tab (`Ctrl+I`) provides **6 persistent auxiliary channels**
 
 ---
 
-*Previous: [15. Track Channels](track_channels.md) — Next: [17. Virtual Console →](virtual_console.md)*
+*Previous: [16. Track Channels](track_channels.md) — Next: [18. Virtual Console →](virtual_console.md)*

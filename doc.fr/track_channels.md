@@ -1,6 +1,6 @@
 [English](../doc.en/track_channels.md) | [← Sommaire](index.md)
 
-# 15. Suivi des circuits (`Track Channels`)
+# 16. Suivi des circuits (`Track Channels`)
 
 L'onglet **Track Channels** (`Shift+Ctrl+T`) affiche l'évolution chronologique d'un ou plusieurs circuits sélectionnés à travers toutes les mémoires de la séquence principale (`Main Playback`) :
 
@@ -18,4 +18,4 @@ Les niveaux s'affichent avec les **couleurs de tracking** de la console (montée
 
 ---
 
-*Précédent : [14. Courbes de gradation (Curves)](curves.md) — Suivant : [16. Indépendants (Independents) →](independents.md)*
+*Précédent : [15. Courbes de gradation (Curves)](curves.md) — Suivant : [17. Indépendants (Independents) →](independents.md)*

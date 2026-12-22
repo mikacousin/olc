@@ -1,8 +1,11 @@
 [Français](../doc.fr/tools.md) | [← Table of Contents](index.md)
 
-# 22. Companion Tools & Headless Architecture
+# 23. Companion Tools & Headless Architecture
 
 Installing Open Lighting Console provides standalone CLI and graphical utilities built around the headless **`CoreEngine`**:
+
+## `olc-viz` — 3D Visualizer & 2D CAD Plot Editor
+Decoupled Rust (`eframe` + `wgpu`) 3D HDR stage visualizer and Vectorworks-style 2D CAD plot editor synchronized with `olc` over 60 Hz ZeroMQ (built via Meson `-Dviz=auto`). See [24. 3D Visualizer & 2D CAD Plot (`olc-viz`)](olc_viz.md).
 
 ## `olc-headless` — Headless Service Launcher
 Starts `CoreApplication`, `CoreEngine` (with ZeroMQ telemetry publisher on port `5555`), and the OSC server as a background service without GTK3 GUI dependencies:
@@ -39,4 +42,4 @@ Use `tools/generate_touchosc_templates.py` to rebuild `OpenLightingConsole_Phone
 
 ---
 
-*Previous: [21. OSC, OSCQuery & TouchOSC](osc.md) — Back: [Table of Contents](index.md)*
+*Previous: [22. OSC, OSCQuery & TouchOSC](osc.md) — Next: [24. 3D Visualizer & 2D CAD Plot (`olc-viz`) →](olc_viz.md)*

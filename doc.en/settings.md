@@ -1,6 +1,6 @@
 [Français](../doc.fr/settings.md) | [← Table of Contents](index.md)
 
-# 19. Preferences
+# 20. Preferences
 
 The **Preferences** tab (opened from the main application menu) is divided into **5 hot-configurable sub-tabs**:
 
@@ -17,6 +17,7 @@ The **Preferences** tab (opened from the main application menu) is divided into 
 - **`Home Preset (0 = None)`**: optional `Preset` number used as the home state (`0.0` for none).
 - **`Number of fader pages`**: hot-resizable total count of fader pages.
 - **`Skip empty fader pages`**: automatically skips unassigned fader pages on `Page+` / `Page-`.
+- **`Desktop notifications`**: toggles system desktop notifications on or off.
 
 ## 2. `OSC`
 
@@ -45,4 +46,4 @@ Click **`+ Add Universe`** to add DMX universes dynamically (click a universe's 
 
 ---
 
-*Previous: [18. Undo History](history.md) — Next: [20. MIDI & Mackie Control Surfaces →](midi.md)*
+*Previous: [19. Undo History](history.md) — Next: [21. MIDI & Mackie Control Surfaces →](midi.md)*

@@ -15,11 +15,17 @@ Les onglets filtrent les enregistrements par type (avec compteur entre parenthè
 - **`Beam` (`BP`)** : références de faisceau (`Zoom`, `Focus`, `Iris`, `Strobe`, `Frost`, `Gobo`, `Prism`).
 - **`Presets` (`PR`)** : enregistrements multi-familles (intensité + position + couleur + faisceau), pouvant eux-mêmes référencer en **cascade** d'autres palettes (`IP`, `FP`, `CP`, `BP`) comme illustré ci-dessus (`color -> CP1 (Warm Amber)`).
 
+## Modes de palettes, Verrouillage & Aperçus
+
+- **Modes (`S` / `T` / `U`)** : chaque palette peut fonctionner en mode **Selective** (`S`, par circuit), **By-Type** (`T`, partagée par modèle de projecteur) ou **Universal** (`U`, applicable à tout projecteur compatible) avec résolution hiérarchique et badges `S/T/U`.
+- **Verrouillage (`Lock`)** : protège une palette ou un preset (badge `LOCK`) contre toute modification ou mise à jour accidentelle.
+- **Aperçus gobos & couleurs** : les tuiles `BP` affichent des vignettes Cairo de gobos (multi-roues) avec infobulles détaillées ; les tuiles `CP` affichent les pastilles couleur.
+
 ## Modes d'application & Contrôles
 
 ### Barre supérieure
 - **`Direct Select`** : active le mode tactile/clic direct — un simple clic sur une tuile applique immédiatement la palette ou le preset sans confirmation supplémentaire.
-- **`Recall`** : applique la palette sélectionnée.
+- **`Recall`** : applique la palette sélectionnée (avec prise en charge du rappel absolu).
   - **Si des circuits sont sélectionnés en Live**, la palette est appliquée **uniquement à cette sélection**.
   - **Si rien n'est sélectionné en Live**, la palette/le preset est appliqué(e) à **l'ensemble des circuits qu'il ou elle contient**.
   - **Retour en LiveView** : les valeurs rappelées en direct passent en **rouge (manuel)** pour signaler qu'elles sont envoyées par l'opérateur jusqu'à enregistrement ou `Sneak`.

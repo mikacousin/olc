@@ -18,22 +18,23 @@ Two toggle buttons at the top configure the active sequence:
 
 ## Layout
 
-1. **Sequence list** (top): `Seq` and `Name` (`1 Main Playback`, `2`, `11`, …).
-2. **`ChannelsView` grid** (middle): previews and allows direct editing of channels in the selected step.
-3. **Steps / Cues table** (bottom): lists every step in the sequence.
+1. **Sequence list** (top): sorted by ascending number (`Seq` and `Name`, e.g. `1 Main Playback`, `2`, `11`, …) with inline renaming.
+2. **`ChannelsView` grid** (middle): previews and allows direct editing of channels in the selected step (with `P`-badges for Cue Parts).
+3. **Steps / Cues table** (bottom): lists every step and collapsible **Cue Part** row in the sequence, with **real-time IFCB crossfade countdowns**.
 
 ### Step Table Columns
 
 | Column | Meaning |
 | ------ | ------- |
-| `Step` / `Cue` / `Text` | Step index, cue number (supports decimals), and description |
+| `Step` / `Cue` / `Text` | Step index, cue number (supports decimals), cue parts, and description / cue notes |
 | `Wait` | Automatic follow/wait delay (if configured) |
 | `Delay Out` / `Out` | Fade-out delay and duration |
 | `Delay In` / `In` | Fade-in delay and duration |
-| `Pos` / `Color` / `Beam` | Per-family IFCB transition times (inherits general time when empty) |
-| `Channel Time` | Count of per-channel timing overrides; **double-click** to open the per-channel timing editor |
-| `FX` | Effect state: **amber** (`FX <n>` started here), **cyan** (`FX <n> (T)` tracked downstream), **red** (`Stop FX`) |
+| `Pos` / `Color` / `Beam` | Per-family IFCB delays and transition times (inherits general time when empty) |
+| `Flags` | `B` (**Block**) and `A` (**Assert**) cue flags |
+| `Channel Time` | Count of per-channel timing overrides; **double-click** to open the visual Cue Parts & per-channel timing editor |
+| `FX` | Effect state: **amber** (`FX <n>` started here), **cyan** (`FX <n> (T)` tracked downstream), **red** (`Stop FX`), `*` for cue overrides |
 
 ---
 
-*Previous: [11. Cues](cues.md) — Next: [13. Multi-Page Faders →](faders.md)*
+*Previous: [11. Cues](cues.md) — Next: [13. Multi-Sequence Playback (`Playbacks`) →](playbacks.md)*

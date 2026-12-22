@@ -14,8 +14,9 @@ The **Cues** tab provides direct access to every stored lighting cue and its cap
 
 ## Creating, Updating & Deleting Cues
 
+- **Cue Parts**: cues can contain multiple **Parts** (`Part 1`, `Part 2`, …) with independent fade/delay times per parameter or channel, `P`-badges, and collapsible rows.
 - **From the Command Line**:
-  - `RECORD 12` or `RECORD CUE 12 TIME 6`: stores current output as cue `12`.
+  - `RECORD 12` or `RECORD CUE 12 PART 2 TIME 6`: stores current output as cue `12` (or part `2`).
   - `UPDATE 12` or `UPDATE`: updates cue `12` or the currently active cue.
   - `DELETE 12`: deletes cue `12`.
   - `GOTO 12` or `GOTO CUE 12 TIME 2`: executes a direct jump to cue `12`.
@@ -23,4 +24,4 @@ The **Cues** tab provides direct access to every stored lighting cue and its cap
 
 ---
 
-*Previous: [10. Parametric Effects](effects.md) — Next: [12. Sequences, Tracking & MIB →](sequences.md)*
+*Previous: [10. Parametric & Step-Based Effects](effects.md) — Next: [12. Sequences, Tracking & MIB →](sequences.md)*

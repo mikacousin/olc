@@ -8,6 +8,8 @@ Open Lighting Console intègre un analyseur syntaxique **LL(1)** complet (`Comma
 
 - Les mots-clés apparaissent colorés en bas de fenêtre au fur et à mesure de la frappe (`CHANNEL`, `GROUP`, `AT`, `FULL`, `THRU`, `EFFECT`, `RECORD`, `SNEAK`, etc.).
 - **`Tab`** : complète automatiquement le jeton en cours ou bascule le focus selon le contexte.
+- **Saisie texte libre automatique après `LABEL`** : saisir `LABEL` (ou `Ctrl+L`) passe automatiquement en mode texte libre pour nommer une mémoire, un groupe ou une séquence.
+- **`LIVE` / `BLIND`** : bascule entre la programmation en direct et l'édition en aveugle (*Blind*).
 - **`Return`** : exécute la commande affichée.
 - **`BackSpace`** : efface le dernier jeton ou caractère.
 - **`Escape`** ou **`Shift+C`** : vide la ligne de commande et efface la sélection active.
@@ -39,14 +41,16 @@ Open Lighting Console intègre un analyseur syntaxique **LL(1)** complet (`Comma
 
 - `RECORD GROUP [<n>] [LABEL "<nom>"]` / `UPDATE GROUP <n>` / `DELETE GROUP <n>` / `LABEL GROUP <n> "<nom>"` : gère les groupes en ligne de commande.
 - `RECORD|UPDATE|DELETE IP|FP|CP|BP|INTENSITY|FOCUS|COLOR|BEAM|PRESET <n>` : enregistre, met à jour ou supprime une palette ou un preset.
-- `[<sélection>] IP|FP|CP|BP|PRESET <n>` *(ou `INTENSITY|FOCUS|COLOR|BEAM [PALETTE] <n>`)* : applique la palette ou le preset à la sélection (ou aux circuits contenus si aucune sélection n'est active).
-- `[<sélection>] EFFECT <n>` : démarre l'effet paramétrique `n` sur la sélection ou sa cible par défaut.
+- `[<sélection>] IP|FP|CP|BP|PRESET <n>` *(ou `INTENSITY|FOCUS|COLOR|BEAM [PALETTE] <n>`)* : applique la palette ou le preset à la sélection (ou aux circuits contenus si aucune sélection n'est active) ; gère le rappel absolu.
+- `[<sélection>] EFFECT <n>` : démarre l'effet paramétrique ou pas-à-pas `n` sur la sélection ou sa cible par défaut.
 - `STOP [EFFECT [<n>]]` : arrête l'effet `n` ou tous les effets en cours.
 
-## Mémoires (`Cues`), Sneak, Park & Check
+## Séquences, Cue Parts & Mémoires (`Cues`)
 
-- `RECORD [CUE] <n> [TIME <t>]` : enregistre la mémoire `n` (avec options de temps).
-- `UPDATE [CUE] [<n>]` : met à jour la mémoire `n` (ou la mémoire active si `<n>` est omis).
+- `RECORD SEQ <n>` / `DELETE SEQ <n>` / `LABEL SEQ <n> "<nom>"` : crée, supprime ou renomme une séquence.
+- `SEQ <n> ASSERT` / `SEQ <n> RELEASE` / `SEQ <n> STOP` : impose (*Assert*), relâche (*Release*) ou arrête une séquence.
+- `RECORD [CUE] <n> [PART <p>] [TIME <t>] [WAIT <w>] [LABEL "<nom>"]` : enregistre la mémoire `n` (ou partie `p`) avec temps, attente et libellé optionnels.
+- `UPDATE [CUE] [<n>] [PART <p>]` : met à jour la mémoire `n` (ou la mémoire / partie active si omis).
 - `DELETE [CUE] <n>` : supprime la mémoire `n`.
 - `GOTO [CUE] <n> [TIME <t>]` : exécute un saut direct vers la mémoire `n`.
 - `BLOCK [CUE] <n>` / `UNBLOCK [CUE] <n>` : bloque ou débloque les valeurs d'une mémoire en mode *Tracking*.
@@ -73,7 +77,8 @@ En mode direct (sans focus sur un champ texte), les touches suivantes insèrent 
 | `P` | `PATCH` / `UNPATCH` | `Alt+L` / `Alt+R` | `PALETTE` / `PRESET` |
 | `H` / `L` | `HOME` / `LOCATE` | `Alt+E` | `EFFECT` |
 | `R` / `U` / `D` | `RECORD` / `UPDATE` / `DELETE` | `Alt+B` | `UNBLOCK` |
-| `B` / `I` / `Y` | `BLOCK` / `TIME` / `DELAY` | `Ctrl+Alt+<touche>` *(Stream Deck / POS)* | Couche directe complète |
+| `B` / `I` / `Y` | `BLOCK` / `TIME` / `DELAY` | `Ctrl+L` / `Alt+A` / `Alt+X` / `Alt+S` | `LABEL` / `ASSERT` / `RELEASE` / `STOP` |
+| `Ctrl+Alt+<touche>` *(Stream Deck / POS)* | Couche directe complète | | |
 
 ---
 

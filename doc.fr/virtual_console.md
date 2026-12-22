@@ -1,28 +1,29 @@
 [English](../doc.en/virtual_console.md) | [← Sommaire](index.md)
 
-# 17. Console virtuelle (`Virtual Console`)
+# 18. Console virtuelle (`Virtual Console`)
 
-La **Console virtuelle** (`Shift+Ctrl+C`) offre dans une fenêtre dédiée une surface de contrôle complète fidèlement synchronisée avec l'état de la console, les faders et le moteur OSC/MIDI :
+La **Console virtuelle** (`Shift+Ctrl+C`) offre dans une fenêtre dédiée une surface de contrôle ergonomique synchronisée en temps réel avec l'état de la console, les faders, l'OSC et le MIDI :
 
 ![Console virtuelle](../pictures/virtual_console.png)
 
-## Barre de titre
+## Barre de titre & Miroir CLI
 
-- **`BLACKOUT`** : coupe immédiatement toute sortie DMX (équivalent de `Shift+Ctrl+B`).
+- **`Live` / `Blind` & `BLACKOUT`** : basculez le contexte d'édition depuis l'en-tête ou coupez immédiatement toute sortie DMX (`Shift+Ctrl+B`).
+- **Miroir de ligne de commande (`Live >` / `Blind >`)** : affiche en direct la ligne de commande colorée dans la Console virtuelle.
 - **Icône clavier (jaune lorsque active)** : affiche ou masque en permanence sur chaque touche l'aide des raccourcis clavier correspondants (également consultable ponctuellement en maintenant **`F1`**).
-- **`MIDI`** : active ou quitte le mode d'apprentissage MIDI direct (*MIDI Learn*). Cliquez ensuite sur n'importe quel fader, rotatif ou bouton de la console virtuelle puis actionnez le contrôleur matériel correspondant pour les associer.
+- **`MIDI`** : active ou quitte le mode d'apprentissage MIDI direct (*MIDI Learn*). Cliquez ensuite sur n'importe quel fader, rotatif ou bouton puis actionnez le contrôleur matériel correspondant pour les associer.
 
-## Blocs fonctionnels
+## Blocs fonctionnels (codes couleurs par rôle)
 
-1. **Pavé numérique & Touches Eos** (gauche) : `Channel`, `Group`, `Cue`, `Address`, pavé `0..9`, `Thru`, `+`, `-`, `/`, `Enter`, accès rapide aux modes de vue (`Format`, `Data`, `Labels`, `Flexi`) et toutes les actions console (`At`, `Full`, `Out`, `Clear`, `+%`, `-%`, `Block`, `Record`, `Update`, `Delete`, `Goto`, `Time`, `Delay`, `Sneak`, `Unblock`, `Park`, `Unpark`, `Undo`, `Redo`, `Patch`, `Check`, `Palette`, `Preset`, `Home`, `Locate`, `Position`, `Focus`, `Color`, `Beam`, `All`, `Seq`, `Odd`, `Even`, `Intensity`, `Effect`).
-2. **Navigation & Restitution manuelle** (centre) :
-   - Croix directionnelle (`^`, `<`, `v`, `>`) et molette centrale de réglage de niveau.
-   - **Double crossfade manuel `A` / `B`** (montée en bleu, descente en rouge).
-   - Commandes de séquence principale : `Prev Cue`, `Next Cue`, `Pause`, `Go Back` et **`Go`**.
-3. **Indépendants & Banc de Faders** (droite) :
+1. **Banc de Faders multi-pages** (gauche) :
+   - **10 faders motorisables** avec ***scribble strips* colorés** (`Main Fader`, `Sequence`, `Preset`, `Effect`, `FX Master`), affichage de niveau/BPM, cran magnétique central (`Shift` pour contourner), bouton `Flash` / `GO` et **bandeau de 3 boutons contextuels** (`Back`, `Pause`, `Release` ou raccourcis d'effets), encadrés par **`Page+` / `Page-`**.
+   - *(Le Grand Master dédié a été supprimé : le `Main Fader` s'affecte librement à n'importe quel fader avec épinglage `Fix`.)*
+2. **Restitution & Indépendants** (centre-gauche) :
    - **6 contrôles Indépendants** (rotatifs avec anneau d'état ambré + boutons poussoirs).
-   - **10 faders motorisables avec boutons Flash**, afficheur de label dynamique sous chaque curseur (`Lat`, `Mains`, `Main Fader`, `Strobe`, …) et boutons **`Page+` / `Page-`** encadrant le numéro de page courant.
+   - **Double crossfade manuel `A` / `B`** (montée bleue, descente rouge) et commandes principales : `Prev Cue`, `Next Cue`, `Pause`, `Go Back` et **`Go`**.
+3. **Cue & System, Pavé numérique, Navigation & Attributs/Palettes** (droite) :
+   - Regroupés par rôle coloré (`CUE & SYSTEM`, `KEYPAD & INTENSITY`, `LEVEL & NAV` avec croix directionnelle et molette, `ATTRIBUTES & PALETTES`) incluant `Part`, `Seq`, `Inde`, `Label`, `Assert`, `Release`, `Stop`, les filtres `LiveView` et les touches `IP`/`FP`/`CP`/`BP`/`Preset`.
 
 ---
 
-*Précédent : [16. Indépendants (Independents)](independents.md) — Suivant : [18. Historique (Undo History) →](history.md)*
+*Précédent : [17. Indépendants (Independents)](independents.md) — Suivant : [19. Historique (Undo History) →](history.md)*

@@ -19,20 +19,21 @@ L'onglet **Device Inspector** (`Shift+Ctrl+I`) fournit l'interface complète de 
 - **Pavé XY (`Pan/Tilt`)** interactif avec retour temps réel de la position.
 - **Encodeurs rotatifs `Pan` et `Tilt` 16 bits** haute précision (`Fine 16-bit (0.05°)`), avec boutons **Center**, **Invert** et répartition **Fan** sur plusieurs projecteurs.
 
-## Famille `COLOR` (Sélecteur N-LED & Colorimétrie scientifique)
+## Famille `COLOR` (Sélecteur N-LED & CMY+CTO)
 
-Le sélecteur couleur unifie tous les types de synthèses additives (RGB, RGBA, RGBW, RGBL/RGBAL, RGBAW, CMY) via un solveur **NNLS** :
+Le sélecteur couleur unifie les synthèses additives (RGB, RGBA, RGBW, RGBL/RGBAL, RGBAW) et **soustractives (CMY + CTO)** via un solveur **NNLS** et un solveur soustractif **Neugebauer / Bradford-LMS** (avec modèle spectral GDTF et calibration des filtres) :
 
 - **Vues `HS Disc` / `CIE 1931 xy`** : choix direct sur la roue teinte/saturation ou sur le diagramme chromatique CIE 1931 avec affichage du gamut physique du projecteur.
 - **Stratégie de conversion (`Match: Spectral`, etc.)** et affichage du code hexadécimal et de l'écart colorimétrique (**$\Delta E$**).
 - **Température de couleur (`Color temperature (K)`)** et décalage vert/magenta **`Tint (Δuv)`**.
-- **Faders individuels par émetteur** (`R`, `G`, `B`, `L`, `W`, `A`, …).
+- **Faders individuels par émetteur ou filtre** (`R`, `G`, `B`, `L`, `W`, `A`, `C`, `M`, `Y`, `CTO`, …).
 - **Fan couleur** : **`Fan Hue Short`** et **`Fan Rainbow`** pour répartir un dégradé sur une sélection de plusieurs projecteurs.
 - **Recherche de gélatines (`Lee`, `Rosco`)** : champ de recherche instantanée par numéro ou nom (ex. `L201`, `Congo`) et accès rapide aux pastilles favorites.
 
 ## Famille `BEAM & GOBOS`
 
-Regroupe tous les contrôles optiques disponibles sur le profil : **`Zoom`**, **`Focus`**, **`Iris`**, **`Strobe`**, **`Frost`**, sélecteur et indexation **`Gobo`** ainsi que **`Prism`**.
+Regroupe tous les contrôles optiques disponibles sur le profil : **`Zoom`**, **`Focus`**, **`Iris`**, **`Strobe`**, **`Frost`**, **`Prism`** et la **`GoboLibrary`** :
+- **Sélecteur multi-roues & grille de vignettes** : affiche les gobos extraits des fichiers Eos/GDTF ou les 11 motifs intégrés (`Open`, `Dots`, `Star`, `Breakup`, `Bars`, `Radial`, `Ring`, `Grid`, `Triangle`, `Cross`, `Spiral`) avec indexation/rotation et prise en charge des gobos statiques sur projecteurs traditionnels.
 
 ---
 

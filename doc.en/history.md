@@ -1,6 +1,6 @@
 [Français](../doc.fr/history.md) | [← Table of Contents](index.md)
 
-# 18. Undo History
+# 19. Undo History
 
 The **Undo History** tab (`Shift+Ctrl+H`) displays the chronological stack of reversible actions:
 
@@ -16,4 +16,4 @@ The **Undo History** tab (`Shift+Ctrl+H`) displays the chronological stack of re
 
 ---
 
-*Previous: [17. Virtual Console](virtual_console.md) — Next: [19. Preferences →](settings.md)*
+*Previous: [18. Virtual Console](virtual_console.md) — Next: [20. Preferences →](settings.md)*
