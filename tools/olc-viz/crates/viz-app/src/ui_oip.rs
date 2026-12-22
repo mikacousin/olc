@@ -3463,11 +3463,32 @@ impl VizApp {
                                 }
                             });
                             if acc_changed {
+                                let has_iris =
+                                    acc_list.iter().any(|a| a.eq_ignore_ascii_case("iris"));
+                                let has_gh = acc_list
+                                    .iter()
+                                    .any(|a| a.eq_ignore_ascii_case("gobo_holder"));
+                                let reset_iris = if !has_iris && f.static_iris < 99.9 {
+                                    Some(100.0)
+                                } else {
+                                    None
+                                };
+                                let reset_gobo = if !has_gh && !f.static_gobo.is_empty() {
+                                    Some(String::new())
+                                } else {
+                                    None
+                                };
+                                let reset_grot =
+                                    if !has_gh && f.static_gobo_rotation.abs() > 1e-3 {
+                                        Some(0.0)
+                                    } else {
+                                        None
+                                    };
                                 self.send_fixture_optics_accessories(
                                     &f,
-                                    None,
-                                    None,
-                                    None,
+                                    reset_gobo,
+                                    reset_grot,
+                                    reset_iris,
                                     Some(acc_list.clone()),
                                     true,
                                 );
@@ -3531,10 +3552,7 @@ impl VizApp {
                                 });
                             }
 
-                            if compat_accs.contains(&"iris")
-                                || acc_list.iter().any(|a| a.eq_ignore_ascii_case("iris"))
-                                || f.static_iris < 99.9
-                            {
+                            if acc_list.iter().any(|a| a.eq_ignore_ascii_case("iris")) {
                                 let mut iris_val = f.static_iris;
                                 ui.horizontal(|ui| {
                                     ui.label("Iris:");
@@ -3556,11 +3574,9 @@ impl VizApp {
                                 });
                             }
 
-                            if compat_accs.contains(&"gobo_holder")
-                                || acc_list
-                                    .iter()
-                                    .any(|a| a.eq_ignore_ascii_case("gobo_holder"))
-                                || !f.static_gobo.is_empty()
+                            if acc_list
+                                .iter()
+                                .any(|a| a.eq_ignore_ascii_case("gobo_holder"))
                             {
                                 const GOBOS: [(&str, &str); 7] = [
                                     ("", "Open"),
