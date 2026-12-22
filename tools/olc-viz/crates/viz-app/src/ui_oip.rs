@@ -3428,9 +3428,8 @@ impl VizApp {
                         }
 
                         // Conventional Optics & Accessories
-                        if f.fixture_type != viz_core::FixtureType::MovingHead
-                            && !f.is_atmospheric()
-                        {
+                        let compat_accs = shape.compatible_accessories();
+                        if !compat_accs.is_empty() || !f.accessories.is_empty() {
                             ui.separator();
                             ui.strong("Optics & Accessories");
                             const ACC_ITEMS: [(&str, &str); 7] = [
@@ -3448,6 +3447,9 @@ impl VizApp {
                                 for &(key, lbl) in &ACC_ITEMS {
                                     let mut has =
                                         acc_list.iter().any(|a| a.eq_ignore_ascii_case(key));
+                                    if !compat_accs.contains(&key) && !has {
+                                        continue;
+                                    }
                                     if ui.checkbox(&mut has, lbl).changed() {
                                         if has {
                                             if !acc_list.iter().any(|a| a.eq_ignore_ascii_case(key)) {
@@ -3529,8 +3531,9 @@ impl VizApp {
                                 });
                             }
 
-                            if shape == FixtureShape::Profile
+                            if compat_accs.contains(&"iris")
                                 || acc_list.iter().any(|a| a.eq_ignore_ascii_case("iris"))
+                                || f.static_iris < 99.9
                             {
                                 let mut iris_val = f.static_iris;
                                 ui.horizontal(|ui| {
@@ -3553,8 +3556,10 @@ impl VizApp {
                                 });
                             }
 
-                            if shape == FixtureShape::Profile
-                                || acc_list.iter().any(|a| a.eq_ignore_ascii_case("gobo_holder"))
+                            if compat_accs.contains(&"gobo_holder")
+                                || acc_list
+                                    .iter()
+                                    .any(|a| a.eq_ignore_ascii_case("gobo_holder"))
                                 || !f.static_gobo.is_empty()
                             {
                                 const GOBOS: [(&str, &str); 7] = [

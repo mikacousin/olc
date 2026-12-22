@@ -449,6 +449,33 @@ pub enum FixtureShape {
     Laser,
 }
 
+impl FixtureShape {
+    /// Passive accessories physically compatible with this fixture shape.
+    pub fn compatible_accessories(self) -> &'static [&'static str] {
+        match self {
+            Self::Profile => &["iris", "gobo_holder", "top_hat", "half_hat", "color_frame"],
+            Self::Pc | Self::Fresnel | Self::Par64 | Self::LedPar => {
+                &["barndoor", "top_hat", "half_hat", "eggcrate", "color_frame"]
+            }
+            Self::Pinspot => &["top_hat", "color_frame"],
+            Self::Beamlight => &["eggcrate", "color_frame"],
+            Self::Cyc => &["barndoor", "eggcrate", "color_frame"],
+            Self::LedBar | Self::Strobe => &["barndoor", "eggcrate"],
+            Self::Blinder4 => &["color_frame"],
+            Self::Generic => &[
+                "barndoor",
+                "iris",
+                "gobo_holder",
+                "top_hat",
+                "half_hat",
+                "eggcrate",
+                "color_frame",
+            ],
+            Self::MovingHead | Self::Laser | Self::Fogger | Self::Hazer => &[],
+        }
+    }
+}
+
 impl Fixture {
     /// Effective plan layer id for this fixture (defaults to `"lighting"`).
     pub fn effective_layer(&self) -> &str {
@@ -3598,5 +3625,21 @@ mod tests {
         };
         assert!(boom.contains_fixture([5.0, 1.0, 2.5], 0.35, 0.5));
         assert!(!boom.contains_fixture([5.0, 1.0, 5.0], 0.35, 0.5));
+    }
+
+    #[test]
+    fn compatible_accessories_match_fixture_shape() {
+        let pc = FixtureShape::Pc.compatible_accessories();
+        assert!(pc.contains(&"barndoor"));
+        assert!(!pc.contains(&"iris"));
+        assert!(!pc.contains(&"gobo_holder"));
+
+        let prof = FixtureShape::Profile.compatible_accessories();
+        assert!(prof.contains(&"iris"));
+        assert!(prof.contains(&"gobo_holder"));
+        assert!(!prof.contains(&"barndoor"));
+
+        assert!(FixtureShape::MovingHead.compatible_accessories().is_empty());
+        assert!(FixtureShape::Fogger.compatible_accessories().is_empty());
     }
 }
