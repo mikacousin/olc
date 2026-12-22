@@ -5,6 +5,7 @@ use super::*;
 impl VizApp {
     pub(crate) fn oip_sidebar(&mut self, ui: &mut egui::Ui) {
         let patch = self.source.patch();
+        ui.set_max_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.strong("Object Info");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1791,6 +1792,7 @@ impl VizApp {
 
             egui::ScrollArea::vertical()
                 .id_salt("batch_oip_scroll")
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
                     // Named Focus Point batch link
                     if !patch.focus_points.is_empty() {
@@ -2832,6 +2834,7 @@ impl VizApp {
 
                 egui::ScrollArea::vertical()
                     .id_salt("oip_scroll")
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
                         egui::Grid::new("plan_oip_grid")
                             .num_columns(2)
@@ -3291,6 +3294,7 @@ impl VizApp {
                             }
                             let mut edge_pct = f.beam_softness * 100.0;
                             ui.horizontal(|ui| {
+                                ui.spacing_mut().slider_width = 85.0;
                                 ui.label("Edge:");
                                 let r = ui.add(
                                     egui::Slider::new(&mut edge_pct, 0.0..=100.0)

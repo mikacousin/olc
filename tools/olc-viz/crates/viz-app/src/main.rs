@@ -589,8 +589,9 @@ impl eframe::App for VizApp {
             }
             if self.show_oip_panel {
                 egui::Panel::right("oip")
-                    .default_size(270.0)
-                    .min_size(235.0)
+                    .default_size(310.0)
+                    .min_size(300.0)
+                    .max_size(450.0)
                     .show(ui, |ui| self.oip_sidebar(ui));
             }
             if self.view_mode == ViewMode::Plan2D
