@@ -376,6 +376,9 @@ struct VizApp {
     black_box_cyc: bool,
     show_nav_panel: bool,
     show_oip_panel: bool,
+    screenshot_out: Option<PathBuf>,
+    screenshot_frames: u32,
+    screenshot_requested: bool,
     active_tool_set: ToolSet,
     nav_tab: NavTab,
     nav_fixture_filter: NavFixtureFilter,
@@ -495,6 +498,9 @@ impl VizApp {
             black_box_cyc: false,
             show_nav_panel: true,
             show_oip_panel: true,
+            screenshot_out: None,
+            screenshot_frames: 0,
+            screenshot_requested: false,
             active_tool_set: ToolSet::Lighting,
             nav_tab: NavTab::Fixtures,
             nav_fixture_filter: NavFixtureFilter::All,
@@ -565,6 +571,35 @@ use ui_oip::{draw_gel_stack_chips, format_gel_optical_summary};
 impl eframe::App for VizApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.sync_from_source();
+        if let Some(out_path) = self.screenshot_out.clone() {
+            if self.selected_fixtures.is_empty() {
+                let patch = self.source.patch();
+                if let Some(first) = patch.fixtures.first() {
+                    self.selected_fixtures.push(first.id.clone());
+                }
+            }
+            self.screenshot_frames = self.screenshot_frames.saturating_add(1);
+            if self.screenshot_frames >= 25 && !self.screenshot_requested {
+                self.screenshot_requested = true;
+                let ctx_clone = ui.ctx().clone();
+                let out_clone = out_path.clone();
+                ui.ctx().request_screenshot(move |img| {
+                    let raw: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+                    if let Err(err) = image::save_buffer(
+                        &out_clone,
+                        &raw,
+                        img.width() as u32,
+                        img.height() as u32,
+                        image::ColorType::Rgba8,
+                    ) {
+                        eprintln!("Failed to save screenshot {}: {err}", out_clone.display());
+                    }
+                    ctx_clone.send_viewport_cmd(egui::ViewportCommand::Close);
+                    ctx_clone.request_repaint();
+                });
+            }
+            ui.ctx().request_repaint();
+        }
         self.handle_undo_redo_shortcuts(ui.ctx());
         self.handle_plan_tool_shortcuts(ui.ctx());
         egui::Panel::top("header").show(ui, |ui| self.header(ui));
@@ -673,6 +708,20 @@ fn main() -> eframe::Result {
         .position(|a| a == "--endpoint")
         .and_then(|i| args.get(i + 1).cloned())
         .unwrap_or_else(|| zmq::DEFAULT_ENDPOINT.to_string());
+    let initial_view = args
+        .iter()
+        .position(|a| a == "--view")
+        .and_then(|i| args.get(i + 1))
+        .map(|v| match v.to_ascii_lowercase().as_str() {
+            "2d" | "plan" | "plan2d" => ViewMode::Plan2D,
+            "dmx" | "grid" => ViewMode::DmxGrid,
+            _ => ViewMode::Stage3D,
+        });
+    let screenshot_out = args
+        .iter()
+        .position(|a| a == "--screenshot")
+        .and_then(|i| args.get(i + 1).cloned())
+        .map(PathBuf::from);
 
     let state = SharedState::new();
     let label = if demo {
@@ -698,7 +747,17 @@ fn main() -> eframe::Result {
             if let Some(render_state) = &cc.wgpu_render_state {
                 viz_render::init_wgpu(render_state);
             }
-            Ok(Box::new(VizApp::new(state, label)))
+            let mut app = VizApp::new(state, label);
+            if let Some(vm) = initial_view {
+                app.view_mode = vm;
+            }
+            if let Some(path) = screenshot_out {
+                if app.view_mode == ViewMode::Plan2D {
+                    app.plan_settings.show_live_fill = true;
+                }
+                app.screenshot_out = Some(path);
+            }
+            Ok(Box::new(app))
         }),
     )
 }

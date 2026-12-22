@@ -14,6 +14,10 @@ Fenêtre principale :
 Console virtuelle :
 ![VirtualConsole](../assets/virtualconsole.png?raw=true)
 
+Visualiseur 3D & Plan de feu CAD 2D (`olc-viz`) :
+![olc-viz Scène 3D](../assets/olc_viz_3d.png?raw=true)
+![olc-viz Plan 2D](../assets/olc_viz_2d.png?raw=true)
+
 ## Fonctionnalités
 
 - **Moteur DMX multi-protocoles**

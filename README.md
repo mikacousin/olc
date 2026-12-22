@@ -14,6 +14,10 @@ Main Window:
 Virtual Console:
 ![VirtualConsole](../assets/virtualconsole.png?raw=true)
 
+3D Visualizer & 2D CAD Plot (`olc-viz`):
+![olc-viz 3D Stage](../assets/olc_viz_3d.png?raw=true)
+![olc-viz 2D Plan](../assets/olc_viz_2d.png?raw=true)
+
 ## Features
 
 - **Multi-Protocol DMX Engine**
