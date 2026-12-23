@@ -979,45 +979,181 @@ impl VizApp {
                     // Dedicated Underlay controls when the Underlay layer is selected
                     if sel.id == viz_core::LAYER_UNDERLAY {
                         ui.separator();
-                        ui.strong("Floorplan Underlay");
+                        ui.strong("Floorplans & Sections");
                         ui.horizontal(|ui| {
                             if ui
-                                .button("Import Plan…")
+                                .button("+ Import Plan…")
                                 .on_hover_text("Load a theatre floorplan (PDF, DXF, DWG, PNG or JPEG)")
                                 .clicked()
                             {
                                 self.open_underlay_file_picker();
                             }
-                            if patch.underlay.is_some()
-                                && ui
-                                    .small_button("Clear")
-                                    .on_hover_text("Remove background underlay")
-                                    .clicked()
-                            {
-                                self.plan_state.underlay_calib = None;
-                                self.underlay_calib_dialog = None;
-                                self.underlay_rt.clear();
-                                self.set_underlay(None);
-                            }
                         });
                         if self.underlay_rt.is_loading() {
                             ui.label(egui::RichText::new("Loading floorplan…").small().weak());
                         }
-                        if let Some(err) = &self.underlay_rt.last_error {
-                            ui.colored_label(egui::Color32::from_rgb(230, 95, 95), err);
+                        if !patch.underlays.is_empty() {
+                            let active_uid = self
+                                .selected_underlay_uid
+                                .clone()
+                                .filter(|id| patch.underlays.iter().any(|u| u.uid == *id))
+                                .unwrap_or_else(|| patch.underlays[0].uid.clone());
+                            if self.selected_underlay_uid.as_deref() != Some(active_uid.as_str()) {
+                                self.selected_underlay_uid = Some(active_uid.clone());
+                            }
+                            let mut to_upsert: Option<viz_core::PlanUnderlay> = None;
+                            let mut to_delete: Option<String> = None;
+                            for item in &patch.underlays {
+                                let is_sel = item.uid == active_uid;
+                                let display_name = if item.name.trim().is_empty() {
+                                    std::path::Path::new(&item.path)
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or(&item.path)
+                                        .to_string()
+                                } else {
+                                    item.name.clone()
+                                };
+                                ui.horizontal(|ui| {
+                                    let ptag = match item.plane {
+                                        viz_core::UnderlayPlane::Top => "Top",
+                                        viz_core::UnderlayPlane::Front => "Front",
+                                        viz_core::UnderlayPlane::Side => "Side",
+                                    };
+                                    if ui
+                                        .selectable_label(
+                                            is_sel,
+                                            format!("[{ptag}] {display_name}"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.selected_underlay_uid = Some(item.uid.clone());
+                                        self.plan_settings.projection = match item.plane {
+                                            viz_core::UnderlayPlane::Top => PlanProjection::Top,
+                                            viz_core::UnderlayPlane::Front => PlanProjection::Front,
+                                            viz_core::UnderlayPlane::Side => PlanProjection::Side,
+                                        };
+                                    }
+                                    let mut v2d = item.visible;
+                                    if ui
+                                        .selectable_label(v2d, "2D")
+                                        .on_hover_text("Toggle visibility in 2D plan")
+                                        .clicked()
+                                    {
+                                        v2d = !v2d;
+                                        let mut u = item.clone();
+                                        u.visible = v2d;
+                                        to_upsert = Some(u);
+                                    }
+                                    let mut v3d = item.visible_in_3d;
+                                    if ui
+                                        .selectable_label(v3d, "3D")
+                                        .on_hover_text("Toggle visibility in 3D view")
+                                        .clicked()
+                                    {
+                                        v3d = !v3d;
+                                        let mut u = item.clone();
+                                        u.visible_in_3d = v3d;
+                                        to_upsert = Some(u);
+                                    }
+                                    if ui
+                                        .small_button("×")
+                                        .on_hover_text("Remove underlay")
+                                        .clicked()
+                                    {
+                                        to_delete = Some(item.uid.clone());
+                                    }
+                                });
+                            }
+                            if let Some(u) = to_upsert {
+                                self.upsert_underlay(u);
+                            }
+                            if let Some(del_uid) = to_delete {
+                                if self.selected_underlay_uid.as_deref() == Some(del_uid.as_str()) {
+                                    self.selected_underlay_uid = None;
+                                }
+                                self.plan_state.underlay_calib = None;
+                                self.underlay_calib_dialog = None;
+                                self.delete_underlay(&del_uid);
+                            }
                         }
-                        if let Some(mut ul) = patch.underlay.clone() {
-                            let fname = std::path::Path::new(&ul.path)
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or(&ul.path);
-                            ui.label(egui::RichText::new(fname).small().weak());
+
+                        if let Some(mut ul) = self
+                            .selected_underlay_uid
+                            .as_deref()
+                            .and_then(|id| patch.underlays.iter().find(|u| u.uid == id))
+                            .or_else(|| patch.underlays.first())
+                            .cloned()
+                        {
+                            ui.separator();
+                            if let Some(err) = self.underlay_rt.error_for(&ul.path) {
+                                ui.colored_label(egui::Color32::from_rgb(230, 95, 95), err);
+                            }
                             let mut ul_changed = false;
+                            let switch_proj = |app: &mut VizApp, plane: viz_core::UnderlayPlane| {
+                                app.plan_settings.projection = match plane {
+                                    viz_core::UnderlayPlane::Top => PlanProjection::Top,
+                                    viz_core::UnderlayPlane::Front => PlanProjection::Front,
+                                    viz_core::UnderlayPlane::Side => PlanProjection::Side,
+                                };
+                            };
+
+                            ui.horizontal(|ui| {
+                                ui.label("Name:");
+                                if ui.text_edit_singleline(&mut ul.name).changed() {
+                                    ul_changed = true;
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Plane:");
+                                for p in viz_core::UnderlayPlane::ALL {
+                                    let lbl = match p {
+                                        viz_core::UnderlayPlane::Top => "Top",
+                                        viz_core::UnderlayPlane::Front => "Front",
+                                        viz_core::UnderlayPlane::Side => "Side",
+                                    };
+                                    if ui.selectable_value(&mut ul.plane, p, lbl).changed() {
+                                        ul_changed = true;
+                                        switch_proj(self, p);
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                let elev_lbl = match ul.plane {
+                                    viz_core::UnderlayPlane::Top => "Z Elev:",
+                                    viz_core::UnderlayPlane::Front => "Y Pos:",
+                                    viz_core::UnderlayPlane::Side => "X Pos:",
+                                };
+                                ui.label(elev_lbl);
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut ul.elevation)
+                                            .speed(0.05)
+                                            .fixed_decimals(2)
+                                            .suffix("m"),
+                                    )
+                                    .changed()
+                                {
+                                    ul_changed = true;
+                                }
+                                ui.label("3D α:");
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut ul.opacity_3d)
+                                            .speed(0.02)
+                                            .range(0.05..=1.0)
+                                            .fixed_decimals(2),
+                                    )
+                                    .changed()
+                                {
+                                    ul_changed = true;
+                                }
+                            });
 
                             // PDF page & DPI selectors
                             if ul.path.to_ascii_lowercase().ends_with(".pdf") {
                                 ui.horizontal(|ui| {
-                                    let max_p = self.underlay_rt.page_count.max(1);
+                                    let max_p = self.underlay_rt.page_count_for(&ul.path).max(1);
                                     if max_p > 1 {
                                         ui.label("Page:");
                                         if ui
@@ -1044,7 +1180,7 @@ impl VizApp {
                                 });
                             }
 
-                            // Interactive calibration buttons
+                            // Interactive calibration buttons (operate in underlay's own plane)
                             ui.horizontal(|ui| {
                                 let cal_active = matches!(
                                     self.plan_state.underlay_calib,
@@ -1057,7 +1193,7 @@ impl VizApp {
                                     )
                                     .clicked()
                                 {
-                                    self.plan_settings.projection = PlanProjection::Top;
+                                    switch_proj(self, ul.plane);
                                     self.plan_state.underlay_calib = (!cal_active).then_some(
                                         UnderlayCalibMode::CalibrateScale { p1: None },
                                     );
@@ -1073,7 +1209,7 @@ impl VizApp {
                                     )
                                     .clicked()
                                 {
-                                    self.plan_settings.projection = PlanProjection::Top;
+                                    switch_proj(self, ul.plane);
                                     self.plan_state.underlay_calib = (!ah_active).then_some(
                                         UnderlayCalibMode::AlignHorizontal { p1: None },
                                     );
@@ -1086,10 +1222,10 @@ impl VizApp {
                                 );
                                 if ui
                                     .selectable_label(orig_active, "Origin (0,0)")
-                                    .on_hover_text("Click stage center point to align with (0, 0)")
+                                    .on_hover_text("Click stage center / floor Z=0 to align with (0, 0)")
                                     .clicked()
                                 {
-                                    self.plan_settings.projection = PlanProjection::Top;
+                                    switch_proj(self, ul.plane);
                                     self.plan_state.underlay_calib =
                                         (!orig_active).then_some(UnderlayCalibMode::SetOrigin);
                                 }
@@ -1100,11 +1236,11 @@ impl VizApp {
                                 if ui
                                     .selectable_label(move_active, "Move")
                                     .on_hover_text(
-                                        "Drag underlay with mouse · OSnap grab · snaps to X=0, Y=0, stage edges & grid",
+                                        "Drag underlay with mouse · OSnap grab · snaps to axes & stage edges",
                                     )
                                     .clicked()
                                 {
-                                    self.plan_settings.projection = PlanProjection::Top;
+                                    switch_proj(self, ul.plane);
                                     self.plan_state.underlay_calib = (!move_active).then_some(
                                         UnderlayCalibMode::Move {
                                             grab_world: None,
@@ -1124,9 +1260,37 @@ impl VizApp {
                                 }
                             });
 
+                            ui.horizontal(|ui| {
+                                let ext_active = matches!(
+                                    self.plan_state.underlay_calib,
+                                    Some(UnderlayCalibMode::ExtractSectionCrop { .. })
+                                );
+                                if ui
+                                    .selectable_label(ext_active, "Extract Section…")
+                                    .on_hover_text(
+                                        "Drag a crop rectangle around a section view in this plan to create a vertical Front/Side underlay",
+                                    )
+                                    .clicked()
+                                {
+                                    switch_proj(self, ul.plane);
+                                    self.plan_state.underlay_calib = (!ext_active).then_some(
+                                        UnderlayCalibMode::ExtractSectionCrop { p1: None },
+                                    );
+                                }
+                                if ul.crop.is_some()
+                                    && ui
+                                        .small_button("Reset Crop")
+                                        .on_hover_text("Remove crop rectangle")
+                                        .clicked()
+                                {
+                                    ul.crop = None;
+                                    ul_changed = true;
+                                }
+                            });
+
                             // Fine transform & visual filters
                             ui.horizontal(|ui| {
-                                ui.label("X:");
+                                ui.label("U:");
                                 if ui
                                     .add(
                                         egui::DragValue::new(&mut ul.origin[0])
@@ -1138,7 +1302,7 @@ impl VizApp {
                                 {
                                     ul_changed = true;
                                 }
-                                ui.label("Y:");
+                                ui.label("V:");
                                 if ui
                                     .add(
                                         egui::DragValue::new(&mut ul.origin[1])
@@ -1165,6 +1329,9 @@ impl VizApp {
                                 {
                                     ul_changed = true;
                                 }
+                                if ui.checkbox(&mut ul.flip_x, "Flip X").changed() {
+                                    ul_changed = true;
+                                }
                                 if ui.checkbox(&mut ul.invert, "Invert").changed() {
                                     ul_changed = true;
                                 }
@@ -1174,7 +1341,67 @@ impl VizApp {
                             });
 
                             // Collapsible DXF/DWG sub-layers panel (toggle individual CAD layers)
-                            if let Some(dxf) = self.underlay_rt.dxf_plan().cloned() {
+                            if let Some(dxf) = self.underlay_rt.dxf_plan_for(&ul.path).cloned() {
+                                ui.add_space(3.0);
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .button("Detect Fixtures…")
+                                        .on_hover_text(
+                                            "Discover DWG INSERT fixture blocks and reconstruct 3D (X,Y,Z) from calibrated sections",
+                                        )
+                                        .clicked()
+                                    {
+                                        let tol_m = 0.25;
+                                        let default_z = 6.5;
+                                        let cands = crate::dwg_detect::discover_top_inserts(
+                                            &ul,
+                                            &dxf,
+                                            false,
+                                        );
+                                        let groups = crate::dwg_detect::reconstruct_3d_fixtures(
+                                            cands,
+                                            &patch,
+                                            &self.underlay_rt,
+                                            tol_m,
+                                            default_z,
+                                        );
+                                        let count: usize =
+                                            groups.iter().map(|g| g.fixtures.len()).sum();
+                                        self.dwg_discovery_dialog =
+                                            Some(crate::dwg_detect::DwgDiscoveryState {
+                                                top_underlay_uid: ul.uid.clone(),
+                                                tol_m,
+                                                default_z,
+                                                include_all_layers: false,
+                                                import_gel: true,
+                                                import_circuit: true,
+                                                target_layer: viz_core::LAYER_LIGHTING.to_string(),
+                                                groups,
+                                                status_msg: format!(
+                                                    "Found {count} candidate fixture(s)"
+                                                ),
+                                            });
+                                    }
+                                    let shape_active = matches!(
+                                        self.plan_state.underlay_calib,
+                                        Some(UnderlayCalibMode::SelectFixtureExample { .. })
+                                    );
+                                    if ui
+                                        .selectable_label(shape_active, "Find Shape…")
+                                        .on_hover_text(
+                                            "Box-select 1 exploded fixture symbol on the DWG to find all similar shapes",
+                                        )
+                                        .clicked()
+                                    {
+                                        switch_proj(self, ul.plane);
+                                        self.plan_state.underlay_calib =
+                                            (!shape_active).then_some(
+                                                UnderlayCalibMode::SelectFixtureExample {
+                                                    p1: None,
+                                                },
+                                            );
+                                    }
+                                });
                                 ui.add_space(3.0);
                                 // 1-click CAD unit presets + live world span readout
                                 ui.horizontal(|ui| {
@@ -1321,7 +1548,7 @@ impl VizApp {
                             }
 
                             if ul_changed {
-                                self.set_underlay(Some(ul));
+                                self.upsert_underlay(ul);
                             }
                         }
                     }

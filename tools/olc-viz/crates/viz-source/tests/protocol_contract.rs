@@ -128,8 +128,9 @@ fn golden_patch_snapshot_parses_all_families_without_silent_fallback() {
     assert_eq!(custom_layer.default_z, Some(6.5));
     assert!((custom_layer.opacity - 0.85).abs() < 1e-4);
 
-    // Underlay
-    let ul = patch.underlay.as_ref().expect("golden underlay");
+    // Underlays
+    let ul = patch.underlays.first().expect("golden underlay");
+    assert_eq!(ul.uid, "ul_1");
     assert_eq!(ul.path, "/tmp/theatre.pdf");
     assert_eq!(ul.dpi, 200);
     assert_eq!(ul.origin, [0.5, -0.25]);
@@ -389,19 +390,31 @@ fn golden_viz_commands_match_rust_serialization_exactly() {
         VizCommand::LayerDelete {
             id: "custom_lx".into(),
         },
-        VizCommand::UnderlaySet {
-            underlay: Some(PlanUnderlay {
+        VizCommand::UnderlayUpsert {
+            underlay: PlanUnderlay {
+                uid: "ul_1".into(),
+                name: "Floorplan".into(),
                 path: "/tmp/theatre.pdf".into(),
                 page: 1,
                 dpi: 200,
+                plane: viz_core::UnderlayPlane::Top,
+                elevation: 0.0,
                 origin: [0.5, -0.25],
                 scale_x: 0.01,
                 scale_y: 0.01,
                 rotation_deg: 2.5,
+                flip_x: false,
+                crop: None,
                 invert: false,
                 grayscale: true,
                 hidden_dxf_layers: vec!["GRID".into()],
-            }),
+                visible: true,
+                visible_in_3d: true,
+                opacity_3d: 0.55,
+            },
+        },
+        VizCommand::UnderlayDelete {
+            uid: "ul_1".into(),
         },
         VizCommand::Undo,
         VizCommand::Redo,

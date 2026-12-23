@@ -2,6 +2,7 @@
 //! and 2D calibration mathematics (2-point scale, 2-point horizontal align, 1-click origin).
 
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -56,161 +57,200 @@ pub enum LoadedUnderlayPayload {
 #[derive(Debug, Clone)]
 pub enum UnderlayLoadInfo {
     Raster {
+        path: String,
         width: u32,
     },
     Vector {
+        path: String,
         meters_per_unit: f32,
         default_hidden_layers: Vec<String>,
     },
 }
 
-/// Runtime GPU texture / vector cache and async loading state for the active `PlanUnderlay`.
+/// Multi-underlay GPU texture / vector cache and async loading state.
+///
+/// Decoded `LoadedDxfPlan` and raster images are shared by file key so extracted
+/// sections referencing the same DWG/DXF parse the CAD file only once.
 #[derive(Default)]
 pub struct UnderlayRuntime {
-    pub loaded_key: Option<(String, u32, u32)>,
-    pub loaded_raw: Option<LoadedUnderlayImage>,
-    pub loaded_dxf: Option<LoadedDxfPlan>,
-    pub dxf_mesh_key: Option<u64>,
-    pub dxf_mesh_verts: Option<Arc<Vec<PlanLineVertex>>>,
-    pub filtered_flags: Option<(bool, bool)>,
-    pub texture: Option<egui::TextureHandle>,
-    pub loading_key: Option<(String, u32, u32)>,
-    pub rx: Option<mpsc::Receiver<Result<LoadedUnderlayPayload, String>>>,
-    pub last_error: Option<String>,
-    pub page_count: u32,
+    pub dxf_files: HashMap<String, Arc<LoadedDxfPlan>>,
+    pub raster_files: HashMap<(String, u32, u32), Arc<LoadedUnderlayImage>>,
+    pub textures: HashMap<String, ((String, u32, u32), (bool, bool), egui::TextureHandle)>,
+    pub dxf_meshes: HashMap<String, (u64, Arc<Vec<PlanLineVertex>>)>,
+    pub loading_keys: HashSet<(String, u32, u32)>,
+    pub pending_rxs: Vec<((String, u32, u32), mpsc::Receiver<Result<LoadedUnderlayPayload, String>>)>,
+    pub page_counts: HashMap<String, u32>,
+    pub errors: HashMap<String, String>,
 }
 
 impl UnderlayRuntime {
-    pub fn clear(&mut self) {
-        self.loaded_key = None;
-        self.loaded_raw = None;
-        self.loaded_dxf = None;
-        self.dxf_mesh_key = None;
-        self.dxf_mesh_verts = None;
-        self.filtered_flags = None;
-        self.texture = None;
-        self.loading_key = None;
-        self.rx = None;
-        self.last_error = None;
-        self.page_count = 0;
-    }
-
-    /// Synchronize GPU texture or vector cache with `underlay` config; spawns background decode when needed.
-    /// Returns `Some(UnderlayLoadInfo)` once when a fresh file finishes loading.
+    /// Synchronize GPU texture / vector caches with `underlays`; spawns background decodes as needed.
+    /// Returns newly completed loads so callers can apply auto-fit / default hidden layers.
     pub fn sync(
         &mut self,
         ctx: &egui::Context,
-        underlay: Option<&PlanUnderlay>,
-    ) -> Option<UnderlayLoadInfo> {
-        let mut just_loaded = None;
+        underlays: &[PlanUnderlay],
+    ) -> Vec<UnderlayLoadInfo> {
+        let mut just_loaded = Vec::new();
 
-        // Poll background decode channel
-        if let Some(rx) = &self.rx {
-            if let Ok(res) = rx.try_recv() {
-                self.rx = None;
-                self.loading_key = None;
-                match res {
-                    Ok(LoadedUnderlayPayload::Raster(img)) => {
-                        let key = (img.path.clone(), img.page, img.dpi);
-                        self.page_count = img.page_count;
-                        just_loaded = Some(UnderlayLoadInfo::Raster { width: img.width });
-                        self.loaded_key = Some(key);
-                        self.loaded_dxf = None;
-                        self.dxf_mesh_key = None;
-                        self.dxf_mesh_verts = None;
-                        self.loaded_raw = Some(img);
-                        self.filtered_flags = None;
-                        self.last_error = None;
-                    }
-                    Ok(LoadedUnderlayPayload::Vector(dxf)) => {
-                        let key = (dxf.path.clone(), 1, 200);
-                        self.page_count = 1;
-                        just_loaded = Some(UnderlayLoadInfo::Vector {
-                            meters_per_unit: dxf.meters_per_unit,
-                            default_hidden_layers: dxf.default_hidden_layers(),
-                        });
-                        self.loaded_key = Some(key);
-                        self.loaded_raw = None;
-                        self.texture = None;
-                        self.filtered_flags = None;
-                        self.loaded_dxf = Some(dxf);
-                        self.dxf_mesh_key = None;
-                        self.dxf_mesh_verts = None;
-                        self.last_error = None;
-                    }
-                    Err(err) => {
-                        self.last_error = Some(err);
+        // Poll all pending background decode channels
+        let mut still_pending = Vec::new();
+        for (key, rx) in self.pending_rxs.drain(..) {
+            match rx.try_recv() {
+                Ok(res) => {
+                    self.loading_keys.remove(&key);
+                    match res {
+                        Ok(LoadedUnderlayPayload::Raster(img)) => {
+                            let rkey = (img.path.clone(), img.page, img.dpi);
+                            self.page_counts.insert(img.path.clone(), img.page_count);
+                            self.errors.remove(&img.path);
+                            just_loaded.push(UnderlayLoadInfo::Raster {
+                                path: img.path.clone(),
+                                width: img.width,
+                            });
+                            self.raster_files.insert(rkey, Arc::new(img));
+                        }
+                        Ok(LoadedUnderlayPayload::Vector(dxf)) => {
+                            self.page_counts.insert(dxf.path.clone(), 1);
+                            self.errors.remove(&dxf.path);
+                            just_loaded.push(UnderlayLoadInfo::Vector {
+                                path: dxf.path.clone(),
+                                meters_per_unit: dxf.meters_per_unit,
+                                default_hidden_layers: dxf.default_hidden_layers(),
+                            });
+                            self.dxf_files.insert(dxf.path.clone(), Arc::new(dxf));
+                        }
+                        Err(err) => {
+                            self.errors.insert(key.0.clone(), err);
+                        }
                     }
                 }
+                Err(mpsc::TryRecvError::Empty) => {
+                    still_pending.push((key, rx));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.loading_keys.remove(&key);
+                }
+            }
+        }
+        self.pending_rxs = still_pending;
+        if !self.pending_rxs.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(40));
+        }
+
+        // Prune caches for removed underlays
+        let active_uids: HashSet<&str> = underlays.iter().map(|u| u.uid.as_str()).collect();
+        self.textures.retain(|uid, _| active_uids.contains(uid.as_str()));
+        self.dxf_meshes.retain(|uid, _| active_uids.contains(uid.as_str()));
+
+        // Trigger loads & rebuild per-underlay filtered raster textures
+        for ul in underlays {
+            if ul.path.trim().is_empty() {
+                continue;
+            }
+            if is_cad_vector_path(&ul.path) {
+                let want_key = (ul.path.clone(), 1, 200);
+                if !self.dxf_files.contains_key(&ul.path)
+                    && !self.loading_keys.contains(&want_key)
+                    && !self.errors.contains_key(&ul.path)
+                {
+                    self.start_load(want_key);
+                }
             } else {
-                ctx.request_repaint_after(std::time::Duration::from_millis(40));
-            }
-        }
-
-        let Some(ul) = underlay.filter(|u| !u.path.trim().is_empty()) else {
-            if self.loaded_raw.is_some() || self.loaded_dxf.is_some() || self.texture.is_some() {
-                self.clear();
-            }
-            return None;
-        };
-
-        let is_vec = is_cad_vector_path(&ul.path);
-        let want_key = if is_vec {
-            (ul.path.clone(), 1, 200)
-        } else {
-            (ul.path.clone(), ul.page.max(1), ul.dpi.clamp(72, 600))
-        };
-        if self.loaded_key.as_ref() != Some(&want_key)
-            && self.loading_key.as_ref() != Some(&want_key)
-        {
-            self.start_load(want_key);
-        }
-
-        // Rebuild GPU texture if raw raster image is ready and invert/grayscale flags changed
-        let want_flags = (ul.invert, ul.grayscale);
-        if self.filtered_flags != Some(want_flags) {
-            if let Some(raw) = &self.loaded_raw {
-                let color_img = build_filtered_color_image(raw, ul.invert, ul.grayscale);
-                self.texture = Some(ctx.load_texture(
-                    "plan_underlay_tex",
-                    color_img,
-                    egui::TextureOptions::LINEAR,
-                ));
-                self.filtered_flags = Some(want_flags);
+                let want_key = (ul.path.clone(), ul.page.max(1), ul.dpi.clamp(72, 600));
+                if !self.raster_files.contains_key(&want_key)
+                    && !self.loading_keys.contains(&want_key)
+                    && !self.errors.contains_key(&ul.path)
+                {
+                    self.start_load(want_key.clone());
+                }
+                if let Some(raw) = self.raster_files.get(&want_key) {
+                    let want_flags = (ul.invert, ul.grayscale);
+                    let needs_tex = self
+                        .textures
+                        .get(&ul.uid)
+                        .is_none_or(|(k, f, _)| k != &want_key || f != &want_flags);
+                    if needs_tex {
+                        let color_img = build_filtered_color_image(raw, ul.invert, ul.grayscale);
+                        let tex = ctx.load_texture(
+                            format!("plan_underlay_tex_{}", ul.uid),
+                            color_img,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        self.textures.insert(ul.uid.clone(), (want_key, want_flags, tex));
+                    }
+                }
             }
         }
 
         just_loaded
     }
 
-    pub fn image_size(&self) -> Option<(u32, u32)> {
-        self.loaded_raw.as_ref().map(|r| (r.width, r.height))
+    pub fn image_size_for(&self, ul: &PlanUnderlay) -> Option<(u32, u32)> {
+        let key = (ul.path.clone(), ul.page.max(1), ul.dpi.clamp(72, 600));
+        self.raster_files.get(&key).map(|r| (r.width, r.height))
     }
 
-    pub fn dxf_plan(&self) -> Option<&LoadedDxfPlan> {
-        self.loaded_dxf.as_ref()
+    pub fn raster_for(&self, ul: &PlanUnderlay) -> Option<&Arc<LoadedUnderlayImage>> {
+        let key = (ul.path.clone(), ul.page.max(1), ul.dpi.clamp(72, 600));
+        self.raster_files.get(&key)
     }
 
-    /// Return (or lazily rebuild) the cached GPU line display list for the active DXF/DWG underlay.
+    pub fn texture_for(&self, uid: &str) -> Option<(egui::TextureId, [u32; 2])> {
+        self.textures.get(uid).and_then(|(key, _, tex)| {
+            self.raster_files
+                .get(key)
+                .map(|raw| (tex.id(), [raw.width, raw.height]))
+        })
+    }
+
+    pub fn dxf_plan_for(&self, path: &str) -> Option<&LoadedDxfPlan> {
+        self.dxf_files.get(path).map(Arc::as_ref)
+    }
+
+    pub fn page_count_for(&self, path: &str) -> u32 {
+        self.page_counts.get(path).copied().unwrap_or(1)
+    }
+
+    pub fn error_for(&self, path: &str) -> Option<&str> {
+        self.errors.get(path).map(String::as_str)
+    }
+
+    pub fn is_loading(&self) -> bool {
+        !self.loading_keys.is_empty()
+    }
+
+    /// Return (or lazily rebuild) the cached GPU line display list for `ul`,
+    /// applying `hidden_dxf_layers` and optional Liang-Barsky `crop` clipping.
     pub fn sync_dxf_display_list(
         &mut self,
         ul: &PlanUnderlay,
         paper_theme: bool,
         base_ink: egui::Color32,
     ) -> Option<(u64, Arc<Vec<PlanLineVertex>>)> {
-        let dxf = self.loaded_dxf.as_ref()?;
+        let dxf = self.dxf_files.get(&ul.path)?;
         let mut h = DefaultHasher::new();
+        ul.uid.hash(&mut h);
         dxf.path.hash(&mut h);
         dxf.total_segments.hash(&mut h);
         ul.hidden_dxf_layers.hash(&mut h);
         ul.invert.hash(&mut h);
         ul.grayscale.hash(&mut h);
+        if let Some(c) = ul.crop {
+            for v in c {
+                v.to_bits().hash(&mut h);
+            }
+        }
         paper_theme.hash(&mut h);
         base_ink.to_array().hash(&mut h);
         let key = h.finish();
 
-        if self.dxf_mesh_key != Some(key) || self.dxf_mesh_verts.is_none() {
-            let mut verts = Vec::with_capacity(dxf.total_segments * 2);
+        let needs_rebuild = self
+            .dxf_meshes
+            .get(&ul.uid)
+            .is_none_or(|(k, _)| *k != key);
+        if needs_rebuild {
+            let mut verts = Vec::with_capacity(dxf.total_segments.min(131_072) * 2);
             for grp in &dxf.layers {
                 if ul.hidden_dxf_layers.iter().any(|hl| hl == &grp.name) {
                     continue;
@@ -223,28 +263,34 @@ impl UnderlayRuntime {
                     base_ink
                 };
                 let rgba = col.to_array();
-                for &(a, b) in &grp.segments {
-                    verts.push(PlanLineVertex::from_rgba_u8(a, rgba));
-                    verts.push(PlanLineVertex::from_rgba_u8(b, rgba));
+                if let Some(crop_rect) = ul.crop {
+                    for &(a, b) in &grp.segments {
+                        if let Some((ca, cb)) = clip_segment_aabb(a, b, crop_rect) {
+                            verts.push(PlanLineVertex::from_rgba_u8(ca, rgba));
+                            verts.push(PlanLineVertex::from_rgba_u8(cb, rgba));
+                        }
+                    }
+                } else {
+                    for &(a, b) in &grp.segments {
+                        verts.push(PlanLineVertex::from_rgba_u8(a, rgba));
+                        verts.push(PlanLineVertex::from_rgba_u8(b, rgba));
+                    }
                 }
             }
-            self.dxf_mesh_key = Some(key);
-            self.dxf_mesh_verts = Some(Arc::new(verts));
+            self.dxf_meshes.insert(ul.uid.clone(), (key, Arc::new(verts)));
         }
 
-        self.dxf_mesh_verts.as_ref().map(|v| (key, Arc::clone(v)))
-    }
-
-    pub fn is_loading(&self) -> bool {
-        self.loading_key.is_some()
+        self.dxf_meshes
+            .get(&ul.uid)
+            .map(|(k, v)| (*k, Arc::clone(v)))
     }
 
     fn start_load(&mut self, key: (String, u32, u32)) {
         let (path, page, dpi) = key.clone();
-        self.loading_key = Some(key);
-        self.last_error = None;
+        self.errors.remove(&path);
+        self.loading_keys.insert(key.clone());
         let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
+        self.pending_rxs.push((key, rx));
         std::thread::spawn(move || {
             let res = if is_cad_vector_path(&path) {
                 load_dxf_or_dwg(Path::new(&path)).map(LoadedUnderlayPayload::Vector)
@@ -254,6 +300,54 @@ impl UnderlayRuntime {
             let _ = tx.send(res);
         });
     }
+}
+
+/// Clip a 2D line segment `(a, b)` against an axis-aligned rectangle `[min_x, min_y, max_x, max_y]`
+/// using the Liang-Barsky algorithm.
+pub fn clip_segment_aabb(
+    a: [f32; 2],
+    b: [f32; 2],
+    rect: [f32; 4],
+) -> Option<([f32; 2], [f32; 2])> {
+    let min_x = rect[0].min(rect[2]);
+    let max_x = rect[0].max(rect[2]);
+    let min_y = rect[1].min(rect[3]);
+    let max_y = rect[1].max(rect[3]);
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let mut t0 = 0.0f32;
+    let mut t1 = 1.0f32;
+
+    let p = [-dx, dx, -dy, dy];
+    let q = [a[0] - min_x, max_x - a[0], a[1] - min_y, max_y - a[1]];
+    for i in 0..4 {
+        if p[i].abs() <= 1e-9 {
+            if q[i] < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q[i] / p[i];
+            if p[i] < 0.0 {
+                if r > t1 {
+                    return None;
+                }
+                if r > t0 {
+                    t0 = r;
+                }
+            } else {
+                if r < t0 {
+                    return None;
+                }
+                if r < t1 {
+                    t1 = r;
+                }
+            }
+        }
+    }
+    Some((
+        [a[0] + t0 * dx, a[1] + t0 * dy],
+        [a[0] + t1 * dx, a[1] + t1 * dy],
+    ))
 }
 
 pub fn is_cad_vector_path(path: &str) -> bool {
@@ -403,15 +497,52 @@ pub fn initial_scale_for_stage(px_w: u32, stage_w_m: f32) -> f32 {
     (target_w / px_w.max(1) as f32).clamp(1e-5, 1.0)
 }
 
+/// Return the unscaled local-pixel quad coordinates and UV coordinates for a raster underlay,
+/// applying optional normalized UV `crop` (`[u0, v0, u1, v1]` in `[0, 1]`).
+/// Order: `[Top-Left, Top-Right, Bottom-Right, Bottom-Left]`.
+pub fn underlay_quad_local_and_uv(
+    u: &PlanUnderlay,
+    px_w: u32,
+    px_h: u32,
+) -> ([[f32; 2]; 4], [[f32; 2]; 4]) {
+    let w = px_w as f32;
+    let h = px_h as f32;
+    let (u0, v0, u1, v1) = if let Some(c) = u.crop {
+        (
+            c[0].min(c[2]).clamp(0.0, 1.0),
+            c[1].min(c[3]).clamp(0.0, 1.0),
+            c[0].max(c[2]).clamp(0.0, 1.0),
+            c[1].max(c[3]).clamp(0.0, 1.0),
+        )
+    } else {
+        (0.0, 0.0, 1.0, 1.0)
+    };
+    let x0 = (u0 - 0.5) * w;
+    let x1 = (u1 - 0.5) * w;
+    // Image V=0 is top (+Y), V=1 is bottom (-Y)
+    let y_top = (0.5 - v0) * h;
+    let y_bot = (0.5 - v1) * h;
+    (
+        [[x0, y_top], [x1, y_top], [x1, y_bot], [x0, y_bot]],
+        [[u0, v0], [u1, v0], [u1, v1], [u0, v1]],
+    )
+}
+
 /// Return the 4 world-space `(X, Y)` corners of the underlay quad in order:
-/// `[Top-Left (uv 0,0), Top-Right (uv 1,0), Bottom-Right (uv 1,1), Bottom-Left (uv 0,1)]`.
+/// `[Top-Left, Top-Right, Bottom-Right, Bottom-Left]`, respecting `flip_x` and `crop`.
 pub fn underlay_corners_world(u: &PlanUnderlay, px_w: u32, px_h: u32) -> [[f32; 2]; 4] {
-    let hw = 0.5 * px_w as f32 * u.scale_x.max(1e-6);
-    let hh = 0.5 * px_h as f32 * u.scale_y.max(1e-6);
+    let (local, _) = underlay_quad_local_and_uv(u, px_w, px_h);
+    let sx = if u.flip_x {
+        -u.scale_x.max(1e-6)
+    } else {
+        u.scale_x.max(1e-6)
+    };
+    let sy = u.scale_y.max(1e-6);
     let (s, c) = u.rotation_deg.to_radians().sin_cos();
-    let local = [[-hw, hh], [hw, hh], [hw, -hh], [-hw, -hh]];
     let mut out = [[0.0f32; 2]; 4];
-    for (i, [lx, ly]) in local.into_iter().enumerate() {
+    for (i, [px, py]) in local.into_iter().enumerate() {
+        let lx = px * sx;
+        let ly = py * sy;
         out[i] = [
             u.origin[0] + lx * c - ly * s,
             u.origin[1] + lx * s + ly * c,
@@ -549,5 +680,24 @@ mod tests {
         // Shift origin so clicked (1.5, -2.0) lands at (0, 0)
         let next_orig = shift_origin_to_world_zero(&u, [1.5, -2.0]);
         assert!((next_orig[0] - 1.5).abs() < 1e-4 && (next_orig[1] - 6.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn clip_segment_aabb_handles_inside_outside_and_partial() {
+        let rect = [-2.0, -1.0, 2.0, 1.0];
+        // Fully inside
+        assert_eq!(
+            clip_segment_aabb([-1.0, 0.0], [1.0, 0.5], rect),
+            Some(([-1.0, 0.0], [1.0, 0.5]))
+        );
+        // Fully outside
+        assert_eq!(clip_segment_aabb([-5.0, 2.0], [5.0, 2.0], rect), None);
+        // Diagonal crossing left and top edges
+        let (a, b) = clip_segment_aabb([-4.0, -1.0], [0.0, 3.0], rect).expect("clipped");
+        assert!((a[0] - (-2.0)).abs() < 1e-4 && (a[1] - 1.0).abs() < 1e-4);
+        assert!((b[0] - (-2.0)).abs() < 1e-4 && (b[1] - 1.0).abs() < 1e-4);
+        // Horizontal crossing both X edges
+        let (ha, hb) = clip_segment_aabb([-4.0, 0.5], [4.0, 0.5], rect).expect("clipped h");
+        assert!((ha[0] - (-2.0)).abs() < 1e-4 && (hb[0] - 2.0).abs() < 1e-4);
     }
 }

@@ -533,23 +533,33 @@
       "default_z": 6.5
     }
   ],
-  "underlay": {
-    "path": "/tmp/theatre.pdf",
-    "page": 1,
-    "dpi": 200,
-    "origin": [
-      0.5,
-      -0.25
-    ],
-    "scale_x": 0.01,
-    "scale_y": 0.01,
-    "rotation_deg": 2.5,
-    "invert": false,
-    "grayscale": true,
-    "hidden_dxf_layers": [
-      "GRID"
-    ]
-  },
+  "underlays": [
+    {
+      "uid": "ul_1",
+      "name": "Floorplan",
+      "path": "/tmp/theatre.pdf",
+      "page": 1,
+      "dpi": 200,
+      "plane": "top",
+      "elevation": 0.0,
+      "origin": [
+        0.5,
+        -0.25
+      ],
+      "scale_x": 0.01,
+      "scale_y": 0.01,
+      "rotation_deg": 2.5,
+      "flip_x": false,
+      "invert": false,
+      "grayscale": true,
+      "visible": true,
+      "visible_in_3d": true,
+      "opacity_3d": 0.55,
+      "hidden_dxf_layers": [
+        "GRID"
+      ]
+    }
+  ],
   "catalog": [
     {
       "manufacturer": "Robe",

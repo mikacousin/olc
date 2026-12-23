@@ -4,7 +4,7 @@ use super::*;
 
 impl VizApp {
     pub(crate) fn underlay_calibrate_dialog(&mut self, ctx: &egui::Context) {
-        let Some((p1, p2)) = self.underlay_calib_dialog else {
+        let Some((target_uid, p1, p2)) = self.underlay_calib_dialog.clone() else {
             return;
         };
         let measured = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
@@ -54,7 +54,12 @@ impl VizApp {
             });
         if apply {
             let patch = self.source.patch();
-            if let Some(mut ul) = patch.underlay.clone() {
+            if let Some(mut ul) = patch
+                .underlays
+                .iter()
+                .find(|u| u.uid == target_uid)
+                .cloned()
+            {
                 let (sx, sy) = calibrate_scale_from_two_points(
                     &ul,
                     p1,
@@ -64,11 +69,471 @@ impl VizApp {
                 );
                 ul.scale_x = sx;
                 ul.scale_y = sy;
-                self.set_underlay(Some(ul));
+                self.upsert_underlay(ul);
             }
             self.underlay_calib_dialog = None;
         } else if cancel || !open {
             self.underlay_calib_dialog = None;
+        }
+    }
+
+    pub(crate) fn underlay_extract_section_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dlg) = self.section_extract_dialog.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut create = false;
+        let mut cancel = false;
+        egui::Window::new("Extract Section / Elevation")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Name:");
+                    ui.text_edit_singleline(&mut dlg.name);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Target Plane:");
+                    ui.selectable_value(
+                        &mut dlg.target_plane,
+                        viz_core::UnderlayPlane::Side,
+                        "Side (Y/Z)",
+                    );
+                    ui.selectable_value(
+                        &mut dlg.target_plane,
+                        viz_core::UnderlayPlane::Front,
+                        "Front (X/Z)",
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Rotation:");
+                    for deg in [0.0f32, -90.0, 90.0, 180.0] {
+                        ui.selectable_value(&mut dlg.rotation_deg, deg, format!("{deg:.0}°"));
+                    }
+                    ui.checkbox(&mut dlg.flip_x, "Flip X");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Plane Offset:");
+                    ui.add(
+                        egui::DragValue::new(&mut dlg.elevation)
+                            .speed(0.05)
+                            .fixed_decimals(2)
+                            .suffix(" m"),
+                    );
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Create & Place Origin").clicked() {
+                        create = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if create {
+            let patch = self.source.patch();
+            if let Some(src) = patch
+                .underlays
+                .iter()
+                .find(|u| u.uid == dlg.source_uid)
+                .cloned()
+            {
+                let crop = if is_cad_vector_path(&src.path) {
+                    let c1 = crate::dxf_loader::world_to_dxf_point(dlg.p1, &src);
+                    let c2 = crate::dxf_loader::world_to_dxf_point(dlg.p2, &src);
+                    Some([
+                        c1[0].min(c2[0]),
+                        c1[1].min(c2[1]),
+                        c1[0].max(c2[0]),
+                        c1[1].max(c2[1]),
+                    ])
+                } else if let Some((pw, ph)) = self.underlay_rt.image_size_for(&src) {
+                    let c1 = crate::dxf_loader::world_to_dxf_point(dlg.p1, &src);
+                    let c2 = crate::dxf_loader::world_to_dxf_point(dlg.p2, &src);
+                    let w = pw.max(1) as f32;
+                    let h = ph.max(1) as f32;
+                    let u1 = (c1[0] / w + 0.5).clamp(0.0, 1.0);
+                    let u2 = (c2[0] / w + 0.5).clamp(0.0, 1.0);
+                    let v1 = (0.5 - c1[1] / h).clamp(0.0, 1.0);
+                    let v2 = (0.5 - c2[1] / h).clamp(0.0, 1.0);
+                    Some([u1.min(u2), v1.min(v2), u1.max(u2), v1.max(v2)])
+                } else {
+                    None
+                };
+                let new_uid = format!(
+                    "ul_{}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() % 10_000_000)
+                        .unwrap_or(1)
+                );
+                let mut new_ul = viz_core::PlanUnderlay {
+                    uid: new_uid.clone(),
+                    name: if dlg.name.trim().is_empty() {
+                        dlg.target_plane.label().to_string()
+                    } else {
+                        dlg.name.trim().to_string()
+                    },
+                    path: src.path.clone(),
+                    page: src.page,
+                    dpi: src.dpi,
+                    plane: dlg.target_plane,
+                    elevation: dlg.elevation,
+                    origin: [0.0, 0.0],
+                    scale_x: src.scale_x,
+                    scale_y: src.scale_y,
+                    rotation_deg: dlg.rotation_deg,
+                    flip_x: dlg.flip_x,
+                    crop,
+                    invert: src.invert,
+                    grayscale: src.grayscale,
+                    hidden_dxf_layers: src.hidden_dxf_layers.clone(),
+                    visible: true,
+                    visible_in_3d: true,
+                    opacity_3d: src.opacity_3d,
+                };
+                // Center cropped region roughly at (0, 2) in target section view before 1-click SetOrigin
+                let center_world = [
+                    0.5 * (dlg.p1[0] + dlg.p2[0]),
+                    0.5 * (dlg.p1[1] + dlg.p2[1]),
+                ];
+                let center_local = crate::dxf_loader::world_to_dxf_point(center_world, &src);
+                let sx = if new_ul.flip_x {
+                    -new_ul.scale_x.max(1e-6)
+                } else {
+                    new_ul.scale_x.max(1e-6)
+                };
+                let (s, c) = new_ul.rotation_deg.to_radians().sin_cos();
+                let lx = center_local[0] * sx;
+                let ly = center_local[1] * new_ul.scale_y.max(1e-6);
+                new_ul.origin = [-(lx * c - ly * s), 2.0 - (lx * s + ly * c)];
+
+                self.upsert_underlay(new_ul);
+                self.selected_underlay_uid = Some(new_uid);
+                self.plan_settings.projection = match dlg.target_plane {
+                    viz_core::UnderlayPlane::Top => PlanProjection::Top,
+                    viz_core::UnderlayPlane::Front => PlanProjection::Front,
+                    viz_core::UnderlayPlane::Side => PlanProjection::Side,
+                };
+                self.plan_state.underlay_calib = Some(UnderlayCalibMode::SetOrigin);
+            }
+            self.section_extract_dialog = None;
+        } else if cancel || !open {
+            self.section_extract_dialog = None;
+        } else {
+            self.section_extract_dialog = Some(dlg);
+        }
+    }
+
+    pub(crate) fn dwg_fixture_discovery_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dlg) = self.dwg_discovery_dialog.clone() else {
+            return;
+        };
+        let patch = self.source.patch();
+        let mut open = true;
+        let mut rescan = false;
+        let mut create_all = false;
+        let mut close_now = false;
+
+        egui::Window::new("DWG Fixture Discovery & 3D Match")
+            .collapsible(true)
+            .resizable(true)
+            .default_width(540.0)
+            .default_height(460.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Section Tol:");
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut dlg.tol_m)
+                                .speed(0.02)
+                                .range(0.05..=1.5)
+                                .fixed_decimals(2)
+                                .suffix(" m"),
+                        )
+                        .changed()
+                    {
+                        rescan = true;
+                    }
+                    ui.label("Default Z:");
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut dlg.default_z)
+                                .speed(0.1)
+                                .range(0.0..=25.0)
+                                .fixed_decimals(2)
+                                .suffix(" m"),
+                        )
+                        .changed()
+                    {
+                        rescan = true;
+                    }
+                    if ui
+                        .checkbox(&mut dlg.include_all_layers, "Include legends/all")
+                        .changed()
+                    {
+                        rescan = true;
+                    }
+                    if ui.button("Re-scan").clicked() {
+                        rescan = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut dlg.import_gel, "Import Gel");
+                    ui.checkbox(&mut dlg.import_circuit, "Import Circuit");
+                    ui.label("Layer:");
+                    let layers = patch.effective_layers();
+                    egui::ComboBox::from_id_salt("dwg_disc_layer")
+                        .selected_text(&dlg.target_layer)
+                        .show_ui(ui, |ui| {
+                            for lay in &layers {
+                                ui.selectable_value(
+                                    &mut dlg.target_layer,
+                                    lay.id.clone(),
+                                    &lay.name,
+                                );
+                            }
+                        });
+                });
+                if !dlg.status_msg.is_empty() {
+                    ui.label(egui::RichText::new(&dlg.status_msg).small().weak());
+                }
+                ui.separator();
+
+                egui::ScrollArea::vertical()
+                    .max_height(310.0)
+                    .show(ui, |ui| {
+                        for (g_idx, grp) in dlg.groups.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut grp.enabled, "");
+
+                                // 28x28 vector thumbnail of the symbol
+                                let (trect, _) = ui.allocate_exact_size(
+                                    egui::vec2(28.0, 28.0),
+                                    egui::Sense::hover(),
+                                );
+                                let tp = ui.painter_at(trect);
+                                tp.rect_filled(trect, 3.0, egui::Color32::from_gray(32));
+                                let tc = trect.center();
+                                let tr = 11.0f32;
+                                let stroke =
+                                    egui::Stroke::new(1.0, egui::Color32::from_rgb(160, 200, 235));
+                                for &(a, b) in &grp.preview_segments {
+                                    tp.line_segment(
+                                        [
+                                            egui::pos2(tc.x + a[0] * tr, tc.y - a[1] * tr),
+                                            egui::pos2(tc.x + b[0] * tr, tc.y - b[1] * tr),
+                                        ],
+                                        stroke,
+                                    );
+                                }
+
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.strong(format!(
+                                            "{}  (×{})",
+                                            grp.display_name,
+                                            grp.fixtures.len()
+                                        ));
+                                        ui.weak(format!("[{}]", grp.layer));
+                                    });
+                                    ui.horizontal(|ui| {
+                                        if !patch.catalog.is_empty() {
+                                            let cur_lbl = patch
+                                                .catalog
+                                                .get(grp.catalog_idx)
+                                                .map(|c| {
+                                                    format!("{} {}", c.manufacturer, c.model)
+                                                })
+                                                .unwrap_or_else(|| "Select model…".into());
+                                            egui::ComboBox::from_id_salt(("dwg_cat", g_idx))
+                                                .width(190.0)
+                                                .selected_text(cur_lbl)
+                                                .show_ui(ui, |ui| {
+                                                    for (ci, c) in patch.catalog.iter().enumerate()
+                                                    {
+                                                        ui.selectable_value(
+                                                            &mut grp.catalog_idx,
+                                                            ci,
+                                                            format!(
+                                                                "{} {}",
+                                                                c.manufacturer, c.model
+                                                            ),
+                                                        );
+                                                    }
+                                                });
+                                        }
+                                        let sec_cnt = grp
+                                            .fixtures
+                                            .iter()
+                                            .filter(|f| {
+                                                f.z_source
+                                                    == crate::dwg_detect::ZSource::SectionExact
+                                            })
+                                            .count();
+                                        let amb_cnt = grp
+                                            .fixtures
+                                            .iter()
+                                            .filter(|f| {
+                                                f.z_source
+                                                    == crate::dwg_detect::ZSource::SectionAmbiguous
+                                            })
+                                            .count();
+                                        let flr_cnt = grp
+                                            .fixtures
+                                            .iter()
+                                            .filter(|f| {
+                                                f.z_source == crate::dwg_detect::ZSource::Floor
+                                            })
+                                            .count();
+                                        if sec_cnt > 0 {
+                                            ui.colored_label(
+                                                egui::Color32::from_rgb(70, 220, 125),
+                                                format!("Sec:{sec_cnt}"),
+                                            );
+                                        }
+                                        if amb_cnt > 0 {
+                                            ui.colored_label(
+                                                egui::Color32::from_rgb(245, 200, 65),
+                                                format!("Amb:{amb_cnt}"),
+                                            );
+                                        }
+                                        if flr_cnt > 0 {
+                                            ui.colored_label(
+                                                egui::Color32::from_rgb(80, 165, 250),
+                                                format!("Floor:{flr_cnt}"),
+                                            );
+                                        }
+                                    });
+                                    // Per-fixture alternative Z picker when ambiguous
+                                    for (fi, fx) in grp.fixtures.iter_mut().enumerate() {
+                                        if fx.z_source
+                                            == crate::dwg_detect::ZSource::SectionAmbiguous
+                                            && fx.z_alternatives.len() > 1
+                                        {
+                                            ui.horizontal(|ui| {
+                                                ui.weak(format!(
+                                                    "  #{} ({:.1},{:.1}) Z:",
+                                                    fi + 1,
+                                                    fx.pos[0],
+                                                    fx.pos[1]
+                                                ));
+                                                for (zi, &zv) in
+                                                    fx.z_alternatives.iter().enumerate()
+                                                {
+                                                    ui.selectable_value(
+                                                        &mut fx.selected_z_idx,
+                                                        zi,
+                                                        format!("{zv:.2}m"),
+                                                    );
+                                                }
+                                            });
+                                        }
+                                    }
+                                });
+                            });
+                            ui.separator();
+                        }
+                    });
+
+                let total_selected: usize = dlg
+                    .groups
+                    .iter()
+                    .filter(|g| g.enabled)
+                    .map(|g| g.fixtures.len())
+                    .sum();
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            total_selected > 0 && !patch.catalog.is_empty(),
+                            egui::Button::new(format!("Create {total_selected} Plot Fixtures")),
+                        )
+                        .clicked()
+                    {
+                        create_all = true;
+                    }
+                    if ui.button("Close").clicked() {
+                        close_now = true;
+                    }
+                });
+            });
+
+        if rescan {
+            if let Some(top_ul) = patch
+                .underlays
+                .iter()
+                .find(|u| u.uid == dlg.top_underlay_uid)
+                .cloned()
+            {
+                if let Some(dxf) = self.underlay_rt.dxf_plan_for(&top_ul.path) {
+                    let cands = crate::dwg_detect::discover_top_inserts(
+                        &top_ul,
+                        dxf,
+                        dlg.include_all_layers,
+                    );
+                    dlg.groups = crate::dwg_detect::reconstruct_3d_fixtures(
+                        cands,
+                        &patch,
+                        &self.underlay_rt,
+                        dlg.tol_m,
+                        dlg.default_z,
+                    );
+                    let count: usize = dlg.groups.iter().map(|g| g.fixtures.len()).sum();
+                    dlg.status_msg = format!("Found {count} candidate fixture(s)");
+                }
+            }
+        }
+
+        if create_all {
+            let mut cmds = Vec::new();
+            for grp in &dlg.groups {
+                if !grp.enabled {
+                    continue;
+                }
+                let Some(entry) = patch.catalog.get(grp.catalog_idx) else {
+                    continue;
+                };
+                for fx in &grp.fixtures {
+                    let z = fx.effective_z();
+                    let label = if dlg.import_circuit {
+                        fx.circuit.clone().or_else(|| fx.dmx_address.clone())
+                    } else {
+                        None
+                    };
+                    let gel = if dlg.import_gel { fx.gel.clone() } else { None };
+                    cmds.push(VizCommand::PlotAdd {
+                        manufacturer: entry.manufacturer.clone(),
+                        model: entry.model.clone(),
+                        mode: Some(entry.mode.clone()),
+                        label,
+                        position: [fx.pos[0], fx.pos[1], z],
+                        focus_point: None,
+                        focus_point_uid: None,
+                        orientation: Some([fx.yaw_deg, 0.0, 0.0]),
+                        beam_angle: Some(entry.beam_angle),
+                        beam_ratio: Some(entry.beam_ratio),
+                        beam_rotation: None,
+                        gel,
+                        layer: Some(dlg.target_layer.clone()),
+                    });
+                }
+            }
+            if !cmds.is_empty() {
+                self.source.send_command(VizCommand::Batch {
+                    label: "DWG Fixture Discovery".into(),
+                    commands: cmds,
+                });
+            }
+            self.dwg_discovery_dialog = None;
+        } else if close_now || !open {
+            self.dwg_discovery_dialog = None;
+        } else {
+            self.dwg_discovery_dialog = Some(dlg);
         }
     }
 
@@ -444,6 +909,44 @@ impl VizApp {
                         } else {
                             std::collections::HashMap::new()
                         };
+                        let mut underlay_lines = Vec::new();
+                        for ul in &patch.underlays {
+                            if !ul.visible || !crate::underlay::is_cad_vector_path(&ul.path) {
+                                continue;
+                            }
+                            let Some(dxf) = self.underlay_rt.dxf_plan_for(&ul.path) else {
+                                continue;
+                            };
+                            let export_proj = match ul.plane {
+                                viz_core::UnderlayPlane::Top => viz_export::PlanProjection::Top,
+                                viz_core::UnderlayPlane::Front => viz_export::PlanProjection::Front,
+                                viz_core::UnderlayPlane::Side => viz_export::PlanProjection::Side,
+                            };
+                            for grp in &dxf.layers {
+                                if ul.hidden_dxf_layers.contains(&grp.name) {
+                                    continue;
+                                }
+                                let hex = if ul.grayscale {
+                                    "#8a909a".to_string()
+                                } else if let Some([r, g, b]) = grp.color_rgb {
+                                    format!("#{r:02x}{g:02x}{b:02x}")
+                                } else {
+                                    "#646a74".to_string()
+                                };
+                                for &(a, b) in &grp.segments {
+                                    let seg = if let Some(crop_rect) = ul.crop {
+                                        crate::underlay::clip_segment_aabb(a, b, crop_rect)
+                                    } else {
+                                        Some((a, b))
+                                    };
+                                    if let Some((ca, cb)) = seg {
+                                        let wa = crate::dxf_loader::dxf_point_to_world(ca, ul);
+                                        let wb = crate::dxf_loader::dxf_point_to_world(cb, ul);
+                                        underlay_lines.push((export_proj, wa, wb, hex.clone()));
+                                    }
+                                }
+                            }
+                        }
                         let opts = ExportOptions {
                             paper: self.export_paper,
                             scale: self.export_scale,
@@ -462,6 +965,7 @@ impl VizApp {
                             show_summary: self.plan_settings.show_summary,
                             gel_cut_list: self.export_gel_cut_list,
                             gdtf_models,
+                            underlay_lines,
                         };
                         let fmt = self.export_format;
                         let payload: Vec<u8> = match fmt {

@@ -753,9 +753,16 @@ impl VizApp {
         }
     }
 
-    pub(crate) fn set_underlay(&self, underlay: Option<viz_core::PlanUnderlay>) {
-        self.source.apply_underlay_local(underlay.clone());
-        self.source.send_command(VizCommand::UnderlaySet { underlay });
+    pub(crate) fn upsert_underlay(&self, underlay: viz_core::PlanUnderlay) {
+        self.source.apply_underlay_upsert_local(underlay.clone());
+        self.source.send_command(VizCommand::UnderlayUpsert { underlay });
+    }
+
+    pub(crate) fn delete_underlay(&self, uid: &str) {
+        self.source.apply_underlay_delete_local(uid);
+        self.source.send_command(VizCommand::UnderlayDelete {
+            uid: uid.to_string(),
+        });
     }
 
     pub(crate) fn open_underlay_file_picker(&mut self) {

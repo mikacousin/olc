@@ -586,12 +586,32 @@ pub struct DragDraperyState {
     pub cur_p1: [f32; 2],
 }
 
+/// Prepared 2D GPU resources for one `PlanUnderlay` in the current frame.
+#[derive(Clone)]
+pub struct PlanUnderlayDrawItem {
+    pub uid: String,
+    pub raster: Option<(egui::TextureId, [u32; 2])>,
+    pub dxf_gpu: Option<(u64, Arc<Vec<viz_render::PlanLineVertex>>)>,
+}
+
+/// Return true when a `PlanUnderlay` anchored on `plane` belongs to `proj`.
+pub fn plane_matches_proj(plane: viz_core::UnderlayPlane, proj: PlanProjection) -> bool {
+    matches!(
+        (plane, proj),
+        (viz_core::UnderlayPlane::Top, PlanProjection::Top)
+            | (viz_core::UnderlayPlane::Front, PlanProjection::Front)
+            | (viz_core::UnderlayPlane::Side, PlanProjection::Side)
+    )
+}
+
 /// Interactive calibration workflow for the 2D background underlay.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UnderlayCalibMode {
     CalibrateScale { p1: Option<[f32; 2]> },
     AlignHorizontal { p1: Option<[f32; 2]> },
     SetOrigin,
+    ExtractSectionCrop { p1: Option<[f32; 2]> },
+    SelectFixtureExample { p1: Option<[f32; 2]> },
     Move {
         grab_world: Option<[f32; 2]>,
         start_origin: [f32; 2],
@@ -1069,6 +1089,14 @@ pub enum PlanAction {
     UnderlayMove {
         origin: [f32; 2],
         commit: bool,
+    },
+    UnderlayExtractCrop {
+        p1: [f32; 2],
+        p2: [f32; 2],
+    },
+    UnderlayDetectShapeExample {
+        p1: [f32; 2],
+        p2: [f32; 2],
     },
     SetUserOrigin {
         origin: [f32; 2],
@@ -1738,7 +1766,7 @@ mod tests {
             focus_points: Vec::new(),
             annotations: Vec::new(),
             layers: Vec::new(),
-            underlay: None,
+            underlays: Vec::new(),
             fixtures: vec![f1.clone(), f2],
         };
         let fp = ModelFootprint2D {

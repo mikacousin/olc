@@ -9,7 +9,7 @@ pub mod plan_lines;
 
 pub use plan_lines::{
     plan_lines_paint_callback, PlanLineVertex, PlanLinesScene, SLOT_DXF_UNDERLAY,
-    SLOT_FIXTURE_STROKES, SLOT_MVR_SCENERY, SLOT_STAGE_GRID,
+    SLOT_DXF_UNDERLAY_BASE, SLOT_FIXTURE_STROKES, SLOT_MVR_SCENERY, SLOT_STAGE_GRID,
 };
 
 use std::collections::HashMap;
@@ -107,6 +107,34 @@ impl VolumetricQuality {
     }
 }
 
+/// 3D planar vector lines (DXF/DWG underlay) rendered inside the 3D offscreen HDR pass.
+#[derive(Clone)]
+pub struct PlanarLines3D {
+    pub slot_id: u64,
+    pub cache_key: u64,
+    pub vertices: Arc<Vec<PlanLineVertex>>,
+    pub model: [[f32; 4]; 4],
+    pub normal: [f32; 3],
+    pub alpha: f32,
+    pub fade_grazing: bool,
+}
+
+/// 3D planar textured quad (PDF/PNG/JPEG underlay) rendered inside the 3D offscreen HDR pass.
+#[derive(Clone)]
+pub struct PlanarQuad3D {
+    pub slot_id: u64,
+    pub tex_key: u64,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<Vec<u8>>,
+    pub quad_local: [[f32; 2]; 4],
+    pub quad_uv: [[f32; 2]; 4],
+    pub model: [[f32; 4]; 4],
+    pub normal: [f32; 3],
+    pub alpha: f32,
+    pub fade_grazing: bool,
+}
+
 /// Data passed to the `wgpu` callback to render a frame.
 #[derive(Clone)]
 pub struct RenderScene {
@@ -128,6 +156,10 @@ pub struct RenderScene {
     pub exposure: f32,
     /// Additive dual-filter Kawase bloom intensity (0.0 disables bloom passes).
     pub bloom_intensity: f32,
+    /// Optional 3D planar vector underlays (DWG/DXF) rendered with depth testing.
+    pub planar_lines: Vec<PlanarLines3D>,
+    /// Optional 3D planar raster underlays (PDF/PNG/JPEG) rendered with depth testing.
+    pub planar_quads: Vec<PlanarQuad3D>,
 }
 
 #[repr(C)]
@@ -1551,9 +1583,148 @@ struct GpuPartBuffer {
     index_count: u32,
 }
 
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable)]
+struct PlanarUniform3D {
+    view_proj: [[f32; 4]; 4],
+    model: [[f32; 4]; 4],
+    eye_alpha: [f32; 4],
+    normal_fade: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable)]
+struct PlanarQuadVertex3D {
+    pos: [f32; 2],
+    uv: [f32; 2],
+}
+
+struct PlanarLineSlotGpu {
+    cache_key: u64,
+    vbufs: Vec<(wgpu::Buffer, u32)>,
+    ubuf: wgpu::Buffer,
+    bg: wgpu::BindGroup,
+}
+
+struct PlanarQuadSlotGpu {
+    tex_key: u64,
+    vbuf: wgpu::Buffer,
+    ubuf: wgpu::Buffer,
+    bg: wgpu::BindGroup,
+}
+
+const PLANAR_LINES_3D_SHADER: &str = r#"
+struct PlanarUniform {
+    view_proj: mat4x4<f32>,
+    model: mat4x4<f32>,
+    eye_alpha: vec4<f32>,
+    normal_fade: vec4<f32>,
+};
+
+@group(0) @binding(0)
+var<uniform> u_pl: PlanarUniform;
+
+struct VsIn {
+    @location(0) pos: vec2<f32>,
+    @location(1) color: vec4<f32>,
+};
+
+struct VsOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    @location(1) world_pos: vec3<f32>,
+};
+
+@vertex
+fn vs_main(in: VsIn) -> VsOut {
+    let wp = u_pl.model * vec4<f32>(in.pos, 0.0, 1.0);
+    var out: VsOut;
+    out.clip_pos = u_pl.view_proj * wp;
+    out.world_pos = wp.xyz;
+    // Convert sRGB vertex color to linear and cap below 1.0 to avoid HDR bloom bleed
+    let lin = pow(clamp(in.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(2.2)) * 0.82;
+    out.color = vec4<f32>(lin, in.color.a * u_pl.eye_alpha.w);
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    var a = in.color.a;
+    if (u_pl.normal_fade.w > 0.5) {
+        let vdir = normalize(u_pl.eye_alpha.xyz - in.world_pos);
+        let ndotv = abs(dot(normalize(u_pl.normal_fade.xyz), vdir));
+        a = a * smoothstep(0.05, 0.22, ndotv);
+    }
+    if (a < 0.01) {
+        discard;
+    }
+    return vec4<f32>(in.color.rgb, a);
+}
+"#;
+
+const PLANAR_QUAD_3D_SHADER: &str = r#"
+struct PlanarUniform {
+    view_proj: mat4x4<f32>,
+    model: mat4x4<f32>,
+    eye_alpha: vec4<f32>,
+    normal_fade: vec4<f32>,
+};
+
+@group(0) @binding(0)
+var<uniform> u_pq: PlanarUniform;
+@group(0) @binding(1)
+var tex_plan: texture_2d<f32>;
+@group(0) @binding(2)
+var samp_plan: sampler;
+
+struct VsIn {
+    @location(0) pos: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+};
+
+struct VsOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) world_pos: vec3<f32>,
+};
+
+@vertex
+fn vs_main(in: VsIn) -> VsOut {
+    let wp = u_pq.model * vec4<f32>(in.pos, 0.0, 1.0);
+    var out: VsOut;
+    out.clip_pos = u_pq.view_proj * wp;
+    out.uv = in.uv;
+    out.world_pos = wp.xyz;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let texel = textureSample(tex_plan, samp_plan, in.uv);
+    var a = texel.a * u_pq.eye_alpha.w;
+    if (u_pq.normal_fade.w > 0.5) {
+        let vdir = normalize(u_pq.eye_alpha.xyz - in.world_pos);
+        let ndotv = abs(dot(normalize(u_pq.normal_fade.xyz), vdir));
+        a = a * smoothstep(0.05, 0.22, ndotv);
+    }
+    if (a < 0.01) {
+        discard;
+    }
+    let lin = texel.rgb * 0.82;
+    return vec4<f32>(lin, a);
+}
+"#;
+
 struct GpuResources {
     floor_pipeline: wgpu::RenderPipeline,
     scenery_pipeline: wgpu::RenderPipeline,
+    planar_lines_pipeline: wgpu::RenderPipeline,
+    planar_lines_bgl: wgpu::BindGroupLayout,
+    planar_line_slots: HashMap<u64, PlanarLineSlotGpu>,
+    planar_quad_pipeline: wgpu::RenderPipeline,
+    planar_quad_bgl: wgpu::BindGroupLayout,
+    planar_quad_slots: HashMap<u64, PlanarQuadSlotGpu>,
+    planar_quad_sampler: wgpu::Sampler,
     shadow_pipeline: wgpu::RenderPipeline,
     fixture_pipeline: wgpu::RenderPipeline,
     instanced_fixture_pipeline: wgpu::RenderPipeline,
@@ -1918,6 +2089,150 @@ impl GpuResources {
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: depth_state.clone(),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let planar_depth_state = Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        });
+
+        let planar_lines_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("viz_planar_lines_bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let planar_lines_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("viz_planar_lines_3d_shader"),
+            source: wgpu::ShaderSource::Wgsl(PLANAR_LINES_3D_SHADER.into()),
+        });
+        let planar_lines_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("viz_planar_lines_layout"),
+            bind_group_layouts: &[Some(&planar_lines_bgl)],
+            immediate_size: 0,
+        });
+        let planar_lines_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("viz_planar_lines_3d_pipeline"),
+            layout: Some(&planar_lines_layout),
+            vertex: wgpu::VertexState {
+                module: &planar_lines_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<PlanLineVertex>() as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4],
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &planar_lines_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                ..Default::default()
+            },
+            depth_stencil: planar_depth_state.clone(),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let planar_quad_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("viz_planar_quad_sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+        let planar_quad_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("viz_planar_quad_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let planar_quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("viz_planar_quad_3d_shader"),
+            source: wgpu::ShaderSource::Wgsl(PLANAR_QUAD_3D_SHADER.into()),
+        });
+        let planar_quad_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("viz_planar_quad_layout"),
+            bind_group_layouts: &[Some(&planar_quad_bgl)],
+            immediate_size: 0,
+        });
+        let planar_quad_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("viz_planar_quad_3d_pipeline"),
+            layout: Some(&planar_quad_layout),
+            vertex: wgpu::VertexState {
+                module: &planar_quad_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<PlanarQuadVertex3D>() as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &planar_quad_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: planar_depth_state,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -2650,6 +2965,13 @@ impl GpuResources {
         Self {
             floor_pipeline,
             scenery_pipeline,
+            planar_lines_pipeline,
+            planar_lines_bgl,
+            planar_line_slots: HashMap::new(),
+            planar_quad_pipeline,
+            planar_quad_bgl,
+            planar_quad_slots: HashMap::new(),
+            planar_quad_sampler,
             shadow_pipeline,
             fixture_pipeline,
             instanced_fixture_pipeline,
@@ -3176,6 +3498,182 @@ impl egui_wgpu::CallbackTrait for StageCallback {
         res.sync_custom_gobos(queue, &self.scene.gobo_images);
 
         let vp = self.scene.camera.view_proj(self.scene.aspect);
+        let eye_pos = self.scene.camera.eye();
+
+        // Sync 3D planar vector underlays
+        res.planar_line_slots
+            .retain(|k, _| self.scene.planar_lines.iter().any(|p| p.slot_id == *k));
+        for pl in &self.scene.planar_lines {
+            let slot = res.planar_line_slots.entry(pl.slot_id).or_insert_with(|| {
+                let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("viz_planar_lines_ubuf"),
+                    size: std::mem::size_of::<PlanarUniform3D>() as wgpu::BufferAddress,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("viz_planar_lines_bg"),
+                    layout: &res.planar_lines_bgl,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: ubuf.as_entire_binding(),
+                    }],
+                });
+                PlanarLineSlotGpu {
+                    cache_key: 0,
+                    vbufs: Vec::new(),
+                    ubuf,
+                    bg,
+                }
+            });
+            if slot.cache_key != pl.cache_key {
+                slot.cache_key = pl.cache_key;
+                slot.vbufs.clear();
+                if !pl.vertices.is_empty() {
+                    let chunk_verts = max_vertices_per_buffer_chunk(
+                        device.limits().max_buffer_size,
+                        std::mem::size_of::<PlanLineVertex>(),
+                        2,
+                    );
+                    for chunk in pl.vertices.chunks(chunk_verts) {
+                        let bytes = bytemuck::cast_slice(chunk);
+                        let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("viz_planar_lines_vbuf"),
+                            size: bytes.len() as wgpu::BufferAddress,
+                            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                            mapped_at_creation: false,
+                        });
+                        queue.write_buffer(&buf, 0, bytes);
+                        slot.vbufs.push((buf, chunk.len() as u32));
+                    }
+                }
+            }
+            let u = PlanarUniform3D {
+                view_proj: vp,
+                model: pl.model,
+                eye_alpha: [eye_pos[0], eye_pos[1], eye_pos[2], pl.alpha.clamp(0.0, 1.0)],
+                normal_fade: [
+                    pl.normal[0],
+                    pl.normal[1],
+                    pl.normal[2],
+                    if pl.fade_grazing { 1.0 } else { 0.0 },
+                ],
+            };
+            queue.write_buffer(&slot.ubuf, 0, bytemuck::bytes_of(&u));
+        }
+
+        // Sync 3D planar raster quads (PDF/PNG/JPEG underlays)
+        res.planar_quad_slots
+            .retain(|k, _| self.scene.planar_quads.iter().any(|p| p.slot_id == *k));
+        for pq in &self.scene.planar_quads {
+            if pq.width == 0 || pq.height == 0 || pq.rgba.len() != (pq.width as usize * pq.height as usize * 4) {
+                continue;
+            }
+            let needs_rebuild = res
+                .planar_quad_slots
+                .get(&pq.slot_id)
+                .is_none_or(|s| s.tex_key != pq.tex_key);
+            if needs_rebuild {
+                let tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("viz_planar_quad_tex"),
+                    size: wgpu::Extent3d {
+                        width: pq.width,
+                        height: pq.height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &tex,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &pq.rgba,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(pq.width * 4),
+                        rows_per_image: Some(pq.height),
+                    },
+                    wgpu::Extent3d {
+                        width: pq.width,
+                        height: pq.height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                let tview = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("viz_planar_quad_ubuf"),
+                    size: std::mem::size_of::<PlanarUniform3D>() as wgpu::BufferAddress,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("viz_planar_quad_vbuf"),
+                    size: (6 * std::mem::size_of::<PlanarQuadVertex3D>()) as wgpu::BufferAddress,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("viz_planar_quad_bg"),
+                    layout: &res.planar_quad_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: ubuf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&tview),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&res.planar_quad_sampler),
+                        },
+                    ],
+                });
+                res.planar_quad_slots.insert(
+                    pq.slot_id,
+                    PlanarQuadSlotGpu {
+                        tex_key: pq.tex_key,
+                        vbuf,
+                        ubuf,
+                        bg,
+                    },
+                );
+            }
+            if let Some(slot) = res.planar_quad_slots.get(&pq.slot_id) {
+                let p = &pq.quad_local;
+                let uv = &pq.quad_uv;
+                let qverts = [
+                    PlanarQuadVertex3D { pos: p[0], uv: uv[0] },
+                    PlanarQuadVertex3D { pos: p[1], uv: uv[1] },
+                    PlanarQuadVertex3D { pos: p[2], uv: uv[2] },
+                    PlanarQuadVertex3D { pos: p[0], uv: uv[0] },
+                    PlanarQuadVertex3D { pos: p[2], uv: uv[2] },
+                    PlanarQuadVertex3D { pos: p[3], uv: uv[3] },
+                ];
+                queue.write_buffer(&slot.vbuf, 0, bytemuck::cast_slice(&qverts));
+                let u = PlanarUniform3D {
+                    view_proj: vp,
+                    model: pq.model,
+                    eye_alpha: [eye_pos[0], eye_pos[1], eye_pos[2], pq.alpha.clamp(0.0, 1.0)],
+                    normal_fade: [
+                        pq.normal[0],
+                        pq.normal[1],
+                        pq.normal[2],
+                        if pq.fade_grazing { 1.0 } else { 0.0 },
+                    ],
+                };
+                queue.write_buffer(&slot.ubuf, 0, bytemuck::bytes_of(&u));
+            }
+        }
 
         let mut lights = Vec::with_capacity(MAX_LIGHTS);
         let mut shutters = Vec::with_capacity(MAX_LIGHTS);
@@ -3887,6 +4385,33 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                                     );
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            if !self.scene.planar_quads.is_empty() {
+                pass.set_pipeline(&res.planar_quad_pipeline);
+                for pq in &self.scene.planar_quads {
+                    if let Some(slot) = res.planar_quad_slots.get(&pq.slot_id) {
+                        pass.set_bind_group(0, &slot.bg, &[]);
+                        pass.set_vertex_buffer(0, slot.vbuf.slice(..));
+                        pass.draw(0..6, 0..1);
+                    }
+                }
+            }
+
+            if !self.scene.planar_lines.is_empty() {
+                pass.set_pipeline(&res.planar_lines_pipeline);
+                for pl in &self.scene.planar_lines {
+                    if let Some(slot) = res.planar_line_slots.get(&pl.slot_id) {
+                        if slot.vbufs.is_empty() {
+                            continue;
+                        }
+                        pass.set_bind_group(0, &slot.bg, &[]);
+                        for (vbuf, vcount) in &slot.vbufs {
+                            pass.set_vertex_buffer(0, vbuf.slice(..));
+                            pass.draw(0..*vcount, 0..1);
                         }
                     }
                 }

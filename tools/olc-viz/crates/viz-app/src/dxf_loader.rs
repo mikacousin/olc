@@ -114,6 +114,27 @@ impl DxfSpatialGrid {
     }
 }
 
+/// One root-level `INSERT` block instance extracted from a DXF/DWG drawing.
+#[derive(Debug, Clone)]
+pub struct DxfBlockInstance {
+    pub block_name: String,
+    pub layer: String,
+    pub pos_native: [f32; 2],
+    pub rotation_deg: f32,
+    pub principal_axis_deg: f32,
+    pub size_native: [f32; 2],
+    pub attributes: HashMap<String, String>,
+    pub preview_segments: Vec<Seg2D>,
+}
+
+/// One `TEXT` / `MTEXT` annotation extracted from a DXF/DWG drawing.
+#[derive(Debug, Clone)]
+pub struct DxfTextLabel {
+    pub pos_native: [f32; 2],
+    pub layer: String,
+    pub text: String,
+}
+
 /// Parsed vector floorplan ready for fast 2D GPU viewport rendering, calibration, and OSnaps.
 #[derive(Debug, Clone)]
 pub struct LoadedDxfPlan {
@@ -129,6 +150,10 @@ pub struct LoadedDxfPlan {
     pub skipped_entities: Vec<(String, usize)>,
     /// Pre-built 2D spatial grid in native CAD coordinates for fast OSnap lookups.
     pub spatial_grid: Arc<DxfSpatialGrid>,
+    /// Root-level `INSERT` block instances (for fixture / pipe discovery).
+    pub inserts: Vec<DxfBlockInstance>,
+    /// Model-space `TEXT` / `MTEXT` labels (for nearby circuit / gel matching).
+    pub texts: Vec<DxfTextLabel>,
 }
 
 impl LoadedDxfPlan {
@@ -143,10 +168,14 @@ impl LoadedDxfPlan {
 }
 
 /// Transform a centered CAD point `(x, y)` into world coordinates `(X, Y)` in meters.
-#[cfg(test)]
 #[inline]
 pub fn dxf_point_to_world(pt: [f32; 2], u: &PlanUnderlay) -> [f32; 2] {
-    let lx = pt[0] * u.scale_x.max(1e-6);
+    let sx = if u.flip_x {
+        -u.scale_x.max(1e-6)
+    } else {
+        u.scale_x.max(1e-6)
+    };
+    let lx = pt[0] * sx;
     let ly = pt[1] * u.scale_y.max(1e-6);
     let (s, c) = u.rotation_deg.to_radians().sin_cos();
     [
@@ -163,7 +192,12 @@ pub fn world_to_dxf_point(world: [f32; 2], u: &PlanUnderlay) -> [f32; 2] {
     let (s, c) = u.rotation_deg.to_radians().sin_cos();
     let rx = dx * c + dy * s;
     let ry = -dx * s + dy * c;
-    [rx / u.scale_x.max(1e-6), ry / u.scale_y.max(1e-6)]
+    let sx = if u.flip_x {
+        -u.scale_x.max(1e-6)
+    } else {
+        u.scale_x.max(1e-6)
+    };
+    [rx / sx, ry / u.scale_y.max(1e-6)]
 }
 
 /// Load a `.dwg` or `.dxf` (ASCII or binary) floorplan natively via `acadrust`.
@@ -230,8 +264,37 @@ pub fn extract_plan_from_document(
 
     let mut by_layer: HashMap<String, Vec<Seg2D>> = HashMap::new();
     let mut skipped_counts: HashMap<&'static str, usize> = HashMap::new();
+    let mut inserts: Vec<DxfBlockInstance> = Vec::new();
+    let mut texts: Vec<DxfTextLabel> = Vec::new();
     let identity = |p: [f64; 2]| p;
     for ent in doc.model_space_entities() {
+        match ent {
+            EntityType::Text(t) => {
+                let cleaned = t.value.trim().to_string();
+                if !cleaned.is_empty() && t.insertion_point.x.is_finite() && t.insertion_point.y.is_finite() {
+                    texts.push(DxfTextLabel {
+                        pos_native: [t.insertion_point.x as f32, t.insertion_point.y as f32],
+                        layer: resolve_layer(&t.common.layer, None).to_string(),
+                        text: cleaned,
+                    });
+                }
+            }
+            EntityType::MText(t) => {
+                let cleaned = clean_mtext(&t.value);
+                if !cleaned.is_empty() && t.insertion_point.x.is_finite() && t.insertion_point.y.is_finite() {
+                    texts.push(DxfTextLabel {
+                        pos_native: [t.insertion_point.x as f32, t.insertion_point.y as f32],
+                        layer: resolve_layer(&t.common.layer, None).to_string(),
+                        text: cleaned,
+                    });
+                }
+            }
+            EntityType::Insert(ins) => {
+                collect_root_insert(doc, ins, &mut by_layer, &mut skipped_counts, &mut inserts);
+                continue;
+            }
+            _ => {}
+        }
         emit_entity(
             doc,
             ent,
@@ -324,6 +387,15 @@ pub fn extract_plan_from_document(
 
     let spatial_grid = Arc::new(DxfSpatialGrid::build(&layers, [span_x, span_y]));
 
+    for ins in &mut inserts {
+        ins.pos_native[0] -= cx;
+        ins.pos_native[1] -= cy;
+    }
+    for txt in &mut texts {
+        txt.pos_native[0] -= cx;
+        txt.pos_native[1] -= cy;
+    }
+
     Ok(LoadedDxfPlan {
         path: path_label.to_string(),
         layers,
@@ -333,7 +405,202 @@ pub fn extract_plan_from_document(
         span_native: [span_x, span_y],
         skipped_entities,
         spatial_grid,
+        inserts,
+        texts,
     })
+}
+
+fn clean_mtext(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '{' || ch == '}' {
+            continue;
+        }
+        if ch == '\\' {
+            match chars.peek().copied() {
+                Some('P') | Some('p') => {
+                    chars.next();
+                    if !out.ends_with(' ') {
+                        out.push(' ');
+                    }
+                }
+                Some('~') => {
+                    chars.next();
+                    out.push(' ');
+                }
+                Some(c) if matches!(c, 'f' | 'F' | 'W' | 'H' | 'C' | 'T' | 'Q' | 'A' | 'S' | 'p') => {
+                    chars.next();
+                    for next_c in chars.by_ref() {
+                        if next_c == ';' {
+                            break;
+                        }
+                    }
+                }
+                Some(other) => {
+                    chars.next();
+                    out.push(other);
+                }
+                None => {}
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn collect_root_insert(
+    doc: &CadDocument,
+    ins: &acadrust::entities::Insert,
+    out: &mut HashMap<String, Vec<Seg2D>>,
+    skipped: &mut HashMap<&'static str, usize>,
+    inserts: &mut Vec<DxfBlockInstance>,
+) {
+    let Some(block_rec) = doc.block_records.get(&ins.block_name) else {
+        return;
+    };
+    let eff_parent = resolve_layer(&ins.common.layer, None);
+    let base = [block_rec.base_point.x, block_rec.base_point.y];
+    let sx = ins.x_scale();
+    let sy = ins.y_scale();
+    let (sin_r, cos_r) = ins.rotation.sin_cos();
+    let cols = ins.column_count.max(1) as usize;
+    let rows = ins.row_count.max(1) as usize;
+
+    let mut attrs = HashMap::new();
+    for a in &ins.attributes {
+        let tag = a.tag.trim().to_ascii_uppercase();
+        let val = a.value.trim().to_string();
+        if !tag.is_empty() && !val.is_empty() {
+            attrs.insert(tag, val);
+        }
+    }
+
+    for r in 0..rows {
+        for c in 0..cols {
+            let ox = c as f64 * ins.column_spacing;
+            let oy = r as f64 * ins.row_spacing;
+            let px = ins.insert_point.x + ox * cos_r - oy * sin_r;
+            let py = ins.insert_point.y + ox * sin_r + oy * cos_r;
+            let child_xform = |pt: [f64; 2]| {
+                let lx = (pt[0] - base[0]) * sx;
+                let ly = (pt[1] - base[1]) * sy;
+                let rx = lx * cos_r - ly * sin_r + px;
+                let ry = lx * sin_r + ly * cos_r + py;
+                [rx, ry]
+            };
+            let mut local_by_layer: HashMap<String, Vec<Seg2D>> = HashMap::new();
+            for child in doc.entities_in_block(&ins.block_name) {
+                emit_entity(
+                    doc,
+                    child,
+                    Some(eff_parent),
+                    &child_xform,
+                    1,
+                    &mut local_by_layer,
+                    skipped,
+                );
+            }
+            let mut block_segs: Vec<Seg2D> = Vec::new();
+            for (lname, segs) in local_by_layer {
+                for &(a, b) in &segs {
+                    if a[0].is_finite() && a[1].is_finite() && b[0].is_finite() && b[1].is_finite() {
+                        block_segs.push((a, b));
+                    }
+                }
+                out.entry(lname).or_default().extend(segs);
+            }
+            if px.is_finite() && py.is_finite() {
+                let (principal_axis_deg, size_native, preview_segments) =
+                    compute_pca_and_obb(&block_segs);
+                inserts.push(DxfBlockInstance {
+                    block_name: ins.block_name.clone(),
+                    layer: eff_parent.to_string(),
+                    pos_native: [px as f32, py as f32],
+                    rotation_deg: ins.rotation.to_degrees() as f32,
+                    principal_axis_deg,
+                    size_native,
+                    attributes: attrs.clone(),
+                    preview_segments,
+                });
+            }
+        }
+    }
+}
+
+/// Compute 2D PCA principal axis angle (degrees), OBB `[major_len, minor_len]`,
+/// and up to 64 normalized preview segments in `[-1.0, 1.0]`.
+fn compute_pca_and_obb(segs: &[Seg2D]) -> (f32, [f32; 2], Vec<Seg2D>) {
+    if segs.is_empty() {
+        return (0.0, [0.0, 0.0], Vec::new());
+    }
+    let mut sum_x = 0.0f64;
+    let mut sum_y = 0.0f64;
+    let n = (segs.len() * 2) as f64;
+    for &(a, b) in segs {
+        sum_x += a[0] as f64 + b[0] as f64;
+        sum_y += a[1] as f64 + b[1] as f64;
+    }
+    let mx = sum_x / n;
+    let my = sum_y / n;
+
+    let (mut cxx, mut cyy, mut cxy) = (0.0f64, 0.0f64, 0.0f64);
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for &(a, b) in segs {
+        for p in [a, b] {
+            let x = p[0] as f64;
+            let y = p[1] as f64;
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+            let dx = x - mx;
+            let dy = y - my;
+            cxx += dx * dx;
+            cyy += dy * dy;
+            cxy += dx * dy;
+        }
+    }
+    let angle = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
+    let (s, c) = angle.sin_cos();
+    let (mut u_min, mut u_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut v_min, mut v_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &(a, b) in segs {
+        for p in [a, b] {
+            let dx = p[0] as f64 - mx;
+            let dy = p[1] as f64 - my;
+            let u = dx * c + dy * s;
+            let v = -dx * s + dy * c;
+            u_min = u_min.min(u);
+            u_max = u_max.max(u);
+            v_min = v_min.min(v);
+            v_max = v_max.max(v);
+        }
+    }
+    let major = (u_max - u_min) as f32;
+    let minor = (v_max - v_min) as f32;
+
+    let pcx = (min_x + max_x) * 0.5;
+    let pcy = (min_y + max_y) * 0.5;
+    let half = ((max_x - min_x).max(max_y - min_y) * 0.5).max(1e-5);
+    let step = (segs.len() / 64).max(1);
+    let preview = segs
+        .iter()
+        .step_by(step)
+        .take(64)
+        .map(|&(a, b)| {
+            (
+                [((a[0] as f64 - pcx) / half) as f32, ((a[1] as f64 - pcy) / half) as f32],
+                [((b[0] as f64 - pcx) / half) as f32, ((b[1] as f64 - pcy) / half) as f32],
+            )
+        })
+        .collect();
+
+    (angle.to_degrees() as f32, [major, minor], preview)
 }
 
 fn resolve_layer<'a>(entity_layer: &'a str, parent_layer: Option<&'a str>) -> &'a str {

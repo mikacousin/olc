@@ -92,7 +92,8 @@ pub fn find_dxf_osnap(
     let mut best: Option<(u8, f32, OsnapHit)> = None;
 
     // Precompute underlay transform once per query (avoids per-segment sin_cos)
-    let sx = underlay.scale_x.max(1e-6);
+    let abs_sx = underlay.scale_x.max(1e-6);
+    let sx = if underlay.flip_x { -abs_sx } else { abs_sx };
     let sy = underlay.scale_y.max(1e-6);
     let (sin_r, cos_r) = underlay.rotation_deg.to_radians().sin_cos();
     let ox = underlay.origin[0];
@@ -103,7 +104,15 @@ pub fn find_dxf_osnap(
         [ox + lx * cos_r - ly * sin_r, oy + lx * sin_r + ly * cos_r]
     };
 
-    let mut test_segment = |a_local: [f32; 2], b_local: [f32; 2]| {
+    let mut test_segment = |mut a_local: [f32; 2], mut b_local: [f32; 2]| {
+        if let Some(crop_rect) = underlay.crop {
+            let Some((ca, cb)) = crate::underlay::clip_segment_aabb(a_local, b_local, crop_rect)
+            else {
+                return;
+            };
+            a_local = ca;
+            b_local = cb;
+        }
         let wa = to_world(a_local);
         let wb = to_world(b_local);
         let sa = camera.world_to_screen(wa, rect);
@@ -172,7 +181,7 @@ pub fn find_dxf_osnap(
         let cursor_local = world_to_dxf_point(cursor_world, underlay);
         let world_r = radius_px / camera.pixels_per_meter.max(1e-3);
         // Conservative local-space radius covering rotated/anisotropic capture circle
-        let local_rx = world_r / sx;
+        let local_rx = world_r / abs_sx;
         let local_ry = world_r / sy;
         let (cx0, cx1, cy0, cy1) = grid.cell_range(
             [cursor_local[0] - local_rx, cursor_local[1] - local_ry],
@@ -329,6 +338,8 @@ mod tests {
             span_native: [10.0, 2.0],
             skipped_entities: Vec::new(),
             spatial_grid,
+            inserts: Vec::new(),
+            texts: Vec::new(),
         }
     }
 
@@ -465,6 +476,8 @@ mod tests {
             span_native: span,
             skipped_entities: Vec::new(),
             spatial_grid: grid,
+            inserts: Vec::new(),
+            texts: Vec::new(),
         };
         let plan_linear = LoadedDxfPlan {
             spatial_grid: Arc::new(DxfSpatialGrid::empty()),
@@ -499,5 +512,47 @@ mod tests {
                 assert!((a.world[1] - b.world[1]).abs() < 1e-4);
             }
         }
+    }
+
+    #[test]
+    fn osnap_respects_flip_x_and_crop() {
+        let layers = vec![DxfLayerGroup {
+            name: "0".into(),
+            color_rgb: None,
+            initially_hidden: false,
+            locked: false,
+            segments: vec![([-4.0, 0.0], [4.0, 0.0])],
+        }];
+        let plan = LoadedDxfPlan {
+            path: "test.dxf".into(),
+            spatial_grid: Arc::new(DxfSpatialGrid::build(&layers, [8.0, 1.0])),
+            layers,
+            total_segments: 1,
+            meters_per_unit: 1.0,
+            units_label: "m".into(),
+            span_native: [8.0, 1.0],
+            skipped_entities: Vec::new(),
+            inserts: Vec::new(),
+            texts: Vec::new(),
+        };
+        let mut ul = unit_underlay();
+        ul.flip_x = true;
+        ul.crop = Some([0.0, -1.0, 2.0, 1.0]);
+        let (cam, rect) = test_camera();
+        let cfg = OsnapConfig {
+            enabled: true,
+            endpoint: true,
+            midpoint: false,
+            nearest: false,
+        };
+        // Native (2.0, 0.0) is flipped to world (-2.0, 0.0)
+        let sp_in = cam.world_to_screen([-2.0, 0.0], rect);
+        let hit_in = find_dxf_osnap(sp_in, &plan, &ul, &cam, rect, cfg, 10.0);
+        assert!(hit_in.is_some());
+        assert!((hit_in.unwrap().world[0] - (-2.0)).abs() < 1e-3);
+
+        // Native (-4.0, 0.0) is outside crop -> world (4.0, 0.0) must not snap
+        let sp_out = cam.world_to_screen([4.0, 0.0], rect);
+        assert!(find_dxf_osnap(sp_out, &plan, &ul, &cam, rect, cfg, 10.0).is_none());
     }
 }

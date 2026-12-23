@@ -65,10 +65,17 @@ impl VizApp {
                 self.active_layer_bar(ui, &patch);
                 ui.separator();
 
+                if !patch.underlays.is_empty() {
+                    ui.toggle_value(&mut self.show_underlays_3d, "DWG 3D")
+                        .on_hover_text("Show/hide calibrated 2D DWG/PDF underlays in 3D view");
+                }
                 ui.menu_button("Display ▾", |ui| {
                     ui.checkbox(&mut self.show_labels, "Labels #id");
                     ui.checkbox(&mut self.show_scenery, "Scenery");
                     ui.checkbox(&mut self.plan_settings.show_drapery, "Drapery");
+                    if !patch.underlays.is_empty() {
+                        ui.checkbox(&mut self.show_underlays_3d, "DWG / Plans 3D");
+                    }
                     if ui.checkbox(&mut self.local_stage_enabled, "Stage").changed() {
                         self.send_throttled(
                             VizCommand::SetStage {

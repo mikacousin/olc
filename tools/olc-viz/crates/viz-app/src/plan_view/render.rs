@@ -22,8 +22,9 @@ pub(super) fn draw_plan_canvas(
     selected_focus_point: Option<&str>,
     selected_annotation: Option<&str>,
     selected_scene_object: Option<&str>,
-    underlay_tex: Option<(egui::TextureId, [u32; 2])>,
-    dxf_gpu_cache: Option<(u64, Arc<Vec<viz_render::PlanLineVertex>>)>,
+    selected_underlay_uid: Option<&str>,
+    underlay_draws: &[PlanUnderlayDrawItem],
+    dwg_preview: &[crate::dwg_detect::DetectedFixture3D],
     selected_fixtures: &[String],
     proj: PlanProjection,
     proj_str: &str,
@@ -196,11 +197,18 @@ pub(super) fn draw_plan_canvas(
         }
     }
 
-    // 1b. Calibrated background underlay (PDF / PNG / JPG or DXF / DWG vector) above stage fill & grid
-    if proj == PlanProjection::Top && underlay_st.visible {
-        if let Some(ul) = patch.underlay.as_ref() {
-            if let Some((tex_id, [pw, ph])) = underlay_tex {
+    // 1b. Calibrated background underlays (PDF / PNG / JPG or DXF / DWG vector) matching current projection
+    if underlay_st.visible {
+        for (idx, ul) in patch.underlays.iter().enumerate() {
+            if !ul.visible || !plane_matches_proj(ul.plane, proj) {
+                continue;
+            }
+            let Some(draw_item) = underlay_draws.iter().find(|d| d.uid == ul.uid) else {
+                continue;
+            };
+            if let Some((tex_id, [pw, ph])) = draw_item.raster {
                 let corners = crate::underlay::underlay_corners_world(ul, pw, ph);
+                let (_, uvs_arr) = crate::underlay::underlay_quad_local_and_uv(ul, pw, ph);
                 let sc: [egui::Pos2; 4] = [
                     camera.world_to_screen(corners[0], rect),
                     camera.world_to_screen(corners[1], rect),
@@ -210,10 +218,10 @@ pub(super) fn draw_plan_canvas(
                 let alpha = (underlay_st.alpha * 255.0).round().clamp(0.0, 255.0) as u8;
                 let tint = egui::Color32::from_white_alpha(alpha);
                 let uvs = [
-                    egui::pos2(0.0, 0.0),
-                    egui::pos2(1.0, 0.0),
-                    egui::pos2(1.0, 1.0),
-                    egui::pos2(0.0, 1.0),
+                    egui::pos2(uvs_arr[0][0], uvs_arr[0][1]),
+                    egui::pos2(uvs_arr[1][0], uvs_arr[1][1]),
+                    egui::pos2(uvs_arr[2][0], uvs_arr[2][1]),
+                    egui::pos2(uvs_arr[3][0], uvs_arr[3][1]),
                 ];
                 let mut mesh = egui::Mesh::with_texture(tex_id);
                 for i in 0..4 {
@@ -225,16 +233,21 @@ pub(super) fn draw_plan_canvas(
                 }
                 mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
                 painter.add(egui::Shape::mesh(mesh));
-            } else if let Some((cache_key, verts)) = dxf_gpu_cache {
+            } else if let Some((cache_key, ref verts)) = draw_item.dxf_gpu {
                 if !verts.is_empty() {
+                    let sx = if ul.flip_x {
+                        -ul.scale_x.max(1e-6)
+                    } else {
+                        ul.scale_x.max(1e-6)
+                    };
                     painter.add(viz_render::plan_lines_paint_callback(
                         rect,
                         viz_render::PlanLinesScene {
-                            slot: viz_render::SLOT_DXF_UNDERLAY,
+                            slot: viz_render::SLOT_DXF_UNDERLAY_BASE + idx as u32,
                             cache_key,
-                            vertices: verts,
+                            vertices: Arc::clone(verts),
                             origin: ul.origin,
-                            scale: [ul.scale_x.max(1e-6), ul.scale_y.max(1e-6)],
+                            scale: [sx, ul.scale_y.max(1e-6)],
                             rotation_deg: ul.rotation_deg,
                             cam_center: camera.center,
                             pixels_per_meter: camera.pixels_per_meter,
@@ -2833,6 +2846,46 @@ pub(super) fn draw_plan_canvas(
                     let ang = (cur_w[1] - p1[1]).atan2(cur_w[0] - p1[0]).to_degrees();
                     format!("Align Horiz 2/2: {ang:+.1}°  [Esc]")
                 }
+                UnderlayCalibMode::ExtractSectionCrop { p1: None } => {
+                    "Extract Section 1/2: drag or click 1st corner of section crop  [Esc]"
+                        .to_string()
+                }
+                UnderlayCalibMode::ExtractSectionCrop { p1: Some(p1) } => {
+                    let s1 = camera.world_to_screen(p1, rect);
+                    let crop_rect = egui::Rect::from_two_pos(s1, hp);
+                    painter.rect_filled(crop_rect, 0.0, accent.gamma_multiply(0.10));
+                    let c_stroke = egui::Stroke::new(1.8, accent);
+                    let tl = crop_rect.left_top();
+                    let tr = crop_rect.right_top();
+                    let br = crop_rect.right_bottom();
+                    let bl = crop_rect.left_bottom();
+                    draw_dashed_line(&painter, tl, tr, c_stroke, 6.0, 4.0);
+                    draw_dashed_line(&painter, tr, br, c_stroke, 6.0, 4.0);
+                    draw_dashed_line(&painter, br, bl, c_stroke, 6.0, 4.0);
+                    draw_dashed_line(&painter, bl, tl, c_stroke, 6.0, 4.0);
+                    let w_m = (cur_w[0] - p1[0]).abs();
+                    let h_m = (cur_w[1] - p1[1]).abs();
+                    format!("Extract Section 2/2: {w_m:.2} × {h_m:.2} m  [Esc]")
+                }
+                UnderlayCalibMode::SelectFixtureExample { p1: None } => {
+                    "Find Similar Shape 1/2: drag box around 1 fixture symbol  [Esc]".to_string()
+                }
+                UnderlayCalibMode::SelectFixtureExample { p1: Some(p1) } => {
+                    let s1 = camera.world_to_screen(p1, rect);
+                    let sel_rect = egui::Rect::from_two_pos(s1, hp);
+                    let amber = egui::Color32::from_rgb(240, 185, 60);
+                    painter.rect_filled(sel_rect, 0.0, amber.gamma_multiply(0.12));
+                    let c_stroke = egui::Stroke::new(1.8, amber);
+                    let tl = sel_rect.left_top();
+                    let tr = sel_rect.right_top();
+                    let br = sel_rect.right_bottom();
+                    let bl = sel_rect.left_bottom();
+                    draw_dashed_line(&painter, tl, tr, c_stroke, 6.0, 4.0);
+                    draw_dashed_line(&painter, tr, br, c_stroke, 6.0, 4.0);
+                    draw_dashed_line(&painter, br, bl, c_stroke, 6.0, 4.0);
+                    draw_dashed_line(&painter, bl, tl, c_stroke, 6.0, 4.0);
+                    "Find Similar Shape 2/2: release to match all occurrences  [Esc]".to_string()
+                }
                 UnderlayCalibMode::Move {
                     grab_world,
                     start_origin,
@@ -2863,9 +2916,9 @@ pub(super) fn draw_plan_canvas(
                         );
                     }
                     if grab_world.is_some() {
-                        let cur_orig = patch
-                            .underlay
-                            .as_ref()
+                        let cur_orig = selected_underlay_uid
+                            .and_then(|uid| patch.underlays.iter().find(|u| u.uid == uid))
+                            .or_else(|| patch.underlays.first())
                             .map(|u| u.origin)
                             .unwrap_or(start_origin);
                         let dx = cur_orig[0] - start_origin[0];
@@ -2892,6 +2945,38 @@ pub(super) fn draw_plan_canvas(
                 }
             };
             draw_cursor_hud(&painter, hp + egui::vec2(14.0, -14.0), hud_text, accent, &pal);
+        }
+    }
+
+    // 6c. DWG fixture discovery candidate preview markers (when discovery dialog is open)
+    if !dwg_preview.is_empty() {
+        for cand in dwg_preview {
+            let z = cand.effective_z();
+            let pt = match proj {
+                PlanProjection::Top => [cand.pos[0], cand.pos[1]],
+                PlanProjection::Front => [cand.pos[0], z],
+                PlanProjection::Side => [cand.pos[1], z],
+            };
+            let sp = camera.world_to_screen(pt, rect);
+            if !rect.contains(sp) {
+                continue;
+            }
+            let col = match cand.z_source {
+                crate::dwg_detect::ZSource::SectionExact => egui::Color32::from_rgb(70, 220, 125),
+                crate::dwg_detect::ZSource::SectionAmbiguous => {
+                    egui::Color32::from_rgb(245, 200, 65)
+                }
+                crate::dwg_detect::ZSource::Floor => egui::Color32::from_rgb(80, 165, 250),
+                crate::dwg_detect::ZSource::ExistingPipe
+                | crate::dwg_detect::ZSource::DefaultZ => egui::Color32::from_rgb(80, 215, 235),
+            };
+            painter.circle_stroke(sp, 6.5, egui::Stroke::new(2.0, col));
+            painter.circle_filled(sp, 2.5, col);
+            if proj == PlanProjection::Top {
+                let rad = cand.yaw_deg.to_radians();
+                let tip = sp + egui::vec2(-rad.sin(), -rad.cos()) * 12.0;
+                painter.line_segment([sp, tip], egui::Stroke::new(1.8, col));
+            }
         }
     }
 

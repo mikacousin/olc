@@ -721,13 +721,17 @@ class ParsedData:
                 PlanLayer.from_dict(item) for item in raw if isinstance(item, dict)
             ]
 
-    def import_plan_underlay(self) -> None:
-        """Load calibrated 2D background underlay into lightshow."""
-        raw = self.data.get("plan_underlay")
-        if isinstance(raw, dict) and raw.get("path"):
+    def import_plan_underlays(self) -> None:
+        """Load calibrated 2D/3D background underlays into lightshow."""
+        raw = self.data.get("plan_underlays")
+        if isinstance(raw, list) and raw:
             from olc.show.lightshow import PlanUnderlay  # pylint: disable=import-outside-toplevel
 
-            self.lightshow.plan_underlay = PlanUnderlay.from_dict(raw)
+            self.lightshow.plan_underlays = [
+                PlanUnderlay.from_dict(item)
+                for item in raw
+                if isinstance(item, dict) and item.get("path")
+            ]
 
     def import_gobo_library(self) -> None:
         """Load custom gobo image assets into lightshow.gobo_library."""

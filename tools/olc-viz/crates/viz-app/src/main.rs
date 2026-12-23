@@ -1,4 +1,5 @@
 mod dxf_loader;
+mod dwg_detect;
 mod osnap;
 mod plan_view;
 mod symbol_picker;
@@ -49,6 +50,18 @@ use viz_render::{paint_callback, RenderScene};
 use viz_source::{zmq, DmxSource, SharedState, VizCommand};
 
 const COLUMNS: usize = 32;
+
+#[derive(Debug, Clone)]
+pub(crate) struct SectionExtractDialogState {
+    pub source_uid: String,
+    pub p1: [f32; 2],
+    pub p2: [f32; 2],
+    pub name: String,
+    pub target_plane: viz_core::UnderlayPlane,
+    pub rotation_deg: f32,
+    pub flip_x: bool,
+    pub elevation: f32,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ViewMode {
@@ -390,10 +403,14 @@ struct VizApp {
     new_layer_name_buf: String,
     underlay_rt: UnderlayRuntime,
     underlay_pick_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
-    underlay_auto_fit_pending: bool,
-    underlay_calib_dialog: Option<([f32; 2], [f32; 2])>,
+    selected_underlay_uid: Option<String>,
+    show_underlays_3d: bool,
+    underlay_auto_fit_uid: Option<String>,
+    underlay_calib_dialog: Option<(String, [f32; 2], [f32; 2])>,
     underlay_calib_dist_m: f32,
     underlay_calib_axis: CalibrateAxis,
+    section_extract_dialog: Option<SectionExtractDialogState>,
+    dwg_discovery_dialog: Option<dwg_detect::DwgDiscoveryState>,
     dxf_layer_filter: String,
     show_labels: bool,
     show_scenery: bool,
@@ -512,10 +529,14 @@ impl VizApp {
             new_layer_name_buf: String::new(),
             underlay_rt: UnderlayRuntime::default(),
             underlay_pick_rx: None,
-            underlay_auto_fit_pending: false,
+            selected_underlay_uid: None,
+            show_underlays_3d: true,
+            underlay_auto_fit_uid: None,
             underlay_calib_dialog: None,
             underlay_calib_dist_m: 10.0,
             underlay_calib_axis: CalibrateAxis::Uniform,
+            section_extract_dialog: None,
+            dwg_discovery_dialog: None,
             dxf_layer_filter: String::new(),
             show_labels: true,
             show_scenery: true,
@@ -688,6 +709,8 @@ impl eframe::App for VizApp {
         self.gel_cut_list_window(ui.ctx());
         self.symbol_picker_dialog(ui.ctx());
         self.underlay_calibrate_dialog(ui.ctx());
+        self.underlay_extract_section_dialog(ui.ctx());
+        self.dwg_fixture_discovery_dialog(ui.ctx());
         // Adaptive repaint cadence: 60 Hz in Stage 3D / DMX Grid, ~30 Hz in Plan 2D with
         // Live DMX Fill, and light 5 Hz idle poll in static Plan 2D (input events still
         // trigger immediate repaints).

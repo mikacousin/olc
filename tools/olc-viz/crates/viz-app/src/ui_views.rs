@@ -1,6 +1,7 @@
 //! Main 3D Stage, 2D Plan, and DMX Grid views.
 
 use super::*;
+use crate::plan_view::PlanUnderlayDrawItem;
 
 impl VizApp {
     pub(crate) fn stage_3d(&mut self, ui: &mut egui::Ui) {
@@ -647,6 +648,98 @@ impl VizApp {
             }
         };
         let has_3d_scenery = !filtered_scenery.is_empty();
+        // Sync 2D/3D underlay caches and build 3D planar vector & raster draw lists
+        let _ = self.underlay_rt.sync(ui.ctx(), &patch.underlays);
+        let underlay_layer_st = patch.resolve_layer(
+            viz_core::LAYER_UNDERLAY,
+            &self.plan_settings.active_layer,
+            self.plan_settings.layer_options,
+        );
+        let mut planar_lines = Vec::new();
+        let mut planar_quads = Vec::new();
+        if self.show_underlays_3d && underlay_layer_st.visible && !patch.underlays.is_empty() {
+            for (idx, ul) in patch.underlays.iter().enumerate() {
+                if !ul.visible || !ul.visible_in_3d {
+                    continue;
+                }
+                let (model, normal) = viz_render::math::underlay_model_matrix(ul);
+                let fade_grazing = ul.plane != viz_core::UnderlayPlane::Top;
+                let alpha = (ul.opacity_3d * underlay_layer_st.alpha).clamp(0.02, 1.0);
+                if is_cad_vector_path(&ul.path) {
+                    let base_ink = if ul.invert {
+                        egui::Color32::from_rgb(55, 60, 70)
+                    } else {
+                        egui::Color32::from_rgb(155, 165, 185)
+                    };
+                    if let Some((cache_key, vertices)) =
+                        self.underlay_rt.sync_dxf_display_list(ul, false, base_ink)
+                    {
+                        if !vertices.is_empty() {
+                            planar_lines.push(viz_render::PlanarLines3D {
+                                slot_id: (idx as u64) + 1,
+                                cache_key,
+                                vertices,
+                                model,
+                                normal,
+                                alpha,
+                                fade_grazing,
+                            });
+                        }
+                    }
+                } else if let Some(img) = self.underlay_rt.raster_for(ul).cloned() {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    ul.uid.hash(&mut h);
+                    img.path.hash(&mut h);
+                    img.page.hash(&mut h);
+                    img.dpi.hash(&mut h);
+                    ul.invert.hash(&mut h);
+                    ul.grayscale.hash(&mut h);
+                    let tex_key = h.finish();
+                    let (quad_local, quad_uv) =
+                        crate::underlay::underlay_quad_local_and_uv(ul, img.width, img.height);
+                    // Build filtered RGBA (or reuse raw if no invert/grayscale)
+                    let rgba = if ul.invert || ul.grayscale {
+                        let mut out = img.rgba.clone();
+                        for px in out.chunks_exact_mut(4) {
+                            let (mut r, mut g, mut b) = (px[0], px[1], px[2]);
+                            if ul.grayscale {
+                                let lum = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32)
+                                    .clamp(0.0, 255.0) as u8;
+                                r = lum;
+                                g = lum;
+                                b = lum;
+                            }
+                            if ul.invert {
+                                r = 255 - r;
+                                g = 255 - g;
+                                b = 255 - b;
+                            }
+                            px[0] = r;
+                            px[1] = g;
+                            px[2] = b;
+                        }
+                        Arc::new(out)
+                    } else {
+                        Arc::new(img.rgba.clone())
+                    };
+                    planar_quads.push(viz_render::PlanarQuad3D {
+                        slot_id: (idx as u64) + 1000,
+                        tex_key,
+                        width: img.width,
+                        height: img.height,
+                        rgba,
+                        quad_local,
+                        quad_uv,
+                        model,
+                        normal,
+                        alpha,
+                        fade_grazing,
+                    });
+                }
+            }
+        }
+
         let scene = RenderScene {
             camera: self.camera.clone(),
             stage,
@@ -663,6 +756,8 @@ impl VizApp {
             volumetric_quality: self.volumetric_quality,
             exposure: self.hdr_exposure,
             bloom_intensity: if self.bloom_enabled { 0.14 } else { 0.0 },
+            planar_lines,
+            planar_quads,
         };
         ui.painter().add(paint_callback(rect, scene));
 
@@ -855,6 +950,63 @@ impl VizApp {
             }
         }
 
+        // DWG fixture discovery 3D preview markers & drop-lines
+        if let Some(ref dlg) = self.dwg_discovery_dialog {
+            let side_elev = patch
+                .underlays
+                .iter()
+                .find(|u| u.visible && u.plane == viz_core::UnderlayPlane::Side)
+                .map(|u| u.elevation);
+            for grp in &dlg.groups {
+                if !grp.enabled {
+                    continue;
+                }
+                for fx in &grp.fixtures {
+                    let z = fx.effective_z();
+                    let w3 = [fx.pos[0], fx.pos[1], z];
+                    let col = match fx.z_source {
+                        crate::dwg_detect::ZSource::SectionExact => {
+                            egui::Color32::from_rgb(70, 220, 125)
+                        }
+                        crate::dwg_detect::ZSource::SectionAmbiguous => {
+                            egui::Color32::from_rgb(245, 200, 65)
+                        }
+                        crate::dwg_detect::ZSource::Floor => {
+                            egui::Color32::from_rgb(80, 165, 250)
+                        }
+                        crate::dwg_detect::ZSource::ExistingPipe
+                        | crate::dwg_detect::ZSource::DefaultZ => {
+                            egui::Color32::from_rgb(80, 215, 235)
+                        }
+                    };
+                    if let Some(sp) = project_world_to_screen(vp, w3, rect) {
+                        painter.circle_stroke(sp, 6.0, egui::Stroke::new(2.0, col));
+                        painter.circle_filled(sp, 2.5, col);
+                        if z > 0.05 {
+                            if let Some(sp_fl) =
+                                project_world_to_screen(vp, [fx.pos[0], fx.pos[1], 0.0], rect)
+                            {
+                                painter.line_segment(
+                                    [sp, sp_fl],
+                                    egui::Stroke::new(1.0, col.gamma_multiply(0.45)),
+                                );
+                            }
+                        }
+                        if let Some(sx) = side_elev {
+                            if let Some(sp_sec) =
+                                project_world_to_screen(vp, [sx, fx.pos[1], z], rect)
+                            {
+                                painter.line_segment(
+                                    [sp, sp_sec],
+                                    egui::Stroke::new(1.0, col.gamma_multiply(0.35)),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Visual markers for all selected fixtures' focus targets
         let multi_sel = self.selected_fixtures.len() > 1;
         for sel_id in &self.selected_fixtures {
@@ -939,68 +1091,116 @@ impl VizApp {
                     }
                     let path_str = path.to_string_lossy().into_owned();
                     let is_vec = is_cad_vector_path(&path_str);
+                    let uid = format!(
+                        "ul_{}",
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() % 10_000_000)
+                            .unwrap_or(1)
+                    );
+                    let name = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Plan")
+                        .to_string();
+                    let plane = match self.plan_settings.projection {
+                        PlanProjection::Top => viz_core::UnderlayPlane::Top,
+                        PlanProjection::Front => viz_core::UnderlayPlane::Front,
+                        PlanProjection::Side => viz_core::UnderlayPlane::Side,
+                    };
                     let ul = viz_core::PlanUnderlay {
+                        uid: uid.clone(),
+                        name,
                         path: path_str,
                         page: 1,
                         dpi: 200,
+                        plane,
+                        elevation: 0.0,
                         origin: [0.0, 0.0],
                         scale_x: if is_vec { 1.0 } else { 0.01 },
                         scale_y: if is_vec { 1.0 } else { 0.01 },
                         rotation_deg: 0.0,
+                        flip_x: false,
+                        crop: None,
                         invert: !is_vec && !self.plan_settings.paper_theme,
                         grayscale: !is_vec,
                         hidden_dxf_layers: Vec::new(),
+                        visible: true,
+                        visible_in_3d: true,
+                        opacity_3d: 0.55,
                     };
-                    self.underlay_auto_fit_pending = true;
-                    self.set_underlay(Some(ul));
+                    self.selected_underlay_uid = Some(uid.clone());
+                    self.underlay_auto_fit_uid = Some(uid);
+                    self.upsert_underlay(ul);
                 }
             }
         }
         // Sync underlay texture / vector cache with current patch config
-        if let Some(info) = self.underlay_rt.sync(ui.ctx(), patch.underlay.as_ref()) {
-            if self.underlay_auto_fit_pending {
-                self.underlay_auto_fit_pending = false;
-                if let Some(mut ul) = patch.underlay.clone() {
-                    let s = match info {
-                        UnderlayLoadInfo::Raster { width, .. } => {
-                            initial_scale_for_stage(width, patch.stage.width)
-                        }
-                        UnderlayLoadInfo::Vector {
-                            meters_per_unit,
-                            default_hidden_layers,
-                        } => {
-                            ul.hidden_dxf_layers = default_hidden_layers;
-                            meters_per_unit
-                        }
+        let loaded_infos = self.underlay_rt.sync(ui.ctx(), &patch.underlays);
+        if let Some(fit_uid) = self.underlay_auto_fit_uid.clone() {
+            if let Some(mut ul) = patch.underlays.iter().find(|u| u.uid == fit_uid).cloned() {
+                for info in &loaded_infos {
+                    let matched = match info {
+                        UnderlayLoadInfo::Raster { path, .. } => path == &ul.path,
+                        UnderlayLoadInfo::Vector { path, .. } => path == &ul.path,
                     };
-                    ul.scale_x = s;
-                    ul.scale_y = s;
-                    self.set_underlay(Some(ul));
+                    if matched {
+                        let s = match info {
+                            UnderlayLoadInfo::Raster { width, .. } => {
+                                initial_scale_for_stage(*width, patch.stage.width)
+                            }
+                            UnderlayLoadInfo::Vector {
+                                meters_per_unit,
+                                default_hidden_layers,
+                                path: _,
+                            } => {
+                                ul.hidden_dxf_layers = default_hidden_layers.clone();
+                                *meters_per_unit
+                            }
+                        };
+                        ul.scale_x = s;
+                        ul.scale_y = s;
+                        self.upsert_underlay(ul);
+                        self.underlay_auto_fit_uid = None;
+                        break;
+                    }
                 }
             }
         }
         let patch = self.source.patch();
-        let dxf_gpu_cache = patch.underlay.as_ref().and_then(|ul| {
-            let base_ink = if ul.invert {
-                if self.plan_settings.paper_theme {
-                    egui::Color32::from_rgb(195, 200, 210)
+        let underlay_draws: Vec<PlanUnderlayDrawItem> = patch
+            .underlays
+            .iter()
+            .map(|ul| {
+                let base_ink = if ul.invert {
+                    if self.plan_settings.paper_theme {
+                        egui::Color32::from_rgb(195, 200, 210)
+                    } else {
+                        egui::Color32::from_rgb(45, 50, 58)
+                    }
+                } else if self.plan_settings.paper_theme {
+                    egui::Color32::from_rgb(70, 74, 82)
                 } else {
-                    egui::Color32::from_rgb(45, 50, 58)
+                    egui::Color32::from_rgb(150, 158, 175)
+                };
+                let dxf_gpu = if is_cad_vector_path(&ul.path) {
+                    self.underlay_rt
+                        .sync_dxf_display_list(ul, self.plan_settings.paper_theme, base_ink)
+                } else {
+                    None
+                };
+                let raster = if !is_cad_vector_path(&ul.path) {
+                    self.underlay_rt.texture_for(&ul.uid)
+                } else {
+                    None
+                };
+                PlanUnderlayDrawItem {
+                    uid: ul.uid.clone(),
+                    raster,
+                    dxf_gpu,
                 }
-            } else if self.plan_settings.paper_theme {
-                egui::Color32::from_rgb(70, 74, 82)
-            } else {
-                egui::Color32::from_rgb(150, 158, 175)
-            };
-            self.underlay_rt
-                .sync_dxf_display_list(ul, self.plan_settings.paper_theme, base_ink)
-        });
-        let underlay_tex = self.underlay_rt.texture.as_ref().and_then(|t| {
-            self.underlay_rt
-                .image_size()
-                .map(|(w, h)| (t.id(), [w, h]))
-        });
-        let underlay_dxf = self.underlay_rt.dxf_plan();
+            })
+            .collect();
         let raw_scenery = self.source.scenery();
         let scene_assets = self.source.scene_assets();
         let scenery = if patch.scene_objects.is_empty() {
@@ -1059,6 +1259,17 @@ impl VizApp {
             .catalog
             .get(self.insert_catalog_idx)
             .or_else(|| patch.catalog.first());
+        let dwg_preview: Vec<crate::dwg_detect::DetectedFixture3D> = self
+            .dwg_discovery_dialog
+            .as_ref()
+            .map(|dlg| {
+                dlg.groups
+                    .iter()
+                    .filter(|g| g.enabled)
+                    .flat_map(|g| g.fixtures.iter().cloned())
+                    .collect()
+            })
+            .unwrap_or_default();
         let plan_action = show_plan_2d(
             ui,
             &mut self.plan_camera,
@@ -1076,9 +1287,10 @@ impl VizApp {
             self.selected_focus_point_uid.as_deref(),
             self.selected_annotation_uid.as_deref(),
             self.selected_scene_object_uid.as_deref(),
-            underlay_tex,
-            underlay_dxf,
-            dxf_gpu_cache,
+            self.selected_underlay_uid.as_deref(),
+            &self.underlay_rt,
+            &underlay_draws,
+            &dwg_preview,
             &mut self.selected_fixtures,
             &mut self.plan_fit_requested,
         );
@@ -1735,32 +1947,118 @@ impl VizApp {
                     );
                 }
                 PlanAction::UnderlayCalibratePoints { p1, p2 } => {
-                    let measured = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
-                    self.underlay_calib_dist_m = (measured * 100.0).round() / 100.0;
-                    if self.underlay_calib_dist_m < 0.05 {
-                        self.underlay_calib_dist_m = 10.0;
+                    let target_uid = self
+                        .selected_underlay_uid
+                        .clone()
+                        .or_else(|| patch.underlays.first().map(|u| u.uid.clone()));
+                    if let Some(uid) = target_uid {
+                        let measured = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
+                        self.underlay_calib_dist_m = (measured * 100.0).round() / 100.0;
+                        if self.underlay_calib_dist_m < 0.05 {
+                            self.underlay_calib_dist_m = 10.0;
+                        }
+                        self.underlay_calib_dialog = Some((uid, p1, p2));
                     }
-                    self.underlay_calib_dialog = Some((p1, p2));
                 }
                 PlanAction::UnderlayAlignHorizontal { p1, p2 } => {
-                    if let Some(mut ul) = patch.underlay.clone() {
+                    let target = self
+                        .selected_underlay_uid
+                        .as_deref()
+                        .and_then(|id| patch.underlays.iter().find(|u| u.uid == id))
+                        .or_else(|| patch.underlays.first())
+                        .cloned();
+                    if let Some(mut ul) = target {
                         ul.rotation_deg = align_horizontal_from_two_points(&ul, p1, p2);
-                        self.set_underlay(Some(ul));
+                        self.upsert_underlay(ul);
                     }
                 }
                 PlanAction::UnderlaySetOrigin { point } => {
-                    if let Some(mut ul) = patch.underlay.clone() {
+                    let target = self
+                        .selected_underlay_uid
+                        .as_deref()
+                        .and_then(|id| patch.underlays.iter().find(|u| u.uid == id))
+                        .or_else(|| patch.underlays.first())
+                        .cloned();
+                    if let Some(mut ul) = target {
                         ul.origin = shift_origin_to_world_zero(&ul, point);
-                        self.set_underlay(Some(ul));
+                        self.upsert_underlay(ul);
                     }
                 }
                 PlanAction::UnderlayMove { origin, commit } => {
-                    if let Some(mut ul) = patch.underlay.clone() {
+                    let target = self
+                        .selected_underlay_uid
+                        .as_deref()
+                        .and_then(|id| patch.underlays.iter().find(|u| u.uid == id))
+                        .or_else(|| patch.underlays.first())
+                        .cloned();
+                    if let Some(mut ul) = target {
                         ul.origin = origin;
                         if commit {
-                            self.set_underlay(Some(ul));
+                            self.upsert_underlay(ul);
                         } else {
-                            self.source.apply_underlay_local(Some(ul));
+                            self.source.apply_underlay_upsert_local(ul);
+                        }
+                    }
+                }
+                PlanAction::UnderlayExtractCrop { p1, p2 } => {
+                    let source_uid = self
+                        .selected_underlay_uid
+                        .clone()
+                        .or_else(|| patch.underlays.first().map(|u| u.uid.clone()));
+                    if let Some(src_uid) = source_uid {
+                        self.section_extract_dialog = Some(SectionExtractDialogState {
+                            source_uid: src_uid,
+                            p1,
+                            p2,
+                            name: "Coupe".to_string(),
+                            target_plane: viz_core::UnderlayPlane::Side,
+                            rotation_deg: 0.0,
+                            flip_x: false,
+                            elevation: 0.0,
+                        });
+                    }
+                }
+                PlanAction::UnderlayDetectShapeExample { p1, p2 } => {
+                    let top_ul = self
+                        .selected_underlay_uid
+                        .as_deref()
+                        .and_then(|id| patch.underlays.iter().find(|u| u.uid == id))
+                        .or_else(|| {
+                            patch
+                                .underlays
+                                .iter()
+                                .find(|u| u.visible && u.plane == viz_core::UnderlayPlane::Top)
+                        })
+                        .cloned();
+                    if let Some(ul) = top_ul {
+                        if let Some(dxf) = self.underlay_rt.dxf_plan_for(&ul.path) {
+                            let cands = crate::dwg_detect::detect_by_shape_example(
+                                &ul, dxf, p1, p2,
+                            );
+                            let tol_m = 0.25;
+                            let default_z = 6.5;
+                            let groups = crate::dwg_detect::reconstruct_3d_fixtures(
+                                cands,
+                                &patch,
+                                &self.underlay_rt,
+                                tol_m,
+                                default_z,
+                            );
+                            let count: usize = groups.iter().map(|g| g.fixtures.len()).sum();
+                            self.dwg_discovery_dialog =
+                                Some(crate::dwg_detect::DwgDiscoveryState {
+                                    top_underlay_uid: ul.uid,
+                                    tol_m,
+                                    default_z,
+                                    include_all_layers: false,
+                                    import_gel: true,
+                                    import_circuit: true,
+                                    target_layer: viz_core::LAYER_LIGHTING.to_string(),
+                                    groups,
+                                    status_msg: format!(
+                                        "Shape match found {count} candidate(s)"
+                                    ),
+                                });
                         }
                     }
                 }

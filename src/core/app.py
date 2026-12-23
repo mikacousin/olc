@@ -425,7 +425,7 @@ class CoreApplication(EventDispatcher):
                 focus_points=getattr(self.lightshow, "focus_points", ()),
                 annotations=getattr(self.lightshow, "annotations", ()),
                 plan_layers=getattr(self.lightshow, "plan_layers", ()),
-                plan_underlay=getattr(self.lightshow, "plan_underlay", None),
+                plan_underlays=getattr(self.lightshow, "plan_underlays", ()),
                 scene_objects=getattr(self.lightshow, "scene_objects", ()),
                 scene_assets=getattr(self.lightshow, "scene_assets", None),
             )

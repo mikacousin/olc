@@ -267,16 +267,24 @@ def _build_reference_snapshot() -> dict[str, object]:
         ),
     ]
     underlay = PlanUnderlay(
+        uid="ul_1",
+        name="Floorplan",
         path="/tmp/theatre.pdf",
         page=1,
         dpi=200,
+        plane="top",
+        elevation=0.0,
         origin=(0.5, -0.25),
         scale_x=0.01,
         scale_y=0.01,
         rotation_deg=2.5,
+        flip_x=False,
         invert=False,
         grayscale=True,
         hidden_dxf_layers=["GRID"],
+        visible=True,
+        visible_in_3d=True,
+        opacity_3d=0.55,
     )
     stage = StageConfig(
         width=14.0,
@@ -312,7 +320,7 @@ def _build_reference_snapshot() -> dict[str, object]:
         focus_points=[focus_pt],
         annotations=annotations,
         plan_layers=layers,
-        plan_underlay=underlay,
+        plan_underlays=[underlay],
     )
     return dict(json.loads(raw))
 
@@ -349,7 +357,7 @@ def test_golden_scenery_bin_matches_python_encoder() -> None:
 def test_golden_viz_commands_are_all_dispatched_by_olc() -> None:
     doc = json.loads((GOLDEN_DIR / "viz_commands.json").read_text("utf-8"))
     commands = doc["commands"]
-    assert len(commands) == 27
+    assert len(commands) == 28
 
     app = CoreApplication(settings=None)
     for payload in commands:

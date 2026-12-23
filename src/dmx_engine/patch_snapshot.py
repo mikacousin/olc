@@ -416,7 +416,7 @@ def build_snapshot(
     focus_points: Iterable[Any] = (),
     annotations: Iterable[Any] = (),
     plan_layers: Iterable[Any] = (),
-    plan_underlay: object = None,
+    plan_underlays: Iterable[Any] = (),
     scene_objects: Iterable[Any] = (),
     scene_assets: Mapping[str, Any] | None = None,
 ) -> bytes:
@@ -464,17 +464,20 @@ def build_snapshot(
     ]
     if layer_rows:
         payload["layers"] = layer_rows
-    if plan_underlay is not None:
-        to_dict = getattr(plan_underlay, "to_dict", None)
-        underlay_dict: dict[str, Any] | None = None
+    underlay_rows: list[dict[str, Any]] = []
+    for ul in plan_underlays:
+        to_dict = getattr(ul, "to_dict", None)
+        ul_dict: dict[str, Any] | None = None
         if callable(to_dict):
             raw_ul = to_dict()
             if isinstance(raw_ul, dict):
-                underlay_dict = dict(raw_ul)
-        elif isinstance(plan_underlay, dict):
-            underlay_dict = dict(plan_underlay)
-        if underlay_dict and underlay_dict.get("path"):
-            payload["underlay"] = underlay_dict
+                ul_dict = dict(raw_ul)
+        elif isinstance(ul, dict):
+            ul_dict = dict(ul)
+        if ul_dict and ul_dict.get("path"):
+            underlay_rows.append(ul_dict)
+    if underlay_rows:
+        payload["underlays"] = underlay_rows
     cat_rows = [_catalog_row(fdef) for fdef in catalog]
     if cat_rows:
         payload["catalog"] = cat_rows
@@ -561,7 +564,7 @@ class PatchSnapshotServer:
         focus_points: Iterable[Any] = (),
         annotations: Iterable[Any] = (),
         plan_layers: Iterable[Any] = (),
-        plan_underlay: object = None,
+        plan_underlays: Iterable[Any] = (),
         scene_objects: Iterable[Any] = (),
         scene_assets: Mapping[str, Any] | None = None,
     ) -> int:
@@ -592,7 +595,7 @@ class PatchSnapshotServer:
                 focus_points=focus_points,
                 annotations=annotations,
                 plan_layers=plan_layers,
-                plan_underlay=plan_underlay,
+                plan_underlays=plan_underlays,
                 scene_objects=scene_objects,
                 scene_assets=scene_assets,
             ),

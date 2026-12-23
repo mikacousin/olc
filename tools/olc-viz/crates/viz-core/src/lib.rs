@@ -2653,14 +2653,48 @@ fn default_underlay_scale() -> f32 {
     0.01
 }
 
-/// Calibrated 2D background underlay (PDF page, PNG or JPEG) rendered on the `underlay` layer.
+/// Spatial plane on which a 2D underlay is anchored in 2D projections and 3D space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnderlayPlane {
+    #[default]
+    Top,
+    Front,
+    Side,
+}
+
+impl UnderlayPlane {
+    pub const ALL: [Self; 3] = [Self::Top, Self::Front, Self::Side];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Top => "Top (X/Y)",
+            Self::Front => "Front (X/Z)",
+            Self::Side => "Side (Y/Z)",
+        }
+    }
+}
+
+fn default_opacity_3d() -> f32 {
+    0.55
+}
+
+/// Calibrated 2D background underlay (PDF page, PNG, JPEG, DXF, or DWG) rendered in 2D/3D.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanUnderlay {
+    #[serde(default)]
+    pub uid: String,
+    #[serde(default)]
+    pub name: String,
     pub path: String,
     #[serde(default = "default_underlay_page")]
     pub page: u32,
     #[serde(default = "default_underlay_dpi")]
     pub dpi: u32,
+    #[serde(default)]
+    pub plane: UnderlayPlane,
+    #[serde(default)]
+    pub elevation: f32,
     #[serde(default)]
     pub origin: [f32; 2],
     #[serde(default = "default_underlay_scale")]
@@ -2670,26 +2704,45 @@ pub struct PlanUnderlay {
     #[serde(default)]
     pub rotation_deg: f32,
     #[serde(default)]
+    pub flip_x: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<[f32; 4]>,
+    #[serde(default)]
     pub invert: bool,
     #[serde(default)]
     pub grayscale: bool,
     #[serde(default)]
     pub hidden_dxf_layers: Vec<String>,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    #[serde(default = "default_true")]
+    pub visible_in_3d: bool,
+    #[serde(default = "default_opacity_3d")]
+    pub opacity_3d: f32,
 }
 
 impl Default for PlanUnderlay {
     fn default() -> Self {
         Self {
+            uid: String::new(),
+            name: String::new(),
             path: String::new(),
             page: 1,
             dpi: 200,
+            plane: UnderlayPlane::Top,
+            elevation: 0.0,
             origin: [0.0, 0.0],
             scale_x: 0.01,
             scale_y: 0.01,
             rotation_deg: 0.0,
+            flip_x: false,
+            crop: None,
             invert: false,
             grayscale: false,
             hidden_dxf_layers: Vec::new(),
+            visible: true,
+            visible_in_3d: true,
+            opacity_3d: 0.55,
         }
     }
 }
@@ -2926,7 +2979,7 @@ pub struct Patch {
     #[serde(default)]
     pub layers: Vec<PlanLayer>,
     #[serde(default)]
-    pub underlay: Option<PlanUnderlay>,
+    pub underlays: Vec<PlanUnderlay>,
 }
 
 impl Patch {

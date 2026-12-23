@@ -1239,8 +1239,8 @@ def test_viz_plan_layers_upsert_delete_snapshot_and_olc_roundtrip() -> None:
     assert app.lightshow.plot_fixtures[0].layer == ""
 
 
-def test_viz_plan_underlay_set_snapshot_and_olc_roundtrip() -> None:
-    """Plan underlay sets/clears via ZMQ, serializes in snapshot, and round-trips."""
+def test_viz_plan_underlays_upsert_delete_snapshot_and_olc_roundtrip() -> None:
+    """Plan underlays upsert/delete via ZMQ, serialize in snapshot, and round-trip."""
     from olc.core.app import CoreApplication
     from olc.files.olc.writer import OlcWriter
     from olc.files.parsed_data import ParsedData
@@ -1248,54 +1248,88 @@ def test_viz_plan_underlay_set_snapshot_and_olc_roundtrip() -> None:
     app = CoreApplication(settings=None)
     res = app._handle_viz_command(  # noqa: SLF001
         {
-            "cmd": "underlay_set",
+            "cmd": "underlay_upsert",
             "underlay": {
+                "uid": "ul_plan",
+                "name": "Plan Sol",
                 "path": "/tmp/theatre_plan.pdf",
                 "page": 2,
                 "dpi": 300,
+                "plane": "top",
+                "elevation": 0.0,
                 "origin": [1.25, -0.75],
                 "scale_x": 0.008,
                 "scale_y": 0.0085,
                 "rotation_deg": -1.5,
+                "flip_x": False,
                 "invert": True,
                 "grayscale": True,
+                "visible": True,
+                "visible_in_3d": True,
+                "opacity_3d": 0.65,
                 "hidden_dxf_layers": ["COTES", "CARTOUCHE"],
             },
         }
     )
     assert isinstance(res, dict) and res["ok"] is True
-    assert app.lightshow.plan_underlay is not None
-    assert app.lightshow.plan_underlay.page == 2
-    assert app.lightshow.plan_underlay.rotation_deg == pytest.approx(-1.5)
-    assert app.lightshow.plan_underlay.hidden_dxf_layers == ["COTES", "CARTOUCHE"]
+    res2 = app._handle_viz_command(  # noqa: SLF001
+        {
+            "cmd": "underlay_upsert",
+            "underlay": {
+                "uid": "ul_sec",
+                "name": "Coupe",
+                "path": "/tmp/theatre_plan.dwg",
+                "plane": "side",
+                "elevation": 2.5,
+                "flip_x": True,
+                "crop": [-10.0, 0.0, 10.0, 12.0],
+                "visible_in_3d": True,
+                "opacity_3d": 0.45,
+            },
+        }
+    )
+    assert isinstance(res2, dict) and res2["ok"] is True
+    assert len(app.lightshow.plan_underlays) == 2
+    assert app.lightshow.plan_underlays[0].page == 2
+    assert app.lightshow.plan_underlays[0].rotation_deg == pytest.approx(-1.5)
+    assert app.lightshow.plan_underlays[0].hidden_dxf_layers == ["COTES", "CARTOUCHE"]
+    assert app.lightshow.plan_underlays[1].plane == "side"
+    assert app.lightshow.plan_underlays[1].crop == (-10.0, 0.0, 10.0, 12.0)
 
     snap = json.loads(
         build_snapshot(
             [],
             version=3,
-            plan_underlay=app.lightshow.plan_underlay,
+            plan_underlays=app.lightshow.plan_underlays,
         )
     )
-    assert snap["underlay"]["path"] == "/tmp/theatre_plan.pdf"
-    assert snap["underlay"]["dpi"] == 300
-    assert snap["underlay"]["hidden_dxf_layers"] == ["COTES", "CARTOUCHE"]
+    assert len(snap["underlays"]) == 2
+    assert snap["underlays"][0]["path"] == "/tmp/theatre_plan.pdf"
+    assert snap["underlays"][0]["dpi"] == 300
+    assert snap["underlays"][0]["hidden_dxf_layers"] == ["COTES", "CARTOUCHE"]
+    assert snap["underlays"][1]["plane"] == "side"
+    assert snap["underlays"][1]["flip_x"] is True
 
     writer = OlcWriter(None, app.lightshow)
     writer.export()
     raw = writer.data
-    assert raw["plan_underlay"]["path"] == "/tmp/theatre_plan.pdf"
+    assert len(raw["plan_underlays"]) == 2
+    assert raw["plan_underlays"][0]["path"] == "/tmp/theatre_plan.pdf"
 
     app2 = CoreApplication(settings=None)
     pd = ParsedData(app2.lightshow)
-    pd.data["plan_underlay"] = raw["plan_underlay"]
-    pd.import_plan_underlay()
-    assert app2.lightshow.plan_underlay is not None
-    assert app2.lightshow.plan_underlay.scale_y == pytest.approx(0.0085)
-    assert app2.lightshow.plan_underlay.hidden_dxf_layers == ["COTES", "CARTOUCHE"]
+    pd.data["plan_underlays"] = raw["plan_underlays"]
+    pd.import_plan_underlays()
+    assert len(app2.lightshow.plan_underlays) == 2
+    assert app2.lightshow.plan_underlays[0].scale_y == pytest.approx(0.0085)
+    assert app2.lightshow.plan_underlays[0].hidden_dxf_layers == ["COTES", "CARTOUCHE"]
+    assert app2.lightshow.plan_underlays[1].elevation == pytest.approx(2.5)
+    assert app2.lightshow.plan_underlays[1].crop == (-10.0, 0.0, 10.0, 12.0)
 
-    r_clr = app._handle_viz_command({"cmd": "underlay_set", "underlay": None})  # noqa: SLF001
-    assert isinstance(r_clr, dict) and r_clr["ok"] is True
-    assert app.lightshow.plan_underlay is None
+    r_del = app._handle_viz_command({"cmd": "underlay_delete", "uid": "ul_plan"})  # noqa: SLF001
+    assert isinstance(r_del, dict) and r_del["ok"] is True
+    assert len(app.lightshow.plan_underlays) == 1
+    assert app.lightshow.plan_underlays[0].uid == "ul_sec"
 
 
 def test_viz_drapery_crud_layer_snapshot_and_olc_roundtrip() -> None:

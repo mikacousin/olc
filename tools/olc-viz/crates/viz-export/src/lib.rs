@@ -204,6 +204,8 @@ pub struct ExportOptions {
     pub gel_cut_list: GelCutListMode,
     /// Optional GDTF 3D models keyed by `fixture.gdtf` for real-scale 2D footprints.
     pub gdtf_models: HashMap<String, Arc<FixtureModel3D>>,
+    /// Optional vector underlay segments `(projection, world_a, world_b, hex_color)` in meters.
+    pub underlay_lines: Vec<(PlanProjection, [f32; 2], [f32; 2], String)>,
 }
 
 impl Default for ExportOptions {
@@ -226,6 +228,7 @@ impl Default for ExportOptions {
             show_summary: true,
             gel_cut_list: GelCutListMode::Auto,
             gdtf_models: HashMap::new(),
+            underlay_lines: Vec::new(),
         }
     }
 }
@@ -1276,6 +1279,20 @@ fn draw_plan_sheet<C: VectorCanvas>(
         }
     }
     canvas.end_layer();
+
+    // 2b. Vector underlay segments (DWG/DXF) matching current projection
+    if !opts.underlay_lines.is_empty() && layer_is_printable(viz_core::LAYER_UNDERLAY) {
+        canvas.begin_layer("layer-underlay");
+        for (proj, a, b, hex) in &opts.underlay_lines {
+            if *proj != opts.projection {
+                continue;
+            }
+            let (x0, y0) = to_mm(*a);
+            let (x1, y1) = to_mm(*b);
+            canvas.line(x0, y0, x1, y1, hex.as_str(), 0.12, false);
+        }
+        canvas.end_layer();
+    }
 
     // 3. Stage outline
     canvas.begin_layer("layer-stage");
@@ -3115,7 +3132,7 @@ mod tests {
             focus_points: Vec::new(),
             annotations: Vec::new(),
             layers: Vec::new(),
-            underlay: None,
+            underlays: Vec::new(),
             fixtures: vec![
                 Fixture {
                     id: "1".into(),

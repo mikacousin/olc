@@ -422,7 +422,8 @@ class VizCommandHandler:
             "annotation_delete": "annotation.delete",
             "layer_upsert": "layer.upsert",
             "layer_delete": "layer.delete",
-            "underlay_set": "underlay.set",
+            "underlay_upsert": "underlay.upsert",
+            "underlay_delete": "underlay.delete",
         }
         action_name = viz_plot_actions.get(cmd)
         if action_name is not None:
@@ -1000,31 +1001,44 @@ class VizCommandHandler:
         self.app.publish_patch()
         return {"ok": True}
 
-    def _viz_underlay_set(
+    def _viz_underlay_upsert(
         self, payload: dict[str, typing.Any]
     ) -> dict[str, typing.Any]:
-        """Set or clear the calibrated 2D background underlay."""
+        """Create or update a calibrated 2D/3D plan underlay."""
         from olc.show.lightshow import (  # pylint: disable=import-outside-toplevel
             PlanUnderlay,
         )
 
         raw = payload.get("underlay")
-        if raw is None:
-            self.app.lightshow.plan_underlay = None
-        elif isinstance(raw, dict) and str(raw.get("path") or "").strip():
-            self.app.lightshow.plan_underlay = PlanUnderlay.from_dict(raw)
+        if not isinstance(raw, dict) or not str(raw.get("path") or "").strip():
+            return {"ok": False, "error": "Invalid underlay payload or missing path"}
+        ul = PlanUnderlay.from_dict(raw)
+        underlays = self.app.lightshow.plan_underlays
+        for idx, existing in enumerate(underlays):
+            if existing.uid == ul.uid:
+                underlays[idx] = ul
+                break
         else:
-            self.app.lightshow.plan_underlay = None
+            underlays.append(ul)
         self.app.lightshow.set_modified()
         self.app.publish_patch()
-        return {
-            "ok": True,
-            "underlay": (
-                self.app.lightshow.plan_underlay.to_dict()
-                if self.app.lightshow.plan_underlay is not None
-                else None
-            ),
-        }
+        return {"ok": True, "uid": ul.uid, "underlay": ul.to_dict()}
+
+    def _viz_underlay_delete(
+        self, payload: dict[str, typing.Any]
+    ) -> dict[str, typing.Any]:
+        """Delete a plan underlay by uid."""
+        uid = str(payload.get("uid") or "").strip()
+        if not uid:
+            return {"ok": False, "error": "Missing underlay uid"}
+        underlays = self.app.lightshow.plan_underlays
+        idx = next((i for i, item in enumerate(underlays) if item.uid == uid), None)
+        if idx is None:
+            return {"ok": False, "error": f"Unknown underlay: {uid}"}
+        underlays.pop(idx)
+        self.app.lightshow.set_modified()
+        self.app.publish_patch()
+        return {"ok": True, "uid": uid}
 
     def _viz_import_mvr(self, payload: dict[str, typing.Any]) -> dict[str, typing.Any]:
         """Import an `.mvr` archive (fixtures, GDTF, layers, focus) into the show."""

@@ -63,7 +63,7 @@ class OlcWriter(WriteFile):
         self._focus_points()
         self._annotations()
         self._plan_layers()
-        self._plan_underlay()
+        self._plan_underlays()
         self._curves()
         self._fixture_definitions()
         self._gobo_library()
@@ -156,10 +156,13 @@ class OlcWriter(WriteFile):
         if layers:
             self.data["plan_layers"] = [layer.to_dict() for layer in layers]
 
-    def _plan_underlay(self) -> None:
-        underlay = getattr(self.lightshow, "plan_underlay", None)
-        if underlay is not None and getattr(underlay, "path", ""):
-            self.data["plan_underlay"] = underlay.to_dict()
+    def _plan_underlays(self) -> None:
+        underlays = getattr(self.lightshow, "plan_underlays", None)
+        if not underlays:
+            return
+        rows = [u.to_dict() for u in underlays if getattr(u, "path", "")]
+        if rows:
+            self.data["plan_underlays"] = rows
 
     def _fixture_definitions(self) -> None:
         if not hasattr(self.lightshow, "fixture_library"):

@@ -703,34 +703,62 @@ def default_plan_layers() -> list[PlanLayer]:
     ]
 
 
+VALID_UNDERLAY_PLANES: tuple[str, ...] = ("top", "front", "side")
+
+
 @dataclass
 class PlanUnderlay:
-    """Calibrated 2D background underlay (PDF, PNG or JPEG)."""
+    """Calibrated 2D background underlay (PDF, PNG, JPEG, DXF, or DWG)."""
 
+    uid: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+    name: str = ""
     path: str = ""
     page: int = 1
     dpi: int = 200
+    plane: str = "top"
+    elevation: float = 0.0
     origin: tuple[float, float] = (0.0, 0.0)
     scale_x: float = 0.01
     scale_y: float = 0.01
     rotation_deg: float = 0.0
+    flip_x: bool = False
+    crop: tuple[float, float, float, float] | None = None
     invert: bool = False
     grayscale: bool = False
     hidden_dxf_layers: list[str] = field(default_factory=list)
+    visible: bool = True
+    visible_in_3d: bool = True
+    opacity_3d: float = 0.55
 
     def to_dict(self) -> dict[str, typing.Any]:
         """Serialize plan underlay to a JSON-compatible dictionary."""
+        plane = self.plane if self.plane in VALID_UNDERLAY_PLANES else "top"
         out: dict[str, typing.Any] = {
+            "uid": str(self.uid or uuid.uuid4().hex[:8]),
+            "name": str(self.name),
             "path": str(self.path),
             "page": max(1, int(self.page)),
             "dpi": max(72, min(600, int(self.dpi))),
+            "plane": plane,
+            "elevation": float(self.elevation),
             "origin": [float(self.origin[0]), float(self.origin[1])],
             "scale_x": max(1e-6, float(self.scale_x)),
             "scale_y": max(1e-6, float(self.scale_y)),
             "rotation_deg": max(-180.0, min(180.0, float(self.rotation_deg))),
+            "flip_x": bool(self.flip_x),
             "invert": bool(self.invert),
             "grayscale": bool(self.grayscale),
+            "visible": bool(self.visible),
+            "visible_in_3d": bool(self.visible_in_3d),
+            "opacity_3d": max(0.05, min(1.0, float(self.opacity_3d))),
         }
+        if self.crop is not None and len(self.crop) == 4:
+            out["crop"] = [
+                float(self.crop[0]),
+                float(self.crop[1]),
+                float(self.crop[2]),
+                float(self.crop[3]),
+            ]
         if self.hidden_dxf_layers:
             out["hidden_dxf_layers"] = [str(name) for name in self.hidden_dxf_layers]
         return out
@@ -749,17 +777,37 @@ class PlanUnderlay:
             if isinstance(raw_hidden, list)
             else []
         )
+        raw_plane = str(data.get("plane", "top")).strip().lower()
+        plane = raw_plane if raw_plane in VALID_UNDERLAY_PLANES else "top"
+        raw_crop = data.get("crop")
+        crop: tuple[float, float, float, float] | None = None
+        if isinstance(raw_crop, (list, tuple)) and len(raw_crop) == 4:
+            crop = (
+                float(raw_crop[0]),
+                float(raw_crop[1]),
+                float(raw_crop[2]),
+                float(raw_crop[3]),
+            )
         return cls(
+            uid=str(data.get("uid") or uuid.uuid4().hex[:8]),
+            name=str(data.get("name", "")),
             path=str(data.get("path", "")),
             page=max(1, int(data.get("page", 1))),
             dpi=max(72, min(600, int(data.get("dpi", 200)))),
+            plane=plane,
+            elevation=float(data.get("elevation", 0.0)),
             origin=origin,
             scale_x=max(1e-6, float(data.get("scale_x", 0.01))),
             scale_y=max(1e-6, float(data.get("scale_y", 0.01))),
             rotation_deg=max(-180.0, min(180.0, float(data.get("rotation_deg", 0.0)))),
+            flip_x=bool(data.get("flip_x", False)),
+            crop=crop,
             invert=bool(data.get("invert", False)),
             grayscale=bool(data.get("grayscale", False)),
             hidden_dxf_layers=hidden,
+            visible=bool(data.get("visible", True)),
+            visible_in_3d=bool(data.get("visible_in_3d", True)),
+            opacity_3d=max(0.05, min(1.0, float(data.get("opacity_3d", 0.55)))),
         )
 
 
@@ -807,7 +855,7 @@ class LightShow(ShowFile):
     focus_points: list[FocusPoint]
     annotations: list[PlanAnnotation]
     plan_layers: list[PlanLayer]
-    plan_underlay: PlanUnderlay | None
+    plan_underlays: list[PlanUnderlay]
     title: str
     home_preset: float | None
 
@@ -825,7 +873,7 @@ class LightShow(ShowFile):
         self.focus_points = []
         self.annotations = []
         self.plan_layers = []
-        self.plan_underlay = None
+        self.plan_underlays = []
         self.title = ""
         self.home_preset = None
         lightshow_type = typing.cast("olc.show.lightshow.LightShow", self)
@@ -932,7 +980,7 @@ class LightShow(ShowFile):
         self.focus_points = []
         self.annotations = []
         self.plan_layers = []
-        self.plan_underlay = None
+        self.plan_underlays = []
         self.fixture_library = populate_builtin_library()
         self.gobo_library.clear()
         del self.main_playback.steps[1:]

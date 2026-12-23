@@ -61,9 +61,10 @@ def _capture_scopes(show: LightShow, scopes: tuple[str, ...]) -> dict[str, typin
         snap["plan_layers"] = [
             layer.to_dict() for layer in getattr(show, "plan_layers", ())
         ]
-    if "plan_underlay" in scopes:
-        underlay = getattr(show, "plan_underlay", None)
-        snap["plan_underlay"] = underlay.to_dict() if underlay is not None else None
+    if "plan_underlays" in scopes:
+        snap["plan_underlays"] = [
+            ul.to_dict() for ul in getattr(show, "plan_underlays", ())
+        ]
     if "device_3d" in scopes:
         dev_snap: dict[int, dict[str, typing.Any]] = {}
         for dev_id, dev in show.patch.devices.items():
@@ -93,9 +94,10 @@ def _restore_scopes(show: LightShow, snap: dict[str, typing.Any]) -> None:
         show.annotations = [PlanAnnotation.from_dict(d) for d in snap["annotations"]]
     if "plan_layers" in snap:
         show.plan_layers = [PlanLayer.from_dict(d) for d in snap["plan_layers"]]
-    if "plan_underlay" in snap:
-        raw = snap["plan_underlay"]
-        show.plan_underlay = PlanUnderlay.from_dict(raw) if raw is not None else None
+    if "plan_underlays" in snap:
+        show.plan_underlays = [
+            PlanUnderlay.from_dict(d) for d in snap["plan_underlays"]
+        ]
     if "device_3d" in snap:
         for dev_id, fields in snap["device_3d"].items():
             dev = show.patch.devices.get(dev_id)
@@ -397,12 +399,20 @@ class LayerDeleteAction(_PlotSnapshotAction):
     emits_patch_changed = True
 
 
-class UnderlaySetAction(_PlotSnapshotAction):
-    """Set or clear the 2D background underlay."""
+class UnderlayUpsertAction(_PlotSnapshotAction):
+    """Create or update a 2D/3D plan underlay."""
 
-    name = "underlay.set"
-    scopes = ("plan_underlay",)
-    handler_name = "_viz_underlay_set"
+    name = "underlay.upsert"
+    scopes = ("plan_underlays",)
+    handler_name = "_viz_underlay_upsert"
+
+
+class UnderlayDeleteAction(_PlotSnapshotAction):
+    """Delete a plan underlay by uid."""
+
+    name = "underlay.delete"
+    scopes = ("plan_underlays",)
+    handler_name = "_viz_underlay_delete"
 
 
 PLOT_ACTION_CLASSES: tuple[type[_PlotSnapshotAction], ...] = (
@@ -426,5 +436,6 @@ PLOT_ACTION_CLASSES: tuple[type[_PlotSnapshotAction], ...] = (
     AnnotationDeleteAction,
     LayerUpsertAction,
     LayerDeleteAction,
-    UnderlaySetAction,
+    UnderlayUpsertAction,
+    UnderlayDeleteAction,
 )

@@ -306,24 +306,36 @@
       "id": "custom_lx"
     },
     {
-      "cmd": "underlay_set",
+      "cmd": "underlay_upsert",
       "underlay": {
         "dpi": 200,
+        "elevation": 0.0,
+        "flip_x": false,
         "grayscale": true,
         "hidden_dxf_layers": [
           "GRID"
         ],
         "invert": false,
+        "name": "Floorplan",
+        "opacity_3d": 0.55,
         "origin": [
           0.5,
           -0.25
         ],
         "page": 1,
         "path": "/tmp/theatre.pdf",
+        "plane": "top",
         "rotation_deg": 2.5,
         "scale_x": 0.01,
-        "scale_y": 0.01
+        "scale_y": 0.01,
+        "uid": "ul_1",
+        "visible": true,
+        "visible_in_3d": true
       }
+    },
+    {
+      "cmd": "underlay_delete",
+      "uid": "ul_1"
     },
     {
       "cmd": "undo"

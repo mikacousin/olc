@@ -361,9 +361,13 @@ pub enum VizCommand {
     LayerDelete {
         id: String,
     },
-    /// Set or clear the calibrated 2D background underlay (PDF/PNG/JPG/DXF/DWG).
-    UnderlaySet {
-        underlay: Option<viz_core::PlanUnderlay>,
+    /// Create or update a calibrated 2D/3D background underlay.
+    UnderlayUpsert {
+        underlay: viz_core::PlanUnderlay,
+    },
+    /// Delete a background underlay by uid.
+    UnderlayDelete {
+        uid: String,
     },
     /// Update properties of a plot-only fixture without touching OLC's patch.
     PlotUpdate {
@@ -819,11 +823,24 @@ impl SharedState {
         }
     }
 
-    /// Optimistically update or clear the 2D background underlay locally.
-    pub fn apply_underlay_local(&self, underlay: Option<viz_core::PlanUnderlay>) {
+    /// Optimistically create or update a 2D/3D background underlay locally.
+    pub fn apply_underlay_upsert_local(&self, underlay: viz_core::PlanUnderlay) {
         if let Ok(mut s) = self.0.write() {
             let mut next = (*s.patch).clone();
-            next.underlay = underlay;
+            if let Some(existing) = next.underlays.iter_mut().find(|u| u.uid == underlay.uid) {
+                *existing = underlay;
+            } else {
+                next.underlays.push(underlay);
+            }
+            s.patch = Arc::new(next);
+        }
+    }
+
+    /// Optimistically delete a background underlay locally by uid.
+    pub fn apply_underlay_delete_local(&self, uid: &str) {
+        if let Ok(mut s) = self.0.write() {
+            let mut next = (*s.patch).clone();
+            next.underlays.retain(|u| u.uid != uid);
             s.patch = Arc::new(next);
         }
     }
@@ -1375,7 +1392,7 @@ impl SharedState {
             focus_points: Vec::new(),
             annotations: Vec::new(),
             layers: Vec::new(),
-            underlay: None,
+            underlays: Vec::new(),
             fixtures: vec![
                 Fixture {
                     id: "demo:1".into(),
@@ -1769,7 +1786,7 @@ pub mod zmq {
         #[serde(default)]
         layers: Vec<viz_core::PlanLayer>,
         #[serde(default)]
-        underlay: Option<viz_core::PlanUnderlay>,
+        underlays: Vec<viz_core::PlanUnderlay>,
     }
 
     #[derive(Debug, Deserialize)]
@@ -2050,7 +2067,7 @@ pub mod zmq {
             focus_points: wire.focus_points,
             annotations: wire.annotations,
             layers: wire.layers,
-            underlay: wire.underlay,
+            underlays: wire.underlays,
         })
     }
 
@@ -2670,7 +2687,8 @@ pub mod zmq {
                                     | VizCommand::AnnotationDelete { .. }
                                     | VizCommand::LayerUpsert { .. }
                                     | VizCommand::LayerDelete { .. }
-                                    | VizCommand::UnderlaySet { .. }
+                                    | VizCommand::UnderlayUpsert { .. }
+                                    | VizCommand::UnderlayDelete { .. }
                                     | VizCommand::CreateSceneObject { .. }
                                     | VizCommand::UpdateSceneObject { .. }
                                     | VizCommand::DeleteSceneObject { .. }
@@ -3155,24 +3173,39 @@ pub mod zmq {
             assert!(upsert.contains("\"cmd\":\"layer_upsert\""));
             assert!(upsert.contains("\"visibility\":\"gray\""));
 
-            let ul = serde_json::to_string(&VizCommand::UnderlaySet {
-                underlay: Some(viz_core::PlanUnderlay {
+            let ul = serde_json::to_string(&VizCommand::UnderlayUpsert {
+                underlay: viz_core::PlanUnderlay {
+                    uid: "ul_1".into(),
+                    name: "Floorplan".into(),
                     path: "/tmp/theatre.pdf".into(),
                     page: 2,
                     dpi: 200,
+                    plane: viz_core::UnderlayPlane::Top,
+                    elevation: 0.0,
                     origin: [1.5, -0.5],
                     scale_x: 0.008,
                     scale_y: 0.008,
                     rotation_deg: -1.5,
+                    flip_x: false,
+                    crop: None,
                     invert: true,
                     grayscale: true,
                     hidden_dxf_layers: vec!["COTES".into()],
-                }),
+                    visible: true,
+                    visible_in_3d: true,
+                    opacity_3d: 0.55,
+                },
             })
-            .expect("serialize UnderlaySet");
-            assert!(ul.contains("\"cmd\":\"underlay_set\""));
+            .expect("serialize UnderlayUpsert");
+            assert!(ul.contains("\"cmd\":\"underlay_upsert\""));
             assert!(ul.contains("\"page\":2"));
             assert!(ul.contains("\"COTES\""));
+
+            let ul_del = serde_json::to_string(&VizCommand::UnderlayDelete {
+                uid: "ul_1".into(),
+            })
+            .expect("serialize UnderlayDelete");
+            assert!(ul_del.contains("\"cmd\":\"underlay_delete\""));
         }
 
         #[test]

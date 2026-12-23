@@ -235,20 +235,26 @@ def test_pipe_drapery_focus_annotation_layer_underlay_undo_redo() -> None:
     assert dev.layer == "custom_lx"
     assert any(lay.id == "custom_lx" for lay in ls.plan_layers)
 
-    # 6. Underlay set + clear -> undo restores underlay
+    # 6. Underlay upsert + delete -> undo restores underlay
     assert _cmd(
         app,
         {
-            "cmd": "underlay_set",
-            "underlay": {"path": "/tmp/stage.pdf", "width_m": 12.0, "height_m": 10.0},
+            "cmd": "underlay_upsert",
+            "underlay": {
+                "uid": "ul_1",
+                "name": "Stage Plan",
+                "path": "/tmp/stage.pdf",
+                "plane": "top",
+                "elevation": 0.0,
+            },
         },
     )["ok"]
-    assert ls.plan_underlay is not None
-    assert _cmd(app, {"cmd": "underlay_set", "underlay": None})["ok"]
-    assert ls.plan_underlay is None
+    assert len(ls.plan_underlays) == 1
+    assert _cmd(app, {"cmd": "underlay_delete", "uid": "ul_1"})["ok"]
+    assert len(ls.plan_underlays) == 0
     app.history.undo()
-    assert ls.plan_underlay is not None
-    assert ls.plan_underlay.path == "/tmp/stage.pdf"
+    assert len(ls.plan_underlays) == 1
+    assert ls.plan_underlays[0].path == "/tmp/stage.pdf"
 
 
 def test_failed_viz_command_is_not_pushed_to_history() -> None:

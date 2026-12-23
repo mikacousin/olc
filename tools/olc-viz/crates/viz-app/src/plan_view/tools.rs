@@ -22,9 +22,10 @@ pub fn show_plan_2d(
     selected_focus_point: Option<&str>,
     selected_annotation: Option<&str>,
     selected_scene_object: Option<&str>,
-    underlay_tex: Option<(egui::TextureId, [u32; 2])>,
-    underlay_dxf: Option<&crate::dxf_loader::LoadedDxfPlan>,
-    dxf_gpu_cache: Option<(u64, Arc<Vec<viz_render::PlanLineVertex>>)>,
+    selected_underlay_uid: Option<&str>,
+    underlay_rt: &crate::underlay::UnderlayRuntime,
+    underlay_draws: &[PlanUnderlayDrawItem],
+    dwg_preview: &[crate::dwg_detect::DetectedFixture3D],
     selected_fixtures: &mut Vec<String>,
     fit_requested: &mut bool,
 ) -> Option<PlanAction> {
@@ -77,23 +78,38 @@ pub fn show_plan_2d(
     let multi_mod = shift_held || cmd_held;
     let mut action: Option<PlanAction> = None;
 
-    // Resolve DXF/DWG vector object snap (Top view only, bypassed while Alt is held)
+    // Resolve DXF/DWG vector object snap across all visible underlays in current projection (bypassed while Alt is held)
     let query_osnap = |cam: &PlanCamera, screen_pos: egui::Pos2| -> Option<crate::osnap::OsnapHit> {
-        if alt_held || proj != PlanProjection::Top {
+        if alt_held {
             return None;
         }
-        let (Some(dxf), Some(ul)) = (underlay_dxf, patch.underlay.as_ref()) else {
-            return None;
+        let mut best_hit: Option<(f32, crate::osnap::OsnapHit)> = None;
+        let mut consider = |hit: crate::osnap::OsnapHit| {
+            let d2 = (cam.world_to_screen(hit.world, rect) - screen_pos).length_sq();
+            if best_hit.as_ref().is_none_or(|(bd2, _)| d2 < *bd2) {
+                best_hit = Some((d2, hit));
+            }
         };
-        crate::osnap::find_dxf_osnap(
-            screen_pos,
-            dxf,
-            ul,
-            cam,
-            rect,
-            settings.osnap,
-            crate::osnap::DEFAULT_OSNAP_RADIUS_PX,
-        )
+        for ul in &patch.underlays {
+            if !ul.visible || !plane_matches_proj(ul.plane, proj) {
+                continue;
+            }
+            let Some(dxf) = underlay_rt.dxf_plan_for(&ul.path) else {
+                continue;
+            };
+            if let Some(hit) = crate::osnap::find_dxf_osnap(
+                screen_pos,
+                dxf,
+                ul,
+                cam,
+                rect,
+                settings.osnap,
+                crate::osnap::DEFAULT_OSNAP_RADIUS_PX,
+            ) {
+                consider(hit);
+            }
+        }
+        best_hit.map(|(_, hit)| hit)
     };
     let grid_origin = proj_user_origin(proj, patch.stage.user_origin);
     let resolve_point = |cam: &PlanCamera, screen_pos: egui::Pos2| -> [f32; 2] {
@@ -481,6 +497,15 @@ pub fn show_plan_2d(
             }
         }
     } else if let Some(calib) = state.underlay_calib {
+        let active_ul = selected_underlay_uid
+            .and_then(|uid| patch.underlays.iter().find(|u| u.uid == uid))
+            .or_else(|| {
+                patch
+                    .underlays
+                    .iter()
+                    .find(|u| u.visible && plane_matches_proj(u.plane, proj))
+            })
+            .or_else(|| patch.underlays.first());
         if response.clicked_by(egui::PointerButton::Secondary) {
             state.underlay_calib = None;
         } else if let UnderlayCalibMode::Move {
@@ -494,11 +519,7 @@ pub fn show_plan_2d(
                     let grab = query_osnap(camera, pos)
                         .map(|h| h.world)
                         .unwrap_or_else(|| camera.screen_to_world(pos, rect));
-                    let orig = patch
-                        .underlay
-                        .as_ref()
-                        .map(|u| u.origin)
-                        .unwrap_or([0.0, 0.0]);
+                    let orig = active_ul.map(|u| u.origin).unwrap_or([0.0, 0.0]);
                     state.underlay_calib = Some(UnderlayCalibMode::Move {
                         grab_world: Some(grab),
                         start_origin: orig,
@@ -539,7 +560,7 @@ pub fn show_plan_2d(
                     });
                 }
             } else if response.drag_stopped_by(egui::PointerButton::Primary) {
-                if let Some(ul) = patch.underlay.as_ref() {
+                if let Some(ul) = active_ul {
                     action = Some(PlanAction::UnderlayMove {
                         origin: ul.origin,
                         commit: true,
@@ -551,6 +572,83 @@ pub fn show_plan_2d(
                     snap_x: None,
                     snap_y: None,
                 });
+            }
+        } else if let UnderlayCalibMode::ExtractSectionCrop { p1 } = calib {
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let pt = query_osnap(camera, pos)
+                        .map(|h| h.world)
+                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                    state.underlay_calib =
+                        Some(UnderlayCalibMode::ExtractSectionCrop { p1: Some(pt) });
+                }
+            } else if response.drag_stopped_by(egui::PointerButton::Primary) {
+                if let (Some(a), Some(pos)) = (p1, response.interact_pointer_pos()) {
+                    let b = query_osnap(camera, pos)
+                        .map(|h| h.world)
+                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                    state.underlay_calib = None;
+                    if (b[0] - a[0]).abs() > 0.05 && (b[1] - a[1]).abs() > 0.05 {
+                        action = Some(PlanAction::UnderlayExtractCrop { p1: a, p2: b });
+                    }
+                }
+            } else if response.clicked_by(egui::PointerButton::Primary) {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let pt = query_osnap(camera, pos)
+                        .map(|h| h.world)
+                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                    match p1 {
+                        None => {
+                            state.underlay_calib =
+                                Some(UnderlayCalibMode::ExtractSectionCrop { p1: Some(pt) });
+                        }
+                        Some(a) => {
+                            state.underlay_calib = None;
+                            if (pt[0] - a[0]).abs() > 0.05 && (pt[1] - a[1]).abs() > 0.05 {
+                                action = Some(PlanAction::UnderlayExtractCrop { p1: a, p2: pt });
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let UnderlayCalibMode::SelectFixtureExample { p1 } = calib {
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let pt = query_osnap(camera, pos)
+                        .map(|h| h.world)
+                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                    state.underlay_calib =
+                        Some(UnderlayCalibMode::SelectFixtureExample { p1: Some(pt) });
+                }
+            } else if response.drag_stopped_by(egui::PointerButton::Primary) {
+                if let (Some(a), Some(pos)) = (p1, response.interact_pointer_pos()) {
+                    let b = query_osnap(camera, pos)
+                        .map(|h| h.world)
+                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                    state.underlay_calib = None;
+                    if (b[0] - a[0]).abs() > 0.05 && (b[1] - a[1]).abs() > 0.05 {
+                        action = Some(PlanAction::UnderlayDetectShapeExample { p1: a, p2: b });
+                    }
+                }
+            } else if response.clicked_by(egui::PointerButton::Primary) {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let pt = query_osnap(camera, pos)
+                        .map(|h| h.world)
+                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                    match p1 {
+                        None => {
+                            state.underlay_calib =
+                                Some(UnderlayCalibMode::SelectFixtureExample { p1: Some(pt) });
+                        }
+                        Some(a) => {
+                            state.underlay_calib = None;
+                            if (pt[0] - a[0]).abs() > 0.05 && (pt[1] - a[1]).abs() > 0.05 {
+                                action =
+                                    Some(PlanAction::UnderlayDetectShapeExample { p1: a, p2: pt });
+                            }
+                        }
+                    }
+                }
             }
         } else if response.clicked_by(egui::PointerButton::Primary) {
             if let Some(pos) = response.interact_pointer_pos() {
@@ -578,7 +676,9 @@ pub fn show_plan_2d(
                         state.underlay_calib = None;
                         action = Some(PlanAction::UnderlayAlignHorizontal { p1, p2: pt });
                     }
-                    UnderlayCalibMode::Move { .. } => {}
+                    UnderlayCalibMode::Move { .. }
+                    | UnderlayCalibMode::ExtractSectionCrop { .. }
+                    | UnderlayCalibMode::SelectFixtureExample { .. } => {}
                 }
             }
         }
@@ -1932,8 +2032,9 @@ pub fn show_plan_2d(
         selected_focus_point,
         selected_annotation,
         selected_scene_object,
-        underlay_tex,
-        dxf_gpu_cache,
+        selected_underlay_uid,
+        underlay_draws,
+        dwg_preview,
         selected_fixtures,
         proj,
         proj_str,

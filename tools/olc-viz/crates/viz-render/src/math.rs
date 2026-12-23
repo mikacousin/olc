@@ -1,6 +1,6 @@
 //! 3D math utilities (Z-up frame in meters, column-major matrices for WGSL).
 
-use viz_core::Orientation;
+use viz_core::{Orientation, PlanUnderlay, UnderlayPlane};
 
 pub type Mat4 = [[f32; 4]; 4];
 
@@ -254,6 +254,56 @@ pub fn spot_light_view_proj(
     mat4_mul(proj, view)
 }
 
+/// Build a column-major 4x4 world transform and plane normal for a 2D `PlanUnderlay` in 3D space.
+///
+/// Maps local 2D coordinates `(x, y)` through `flip_x`, `(scale_x, scale_y)`, `rotation_deg`,
+/// and `origin`, then embeds the resulting `(u, v)` onto `Top` (XY @ Z), `Front` (XZ @ Y),
+/// or `Side` (YZ @ X).
+pub fn underlay_model_matrix(ul: &PlanUnderlay) -> (Mat4, [f32; 3]) {
+    let sx = if ul.flip_x {
+        -ul.scale_x.max(1e-6)
+    } else {
+        ul.scale_x.max(1e-6)
+    };
+    let sy = ul.scale_y.max(1e-6);
+    let (s, c) = ul.rotation_deg.to_radians().sin_cos();
+    let a = sx * c;
+    let b = -sy * s;
+    let tx = ul.origin[0];
+    let d = sx * s;
+    let e = sy * c;
+    let ty = ul.origin[1];
+    match ul.plane {
+        UnderlayPlane::Top => (
+            [
+                [a, d, 0.0, 0.0],
+                [b, e, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [tx, ty, ul.elevation + 0.002, 1.0],
+            ],
+            [0.0, 0.0, 1.0],
+        ),
+        UnderlayPlane::Front => (
+            [
+                [a, 0.0, d, 0.0],
+                [b, 0.0, e, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [tx, ul.elevation, ty, 1.0],
+            ],
+            [0.0, 1.0, 0.0],
+        ),
+        UnderlayPlane::Side => (
+            [
+                [0.0, a, d, 0.0],
+                [0.0, b, e, 0.0],
+                [1.0, 0.0, 0.0, 0.0],
+                [ul.elevation, tx, ty, 1.0],
+            ],
+            [1.0, 0.0, 0.0],
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,5 +352,44 @@ mod tests {
         assert!(near_pt[0].abs() < 1e-4 && near_pt[1].abs() < 1e-4);
         assert!(far_pt[0].abs() < 1e-4 && far_pt[1].abs() < 1e-4);
         assert!(near_pt[2] > 0.0 && near_pt[2] < far_pt[2] && far_pt[2] < 1.0);
+    }
+
+    #[test]
+    fn underlay_model_matrix_maps_top_front_side_with_flip_and_elevation() {
+        let mut ul = PlanUnderlay {
+            plane: UnderlayPlane::Top,
+            elevation: 1.5,
+            origin: [2.0, -1.0],
+            scale_x: 0.5,
+            scale_y: 0.5,
+            rotation_deg: 90.0,
+            flip_x: false,
+            ..Default::default()
+        };
+        let (m_top, n_top) = underlay_model_matrix(&ul);
+        assert_eq!(n_top, [0.0, 0.0, 1.0]);
+        let p_top = mat4_mul_vec4(m_top, [4.0, 0.0, 0.0, 1.0]);
+        assert!((p_top[0] - 2.0).abs() < 1e-4);
+        assert!((p_top[1] - 1.0).abs() < 1e-4);
+        assert!((p_top[2] - 1.502).abs() < 1e-4);
+
+        ul.plane = UnderlayPlane::Front;
+        ul.rotation_deg = 0.0;
+        ul.flip_x = true;
+        let (m_front, n_front) = underlay_model_matrix(&ul);
+        assert_eq!(n_front, [0.0, 1.0, 0.0]);
+        let p_front = mat4_mul_vec4(m_front, [4.0, 6.0, 0.0, 1.0]);
+        // u = 2.0 - 0.5 * 4.0 = 0.0, v = -1.0 + 0.5 * 6.0 = 2.0 -> (0.0, 1.5, 2.0)
+        assert!((p_front[0] - 0.0).abs() < 1e-4);
+        assert!((p_front[1] - 1.5).abs() < 1e-4);
+        assert!((p_front[2] - 2.0).abs() < 1e-4);
+
+        ul.plane = UnderlayPlane::Side;
+        let (m_side, n_side) = underlay_model_matrix(&ul);
+        assert_eq!(n_side, [1.0, 0.0, 0.0]);
+        let p_side = mat4_mul_vec4(m_side, [4.0, 6.0, 0.0, 1.0]);
+        assert!((p_side[0] - 1.5).abs() < 1e-4);
+        assert!((p_side[1] - 0.0).abs() < 1e-4);
+        assert!((p_side[2] - 2.0).abs() < 1e-4);
     }
 }
