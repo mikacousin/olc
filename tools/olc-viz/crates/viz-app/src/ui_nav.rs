@@ -1410,6 +1410,9 @@ impl VizApp {
                                                 status_msg: format!(
                                                     "Found {count} fixture(s) and {p_count} pipe(s)"
                                                 ),
+                                                inspected_group_idx: None,
+                                                inspector_zoom: 1.0,
+                                                inspector_pan: [0.0, 0.0],
                                             });
                                     }
                                     let shape_active = matches!(

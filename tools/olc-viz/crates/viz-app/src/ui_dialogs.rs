@@ -2,6 +2,49 @@
 
 use super::*;
 
+fn draw_symbol_preview(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    segs: &[crate::dxf_loader::Seg2D],
+    zoom: f32,
+    pan: [f32; 2],
+    yaw_deg: Option<f32>,
+    show_grid: bool,
+) {
+    painter.rect_filled(rect, 3.0, egui::Color32::from_gray(28));
+    let tc = rect.center() + egui::vec2(pan[0], pan[1]);
+    let tr = (rect.width().min(rect.height()) * 0.42) * zoom;
+    if show_grid {
+        let gcol = egui::Color32::from_gray(48);
+        painter.line_segment(
+            [egui::pos2(rect.left(), tc.y), egui::pos2(rect.right(), tc.y)],
+            egui::Stroke::new(0.8, gcol),
+        );
+        painter.line_segment(
+            [egui::pos2(tc.x, rect.top()), egui::pos2(tc.x, rect.bottom())],
+            egui::Stroke::new(0.8, gcol),
+        );
+    }
+    let stroke = egui::Stroke::new(1.15, egui::Color32::from_rgb(165, 205, 240));
+    for &(a, b) in segs {
+        painter.line_segment(
+            [
+                egui::pos2(tc.x + a[0] * tr, tc.y - a[1] * tr),
+                egui::pos2(tc.x + b[0] * tr, tc.y - b[1] * tr),
+            ],
+            stroke,
+        );
+    }
+    if let Some(yaw) = yaw_deg {
+        let rad = yaw.to_radians();
+        let dir = egui::vec2(-rad.sin(), -rad.cos());
+        let tip = tc + dir * (tr * 0.85).min(45.0);
+        let arrow_col = egui::Color32::from_rgb(245, 175, 60);
+        painter.line_segment([tc, tip], egui::Stroke::new(1.6, arrow_col));
+        painter.circle_filled(tip, 2.5, arrow_col);
+    }
+}
+
 impl VizApp {
     pub(crate) fn underlay_calibrate_dialog(&mut self, ctx: &egui::Context) {
         let Some((target_uid, p1, p2)) = self.underlay_calib_dialog.clone() else {
@@ -262,6 +305,8 @@ impl VizApp {
         let mut create_all = false;
         let mut close_now = false;
 
+        let mut locate_target: Option<(usize, [f32; 2])> = None;
+
         egui::Window::new("DWG Fixture Discovery & 3D Match")
             .collapsible(true)
             .resizable(true)
@@ -367,26 +412,82 @@ impl VizApp {
                             ui.horizontal(|ui| {
                                 ui.checkbox(&mut grp.enabled, "");
 
-                                // 28x28 vector thumbnail of the symbol
-                                let (trect, _) = ui.allocate_exact_size(
-                                    egui::vec2(28.0, 28.0),
-                                    egui::Sense::hover(),
+                                // 36x36 clickable thumbnail with 180x180 hover magnifier
+                                let (trect, tresp) = ui.allocate_exact_size(
+                                    egui::vec2(36.0, 36.0),
+                                    egui::Sense::click(),
                                 );
+                                let is_inspected = dlg.inspected_group_idx == Some(g_idx);
                                 let tp = ui.painter_at(trect);
-                                tp.rect_filled(trect, 3.0, egui::Color32::from_gray(32));
-                                let tc = trect.center();
-                                let tr = 11.0f32;
-                                let stroke =
-                                    egui::Stroke::new(1.0, egui::Color32::from_rgb(160, 200, 235));
-                                for &(a, b) in &grp.preview_segments {
-                                    tp.line_segment(
-                                        [
-                                            egui::pos2(tc.x + a[0] * tr, tc.y - a[1] * tr),
-                                            egui::pos2(tc.x + b[0] * tr, tc.y - b[1] * tr),
-                                        ],
-                                        stroke,
+                                let thumb_segs =
+                                    &grp.preview_segments[..grp.preview_segments.len().min(256)];
+                                draw_symbol_preview(
+                                    &tp,
+                                    trect,
+                                    thumb_segs,
+                                    1.0,
+                                    [0.0, 0.0],
+                                    None,
+                                    false,
+                                );
+                                if is_inspected {
+                                    tp.rect_stroke(
+                                        trect,
+                                        3.0,
+                                        egui::Stroke::new(1.5, egui::Color32::from_rgb(90, 185, 255)),
+                                        egui::StrokeKind::Inside,
                                     );
                                 }
+                                if tresp.clicked() {
+                                    dlg.inspected_group_idx = if is_inspected {
+                                        None
+                                    } else {
+                                        Some(g_idx)
+                                    };
+                                    dlg.inspector_zoom = 1.0;
+                                    dlg.inspector_pan = [0.0, 0.0];
+                                }
+                                let first_yaw = grp.fixtures.first().map(|f| f.yaw_deg);
+                                tresp.on_hover_ui(|ui| {
+                                    let (hrect, _) = ui.allocate_exact_size(
+                                        egui::vec2(180.0, 180.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    draw_symbol_preview(
+                                        &ui.painter_at(hrect),
+                                        hrect,
+                                        &grp.preview_segments,
+                                        1.0,
+                                        [0.0, 0.0],
+                                        first_yaw,
+                                        true,
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.strong(&grp.display_name);
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "Block: {}  ·  {:.0} × {:.0} cm",
+                                            if grp.block_name.is_empty() {
+                                                "-"
+                                            } else {
+                                                grp.block_name.as_str()
+                                            },
+                                            grp.size_m[0] * 100.0,
+                                            grp.size_m[1] * 100.0
+                                        ))
+                                        .small(),
+                                    );
+                                    if !grp.sample_attrs.is_empty() {
+                                        let attr_str = grp
+                                            .sample_attrs
+                                            .iter()
+                                            .map(|(k, v)| format!("{k}={v}"))
+                                            .collect::<Vec<_>>()
+                                            .join(" · ");
+                                        ui.label(egui::RichText::new(attr_str).small().weak());
+                                    }
+                                    ui.weak("Click thumbnail to open zoomable inspector");
+                                });
 
                                 ui.vertical(|ui| {
                                     ui.horizontal(|ui| {
@@ -396,6 +497,25 @@ impl VizApp {
                                             grp.fixtures.len()
                                         ));
                                         ui.weak(format!("[{}]", grp.layer));
+                                        if ui
+                                            .small_button("🔍")
+                                            .on_hover_text("Inspect & zoom symbol")
+                                            .clicked()
+                                        {
+                                            dlg.inspected_group_idx = Some(g_idx);
+                                            dlg.inspector_zoom = 1.0;
+                                            dlg.inspector_pan = [0.0, 0.0];
+                                        }
+                                        if let Some(first) = grp.fixtures.first() {
+                                            if ui
+                                                .small_button("⌖")
+                                                .on_hover_text("Locate & zoom on 2D Top plan")
+                                                .clicked()
+                                            {
+                                                locate_target =
+                                                    Some((g_idx, [first.pos[0], first.pos[1]]));
+                                            }
+                                        }
                                     });
                                     ui.horizontal(|ui| {
                                         if !patch.catalog.is_empty() {
@@ -510,6 +630,89 @@ impl VizApp {
                         }
                     });
 
+                if let Some(insp_idx) = dlg.inspected_group_idx {
+                    if let Some(grp) = dlg.groups.get(insp_idx) {
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.strong(format!("Symbol Inspector: {}", grp.display_name));
+                            if ui.small_button("-").clicked() {
+                                dlg.inspector_zoom = (dlg.inspector_zoom * 0.75).clamp(0.5, 8.0);
+                            }
+                            if ui.small_button("100%").clicked() {
+                                dlg.inspector_zoom = 1.0;
+                                dlg.inspector_pan = [0.0, 0.0];
+                            }
+                            if ui.small_button("+").clicked() {
+                                dlg.inspector_zoom = (dlg.inspector_zoom * 1.33).clamp(0.5, 8.0);
+                            }
+                            ui.weak(format!("{:.0}%", dlg.inspector_zoom * 100.0));
+                            if ui.small_button("×").clicked() {
+                                dlg.inspected_group_idx = None;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            let (irect, iresp) = ui.allocate_exact_size(
+                                egui::vec2(220.0, 170.0),
+                                egui::Sense::click_and_drag(),
+                            );
+                            if iresp.hovered() {
+                                let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                                if scroll.abs() > 0.1 {
+                                    let factor = if scroll > 0.0 { 1.15 } else { 1.0 / 1.15 };
+                                    dlg.inspector_zoom =
+                                        (dlg.inspector_zoom * factor).clamp(0.5, 8.0);
+                                }
+                            }
+                            if iresp.dragged() {
+                                let d = iresp.drag_delta();
+                                dlg.inspector_pan[0] += d.x;
+                                dlg.inspector_pan[1] += d.y;
+                            }
+                            let first_yaw = grp.fixtures.first().map(|f| f.yaw_deg);
+                            draw_symbol_preview(
+                                &ui.painter_at(irect),
+                                irect,
+                                &grp.preview_segments,
+                                dlg.inspector_zoom,
+                                dlg.inspector_pan,
+                                first_yaw,
+                                true,
+                            );
+                            ui.vertical(|ui| {
+                                ui.label(format!(
+                                    "Size: {:.0} × {:.0} cm",
+                                    grp.size_m[0] * 100.0,
+                                    grp.size_m[1] * 100.0
+                                ));
+                                ui.label(format!(
+                                    "Block: {}",
+                                    if grp.block_name.is_empty() {
+                                        "-"
+                                    } else {
+                                        grp.block_name.as_str()
+                                    }
+                                ));
+                                ui.label(format!("Layer: {}", grp.layer));
+                                if !grp.sample_attrs.is_empty() {
+                                    ui.add_space(4.0);
+                                    ui.weak("Attributes:");
+                                    for (k, v) in &grp.sample_attrs {
+                                        ui.label(
+                                            egui::RichText::new(format!("{k}: {v}"))
+                                                .monospace()
+                                                .small(),
+                                        );
+                                    }
+                                }
+                                ui.add_space(4.0);
+                                ui.weak("Wheel: zoom · Drag: pan");
+                            });
+                        });
+                    } else {
+                        dlg.inspected_group_idx = None;
+                    }
+                }
+
                 let total_selected: usize = dlg
                     .groups
                     .iter()
@@ -547,7 +750,18 @@ impl VizApp {
             dlg.views_summary = views_summary;
             dlg.groups = groups;
             dlg.pipes = pipes;
+            dlg.inspected_group_idx = None;
             dlg.status_msg = format!("Found {count} fixture(s) and {p_count} pipe(s)");
+        }
+
+        if let Some((g_idx, target_xy)) = locate_target {
+            self.view_mode = ViewMode::Plan2D;
+            self.plan_settings.projection = PlanProjection::Top;
+            self.plan_camera.center = target_xy;
+            self.plan_camera.pixels_per_meter = self.plan_camera.pixels_per_meter.max(140.0);
+            dlg.inspected_group_idx = Some(g_idx);
+            dlg.inspector_zoom = 1.0;
+            dlg.inspector_pan = [0.0, 0.0];
         }
 
         if create_all {

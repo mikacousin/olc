@@ -63,7 +63,10 @@ impl DetectedFixture3D {
 #[derive(Debug, Clone)]
 pub struct DetectedFixtureGroup {
     pub display_name: String,
+    pub block_name: String,
     pub layer: String,
+    pub size_m: [f32; 2],
+    pub sample_attrs: Vec<(String, String)>,
     pub preview_segments: Vec<Seg2D>,
     pub enabled: bool,
     pub catalog_idx: usize,
@@ -96,6 +99,9 @@ pub struct DwgDiscoveryState {
     pub groups: Vec<DetectedFixtureGroup>,
     pub pipes: Vec<DetectedPipe3D>,
     pub status_msg: String,
+    pub inspected_group_idx: Option<usize>,
+    pub inspector_zoom: f32,
+    pub inspector_pan: [f32; 2],
 }
 
 /// Intermediate 2D candidate in world coordinates prior to 3D Z reconstruction.
@@ -103,7 +109,10 @@ pub struct DwgDiscoveryState {
 pub struct TopCandidate {
     pub group_key: String,
     pub display_name: String,
+    pub block_name: String,
     pub layer: String,
+    pub size_m: [f32; 2],
+    pub sample_attrs: Vec<(String, String)>,
     pub world_xy: [f32; 2],
     pub yaw_deg: f32,
     pub meta: FixtureMeta,
@@ -443,10 +452,21 @@ pub fn discover_top_inserts(
         };
         let yaw_deg = wrap_deg_180(raw_yaw + top_ul.rotation_deg);
 
+        let mut sample_attrs: Vec<(String, String)> = ins
+            .attributes
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        sample_attrs.sort_by(|a, b| a.0.cmp(&b.0));
+        sample_attrs.truncate(6);
+
         out.push(TopCandidate {
             group_key,
             display_name,
+            block_name: ins.block_name.clone(),
             layer: ins.layer.clone(),
+            size_m: [ins.size_native[0] * scale, ins.size_native[1] * scale],
+            sample_attrs,
             world_xy,
             yaw_deg,
             meta,
@@ -869,7 +889,10 @@ fn reconstruct_3d_with_sections(
             .entry(top.group_key.clone())
             .or_insert_with(|| DetectedFixtureGroup {
                 display_name: top.display_name.clone(),
+                block_name: top.block_name.clone(),
                 layer: top.layer.clone(),
+                size_m: top.size_m,
+                sample_attrs: top.sample_attrs,
                 preview_segments: top.preview_segments,
                 enabled: true,
                 catalog_idx: best_catalog_match(&top.display_name, catalog),
@@ -1248,7 +1271,10 @@ pub fn detect_by_shape_example(
         out.push(TopCandidate {
             group_key: "shape:example".to_string(),
             display_name: "Matched Shape".to_string(),
+            block_name: String::new(),
             layer,
+            size_m: [desc.obb_major * scale, desc.obb_minor * scale],
+            sample_attrs: Vec::new(),
             world_xy,
             yaw_deg,
             meta: FixtureMeta::default(),
@@ -1333,7 +1359,10 @@ mod tests {
             TopCandidate {
                 group_key: "type:711sx".into(),
                 display_name: "711sx".into(),
+                block_name: "*U17".into(),
                 layer: "Passerelle 1".into(),
+                size_m: [0.6, 0.3],
+                sample_attrs: Vec::new(),
                 world_xy: [1.0, -5.0],
                 yaw_deg: 0.0,
                 meta: FixtureMeta {
@@ -1346,7 +1375,10 @@ mod tests {
             TopCandidate {
                 group_key: "type:par".into(),
                 display_name: "PAR".into(),
+                block_name: "PAR64".into(),
                 layer: "Sol".into(),
+                size_m: [0.4, 0.3],
+                sample_attrs: Vec::new(),
                 world_xy: [2.0, 1.0],
                 yaw_deg: 0.0,
                 meta: FixtureMeta {
@@ -1447,7 +1479,10 @@ mod tests {
         let top = vec![TopCandidate {
             group_key: "type:pc".into(),
             display_name: "PC".into(),
+            block_name: "PC".into(),
             layer: "LX".into(),
+            size_m: [0.4, 0.3],
+            sample_attrs: Vec::new(),
             world_xy: [0.0, -2.0],
             yaw_deg: 0.0,
             meta: FixtureMeta::default(),

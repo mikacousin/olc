@@ -612,18 +612,46 @@ fn compute_pca_and_obb(segs: &[Seg2D]) -> (f32, [f32; 2], Vec<Seg2D>) {
     let pcx = (min_x + max_x) * 0.5;
     let pcy = (min_y + max_y) * 0.5;
     let half = ((max_x - min_x).max(max_y - min_y) * 0.5).max(1e-5);
-    let step = (segs.len() / 64).max(1);
-    let preview = segs
+    const MAX_PREVIEW_SEGS: usize = 2048;
+    let mut norm_with_len: Vec<(f32, Seg2D)> = segs
         .iter()
-        .step_by(step)
-        .take(64)
         .map(|&(a, b)| {
-            (
-                [((a[0] as f64 - pcx) / half) as f32, ((a[1] as f64 - pcy) / half) as f32],
-                [((b[0] as f64 - pcx) / half) as f32, ((b[1] as f64 - pcy) / half) as f32],
-            )
+            let na = [
+                ((a[0] as f64 - pcx) / half) as f32,
+                ((a[1] as f64 - pcy) / half) as f32,
+            ];
+            let nb = [
+                ((b[0] as f64 - pcx) / half) as f32,
+                ((b[1] as f64 - pcy) / half) as f32,
+            ];
+            let dx = nb[0] - na[0];
+            let dy = nb[1] - na[1];
+            (dx * dx + dy * dy, (na, nb))
         })
         .collect();
+    // Sort longest structural contours first so thumbnails & zoomed previews keep continuous outlines
+    norm_with_len.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut preview: Vec<Seg2D> = if norm_with_len.len() > MAX_PREVIEW_SEGS {
+        let min_len2 = 0.004f32 * 0.004f32;
+        let filtered: Vec<Seg2D> = norm_with_len
+            .iter()
+            .filter(|(l2, _)| *l2 >= min_len2)
+            .take(MAX_PREVIEW_SEGS)
+            .map(|(_, s)| *s)
+            .collect();
+        if filtered.len() >= 256 {
+            filtered
+        } else {
+            norm_with_len
+                .into_iter()
+                .take(MAX_PREVIEW_SEGS)
+                .map(|(_, s)| s)
+                .collect()
+        }
+    } else {
+        norm_with_len.into_iter().map(|(_, s)| s).collect()
+    };
+    preview.shrink_to_fit();
 
     (angle.to_degrees() as f32, [major, minor], preview)
 }

@@ -948,8 +948,11 @@ impl VizApp {
                 .iter()
                 .find(|u| u.visible && u.plane == viz_core::UnderlayPlane::Side)
                 .map(|u| u.elevation);
-            for grp in &dlg.groups {
+            for (g_idx, grp) in dlg.groups.iter().enumerate() {
                 if !grp.enabled {
+                    continue;
+                }
+                if dlg.inspected_group_idx.is_some_and(|i| i != g_idx) {
                     continue;
                 }
                 for fx in &grp.fixtures {
@@ -1274,8 +1277,9 @@ impl VizApp {
             .map(|dlg| {
                 dlg.groups
                     .iter()
-                    .filter(|g| g.enabled)
-                    .flat_map(|g| g.fixtures.iter().cloned())
+                    .enumerate()
+                    .filter(|(i, g)| g.enabled && dlg.inspected_group_idx.is_none_or(|idx| idx == *i))
+                    .flat_map(|(_, g)| g.fixtures.iter().cloned())
                     .collect()
             })
             .unwrap_or_default();
@@ -2113,6 +2117,9 @@ impl VizApp {
                                     status_msg: format!(
                                         "Shape match found {count} candidate(s)"
                                     ),
+                                    inspected_group_idx: None,
+                                    inspector_zoom: 1.0,
+                                    inspector_pan: [0.0, 0.0],
                                 });
                         }
                     }
