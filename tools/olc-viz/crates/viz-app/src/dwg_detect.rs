@@ -18,6 +18,8 @@ pub enum ZSource {
     SectionExact,
     /// Multiple Z levels matched in section; user can pick from `z_alternatives`.
     SectionAmbiguous,
+    /// Matched a pipe/truss/circle/elevation label in a `Side` or `Front` section.
+    SectionPipe,
     /// Snapped to an existing `LightingPipe` in the show.
     ExistingPipe,
     /// Fallback to the dialog's default Z height.
@@ -39,6 +41,7 @@ pub struct FixtureMeta {
 pub struct DetectedFixture3D {
     pub pos: [f32; 3],
     pub yaw_deg: f32,
+    pub pitch_deg: f32,
     pub circuit: Option<String>,
     pub gel: Option<String>,
     pub dmx_address: Option<String>,
@@ -67,17 +70,31 @@ pub struct DetectedFixtureGroup {
     pub fixtures: Vec<DetectedFixture3D>,
 }
 
+/// One candidate 3D lighting pipe reconstructed from `Top` + `Side` section heights.
+#[derive(Debug, Clone)]
+pub struct DetectedPipe3D {
+    pub name: String,
+    pub x_min: f32,
+    pub x_max: f32,
+    pub y: f32,
+    pub z: f32,
+    pub z_from_section: bool,
+    pub enabled: bool,
+}
+
 /// Dialog state for DWG fixture discovery & 3D cross-view reconstruction.
 #[derive(Debug, Clone)]
 pub struct DwgDiscoveryState {
-    pub top_underlay_uid: String,
+    pub views_summary: String,
     pub tol_m: f32,
     pub default_z: f32,
     pub include_all_layers: bool,
     pub import_gel: bool,
     pub import_circuit: bool,
+    pub create_pipes: bool,
     pub target_layer: String,
     pub groups: Vec<DetectedFixtureGroup>,
+    pub pipes: Vec<DetectedPipe3D>,
     pub status_msg: String,
 }
 
@@ -101,6 +118,7 @@ struct SectionCandidate {
     z: f32,
     layer: String,
     meta: FixtureMeta,
+    tilt_deg: Option<f32>,
 }
 
 const IGNORED_LAYER_KEYWORDS: &[&str] = &[
@@ -438,6 +456,188 @@ pub fn discover_top_inserts(
     out
 }
 
+/// Parse an altitude / trim height expression from CAD `TEXT`/`MTEXT`, e.g.
+/// `"h= 6.50m"`, `"h=3m50"`, `"H: 7,20"`, `"+7.50m"`, `"z=6.2"`.
+/// Returns `Some(z_m)` when the parsed value is within `[1.5, 25.0]` meters.
+pub fn parse_elevation_text(text: &str) -> Option<f32> {
+    let low = text.to_ascii_lowercase();
+    let bytes = low.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let is_prefix = match bytes[i] {
+            b'h' | b'z' => {
+                let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+                let mut j = i + 1;
+                while j < bytes.len() && bytes[j] == b' ' {
+                    j += 1;
+                }
+                prev_ok && j < bytes.len() && matches!(bytes[j], b'=' | b':' | b'0'..=b'9')
+            }
+            b'+' => i == 0 || !bytes[i - 1].is_ascii_alphanumeric(),
+            _ => false,
+        };
+        if !is_prefix {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < bytes.len() && matches!(bytes[j], b' ' | b'=' | b':') {
+            j += 1;
+        }
+        if j >= bytes.len() || !bytes[j].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = j;
+        while j < bytes.len() && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+        let int_part = &low[start..j];
+        let val = if j < bytes.len() && matches!(bytes[j], b'.' | b',' | b'm') {
+            let sep = bytes[j];
+            j += 1;
+            let f_start = j;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            let frac_part = &low[f_start..j];
+            if frac_part.is_empty() && sep == b'm' {
+                int_part.parse::<f32>().ok()
+            } else if !frac_part.is_empty() {
+                format!("{int_part}.{frac_part}").parse::<f32>().ok()
+            } else {
+                None
+            }
+        } else {
+            int_part.parse::<f32>().ok()
+        };
+        if let Some(z) = val {
+            if (1.5..=25.0).contains(&z) {
+                return Some((z * 100.0).round() / 100.0);
+            }
+        }
+        i = j.max(i + 1);
+    }
+    None
+}
+
+fn is_rigging_keyword(s: &str) -> bool {
+    let low = s.to_ascii_lowercase();
+    [
+        "perche",
+        "pont",
+        "porteuse",
+        "truss",
+        "pipe",
+        "cerce",
+        "rigg",
+        "accroche",
+        "lx",
+    ]
+    .iter()
+    .any(|kw| low.contains(kw))
+}
+
+fn extract_section_tilt(ins: &DxfBlockInstance) -> Option<f32> {
+    let raw = if ins.rotation_deg.abs() > 2.0 {
+        ins.rotation_deg
+    } else {
+        let a = wrap_deg_180(ins.principal_axis_deg);
+        if a.abs() <= 2.0 || (a.abs() - 90.0).abs() <= 2.0 || (a.abs() - 180.0).abs() <= 2.0 {
+            return None;
+        }
+        a
+    };
+    Some(raw.clamp(-75.0, 75.0))
+}
+
+fn collect_section_pipe_heights(
+    patch: &Patch,
+    rt: &UnderlayRuntime,
+) -> (Vec<(f32, f32)>, Vec<(f32, f32)>) {
+    let mut side_yz = Vec::new();
+    let mut front_xz = Vec::new();
+
+    for ul in &patch.underlays {
+        if !ul.visible || !is_cad_vector_path(&ul.path) {
+            continue;
+        }
+        if !matches!(ul.plane, UnderlayPlane::Side | UnderlayPlane::Front) {
+            continue;
+        }
+        let Some(dxf) = rt.dxf_plan_for(&ul.path) else {
+            continue;
+        };
+        let scale = 0.5 * (ul.scale_x.abs() + ul.scale_y.abs()).max(1e-6);
+
+        // 1. End-on pipe circles (3..14 cm diameter)
+        for c in &dxf.circles {
+            if ul.hidden_dxf_layers.iter().any(|h| h == &c.layer) {
+                continue;
+            }
+            if !point_allowed(c.center_native, ul.crop, &ul.exclude_crops) {
+                continue;
+            }
+            let diam_m = 2.0 * c.radius_native * scale;
+            if !(0.03..=0.14).contains(&diam_m) {
+                continue;
+            }
+            let w = dxf_point_to_world(c.center_native, ul);
+            if !(1.5..=25.0).contains(&w[1]) {
+                continue;
+            }
+            match ul.plane {
+                UnderlayPlane::Side => side_yz.push((w[0], w[1])),
+                UnderlayPlane::Front => front_xz.push((w[0], w[1])),
+                UnderlayPlane::Top => {}
+            }
+        }
+
+        // 2. Rigging / truss / pipe blocks in section
+        for ins in &dxf.inserts {
+            if ul.hidden_dxf_layers.iter().any(|h| h == &ins.layer) {
+                continue;
+            }
+            if !point_allowed(ins.pos_native, ul.crop, &ul.exclude_crops) {
+                continue;
+            }
+            let has_num = ins.attributes.contains_key("NUMERO") || ins.attributes.contains_key("N°");
+            if !has_num && !is_rigging_keyword(&ins.block_name) && !is_rigging_keyword(&ins.layer) {
+                continue;
+            }
+            let w = dxf_point_to_world(ins.pos_native, ul);
+            if !(1.5..=25.0).contains(&w[1]) {
+                continue;
+            }
+            match ul.plane {
+                UnderlayPlane::Side => side_yz.push((w[0], w[1])),
+                UnderlayPlane::Front => front_xz.push((w[0], w[1])),
+                UnderlayPlane::Top => {}
+            }
+        }
+
+        // 3. Elevation text labels ("h= 6.50m", etc.)
+        for txt in &dxf.texts {
+            if ul.hidden_dxf_layers.iter().any(|h| h == &txt.layer) {
+                continue;
+            }
+            if !point_allowed(txt.pos_native, ul.crop, &ul.exclude_crops) {
+                continue;
+            }
+            if let Some(parsed_z) = parse_elevation_text(&txt.text) {
+                let w = dxf_point_to_world(txt.pos_native, ul);
+                match ul.plane {
+                    UnderlayPlane::Side => side_yz.push((w[0], parsed_z)),
+                    UnderlayPlane::Front => front_xz.push((w[0], parsed_z)),
+                    UnderlayPlane::Top => {}
+                }
+            }
+        }
+    }
+
+    (side_yz, front_xz)
+}
+
 fn collect_section_candidates(
     patch: &Patch,
     rt: &UnderlayRuntime,
@@ -476,6 +676,7 @@ fn collect_section_candidates(
                 z: w[1],
                 layer: ins.layer.clone(),
                 meta: extract_fixture_meta(ins),
+                tilt_deg: extract_section_tilt(ins),
             };
             match ul.plane {
                 UnderlayPlane::Side => side_cands.push(cand),
@@ -531,7 +732,8 @@ fn dist_xy_to_pipe(xy: [f32; 2], p: &LightingPipe) -> f32 {
 }
 
 /// Reconstruct 3D `(X, Y, Z)` positions for `TopCandidate`s by crossing with `Side` / `Front`
-/// section underlays, existing `LightingPipe`s, and `default_z`, then group by `group_key`.
+/// section underlays (fixture blocks + pipe circles/blocks/elevation labels), existing `LightingPipe`s,
+/// and `default_z`, then group by `group_key`.
 pub fn reconstruct_3d_fixtures(
     top_candidates: Vec<TopCandidate>,
     patch: &Patch,
@@ -540,10 +742,13 @@ pub fn reconstruct_3d_fixtures(
     default_z: f32,
 ) -> Vec<DetectedFixtureGroup> {
     let (side_cands, front_cands) = collect_section_candidates(patch, rt);
+    let (side_pipes, front_pipes) = collect_section_pipe_heights(patch, rt);
     reconstruct_3d_with_sections(
         top_candidates,
         &side_cands,
         &front_cands,
+        &side_pipes,
+        &front_pipes,
         &patch.pipes,
         &patch.catalog,
         tol_m,
@@ -551,10 +756,13 @@ pub fn reconstruct_3d_fixtures(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reconstruct_3d_with_sections(
     top_candidates: Vec<TopCandidate>,
     side_cands: &[SectionCandidate],
     front_cands: &[SectionCandidate],
+    side_pipe_yz: &[(f32, f32)],
+    front_pipe_xz: &[(f32, f32)],
     pipes: &[LightingPipe],
     catalog: &[CatalogEntry],
     tol_m: f32,
@@ -564,10 +772,11 @@ fn reconstruct_3d_with_sections(
 
     for top in top_candidates {
         let [x, y] = top.world_xy;
+        let mut pitch_deg = 0.0f32;
         let (z, z_source, z_alternatives) = if top.meta.is_floor {
             (0.0, ZSource::Floor, vec![0.0])
         } else {
-            let mut scored: Vec<(f32, i32)> = Vec::new();
+            let mut scored: Vec<(f32, i32, Option<f32>)> = Vec::new();
             for sc in side_cands {
                 if (y - sc.shared_coord).abs() <= tol_m {
                     let mut s = score_section_match(&top, sc);
@@ -577,43 +786,61 @@ fn reconstruct_3d_with_sections(
                     {
                         s += 6;
                     }
-                    scored.push((sc.z, s));
+                    scored.push((sc.z, s, sc.tilt_deg));
                 }
             }
             for fc in front_cands {
                 if (x - fc.shared_coord).abs() <= tol_m {
                     let s = score_section_match(&top, fc);
-                    if !scored.iter().any(|(ez, _)| (*ez - fc.z).abs() <= 0.20) {
-                        scored.push((fc.z, s));
+                    if !scored.iter().any(|(ez, _, _)| (*ez - fc.z).abs() <= 0.20) {
+                        scored.push((fc.z, s, fc.tilt_deg));
                     }
                 }
             }
 
             if !scored.is_empty() {
-                // Cluster Z values within 0.20 m, keeping highest score per cluster
                 scored.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let mut clusters: Vec<(f32, i32)> = Vec::new();
-                for (cz, cs) in scored {
+                let mut clusters: Vec<(f32, i32, Option<f32>)> = Vec::new();
+                for (cz, cs, ctilt) in scored {
                     if let Some(last) = clusters.last_mut() {
                         if (cz - last.0).abs() <= 0.20 {
                             if cs > last.1 {
                                 last.0 = cz;
                                 last.1 = cs;
+                                last.2 = ctilt;
                             }
                             continue;
                         }
                     }
-                    clusters.push((cz, cs));
+                    clusters.push((cz, cs, ctilt));
                 }
                 clusters.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.total_cmp(&b.0)));
                 let best_score = clusters[0].1;
-                let alts: Vec<f32> = clusters.iter().map(|(cz, _)| (*cz * 100.0).round() / 100.0).collect();
-                let tied = clusters.iter().filter(|(_, s)| *s == best_score).count();
+                let alts: Vec<f32> = clusters
+                    .iter()
+                    .map(|(cz, _, _)| (*cz * 100.0).round() / 100.0)
+                    .collect();
+                let tied = clusters.iter().filter(|(_, s, _)| *s == best_score).count();
                 if alts.len() == 1 || tied == 1 && best_score > clusters.get(1).map(|c| c.1).unwrap_or(0) {
+                    if let Some(t) = clusters[0].2 {
+                        pitch_deg = t;
+                    }
                     (alts[0], ZSource::SectionExact, alts)
                 } else {
                     (alts[0], ZSource::SectionAmbiguous, alts)
                 }
+            } else if let Some((_, pz)) = side_pipe_yz
+                .iter()
+                .filter(|(py, _)| (y - *py).abs() <= tol_m)
+                .min_by(|a, b| (y - a.0).abs().total_cmp(&(y - b.0).abs()))
+                .or_else(|| {
+                    front_pipe_xz
+                        .iter()
+                        .filter(|(px, _)| (x - *px).abs() <= tol_m)
+                        .min_by(|a, b| (x - a.0).abs().total_cmp(&(x - b.0).abs()))
+                })
+            {
+                ((*pz * 100.0).round() / 100.0, ZSource::SectionPipe, vec![(*pz * 100.0).round() / 100.0])
             } else if let Some((best_p, _)) = pipes
                 .iter()
                 .map(|p| (p, dist_xy_to_pipe([x, y], p)))
@@ -629,6 +856,7 @@ fn reconstruct_3d_with_sections(
         let f3d = DetectedFixture3D {
             pos: [x, y, z],
             yaw_deg: top.yaw_deg,
+            pitch_deg,
             circuit: top.meta.circuit.clone(),
             gel: top.meta.gel.clone(),
             dmx_address: top.meta.dmx_address.clone(),
@@ -654,6 +882,164 @@ fn reconstruct_3d_with_sections(
     let mut out: Vec<DetectedFixtureGroup> = grouped.into_values().collect();
     out.sort_by(|a, b| b.fixtures.len().cmp(&a.fixtures.len()).then_with(|| a.display_name.cmp(&b.display_name)));
     out
+}
+
+/// Discover 3D lighting pipes by crossing `Top` rigging lines/blocks with `Side` section heights.
+pub fn discover_pipes_3d(
+    patch: &Patch,
+    rt: &UnderlayRuntime,
+    tol_m: f32,
+    default_z: f32,
+) -> Vec<DetectedPipe3D> {
+    let (side_pipes, _) = collect_section_pipe_heights(patch, rt);
+    let mut rows: Vec<(f32, f32, f32, Option<String>)> = Vec::new(); // (y, x_min, x_max, name)
+
+    for ul in &patch.underlays {
+        if !ul.visible || ul.plane != UnderlayPlane::Top || !is_cad_vector_path(&ul.path) {
+            continue;
+        }
+        let Some(dxf) = rt.dxf_plan_for(&ul.path) else {
+            continue;
+        };
+
+        // 1. Long horizontal rigging segments (>= 3.0 m) on rigging layers
+        for grp in &dxf.layers {
+            if ul.hidden_dxf_layers.iter().any(|h| h == &grp.name) || !is_rigging_keyword(&grp.name) {
+                continue;
+            }
+            for &(a, b) in &grp.segments {
+                if !point_allowed(a, ul.crop, &ul.exclude_crops)
+                    && !point_allowed(b, ul.crop, &ul.exclude_crops)
+                {
+                    continue;
+                }
+                let wa = dxf_point_to_world(a, ul);
+                let wb = dxf_point_to_world(b, ul);
+                let dx = (wb[0] - wa[0]).abs();
+                let dy = (wb[1] - wa[1]).abs();
+                if dx >= 3.0 && dy <= 0.15 {
+                    let y_mid = 0.5 * (wa[1] + wb[1]);
+                    let x0 = wa[0].min(wb[0]);
+                    let x1 = wa[0].max(wb[0]);
+                    if let Some(existing) = rows.iter_mut().find(|r| (r.0 - y_mid).abs() <= 0.15) {
+                        existing.1 = existing.1.min(x0);
+                        existing.2 = existing.2.max(x1);
+                    } else {
+                        rows.push((y_mid, x0, x1, None));
+                    }
+                }
+            }
+        }
+
+        // 2. Named rigging inserts (`NUMERO`/`N°` or rigging block name)
+        for ins in &dxf.inserts {
+            if ul.hidden_dxf_layers.iter().any(|h| h == &ins.layer) {
+                continue;
+            }
+            if !point_allowed(ins.pos_native, ul.crop, &ul.exclude_crops) {
+                continue;
+            }
+            let num = ins
+                .attributes
+                .get("NUMERO")
+                .or_else(|| ins.attributes.get("N°"))
+                .cloned();
+            if num.is_none() && !is_rigging_keyword(&ins.block_name) && !is_rigging_keyword(&ins.layer) {
+                continue;
+            }
+            let w = dxf_point_to_world(ins.pos_native, ul);
+            if let Some(existing) = rows.iter_mut().find(|r| (r.0 - w[1]).abs() <= 0.25) {
+                if existing.3.is_none() {
+                    existing.3 = num;
+                }
+            } else if num.is_some() {
+                let hw = (patch.stage.width * 0.45).max(4.0);
+                rows.push((w[1], -hw, hw, num));
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for (idx, (y, x_min, x_max, name_opt)) in rows.into_iter().enumerate() {
+        // Deduplicate against existing show pipes
+        if patch.pipes.iter().any(|p| (p.y - y).abs() < 0.25) {
+            continue;
+        }
+        let (z, z_from_section) = if let Some((_, pz)) = side_pipes
+            .iter()
+            .filter(|(py, _)| (y - *py).abs() <= tol_m)
+            .min_by(|a, b| (y - a.0).abs().total_cmp(&(y - b.0).abs()))
+        {
+            ((*pz * 100.0).round() / 100.0, true)
+        } else {
+            (default_z, false)
+        };
+        let name = name_opt
+            .map(|n| format!("LX {n}"))
+            .unwrap_or_else(|| format!("LX {}", idx + 1));
+        out.push(DetectedPipe3D {
+            name,
+            x_min,
+            x_max,
+            y: (y * 100.0).round() / 100.0,
+            z,
+            z_from_section,
+            enabled: true,
+        });
+    }
+    out.sort_by(|a, b| b.y.total_cmp(&a.y));
+    out
+}
+
+/// Discover fixtures across all visible `Top` vector underlays, reconstruct 3D `(X, Y, Z)` from
+/// visible `Side`/`Front` sections, and discover `Top` pipes.
+pub fn discover_all_top_and_reconstruct(
+    patch: &Patch,
+    rt: &UnderlayRuntime,
+    tol_m: f32,
+    default_z: f32,
+    include_all_layers: bool,
+) -> (Vec<DetectedFixtureGroup>, Vec<DetectedPipe3D>, String) {
+    let mut top_cands = Vec::new();
+    let mut top_names = Vec::new();
+    let mut sec_names = Vec::new();
+
+    for ul in &patch.underlays {
+        if !ul.visible || !is_cad_vector_path(&ul.path) {
+            continue;
+        }
+        let lbl = if ul.name.trim().is_empty() {
+            ul.plane.label().to_string()
+        } else {
+            ul.name.clone()
+        };
+        match ul.plane {
+            UnderlayPlane::Top => {
+                if let Some(dxf) = rt.dxf_plan_for(&ul.path) {
+                    top_names.push(lbl);
+                    top_cands.extend(discover_top_inserts(ul, dxf, include_all_layers));
+                }
+            }
+            UnderlayPlane::Side | UnderlayPlane::Front => {
+                if rt.dxf_plan_for(&ul.path).is_some() {
+                    sec_names.push(lbl);
+                }
+            }
+        }
+    }
+
+    let groups = reconstruct_3d_fixtures(top_cands, patch, rt, tol_m, default_z);
+    let pipes = discover_pipes_3d(patch, rt, tol_m, default_z);
+    let summary = if sec_names.is_empty() {
+        format!("Top: {} · No Side/Front section loaded", top_names.join(", "))
+    } else {
+        format!(
+            "Top: {} · 3D Z ref: {}",
+            top_names.join(", "),
+            sec_names.join(", ")
+        )
+    };
+    (groups, pipes, summary)
 }
 
 /// Rotation-invariant 2D shape descriptor for exploded-geometry matching.
@@ -925,6 +1311,7 @@ mod tests {
                 make_ins("*U219", "0.01-projots FACE", [2.0, -4.0], 0.0, -35.0, &[("TYPE", "ADB DS104"), ("CIRCUIT", "13")]),
             ],
             texts: Vec::new(),
+            circles: Vec::new(),
         };
         let ul = PlanUnderlay {
             path: "test.dwg".into(),
@@ -981,6 +1368,7 @@ mod tests {
                     circuit: Some("14".into()),
                     ..Default::default()
                 },
+                tilt_deg: Some(28.0),
             },
             SectionCandidate {
                 shared_coord: -5.0,
@@ -991,12 +1379,14 @@ mod tests {
                     circuit: Some("99".into()),
                     ..Default::default()
                 },
+                tilt_deg: None,
             },
         ];
-        let groups = reconstruct_3d_with_sections(top, &side, &[], &[], &[], 0.25, 6.5);
+        let groups = reconstruct_3d_with_sections(top, &side, &[], &[], &[], &[], &[], 0.25, 6.5);
         let f_711 = groups.iter().find(|g| g.display_name == "711sx").unwrap();
         assert_eq!(f_711.fixtures[0].z_source, ZSource::SectionExact);
         assert!((f_711.fixtures[0].pos[2] - 4.5).abs() < 1e-3);
+        assert!((f_711.fixtures[0].pitch_deg - 28.0).abs() < 1e-3);
 
         let f_par = groups.iter().find(|g| g.display_name == "PAR").unwrap();
         assert_eq!(f_par.fixtures[0].z_source, ZSource::Floor);
@@ -1035,6 +1425,7 @@ mod tests {
             spatial_grid: Arc::new(DxfSpatialGrid::empty()),
             inserts: Vec::new(),
             texts: Vec::new(),
+            circles: Vec::new(),
         };
         let ul = PlanUnderlay {
             path: "exp.dwg".into(),
@@ -1044,6 +1435,37 @@ mod tests {
         };
         let found = detect_by_shape_example(&ul, &dxf, [-0.5, -0.5], [0.5, 0.5]);
         assert_eq!(found.len(), 2);
+    }
+
+    #[test]
+    fn elevation_text_parser_and_section_pipe_height_work() {
+        assert_eq!(parse_elevation_text("COULISSE COUR h= 6.50m"), Some(6.5));
+        assert_eq!(parse_elevation_text("COULISSE JARDIN h=3m50"), Some(3.5));
+        assert_eq!(parse_elevation_text("Pont 1 +7,25m"), Some(7.25));
+        assert_eq!(parse_elevation_text("Fauteuils rang 12"), None);
+
+        let top = vec![TopCandidate {
+            group_key: "type:pc".into(),
+            display_name: "PC".into(),
+            layer: "LX".into(),
+            world_xy: [0.0, -2.0],
+            yaw_deg: 0.0,
+            meta: FixtureMeta::default(),
+            preview_segments: Vec::new(),
+        }];
+        let groups = reconstruct_3d_with_sections(
+            top,
+            &[],
+            &[],
+            &[(-2.05, 7.20)],
+            &[],
+            &[],
+            &[],
+            0.25,
+            6.5,
+        );
+        assert_eq!(groups[0].fixtures[0].z_source, ZSource::SectionPipe);
+        assert!((groups[0].fixtures[0].pos[2] - 7.20).abs() < 1e-3);
     }
 
     #[test]

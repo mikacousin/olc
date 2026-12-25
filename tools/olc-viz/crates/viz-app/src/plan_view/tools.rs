@@ -26,6 +26,7 @@ pub fn show_plan_2d(
     underlay_rt: &crate::underlay::UnderlayRuntime,
     underlay_draws: &[PlanUnderlayDrawItem],
     dwg_preview: &[crate::dwg_detect::DetectedFixture3D],
+    dwg_pipes_preview: &[crate::dwg_detect::DetectedPipe3D],
     selected_fixtures: &mut Vec<String>,
     fit_requested: &mut bool,
 ) -> Option<PlanAction> {
@@ -611,6 +612,43 @@ pub fn show_plan_2d(
                     }
                 }
             }
+        } else if let UnderlayCalibMode::ExcludeArea { p1 } = calib {
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let pt = query_osnap(camera, pos)
+                        .map(|h| h.world)
+                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                    state.underlay_calib = Some(UnderlayCalibMode::ExcludeArea { p1: Some(pt) });
+                }
+            } else if response.drag_stopped_by(egui::PointerButton::Primary) {
+                if let (Some(a), Some(pos)) = (p1, response.interact_pointer_pos()) {
+                    let b = query_osnap(camera, pos)
+                        .map(|h| h.world)
+                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                    state.underlay_calib = None;
+                    if (b[0] - a[0]).abs() > 0.05 && (b[1] - a[1]).abs() > 0.05 {
+                        action = Some(PlanAction::UnderlayExcludeArea { p1: a, p2: b });
+                    }
+                }
+            } else if response.clicked_by(egui::PointerButton::Primary) {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let pt = query_osnap(camera, pos)
+                        .map(|h| h.world)
+                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                    match p1 {
+                        None => {
+                            state.underlay_calib =
+                                Some(UnderlayCalibMode::ExcludeArea { p1: Some(pt) });
+                        }
+                        Some(a) => {
+                            state.underlay_calib = None;
+                            if (pt[0] - a[0]).abs() > 0.05 && (pt[1] - a[1]).abs() > 0.05 {
+                                action = Some(PlanAction::UnderlayExcludeArea { p1: a, p2: pt });
+                            }
+                        }
+                    }
+                }
+            }
         } else if let UnderlayCalibMode::SelectFixtureExample { p1 } = calib {
             if response.drag_started_by(egui::PointerButton::Primary) {
                 if let Some(pos) = response.interact_pointer_pos() {
@@ -678,6 +716,7 @@ pub fn show_plan_2d(
                     }
                     UnderlayCalibMode::Move { .. }
                     | UnderlayCalibMode::ExtractSectionCrop { .. }
+                    | UnderlayCalibMode::ExcludeArea { .. }
                     | UnderlayCalibMode::SelectFixtureExample { .. } => {}
                 }
             }
@@ -2035,6 +2074,7 @@ pub fn show_plan_2d(
         selected_underlay_uid,
         underlay_draws,
         dwg_preview,
+        dwg_pipes_preview,
         selected_fixtures,
         proj,
         proj_str,

@@ -269,6 +269,8 @@ impl VizApp {
             .default_height(460.0)
             .open(&mut open)
             .show(ctx, |ui| {
+                ui.label(egui::RichText::new(&dlg.views_summary).small().strong());
+                ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Section Tol:");
                     if ui
@@ -325,6 +327,36 @@ impl VizApp {
                 });
                 if !dlg.status_msg.is_empty() {
                     ui.label(egui::RichText::new(&dlg.status_msg).small().weak());
+                }
+                if !dlg.pipes.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(
+                            &mut dlg.create_pipes,
+                            format!("Also create detected pipes ({})", dlg.pipes.len()),
+                        );
+                    });
+                    if dlg.create_pipes {
+                        egui::CollapsingHeader::new(format!(
+                            "Detected Pipes ({})",
+                            dlg.pipes.iter().filter(|p| p.enabled).count()
+                        ))
+                        .id_salt("dwg_disc_pipes_hdr")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            for p in &mut dlg.pipes {
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut p.enabled, "");
+                                    ui.label(format!(
+                                        "{}  (Y={:.2}m, Z={:.2}m{})",
+                                        p.name,
+                                        p.y,
+                                        p.z,
+                                        if p.z_from_section { " · Sec" } else { "" }
+                                    ));
+                                });
+                            }
+                        });
+                    }
                 }
                 ui.separator();
 
@@ -399,6 +431,14 @@ impl VizApp {
                                                     == crate::dwg_detect::ZSource::SectionExact
                                             })
                                             .count();
+                                        let spipe_cnt = grp
+                                            .fixtures
+                                            .iter()
+                                            .filter(|f| {
+                                                f.z_source
+                                                    == crate::dwg_detect::ZSource::SectionPipe
+                                            })
+                                            .count();
                                         let amb_cnt = grp
                                             .fixtures
                                             .iter()
@@ -418,6 +458,12 @@ impl VizApp {
                                             ui.colored_label(
                                                 egui::Color32::from_rgb(70, 220, 125),
                                                 format!("Sec:{sec_cnt}"),
+                                            );
+                                        }
+                                        if spipe_cnt > 0 {
+                                            ui.colored_label(
+                                                egui::Color32::from_rgb(55, 210, 195),
+                                                format!("SPipe:{spipe_cnt}"),
                                             );
                                         }
                                         if amb_cnt > 0 {
@@ -488,33 +534,51 @@ impl VizApp {
             });
 
         if rescan {
-            if let Some(top_ul) = patch
-                .underlays
-                .iter()
-                .find(|u| u.uid == dlg.top_underlay_uid)
-                .cloned()
-            {
-                if let Some(dxf) = self.underlay_rt.dxf_plan_for(&top_ul.path) {
-                    let cands = crate::dwg_detect::discover_top_inserts(
-                        &top_ul,
-                        dxf,
-                        dlg.include_all_layers,
-                    );
-                    dlg.groups = crate::dwg_detect::reconstruct_3d_fixtures(
-                        cands,
-                        &patch,
-                        &self.underlay_rt,
-                        dlg.tol_m,
-                        dlg.default_z,
-                    );
-                    let count: usize = dlg.groups.iter().map(|g| g.fixtures.len()).sum();
-                    dlg.status_msg = format!("Found {count} candidate fixture(s)");
-                }
-            }
+            let (groups, pipes, views_summary) =
+                crate::dwg_detect::discover_all_top_and_reconstruct(
+                    &patch,
+                    &self.underlay_rt,
+                    dlg.tol_m,
+                    dlg.default_z,
+                    dlg.include_all_layers,
+                );
+            let count: usize = groups.iter().map(|g| g.fixtures.len()).sum();
+            let p_count = pipes.len();
+            dlg.views_summary = views_summary;
+            dlg.groups = groups;
+            dlg.pipes = pipes;
+            dlg.status_msg = format!("Found {count} fixture(s) and {p_count} pipe(s)");
         }
 
         if create_all {
             let mut cmds = Vec::new();
+            if dlg.create_pipes {
+                for dp in &dlg.pipes {
+                    if !dp.enabled {
+                        continue;
+                    }
+                    cmds.push(VizCommand::PipeAdd {
+                        name: Some(dp.name.clone()),
+                        x_min: dp.x_min,
+                        x_max: dp.x_max,
+                        y: dp.y,
+                        z: dp.z,
+                        y2: None,
+                        z2: None,
+                        layer: Some(viz_core::LAYER_RIGGING.to_string()),
+                        kind: None,
+                        truss_width: None,
+                        truss_height: None,
+                        bay_length: None,
+                        arc_radius: None,
+                        arc_start_deg: None,
+                        arc_sweep_deg: None,
+                        rung_count: None,
+                        ladder_height: None,
+                        color: None,
+                    });
+                }
+            }
             for grp in &dlg.groups {
                 if !grp.enabled {
                     continue;
@@ -538,7 +602,7 @@ impl VizApp {
                         position: [fx.pos[0], fx.pos[1], z],
                         focus_point: None,
                         focus_point_uid: None,
-                        orientation: Some([fx.yaw_deg, 0.0, 0.0]),
+                        orientation: Some([fx.yaw_deg, fx.pitch_deg, 0.0]),
                         beam_angle: Some(entry.beam_angle),
                         beam_ratio: Some(entry.beam_ratio),
                         beam_rotation: None,

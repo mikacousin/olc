@@ -611,6 +611,7 @@ pub enum UnderlayCalibMode {
     AlignHorizontal { p1: Option<[f32; 2]> },
     SetOrigin,
     ExtractSectionCrop { p1: Option<[f32; 2]> },
+    ExcludeArea { p1: Option<[f32; 2]> },
     SelectFixtureExample { p1: Option<[f32; 2]> },
     Move {
         grab_world: Option<[f32; 2]>,
@@ -1091,6 +1092,10 @@ pub enum PlanAction {
         commit: bool,
     },
     UnderlayExtractCrop {
+        p1: [f32; 2],
+        p2: [f32; 2],
+    },
+    UnderlayExcludeArea {
         p1: [f32; 2],
         p2: [f32; 2],
     },

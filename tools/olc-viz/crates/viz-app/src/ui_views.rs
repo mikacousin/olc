@@ -959,6 +959,9 @@ impl VizApp {
                         crate::dwg_detect::ZSource::SectionExact => {
                             egui::Color32::from_rgb(70, 220, 125)
                         }
+                        crate::dwg_detect::ZSource::SectionPipe => {
+                            egui::Color32::from_rgb(55, 210, 195)
+                        }
                         crate::dwg_detect::ZSource::SectionAmbiguous => {
                             egui::Color32::from_rgb(245, 200, 65)
                         }
@@ -993,6 +996,20 @@ impl VizApp {
                                 );
                             }
                         }
+                    }
+                }
+            }
+            if dlg.create_pipes {
+                let p_col = egui::Color32::from_rgb(55, 210, 195);
+                for dp in &dlg.pipes {
+                    if !dp.enabled {
+                        continue;
+                    }
+                    if let (Some(s0), Some(s1)) = (
+                        project_world_to_screen(vp, [dp.x_min, dp.y, dp.z], rect),
+                        project_world_to_screen(vp, [dp.x_max, dp.y, dp.z], rect),
+                    ) {
+                        painter.line_segment([s0, s1], egui::Stroke::new(2.0, p_col));
                     }
                 }
             }
@@ -1262,6 +1279,12 @@ impl VizApp {
                     .collect()
             })
             .unwrap_or_default();
+        let dwg_pipes_preview: Vec<crate::dwg_detect::DetectedPipe3D> = self
+            .dwg_discovery_dialog
+            .as_ref()
+            .filter(|dlg| dlg.create_pipes)
+            .map(|dlg| dlg.pipes.clone())
+            .unwrap_or_default();
         let plan_action = show_plan_2d(
             ui,
             &mut self.plan_camera,
@@ -1283,6 +1306,7 @@ impl VizApp {
             &self.underlay_rt,
             &underlay_draws,
             &dwg_preview,
+            &dwg_pipes_preview,
             &mut self.selected_fixtures,
             &mut self.plan_fit_requested,
         );
@@ -2011,6 +2035,42 @@ impl VizApp {
                         });
                     }
                 }
+                PlanAction::UnderlayExcludeArea { p1, p2 } => {
+                    let target = self
+                        .selected_underlay_uid
+                        .as_deref()
+                        .and_then(|id| patch.underlays.iter().find(|u| u.uid == id))
+                        .or_else(|| patch.underlays.first())
+                        .cloned();
+                    if let Some(mut ul) = target {
+                        let ex = if is_cad_vector_path(&ul.path) {
+                            let c1 = crate::dxf_loader::world_to_dxf_point(p1, &ul);
+                            let c2 = crate::dxf_loader::world_to_dxf_point(p2, &ul);
+                            Some([
+                                c1[0].min(c2[0]),
+                                c1[1].min(c2[1]),
+                                c1[0].max(c2[0]),
+                                c1[1].max(c2[1]),
+                            ])
+                        } else if let Some((pw, ph)) = self.underlay_rt.image_size_for(&ul) {
+                            let c1 = crate::dxf_loader::world_to_dxf_point(p1, &ul);
+                            let c2 = crate::dxf_loader::world_to_dxf_point(p2, &ul);
+                            let w = pw.max(1) as f32;
+                            let h = ph.max(1) as f32;
+                            let u1 = (c1[0] / w + 0.5).clamp(0.0, 1.0);
+                            let u2 = (c2[0] / w + 0.5).clamp(0.0, 1.0);
+                            let v1 = (0.5 - c1[1] / h).clamp(0.0, 1.0);
+                            let v2 = (0.5 - c2[1] / h).clamp(0.0, 1.0);
+                            Some([u1.min(u2), v1.min(v2), u1.max(u2), v1.max(v2)])
+                        } else {
+                            None
+                        };
+                        if let Some(ex_rect) = ex {
+                            ul.exclude_crops.push(ex_rect);
+                            self.upsert_underlay(ul);
+                        }
+                    }
+                }
                 PlanAction::UnderlayDetectShapeExample { p1, p2 } => {
                     let top_ul = self
                         .selected_underlay_uid
@@ -2040,14 +2100,16 @@ impl VizApp {
                             let count: usize = groups.iter().map(|g| g.fixtures.len()).sum();
                             self.dwg_discovery_dialog =
                                 Some(crate::dwg_detect::DwgDiscoveryState {
-                                    top_underlay_uid: ul.uid,
+                                    views_summary: format!("Shape match on {}", ul.name),
                                     tol_m,
                                     default_z,
                                     include_all_layers: false,
                                     import_gel: true,
                                     import_circuit: true,
+                                    create_pipes: false,
                                     target_layer: viz_core::LAYER_LIGHTING.to_string(),
                                     groups,
+                                    pipes: Vec::new(),
                                     status_msg: format!(
                                         "Shape match found {count} candidate(s)"
                                     ),

@@ -1277,6 +1277,22 @@ impl VizApp {
                                         UnderlayCalibMode::ExtractSectionCrop { p1: None },
                                     );
                                 }
+                                let hide_active = matches!(
+                                    self.plan_state.underlay_calib,
+                                    Some(UnderlayCalibMode::ExcludeArea { .. })
+                                );
+                                if ui
+                                    .selectable_label(hide_active, "Hide Area…")
+                                    .on_hover_text(
+                                        "Drag a rectangle to mask a legend, title block, or unwanted area from this plan",
+                                    )
+                                    .clicked()
+                                {
+                                    switch_proj(self, ul.plane);
+                                    self.plan_state.underlay_calib = (!hide_active).then_some(
+                                        UnderlayCalibMode::ExcludeArea { p1: None },
+                                    );
+                                }
                                 if ul.crop.is_some()
                                     && ui
                                         .small_button("Reset Crop")
@@ -1353,41 +1369,46 @@ impl VizApp {
                             if let Some(dxf) = self.underlay_rt.dxf_plan_for(&ul.path).cloned() {
                                 ui.add_space(3.0);
                                 ui.horizontal(|ui| {
+                                    let has_top = patch.underlays.iter().any(|u| {
+                                        u.visible
+                                            && u.plane == viz_core::UnderlayPlane::Top
+                                            && crate::underlay::is_cad_vector_path(&u.path)
+                                            && self.underlay_rt.dxf_plan_for(&u.path).is_some()
+                                    });
                                     if ui
-                                        .button("Detect Fixtures…")
+                                        .add_enabled(has_top, egui::Button::new("Detect Fixtures…"))
                                         .on_hover_text(
-                                            "Discover DWG INSERT fixture blocks and reconstruct 3D (X,Y,Z) from calibrated sections",
+                                            "Discover fixtures from Top DWG plan(s) and reconstruct 3D (X,Y,Z) & pipes from Side/Front sections",
                                         )
                                         .clicked()
                                     {
                                         let tol_m = 0.25;
                                         let default_z = 6.5;
-                                        let cands = crate::dwg_detect::discover_top_inserts(
-                                            &ul,
-                                            &dxf,
-                                            false,
-                                        );
-                                        let groups = crate::dwg_detect::reconstruct_3d_fixtures(
-                                            cands,
-                                            &patch,
-                                            &self.underlay_rt,
-                                            tol_m,
-                                            default_z,
-                                        );
+                                        let (groups, pipes, views_summary) =
+                                            crate::dwg_detect::discover_all_top_and_reconstruct(
+                                                &patch,
+                                                &self.underlay_rt,
+                                                tol_m,
+                                                default_z,
+                                                false,
+                                            );
                                         let count: usize =
                                             groups.iter().map(|g| g.fixtures.len()).sum();
+                                        let p_count = pipes.len();
                                         self.dwg_discovery_dialog =
                                             Some(crate::dwg_detect::DwgDiscoveryState {
-                                                top_underlay_uid: ul.uid.clone(),
+                                                views_summary,
                                                 tol_m,
                                                 default_z,
                                                 include_all_layers: false,
                                                 import_gel: true,
                                                 import_circuit: true,
+                                                create_pipes: !pipes.is_empty(),
                                                 target_layer: viz_core::LAYER_LIGHTING.to_string(),
                                                 groups,
+                                                pipes,
                                                 status_msg: format!(
-                                                    "Found {count} candidate fixture(s)"
+                                                    "Found {count} fixture(s) and {p_count} pipe(s)"
                                                 ),
                                             });
                                     }
@@ -1396,13 +1417,16 @@ impl VizApp {
                                         Some(UnderlayCalibMode::SelectFixtureExample { .. })
                                     );
                                     if ui
-                                        .selectable_label(shape_active, "Find Shape…")
+                                        .add_enabled(
+                                            ul.plane == viz_core::UnderlayPlane::Top,
+                                            egui::Button::selectable(shape_active, "Find Shape…"),
+                                        )
                                         .on_hover_text(
-                                            "Box-select 1 exploded fixture symbol on the DWG to find all similar shapes",
+                                            "Box-select 1 exploded fixture symbol on the Top DWG to find all similar shapes",
                                         )
                                         .clicked()
                                     {
-                                        switch_proj(self, ul.plane);
+                                        switch_proj(self, viz_core::UnderlayPlane::Top);
                                         self.plan_state.underlay_calib =
                                             (!shape_active).then_some(
                                                 UnderlayCalibMode::SelectFixtureExample {

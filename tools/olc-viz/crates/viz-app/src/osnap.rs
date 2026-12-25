@@ -339,6 +339,7 @@ mod tests {
             spatial_grid,
             inserts: Vec::new(),
             texts: Vec::new(),
+            circles: Vec::new(),
         }
     }
 
@@ -477,6 +478,7 @@ mod tests {
             spatial_grid: grid,
             inserts: Vec::new(),
             texts: Vec::new(),
+            circles: Vec::new(),
         };
         let plan_linear = LoadedDxfPlan {
             spatial_grid: Arc::new(DxfSpatialGrid::empty()),
@@ -533,6 +535,7 @@ mod tests {
             skipped_entities: Vec::new(),
             inserts: Vec::new(),
             texts: Vec::new(),
+            circles: Vec::new(),
         };
         let mut ul = unit_underlay();
         ul.flip_x = true;

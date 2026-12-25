@@ -135,6 +135,14 @@ pub struct DxfTextLabel {
     pub text: String,
 }
 
+/// One root-level `CIRCLE` entity extracted from a DXF/DWG drawing (e.g. pipe end-on in section).
+#[derive(Debug, Clone)]
+pub struct DxfCircle {
+    pub center_native: [f32; 2],
+    pub radius_native: f32,
+    pub layer: String,
+}
+
 /// Parsed vector floorplan ready for fast 2D GPU viewport rendering, calibration, and OSnaps.
 #[derive(Debug, Clone)]
 pub struct LoadedDxfPlan {
@@ -154,6 +162,8 @@ pub struct LoadedDxfPlan {
     pub inserts: Vec<DxfBlockInstance>,
     /// Model-space `TEXT` / `MTEXT` labels (for nearby circuit / gel matching).
     pub texts: Vec<DxfTextLabel>,
+    /// Root-level `CIRCLE` entities (for section pipe end-on height detection).
+    pub circles: Vec<DxfCircle>,
 }
 
 impl LoadedDxfPlan {
@@ -266,9 +276,19 @@ pub fn extract_plan_from_document(
     let mut skipped_counts: HashMap<&'static str, usize> = HashMap::new();
     let mut inserts: Vec<DxfBlockInstance> = Vec::new();
     let mut texts: Vec<DxfTextLabel> = Vec::new();
+    let mut circles: Vec<DxfCircle> = Vec::new();
     let identity = |p: [f64; 2]| p;
     for ent in doc.model_space_entities() {
         match ent {
+            EntityType::Circle(c) => {
+                if c.center.x.is_finite() && c.center.y.is_finite() && c.radius.is_finite() && c.radius > 0.0 {
+                    circles.push(DxfCircle {
+                        center_native: [c.center.x as f32, c.center.y as f32],
+                        radius_native: c.radius as f32,
+                        layer: resolve_layer(&c.common.layer, None).to_string(),
+                    });
+                }
+            }
             EntityType::Text(t) => {
                 let cleaned = t.value.trim().to_string();
                 if !cleaned.is_empty() && t.insertion_point.x.is_finite() && t.insertion_point.y.is_finite() {
@@ -395,6 +415,10 @@ pub fn extract_plan_from_document(
         txt.pos_native[0] -= cx;
         txt.pos_native[1] -= cy;
     }
+    for circ in &mut circles {
+        circ.center_native[0] -= cx;
+        circ.center_native[1] -= cy;
+    }
 
     Ok(LoadedDxfPlan {
         path: path_label.to_string(),
@@ -407,6 +431,7 @@ pub fn extract_plan_from_document(
         spatial_grid,
         inserts,
         texts,
+        circles,
     })
 }
 

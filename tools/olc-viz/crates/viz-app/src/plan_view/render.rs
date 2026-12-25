@@ -25,6 +25,7 @@ pub(super) fn draw_plan_canvas(
     selected_underlay_uid: Option<&str>,
     underlay_draws: &[PlanUnderlayDrawItem],
     dwg_preview: &[crate::dwg_detect::DetectedFixture3D],
+    dwg_pipes_preview: &[crate::dwg_detect::DetectedPipe3D],
     selected_fixtures: &[String],
     proj: PlanProjection,
     proj_str: &str,
@@ -2867,6 +2868,26 @@ pub(super) fn draw_plan_canvas(
                     let h_m = (cur_w[1] - p1[1]).abs();
                     format!("Extract Section 2/2: {w_m:.2} × {h_m:.2} m  [Esc]")
                 }
+                UnderlayCalibMode::ExcludeArea { p1: None } => {
+                    "Hide Area 1/2: drag or click 1st corner to mask legend/section  [Esc]"
+                        .to_string()
+                }
+                UnderlayCalibMode::ExcludeArea { p1: Some(p1) } => {
+                    let s1 = camera.world_to_screen(p1, rect);
+                    let ex_rect = egui::Rect::from_two_pos(s1, hp);
+                    let red_or = egui::Color32::from_rgb(235, 95, 75);
+                    painter.rect_filled(ex_rect, 0.0, red_or.gamma_multiply(0.12));
+                    let c_stroke = egui::Stroke::new(1.8, red_or);
+                    let tl = ex_rect.left_top();
+                    let tr = ex_rect.right_top();
+                    let br = ex_rect.right_bottom();
+                    let bl = ex_rect.left_bottom();
+                    draw_dashed_line(&painter, tl, tr, c_stroke, 6.0, 4.0);
+                    draw_dashed_line(&painter, tr, br, c_stroke, 6.0, 4.0);
+                    draw_dashed_line(&painter, br, bl, c_stroke, 6.0, 4.0);
+                    draw_dashed_line(&painter, bl, tl, c_stroke, 6.0, 4.0);
+                    "Hide Area 2/2: release to mask area from plan  [Esc]".to_string()
+                }
                 UnderlayCalibMode::SelectFixtureExample { p1: None } => {
                     "Find Similar Shape 1/2: drag box around 1 fixture symbol  [Esc]".to_string()
                 }
@@ -2963,6 +2984,7 @@ pub(super) fn draw_plan_canvas(
             }
             let col = match cand.z_source {
                 crate::dwg_detect::ZSource::SectionExact => egui::Color32::from_rgb(70, 220, 125),
+                crate::dwg_detect::ZSource::SectionPipe => egui::Color32::from_rgb(55, 210, 195),
                 crate::dwg_detect::ZSource::SectionAmbiguous => {
                     egui::Color32::from_rgb(245, 200, 65)
                 }
@@ -2976,6 +2998,30 @@ pub(super) fn draw_plan_canvas(
                 let rad = cand.yaw_deg.to_radians();
                 let tip = sp + egui::vec2(-rad.sin(), -rad.cos()) * 12.0;
                 painter.line_segment([sp, tip], egui::Stroke::new(1.8, col));
+            }
+        }
+    }
+    if !dwg_pipes_preview.is_empty() {
+        let p_col = egui::Color32::from_rgb(55, 210, 195);
+        for dp in dwg_pipes_preview {
+            if !dp.enabled {
+                continue;
+            }
+            match proj {
+                PlanProjection::Top => {
+                    let s0 = camera.world_to_screen([dp.x_min, dp.y], rect);
+                    let s1 = camera.world_to_screen([dp.x_max, dp.y], rect);
+                    draw_dashed_line(&painter, s0, s1, egui::Stroke::new(2.0, p_col), 6.0, 4.0);
+                }
+                PlanProjection::Front => {
+                    let s0 = camera.world_to_screen([dp.x_min, dp.z], rect);
+                    let s1 = camera.world_to_screen([dp.x_max, dp.z], rect);
+                    draw_dashed_line(&painter, s0, s1, egui::Stroke::new(2.0, p_col), 6.0, 4.0);
+                }
+                PlanProjection::Side => {
+                    let sp = camera.world_to_screen([dp.y, dp.z], rect);
+                    painter.circle_stroke(sp, 4.5, egui::Stroke::new(2.0, p_col));
+                }
             }
         }
     }
