@@ -695,31 +695,22 @@ impl VizApp {
                     img.dpi.hash(&mut h);
                     ul.invert.hash(&mut h);
                     ul.grayscale.hash(&mut h);
+                    for c in &ul.exclude_crops {
+                        for v in c {
+                            v.to_bits().hash(&mut h);
+                        }
+                    }
                     let tex_key = h.finish();
                     let (quad_local, quad_uv) =
                         crate::underlay::underlay_quad_local_and_uv(ul, img.width, img.height);
-                    // Build filtered RGBA (or reuse raw if no invert/grayscale)
-                    let rgba = if ul.invert || ul.grayscale {
-                        let mut out = img.rgba.clone();
-                        for px in out.chunks_exact_mut(4) {
-                            let (mut r, mut g, mut b) = (px[0], px[1], px[2]);
-                            if ul.grayscale {
-                                let lum = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32)
-                                    .clamp(0.0, 255.0) as u8;
-                                r = lum;
-                                g = lum;
-                                b = lum;
-                            }
-                            if ul.invert {
-                                r = 255 - r;
-                                g = 255 - g;
-                                b = 255 - b;
-                            }
-                            px[0] = r;
-                            px[1] = g;
-                            px[2] = b;
-                        }
-                        Arc::new(out)
+                    // Build filtered RGBA (including exclude_crops alpha mask)
+                    let rgba = if ul.invert || ul.grayscale || !ul.exclude_crops.is_empty() {
+                        Arc::new(crate::underlay::build_filtered_rgba_vec(
+                            &img,
+                            ul.invert,
+                            ul.grayscale,
+                            &ul.exclude_crops,
+                        ))
                     } else {
                         Arc::new(img.rgba.clone())
                     };
@@ -1122,6 +1113,7 @@ impl VizApp {
                         rotation_deg: 0.0,
                         flip_x: false,
                         crop: None,
+                        exclude_crops: Vec::new(),
                         invert: !is_vec && !self.plan_settings.paper_theme,
                         grayscale: !is_vec,
                         hidden_dxf_layers: Vec::new(),
@@ -2015,6 +2007,7 @@ impl VizApp {
                             rotation_deg: 0.0,
                             flip_x: false,
                             elevation: 0.0,
+                            hide_from_source: true,
                         });
                     }
                 }

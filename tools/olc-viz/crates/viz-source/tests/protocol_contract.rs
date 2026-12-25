@@ -405,6 +405,7 @@ fn golden_viz_commands_match_rust_serialization_exactly() {
                 rotation_deg: 2.5,
                 flip_x: false,
                 crop: None,
+                exclude_crops: Vec::new(),
                 invert: false,
                 grayscale: true,
                 hidden_dxf_layers: vec!["GRID".into()],

@@ -123,6 +123,7 @@ impl VizApp {
                             .suffix(" m"),
                     );
                 });
+                ui.checkbox(&mut dlg.hide_from_source, "Hide extracted area from source plan");
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.button("Create & Place Origin").clicked() {
@@ -188,6 +189,7 @@ impl VizApp {
                     rotation_deg: dlg.rotation_deg,
                     flip_x: dlg.flip_x,
                     crop,
+                    exclude_crops: Vec::new(),
                     invert: src.invert,
                     grayscale: src.grayscale,
                     hidden_dxf_layers: src.hidden_dxf_layers.clone(),
@@ -211,7 +213,29 @@ impl VizApp {
                 let ly = center_local[1] * new_ul.scale_y.max(1e-6);
                 new_ul.origin = [-(lx * c - ly * s), 2.0 - (lx * s + ly * c)];
 
-                self.upsert_underlay(new_ul);
+                if dlg.hide_from_source {
+                    if let Some(c_rect) = crop {
+                        let mut updated_src = src;
+                        updated_src.exclude_crops.push(c_rect);
+                        self.source.apply_underlay_upsert_local(updated_src.clone());
+                        self.source.apply_underlay_upsert_local(new_ul.clone());
+                        self.source.send_command(VizCommand::Batch {
+                            label: "Extract Section".into(),
+                            commands: vec![
+                                VizCommand::UnderlayUpsert {
+                                    underlay: updated_src,
+                                },
+                                VizCommand::UnderlayUpsert {
+                                    underlay: new_ul,
+                                },
+                            ],
+                        });
+                    } else {
+                        self.upsert_underlay(new_ul);
+                    }
+                } else {
+                    self.upsert_underlay(new_ul);
+                }
                 self.selected_underlay_uid = Some(new_uid);
                 self.plan_settings.projection = match dlg.target_plane {
                     viz_core::UnderlayPlane::Top => PlanProjection::Top,
@@ -934,12 +958,12 @@ impl VizApp {
                                     "#646a74".to_string()
                                 };
                                 for &(a, b) in &grp.segments {
-                                    let seg = if let Some(crop_rect) = ul.crop {
-                                        crate::underlay::clip_segment_aabb(a, b, crop_rect)
-                                    } else {
-                                        Some((a, b))
-                                    };
-                                    if let Some((ca, cb)) = seg {
+                                    for (ca, cb) in crate::underlay::filter_segment_crops(
+                                        a,
+                                        b,
+                                        ul.crop,
+                                        &ul.exclude_crops,
+                                    ) {
                                         let wa = crate::dxf_loader::dxf_point_to_world(ca, ul);
                                         let wb = crate::dxf_loader::dxf_point_to_world(cb, ul);
                                         underlay_lines.push((export_proj, wa, wb, hex.clone()));

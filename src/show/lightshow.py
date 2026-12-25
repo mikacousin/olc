@@ -723,6 +723,7 @@ class PlanUnderlay:
     rotation_deg: float = 0.0
     flip_x: bool = False
     crop: tuple[float, float, float, float] | None = None
+    exclude_crops: list[tuple[float, float, float, float]] = field(default_factory=list)
     invert: bool = False
     grayscale: bool = False
     hidden_dxf_layers: list[str] = field(default_factory=list)
@@ -759,6 +760,12 @@ class PlanUnderlay:
                 float(self.crop[2]),
                 float(self.crop[3]),
             ]
+        if self.exclude_crops:
+            out["exclude_crops"] = [
+                [float(c[0]), float(c[1]), float(c[2]), float(c[3])]
+                for c in self.exclude_crops
+                if len(c) == 4
+            ]
         if self.hidden_dxf_layers:
             out["hidden_dxf_layers"] = [str(name) for name in self.hidden_dxf_layers]
         return out
@@ -788,6 +795,14 @@ class PlanUnderlay:
                 float(raw_crop[2]),
                 float(raw_crop[3]),
             )
+        raw_excludes = data.get("exclude_crops")
+        exclude_crops: list[tuple[float, float, float, float]] = []
+        if isinstance(raw_excludes, list):
+            for item in raw_excludes:
+                if isinstance(item, (list, tuple)) and len(item) == 4:
+                    exclude_crops.append(
+                        (float(item[0]), float(item[1]), float(item[2]), float(item[3]))
+                    )
         return cls(
             uid=str(data.get("uid") or uuid.uuid4().hex[:8]),
             name=str(data.get("name", "")),
@@ -802,6 +817,7 @@ class PlanUnderlay:
             rotation_deg=max(-180.0, min(180.0, float(data.get("rotation_deg", 0.0)))),
             flip_x=bool(data.get("flip_x", False)),
             crop=crop,
+            exclude_crops=exclude_crops,
             invert=bool(data.get("invert", False)),
             grayscale=bool(data.get("grayscale", False)),
             hidden_dxf_layers=hidden,

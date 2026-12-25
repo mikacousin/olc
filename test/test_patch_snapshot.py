@@ -1262,6 +1262,7 @@ def test_viz_plan_underlays_upsert_delete_snapshot_and_olc_roundtrip() -> None:
                 "scale_y": 0.0085,
                 "rotation_deg": -1.5,
                 "flip_x": False,
+                "exclude_crops": [[10.0, -5.0, 20.0, 5.0]],
                 "invert": True,
                 "grayscale": True,
                 "visible": True,
@@ -1307,6 +1308,7 @@ def test_viz_plan_underlays_upsert_delete_snapshot_and_olc_roundtrip() -> None:
     assert snap["underlays"][0]["path"] == "/tmp/theatre_plan.pdf"
     assert snap["underlays"][0]["dpi"] == 300
     assert snap["underlays"][0]["hidden_dxf_layers"] == ["COTES", "CARTOUCHE"]
+    assert snap["underlays"][0]["exclude_crops"] == [[10.0, -5.0, 20.0, 5.0]]
     assert snap["underlays"][1]["plane"] == "side"
     assert snap["underlays"][1]["flip_x"] is True
 
@@ -1323,6 +1325,7 @@ def test_viz_plan_underlays_upsert_delete_snapshot_and_olc_roundtrip() -> None:
     assert len(app2.lightshow.plan_underlays) == 2
     assert app2.lightshow.plan_underlays[0].scale_y == pytest.approx(0.0085)
     assert app2.lightshow.plan_underlays[0].hidden_dxf_layers == ["COTES", "CARTOUCHE"]
+    assert app2.lightshow.plan_underlays[0].exclude_crops == [(10.0, -5.0, 20.0, 5.0)]
     assert app2.lightshow.plan_underlays[1].elevation == pytest.approx(2.5)
     assert app2.lightshow.plan_underlays[1].crop == (-10.0, 0.0, 10.0, 12.0)
 

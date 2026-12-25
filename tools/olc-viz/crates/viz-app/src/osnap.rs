@@ -104,66 +104,65 @@ pub fn find_dxf_osnap(
         [ox + lx * cos_r - ly * sin_r, oy + lx * sin_r + ly * cos_r]
     };
 
-    let mut test_segment = |mut a_local: [f32; 2], mut b_local: [f32; 2]| {
-        if let Some(crop_rect) = underlay.crop {
-            let Some((ca, cb)) = crate::underlay::clip_segment_aabb(a_local, b_local, crop_rect)
-            else {
-                return;
-            };
-            a_local = ca;
-            b_local = cb;
-        }
-        let wa = to_world(a_local);
-        let wb = to_world(b_local);
-        let sa = camera.world_to_screen(wa, rect);
-        let sb = camera.world_to_screen(wb, rect);
+    let test_segment = |a_local: [f32; 2], b_local: [f32; 2], best: &mut Option<(u8, f32, OsnapHit)>| {
+        for (sa_loc, sb_loc) in crate::underlay::filter_segment_crops(
+            a_local,
+            b_local,
+            underlay.crop,
+            &underlay.exclude_crops,
+        ) {
+            let wa = to_world(sa_loc);
+            let wb = to_world(sb_loc);
+            let sa = camera.world_to_screen(wa, rect);
+            let sb = camera.world_to_screen(wb, rect);
 
-        // Fast screen-space AABB reject
-        let min_x = sa.x.min(sb.x) - radius_px;
-        let max_x = sa.x.max(sb.x) + radius_px;
-        if cursor_screen.x < min_x || cursor_screen.x > max_x {
-            return;
-        }
-        let min_y = sa.y.min(sb.y) - radius_px;
-        let max_y = sa.y.max(sb.y) + radius_px;
-        if cursor_screen.y < min_y || cursor_screen.y > max_y {
-            return;
-        }
-
-        let mut consider = |kind: OsnapKind, world: [f32; 2], screen: Pos2| {
-            let d2 = (screen - cursor_screen).length_sq();
-            if d2 > max_d2 {
-                return;
+            // Fast screen-space AABB reject
+            let min_x = sa.x.min(sb.x) - radius_px;
+            let max_x = sa.x.max(sb.x) + radius_px;
+            if cursor_screen.x < min_x || cursor_screen.x > max_x {
+                continue;
             }
-            let rank = kind.priority_rank();
-            let replace = match best {
-                None => true,
-                Some((best_rank, best_d2, _)) => {
-                    rank < best_rank || (rank == best_rank && d2 < best_d2)
+            let min_y = sa.y.min(sb.y) - radius_px;
+            let max_y = sa.y.max(sb.y) + radius_px;
+            if cursor_screen.y < min_y || cursor_screen.y > max_y {
+                continue;
+            }
+
+            let mut consider = |kind: OsnapKind, world: [f32; 2], screen: Pos2| {
+                let d2 = (screen - cursor_screen).length_sq();
+                if d2 > max_d2 {
+                    return;
+                }
+                let rank = kind.priority_rank();
+                let replace = match *best {
+                    None => true,
+                    Some((best_rank, best_d2, _)) => {
+                        rank < best_rank || (rank == best_rank && d2 < best_d2)
+                    }
+                };
+                if replace {
+                    *best = Some((rank, d2, OsnapHit { world, kind }));
                 }
             };
-            if replace {
-                best = Some((rank, d2, OsnapHit { world, kind }));
-            }
-        };
 
-        if cfg.endpoint {
-            consider(OsnapKind::Endpoint, wa, sa);
-            consider(OsnapKind::Endpoint, wb, sb);
-        }
-        if cfg.midpoint {
-            let wm = [(wa[0] + wb[0]) * 0.5, (wa[1] + wb[1]) * 0.5];
-            let sm = Pos2::new((sa.x + sb.x) * 0.5, (sa.y + sb.y) * 0.5);
-            consider(OsnapKind::Midpoint, wm, sm);
-        }
-        if cfg.nearest {
-            let ab = sb - sa;
-            let len2 = ab.length_sq();
-            if len2 > 1e-6 {
-                let t = ((cursor_screen - sa).dot(ab) / len2).clamp(0.0, 1.0);
-                let wn = [wa[0] + (wb[0] - wa[0]) * t, wa[1] + (wb[1] - wa[1]) * t];
-                let sn = sa + ab * t;
-                consider(OsnapKind::Nearest, wn, sn);
+            if cfg.endpoint {
+                consider(OsnapKind::Endpoint, wa, sa);
+                consider(OsnapKind::Endpoint, wb, sb);
+            }
+            if cfg.midpoint {
+                let wm = [(wa[0] + wb[0]) * 0.5, (wa[1] + wb[1]) * 0.5];
+                let sm = Pos2::new((sa.x + sb.x) * 0.5, (sa.y + sb.y) * 0.5);
+                consider(OsnapKind::Midpoint, wm, sm);
+            }
+            if cfg.nearest {
+                let ab = sb - sa;
+                let len2 = ab.length_sq();
+                if len2 > 1e-6 {
+                    let t = ((cursor_screen - sa).dot(ab) / len2).clamp(0.0, 1.0);
+                    let wn = [wa[0] + (wb[0] - wa[0]) * t, wa[1] + (wb[1] - wa[1]) * t];
+                    let sn = sa + ab * t;
+                    consider(OsnapKind::Nearest, wn, sn);
+                }
             }
         }
     };
@@ -198,7 +197,7 @@ pub fn find_dxf_osnap(
                         }
                         if cell_count == 1 || visited.insert((li, si)) {
                             let (a, b) = plan.layers[li as usize].segments[si as usize];
-                            test_segment(a, b);
+                            test_segment(a, b, &mut best);
                         }
                     }
                 }
@@ -208,7 +207,7 @@ pub fn find_dxf_osnap(
                     continue;
                 }
                 let (a, b) = plan.layers[li as usize].segments[si as usize];
-                test_segment(a, b);
+                test_segment(a, b, &mut best);
             }
             return best.map(|(_, _, hit)| hit);
         }
@@ -220,7 +219,7 @@ pub fn find_dxf_osnap(
             continue;
         }
         for &(a_local, b_local) in &grp.segments {
-            test_segment(a_local, b_local);
+            test_segment(a_local, b_local, &mut best);
         }
     }
 
@@ -554,5 +553,9 @@ mod tests {
         // Native (-4.0, 0.0) is outside crop -> world (4.0, 0.0) must not snap
         let sp_out = cam.world_to_screen([4.0, 0.0], rect);
         assert!(find_dxf_osnap(sp_out, &plan, &ul, &cam, rect, cfg, 10.0).is_none());
+
+        // Excluding [1.5, -1.0, 2.5, 1.0] must prevent snapping on (-2.0, 0.0)
+        ul.exclude_crops.push([1.5, -1.0, 2.5, 1.0]);
+        assert!(find_dxf_osnap(sp_in, &plan, &ul, &cam, rect, cfg, 10.0).is_none());
     }
 }

@@ -173,6 +173,10 @@ fn point_in_crop(pt: [f32; 2], crop: Option<[f32; 4]>) -> bool {
     pt[0] >= min_x && pt[0] <= max_x && pt[1] >= min_y && pt[1] <= max_y
 }
 
+fn point_allowed(pt: [f32; 2], crop: Option<[f32; 4]>, exclude_crops: &[[f32; 4]]) -> bool {
+    point_in_crop(pt, crop) && !exclude_crops.iter().any(|ex| point_in_crop(pt, Some(*ex)))
+}
+
 fn clean_gel_value(raw: &str) -> Option<String> {
     let t = raw.trim();
     if t.is_empty() {
@@ -290,6 +294,9 @@ fn enrich_meta_from_nearby_texts(
         if ul.hidden_dxf_layers.iter().any(|h| h == &txt.layer) {
             continue;
         }
+        if !point_allowed(txt.pos_native, ul.crop, &ul.exclude_crops) {
+            continue;
+        }
         let w = dxf_point_to_world(txt.pos_native, ul);
         let d2 = (w[0] - world_xy[0]).powi(2) + (w[1] - world_xy[1]).powi(2);
         if d2 > r2 {
@@ -376,7 +383,7 @@ pub fn discover_top_inserts(
         if top_ul.hidden_dxf_layers.iter().any(|h| h == &ins.layer) {
             continue;
         }
-        if !point_in_crop(ins.pos_native, top_ul.crop) {
+        if !point_allowed(ins.pos_native, top_ul.crop, &top_ul.exclude_crops) {
             continue;
         }
         if !include_all_layers && (is_ignored_layer(&ins.layer) || is_non_fixture_block(&ins.block_name)) {
@@ -453,7 +460,7 @@ fn collect_section_candidates(
             if ul.hidden_dxf_layers.iter().any(|h| h == &ins.layer) {
                 continue;
             }
-            if !point_in_crop(ins.pos_native, ul.crop) {
+            if !point_allowed(ins.pos_native, ul.crop, &ul.exclude_crops) {
                 continue;
             }
             if is_ignored_layer(&ins.layer) || is_non_fixture_block(&ins.block_name) {
@@ -763,7 +770,9 @@ pub fn detect_by_shape_example(
             continue;
         }
         for &(a, b) in &grp.segments {
-            if !point_in_crop(a, top_ul.crop) && !point_in_crop(b, top_ul.crop) {
+            if !point_allowed(a, top_ul.crop, &top_ul.exclude_crops)
+                && !point_allowed(b, top_ul.crop, &top_ul.exclude_crops)
+            {
                 continue;
             }
             visible_segs.push(((a, b), grp.name.clone()));

@@ -1286,6 +1286,15 @@ impl VizApp {
                                     ul.crop = None;
                                     ul_changed = true;
                                 }
+                                if !ul.exclude_crops.is_empty()
+                                    && ui
+                                        .small_button(format!("Restore ({})", ul.exclude_crops.len()))
+                                        .on_hover_text("Restore areas hidden by extracted sections")
+                                        .clicked()
+                                {
+                                    ul.exclude_crops.clear();
+                                    ul_changed = true;
+                                }
                             });
 
                             // Fine transform & visual filters

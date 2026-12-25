@@ -61,6 +61,7 @@ pub(crate) struct SectionExtractDialogState {
     pub rotation_deg: f32,
     pub flip_x: bool,
     pub elevation: f32,
+    pub hide_from_source: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

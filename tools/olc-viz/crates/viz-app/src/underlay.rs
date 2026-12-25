@@ -75,7 +75,7 @@ pub enum UnderlayLoadInfo {
 pub struct UnderlayRuntime {
     pub dxf_files: HashMap<String, Arc<LoadedDxfPlan>>,
     pub raster_files: HashMap<(String, u32, u32), Arc<LoadedUnderlayImage>>,
-    pub textures: HashMap<String, ((String, u32, u32), (bool, bool), egui::TextureHandle)>,
+    pub textures: HashMap<String, ((String, u32, u32), u64, egui::TextureHandle)>,
     pub dxf_meshes: HashMap<String, (u64, Arc<Vec<PlanLineVertex>>)>,
     pub loading_keys: HashSet<(String, u32, u32)>,
     pub pending_rxs: Vec<((String, u32, u32), mpsc::Receiver<Result<LoadedUnderlayPayload, String>>)>,
@@ -165,13 +165,26 @@ impl UnderlayRuntime {
                     self.start_load(want_key.clone());
                 }
                 if let Some(raw) = self.raster_files.get(&want_key) {
-                    let want_flags = (ul.invert, ul.grayscale);
+                    let mut fh = DefaultHasher::new();
+                    ul.invert.hash(&mut fh);
+                    ul.grayscale.hash(&mut fh);
+                    for c in &ul.exclude_crops {
+                        for v in c {
+                            v.to_bits().hash(&mut fh);
+                        }
+                    }
+                    let want_flags = fh.finish();
                     let needs_tex = self
                         .textures
                         .get(&ul.uid)
-                        .is_none_or(|(k, f, _)| k != &want_key || f != &want_flags);
+                        .is_none_or(|(k, f, _)| k != &want_key || *f != want_flags);
                     if needs_tex {
-                        let color_img = build_filtered_color_image(raw, ul.invert, ul.grayscale);
+                        let color_img = build_filtered_color_image(
+                            raw,
+                            ul.invert,
+                            ul.grayscale,
+                            &ul.exclude_crops,
+                        );
                         let tex = ctx.load_texture(
                             format!("plan_underlay_tex_{}", ul.uid),
                             color_img,
@@ -241,6 +254,11 @@ impl UnderlayRuntime {
                 v.to_bits().hash(&mut h);
             }
         }
+        for c in &ul.exclude_crops {
+            for v in c {
+                v.to_bits().hash(&mut h);
+            }
+        }
         paper_theme.hash(&mut h);
         base_ink.to_array().hash(&mut h);
         let key = h.finish();
@@ -263,9 +281,11 @@ impl UnderlayRuntime {
                     base_ink
                 };
                 let rgba = col.to_array();
-                if let Some(crop_rect) = ul.crop {
+                if ul.crop.is_some() || !ul.exclude_crops.is_empty() {
                     for &(a, b) in &grp.segments {
-                        if let Some((ca, cb)) = clip_segment_aabb(a, b, crop_rect) {
+                        for (ca, cb) in
+                            filter_segment_crops(a, b, ul.crop, &ul.exclude_crops)
+                        {
                             verts.push(PlanLineVertex::from_rgba_u8(ca, rgba));
                             verts.push(PlanLineVertex::from_rgba_u8(cb, rgba));
                         }
@@ -309,6 +329,64 @@ pub fn clip_segment_aabb(
     b: [f32; 2],
     rect: [f32; 4],
 ) -> Option<([f32; 2], [f32; 2])> {
+    let (t0, t1) = liang_barsky_range(a, b, rect)?;
+    Some((
+        [a[0] + t0 * (b[0] - a[0]), a[1] + t0 * (b[1] - a[1])],
+        [a[0] + t1 * (b[0] - a[0]), a[1] + t1 * (b[1] - a[1])],
+    ))
+}
+
+/// Subtract an axis-aligned rectangle `[min_x, min_y, max_x, max_y]` from segment `(a, b)`,
+/// returning 0, 1, or 2 remaining sub-segments outside `rect`.
+pub fn subtract_segment_aabb(
+    a: [f32; 2],
+    b: [f32; 2],
+    rect: [f32; 4],
+) -> Vec<([f32; 2], [f32; 2])> {
+    let Some((t0, t1)) = liang_barsky_range(a, b, rect) else {
+        return vec![(a, b)];
+    };
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let mut out = Vec::new();
+    if t0 > 1e-5 {
+        out.push((a, [a[0] + t0 * dx, a[1] + t0 * dy]));
+    }
+    if t1 < 1.0 - 1e-5 {
+        out.push(([a[0] + t1 * dx, a[1] + t1 * dy], b));
+    }
+    out
+}
+
+/// Apply optional inclusion `crop` and zero or more `exclude_crops` to segment `(a, b)`.
+pub fn filter_segment_crops(
+    a: [f32; 2],
+    b: [f32; 2],
+    crop: Option<[f32; 4]>,
+    exclude_crops: &[[f32; 4]],
+) -> Vec<([f32; 2], [f32; 2])> {
+    let mut segs = if let Some(c) = crop {
+        match clip_segment_aabb(a, b, c) {
+            Some(clipped) => vec![clipped],
+            None => return Vec::new(),
+        }
+    } else {
+        vec![(a, b)]
+    };
+    for ex in exclude_crops {
+        let mut next = Vec::with_capacity(segs.len());
+        for (sa, sb) in segs {
+            next.extend(subtract_segment_aabb(sa, sb, *ex));
+        }
+        segs = next;
+        if segs.is_empty() {
+            break;
+        }
+    }
+    segs
+}
+
+fn liang_barsky_range(a: [f32; 2], b: [f32; 2], rect: [f32; 4]) -> Option<(f32, f32)> {
     let min_x = rect[0].min(rect[2]);
     let max_x = rect[0].max(rect[2]);
     let min_y = rect[1].min(rect[3]);
@@ -344,10 +422,7 @@ pub fn clip_segment_aabb(
             }
         }
     }
-    Some((
-        [a[0] + t0 * dx, a[1] + t0 * dy],
-        [a[0] + t1 * dx, a[1] + t1 * dy],
-    ))
+    Some((t0, t1))
 }
 
 pub fn is_cad_vector_path(path: &str) -> bool {
@@ -355,11 +430,12 @@ pub fn is_cad_vector_path(path: &str) -> bool {
     lower.ends_with(".dxf") || lower.ends_with(".dwg")
 }
 
-fn build_filtered_color_image(
+pub fn build_filtered_rgba_vec(
     raw: &LoadedUnderlayImage,
     invert: bool,
     grayscale: bool,
-) -> egui::ColorImage {
+    exclude_crops: &[[f32; 4]],
+) -> Vec<u8> {
     let mut out = raw.rgba.clone();
     if grayscale || invert {
         for px in out.chunks_exact_mut(4) {
@@ -381,6 +457,36 @@ fn build_filtered_color_image(
             px[2] = b;
         }
     }
+    if !exclude_crops.is_empty() && raw.width > 0 && raw.height > 0 {
+        let w = raw.width as f32;
+        let h = raw.height as f32;
+        for ex in exclude_crops {
+            let u0 = ex[0].min(ex[2]).clamp(0.0, 1.0);
+            let v0 = ex[1].min(ex[3]).clamp(0.0, 1.0);
+            let u1 = ex[0].max(ex[2]).clamp(0.0, 1.0);
+            let v1 = ex[1].max(ex[3]).clamp(0.0, 1.0);
+            let x0 = (u0 * w).floor() as u32;
+            let x1 = ((u1 * w).ceil() as u32).min(raw.width);
+            let y0 = (v0 * h).floor() as u32;
+            let y1 = ((v1 * h).ceil() as u32).min(raw.height);
+            for py in y0..y1 {
+                let row_off = (py * raw.width) as usize;
+                for px_x in x0..x1 {
+                    out[(row_off + px_x as usize) * 4 + 3] = 0;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn build_filtered_color_image(
+    raw: &LoadedUnderlayImage,
+    invert: bool,
+    grayscale: bool,
+    exclude_crops: &[[f32; 4]],
+) -> egui::ColorImage {
+    let out = build_filtered_rgba_vec(raw, invert, grayscale, exclude_crops);
     egui::ColorImage::from_rgba_unmultiplied([raw.width as usize, raw.height as usize], &out)
 }
 
@@ -699,5 +805,28 @@ mod tests {
         // Horizontal crossing both X edges
         let (ha, hb) = clip_segment_aabb([-4.0, 0.5], [4.0, 0.5], rect).expect("clipped h");
         assert!((ha[0] - (-2.0)).abs() < 1e-4 && (hb[0] - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn subtract_and_filter_crops_split_segments_cleanly() {
+        let ex = [-1.0, -1.0, 1.0, 1.0];
+        // Segment crossing the exclusion box yields 2 sub-segments
+        let parts = subtract_segment_aabb([-3.0, 0.0], [3.0, 0.0], ex);
+        assert_eq!(parts.len(), 2);
+        assert!((parts[0].0[0] - (-3.0)).abs() < 1e-4 && (parts[0].1[0] - (-1.0)).abs() < 1e-4);
+        assert!((parts[1].0[0] - 1.0).abs() < 1e-4 && (parts[1].1[0] - 3.0).abs() < 1e-4);
+
+        // Segment completely inside exclusion box is removed
+        assert!(subtract_segment_aabb([-0.5, 0.0], [0.5, 0.0], ex).is_empty());
+
+        // Inclusion crop [-2, -2, 2, 2] minus [0, -2, 2, 2] leaves [-2, 0] -> [0, 0]
+        let filtered = filter_segment_crops(
+            [-4.0, 0.0],
+            [4.0, 0.0],
+            Some([-2.0, -2.0, 2.0, 2.0]),
+            &[[0.0, -2.0, 2.0, 2.0]],
+        );
+        assert_eq!(filtered.len(), 1);
+        assert!((filtered[0].0[0] - (-2.0)).abs() < 1e-4 && filtered[0].1[0].abs() < 1e-4);
     }
 }

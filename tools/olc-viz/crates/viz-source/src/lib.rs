@@ -3188,6 +3188,7 @@ pub mod zmq {
                     rotation_deg: -1.5,
                     flip_x: false,
                     crop: None,
+                    exclude_crops: Vec::new(),
                     invert: true,
                     grayscale: true,
                     hidden_dxf_layers: vec!["COTES".into()],

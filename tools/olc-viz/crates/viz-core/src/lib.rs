@@ -2707,6 +2707,8 @@ pub struct PlanUnderlay {
     pub flip_x: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<[f32; 4]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_crops: Vec<[f32; 4]>,
     #[serde(default)]
     pub invert: bool,
     #[serde(default)]
@@ -2737,6 +2739,7 @@ impl Default for PlanUnderlay {
             rotation_deg: 0.0,
             flip_x: false,
             crop: None,
+            exclude_crops: Vec::new(),
             invert: false,
             grayscale: false,
             hidden_dxf_layers: Vec::new(),
