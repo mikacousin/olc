@@ -113,6 +113,8 @@ pub enum VizCommand {
         gel: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<u32>,
     },
     /// Add multiple plot-only fixtures along a line / pipe atomically in one snapshot.
     PlotAddBatch {
@@ -3117,9 +3119,11 @@ pub mod zmq {
                 beam_rotation: None,
                 gel: None,
                 layer: None,
+                channel: Some(12),
             })
             .expect("serialize PlotAdd");
             assert!(add.contains("\"cmd\":\"plot_add\""));
+            assert!(add.contains("\"channel\":12"));
 
             let assign = serde_json::to_string(&VizCommand::PlotAssignChannel {
                 uid: "abc123".into(),

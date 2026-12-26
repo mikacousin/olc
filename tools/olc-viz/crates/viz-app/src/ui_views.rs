@@ -1390,6 +1390,7 @@ impl VizApp {
                         beam_rotation: None,
                         gel: None,
                         layer: self.active_layer_for_new_fixture(),
+                        channel: None,
                     });
                 }
                 PlanAction::InsertFixturesBatch { positions } => {
@@ -2111,6 +2112,7 @@ impl VizApp {
                                     import_gel: true,
                                     import_circuit: true,
                                     create_pipes: false,
+                                    patch_from_circuit: true,
                                     remember_mappings: true,
                                     target_layer: viz_core::LAYER_LIGHTING.to_string(),
                                     groups,

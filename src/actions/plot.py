@@ -206,10 +206,10 @@ class _PlotSnapshotAction(Action):
 
 
 class PlotAddAction(_PlotSnapshotAction):
-    """Add a plot-only fixture."""
+    """Add a plot-only fixture (or patch directly when ``channel`` is provided)."""
 
     name = "plot.add"
-    scopes = ("plot_fixtures",)
+    scopes = ("plot_fixtures", "patch_channels")
     handler_name = "_viz_plot_add"
 
 

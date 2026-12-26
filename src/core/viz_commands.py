@@ -1129,6 +1129,62 @@ class VizCommandHandler:
         label = str(payload.get("label") or model)
         gel = str(payload.get("gel") or "")
         gel_color = str(payload.get("gel_color") or "")
+        layer = str(payload.get("layer") or "")
+        clamped_beam = max(1.0, min(170.0, beam_angle))
+        clamped_ratio = max(1.0, min(4.0, beam_ratio))
+        clamped_rot = max(-180.0, min(180.0, beam_rotation))
+
+        raw_channel = payload.get("channel")
+        channel: int | None = None
+        if raw_channel is not None:
+            try:
+                parsed_ch = int(raw_channel)
+                if parsed_ch >= 1:
+                    channel = parsed_ch
+            except (TypeError, ValueError):
+                channel = None
+
+        if channel is not None and channel not in self.app.lightshow.patch.devices:
+            from olc.devices.builtin import (  # pylint: disable=import-outside-toplevel
+                create_dimmer_definition,
+            )
+
+            if lib is not None:
+                try:
+                    patch_fdef = lib.get(mfr, model)
+                except KeyError:
+                    patch_fdef = None
+            else:
+                patch_fdef = None
+            if patch_fdef is None:
+                patch_fdef = create_dimmer_definition()
+            mode_name = mode or (
+                patch_fdef.dmx_modes[0].name if patch_fdef.dmx_modes else None
+            )
+            dev = self.app.lightshow.patch.patch_device(
+                channel,
+                patch_fdef,
+                universe=0,
+                address=0,
+                mode_name=mode_name,
+                label=label,
+            )
+            dev.position = pos
+            dev.focus_point = focus_pt
+            dev.orientation = ori
+            dev.beam_angle = clamped_beam
+            dev.beam_angle_min = beam_angle_min
+            dev.beam_angle_max = beam_angle_max
+            dev.beam_ratio = clamped_ratio
+            dev.beam_rotation = clamped_rot
+            dev.gel = gel
+            dev.gel_color = gel_color
+            dev.layer = layer
+            self.app.lightshow.set_modified()
+            self.app.publish_patch()
+            self.app.emit("patch.changed")
+            return {"ok": True, "channel": channel}
+
         pf = PlotFixture(
             label=label,
             manufacturer=mfr,
@@ -1139,14 +1195,14 @@ class VizCommandHandler:
             position=pos,
             focus_point=focus_pt,
             orientation=ori,
-            beam_angle=max(1.0, min(170.0, beam_angle)),
+            beam_angle=clamped_beam,
             beam_angle_min=beam_angle_min,
             beam_angle_max=beam_angle_max,
-            beam_ratio=max(1.0, min(4.0, beam_ratio)),
-            beam_rotation=max(-180.0, min(180.0, beam_rotation)),
+            beam_ratio=clamped_ratio,
+            beam_rotation=clamped_rot,
             gel=gel,
             gel_color=gel_color,
-            layer=str(payload.get("layer") or ""),
+            layer=layer,
         )
         self.app.lightshow.plot_fixtures.append(pf)
         self.app.lightshow.set_modified()

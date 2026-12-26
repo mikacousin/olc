@@ -1123,6 +1123,7 @@ impl VizApp {
             beam_rotation: Some(f.beam_rotation),
             gel: (!f.gel.is_empty()).then(|| f.gel.clone()),
             layer: (!f.layer.is_empty()).then(|| f.layer.clone()),
+            channel: None,
         });
     }
 
@@ -1163,6 +1164,7 @@ impl VizApp {
             beam_rotation: Some(m_rot),
             gel: (!f.gel.is_empty()).then(|| f.gel.clone()),
             layer: (!f.layer.is_empty()).then(|| f.layer.clone()),
+            channel: None,
         });
     }
 }

@@ -352,3 +352,57 @@ def test_fixture_notes_sync_and_undo_for_patched_and_plot() -> None:
 
     assert _cmd(app, {"cmd": "plot_assign_channel", "uid": uid, "channel": 5})["ok"]
     assert ls.patch.devices[5].notes == "Sharp gobo"
+
+
+def test_plot_add_with_channel_patches_directly_and_falls_back_on_conflict() -> None:
+    app = CoreApplication(settings=None)
+    ls = app.lightshow
+    # Direct patch via plot_add with channel=12 (no DMX address)
+    r1 = _cmd(
+        app,
+        {
+            "cmd": "plot_add",
+            "manufacturer": "Generic",
+            "model": "PAR 64 CP62 (MFL)",
+            "position": [1.5, -2.0, 6.2],
+            "gel": "L201",
+            "layer": "lighting",
+            "channel": 12,
+        },
+    )
+    assert r1 == {"ok": True, "channel": 12}
+    assert 12 in ls.patch.devices
+    dev12 = ls.patch.devices[12]
+    assert dev12.universe == 0
+    assert dev12.address == 0
+    assert dev12.position == (1.5, -2.0, 6.2)
+    assert dev12.gel == "L201"
+    assert dev12.layer == "lighting"
+    assert len(ls.plot_fixtures) == 0
+
+    # Duplicate channel=12 falls back cleanly to plot_fixtures without overwriting ch 12
+    r2 = _cmd(
+        app,
+        {
+            "cmd": "plot_add",
+            "manufacturer": "Generic",
+            "model": "PAR 64 CP62 (MFL)",
+            "position": [2.5, -2.0, 6.2],
+            "channel": 12,
+        },
+    )
+    assert r2["ok"] is True
+    assert "uid" in r2
+    assert len(ls.plot_fixtures) == 1
+    assert ls.patch.devices[12].position == (1.5, -2.0, 6.2)
+
+    # Undo/Redo restores both plot_fixtures and patch.devices
+    assert _cmd(app, {"cmd": "undo"}) == {"ok": True, "changed": True}
+    assert len(ls.plot_fixtures) == 0
+    assert 12 in ls.patch.devices
+
+    assert _cmd(app, {"cmd": "undo"}) == {"ok": True, "changed": True}
+    assert 12 not in ls.patch.devices
+
+    assert _cmd(app, {"cmd": "redo"}) == {"ok": True, "changed": True}
+    assert 12 in ls.patch.devices

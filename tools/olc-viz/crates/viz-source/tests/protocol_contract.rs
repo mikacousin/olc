@@ -196,6 +196,7 @@ fn golden_viz_commands_match_rust_serialization_exactly() {
             beam_rotation: Some(0.0),
             gel: Some("R02".into()),
             layer: Some("custom_lx".into()),
+            channel: None,
         },
         VizCommand::PlotAddBatch {
             manufacturer: "Generic".into(),

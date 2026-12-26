@@ -306,6 +306,11 @@ impl VizApp {
         let mut close_now = false;
 
         let mut locate_target: Option<(usize, [f32; 2])> = None;
+        let occupied_channels: std::collections::HashSet<u32> = patch
+            .fixtures
+            .iter()
+            .filter_map(|f| f.channel.filter(|&ch| ch > 0))
+            .collect();
 
         egui::Window::new("DWG Fixture Discovery & 3D Match")
             .collapsible(true)
@@ -356,6 +361,13 @@ impl VizApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut dlg.import_gel, "Import Gel");
                     ui.checkbox(&mut dlg.import_circuit, "Import Circuit");
+                    ui.add_enabled(
+                        dlg.import_circuit,
+                        egui::Checkbox::new(&mut dlg.patch_from_circuit, "Patch from DWG circuit"),
+                    )
+                    .on_hover_text(
+                        "Patch fixtures with a valid, free DWG circuit number directly into OLC's patch (no DMX address). Duplicates or missing circuits remain plot-only.",
+                    );
                     ui.checkbox(&mut dlg.remember_mappings, "Remember manual model choices");
                     if ui
                         .button("Saved Mappings…")
@@ -849,18 +861,39 @@ impl VizApp {
                     }
                 }
 
-                let total_selected: usize = dlg
-                    .groups
-                    .iter()
-                    .filter(|g| g.enabled)
-                    .map(|g| g.fixtures.len())
-                    .sum();
+                let mut direct_count = 0usize;
+                let mut plot_count = 0usize;
+                let use_direct_patch = dlg.import_circuit && dlg.patch_from_circuit;
+                let mut preview_claimed = occupied_channels.clone();
+                for grp in dlg.groups.iter().filter(|g| g.enabled) {
+                    for fx in &grp.fixtures {
+                        let can_patch = use_direct_patch
+                            && fx
+                                .circuit
+                                .as_deref()
+                                .and_then(crate::dwg_detect::parse_dwg_circuit_number)
+                                .is_some_and(|ch| preview_claimed.insert(ch));
+                        if can_patch {
+                            direct_count += 1;
+                        } else {
+                            plot_count += 1;
+                        }
+                    }
+                }
+                let total_selected = direct_count + plot_count;
+                let create_btn_label = if direct_count > 0 && plot_count > 0 {
+                    format!("Create {direct_count} Patched + {plot_count} Plot Fixtures")
+                } else if direct_count > 0 {
+                    format!("Create {direct_count} Patched Fixtures")
+                } else {
+                    format!("Create {total_selected} Plot Fixtures")
+                };
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(
                             total_selected > 0 && !patch.catalog.is_empty(),
-                            egui::Button::new(format!("Create {total_selected} Plot Fixtures")),
+                            egui::Button::new(create_btn_label),
                         )
                         .clicked()
                     {
@@ -929,6 +962,8 @@ impl VizApp {
                     });
                 }
             }
+            let use_direct_patch = dlg.import_circuit && dlg.patch_from_circuit;
+            let mut claimed_channels = occupied_channels;
             for grp in &dlg.groups {
                 if !grp.enabled {
                     continue;
@@ -940,6 +975,14 @@ impl VizApp {
                     let z = fx.effective_z();
                     let label = if dlg.import_circuit {
                         fx.circuit.clone().or_else(|| fx.dmx_address.clone())
+                    } else {
+                        None
+                    };
+                    let direct_channel = if use_direct_patch {
+                        fx.circuit
+                            .as_deref()
+                            .and_then(crate::dwg_detect::parse_dwg_circuit_number)
+                            .filter(|&ch| claimed_channels.insert(ch))
                     } else {
                         None
                     };
@@ -958,6 +1001,7 @@ impl VizApp {
                         beam_rotation: None,
                         gel,
                         layer: Some(dlg.target_layer.clone()),
+                        channel: direct_channel,
                     });
                 }
             }

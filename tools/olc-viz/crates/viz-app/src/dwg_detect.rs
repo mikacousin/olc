@@ -123,6 +123,7 @@ pub struct DwgDiscoveryState {
     pub import_gel: bool,
     pub import_circuit: bool,
     pub create_pipes: bool,
+    pub patch_from_circuit: bool,
     pub remember_mappings: bool,
     pub target_layer: String,
     pub groups: Vec<DetectedFixtureGroup>,
@@ -221,6 +222,14 @@ fn clean_gel_value(raw: &str) -> Option<String> {
         return None;
     }
     Some(t.to_string())
+}
+
+/// Parse a DWG circuit string into a positive OLC channel number (`1..=9999`),
+/// rejecting non-numeric, zero, or multi-circuit expressions (`"A12"`, `"12/13"`).
+pub fn parse_dwg_circuit_number(raw: &str) -> Option<u32> {
+    let t = raw.trim();
+    let n = t.parse::<u32>().ok()?;
+    (1..=9999).contains(&n).then_some(n)
 }
 
 fn clean_circuit_value(raw: &str) -> Option<String> {
@@ -2519,5 +2528,15 @@ mod tests {
         assert_eq!(groups[1].match_confidence, MatchConfidence::AutoText);
         assert_eq!(cat[groups[1].catalog_idx].model, "PC 2000W");
         assert_eq!(groups[2].match_confidence, MatchConfidence::Fallback);
+    }
+
+    #[test]
+    fn parse_dwg_circuit_number_accepts_only_valid_integers() {
+        assert_eq!(parse_dwg_circuit_number("12"), Some(12));
+        assert_eq!(parse_dwg_circuit_number(" 42 "), Some(42));
+        assert_eq!(parse_dwg_circuit_number("0"), None);
+        assert_eq!(parse_dwg_circuit_number("A12"), None);
+        assert_eq!(parse_dwg_circuit_number("12/13"), None);
+        assert_eq!(parse_dwg_circuit_number("10000"), None);
     }
 }
