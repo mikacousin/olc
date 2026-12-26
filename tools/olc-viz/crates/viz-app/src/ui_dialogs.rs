@@ -526,6 +526,7 @@ impl VizApp {
                                                     format!("{} {}", c.manufacturer, c.model)
                                                 })
                                                 .unwrap_or_else(|| "Select model…".into());
+                                            let prev_idx = grp.catalog_idx;
                                             egui::ComboBox::from_id_salt(("dwg_cat", g_idx))
                                                 .width(190.0)
                                                 .selected_text(cur_lbl)
@@ -542,6 +543,24 @@ impl VizApp {
                                                         );
                                                     }
                                                 });
+                                            if grp.catalog_idx != prev_idx {
+                                                grp.catalog_matched = true;
+                                            }
+                                            if grp.catalog_matched {
+                                                ui.colored_label(
+                                                    egui::Color32::from_rgb(90, 200, 120),
+                                                    egui::RichText::new("auto").small(),
+                                                )
+                                                .on_hover_text("Model matched automatically");
+                                            } else {
+                                                ui.colored_label(
+                                                    egui::Color32::from_rgb(235, 180, 70),
+                                                    egui::RichText::new("?").small(),
+                                                )
+                                                .on_hover_text(
+                                                    "No automatic catalog match — fell back to default; please verify model",
+                                                );
+                                            }
                                         }
                                         let sec_cnt = grp
                                             .fixtures

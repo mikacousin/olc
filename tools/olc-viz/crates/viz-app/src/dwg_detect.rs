@@ -2,7 +2,7 @@
 //! exploded-geometry shape-by-example matching, and 3D cross-view `(X, Y, Z)` reconstruction
 //! using calibrated `Top` + `Side` / `Front` underlays.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use viz_core::{CatalogEntry, LightingPipe, Patch, PlanUnderlay, UnderlayPlane};
 
@@ -70,6 +70,7 @@ pub struct DetectedFixtureGroup {
     pub preview_segments: Vec<Seg2D>,
     pub enabled: bool,
     pub catalog_idx: usize,
+    pub catalog_matched: bool,
     pub fixtures: Vec<DetectedFixture3D>,
 }
 
@@ -350,39 +351,321 @@ fn enrich_meta_from_nearby_texts(
     }
 }
 
-/// Fuzzy-match a discovered DWG fixture type/block name against `patch.catalog`.
-pub fn best_catalog_match(hint: &str, catalog: &[CatalogEntry]) -> usize {
-    if catalog.is_empty() {
-        return 0;
+fn fold_ascii_lower(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => out.push('e'),
+            'à' | 'â' | 'ä' | 'À' | 'Â' | 'Ä' => out.push('a'),
+            'î' | 'ï' | 'Î' | 'Ï' => out.push('i'),
+            'ô' | 'ö' | 'Ô' | 'Ö' => out.push('o'),
+            'ù' | 'û' | 'ü' | 'Ù' | 'Û' | 'Ü' => out.push('u'),
+            'ç' | 'Ç' => out.push('c'),
+            _ => out.push(ch.to_ascii_lowercase()),
+        }
     }
-    let low = hint.to_ascii_lowercase();
-    let tokens: Vec<&str> = low
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|t| t.len() >= 2)
-        .collect();
-    if tokens.is_empty() {
-        return 0;
+    out
+}
+
+/// Split text on separators and letter/digit transitions, then append normalized
+/// theatrical power, PAR lamp, and model compound tokens.
+fn tokenize_fixture_text(s: &str) -> Vec<String> {
+    let folded = fold_ascii_lower(s);
+    let mut raw: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut prev_kind: Option<u8> = None; // 1 = alpha, 2 = digit
+
+    for ch in folded.chars() {
+        let kind = if ch.is_ascii_alphabetic() {
+            Some(1u8)
+        } else if ch.is_ascii_digit() {
+            Some(2u8)
+        } else {
+            None
+        };
+        match kind {
+            None => {
+                if !cur.is_empty() {
+                    raw.push(std::mem::take(&mut cur));
+                }
+                prev_kind = None;
+            }
+            Some(k) => {
+                if let Some(pk) = prev_kind {
+                    if pk != k && !cur.is_empty() {
+                        raw.push(std::mem::take(&mut cur));
+                    }
+                }
+                cur.push(ch);
+                prev_kind = Some(k);
+            }
+        }
+    }
+    if !cur.is_empty() {
+        raw.push(cur);
+    }
+
+    let has_par = raw.iter().any(|t| t == "par");
+    let mut out = raw.clone();
+
+    for t in &raw {
+        match t.as_str() {
+            "1000" => out.push("1000w".into()),
+            "2000" => out.push("2000w".into()),
+            "5000" => out.push("5000w".into()),
+            "250" => out.push("250w".into()),
+            "60" if has_par => out.push("cp60".into()),
+            "61" if has_par => out.push("cp61".into()),
+            "62" if has_par => out.push("cp62".into()),
+            "95" if has_par => out.push("cp95".into()),
+            _ => {}
+        }
+    }
+
+    for pair in raw.windows(2) {
+        let a = pair[0].as_str();
+        let b = pair[1].as_str();
+        match (a, b) {
+            ("1", "kw") | ("1000", "w") => out.push("1000w".into()),
+            ("2", "kw") | ("2000", "w") => out.push("2000w".into()),
+            ("5", "kw") | ("5000", "w") => out.push("5000w".into()),
+            ("250", "w") => out.push("250w".into()),
+            ("cp", "60") | ("c", "0") => out.push("cp60".into()),
+            ("cp", "61") | ("c", "1") => out.push("cp61".into()),
+            ("cp", "62") | ("c", "2") => out.push("cp62".into()),
+            ("cp", "95") | ("c", "95") => out.push("cp95".into()),
+            ("613", "sx") => out.push("613sx".into()),
+            ("614", "sx") => out.push("614sx".into()),
+            ("713", "sx") => out.push("713sx".into()),
+            ("714", "sx") => out.push("714sx".into()),
+            ("711", "sx") => out.push("711sx".into()),
+            ("6", "xxsx") => out.push("6xxsx".into()),
+            ("7", "xxsx") => out.push("7xxsx".into()),
+            ("ds", "104") => out.push("ds104".into()),
+            ("ds", "105") => out.push("ds105".into()),
+            ("ds", "205") => out.push("ds205".into()),
+            ("s", "4") => out.push("s4".into()),
+            ("a", "30") => out.push("a30".into()),
+            ("a", "59") => out.push("a59".into()),
+            ("c", "101") => out.push("c101".into()),
+            ("f", "101") => out.push("f101".into()),
+            ("f", "201") => out.push("f201".into()),
+            ("f", "1") => out.push("f1".into()),
+            ("par", "64") => out.push("par64".into()),
+            ("par", "36") => out.push("par36".into()),
+            ("acp", "1001") => out.push("acp1001".into()),
+            _ => {}
+        }
+    }
+
+    out
+}
+
+fn is_fixture_stopword(tok: &str) -> bool {
+    matches!(
+        tok,
+        "generic"
+            | "coupe"
+            | "plan"
+            | "feu"
+            | "scene"
+            | "face"
+            | "contre"
+            | "lat"
+            | "sol"
+            | "01"
+            | "02"
+            | "03"
+            | "alogene"
+            | "halogene"
+    )
+}
+
+fn add_hint(weights: &mut HashMap<String, i32>, tok: &str, w: i32) {
+    let e = weights.entry(tok.to_string()).or_insert(0);
+    if w > *e {
+        *e = w;
+    }
+}
+
+/// Fuzzy-match a discovered DWG fixture against `patch.catalog` using display name,
+/// block name, layer, and sample attributes. Returns `(catalog_idx, matched)`.
+pub fn best_catalog_match(
+    display_name: &str,
+    block_name: &str,
+    layer: &str,
+    sample_attrs: &[(String, String)],
+    catalog: &[CatalogEntry],
+) -> (usize, bool) {
+    if catalog.is_empty() {
+        return (0, false);
+    }
+
+    let mut weights: HashMap<String, i32> = HashMap::new();
+    let mut all_tokens: HashSet<String> = HashSet::new();
+    let mut raw_direct_tokens: HashSet<String> = HashSet::new();
+
+    let mut ingest = |text: &str, weight: i32, track_direct: bool| {
+        for tok in tokenize_fixture_text(text) {
+            if tok.len() >= 2 && !is_fixture_stopword(&tok) {
+                all_tokens.insert(tok.clone());
+                if track_direct && tok.len() >= 3 {
+                    raw_direct_tokens.insert(tok.clone());
+                }
+                *weights.entry(tok).or_insert(0) += weight;
+            }
+        }
+    };
+
+    ingest(display_name, 3, true);
+    ingest(block_name, 2, true);
+    ingest(layer, 1, true);
+    for (_, val) in sample_attrs {
+        ingest(val, 2, false);
+    }
+
+    if all_tokens.is_empty() {
+        return (0, false);
+    }
+
+    let has_any = |keys: &[&str]| keys.iter().any(|k| all_tokens.contains(*k));
+
+    // Profile / Découpe
+    if has_any(&[
+        "dec", "decoupe", "profile", "profil", "ellipsoidal", "ers", "s4", "source",
+        "ds104", "ds105", "ds205", "613", "614", "713", "714", "711", "613sx", "614sx",
+        "713sx", "714sx", "711sx", "6xxsx", "7xxsx", "rj", "xxsx",
+    ]) {
+        add_hint(&mut weights, "profile", 12);
+        if has_any(&["613", "613sx"]) {
+            add_hint(&mut weights, "613sx", 10);
+        }
+        if has_any(&["614", "614sx", "6xxsx"]) {
+            add_hint(&mut weights, "614sx", 10);
+        }
+        if has_any(&["713", "713sx", "711", "711sx"]) {
+            add_hint(&mut weights, "713sx", 10);
+        }
+        if has_any(&["714", "714sx", "7xxsx", "ds104", "ds105", "ds205"]) {
+            add_hint(&mut weights, "714sx", 10);
+        }
+    }
+
+    // PC (Plan Convexe)
+    if has_any(&["pc", "a30", "a59", "c101", "pebble"]) {
+        add_hint(&mut weights, "pc", 12);
+        if !has_any(&["1000w", "2000w"]) {
+            add_hint(&mut weights, "1000w", 2);
+        }
+    }
+
+    // Fresnel
+    if has_any(&["fresnel", "f101", "f201", "5000w"]) {
+        add_hint(&mut weights, "fresnel", 12);
+        if !has_any(&["1000w", "2000w", "5000w"]) {
+            add_hint(&mut weights, "1000w", 2);
+        }
+    }
+
+    // PAR 36 / F1 vs PAR 64
+    if has_any(&["f1", "par36"]) || (has_any(&["par"]) && has_any(&["36"])) {
+        add_hint(&mut weights, "f1", 12);
+        add_hint(&mut weights, "par", 6);
+        add_hint(&mut weights, "36", 10);
+    } else if has_any(&["par", "par64"]) {
+        add_hint(&mut weights, "par", 10);
+        add_hint(&mut weights, "64", 6);
+        if !has_any(&["cp60", "cp61", "cp62", "cp95"]) {
+            add_hint(&mut weights, "cp62", 2);
+        }
+    }
+
+    // Cycliode
+    if has_any(&["cycliode", "cycliodes", "cyclio", "acp", "acp1001", "horizon", "flood", "asym"]) {
+        add_hint(&mut weights, "cycliode", 12);
+        add_hint(&mut weights, "acp", 8);
+        add_hint(&mut weights, "1001", 6);
+    }
+
+    // BT 250W
+    if has_any(&["bt"]) {
+        add_hint(&mut weights, "bt", 12);
+        add_hint(&mut weights, "250w", 8);
+    }
+
+    // Blinder
+    if has_any(&["blinder", "molefay", "4lite", "8lite", "dwe"]) {
+        add_hint(&mut weights, "blinder", 12);
+    }
+
+    // LED & Strobe
+    if has_any(&["strobe", "strobo", "atomic"]) {
+        add_hint(&mut weights, "strobe", 12);
+    }
+    if has_any(&["bar", "barre", "batten", "sunstrip"]) {
+        add_hint(&mut weights, "bar", 10);
+        add_hint(&mut weights, "led", 6);
+    }
+    if has_any(&["rgbw"]) {
+        add_hint(&mut weights, "rgbw", 10);
+        add_hint(&mut weights, "led", 6);
+    } else if has_any(&["rgba"]) {
+        add_hint(&mut weights, "rgba", 10);
+        add_hint(&mut weights, "led", 6);
+    } else if has_any(&["rgb"]) {
+        add_hint(&mut weights, "rgb", 10);
+        add_hint(&mut weights, "led", 6);
+    }
+
+    // Moving head / Lyre
+    if has_any(&[
+        "lyre", "moving", "diablo", "robin", "ghibli", "mac", "pointe", "megapointe",
+        "esprite", "forte", "bmfl", "quantum", "encore", "viper", "mistral", "soprano",
+        "khamsin", "rivale",
+    ]) {
+        add_hint(&mut weights, "moving", 8);
+        add_hint(&mut weights, "head", 6);
+        add_hint(&mut weights, "spot", 4);
+    }
+
+    // Atmospheric
+    if has_any(&["haze", "hazer", "brouillard"]) {
+        add_hint(&mut weights, "hazer", 12);
+    }
+    if has_any(&["smoke", "fumee", "fog"]) {
+        add_hint(&mut weights, "fog", 12);
+        add_hint(&mut weights, "machine", 6);
     }
 
     let mut best_idx = 0usize;
     let mut best_score = 0i32;
+
     for (idx, entry) in catalog.iter().enumerate() {
-        let hay = format!("{} {}", entry.manufacturer, entry.model).to_ascii_lowercase();
+        let entry_tokens: HashSet<String> =
+            tokenize_fixture_text(&format!("{} {}", entry.manufacturer, entry.model))
+                .into_iter()
+                .filter(|t| t.len() >= 2 && !is_fixture_stopword(t))
+                .collect();
+
         let mut score = 0i32;
-        if hay.contains(&low) {
-            score += 20;
-        }
-        for tok in &tokens {
-            if hay.contains(tok) {
-                score += tok.len() as i32 * 2;
+        for (qtok, qw) in &weights {
+            if entry_tokens.contains(qtok) {
+                score += *qw;
             }
         }
+        if !entry.manufacturer.eq_ignore_ascii_case("Generic")
+            && raw_direct_tokens.iter().any(|t| entry_tokens.contains(t))
+        {
+            score += 25;
+        }
+
         if score > best_score {
             best_score = score;
             best_idx = idx;
         }
     }
-    best_idx
+
+    (best_idx, best_score > 0)
 }
 
 fn clean_layer_display(layer: &str) -> String {
@@ -885,6 +1168,13 @@ fn reconstruct_3d_with_sections(
             selected_z_idx: 0,
         };
 
+        let (catalog_idx, catalog_matched) = best_catalog_match(
+            &top.display_name,
+            &top.block_name,
+            &top.layer,
+            &top.sample_attrs,
+            catalog,
+        );
         grouped
             .entry(top.group_key.clone())
             .or_insert_with(|| DetectedFixtureGroup {
@@ -895,7 +1185,8 @@ fn reconstruct_3d_with_sections(
                 sample_attrs: top.sample_attrs,
                 preview_segments: top.preview_segments,
                 enabled: true,
-                catalog_idx: best_catalog_match(&top.display_name, catalog),
+                catalog_idx,
+                catalog_matched,
                 fixtures: Vec::new(),
             })
             .fixtures
@@ -1533,5 +1824,85 @@ mod tests {
             assert!(cands.iter().any(|c| c.display_name == "PAR64"));
             assert!(cands.iter().any(|c| c.display_name == "DEC613"));
         }
+    }
+
+    fn make_cat(manufacturer: &str, model: &str) -> CatalogEntry {
+        CatalogEntry {
+            manufacturer: manufacturer.into(),
+            model: model.into(),
+            mode: "Std".into(),
+            fixture_type: viz_core::FixtureType::Dimmer,
+            beam_angle: 25.0,
+            beam_angle_min: None,
+            beam_angle_max: None,
+            luminous_flux: None,
+            beam_ratio: 1.0,
+            gdtf: String::new(),
+        }
+    }
+
+    fn sample_catalog(with_ayrton: bool) -> Vec<CatalogEntry> {
+        let mut cat = vec![
+            make_cat("Generic", "Dimmer"),
+            make_cat("Generic", "PAR 64 CP60 (VNSP)"),
+            make_cat("Generic", "PAR 64 CP61 (NSP)"),
+            make_cat("Generic", "PAR 64 CP62 (MFL)"),
+            make_cat("Generic", "PAR 64 CP95 (WFL)"),
+            make_cat("Generic", "PC 1000W"),
+            make_cat("Generic", "PC 2000W"),
+            make_cat("Generic", "Fresnel 1000W"),
+            make_cat("Generic", "Fresnel 5000W"),
+            make_cat("Generic", "Cycliode ACP 1001"),
+            make_cat("Generic", "Profile 613SX"),
+            make_cat("Generic", "Profile 614SX"),
+            make_cat("Generic", "Profile 713SX"),
+            make_cat("Generic", "Profile 714SX"),
+            make_cat("Generic", "BT 250W"),
+            make_cat("Generic", "Fog Machine"),
+            make_cat("Generic", "Hazer"),
+            make_cat("Generic", "Moving Head Spot"),
+        ];
+        if with_ayrton {
+            cat.push(make_cat("Ayrton", "Diablo"));
+        }
+        cat
+    }
+
+    #[test]
+    fn best_catalog_match_recognizes_french_theatrical_dwg_names() {
+        let cat = sample_catalog(false);
+        let match_model = |disp: &str, blk: &str, layer: &str| {
+            let (idx, ok) = best_catalog_match(disp, blk, layer, &[], &cat);
+            assert!(ok, "expected match for {disp} / {blk} / {layer}");
+            format!("{} {}", cat[idx].manufacturer, cat[idx].model)
+        };
+
+        assert_eq!(match_model("DEC613", "DEC613", "0"), "Generic Profile 613SX");
+        assert_eq!(match_model("DEC714", "DEC714", "0"), "Generic Profile 714SX");
+        assert_eq!(match_model("711sx", "711sx", "LX"), "Generic Profile 713SX");
+        assert_eq!(match_model("ADB DS104", "ADB DS104", "LX"), "Generic Profile 714SX");
+        assert_eq!(match_model("RJ L_7XXSX", "RJ L_7XXSX", "LX"), "Generic Profile 714SX");
+        assert_eq!(match_model("PAR64", "PAR64", "0"), "Generic PAR 64 CP62 (MFL)");
+        assert_eq!(match_model("PAR", "PAR", "01_Par_C2"), "Generic PAR 64 CP62 (MFL)");
+        assert_eq!(match_model("PC_2KW", "PC_2KW", "0"), "Generic PC 2000W");
+        assert_eq!(match_model("PC1000", "PC1000", "0"), "Generic PC 1000W");
+        assert_eq!(match_model("PC", "PC", "01_PC1kw"), "Generic PC 1000W");
+        assert_eq!(match_model("ADB C_A30", "ADB C_A30", "0"), "Generic PC 1000W");
+        assert_eq!(match_model("Fresnel 5 KW alogène", "Fresnel 5 KW alogène", "0"), "Generic Fresnel 5000W");
+        assert_eq!(match_model("BT 250", "BT 250", "0"), "Generic BT 250W");
+        assert_eq!(match_model("Cycliode", "Cyclio", "01_Cycliodes"), "Generic Cycliode ACP 1001");
+        assert_eq!(match_model("Smoke", "Smoke", "01_Smoke_machine"), "Generic Fog Machine");
+        assert_eq!(match_model("Diablo", "Diablo_coupe", "03_Diablo_F_LT"), "Generic Moving Head Spot");
+
+        let cat_ayrton = sample_catalog(true);
+        let (idx_ayrton, ok_ayrton) =
+            best_catalog_match("Diablo", "Diablo_coupe", "03_Diablo_F_LT", &[], &cat_ayrton);
+        assert!(ok_ayrton);
+        assert_eq!(
+            format!("{} {}", cat_ayrton[idx_ayrton].manufacturer, cat_ayrton[idx_ayrton].model),
+            "Ayrton Diablo"
+        );
+
+        assert_eq!(best_catalog_match("XYZ_UNKNOWN_99", "XYZ_UNKNOWN_99", "0", &[], &cat), (0, false));
     }
 }
