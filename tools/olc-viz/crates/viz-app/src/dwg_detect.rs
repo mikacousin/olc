@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use viz_core::{CatalogEntry, LightingPipe, Patch, PlanUnderlay, UnderlayPlane};
 
-use crate::dwg_rules::{dwg_rules, ShapeSignature, UserCatalogMappings};
+use crate::dwg_rules::{
+    canonical_name_key, dwg_rules, fold_unicode_lower, size_qualified_key, ShapeSignature,
+    UserCatalogMappings,
+};
 use crate::dxf_loader::{dxf_point_to_world, world_to_dxf_point, DxfBlockInstance, LoadedDxfPlan, Seg2D};
 use crate::underlay::{is_cad_vector_path, wrap_deg_180, UnderlayRuntime};
 
@@ -73,6 +76,15 @@ pub enum MatchConfidence {
     Fallback,
 }
 
+/// Relative size rank of a sub-group when one CAD block/type appears at multiple scales.
+#[derive(Debug, Clone, Copy)]
+pub struct SizeClusterRank {
+    pub index: usize,
+    pub count: usize,
+    pub min_major_m: f32,
+    pub max_major_m: f32,
+}
+
 /// A discovered group of fixtures sharing the same CAD type / block / symbol.
 #[derive(Debug, Clone)]
 pub struct DetectedFixtureGroup {
@@ -85,6 +97,7 @@ pub struct DetectedFixtureGroup {
     pub enabled: bool,
     pub catalog_idx: usize,
     pub match_confidence: MatchConfidence,
+    pub size_split: bool,
     pub fixtures: Vec<DetectedFixture3D>,
 }
 
@@ -339,39 +352,6 @@ fn enrich_meta_from_nearby_texts(
     }
 }
 
-/// Fold European Latin diacritics to ASCII while preserving non-Latin scripts
-/// (Cyrillic, Greek, CJK, Arabic, etc.) in Unicode lowercase.
-fn fold_unicode_lower(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => out.push('a'),
-            'æ' | 'Æ' => out.push_str("ae"),
-            'ç' | 'ć' | 'č' | 'Ç' | 'Ć' | 'Č' => out.push('c'),
-            'ď' | 'đ' | 'Ď' | 'Đ' => out.push('d'),
-            'è' | 'é' | 'ê' | 'ë' | 'ě' | 'È' | 'É' | 'Ê' | 'Ë' | 'Ě' => out.push('e'),
-            'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => out.push('i'),
-            'ł' | 'Ł' => out.push('l'),
-            'ñ' | 'ń' | 'ň' | 'Ñ' | 'Ń' | 'Ň' => out.push('n'),
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => out.push('o'),
-            'œ' | 'Œ' => out.push_str("oe"),
-            'ř' | 'Ř' => out.push('r'),
-            'ś' | 'š' | 'Ś' | 'Š' => out.push('s'),
-            'ß' | 'ẞ' => out.push_str("ss"),
-            'ť' | 'Ť' => out.push('t'),
-            'ù' | 'ú' | 'û' | 'ü' | 'ů' | 'Ù' | 'Ú' | 'Û' | 'Ü' | 'Ů' => out.push('u'),
-            'ý' | 'ÿ' | 'Ý' | 'Ÿ' => out.push('y'),
-            'ź' | 'ż' | 'ž' | 'Ź' | 'Ż' | 'Ž' => out.push('z'),
-            _ => {
-                for lc in ch.to_lowercase() {
-                    out.push(lc);
-                }
-            }
-        }
-    }
-    out
-}
-
 /// Split text on separators and letter/digit transitions (Unicode-aware), then append
 /// normalized theatrical power, PAR lamp, and model compound tokens.
 fn tokenize_fixture_text(s: &str) -> Vec<String> {
@@ -470,6 +450,61 @@ fn is_fixture_stopword(tok: &str) -> bool {
     dwg_rules().stopwords.iter().any(|sw| sw == tok)
 }
 
+fn is_generic_category_token(tok: &str) -> bool {
+    matches!(
+        tok,
+        "par"
+            | "par36"
+            | "par56"
+            | "par64"
+            | "fresnel"
+            | "profile"
+            | "profil"
+            | "decoupe"
+            | "spot"
+            | "wash"
+            | "beam"
+            | "led"
+            | "bar"
+            | "batten"
+            | "strobe"
+            | "blinder"
+            | "moving"
+            | "head"
+            | "fog"
+            | "haze"
+            | "hazer"
+            | "machine"
+            | "rgb"
+            | "rgbw"
+            | "rgba"
+            | "cmy"
+            | "dimmer"
+            | "flood"
+            | "cycliode"
+            | "cyc"
+            | "zoom"
+            | "pro"
+            | "mini"
+            | "plus"
+            | "max"
+            | "250w"
+            | "500w"
+            | "1000w"
+            | "2000w"
+            | "5000w"
+            | "cp60"
+            | "cp61"
+            | "cp62"
+            | "cp95"
+            | "vnsp"
+            | "nsp"
+            | "mfl"
+            | "wfl"
+            | "ewfl"
+    )
+}
+
 fn add_hint(weights: &mut HashMap<String, i32>, tok: &str, w: i32) {
     let e = weights.entry(tok.to_string()).or_insert(0);
     if w > *e {
@@ -512,6 +547,7 @@ pub fn best_catalog_match_with_mappings(
     layer: &str,
     sample_attrs: &[(String, String)],
     shape: Option<&ShapeSignature>,
+    size_rank: Option<SizeClusterRank>,
     mappings: Option<&UserCatalogMappings>,
     catalog: &[CatalogEntry],
 ) -> (usize, MatchConfidence) {
@@ -519,13 +555,26 @@ pub fn best_catalog_match_with_mappings(
         return (0, MatchConfidence::Fallback);
     }
 
+    let size_split = size_rank.is_some_and(|r| r.count > 1);
     if let Some(maps) = mappings {
         let mut keys = Vec::new();
-        if !block_name.trim().is_empty() && !is_anonymous_block(block_name) {
-            keys.push(block_name.to_string());
-        }
-        if !display_name.trim().is_empty() && !is_anonymous_block(display_name) {
-            keys.push(display_name.to_string());
+        if size_split {
+            if let Some(sig) = shape {
+                let sz = [sig.major_m, sig.minor_m];
+                if !block_name.trim().is_empty() && !is_anonymous_block(block_name) {
+                    keys.push(size_qualified_key(block_name, sz));
+                }
+                if !display_name.trim().is_empty() && !is_anonymous_block(display_name) {
+                    keys.push(size_qualified_key(display_name, sz));
+                }
+            }
+        } else {
+            if !block_name.trim().is_empty() && !is_anonymous_block(block_name) {
+                keys.push(block_name.to_string());
+            }
+            if !display_name.trim().is_empty() && !is_anonymous_block(display_name) {
+                keys.push(display_name.to_string());
+            }
         }
         if let Some(idx) = maps.find_in_catalog(&keys, shape, catalog) {
             return (idx, MatchConfidence::UserSaved);
@@ -540,7 +589,7 @@ pub fn best_catalog_match_with_mappings(
         for tok in tokenize_fixture_text(text) {
             if tok.chars().count() >= 2 && !is_fixture_stopword(&tok) {
                 all_tokens.insert(tok.clone());
-                if track_direct && tok.chars().count() >= 3 {
+                if track_direct && tok.chars().count() >= 3 && !is_generic_category_token(&tok) {
                     raw_direct_tokens.insert(tok.clone());
                 }
                 *weights.entry(tok).or_insert(0) += weight;
@@ -572,6 +621,87 @@ pub fn best_catalog_match_with_mappings(
             }
         }
 
+        // Intra-family size tie-breaking when the family is known but variant/power is omitted.
+        if let Some(sig) = shape {
+            let has_any = |keys: &[&str]| keys.iter().any(|k| all_tokens.contains(*k));
+            let rel_ratio = size_rank
+                .map(|r| r.max_major_m / r.min_major_m.max(0.01))
+                .unwrap_or(1.0);
+
+            // PAR without explicit size/lamp variant (36/56/64/f1/par36/par64)
+            if has_any(&["par"])
+                && !has_any(&["36", "56", "64", "f1", "par36", "par64"])
+            {
+                let small_par = sig.major_m < 0.22
+                    || sig.minor_m < 0.16
+                    || size_rank.is_some_and(|r| r.count >= 2 && r.index == 0 && rel_ratio >= 1.55);
+                if small_par {
+                    weights.remove("64");
+                    weights.remove("cp62");
+                    add_hint(&mut weights, "f1", 12);
+                    add_hint(&mut weights, "36", 10);
+                }
+            }
+
+            // PC without explicit wattage
+            if has_any(&["pc", "a30", "a59", "c101", "pebble", "plano"])
+                && !has_any(&["500w", "1000w", "2000w"])
+            {
+                let pwr = if let Some(r) = size_rank.filter(|r| r.count >= 2 && rel_ratio >= 1.25) {
+                    if r.count >= 3 {
+                        if r.index == 0 {
+                            "500w"
+                        } else if r.index + 1 == r.count {
+                            "2000w"
+                        } else {
+                            "1000w"
+                        }
+                    } else if r.index == 0 {
+                        if sig.major_m < 0.29 { "500w" } else { "1000w" }
+                    } else {
+                        "2000w"
+                    }
+                } else if sig.major_m < 0.29 {
+                    "500w"
+                } else if sig.major_m >= 0.44 {
+                    "2000w"
+                } else {
+                    "1000w"
+                };
+                add_hint(&mut weights, pwr, 6);
+            }
+
+            // Fresnel without explicit wattage
+            if has_any(&["fresnel", "stufenlinse", "stufe", "f101", "f201"])
+                && !has_any(&["1000w", "2000w", "5000w"])
+            {
+                let pwr = if let Some(r) = size_rank.filter(|r| r.count >= 2 && rel_ratio >= 1.25) {
+                    if r.count >= 3 {
+                        if r.index == 0 {
+                            "1000w"
+                        } else if r.index + 1 == r.count {
+                            "5000w"
+                        } else {
+                            "2000w"
+                        }
+                    } else if r.index == 0 {
+                        "1000w"
+                    } else if sig.major_m >= 0.52 {
+                        "5000w"
+                    } else {
+                        "2000w"
+                    }
+                } else if sig.major_m < 0.36 {
+                    "1000w"
+                } else if sig.major_m >= 0.52 {
+                    "5000w"
+                } else {
+                    "2000w"
+                };
+                add_hint(&mut weights, pwr, 6);
+            }
+        }
+
         let mut best_idx = 0usize;
         let mut best_score = 0i32;
 
@@ -588,10 +718,20 @@ pub fn best_catalog_match_with_mappings(
                     score += *qw;
                 }
             }
-            if !entry.manufacturer.eq_ignore_ascii_case("Generic")
-                && raw_direct_tokens.iter().any(|t| entry_tokens.contains(t))
-            {
-                score += 25;
+            if !entry.manufacturer.eq_ignore_ascii_case("Generic") {
+                if raw_direct_tokens.iter().any(|t| entry_tokens.contains(t)) {
+                    score += 25;
+                } else {
+                    let unmatched_distinctive = entry_tokens
+                        .iter()
+                        .filter(|t| {
+                            t.chars().count() >= 3
+                                && !is_generic_category_token(t)
+                                && !all_tokens.contains(*t)
+                        })
+                        .count() as i32;
+                    score -= (unmatched_distinctive * 2).min(4);
+                }
             }
 
             if score > best_score {
@@ -628,6 +768,7 @@ pub fn best_catalog_match(
         block_name,
         layer,
         sample_attrs,
+        None,
         None,
         None,
         catalog,
@@ -667,7 +808,7 @@ pub fn discover_top_inserts(
             continue;
         }
         let max_dim_m = ins.size_native[0].max(ins.size_native[1]) * scale;
-        if !(0.12..=1.8).contains(&max_dim_m) {
+        if !(0.09..=1.8).contains(&max_dim_m) {
             continue;
         }
 
@@ -677,12 +818,12 @@ pub fn discover_top_inserts(
 
         let (group_key, display_name) = if !meta.type_name.is_empty() {
             (
-                format!("type:{}", meta.type_name.to_ascii_lowercase()),
+                format!("name:{}", canonical_name_key(&meta.type_name)),
                 meta.type_name.clone(),
             )
         } else if !is_anonymous_block(&ins.block_name) {
             (
-                format!("blk:{}", ins.block_name.to_ascii_lowercase()),
+                format!("name:{}", canonical_name_key(&ins.block_name)),
                 ins.block_name.clone(),
             )
         } else {
@@ -1097,7 +1238,7 @@ fn reconstruct_3d_with_sections(
     default_z: f32,
 ) -> Vec<DetectedFixtureGroup> {
     let user_mappings = UserCatalogMappings::load_default();
-    let mut grouped: BTreeMap<String, DetectedFixtureGroup> = BTreeMap::new();
+    let mut by_base_key: BTreeMap<String, Vec<(TopCandidate, DetectedFixture3D)>> = BTreeMap::new();
 
     for top in top_candidates {
         let [x, y] = top.world_xy;
@@ -1194,35 +1335,96 @@ fn reconstruct_3d_with_sections(
             selected_z_idx: 0,
         };
 
-        let shape = ShapeSignature::from_group(top.size_m, &top.preview_segments);
-        let (catalog_idx, match_confidence) = best_catalog_match_with_mappings(
-            &top.display_name,
-            &top.block_name,
-            &top.layer,
-            &top.sample_attrs,
-            Some(&shape),
-            Some(&user_mappings),
-            catalog,
-        );
-        grouped
+        by_base_key
             .entry(top.group_key.clone())
-            .or_insert_with(|| DetectedFixtureGroup {
-                display_name: top.display_name.clone(),
-                block_name: top.block_name.clone(),
-                layer: top.layer.clone(),
-                size_m: top.size_m,
-                sample_attrs: top.sample_attrs,
-                preview_segments: top.preview_segments,
+            .or_default()
+            .push((top, f3d));
+    }
+
+    let mut out: Vec<DetectedFixtureGroup> = Vec::new();
+    for (_base_key, mut items) in by_base_key {
+        items.sort_by(|(a, _), (b, _)| {
+            let am = a.size_m[0].max(a.size_m[1]);
+            let bm = b.size_m[0].max(b.size_m[1]);
+            am.total_cmp(&bm)
+        });
+
+        let mut clusters: Vec<Vec<(TopCandidate, DetectedFixture3D)>> = Vec::new();
+        for item in items {
+            let major = item.0.size_m[0].max(item.0.size_m[1]).max(0.01);
+            let same_cluster = clusters.last().is_some_and(|cl| {
+                let sum: f32 = cl.iter().map(|(t, _)| t.size_m[0].max(t.size_m[1])).sum();
+                let mean = (sum / cl.len() as f32).max(0.01);
+                major / mean <= 1.18
+            });
+            if same_cluster {
+                if let Some(last) = clusters.last_mut() {
+                    last.push(item);
+                }
+            } else {
+                clusters.push(vec![item]);
+            }
+        }
+
+        let count = clusters.len();
+        let cluster_mean_major = |cl: &[(TopCandidate, DetectedFixture3D)]| -> f32 {
+            let sum: f32 = cl.iter().map(|(t, _)| t.size_m[0].max(t.size_m[1])).sum();
+            (sum / cl.len().max(1) as f32).max(0.01)
+        };
+        let min_major_m = clusters.first().map(|c| cluster_mean_major(c)).unwrap_or(0.3);
+        let max_major_m = clusters.last().map(|c| cluster_mean_major(c)).unwrap_or(0.3);
+        let size_split = count > 1;
+
+        for (c_idx, cl) in clusters.into_iter().enumerate() {
+            let n = cl.len() as f32;
+            let avg_w = cl.iter().map(|(t, _)| t.size_m[0]).sum::<f32>() / n;
+            let avg_h = cl.iter().map(|(t, _)| t.size_m[1]).sum::<f32>() / n;
+            let avg_size_m = [avg_w, avg_h];
+            let first_top = &cl[0].0;
+            let shape = ShapeSignature::from_group(avg_size_m, &first_top.preview_segments);
+            let rank = SizeClusterRank {
+                index: c_idx,
+                count,
+                min_major_m,
+                max_major_m,
+            };
+            let (catalog_idx, match_confidence) = best_catalog_match_with_mappings(
+                &first_top.display_name,
+                &first_top.block_name,
+                &first_top.layer,
+                &first_top.sample_attrs,
+                Some(&shape),
+                Some(rank),
+                Some(&user_mappings),
+                catalog,
+            );
+            let display_name = if size_split && !first_top.display_name.contains(" cm)") {
+                let maj_cm = (avg_w.max(avg_h) * 100.0).round() as i32;
+                let min_cm = (avg_w.min(avg_h) * 100.0).round() as i32;
+                format!("{} ({maj_cm}×{min_cm} cm)", first_top.display_name)
+            } else {
+                first_top.display_name.clone()
+            };
+            let block_name = first_top.block_name.clone();
+            let layer = first_top.layer.clone();
+            let sample_attrs = first_top.sample_attrs.clone();
+            let preview_segments = first_top.preview_segments.clone();
+            let fixtures: Vec<DetectedFixture3D> = cl.into_iter().map(|(_, f)| f).collect();
+            out.push(DetectedFixtureGroup {
+                display_name,
+                block_name,
+                layer,
+                size_m: avg_size_m,
+                sample_attrs,
+                preview_segments,
                 enabled: true,
                 catalog_idx,
                 match_confidence,
-                fixtures: Vec::new(),
-            })
-            .fixtures
-            .push(f3d);
+                size_split,
+                fixtures,
+            });
+        }
     }
-
-    let mut out: Vec<DetectedFixtureGroup> = grouped.into_values().collect();
     out.sort_by(|a, b| b.fixtures.len().cmp(&a.fixtures.len()).then_with(|| a.display_name.cmp(&b.display_name)));
     out
 }
@@ -1975,6 +2177,7 @@ mod tests {
             "0",
             &[],
             None,
+            None,
             Some(&maps),
             &cat,
         );
@@ -1992,6 +2195,7 @@ mod tests {
             "0",
             &[],
             Some(&anon_sig),
+            None,
             Some(&maps),
             &cat,
         );
@@ -2010,6 +2214,7 @@ mod tests {
             &[],
             Some(&bar_sig),
             None,
+            None,
             &cat,
         );
         assert_eq!(conf_bar, MatchConfidence::AutoShape);
@@ -2025,6 +2230,7 @@ mod tests {
             "0",
             &[],
             Some(&prof_sig),
+            None,
             None,
             &cat,
         );
@@ -2042,8 +2248,145 @@ mod tests {
             &[],
             Some(&sq_sig),
             None,
+            None,
             &cat,
         );
         assert_eq!((idx_sq, conf_sq), (0, MatchConfidence::Fallback));
+    }
+
+    #[test]
+    fn canonical_names_and_size_clustering_differentiate_variants() {
+        assert_eq!(canonical_name_key("PAR64"), "par 64");
+        assert_eq!(canonical_name_key("PAR 64"), "par 64");
+        assert_eq!(canonical_name_key("PAR_64"), "par 64");
+
+        let mut cat = sample_catalog(false);
+        cat.push(make_cat("Generic", "F1 (PAR 36)"));
+        cat.push(make_cat("Generic", "Fresnel 2000W"));
+
+        // 1. User mapping saved as PAR64 matches PAR 64
+        let mut maps = UserCatalogMappings::default();
+        maps.record_name("PAR64", "Generic", "PAR 64 CP60 (VNSP)");
+        let (idx_p, conf_p) = best_catalog_match_with_mappings(
+            "PAR 64",
+            "PAR_64",
+            "0",
+            &[],
+            None,
+            None,
+            Some(&maps),
+            &cat,
+        );
+        assert_eq!(conf_p, MatchConfidence::UserSaved);
+        assert_eq!(cat[idx_p].model, "PAR 64 CP60 (VNSP)");
+
+        let mk_cand = |name: &str, size_m: [f32; 2]| TopCandidate {
+            group_key: format!("name:{}", canonical_name_key(name)),
+            display_name: name.into(),
+            block_name: name.into(),
+            layer: "LX".into(),
+            size_m,
+            sample_attrs: Vec::new(),
+            world_xy: [0.0, 0.0],
+            yaw_deg: 0.0,
+            meta: FixtureMeta::default(),
+            preview_segments: Vec::new(),
+        };
+
+        // 2. Same block "PAR" at 0.15x0.12 m (F1) and 0.32x0.24 m (PAR 64)
+        let groups_par = reconstruct_3d_with_sections(
+            vec![mk_cand("PAR", [0.15, 0.12]), mk_cand("PAR", [0.32, 0.24])],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &cat,
+            0.25,
+            6.5,
+        );
+        assert_eq!(groups_par.len(), 2);
+        assert!(groups_par.iter().all(|g| g.size_split));
+        let models_par: Vec<&str> = groups_par.iter().map(|g| cat[g.catalog_idx].model.as_str()).collect();
+        assert!(models_par.contains(&"F1 (PAR 36)"), "got {models_par:?}");
+        assert!(models_par.contains(&"PAR 64 CP62 (MFL)"), "got {models_par:?}");
+
+        // 3. Same block "PC" scaled x1.3 (0.44x0.36 m and 0.62x0.49 m) -> PC 1000W & PC 2000W
+        let groups_pc = reconstruct_3d_with_sections(
+            vec![mk_cand("PC", [0.44, 0.36]), mk_cand("PC", [0.62, 0.49])],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &cat,
+            0.25,
+            6.5,
+        );
+        assert_eq!(groups_pc.len(), 2);
+        let models_pc: Vec<&str> = groups_pc.iter().map(|g| cat[g.catalog_idx].model.as_str()).collect();
+        assert!(models_pc.contains(&"PC 1000W"), "got {models_pc:?}");
+        assert!(models_pc.contains(&"PC 2000W"), "got {models_pc:?}");
+
+        // 4. Same block "Fresnel" at 0.32 m, 0.44 m, 0.58 m -> 1000W / 2000W / 5000W
+        let groups_fr = reconstruct_3d_with_sections(
+            vec![
+                mk_cand("Fresnel", [0.32, 0.25]),
+                mk_cand("Fresnel", [0.44, 0.35]),
+                mk_cand("Fresnel", [0.58, 0.46]),
+            ],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &cat,
+            0.25,
+            6.5,
+        );
+        assert_eq!(groups_fr.len(), 3);
+        let models_fr: Vec<&str> = groups_fr.iter().map(|g| cat[g.catalog_idx].model.as_str()).collect();
+        assert!(models_fr.contains(&"Fresnel 1000W"), "got {models_fr:?}");
+        assert!(models_fr.contains(&"Fresnel 2000W"), "got {models_fr:?}");
+        assert!(models_fr.contains(&"Fresnel 5000W"), "got {models_fr:?}");
+
+        // 5. Explicit text wins over small size: "PAR64" drawn at 0.18x0.14 m stays PAR 64
+        let small_par64 = ShapeSignature::from_group([0.18, 0.14], &[]);
+        let (idx_explicit, _) = best_catalog_match_with_mappings(
+            "PAR64",
+            "PAR64",
+            "LX",
+            &[],
+            Some(&small_par64),
+            None,
+            None,
+            &cat,
+        );
+        assert_eq!(cat[idx_explicit].model, "PAR 64 CP62 (MFL)");
+    }
+
+    #[test]
+    fn generic_par64_beats_brand_par_like_martin_rush_par() {
+        let mut cat = sample_catalog(true);
+        cat.push(make_cat("Martin", "RUSH PAR"));
+
+        let match_full = |disp: &str, blk: &str| {
+            let (idx, conf) = best_catalog_match_with_mappings(
+                disp,
+                blk,
+                "LX",
+                &[],
+                None,
+                None,
+                None,
+                &cat,
+            );
+            assert_ne!(conf, MatchConfidence::Fallback);
+            format!("{} {}", cat[idx].manufacturer, cat[idx].model)
+        };
+
+        assert_eq!(match_full("PAR64", "PAR64"), "Generic PAR 64 CP62 (MFL)");
+        assert_eq!(match_full("RUSH PAR", "RUSH PAR"), "Martin RUSH PAR");
+        assert_eq!(match_full("Diablo", "Diablo_coupe"), "Ayrton Diablo");
     }
 }

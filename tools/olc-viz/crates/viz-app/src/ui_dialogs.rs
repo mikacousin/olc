@@ -556,8 +556,16 @@ impl VizApp {
                                                         if !crate::dwg_detect::is_anonymous_block(
                                                             &grp.block_name,
                                                         ) {
+                                                            let key = if grp.size_split {
+                                                                crate::dwg_rules::size_qualified_key(
+                                                                    &grp.block_name,
+                                                                    grp.size_m,
+                                                                )
+                                                            } else {
+                                                                grp.block_name.clone()
+                                                            };
                                                             maps.record_name(
-                                                                &grp.block_name,
+                                                                &key,
                                                                 &entry.manufacturer,
                                                                 &entry.model,
                                                             );
@@ -576,8 +584,16 @@ impl VizApp {
                                                         if !crate::dwg_detect::is_anonymous_block(
                                                             &grp.display_name,
                                                         ) {
+                                                            let key = if grp.size_split {
+                                                                crate::dwg_rules::size_qualified_key(
+                                                                    &grp.display_name,
+                                                                    grp.size_m,
+                                                                )
+                                                            } else {
+                                                                grp.display_name.clone()
+                                                            };
                                                             maps.record_name(
-                                                                &grp.display_name,
+                                                                &key,
                                                                 &entry.manufacturer,
                                                                 &entry.model,
                                                             );

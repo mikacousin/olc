@@ -140,6 +140,95 @@ pub fn dwg_rules() -> &'static DwgRules {
     })
 }
 
+/// Fold European Latin diacritics to ASCII while preserving non-Latin scripts
+/// (Cyrillic, Greek, CJK, Arabic, etc.) in Unicode lowercase.
+pub fn fold_unicode_lower(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => out.push('a'),
+            'æ' | 'Æ' => out.push_str("ae"),
+            'ç' | 'ć' | 'č' | 'Ç' | 'Ć' | 'Č' => out.push('c'),
+            'ď' | 'đ' | 'Ď' | 'Đ' => out.push('d'),
+            'è' | 'é' | 'ê' | 'ë' | 'ě' | 'È' | 'É' | 'Ê' | 'Ë' | 'Ě' => out.push('e'),
+            'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => out.push('i'),
+            'ł' | 'Ł' => out.push('l'),
+            'ñ' | 'ń' | 'ň' | 'Ñ' | 'Ń' | 'Ň' => out.push('n'),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => out.push('o'),
+            'œ' | 'Œ' => out.push_str("oe"),
+            'ř' | 'Ř' => out.push('r'),
+            'ś' | 'š' | 'Ś' | 'Š' => out.push('s'),
+            'ß' | 'ẞ' => out.push_str("ss"),
+            'ť' | 'Ť' => out.push('t'),
+            'ù' | 'ú' | 'û' | 'ü' | 'ů' | 'Ù' | 'Ú' | 'Û' | 'Ü' | 'Ů' => out.push('u'),
+            'ý' | 'ÿ' | 'Ý' | 'Ÿ' => out.push('y'),
+            'ź' | 'ż' | 'ž' | 'Ź' | 'Ż' | 'Ž' => out.push('z'),
+            _ => {
+                for lc in ch.to_lowercase() {
+                    out.push(lc);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Canonicalize a block or fixture type name so `"PAR64"`, `"PAR_64"`, `"PAR-64"`,
+/// and `"PAR 64"` all produce `"par 64"`.
+pub fn canonical_name_key(s: &str) -> String {
+    let folded = fold_unicode_lower(s);
+    let mut tokens: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut prev_kind: Option<u8> = None;
+    for ch in folded.chars() {
+        let kind = if ch.is_alphabetic() {
+            Some(1u8)
+        } else if ch.is_numeric() {
+            Some(2u8)
+        } else {
+            None
+        };
+        match kind {
+            None => {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+                prev_kind = None;
+            }
+            Some(k) => {
+                if let Some(pk) = prev_kind {
+                    if pk != k && !cur.is_empty() {
+                        tokens.push(std::mem::take(&mut cur));
+                    }
+                }
+                cur.push(ch);
+                prev_kind = Some(k);
+            }
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    tokens.join(" ")
+}
+
+/// Build a size-qualified mapping key (`"<canonical>@<w_cm>x<h_cm>"`) for blocks
+/// inserted at multiple scales in the same plan.
+pub fn size_qualified_key(base_name: &str, size_m: [f32; 2]) -> String {
+    let w_cm = (size_m[0].max(size_m[1]) * 20.0).round() as i32 * 5;
+    let h_cm = (size_m[0].min(size_m[1]) * 20.0).round() as i32 * 5;
+    format!("{}@{}x{}", canonical_name_key(base_name), w_cm, h_cm)
+}
+
+fn normalize_mapping_key(key: &str) -> String {
+    let trimmed = key.trim();
+    if let Some((base, suffix)) = trimmed.split_once('@') {
+        format!("{}@{}", canonical_name_key(base), suffix.trim().to_lowercase())
+    } else {
+        canonical_name_key(trimmed)
+    }
+}
+
 /// Compact geometric fingerprint of a DWG fixture symbol (world meters + normalized segments).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShapeSignature {
@@ -260,7 +349,7 @@ impl UserCatalogMappings {
     }
 
     pub fn record_name(&mut self, key: &str, manufacturer: &str, model: &str) {
-        let norm = key.trim().to_lowercase();
+        let norm = normalize_mapping_key(key);
         if norm.is_empty() {
             return;
         }
@@ -305,7 +394,7 @@ impl UserCatalogMappings {
         catalog: &[CatalogEntry],
     ) -> Option<usize> {
         for k in name_keys {
-            let norm = k.trim().to_lowercase();
+            let norm = normalize_mapping_key(k);
             if norm.is_empty() {
                 continue;
             }
