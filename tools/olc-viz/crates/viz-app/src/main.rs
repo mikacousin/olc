@@ -413,6 +413,7 @@ struct VizApp {
     underlay_calib_axis: CalibrateAxis,
     section_extract_dialog: Option<SectionExtractDialogState>,
     dwg_discovery_dialog: Option<dwg_detect::DwgDiscoveryState>,
+    dwg_mappings_dialog: Option<DwgMappingsDialogState>,
     dxf_layer_filter: String,
     show_labels: bool,
     show_scenery: bool,
@@ -431,6 +432,16 @@ struct VizApp {
     start_time: Instant,
     gobo_phase: GoboPhaseTracker,
     focus_preview: Vec<(String, [f32; 3])>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DwgMappingsDialogState {
+    pub mappings: dwg_rules::UserCatalogMappings,
+    pub filter: String,
+    pub new_key_buf: String,
+    pub new_catalog_idx: usize,
+    pub confirm_clear: bool,
+    pub status_msg: String,
 }
 
 impl VizApp {
@@ -539,6 +550,7 @@ impl VizApp {
             underlay_calib_axis: CalibrateAxis::Uniform,
             section_extract_dialog: None,
             dwg_discovery_dialog: None,
+            dwg_mappings_dialog: None,
             dxf_layer_filter: String::new(),
             show_labels: true,
             show_scenery: true,
@@ -713,6 +725,7 @@ impl eframe::App for VizApp {
         self.underlay_calibrate_dialog(ui.ctx());
         self.underlay_extract_section_dialog(ui.ctx());
         self.dwg_fixture_discovery_dialog(ui.ctx());
+        self.dwg_mappings_manager_dialog(ui.ctx());
         // Adaptive repaint cadence: 60 Hz in Stage 3D / DMX Grid, ~30 Hz in Plan 2D with
         // Live DMX Fill, and light 5 Hz idle poll in static Plan 2D (input events still
         // trigger immediate repaints).

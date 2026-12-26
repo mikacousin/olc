@@ -357,6 +357,20 @@ impl VizApp {
                     ui.checkbox(&mut dlg.import_gel, "Import Gel");
                     ui.checkbox(&mut dlg.import_circuit, "Import Circuit");
                     ui.checkbox(&mut dlg.remember_mappings, "Remember manual model choices");
+                    if ui
+                        .button("Saved Mappings…")
+                        .on_hover_text("View, edit, or delete saved DWG-to-catalog mappings")
+                        .clicked()
+                    {
+                        self.dwg_mappings_dialog = Some(crate::DwgMappingsDialogState {
+                            mappings: crate::dwg_rules::UserCatalogMappings::load_default(),
+                            filter: String::new(),
+                            new_key_buf: String::new(),
+                            new_catalog_idx: 0,
+                            confirm_clear: false,
+                            status_msg: String::new(),
+                        });
+                    }
                     ui.label("Layer:");
                     let layers = patch.effective_layers();
                     egui::ComboBox::from_id_salt("dwg_disc_layer")
@@ -611,6 +625,30 @@ impl VizApp {
                                                     .on_hover_text(
                                                         "Matched from your saved DWG mappings",
                                                     );
+                                                    if ui
+                                                        .small_button("×")
+                                                        .on_hover_text(
+                                                            "Forget saved mapping and re-run auto-match",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        let mut maps =
+                                                            crate::dwg_rules::UserCatalogMappings::load_default();
+                                                        crate::dwg_detect::forget_group_mapping(
+                                                            grp, &mut maps,
+                                                        );
+                                                        maps.save_default();
+                                                        crate::dwg_detect::rematch_groups_with_mappings(
+                                                            std::slice::from_mut(grp),
+                                                            &maps,
+                                                            &patch.catalog,
+                                                        );
+                                                        if let Some(mdlg) =
+                                                            self.dwg_mappings_dialog.as_mut()
+                                                        {
+                                                            mdlg.mappings = maps;
+                                                        }
+                                                    }
                                                 }
                                                 crate::dwg_detect::MatchConfidence::AutoText => {
                                                     ui.colored_label(
@@ -934,6 +972,350 @@ impl VizApp {
             self.dwg_discovery_dialog = None;
         } else {
             self.dwg_discovery_dialog = Some(dlg);
+        }
+    }
+
+    pub(crate) fn dwg_mappings_manager_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dlg) = self.dwg_mappings_dialog.take() else {
+            return;
+        };
+        let patch = self.source.patch();
+        let mut open = true;
+        let mut close_now = false;
+        let mut changed = false;
+
+        egui::Window::new("Saved DWG Mappings")
+            .collapsible(true)
+            .resizable(true)
+            .default_width(540.0)
+            .default_height(420.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Filter:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut dlg.filter)
+                            .desired_width(220.0)
+                            .hint_text("Block name or model…"),
+                    );
+                    if !dlg.filter.is_empty() && ui.small_button("×").clicked() {
+                        dlg.filter.clear();
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.weak(format!(
+                            "{} name · {} shape",
+                            dlg.mappings.by_name.len(),
+                            dlg.mappings.by_shape.len()
+                        ));
+                    });
+                });
+
+                if !patch.catalog.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut dlg.new_key_buf)
+                                .desired_width(160.0)
+                                .hint_text("Add block / type name…"),
+                        );
+                        let new_lbl = patch
+                            .catalog
+                            .get(dlg.new_catalog_idx)
+                            .map(|c| format!("{} {}", c.manufacturer, c.model))
+                            .unwrap_or_else(|| "Select model…".into());
+                        egui::ComboBox::from_id_salt("dwg_map_new_cat")
+                            .width(190.0)
+                            .selected_text(new_lbl)
+                            .show_ui(ui, |ui| {
+                                for (ci, c) in patch.catalog.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut dlg.new_catalog_idx,
+                                        ci,
+                                        format!("{} {}", c.manufacturer, c.model),
+                                    );
+                                }
+                            });
+                        let can_add = !dlg.new_key_buf.trim().is_empty();
+                        if ui.add_enabled(can_add, egui::Button::new("+ Add")).clicked() {
+                            if let Some(entry) = patch.catalog.get(dlg.new_catalog_idx) {
+                                dlg.mappings.record_name(
+                                    &dlg.new_key_buf,
+                                    &entry.manufacturer,
+                                    &entry.model,
+                                );
+                                dlg.new_key_buf.clear();
+                                dlg.status_msg = "Mapping added.".into();
+                                changed = true;
+                            }
+                        }
+                    });
+                }
+
+                if !dlg.status_msg.is_empty() {
+                    ui.label(egui::RichText::new(&dlg.status_msg).small().weak());
+                }
+                ui.separator();
+
+                let q = dlg.filter.trim().to_lowercase();
+                let mut del_name: Option<String> = None;
+                let mut edit_name: Option<(String, usize)> = None;
+                let mut del_shape: Option<usize> = None;
+                let mut edit_shape: Option<(usize, usize)> = None;
+
+                egui::ScrollArea::vertical()
+                    .max_height(270.0)
+                    .show(ui, |ui| {
+                        let mut name_keys: Vec<String> =
+                            dlg.mappings.by_name.keys().cloned().collect();
+                        name_keys.sort();
+
+                        let mut any_name_shown = false;
+                        for key in &name_keys {
+                            let target = &dlg.mappings.by_name[key];
+                            if !q.is_empty()
+                                && !key.to_lowercase().contains(&q)
+                                && !target.manufacturer.to_lowercase().contains(&q)
+                                && !target.model.to_lowercase().contains(&q)
+                            {
+                                continue;
+                            }
+                            if !any_name_shown {
+                                ui.strong("By Block / Type Name");
+                                any_name_shown = true;
+                            }
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    [175.0, 20.0],
+                                    egui::Label::new(egui::RichText::new(key).monospace())
+                                        .truncate(),
+                                );
+                                let cur_ci = patch.catalog.iter().position(|c| {
+                                    c.manufacturer.eq_ignore_ascii_case(&target.manufacturer)
+                                        && c.model.eq_ignore_ascii_case(&target.model)
+                                });
+                                let mut sel_ci = cur_ci.unwrap_or(usize::MAX);
+                                let sel_txt = if cur_ci.is_some() {
+                                    egui::RichText::new(format!(
+                                        "{} {}",
+                                        target.manufacturer, target.model
+                                    ))
+                                } else {
+                                    egui::RichText::new(format!(
+                                        "{} {} (missing)",
+                                        target.manufacturer, target.model
+                                    ))
+                                    .color(egui::Color32::from_rgb(235, 180, 70))
+                                };
+                                egui::ComboBox::from_id_salt(("dwg_map_n", key))
+                                    .width(220.0)
+                                    .selected_text(sel_txt)
+                                    .show_ui(ui, |ui| {
+                                        for (ci, c) in patch.catalog.iter().enumerate() {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut sel_ci,
+                                                    ci,
+                                                    format!("{} {}", c.manufacturer, c.model),
+                                                )
+                                                .changed()
+                                            {
+                                                edit_name = Some((key.clone(), ci));
+                                            }
+                                        }
+                                    });
+                                if ui
+                                    .small_button("×")
+                                    .on_hover_text("Delete this mapping")
+                                    .clicked()
+                                {
+                                    del_name = Some(key.clone());
+                                }
+                            });
+                        }
+
+                        let mut any_shape_shown = false;
+                        for (s_idx, sm) in dlg.mappings.by_shape.iter().enumerate() {
+                            let dim_lbl = format!(
+                                "{:.0}×{:.0} cm ({} segs)",
+                                sm.shape.major_m * 100.0,
+                                sm.shape.minor_m * 100.0,
+                                sm.shape.seg_count
+                            );
+                            if !q.is_empty()
+                                && !dim_lbl.to_lowercase().contains(&q)
+                                && !sm.target.manufacturer.to_lowercase().contains(&q)
+                                && !sm.target.model.to_lowercase().contains(&q)
+                            {
+                                continue;
+                            }
+                            if !any_shape_shown {
+                                if any_name_shown {
+                                    ui.add_space(6.0);
+                                }
+                                ui.strong("By Shape (Anonymous Blocks)");
+                                any_shape_shown = true;
+                            }
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    [175.0, 20.0],
+                                    egui::Label::new(egui::RichText::new(dim_lbl).monospace())
+                                        .truncate(),
+                                );
+                                let cur_ci = patch.catalog.iter().position(|c| {
+                                    c.manufacturer.eq_ignore_ascii_case(&sm.target.manufacturer)
+                                        && c.model.eq_ignore_ascii_case(&sm.target.model)
+                                });
+                                let mut sel_ci = cur_ci.unwrap_or(usize::MAX);
+                                let sel_txt = if cur_ci.is_some() {
+                                    egui::RichText::new(format!(
+                                        "{} {}",
+                                        sm.target.manufacturer, sm.target.model
+                                    ))
+                                } else {
+                                    egui::RichText::new(format!(
+                                        "{} {} (missing)",
+                                        sm.target.manufacturer, sm.target.model
+                                    ))
+                                    .color(egui::Color32::from_rgb(235, 180, 70))
+                                };
+                                egui::ComboBox::from_id_salt(("dwg_map_s", s_idx))
+                                    .width(220.0)
+                                    .selected_text(sel_txt)
+                                    .show_ui(ui, |ui| {
+                                        for (ci, c) in patch.catalog.iter().enumerate() {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut sel_ci,
+                                                    ci,
+                                                    format!("{} {}", c.manufacturer, c.model),
+                                                )
+                                                .changed()
+                                            {
+                                                edit_shape = Some((s_idx, ci));
+                                            }
+                                        }
+                                    });
+                                if ui
+                                    .small_button("×")
+                                    .on_hover_text("Delete this shape mapping")
+                                    .clicked()
+                                {
+                                    del_shape = Some(s_idx);
+                                }
+                            });
+                        }
+
+                        if !any_name_shown && !any_shape_shown {
+                            ui.weak("No saved DWG mappings match the current filter.");
+                        }
+                    });
+
+                if let Some((key, ci)) = edit_name {
+                    if let Some(entry) = patch.catalog.get(ci) {
+                        dlg.mappings
+                            .record_name(&key, &entry.manufacturer, &entry.model);
+                        changed = true;
+                    }
+                }
+                if let Some(key) = del_name {
+                    if dlg.mappings.remove_name(&key) {
+                        changed = true;
+                    }
+                }
+                if let Some((s_idx, ci)) = edit_shape {
+                    if let (Some(sm), Some(entry)) =
+                        (dlg.mappings.by_shape.get_mut(s_idx), patch.catalog.get(ci))
+                    {
+                        sm.target = crate::dwg_rules::SavedCatalogTarget {
+                            manufacturer: entry.manufacturer.clone(),
+                            model: entry.model.clone(),
+                        };
+                        changed = true;
+                    }
+                }
+                if let Some(s_idx) = del_shape {
+                    if dlg.mappings.remove_shape_at(s_idx) {
+                        changed = true;
+                    }
+                }
+
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Import JSON…").clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("JSON", &["json"])
+                            .pick_file()
+                        {
+                            let imported =
+                                crate::dwg_rules::UserCatalogMappings::load_from_path(&path);
+                            let n = imported.by_name.len() + imported.by_shape.len();
+                            dlg.mappings.merge_from(imported);
+                            dlg.status_msg = format!("Imported {n} mapping(s).");
+                            changed = true;
+                        }
+                    }
+                    if ui.button("Export JSON…").clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .set_file_name("dwg_mappings.json")
+                            .add_filter("JSON", &["json"])
+                            .save_file()
+                        {
+                            match dlg.mappings.save_to_path(&path) {
+                                Ok(()) => {
+                                    dlg.status_msg = format!("Exported to {}", path.display());
+                                }
+                                Err(e) => {
+                                    dlg.status_msg = format!("Export failed: {e}");
+                                }
+                            }
+                        }
+                    }
+                    if !dlg.confirm_clear {
+                        if ui
+                            .add_enabled(
+                                !dlg.mappings.by_name.is_empty() || !dlg.mappings.by_shape.is_empty(),
+                                egui::Button::new("Clear all"),
+                            )
+                            .clicked()
+                        {
+                            dlg.confirm_clear = true;
+                        }
+                    } else {
+                        if ui
+                            .button(
+                                egui::RichText::new("Confirm clear")
+                                    .color(egui::Color32::from_rgb(230, 90, 90)),
+                            )
+                            .clicked()
+                        {
+                            dlg.mappings.clear();
+                            dlg.confirm_clear = false;
+                            dlg.status_msg = "Cleared all saved mappings.".into();
+                            changed = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            dlg.confirm_clear = false;
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Close").clicked() {
+                            close_now = true;
+                        }
+                    });
+                });
+            });
+
+        if changed {
+            dlg.mappings.save_default();
+            if let Some(disc) = self.dwg_discovery_dialog.as_mut() {
+                crate::dwg_detect::rematch_groups_with_mappings(
+                    &mut disc.groups,
+                    &dlg.mappings,
+                    &patch.catalog,
+                );
+            }
+        }
+        if !close_now && open {
+            self.dwg_mappings_dialog = Some(dlg);
         }
     }
 

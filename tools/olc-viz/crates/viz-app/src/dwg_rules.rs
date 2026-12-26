@@ -422,6 +422,53 @@ impl UserCatalogMappings {
         }
         None
     }
+
+    pub fn remove_name(&mut self, key: &str) -> bool {
+        let norm = normalize_mapping_key(key);
+        if norm.is_empty() {
+            return false;
+        }
+        self.by_name.remove(&norm).is_some()
+    }
+
+    pub fn remove_matching_shape(&mut self, shape: &ShapeSignature) -> bool {
+        let mut best: Option<(usize, f32)> = None;
+        for (idx, saved) in self.by_shape.iter().enumerate() {
+            let d = shape.distance(&saved.shape);
+            if d <= 0.25 && best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((idx, d));
+            }
+        }
+        if let Some((idx, _)) = best {
+            self.by_shape.remove(idx);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn remove_shape_at(&mut self, idx: usize) -> bool {
+        if idx < self.by_shape.len() {
+            self.by_shape.remove(idx);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn merge_from(&mut self, other: UserCatalogMappings) {
+        for (k, v) in other.by_name {
+            self.record_name(&k, &v.manufacturer, &v.model);
+        }
+        for s in other.by_shape {
+            self.record_shape(s.shape, &s.target.manufacturer, &s.target.model);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.by_name.clear();
+        self.by_shape.clear();
+    }
 }
 
 #[cfg(test)]
@@ -515,5 +562,33 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_mappings_remove_merge_and_clear() {
+        let mut maps = UserCatalogMappings::default();
+        maps.record_name("PAR64", "Generic", "PAR 64 CP60 (VNSP)");
+        let sig1 = ShapeSignature::from_group([0.28, 0.65], &[]);
+        let sig2 = ShapeSignature::from_group([1.00, 0.12], &[]);
+        maps.record_shape(sig1.clone(), "Generic", "Profile 714SX");
+        maps.record_shape(sig2.clone(), "Generic", "LED Bar RGBW");
+
+        assert!(maps.remove_name("PAR 64"));
+        assert!(!maps.remove_name("PAR 64"));
+        assert!(maps.remove_matching_shape(&sig1));
+        assert_eq!(maps.by_shape.len(), 1);
+        assert!(maps.remove_shape_at(0));
+        assert!(!maps.remove_shape_at(0));
+
+        let mut other = UserCatalogMappings::default();
+        other.record_name("PC1000", "Generic", "PC 1000W");
+        other.record_shape(sig2, "Generic", "LED Bar RGBW");
+        maps.merge_from(other);
+        assert_eq!(maps.by_name.len(), 1);
+        assert_eq!(maps.by_shape.len(), 1);
+
+        maps.clear();
+        assert!(maps.by_name.is_empty());
+        assert!(maps.by_shape.is_empty());
     }
 }

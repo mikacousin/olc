@@ -776,6 +776,66 @@ pub fn best_catalog_match(
     (idx, conf != MatchConfidence::Fallback)
 }
 
+/// Remove any saved mapping matching `grp` from `maps` (by size-qualified name, canonical name,
+/// or geometric signature for anonymous blocks).
+pub fn forget_group_mapping(grp: &DetectedFixtureGroup, maps: &mut UserCatalogMappings) -> bool {
+    let mut removed = false;
+    if grp.size_split {
+        if !grp.block_name.trim().is_empty() && !is_anonymous_block(&grp.block_name) {
+            removed |= maps.remove_name(&size_qualified_key(&grp.block_name, grp.size_m));
+        }
+        if !grp.display_name.trim().is_empty() && !is_anonymous_block(&grp.display_name) {
+            removed |= maps.remove_name(&size_qualified_key(&grp.display_name, grp.size_m));
+        }
+    } else {
+        if !grp.block_name.trim().is_empty() && !is_anonymous_block(&grp.block_name) {
+            removed |= maps.remove_name(&grp.block_name);
+        }
+        if !grp.display_name.trim().is_empty() && !is_anonymous_block(&grp.display_name) {
+            removed |= maps.remove_name(&grp.display_name);
+        }
+    }
+    if is_anonymous_block(&grp.block_name) || !removed {
+        let sig = ShapeSignature::from_group(grp.size_m, &grp.preview_segments);
+        removed |= maps.remove_matching_shape(&sig);
+    }
+    removed
+}
+
+/// Re-evaluate `catalog_idx` and `match_confidence` for existing groups against `mappings`.
+pub fn rematch_groups_with_mappings(
+    groups: &mut [DetectedFixtureGroup],
+    mappings: &UserCatalogMappings,
+    catalog: &[CatalogEntry],
+) {
+    for grp in groups {
+        let shape = ShapeSignature::from_group(grp.size_m, &grp.preview_segments);
+        let maj = grp.size_m[0].max(grp.size_m[1]);
+        let size_rank = if grp.size_split {
+            Some(SizeClusterRank {
+                index: 0,
+                count: 2,
+                min_major_m: maj,
+                max_major_m: maj,
+            })
+        } else {
+            None
+        };
+        let (idx, conf) = best_catalog_match_with_mappings(
+            &grp.display_name,
+            &grp.block_name,
+            &grp.layer,
+            &grp.sample_attrs,
+            Some(&shape),
+            size_rank,
+            Some(mappings),
+            catalog,
+        );
+        grp.catalog_idx = idx;
+        grp.match_confidence = conf;
+    }
+}
+
 fn clean_layer_display(layer: &str) -> String {
     let trimmed = layer.trim();
     // Strip common leading prefixes like "01_", "0.01-"
@@ -2388,5 +2448,76 @@ mod tests {
         assert_eq!(match_full("PAR64", "PAR64"), "Generic PAR 64 CP62 (MFL)");
         assert_eq!(match_full("RUSH PAR", "RUSH PAR"), "Martin RUSH PAR");
         assert_eq!(match_full("Diablo", "Diablo_coupe"), "Ayrton Diablo");
+    }
+
+    #[test]
+    fn forget_and_rematch_updates_named_size_split_and_anonymous_groups() {
+        let cat = sample_catalog(true);
+        let mut maps = UserCatalogMappings::default();
+        maps.record_name("DEC613", "Generic", "Profile 714SX");
+        maps.record_name(&size_qualified_key("PC", [0.48, 0.38]), "Generic", "PC 1000W");
+        let anon_sig = ShapeSignature::from_group([0.40, 0.40], &[]);
+        maps.record_shape(anon_sig, "Ayrton", "Diablo");
+
+        let mut groups = vec![
+            DetectedFixtureGroup {
+                display_name: "DEC613".into(),
+                block_name: "DEC613".into(),
+                layer: "LX".into(),
+                size_m: [0.25, 0.65],
+                sample_attrs: Vec::new(),
+                preview_segments: Vec::new(),
+                enabled: true,
+                catalog_idx: 0,
+                match_confidence: MatchConfidence::Fallback,
+                size_split: false,
+                fixtures: Vec::new(),
+            },
+            DetectedFixtureGroup {
+                display_name: "PC (48×38 cm)".into(),
+                block_name: "PC".into(),
+                layer: "LX".into(),
+                size_m: [0.48, 0.38],
+                sample_attrs: Vec::new(),
+                preview_segments: Vec::new(),
+                enabled: true,
+                catalog_idx: 0,
+                match_confidence: MatchConfidence::Fallback,
+                size_split: true,
+                fixtures: Vec::new(),
+            },
+            DetectedFixtureGroup {
+                display_name: "LX (40×40 cm)".into(),
+                block_name: "*U42".into(),
+                layer: "LX".into(),
+                size_m: [0.40, 0.40],
+                sample_attrs: Vec::new(),
+                preview_segments: Vec::new(),
+                enabled: true,
+                catalog_idx: 0,
+                match_confidence: MatchConfidence::Fallback,
+                size_split: false,
+                fixtures: Vec::new(),
+            },
+        ];
+
+        rematch_groups_with_mappings(&mut groups, &maps, &cat);
+        assert_eq!(groups[0].match_confidence, MatchConfidence::UserSaved);
+        assert_eq!(cat[groups[0].catalog_idx].model, "Profile 714SX");
+        assert_eq!(groups[1].match_confidence, MatchConfidence::UserSaved);
+        assert_eq!(cat[groups[1].catalog_idx].model, "PC 1000W");
+        assert_eq!(groups[2].match_confidence, MatchConfidence::UserSaved);
+        assert_eq!(cat[groups[2].catalog_idx].model, "Diablo");
+
+        assert!(forget_group_mapping(&groups[0], &mut maps));
+        assert!(forget_group_mapping(&groups[1], &mut maps));
+        assert!(forget_group_mapping(&groups[2], &mut maps));
+
+        rematch_groups_with_mappings(&mut groups, &maps, &cat);
+        assert_eq!(groups[0].match_confidence, MatchConfidence::AutoText);
+        assert_eq!(cat[groups[0].catalog_idx].model, "Profile 613SX");
+        assert_eq!(groups[1].match_confidence, MatchConfidence::AutoText);
+        assert_eq!(cat[groups[1].catalog_idx].model, "PC 2000W");
+        assert_eq!(groups[2].match_confidence, MatchConfidence::Fallback);
     }
 }
