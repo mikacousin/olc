@@ -1,0 +1,430 @@
+//! Declarative multilingual DWG detection rules (`dwg_rules.json`) and
+//! persistent user catalog mappings (`dwg_mappings.json`) with geometric
+//! symbol signatures for anonymous blocks.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use serde::{Deserialize, Serialize};
+use viz_core::CatalogEntry;
+
+use crate::dxf_loader::Seg2D;
+
+/// Attribute key aliases across languages (EN/FR/DE/ES/IT).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AttrAliases {
+    pub type_keys: Vec<String>,
+    pub lamp_keys: Vec<String>,
+    pub circuit_keys: Vec<String>,
+    pub gel_keys: Vec<String>,
+    pub address_keys: Vec<String>,
+    pub floor_keys: Vec<String>,
+    pub floor_values: Vec<String>,
+}
+
+/// Conditional weak default hint added when none of `absent_any` are present.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DefaultHint {
+    pub absent_any: Vec<String>,
+    pub token: String,
+    pub weight: i32,
+}
+
+/// Declarative synonym/family expansion rule for catalog matching.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FamilyRule {
+    pub triggers: Vec<String>,
+    pub exclude_triggers: Vec<String>,
+    pub hints: Vec<(String, i32)>,
+    pub default_if_absent: Option<DefaultHint>,
+}
+
+impl Default for FamilyRule {
+    fn default() -> Self {
+        Self {
+            triggers: Vec::new(),
+            exclude_triggers: Vec::new(),
+            hints: Vec::new(),
+            default_if_absent: None,
+        }
+    }
+}
+
+/// Multilingual DWG discovery & catalog matching ruleset.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DwgRules {
+    pub ignored_layer_keywords: Vec<String>,
+    pub non_fixture_block_keywords: Vec<String>,
+    pub rigging_keywords: Vec<String>,
+    pub attr_aliases: AttrAliases,
+    pub stopwords: Vec<String>,
+    pub family_rules: Vec<FamilyRule>,
+}
+
+impl DwgRules {
+    /// Merge user-supplied override rules into this ruleset (deduplicating strings).
+    pub fn merge_from(&mut self, other: DwgRules) {
+        fn extend_unique(dst: &mut Vec<String>, src: Vec<String>) {
+            for s in src {
+                if !dst.iter().any(|existing| existing == &s) {
+                    dst.push(s);
+                }
+            }
+        }
+        extend_unique(&mut self.ignored_layer_keywords, other.ignored_layer_keywords);
+        extend_unique(
+            &mut self.non_fixture_block_keywords,
+            other.non_fixture_block_keywords,
+        );
+        extend_unique(&mut self.rigging_keywords, other.rigging_keywords);
+        extend_unique(&mut self.attr_aliases.type_keys, other.attr_aliases.type_keys);
+        extend_unique(&mut self.attr_aliases.lamp_keys, other.attr_aliases.lamp_keys);
+        extend_unique(
+            &mut self.attr_aliases.circuit_keys,
+            other.attr_aliases.circuit_keys,
+        );
+        extend_unique(&mut self.attr_aliases.gel_keys, other.attr_aliases.gel_keys);
+        extend_unique(
+            &mut self.attr_aliases.address_keys,
+            other.attr_aliases.address_keys,
+        );
+        extend_unique(&mut self.attr_aliases.floor_keys, other.attr_aliases.floor_keys);
+        extend_unique(
+            &mut self.attr_aliases.floor_values,
+            other.attr_aliases.floor_values,
+        );
+        extend_unique(&mut self.stopwords, other.stopwords);
+        self.family_rules.extend(other.family_rules);
+    }
+}
+
+/// Return OLC's per-user configuration directory (`$XDG_CONFIG_HOME/olc` or `~/.config/olc`).
+pub fn olc_config_dir() -> Option<PathBuf> {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        let trimmed = xdg.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed).join("olc"));
+        }
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let trimmed = appdata.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed).join("olc"));
+        }
+    }
+    std::env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join(".config").join("olc"))
+}
+
+static DWG_RULES_CACHE: OnceLock<DwgRules> = OnceLock::new();
+
+/// Load the embedded `dwg_rules.json` and merge any optional user override file.
+pub fn dwg_rules() -> &'static DwgRules {
+    DWG_RULES_CACHE.get_or_init(|| {
+        let mut rules: DwgRules =
+            serde_json::from_str(include_str!("dwg_rules.json")).unwrap_or_default();
+        if let Some(dir) = olc_config_dir() {
+            let override_path = dir.join("dwg_rules.json");
+            if let Ok(raw) = std::fs::read_to_string(override_path) {
+                if let Ok(user_rules) = serde_json::from_str::<DwgRules>(&raw) {
+                    rules.merge_from(user_rules);
+                }
+            }
+        }
+        rules
+    })
+}
+
+/// Compact geometric fingerprint of a DWG fixture symbol (world meters + normalized segments).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShapeSignature {
+    pub minor_m: f32,
+    pub major_m: f32,
+    pub aspect_ratio: f32,
+    pub seg_count: usize,
+    pub circularity: f32,
+}
+
+impl ShapeSignature {
+    /// Build a rotation-invariant geometric signature from `size_m` and `preview_segments`.
+    pub fn from_group(size_m: [f32; 2], segments: &[Seg2D]) -> Self {
+        let a = size_m[0].abs().max(0.01);
+        let b = size_m[1].abs().max(0.01);
+        let minor_m = a.min(b);
+        let major_m = a.max(b);
+        let aspect_ratio = (major_m / minor_m).clamp(1.0, 100.0);
+
+        // Estimate circularity from segment-angle distribution & radial variance around origin.
+        let mut r_sum = 0.0f32;
+        let mut r_sq_sum = 0.0f32;
+        let mut pt_cnt = 0usize;
+        for &(p0, p1) in segments {
+            for p in [p0, p1] {
+                let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
+                r_sum += r;
+                r_sq_sum += r * r;
+                pt_cnt += 1;
+            }
+        }
+        let circularity = if pt_cnt >= 16 {
+            let mean = r_sum / pt_cnt as f32;
+            let var = (r_sq_sum / pt_cnt as f32 - mean * mean).max(0.0);
+            let cv = if mean > 1e-4 { var.sqrt() / mean } else { 1.0 };
+            (1.0 - cv * 2.0).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        Self {
+            minor_m,
+            major_m,
+            aspect_ratio,
+            seg_count: segments.len(),
+            circularity,
+        }
+    }
+
+    /// Normalized distance between two signatures (`<= 0.25` is a strong shape match).
+    pub fn distance(&self, other: &Self) -> f32 {
+        let dmaj = (self.major_m - other.major_m).abs() / self.major_m.max(other.major_m).max(0.05);
+        let dmin = (self.minor_m - other.minor_m).abs() / self.minor_m.max(other.minor_m).max(0.05);
+        let drat = (self.aspect_ratio - other.aspect_ratio).abs()
+            / self.aspect_ratio.max(other.aspect_ratio).max(1.0);
+        let dseg = if self.seg_count == 0 || other.seg_count == 0 {
+            0.5
+        } else {
+            (self.seg_count as f32 - other.seg_count as f32).abs()
+                / (self.seg_count.max(other.seg_count) as f32)
+        };
+        dmaj * 0.40 + dmin * 0.30 + drat * 0.20 + dseg * 0.10
+    }
+}
+
+/// Target catalog entry stored in `UserCatalogMappings`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedCatalogTarget {
+    pub manufacturer: String,
+    pub model: String,
+}
+
+/// Saved mapping keyed by a symbol's geometric signature (for anonymous `*U…`/`A$C…` blocks).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedShapeMapping {
+    pub shape: ShapeSignature,
+    pub target: SavedCatalogTarget,
+}
+
+/// Persistent user-defined DWG-to-catalog mappings stored in `~/.config/olc/dwg_mappings.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UserCatalogMappings {
+    pub by_name: HashMap<String, SavedCatalogTarget>,
+    pub by_shape: Vec<SavedShapeMapping>,
+}
+
+impl UserCatalogMappings {
+    pub fn default_path() -> Option<PathBuf> {
+        olc_config_dir().map(|d| d.join("dwg_mappings.json"))
+    }
+
+    pub fn load_from_path(path: &Path) -> Self {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub fn save_to_path(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        std::fs::write(path, json)
+    }
+
+    pub fn load_default() -> Self {
+        Self::default_path()
+            .map(|p| Self::load_from_path(&p))
+            .unwrap_or_default()
+    }
+
+    pub fn save_default(&self) {
+        if let Some(p) = Self::default_path() {
+            let _ = self.save_to_path(&p);
+        }
+    }
+
+    pub fn record_name(&mut self, key: &str, manufacturer: &str, model: &str) {
+        let norm = key.trim().to_lowercase();
+        if norm.is_empty() {
+            return;
+        }
+        self.by_name.insert(
+            norm,
+            SavedCatalogTarget {
+                manufacturer: manufacturer.to_string(),
+                model: model.to_string(),
+            },
+        );
+    }
+
+    pub fn record_shape(&mut self, shape: ShapeSignature, manufacturer: &str, model: &str) {
+        let target = SavedCatalogTarget {
+            manufacturer: manufacturer.to_string(),
+            model: model.to_string(),
+        };
+        if let Some(existing) = self
+            .by_shape
+            .iter_mut()
+            .find(|s| s.shape.distance(&shape) <= 0.12)
+        {
+            existing.shape = shape;
+            existing.target = target;
+        } else {
+            self.by_shape.push(SavedShapeMapping { shape, target });
+        }
+    }
+
+    fn resolve_target(target: &SavedCatalogTarget, catalog: &[CatalogEntry]) -> Option<usize> {
+        catalog.iter().position(|e| {
+            e.manufacturer.eq_ignore_ascii_case(&target.manufacturer)
+                && e.model.eq_ignore_ascii_case(&target.model)
+        })
+    }
+
+    /// Look up a saved mapping by normalized name keys first, then by geometric signature.
+    pub fn find_in_catalog(
+        &self,
+        name_keys: &[String],
+        shape: Option<&ShapeSignature>,
+        catalog: &[CatalogEntry],
+    ) -> Option<usize> {
+        for k in name_keys {
+            let norm = k.trim().to_lowercase();
+            if norm.is_empty() {
+                continue;
+            }
+            if let Some(target) = self.by_name.get(&norm) {
+                if let Some(idx) = Self::resolve_target(target, catalog) {
+                    return Some(idx);
+                }
+            }
+        }
+        if let Some(sig) = shape {
+            let mut best: Option<(f32, usize)> = None;
+            for saved in &self.by_shape {
+                let d = sig.distance(&saved.shape);
+                if d <= 0.25 {
+                    if let Some(idx) = Self::resolve_target(&saved.target, catalog) {
+                        if best.is_none_or(|(bd, _)| d < bd) {
+                            best = Some((d, idx));
+                        }
+                    }
+                }
+            }
+            if let Some((_, idx)) = best {
+                return Some(idx);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_dwg_rules_parse_and_merge() {
+        let mut base: DwgRules =
+            serde_json::from_str(include_str!("dwg_rules.json")).expect("parse dwg_rules.json");
+        assert!(base.ignored_layer_keywords.iter().any(|k| k == "légende"));
+        assert!(base.rigging_keywords.iter().any(|k| k == "zug"));
+        assert!(!base.family_rules.is_empty());
+
+        let extra = DwgRules {
+            rigging_keywords: vec!["baton".into(), "zug".into()],
+            ..Default::default()
+        };
+        let before = base.rigging_keywords.len();
+        base.merge_from(extra);
+        assert_eq!(base.rigging_keywords.len(), before + 1);
+        assert!(base.rigging_keywords.iter().any(|k| k == "baton"));
+    }
+
+    #[test]
+    fn user_mappings_round_trip_and_shape_lookup() {
+        let dir = std::env::temp_dir().join(format!("olc_dwg_map_test_{}", std::process::id()));
+        let path = dir.join("dwg_mappings.json");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut maps = UserCatalogMappings::default();
+        maps.record_name("MY_CUSTOM_SYM", "Generic", "PC 2000W");
+        let sig = ShapeSignature::from_group(
+            [0.28, 0.65],
+            &[([-0.14, -0.32], [0.14, -0.32]), ([0.14, -0.32], [0.14, 0.32])],
+        );
+        maps.record_shape(sig.clone(), "Generic", "Profile 714SX");
+        maps.save_to_path(&path).expect("save mappings");
+
+        let loaded = UserCatalogMappings::load_from_path(&path);
+        let cat = vec![
+            CatalogEntry {
+                manufacturer: "Generic".into(),
+                model: "Dimmer".into(),
+                mode: "8-bit".into(),
+                fixture_type: viz_core::FixtureType::Dimmer,
+                beam_angle: 25.0,
+                beam_angle_min: None,
+                beam_angle_max: None,
+                luminous_flux: None,
+                beam_ratio: 1.0,
+                gdtf: String::new(),
+            },
+            CatalogEntry {
+                manufacturer: "Generic".into(),
+                model: "PC 2000W".into(),
+                mode: "8-bit".into(),
+                fixture_type: viz_core::FixtureType::Dimmer,
+                beam_angle: 25.0,
+                beam_angle_min: None,
+                beam_angle_max: None,
+                luminous_flux: None,
+                beam_ratio: 1.0,
+                gdtf: String::new(),
+            },
+            CatalogEntry {
+                manufacturer: "Generic".into(),
+                model: "Profile 714SX".into(),
+                mode: "8-bit".into(),
+                fixture_type: viz_core::FixtureType::Dimmer,
+                beam_angle: 25.0,
+                beam_angle_min: None,
+                beam_angle_max: None,
+                luminous_flux: None,
+                beam_ratio: 1.0,
+                gdtf: String::new(),
+            },
+        ];
+
+        assert_eq!(
+            loaded.find_in_catalog(&["my_custom_sym".into()], None, &cat),
+            Some(1)
+        );
+        let near_sig = ShapeSignature::from_group(
+            [0.29, 0.64],
+            &[([-0.14, -0.32], [0.14, -0.32]), ([0.14, -0.32], [0.14, 0.32])],
+        );
+        assert_eq!(
+            loaded.find_in_catalog(&["*U42".into()], Some(&near_sig), &cat),
+            Some(2)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

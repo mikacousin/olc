@@ -2111,6 +2111,7 @@ impl VizApp {
                                     import_gel: true,
                                     import_circuit: true,
                                     create_pipes: false,
+                                    remember_mappings: true,
                                     target_layer: viz_core::LAYER_LIGHTING.to_string(),
                                     groups,
                                     pipes: Vec::new(),

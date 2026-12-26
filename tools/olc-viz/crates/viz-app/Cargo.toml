@@ -13,6 +13,8 @@ acadrust = "0.6.9"
 eframe = { version = "0.37.0", features = ["wgpu"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+serde.workspace = true
+serde_json = "1"
 viz-core.workspace = true
 viz-export.workspace = true
 viz-render.workspace = true

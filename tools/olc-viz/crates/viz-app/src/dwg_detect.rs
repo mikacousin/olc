@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use viz_core::{CatalogEntry, LightingPipe, Patch, PlanUnderlay, UnderlayPlane};
 
+use crate::dwg_rules::{dwg_rules, ShapeSignature, UserCatalogMappings};
 use crate::dxf_loader::{dxf_point_to_world, world_to_dxf_point, DxfBlockInstance, LoadedDxfPlan, Seg2D};
 use crate::underlay::{is_cad_vector_path, wrap_deg_180, UnderlayRuntime};
 
@@ -59,6 +60,19 @@ impl DetectedFixture3D {
     }
 }
 
+/// Confidence level of the automatic catalog match for a discovered DWG group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchConfidence {
+    /// Matched from user's saved `dwg_mappings.json` (or manually selected).
+    UserSaved,
+    /// Matched automatically from DWG text / attributes / layer rules.
+    AutoText,
+    /// Guessed from symbol geometry (`ShapeSignature`) when text had no match.
+    AutoShape,
+    /// No match found; fell back to catalog index `0`.
+    Fallback,
+}
+
 /// A discovered group of fixtures sharing the same CAD type / block / symbol.
 #[derive(Debug, Clone)]
 pub struct DetectedFixtureGroup {
@@ -70,7 +84,7 @@ pub struct DetectedFixtureGroup {
     pub preview_segments: Vec<Seg2D>,
     pub enabled: bool,
     pub catalog_idx: usize,
-    pub catalog_matched: bool,
+    pub match_confidence: MatchConfidence,
     pub fixtures: Vec<DetectedFixture3D>,
 }
 
@@ -96,6 +110,7 @@ pub struct DwgDiscoveryState {
     pub import_gel: bool,
     pub import_circuit: bool,
     pub create_pipes: bool,
+    pub remember_mappings: bool,
     pub target_layer: String,
     pub groups: Vec<DetectedFixtureGroup>,
     pub pipes: Vec<DetectedPipe3D>,
@@ -131,62 +146,23 @@ struct SectionCandidate {
     tilt_deg: Option<f32>,
 }
 
-const IGNORED_LAYER_KEYWORDS: &[&str] = &[
-    "légende",
-    "legende",
-    "legend",
-    "cartouche",
-    "fauteuil",
-    "batiment",
-    "bâtiment",
-    "porte",
-    "axe",
-    "graduation",
-    "echelle gradu",
-];
-
-const NON_FIXTURE_BLOCK_KEYWORDS: &[&str] = &[
-    "pendrillon",
-    "sieco",
-    "porte",
-    "ecrou",
-    "palan",
-    "praticable",
-    "ventilo",
-    "alim_",
-    "hom2",
-    "ks28",
-    "x12",
-    "x15",
-    "sub_",
-    "c12-",
-    "pmx8",
-    "diva ",
-    "amadeus",
-    "pt_moteur",
-    "accroche",
-    "collier",
-    "ponts_300",
-    "onde",
-    "patte",
-    "b14x",
-    "180809-porteuse",
-    "180801_",
-    "200ridp",
-    "fumee",
-];
-
 fn is_ignored_layer(layer: &str) -> bool {
-    let low = layer.to_lowercase();
-    IGNORED_LAYER_KEYWORDS.iter().any(|kw| low.contains(kw))
+    let low = fold_unicode_lower(layer);
+    dwg_rules()
+        .ignored_layer_keywords
+        .iter()
+        .any(|kw| low.contains(&fold_unicode_lower(kw)))
 }
 
 fn is_non_fixture_block(block_name: &str) -> bool {
-    let low = block_name.to_lowercase();
-    NON_FIXTURE_BLOCK_KEYWORDS.iter().any(|kw| low.contains(kw))
+    let low = fold_unicode_lower(block_name);
+    dwg_rules()
+        .non_fixture_block_keywords
+        .iter()
+        .any(|kw| low.contains(&fold_unicode_lower(kw)))
 }
 
-fn is_anonymous_block(name: &str) -> bool {
+pub(crate) fn is_anonymous_block(name: &str) -> bool {
     name.starts_with("*U") || name.starts_with("*u") || name.starts_with("A$C") || name.starts_with("a$c")
 }
 
@@ -210,10 +186,24 @@ fn clean_gel_value(raw: &str) -> Option<String> {
     if t.is_empty() {
         return None;
     }
-    let low = t.to_ascii_lowercase();
+    let low = fold_unicode_lower(t);
     if matches!(
         low.as_str(),
-        "o_w" | "ow" | "open" | "open white" | "xx" | "#" | "grada cie" | "dmx vent"
+        "o_w"
+            | "ow"
+            | "open"
+            | "open white"
+            | "n/c"
+            | "nc"
+            | "no color"
+            | "clear"
+            | "ohne"
+            | "sin filtro"
+            | "aperto"
+            | "xx"
+            | "#"
+            | "grada cie"
+            | "dmx vent"
     ) {
         return None;
     }
@@ -235,9 +225,10 @@ fn clean_circuit_value(raw: &str) -> Option<String> {
 /// Normalize attributes on a `DxfBlockInstance` into structured `FixtureMeta`.
 pub fn extract_fixture_meta(ins: &DxfBlockInstance) -> FixtureMeta {
     let attrs = &ins.attributes;
-    let get_any = |keys: &[&str]| -> Option<String> {
+    let aliases = &dwg_rules().attr_aliases;
+    let get_any = |keys: &[String]| -> Option<String> {
         for k in keys {
-            if let Some(v) = attrs.get(*k) {
+            if let Some(v) = attrs.get(k) {
                 let tv = v.trim();
                 if !tv.is_empty() {
                     return Some(tv.to_string());
@@ -247,10 +238,9 @@ pub fn extract_fixture_meta(ins: &DxfBlockInstance) -> FixtureMeta {
         None
     };
 
-    let mut type_name = get_any(&["TYPE", "MODEL", "FIXTURE", "INSTRUMENT", "APPAREIL", "DIABLO_SI"])
-        .unwrap_or_default();
+    let mut type_name = get_any(&aliases.type_keys).unwrap_or_default();
     if type_name.is_empty() {
-        if let Some(lamp) = get_any(&["LAMPE", "LAMP"]) {
+        if let Some(lamp) = get_any(&aliases.lamp_keys) {
             if matches!(lamp.as_str(), "60" | "61" | "62") {
                 type_name = format!("PAR 64 CP{lamp}");
             } else {
@@ -259,17 +249,14 @@ pub fn extract_fixture_meta(ins: &DxfBlockInstance) -> FixtureMeta {
         }
     }
 
-    let circuit = get_any(&["CIRCUIT", "N°CIRCUIT", "CHANNEL", "CH"])
-        .and_then(|v| clean_circuit_value(&v));
+    let circuit = get_any(&aliases.circuit_keys).and_then(|v| clean_circuit_value(&v));
+    let gel = get_any(&aliases.gel_keys).and_then(|v| clean_gel_value(&v));
+    let dmx_address = get_any(&aliases.address_keys).filter(|v| !v.eq_ignore_ascii_case("xx"));
 
-    let gel = get_any(&["GELATINE", "GELAT", "GELATINE1", "GEL_1", "GEL", "COLOR"])
-        .and_then(|v| clean_gel_value(&v));
-
-    let dmx_address = get_any(&["ADRESSE", "ADRESSE-1_0", "ADRESSE_1-0", "ADRESSE-1-0", "DMX"])
-        .filter(|v| !v.eq_ignore_ascii_case("xx"));
-
-    let is_floor = get_any(&["SOL"])
-        .is_some_and(|v| v.eq_ignore_ascii_case("sol") || v.eq_ignore_ascii_case("floor"));
+    let is_floor = get_any(&aliases.floor_keys).is_some_and(|v| {
+        let low = fold_unicode_lower(&v);
+        aliases.floor_values.iter().any(|fv| low == *fv)
+    });
 
     FixtureMeta {
         type_name,
@@ -282,13 +269,14 @@ pub fn extract_fixture_meta(ins: &DxfBlockInstance) -> FixtureMeta {
 
 fn looks_like_gel_token(s: &str) -> bool {
     let t = s.trim();
-    if t.len() < 2 || t.len() > 8 {
+    if t.len() < 2 || t.len() > 10 {
         return false;
     }
-    let bytes = t.as_bytes();
-    let first = bytes[0];
-    if matches!(first, b'L' | b'R' | b'G' | b'#') {
-        return bytes[1..].iter().any(|b| b.is_ascii_digit());
+    let up = t.to_ascii_uppercase();
+    for prefix in ["LEE", "ROS", "AP", "L", "R", "G", "E", "#"] {
+        if let Some(rest) = up.strip_prefix(prefix) {
+            return !rest.is_empty() && rest.bytes().any(|b| b.is_ascii_digit());
+        }
     }
     false
 }
@@ -351,34 +339,51 @@ fn enrich_meta_from_nearby_texts(
     }
 }
 
-fn fold_ascii_lower(s: &str) -> String {
+/// Fold European Latin diacritics to ASCII while preserving non-Latin scripts
+/// (Cyrillic, Greek, CJK, Arabic, etc.) in Unicode lowercase.
+fn fold_unicode_lower(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
-            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => out.push('e'),
-            'à' | 'â' | 'ä' | 'À' | 'Â' | 'Ä' => out.push('a'),
-            'î' | 'ï' | 'Î' | 'Ï' => out.push('i'),
-            'ô' | 'ö' | 'Ô' | 'Ö' => out.push('o'),
-            'ù' | 'û' | 'ü' | 'Ù' | 'Û' | 'Ü' => out.push('u'),
-            'ç' | 'Ç' => out.push('c'),
-            _ => out.push(ch.to_ascii_lowercase()),
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => out.push('a'),
+            'æ' | 'Æ' => out.push_str("ae"),
+            'ç' | 'ć' | 'č' | 'Ç' | 'Ć' | 'Č' => out.push('c'),
+            'ď' | 'đ' | 'Ď' | 'Đ' => out.push('d'),
+            'è' | 'é' | 'ê' | 'ë' | 'ě' | 'È' | 'É' | 'Ê' | 'Ë' | 'Ě' => out.push('e'),
+            'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => out.push('i'),
+            'ł' | 'Ł' => out.push('l'),
+            'ñ' | 'ń' | 'ň' | 'Ñ' | 'Ń' | 'Ň' => out.push('n'),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => out.push('o'),
+            'œ' | 'Œ' => out.push_str("oe"),
+            'ř' | 'Ř' => out.push('r'),
+            'ś' | 'š' | 'Ś' | 'Š' => out.push('s'),
+            'ß' | 'ẞ' => out.push_str("ss"),
+            'ť' | 'Ť' => out.push('t'),
+            'ù' | 'ú' | 'û' | 'ü' | 'ů' | 'Ù' | 'Ú' | 'Û' | 'Ü' | 'Ů' => out.push('u'),
+            'ý' | 'ÿ' | 'Ý' | 'Ÿ' => out.push('y'),
+            'ź' | 'ż' | 'ž' | 'Ź' | 'Ż' | 'Ž' => out.push('z'),
+            _ => {
+                for lc in ch.to_lowercase() {
+                    out.push(lc);
+                }
+            }
         }
     }
     out
 }
 
-/// Split text on separators and letter/digit transitions, then append normalized
-/// theatrical power, PAR lamp, and model compound tokens.
+/// Split text on separators and letter/digit transitions (Unicode-aware), then append
+/// normalized theatrical power, PAR lamp, and model compound tokens.
 fn tokenize_fixture_text(s: &str) -> Vec<String> {
-    let folded = fold_ascii_lower(s);
+    let folded = fold_unicode_lower(s);
     let mut raw: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut prev_kind: Option<u8> = None; // 1 = alpha, 2 = digit
 
     for ch in folded.chars() {
-        let kind = if ch.is_ascii_alphabetic() {
+        let kind = if ch.is_alphabetic() {
             Some(1u8)
-        } else if ch.is_ascii_digit() {
+        } else if ch.is_numeric() {
             Some(2u8)
         } else {
             None
@@ -462,23 +467,7 @@ fn tokenize_fixture_text(s: &str) -> Vec<String> {
 }
 
 fn is_fixture_stopword(tok: &str) -> bool {
-    matches!(
-        tok,
-        "generic"
-            | "coupe"
-            | "plan"
-            | "feu"
-            | "scene"
-            | "face"
-            | "contre"
-            | "lat"
-            | "sol"
-            | "01"
-            | "02"
-            | "03"
-            | "alogene"
-            | "halogene"
-    )
+    dwg_rules().stopwords.iter().any(|sw| sw == tok)
 }
 
 fn add_hint(weights: &mut HashMap<String, i32>, tok: &str, w: i32) {
@@ -488,17 +477,59 @@ fn add_hint(weights: &mut HashMap<String, i32>, tok: &str, w: i32) {
     }
 }
 
-/// Fuzzy-match a discovered DWG fixture against `patch.catalog` using display name,
-/// block name, layer, and sample attributes. Returns `(catalog_idx, matched)`.
-pub fn best_catalog_match(
+/// Prudent geometric fallback when text/attributes yielded no match.
+fn geometric_catalog_fallback(
+    shape: &ShapeSignature,
+    catalog: &[CatalogEntry],
+) -> Option<usize> {
+    if shape.seg_count < 3 {
+        return None;
+    }
+    if shape.major_m >= 0.80 && shape.aspect_ratio >= 4.0 {
+        return catalog.iter().position(|e| {
+            let low = fold_unicode_lower(&e.model);
+            low.contains("bar") && low.contains("led")
+        });
+    }
+    if (0.52..=0.85).contains(&shape.major_m)
+        && (0.20..=0.36).contains(&shape.minor_m)
+        && shape.aspect_ratio >= 1.8
+    {
+        return catalog
+            .iter()
+            .position(|e| fold_unicode_lower(&e.model).contains("profile"));
+    }
+    None
+}
+
+/// Match a discovered DWG fixture against `patch.catalog` using:
+/// 1. Persistent `UserCatalogMappings` (name or geometric signature),
+/// 2. Multilingual `DwgRules` + weighted text/attribute tokens,
+/// 3. Prudent geometric fallback (`ShapeSignature`).
+pub fn best_catalog_match_with_mappings(
     display_name: &str,
     block_name: &str,
     layer: &str,
     sample_attrs: &[(String, String)],
+    shape: Option<&ShapeSignature>,
+    mappings: Option<&UserCatalogMappings>,
     catalog: &[CatalogEntry],
-) -> (usize, bool) {
+) -> (usize, MatchConfidence) {
     if catalog.is_empty() {
-        return (0, false);
+        return (0, MatchConfidence::Fallback);
+    }
+
+    if let Some(maps) = mappings {
+        let mut keys = Vec::new();
+        if !block_name.trim().is_empty() && !is_anonymous_block(block_name) {
+            keys.push(block_name.to_string());
+        }
+        if !display_name.trim().is_empty() && !is_anonymous_block(display_name) {
+            keys.push(display_name.to_string());
+        }
+        if let Some(idx) = maps.find_in_catalog(&keys, shape, catalog) {
+            return (idx, MatchConfidence::UserSaved);
+        }
     }
 
     let mut weights: HashMap<String, i32> = HashMap::new();
@@ -507,9 +538,9 @@ pub fn best_catalog_match(
 
     let mut ingest = |text: &str, weight: i32, track_direct: bool| {
         for tok in tokenize_fixture_text(text) {
-            if tok.len() >= 2 && !is_fixture_stopword(&tok) {
+            if tok.chars().count() >= 2 && !is_fixture_stopword(&tok) {
                 all_tokens.insert(tok.clone());
-                if track_direct && tok.len() >= 3 {
+                if track_direct && tok.chars().count() >= 3 {
                     raw_direct_tokens.insert(tok.clone());
                 }
                 *weights.entry(tok).or_insert(0) += weight;
@@ -524,148 +555,84 @@ pub fn best_catalog_match(
         ingest(val, 2, false);
     }
 
-    if all_tokens.is_empty() {
-        return (0, false);
-    }
-
-    let has_any = |keys: &[&str]| keys.iter().any(|k| all_tokens.contains(*k));
-
-    // Profile / Découpe
-    if has_any(&[
-        "dec", "decoupe", "profile", "profil", "ellipsoidal", "ers", "s4", "source",
-        "ds104", "ds105", "ds205", "613", "614", "713", "714", "711", "613sx", "614sx",
-        "713sx", "714sx", "711sx", "6xxsx", "7xxsx", "rj", "xxsx",
-    ]) {
-        add_hint(&mut weights, "profile", 12);
-        if has_any(&["613", "613sx"]) {
-            add_hint(&mut weights, "613sx", 10);
-        }
-        if has_any(&["614", "614sx", "6xxsx"]) {
-            add_hint(&mut weights, "614sx", 10);
-        }
-        if has_any(&["713", "713sx", "711", "711sx"]) {
-            add_hint(&mut weights, "713sx", 10);
-        }
-        if has_any(&["714", "714sx", "7xxsx", "ds104", "ds105", "ds205"]) {
-            add_hint(&mut weights, "714sx", 10);
-        }
-    }
-
-    // PC (Plan Convexe)
-    if has_any(&["pc", "a30", "a59", "c101", "pebble"]) {
-        add_hint(&mut weights, "pc", 12);
-        if !has_any(&["1000w", "2000w"]) {
-            add_hint(&mut weights, "1000w", 2);
-        }
-    }
-
-    // Fresnel
-    if has_any(&["fresnel", "f101", "f201", "5000w"]) {
-        add_hint(&mut weights, "fresnel", 12);
-        if !has_any(&["1000w", "2000w", "5000w"]) {
-            add_hint(&mut weights, "1000w", 2);
-        }
-    }
-
-    // PAR 36 / F1 vs PAR 64
-    if has_any(&["f1", "par36"]) || (has_any(&["par"]) && has_any(&["36"])) {
-        add_hint(&mut weights, "f1", 12);
-        add_hint(&mut weights, "par", 6);
-        add_hint(&mut weights, "36", 10);
-    } else if has_any(&["par", "par64"]) {
-        add_hint(&mut weights, "par", 10);
-        add_hint(&mut weights, "64", 6);
-        if !has_any(&["cp60", "cp61", "cp62", "cp95"]) {
-            add_hint(&mut weights, "cp62", 2);
-        }
-    }
-
-    // Cycliode
-    if has_any(&["cycliode", "cycliodes", "cyclio", "acp", "acp1001", "horizon", "flood", "asym"]) {
-        add_hint(&mut weights, "cycliode", 12);
-        add_hint(&mut weights, "acp", 8);
-        add_hint(&mut weights, "1001", 6);
-    }
-
-    // BT 250W
-    if has_any(&["bt"]) {
-        add_hint(&mut weights, "bt", 12);
-        add_hint(&mut weights, "250w", 8);
-    }
-
-    // Blinder
-    if has_any(&["blinder", "molefay", "4lite", "8lite", "dwe"]) {
-        add_hint(&mut weights, "blinder", 12);
-    }
-
-    // LED & Strobe
-    if has_any(&["strobe", "strobo", "atomic"]) {
-        add_hint(&mut weights, "strobe", 12);
-    }
-    if has_any(&["bar", "barre", "batten", "sunstrip"]) {
-        add_hint(&mut weights, "bar", 10);
-        add_hint(&mut weights, "led", 6);
-    }
-    if has_any(&["rgbw"]) {
-        add_hint(&mut weights, "rgbw", 10);
-        add_hint(&mut weights, "led", 6);
-    } else if has_any(&["rgba"]) {
-        add_hint(&mut weights, "rgba", 10);
-        add_hint(&mut weights, "led", 6);
-    } else if has_any(&["rgb"]) {
-        add_hint(&mut weights, "rgb", 10);
-        add_hint(&mut weights, "led", 6);
-    }
-
-    // Moving head / Lyre
-    if has_any(&[
-        "lyre", "moving", "diablo", "robin", "ghibli", "mac", "pointe", "megapointe",
-        "esprite", "forte", "bmfl", "quantum", "encore", "viper", "mistral", "soprano",
-        "khamsin", "rivale",
-    ]) {
-        add_hint(&mut weights, "moving", 8);
-        add_hint(&mut weights, "head", 6);
-        add_hint(&mut weights, "spot", 4);
-    }
-
-    // Atmospheric
-    if has_any(&["haze", "hazer", "brouillard"]) {
-        add_hint(&mut weights, "hazer", 12);
-    }
-    if has_any(&["smoke", "fumee", "fog"]) {
-        add_hint(&mut weights, "fog", 12);
-        add_hint(&mut weights, "machine", 6);
-    }
-
-    let mut best_idx = 0usize;
-    let mut best_score = 0i32;
-
-    for (idx, entry) in catalog.iter().enumerate() {
-        let entry_tokens: HashSet<String> =
-            tokenize_fixture_text(&format!("{} {}", entry.manufacturer, entry.model))
-                .into_iter()
-                .filter(|t| t.len() >= 2 && !is_fixture_stopword(t))
-                .collect();
-
-        let mut score = 0i32;
-        for (qtok, qw) in &weights {
-            if entry_tokens.contains(qtok) {
-                score += *qw;
+    if !all_tokens.is_empty() {
+        let rules = dwg_rules();
+        for rule in &rules.family_rules {
+            let triggered = rule.triggers.iter().any(|t| all_tokens.contains(t));
+            let excluded = rule.exclude_triggers.iter().any(|t| all_tokens.contains(t));
+            if triggered && !excluded {
+                for (htok, hw) in &rule.hints {
+                    add_hint(&mut weights, htok, *hw);
+                }
+                if let Some(def) = &rule.default_if_absent {
+                    if !def.absent_any.iter().any(|a| all_tokens.contains(a)) {
+                        add_hint(&mut weights, &def.token, def.weight);
+                    }
+                }
             }
         }
-        if !entry.manufacturer.eq_ignore_ascii_case("Generic")
-            && raw_direct_tokens.iter().any(|t| entry_tokens.contains(t))
-        {
-            score += 25;
+
+        let mut best_idx = 0usize;
+        let mut best_score = 0i32;
+
+        for (idx, entry) in catalog.iter().enumerate() {
+            let entry_tokens: HashSet<String> =
+                tokenize_fixture_text(&format!("{} {}", entry.manufacturer, entry.model))
+                    .into_iter()
+                    .filter(|t| t.chars().count() >= 2 && !is_fixture_stopword(t))
+                    .collect();
+
+            let mut score = 0i32;
+            for (qtok, qw) in &weights {
+                if entry_tokens.contains(qtok) {
+                    score += *qw;
+                }
+            }
+            if !entry.manufacturer.eq_ignore_ascii_case("Generic")
+                && raw_direct_tokens.iter().any(|t| entry_tokens.contains(t))
+            {
+                score += 25;
+            }
+
+            if score > best_score {
+                best_score = score;
+                best_idx = idx;
+            }
         }
 
-        if score > best_score {
-            best_score = score;
-            best_idx = idx;
+        if best_score > 0 {
+            return (best_idx, MatchConfidence::AutoText);
         }
     }
 
-    (best_idx, best_score > 0)
+    if let Some(sig) = shape {
+        if let Some(idx) = geometric_catalog_fallback(sig, catalog) {
+            return (idx, MatchConfidence::AutoShape);
+        }
+    }
+
+    (0, MatchConfidence::Fallback)
+}
+
+/// Convenience wrapper for text-only catalog matching without user mappings or shape.
+#[cfg(test)]
+pub fn best_catalog_match(
+    display_name: &str,
+    block_name: &str,
+    layer: &str,
+    sample_attrs: &[(String, String)],
+    catalog: &[CatalogEntry],
+) -> (usize, bool) {
+    let (idx, conf) = best_catalog_match_with_mappings(
+        display_name,
+        block_name,
+        layer,
+        sample_attrs,
+        None,
+        None,
+        catalog,
+    );
+    (idx, conf != MatchConfidence::Fallback)
 }
 
 fn clean_layer_display(layer: &str) -> String {
@@ -760,31 +727,98 @@ pub fn discover_top_inserts(
 }
 
 /// Parse an altitude / trim height expression from CAD `TEXT`/`MTEXT`, e.g.
-/// `"h= 6.50m"`, `"h=3m50"`, `"H: 7,20"`, `"+7.50m"`, `"z=6.2"`.
+/// `"h= 6.50m"`, `"h=3m50"`, `"OK +7,25m"`, `"Trim 22'"`, `"EL. 24'-6\""`, `"22ft"`.
 /// Returns `Some(z_m)` when the parsed value is within `[1.5, 25.0]` meters.
 pub fn parse_elevation_text(text: &str) -> Option<f32> {
     let low = text.to_ascii_lowercase();
     let bytes = low.as_bytes();
+
+    // 1. Imperial feet/inches patterns: `24'-6"`, `24' 6"`, `24'`, `22ft`, `18.5ft`
     let mut i = 0usize;
     while i < bytes.len() {
-        let is_prefix = match bytes[i] {
-            b'h' | b'z' => {
-                let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-                let mut j = i + 1;
-                while j < bytes.len() && bytes[j] == b' ' {
-                    j += 1;
-                }
-                prev_ok && j < bytes.len() && matches!(bytes[j], b'=' | b':' | b'0'..=b'9')
+        if bytes[i].is_ascii_digit()
+            && (i == 0 || !bytes[i - 1].is_ascii_alphabetic())
+        {
+            let f_start = i;
+            let mut j = i;
+            while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == b'.') {
+                j += 1;
             }
-            b'+' => i == 0 || !bytes[i - 1].is_ascii_alphanumeric(),
-            _ => false,
-        };
-        if !is_prefix {
+            if j > f_start && j < bytes.len() {
+                if bytes[j] == b'\'' {
+                    if let Ok(feet) = low[f_start..j].parse::<f32>() {
+                        let mut k = j + 1;
+                        while k < bytes.len() && matches!(bytes[k], b' ' | b'-') {
+                            k += 1;
+                        }
+                        let mut inches = 0.0f32;
+                        if k < bytes.len() && bytes[k].is_ascii_digit() {
+                            let in_start = k;
+                            while k < bytes.len()
+                                && (bytes[k].is_ascii_digit() || bytes[k] == b'.')
+                            {
+                                k += 1;
+                            }
+                            if let Ok(parsed_in) = low[in_start..k].parse::<f32>() {
+                                inches = parsed_in;
+                            }
+                        }
+                        let meters = (feet + inches / 12.0) * 0.3048;
+                        if (1.5..=25.0).contains(&meters) {
+                            return Some((meters * 100.0).round() / 100.0);
+                        }
+                    }
+                } else if low[j..].starts_with("ft") {
+                    if let Ok(feet) = low[f_start..j].parse::<f32>() {
+                        let meters = feet * 0.3048;
+                        if (1.5..=25.0).contains(&meters) {
+                            return Some((meters * 100.0).round() / 100.0);
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+
+    // 2. Metric patterns with international prefixes (`h=`, `z=`, `+`, `trim`, `el`, `ok`, `uk`, `alt`)
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let mut after_prefix: Option<usize> = None;
+        let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        if prev_ok {
+            for kw in ["trim", "alt", "el", "ok", "uk"] {
+                if low[i..].starts_with(kw) {
+                    let next = i + kw.len();
+                    if next < bytes.len()
+                        && matches!(bytes[next], b' ' | b'.' | b':' | b'=' | b'+' | b'0'..=b'9')
+                    {
+                        after_prefix = Some(next);
+                        break;
+                    }
+                }
+            }
+            if after_prefix.is_none() {
+                match bytes[i] {
+                    b'h' | b'z' => {
+                        let mut j = i + 1;
+                        while j < bytes.len() && bytes[j] == b' ' {
+                            j += 1;
+                        }
+                        if j < bytes.len() && matches!(bytes[j], b'=' | b':' | b'0'..=b'9') {
+                            after_prefix = Some(j);
+                        }
+                    }
+                    b'+' => after_prefix = Some(i + 1),
+                    _ => {}
+                }
+            }
+        }
+        let Some(mut j) = after_prefix else {
             i += 1;
             continue;
-        }
-        let mut j = i + 1;
-        while j < bytes.len() && matches!(bytes[j], b' ' | b'=' | b':') {
+        };
+        while j < bytes.len() && matches!(bytes[j], b' ' | b'=' | b':' | b'.' | b'+') {
             j += 1;
         }
         if j >= bytes.len() || !bytes[j].is_ascii_digit() {
@@ -825,20 +859,11 @@ pub fn parse_elevation_text(text: &str) -> Option<f32> {
 }
 
 fn is_rigging_keyword(s: &str) -> bool {
-    let low = s.to_ascii_lowercase();
-    [
-        "perche",
-        "pont",
-        "porteuse",
-        "truss",
-        "pipe",
-        "cerce",
-        "rigg",
-        "accroche",
-        "lx",
-    ]
-    .iter()
-    .any(|kw| low.contains(kw))
+    let low = fold_unicode_lower(s);
+    dwg_rules()
+        .rigging_keywords
+        .iter()
+        .any(|kw| low.contains(&fold_unicode_lower(kw)))
 }
 
 fn extract_section_tilt(ins: &DxfBlockInstance) -> Option<f32> {
@@ -1071,6 +1096,7 @@ fn reconstruct_3d_with_sections(
     tol_m: f32,
     default_z: f32,
 ) -> Vec<DetectedFixtureGroup> {
+    let user_mappings = UserCatalogMappings::load_default();
     let mut grouped: BTreeMap<String, DetectedFixtureGroup> = BTreeMap::new();
 
     for top in top_candidates {
@@ -1168,11 +1194,14 @@ fn reconstruct_3d_with_sections(
             selected_z_idx: 0,
         };
 
-        let (catalog_idx, catalog_matched) = best_catalog_match(
+        let shape = ShapeSignature::from_group(top.size_m, &top.preview_segments);
+        let (catalog_idx, match_confidence) = best_catalog_match_with_mappings(
             &top.display_name,
             &top.block_name,
             &top.layer,
             &top.sample_attrs,
+            Some(&shape),
+            Some(&user_mappings),
             catalog,
         );
         grouped
@@ -1186,7 +1215,7 @@ fn reconstruct_3d_with_sections(
                 preview_segments: top.preview_segments,
                 enabled: true,
                 catalog_idx,
-                catalog_matched,
+                match_confidence,
                 fixtures: Vec::new(),
             })
             .fixtures
@@ -1904,5 +1933,117 @@ mod tests {
         );
 
         assert_eq!(best_catalog_match("XYZ_UNKNOWN_99", "XYZ_UNKNOWN_99", "0", &[], &cat), (0, false));
+    }
+
+    #[test]
+    fn international_rules_imperial_elevations_and_geometric_fallback() {
+        let mut cat = sample_catalog(true);
+        cat.push(make_cat("Generic", "LED Bar RGBW"));
+        cat.push(make_cat("CustomRu", "Светильник"));
+
+        // German, Spanish, Italian, and Cyrillic exact GDTF match
+        let match_model = |disp: &str, blk: &str, layer: &str| {
+            let (idx, ok) = best_catalog_match(disp, blk, layer, &[], &cat);
+            assert!(ok, "expected match for {disp} / {blk} / {layer}");
+            format!("{} {}", cat[idx].manufacturer, cat[idx].model)
+        };
+        assert_eq!(match_model("Stufenlinse 2KW", "Stufenlinse", "0"), "Generic Fresnel 1000W");
+        assert_eq!(match_model("Profilscheinwerfer", "Profil", "0"), "Generic Profile 613SX");
+        assert_eq!(match_model("Recorte", "Recorte", "Vara 2"), "Generic Profile 613SX");
+        assert_eq!(match_model("Humo", "Humo", "0"), "Generic Fog Machine");
+        assert_eq!(match_model("Sagomatore", "Sagomatore", "Americana"), "Generic Profile 613SX");
+        assert_eq!(match_model("Fumo", "Fumo", "0"), "Generic Fog Machine");
+        assert_eq!(match_model("Светильник", "Светильник", "0"), "CustomRu Светильник");
+
+        // Multilingual rigging & attributes
+        assert!(is_rigging_keyword("Zug 1"));
+        assert!(is_rigging_keyword("Vara 2"));
+        assert!(is_rigging_keyword("Americana 3"));
+
+        // Imperial & international elevation parsing
+        assert!((parse_elevation_text("24'-6\"").unwrap() - 7.47).abs() < 0.02);
+        assert!((parse_elevation_text("Trim 22'").unwrap() - 6.71).abs() < 0.02);
+        assert!((parse_elevation_text("OK +7,50m").unwrap() - 7.50).abs() < 0.01);
+        assert!((parse_elevation_text("EL. 18'0\"").unwrap() - 5.49).abs() < 0.02);
+
+        // User mapping priority + anonymous *U42 shape lookup
+        let mut maps = UserCatalogMappings::default();
+        maps.record_name("DEC613", "Generic", "Profile 714SX");
+        let (idx_ovr, conf_ovr) = best_catalog_match_with_mappings(
+            "DEC613",
+            "DEC613",
+            "0",
+            &[],
+            None,
+            Some(&maps),
+            &cat,
+        );
+        assert_eq!(conf_ovr, MatchConfidence::UserSaved);
+        assert_eq!(cat[idx_ovr].model, "Profile 714SX");
+
+        let anon_sig = ShapeSignature::from_group(
+            [0.30, 0.70],
+            &[([-0.15, -0.35], [0.15, -0.35]), ([0.15, -0.35], [0.15, 0.35]), ([0.15, 0.35], [-0.15, 0.35])],
+        );
+        maps.record_shape(anon_sig.clone(), "Ayrton", "Diablo");
+        let (idx_anon, conf_anon) = best_catalog_match_with_mappings(
+            "*U42",
+            "*U42",
+            "0",
+            &[],
+            Some(&anon_sig),
+            Some(&maps),
+            &cat,
+        );
+        assert_eq!(conf_anon, MatchConfidence::UserSaved);
+        assert_eq!(cat[idx_anon].model, "Diablo");
+
+        // Geometric fallback: untexted LED bar vs untexted profile vs ambiguous square
+        let bar_sig = ShapeSignature::from_group(
+            [1.00, 0.12],
+            &[([-0.5, -0.06], [0.5, -0.06]), ([0.5, -0.06], [0.5, 0.06]), ([0.5, 0.06], [-0.5, 0.06])],
+        );
+        let (idx_bar, conf_bar) = best_catalog_match_with_mappings(
+            "SYM_99",
+            "SYM_99",
+            "0",
+            &[],
+            Some(&bar_sig),
+            None,
+            &cat,
+        );
+        assert_eq!(conf_bar, MatchConfidence::AutoShape);
+        assert_eq!(cat[idx_bar].model, "LED Bar RGBW");
+
+        let prof_sig = ShapeSignature::from_group(
+            [0.28, 0.65],
+            &[([-0.14, -0.32], [0.14, -0.32]), ([0.14, -0.32], [0.14, 0.32]), ([0.14, 0.32], [-0.14, 0.32])],
+        );
+        let (idx_prof, conf_prof) = best_catalog_match_with_mappings(
+            "SYM_88",
+            "SYM_88",
+            "0",
+            &[],
+            Some(&prof_sig),
+            None,
+            &cat,
+        );
+        assert_eq!(conf_prof, MatchConfidence::AutoShape);
+        assert!(cat[idx_prof].model.contains("Profile"));
+
+        let sq_sig = ShapeSignature::from_group(
+            [0.40, 0.40],
+            &[([-0.2, -0.2], [0.2, -0.2]), ([0.2, -0.2], [0.2, 0.2]), ([0.2, 0.2], [-0.2, 0.2])],
+        );
+        let (idx_sq, conf_sq) = best_catalog_match_with_mappings(
+            "SYM_77",
+            "SYM_77",
+            "0",
+            &[],
+            Some(&sq_sig),
+            None,
+            &cat,
+        );
+        assert_eq!((idx_sq, conf_sq), (0, MatchConfidence::Fallback));
     }
 }

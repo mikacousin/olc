@@ -3872,6 +3872,8 @@ dependencies = [
  "eframe",
  "image",
  "rfd",
+ "serde",
+ "serde_json",
  "viz-core",
  "viz-export",
  "viz-render",

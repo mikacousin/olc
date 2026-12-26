@@ -1,5 +1,6 @@
 mod dxf_loader;
 mod dwg_detect;
+mod dwg_rules;
 mod osnap;
 mod plan_view;
 mod symbol_picker;

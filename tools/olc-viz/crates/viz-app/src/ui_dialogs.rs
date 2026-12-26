@@ -353,9 +353,10 @@ impl VizApp {
                         rescan = true;
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut dlg.import_gel, "Import Gel");
                     ui.checkbox(&mut dlg.import_circuit, "Import Circuit");
+                    ui.checkbox(&mut dlg.remember_mappings, "Remember manual model choices");
                     ui.label("Layer:");
                     let layers = patch.effective_layers();
                     egui::ComboBox::from_id_salt("dwg_disc_layer")
@@ -544,22 +545,84 @@ impl VizApp {
                                                     }
                                                 });
                                             if grp.catalog_idx != prev_idx {
-                                                grp.catalog_matched = true;
+                                                grp.match_confidence =
+                                                    crate::dwg_detect::MatchConfidence::UserSaved;
+                                                if dlg.remember_mappings {
+                                                    if let Some(entry) =
+                                                        patch.catalog.get(grp.catalog_idx)
+                                                    {
+                                                        let mut maps =
+                                                            crate::dwg_rules::UserCatalogMappings::load_default();
+                                                        if !crate::dwg_detect::is_anonymous_block(
+                                                            &grp.block_name,
+                                                        ) {
+                                                            maps.record_name(
+                                                                &grp.block_name,
+                                                                &entry.manufacturer,
+                                                                &entry.model,
+                                                            );
+                                                        } else {
+                                                            let sig =
+                                                                crate::dwg_rules::ShapeSignature::from_group(
+                                                                    grp.size_m,
+                                                                    &grp.preview_segments,
+                                                                );
+                                                            maps.record_shape(
+                                                                sig,
+                                                                &entry.manufacturer,
+                                                                &entry.model,
+                                                            );
+                                                        }
+                                                        if !crate::dwg_detect::is_anonymous_block(
+                                                            &grp.display_name,
+                                                        ) {
+                                                            maps.record_name(
+                                                                &grp.display_name,
+                                                                &entry.manufacturer,
+                                                                &entry.model,
+                                                            );
+                                                        }
+                                                        maps.save_default();
+                                                    }
+                                                }
                                             }
-                                            if grp.catalog_matched {
-                                                ui.colored_label(
-                                                    egui::Color32::from_rgb(90, 200, 120),
-                                                    egui::RichText::new("auto").small(),
-                                                )
-                                                .on_hover_text("Model matched automatically");
-                                            } else {
-                                                ui.colored_label(
-                                                    egui::Color32::from_rgb(235, 180, 70),
-                                                    egui::RichText::new("?").small(),
-                                                )
-                                                .on_hover_text(
-                                                    "No automatic catalog match — fell back to default; please verify model",
-                                                );
+                                            match grp.match_confidence {
+                                                crate::dwg_detect::MatchConfidence::UserSaved => {
+                                                    ui.colored_label(
+                                                        egui::Color32::from_rgb(100, 175, 250),
+                                                        egui::RichText::new("saved").small(),
+                                                    )
+                                                    .on_hover_text(
+                                                        "Matched from your saved DWG mappings",
+                                                    );
+                                                }
+                                                crate::dwg_detect::MatchConfidence::AutoText => {
+                                                    ui.colored_label(
+                                                        egui::Color32::from_rgb(90, 200, 120),
+                                                        egui::RichText::new("auto").small(),
+                                                    )
+                                                    .on_hover_text(
+                                                        "Model matched automatically from DWG text",
+                                                    );
+                                                }
+                                                crate::dwg_detect::MatchConfidence::AutoShape => {
+                                                    ui.colored_label(
+                                                        egui::Color32::from_rgb(90, 205, 215),
+                                                        egui::RichText::new("shape").small(),
+                                                    )
+                                                    .on_hover_text(
+                                                        "Model guessed from symbol geometry — please verify",
+                                                    );
+                                                }
+                                                crate::dwg_detect::MatchConfidence::Fallback => {
+                                                    ui.colored_label(
+                                                        egui::Color32::from_rgb(235, 180, 70),
+                                                        egui::RichText::new("?").small(),
+                                                    )
+                                                    .on_hover_text(
+                                                        "No automatic catalog match — fell back to default; please verify model",
+                                                    );
+                                                }
                                             }
                                         }
                                         let sec_cnt = grp

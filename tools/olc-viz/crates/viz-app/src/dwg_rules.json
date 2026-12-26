@@ -1,0 +1,441 @@
+{
+  "ignored_layer_keywords": [
+    "légende",
+    "legende",
+    "legend",
+    "leyenda",
+    "legenda",
+    "cartouche",
+    "titleblock",
+    "schriftkopf",
+    "cajetin",
+    "fauteuil",
+    "seat",
+    "stuhl",
+    "butaca",
+    "poltrona",
+    "batiment",
+    "bâtiment",
+    "building",
+    "gebaeude",
+    "gebäude",
+    "edificio",
+    "porte",
+    "door",
+    "tuer",
+    "tür",
+    "puerta",
+    "axe",
+    "axis",
+    "achse",
+    "eje",
+    "graduation",
+    "echelle gradu"
+  ],
+  "non_fixture_block_keywords": [
+    "pendrillon",
+    "gasse",
+    "pata",
+    "sieco",
+    "porte",
+    "ecrou",
+    "palan",
+    "hoist",
+    "kettenzug",
+    "polipasto",
+    "praticable",
+    "riser",
+    "podest",
+    "tarima",
+    "ventilo",
+    "alim_",
+    "hom2",
+    "ks28",
+    "x12",
+    "x15",
+    "sub_",
+    "c12-",
+    "pmx8",
+    "diva ",
+    "amadeus",
+    "pt_moteur",
+    "accroche",
+    "collier",
+    "ponts_300",
+    "onde",
+    "patte",
+    "b14x",
+    "180809-porteuse",
+    "180801_",
+    "200ridp",
+    "fumee"
+  ],
+  "rigging_keywords": [
+    "pipe",
+    "batten",
+    "truss",
+    "bar",
+    "lx",
+    "rigg",
+    "perche",
+    "pont",
+    "porteuse",
+    "cerce",
+    "accroche",
+    "zug",
+    "stange",
+    "traverse",
+    "bruecke",
+    "brücke",
+    "vara",
+    "puente",
+    "americana",
+    "stangone",
+    "tiro"
+  ],
+  "attr_aliases": {
+    "type_keys": [
+      "TYPE",
+      "MODEL",
+      "FIXTURE",
+      "INSTRUMENT",
+      "APPAREIL",
+      "DIABLO_SI",
+      "GERAET",
+      "GERÄT",
+      "TYP",
+      "APARATO",
+      "TIPO",
+      "PROIETTORE",
+      "MODELLO"
+    ],
+    "lamp_keys": [
+      "LAMPE",
+      "LAMP",
+      "LAMPARA",
+      "LÁMPARA",
+      "LAMPADA"
+    ],
+    "circuit_keys": [
+      "CIRCUIT",
+      "N°CIRCUIT",
+      "CHANNEL",
+      "CH",
+      "KREIS",
+      "KANAL",
+      "CIRCUITO",
+      "CANAL",
+      "CANALE"
+    ],
+    "gel_keys": [
+      "GELATINE",
+      "GELAT",
+      "GELATINE1",
+      "GEL_1",
+      "GEL",
+      "COLOR",
+      "COLOUR",
+      "FARBE",
+      "FILTER",
+      "FILTRO",
+      "GELATINA",
+      "COLORE"
+    ],
+    "address_keys": [
+      "ADRESSE",
+      "ADRESSE-1_0",
+      "ADRESSE_1-0",
+      "ADRESSE-1-0",
+      "DMX",
+      "ADDRESS",
+      "DIRECCION",
+      "INDIRIZZO"
+    ],
+    "floor_keys": [
+      "SOL",
+      "FLOOR",
+      "BODEN",
+      "SUELO",
+      "TERRA"
+    ],
+    "floor_values": [
+      "sol",
+      "floor",
+      "boden",
+      "suelo",
+      "terra"
+    ]
+  },
+  "stopwords": [
+    "generic",
+    "coupe",
+    "section",
+    "schnitt",
+    "corte",
+    "sezione",
+    "plan",
+    "grundriss",
+    "planta",
+    "pianta",
+    "feu",
+    "scene",
+    "stage",
+    "buehne",
+    "escenario",
+    "palco",
+    "face",
+    "foh",
+    "contre",
+    "lat",
+    "sol",
+    "floor",
+    "boden",
+    "suelo",
+    "terra",
+    "01",
+    "02",
+    "03",
+    "alogene",
+    "halogene",
+    "halogen"
+  ],
+  "family_rules": [
+    {
+      "triggers": [
+        "dec",
+        "decoupe",
+        "profile",
+        "profil",
+        "profiler",
+        "profilscheinwerfer",
+        "ellipsoidal",
+        "ers",
+        "leko",
+        "recorte",
+        "sagomatore",
+        "profiel",
+        "s4",
+        "source",
+        "ds104",
+        "ds105",
+        "ds205",
+        "613",
+        "614",
+        "713",
+        "714",
+        "711",
+        "613sx",
+        "614sx",
+        "713sx",
+        "714sx",
+        "711sx",
+        "6xxsx",
+        "7xxsx",
+        "rj",
+        "xxsx"
+      ],
+      "exclude_triggers": [],
+      "hints": [
+        ["profile", 12]
+      ],
+      "default_if_absent": null
+    },
+    {
+      "triggers": ["613", "613sx"],
+      "exclude_triggers": [],
+      "hints": [["613sx", 10]],
+      "default_if_absent": null
+    },
+    {
+      "triggers": ["614", "614sx", "6xxsx"],
+      "exclude_triggers": [],
+      "hints": [["614sx", 10]],
+      "default_if_absent": null
+    },
+    {
+      "triggers": ["713", "713sx", "711", "711sx"],
+      "exclude_triggers": [],
+      "hints": [["713sx", 10]],
+      "default_if_absent": null
+    },
+    {
+      "triggers": ["714", "714sx", "7xxsx", "ds104", "ds105", "ds205"],
+      "exclude_triggers": [],
+      "hints": [["714sx", 10]],
+      "default_if_absent": null
+    },
+    {
+      "triggers": ["pc", "a30", "a59", "c101", "pebble", "plano"],
+      "exclude_triggers": [],
+      "hints": [["pc", 12]],
+      "default_if_absent": {
+        "absent_any": ["1000w", "2000w"],
+        "token": "1000w",
+        "weight": 2
+      }
+    },
+    {
+      "triggers": ["fresnel", "stufenlinse", "stufe", "f101", "f201", "5000w"],
+      "exclude_triggers": [],
+      "hints": [["fresnel", 12]],
+      "default_if_absent": {
+        "absent_any": ["1000w", "2000w", "5000w"],
+        "token": "1000w",
+        "weight": 2
+      }
+    },
+    {
+      "triggers": ["f1", "par36"],
+      "exclude_triggers": [],
+      "hints": [
+        ["f1", 12],
+        ["par", 6],
+        ["36", 10]
+      ],
+      "default_if_absent": null
+    },
+    {
+      "triggers": ["par", "par64"],
+      "exclude_triggers": ["36", "par36", "f1"],
+      "hints": [
+        ["par", 10],
+        ["64", 6]
+      ],
+      "default_if_absent": {
+        "absent_any": ["cp60", "cp61", "cp62", "cp95"],
+        "token": "cp62",
+        "weight": 2
+      }
+    },
+    {
+      "triggers": [
+        "cycliode",
+        "cycliodes",
+        "cyclio",
+        "acp",
+        "acp1001",
+        "horizon",
+        "horizont",
+        "fluter",
+        "flood",
+        "asym",
+        "asimetrico",
+        "panorama",
+        "quarzo",
+        "ciclorama",
+        "cyc"
+      ],
+      "exclude_triggers": [],
+      "hints": [
+        ["cycliode", 12],
+        ["acp", 8],
+        ["1001", 6]
+      ],
+      "default_if_absent": null
+    },
+    {
+      "triggers": ["bt"],
+      "exclude_triggers": [],
+      "hints": [
+        ["bt", 12],
+        ["250w", 8]
+      ],
+      "default_if_absent": null
+    },
+    {
+      "triggers": ["blinder", "molefay", "4lite", "8lite", "dwe"],
+      "exclude_triggers": [],
+      "hints": [["blinder", 12]],
+      "default_if_absent": null
+    },
+    {
+      "triggers": ["strobe", "strobo", "atomic"],
+      "exclude_triggers": [],
+      "hints": [["strobe", 12]],
+      "default_if_absent": null
+    },
+    {
+      "triggers": ["bar", "barre", "batten", "sunstrip"],
+      "exclude_triggers": [],
+      "hints": [
+        ["bar", 10],
+        ["led", 6]
+      ],
+      "default_if_absent": null
+    },
+    {
+      "triggers": ["rgbw"],
+      "exclude_triggers": [],
+      "hints": [
+        ["rgbw", 10],
+        ["led", 6]
+      ],
+      "default_if_absent": null
+    },
+    {
+      "triggers": ["rgba"],
+      "exclude_triggers": ["rgbw"],
+      "hints": [
+        ["rgba", 10],
+        ["led", 6]
+      ],
+      "default_if_absent": null
+    },
+    {
+      "triggers": ["rgb"],
+      "exclude_triggers": ["rgbw", "rgba"],
+      "hints": [
+        ["rgb", 10],
+        ["led", 6]
+      ],
+      "default_if_absent": null
+    },
+    {
+      "triggers": [
+        "lyre",
+        "moving",
+        "kopfleuchte",
+        "cabeza",
+        "testa",
+        "diablo",
+        "robin",
+        "ghibli",
+        "mac",
+        "pointe",
+        "megapointe",
+        "esprite",
+        "forte",
+        "bmfl",
+        "quantum",
+        "encore",
+        "viper",
+        "mistral",
+        "soprano",
+        "khamsin",
+        "rivale"
+      ],
+      "exclude_triggers": [],
+      "hints": [
+        ["moving", 8],
+        ["head", 6],
+        ["spot", 4]
+      ],
+      "default_if_absent": null
+    },
+    {
+      "triggers": ["haze", "hazer", "brouillard", "dunst", "niebla", "nebbia"],
+      "exclude_triggers": [],
+      "hints": [["hazer", 12]],
+      "default_if_absent": null
+    },
+    {
+      "triggers": ["smoke", "fumee", "fog", "nebel", "humo", "fumo"],
+      "exclude_triggers": [],
+      "hints": [
+        ["fog", 12],
+        ["machine", 6]
+      ],
+      "default_if_absent": null
+    }
+  ]
+}
