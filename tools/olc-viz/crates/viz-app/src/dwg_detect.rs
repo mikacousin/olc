@@ -45,6 +45,7 @@ pub struct FixtureMeta {
 pub struct DetectedFixture3D {
     pub pos: [f32; 3],
     pub yaw_deg: f32,
+    pub mirror_parity: f32,
     pub pitch_deg: f32,
     pub circuit: Option<String>,
     pub gel: Option<String>,
@@ -98,6 +99,7 @@ pub struct DetectedFixtureGroup {
     pub catalog_idx: usize,
     pub match_confidence: MatchConfidence,
     pub size_split: bool,
+    pub yaw_offset_deg: f32,
     pub fixtures: Vec<DetectedFixture3D>,
 }
 
@@ -145,6 +147,7 @@ pub struct TopCandidate {
     pub sample_attrs: Vec<(String, String)>,
     pub world_xy: [f32; 2],
     pub yaw_deg: f32,
+    pub mirror_parity: f32,
     pub meta: FixtureMeta,
     pub preview_segments: Vec<Seg2D>,
 }
@@ -550,6 +553,7 @@ fn geometric_catalog_fallback(
 /// 1. Persistent `UserCatalogMappings` (name or geometric signature),
 /// 2. Multilingual `DwgRules` + weighted text/attribute tokens,
 /// 3. Prudent geometric fallback (`ShapeSignature`).
+#[cfg(test)]
 pub fn best_catalog_match_with_mappings(
     display_name: &str,
     block_name: &str,
@@ -560,8 +564,32 @@ pub fn best_catalog_match_with_mappings(
     mappings: Option<&UserCatalogMappings>,
     catalog: &[CatalogEntry],
 ) -> (usize, MatchConfidence) {
+    let (idx, conf, _) = best_catalog_match_with_offset(
+        display_name,
+        block_name,
+        layer,
+        sample_attrs,
+        shape,
+        size_rank,
+        mappings,
+        catalog,
+    );
+    (idx, conf)
+}
+
+/// Match a discovered DWG fixture against `patch.catalog`, also returning any saved `yaw_offset_deg`.
+pub fn best_catalog_match_with_offset(
+    display_name: &str,
+    block_name: &str,
+    layer: &str,
+    sample_attrs: &[(String, String)],
+    shape: Option<&ShapeSignature>,
+    size_rank: Option<SizeClusterRank>,
+    mappings: Option<&UserCatalogMappings>,
+    catalog: &[CatalogEntry],
+) -> (usize, MatchConfidence, f32) {
     if catalog.is_empty() {
-        return (0, MatchConfidence::Fallback);
+        return (0, MatchConfidence::Fallback, 0.0);
     }
 
     let size_split = size_rank.is_some_and(|r| r.count > 1);
@@ -585,8 +613,8 @@ pub fn best_catalog_match_with_mappings(
                 keys.push(display_name.to_string());
             }
         }
-        if let Some(idx) = maps.find_in_catalog(&keys, shape, catalog) {
-            return (idx, MatchConfidence::UserSaved);
+        if let Some((idx, yaw_off)) = maps.find_target_in_catalog(&keys, shape, catalog) {
+            return (idx, MatchConfidence::UserSaved, yaw_off);
         }
     }
 
@@ -750,17 +778,17 @@ pub fn best_catalog_match_with_mappings(
         }
 
         if best_score > 0 {
-            return (best_idx, MatchConfidence::AutoText);
+            return (best_idx, MatchConfidence::AutoText, 0.0);
         }
     }
 
     if let Some(sig) = shape {
         if let Some(idx) = geometric_catalog_fallback(sig, catalog) {
-            return (idx, MatchConfidence::AutoShape);
+            return (idx, MatchConfidence::AutoShape, 0.0);
         }
     }
 
-    (0, MatchConfidence::Fallback)
+    (0, MatchConfidence::Fallback, 0.0)
 }
 
 /// Convenience wrapper for text-only catalog matching without user mappings or shape.
@@ -830,7 +858,7 @@ pub fn rematch_groups_with_mappings(
         } else {
             None
         };
-        let (idx, conf) = best_catalog_match_with_mappings(
+        let (idx, conf, saved_yaw_off) = best_catalog_match_with_offset(
             &grp.display_name,
             &grp.block_name,
             &grp.layer,
@@ -842,7 +870,41 @@ pub fn rematch_groups_with_mappings(
         );
         grp.catalog_idx = idx;
         grp.match_confidence = conf;
+        if conf == MatchConfidence::UserSaved && (saved_yaw_off - grp.yaw_offset_deg).abs() > 0.1 {
+            let delta = saved_yaw_off - grp.yaw_offset_deg;
+            rotate_group_yaw(grp, delta);
+        }
     }
+}
+
+/// Rotate a group's local Front direction by `delta_deg` (reflecting across `mirror_parity`).
+pub fn rotate_group_yaw(grp: &mut DetectedFixtureGroup, delta_deg: f32) {
+    grp.yaw_offset_deg = wrap_deg_180(grp.yaw_offset_deg + delta_deg);
+    for fx in &mut grp.fixtures {
+        fx.yaw_deg = wrap_deg_180(fx.yaw_deg + delta_deg * fx.mirror_parity);
+    }
+}
+
+/// Compute world `yaw_deg` (`0° = +Y`, CCW positive) by transforming the block's local
+/// `+Y` front vector through its 2D `(scale_sign, ins_rot_deg)` and `ul` underlay transform.
+pub fn compute_insert_yaw_deg(
+    scale_sign: [f32; 2],
+    ins_rot_deg: f32,
+    local_offset_deg: f32,
+    ul: &PlanUnderlay,
+) -> f32 {
+    let off = local_offset_deg.to_radians();
+    let lx = -off.sin() * scale_sign[0];
+    let ly = off.cos() * scale_sign[1];
+    let r = ins_rot_deg.to_radians();
+    let (sr, cr) = r.sin_cos();
+    let dx = lx * cr - ly * sr;
+    let dy = lx * sr + ly * cr;
+    let w0 = dxf_point_to_world([0.0, 0.0], ul);
+    let w1 = dxf_point_to_world([dx, dy], ul);
+    let wx = w1[0] - w0[0];
+    let wy = w1[1] - w0[1];
+    wrap_deg_180((-wx).atan2(wy).to_degrees())
 }
 
 fn clean_layer_display(layer: &str) -> String {
@@ -905,12 +967,20 @@ pub fn discover_top_inserts(
             )
         };
 
-        let raw_yaw = if ins.rotation_deg.abs() > 0.1 {
-            ins.rotation_deg
+        let ul_flip_sign = if top_ul.flip_x { -1.0 } else { 1.0 };
+        let mirror_parity = if ins.scale_sign[0] * ins.scale_sign[1] * ul_flip_sign < 0.0 {
+            -1.0
         } else {
-            ins.principal_axis_deg
+            1.0
         };
-        let yaw_deg = wrap_deg_180(raw_yaw + top_ul.rotation_deg);
+        let yaw_deg = if is_anonymous_block(&ins.block_name)
+            && ins.rotation_deg.abs() <= 0.1
+            && ins.principal_axis_deg.abs() > 0.1
+        {
+            wrap_deg_180(ins.principal_axis_deg * ul_flip_sign + top_ul.rotation_deg)
+        } else {
+            compute_insert_yaw_deg(ins.scale_sign, ins.rotation_deg, 0.0, top_ul)
+        };
 
         let mut sample_attrs: Vec<(String, String)> = ins
             .attributes
@@ -929,6 +999,7 @@ pub fn discover_top_inserts(
             sample_attrs,
             world_xy,
             yaw_deg,
+            mirror_parity,
             meta,
             preview_segments: ins.preview_segments.clone(),
         });
@@ -1395,6 +1466,7 @@ fn reconstruct_3d_with_sections(
         let f3d = DetectedFixture3D {
             pos: [x, y, z],
             yaw_deg: top.yaw_deg,
+            mirror_parity: top.mirror_parity,
             pitch_deg,
             circuit: top.meta.circuit.clone(),
             gel: top.meta.gel.clone(),
@@ -1457,7 +1529,7 @@ fn reconstruct_3d_with_sections(
                 min_major_m,
                 max_major_m,
             };
-            let (catalog_idx, match_confidence) = best_catalog_match_with_mappings(
+            let (catalog_idx, match_confidence, saved_yaw_offset) = best_catalog_match_with_offset(
                 &first_top.display_name,
                 &first_top.block_name,
                 &first_top.layer,
@@ -1478,7 +1550,15 @@ fn reconstruct_3d_with_sections(
             let layer = first_top.layer.clone();
             let sample_attrs = first_top.sample_attrs.clone();
             let preview_segments = first_top.preview_segments.clone();
-            let fixtures: Vec<DetectedFixture3D> = cl.into_iter().map(|(_, f)| f).collect();
+            let mut fixtures: Vec<DetectedFixture3D> = cl.into_iter().map(|(_, f)| f).collect();
+            let yaw_offset_deg = if match_confidence == MatchConfidence::UserSaved {
+                for fx in &mut fixtures {
+                    fx.yaw_deg = wrap_deg_180(fx.yaw_deg + saved_yaw_offset * fx.mirror_parity);
+                }
+                saved_yaw_offset
+            } else {
+                0.0
+            };
             out.push(DetectedFixtureGroup {
                 display_name,
                 block_name,
@@ -1490,6 +1570,7 @@ fn reconstruct_3d_with_sections(
                 catalog_idx,
                 match_confidence,
                 size_split,
+                yaw_offset_deg,
                 fixtures,
             });
         }
@@ -1858,7 +1939,7 @@ pub fn detect_by_shape_example(
         }
 
         let world_xy = dxf_point_to_world(center_native, top_ul);
-        let yaw_deg = wrap_deg_180(pca_deg + top_ul.rotation_deg);
+        let yaw_deg = wrap_deg_180(pca_deg - 90.0 + top_ul.rotation_deg);
         out.push(TopCandidate {
             group_key: "shape:example".to_string(),
             display_name: "Matched Shape".to_string(),
@@ -1868,6 +1949,7 @@ pub fn detect_by_shape_example(
             sample_attrs: Vec::new(),
             world_xy,
             yaw_deg,
+            mirror_parity: if top_ul.flip_x { -1.0 } else { 1.0 },
             meta: FixtureMeta::default(),
             preview_segments: ex_preview.clone(),
         });
@@ -1899,6 +1981,7 @@ mod tests {
             layer: layer.to_string(),
             pos_native: pos,
             rotation_deg: rot_deg,
+            scale_sign: [1.0, 1.0],
             principal_axis_deg: pca_deg,
             size_native: [0.5, 0.3],
             attributes: map,
@@ -1956,6 +2039,7 @@ mod tests {
                 sample_attrs: Vec::new(),
                 world_xy: [1.0, -5.0],
                 yaw_deg: 0.0,
+                mirror_parity: 1.0,
                 meta: FixtureMeta {
                     type_name: "711sx".into(),
                     circuit: Some("14".into()),
@@ -1972,6 +2056,7 @@ mod tests {
                 sample_attrs: Vec::new(),
                 world_xy: [2.0, 1.0],
                 yaw_deg: 0.0,
+                mirror_parity: 1.0,
                 meta: FixtureMeta {
                     type_name: "PAR".into(),
                     is_floor: true,
@@ -2076,6 +2161,7 @@ mod tests {
             sample_attrs: Vec::new(),
             world_xy: [0.0, -2.0],
             yaw_deg: 0.0,
+            mirror_parity: 1.0,
             meta: FixtureMeta::default(),
             preview_segments: Vec::new(),
         }];
@@ -2358,6 +2444,7 @@ mod tests {
             sample_attrs: Vec::new(),
             world_xy: [0.0, 0.0],
             yaw_deg: 0.0,
+            mirror_parity: 1.0,
             meta: FixtureMeta::default(),
             preview_segments: Vec::new(),
         };
@@ -2480,6 +2567,7 @@ mod tests {
                 catalog_idx: 0,
                 match_confidence: MatchConfidence::Fallback,
                 size_split: false,
+                yaw_offset_deg: 0.0,
                 fixtures: Vec::new(),
             },
             DetectedFixtureGroup {
@@ -2493,6 +2581,7 @@ mod tests {
                 catalog_idx: 0,
                 match_confidence: MatchConfidence::Fallback,
                 size_split: true,
+                yaw_offset_deg: 0.0,
                 fixtures: Vec::new(),
             },
             DetectedFixtureGroup {
@@ -2506,6 +2595,7 @@ mod tests {
                 catalog_idx: 0,
                 match_confidence: MatchConfidence::Fallback,
                 size_split: false,
+                yaw_offset_deg: 0.0,
                 fixtures: Vec::new(),
             },
         ];
@@ -2538,5 +2628,99 @@ mod tests {
         assert_eq!(parse_dwg_circuit_number("A12"), None);
         assert_eq!(parse_dwg_circuit_number("12/13"), None);
         assert_eq!(parse_dwg_circuit_number("10000"), None);
+    }
+
+    #[test]
+    fn insert_yaw_ignores_pca_for_named_blocks_and_handles_mirrors_and_offsets() {
+        let ul = PlanUnderlay {
+            path: "test.dwg".into(),
+            scale_x: 1.0,
+            scale_y: 1.0,
+            ..Default::default()
+        };
+        let mut ins_zero = make_ins("PAR64", "LX", [0.0, 0.0], 0.0, 90.0, &[]);
+        ins_zero.scale_sign = [1.0, 1.0];
+        let mut ins_mir_y = make_ins("PAR64", "LX", [1.0, 0.0], 0.0, 45.0, &[]);
+        ins_mir_y.scale_sign = [1.0, -1.0];
+        let mut ins_mir_x_rot = make_ins("PAR64", "LX", [2.0, 0.0], 35.0, 0.0, &[]);
+        ins_mir_x_rot.scale_sign = [-1.0, 1.0];
+
+        let dxf = LoadedDxfPlan {
+            path: "test.dwg".into(),
+            layers: vec![DxfLayerGroup {
+                name: "LX".into(),
+                color_rgb: None,
+                initially_hidden: false,
+                locked: false,
+                segments: Vec::new(),
+            }],
+            total_segments: 0,
+            meters_per_unit: 1.0,
+            units_label: "m".into(),
+            span_native: [10.0, 10.0],
+            skipped_entities: Vec::new(),
+            spatial_grid: Arc::new(DxfSpatialGrid::empty()),
+            inserts: vec![ins_zero, ins_mir_y, ins_mir_x_rot],
+            texts: Vec::new(),
+            circles: Vec::new(),
+        };
+        let cands = discover_top_inserts(&ul, &dxf, false);
+        assert_eq!(cands.len(), 3);
+        assert!(cands[0].yaw_deg.abs() < 1e-3, "got {}", cands[0].yaw_deg);
+        assert!((cands[1].yaw_deg.abs() - 180.0).abs() < 1e-3, "got {}", cands[1].yaw_deg);
+        assert!((cands[2].yaw_deg - 35.0).abs() < 1e-3, "got {}", cands[2].yaw_deg);
+        assert!((cands[2].mirror_parity - (-1.0)).abs() < 1e-3);
+
+        let mut ul_flip = ul.clone();
+        ul_flip.flip_x = true;
+        let flipped_yaw = compute_insert_yaw_deg([1.0, 1.0], 35.0, 0.0, &ul_flip);
+        assert!((flipped_yaw - (-35.0)).abs() < 1e-3, "got {flipped_yaw}");
+
+        let cat = sample_catalog(false);
+        let mut maps = UserCatalogMappings::default();
+        maps.record_name_with_offset("PAR64", "Generic", "PAR 64 CP62 (MFL)", 90.0);
+        let mut grp = DetectedFixtureGroup {
+            display_name: "PAR64".into(),
+            block_name: "PAR64".into(),
+            layer: "LX".into(),
+            size_m: [0.3, 0.25],
+            sample_attrs: Vec::new(),
+            preview_segments: Vec::new(),
+            enabled: true,
+            catalog_idx: 0,
+            match_confidence: MatchConfidence::Fallback,
+            size_split: false,
+            yaw_offset_deg: 0.0,
+            fixtures: vec![
+                DetectedFixture3D {
+                    pos: [0.0, 0.0, 6.0],
+                    yaw_deg: 0.0,
+                    mirror_parity: 1.0,
+                    pitch_deg: 0.0,
+                    circuit: None,
+                    gel: None,
+                    dmx_address: None,
+                    z_source: ZSource::DefaultZ,
+                    z_alternatives: vec![6.0],
+                    selected_z_idx: 0,
+                },
+                DetectedFixture3D {
+                    pos: [2.0, 0.0, 6.0],
+                    yaw_deg: 35.0,
+                    mirror_parity: -1.0,
+                    pitch_deg: 0.0,
+                    circuit: None,
+                    gel: None,
+                    dmx_address: None,
+                    z_source: ZSource::DefaultZ,
+                    z_alternatives: vec![6.0],
+                    selected_z_idx: 0,
+                },
+            ],
+        };
+        rematch_groups_with_mappings(std::slice::from_mut(&mut grp), &maps, &cat);
+        assert!((grp.yaw_offset_deg - 90.0).abs() < 1e-3);
+        assert!((grp.fixtures[0].yaw_deg - 90.0).abs() < 1e-3);
+        assert!((grp.fixtures[1].yaw_deg - (-55.0)).abs() < 1e-3);
     }
 }

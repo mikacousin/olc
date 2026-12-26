@@ -454,7 +454,7 @@ impl VizApp {
                                     thumb_segs,
                                     1.0,
                                     [0.0, 0.0],
-                                    None,
+                                    Some(grp.yaw_offset_deg),
                                     false,
                                 );
                                 if is_inspected {
@@ -474,7 +474,6 @@ impl VizApp {
                                     dlg.inspector_zoom = 1.0;
                                     dlg.inspector_pan = [0.0, 0.0];
                                 }
-                                let first_yaw = grp.fixtures.first().map(|f| f.yaw_deg);
                                 tresp.on_hover_ui(|ui| {
                                     let (hrect, _) = ui.allocate_exact_size(
                                         egui::vec2(180.0, 180.0),
@@ -486,7 +485,7 @@ impl VizApp {
                                         &grp.preview_segments,
                                         1.0,
                                         [0.0, 0.0],
-                                        first_yaw,
+                                        Some(grp.yaw_offset_deg),
                                         true,
                                     );
                                     ui.add_space(4.0);
@@ -532,6 +531,61 @@ impl VizApp {
                                             dlg.inspected_group_idx = Some(g_idx);
                                             dlg.inspector_zoom = 1.0;
                                             dlg.inspector_pan = [0.0, 0.0];
+                                        }
+                                        if ui
+                                            .small_button("↻ 90°")
+                                            .on_hover_text(
+                                                "Rotate this group's Front direction by +90° (saved with mapping)",
+                                            )
+                                            .clicked()
+                                        {
+                                            crate::dwg_detect::rotate_group_yaw(grp, 90.0);
+                                            if dlg.remember_mappings {
+                                                if let Some(entry) = patch.catalog.get(grp.catalog_idx) {
+                                                    let mut maps =
+                                                        crate::dwg_rules::UserCatalogMappings::load_default();
+                                                    if !crate::dwg_detect::is_anonymous_block(&grp.block_name) {
+                                                        let key = if grp.size_split {
+                                                            crate::dwg_rules::size_qualified_key(&grp.block_name, grp.size_m)
+                                                        } else {
+                                                            grp.block_name.clone()
+                                                        };
+                                                        maps.record_name_with_offset(
+                                                            &key,
+                                                            &entry.manufacturer,
+                                                            &entry.model,
+                                                            grp.yaw_offset_deg,
+                                                        );
+                                                    } else {
+                                                        let sig = crate::dwg_rules::ShapeSignature::from_group(
+                                                            grp.size_m,
+                                                            &grp.preview_segments,
+                                                        );
+                                                        maps.record_shape_with_offset(
+                                                            sig,
+                                                            &entry.manufacturer,
+                                                            &entry.model,
+                                                            grp.yaw_offset_deg,
+                                                        );
+                                                    }
+                                                    if !crate::dwg_detect::is_anonymous_block(&grp.display_name) {
+                                                        let key = if grp.size_split {
+                                                            crate::dwg_rules::size_qualified_key(&grp.display_name, grp.size_m)
+                                                        } else {
+                                                            grp.display_name.clone()
+                                                        };
+                                                        maps.record_name_with_offset(
+                                                            &key,
+                                                            &entry.manufacturer,
+                                                            &entry.model,
+                                                            grp.yaw_offset_deg,
+                                                        );
+                                                    }
+                                                    maps.save_default();
+                                                    grp.match_confidence =
+                                                        crate::dwg_detect::MatchConfidence::UserSaved;
+                                                }
+                                            }
                                         }
                                         if let Some(first) = grp.fixtures.first() {
                                             if ui
@@ -590,10 +644,11 @@ impl VizApp {
                                                             } else {
                                                                 grp.block_name.clone()
                                                             };
-                                                            maps.record_name(
+                                                            maps.record_name_with_offset(
                                                                 &key,
                                                                 &entry.manufacturer,
                                                                 &entry.model,
+                                                                grp.yaw_offset_deg,
                                                             );
                                                         } else {
                                                             let sig =
@@ -601,10 +656,11 @@ impl VizApp {
                                                                     grp.size_m,
                                                                     &grp.preview_segments,
                                                                 );
-                                                            maps.record_shape(
+                                                            maps.record_shape_with_offset(
                                                                 sig,
                                                                 &entry.manufacturer,
                                                                 &entry.model,
+                                                                grp.yaw_offset_deg,
                                                             );
                                                         }
                                                         if !crate::dwg_detect::is_anonymous_block(
@@ -618,10 +674,11 @@ impl VizApp {
                                                             } else {
                                                                 grp.display_name.clone()
                                                             };
-                                                            maps.record_name(
+                                                            maps.record_name_with_offset(
                                                                 &key,
                                                                 &entry.manufacturer,
                                                                 &entry.model,
+                                                                grp.yaw_offset_deg,
                                                             );
                                                         }
                                                         maps.save_default();
@@ -816,14 +873,13 @@ impl VizApp {
                                 dlg.inspector_pan[0] += d.x;
                                 dlg.inspector_pan[1] += d.y;
                             }
-                            let first_yaw = grp.fixtures.first().map(|f| f.yaw_deg);
                             draw_symbol_preview(
                                 &ui.painter_at(irect),
                                 irect,
                                 &grp.preview_segments,
                                 dlg.inspector_zoom,
                                 dlg.inspector_pan,
-                                first_yaw,
+                                Some(grp.yaw_offset_deg),
                                 true,
                             );
                             ui.vertical(|ui| {
@@ -987,13 +1043,21 @@ impl VizApp {
                         None
                     };
                     let gel = if dlg.import_gel { fx.gel.clone() } else { None };
+                    let focus_point = if fx.pitch_deg.abs() > 0.5 {
+                        let rad = fx.yaw_deg.to_radians();
+                        let dir = [-rad.sin(), rad.cos()];
+                        let horiz = (z * fx.pitch_deg.abs().to_radians().tan()).clamp(0.5, 12.0);
+                        Some([fx.pos[0] + dir[0] * horiz, fx.pos[1] + dir[1] * horiz, 0.0])
+                    } else {
+                        None
+                    };
                     cmds.push(VizCommand::PlotAdd {
                         manufacturer: entry.manufacturer.clone(),
                         model: entry.model.clone(),
                         mode: Some(entry.mode.clone()),
                         label,
                         position: [fx.pos[0], fx.pos[1], z],
-                        focus_point: None,
+                        focus_point,
                         focus_point_uid: None,
                         orientation: Some([fx.yaw_deg, fx.pitch_deg, 0.0]),
                         beam_angle: Some(entry.beam_angle),
@@ -1272,6 +1336,7 @@ impl VizApp {
                         sm.target = crate::dwg_rules::SavedCatalogTarget {
                             manufacturer: entry.manufacturer.clone(),
                             model: entry.model.clone(),
+                            yaw_offset_deg: sm.target.yaw_offset_deg,
                         };
                         changed = true;
                     }

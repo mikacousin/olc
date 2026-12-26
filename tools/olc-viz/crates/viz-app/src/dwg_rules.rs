@@ -295,10 +295,12 @@ impl ShapeSignature {
 }
 
 /// Target catalog entry stored in `UserCatalogMappings`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedCatalogTarget {
     pub manufacturer: String,
     pub model: String,
+    #[serde(default)]
+    pub yaw_offset_deg: f32,
 }
 
 /// Saved mapping keyed by a symbol's geometric signature (for anonymous `*U…`/`A$C…` blocks).
@@ -349,6 +351,16 @@ impl UserCatalogMappings {
     }
 
     pub fn record_name(&mut self, key: &str, manufacturer: &str, model: &str) {
+        self.record_name_with_offset(key, manufacturer, model, 0.0);
+    }
+
+    pub fn record_name_with_offset(
+        &mut self,
+        key: &str,
+        manufacturer: &str,
+        model: &str,
+        yaw_offset_deg: f32,
+    ) {
         let norm = normalize_mapping_key(key);
         if norm.is_empty() {
             return;
@@ -358,14 +370,27 @@ impl UserCatalogMappings {
             SavedCatalogTarget {
                 manufacturer: manufacturer.to_string(),
                 model: model.to_string(),
+                yaw_offset_deg,
             },
         );
     }
 
+    #[cfg(test)]
     pub fn record_shape(&mut self, shape: ShapeSignature, manufacturer: &str, model: &str) {
+        self.record_shape_with_offset(shape, manufacturer, model, 0.0);
+    }
+
+    pub fn record_shape_with_offset(
+        &mut self,
+        shape: ShapeSignature,
+        manufacturer: &str,
+        model: &str,
+        yaw_offset_deg: f32,
+    ) {
         let target = SavedCatalogTarget {
             manufacturer: manufacturer.to_string(),
             model: model.to_string(),
+            yaw_offset_deg,
         };
         if let Some(existing) = self
             .by_shape
@@ -387,12 +412,13 @@ impl UserCatalogMappings {
     }
 
     /// Look up a saved mapping by normalized name keys first, then by geometric signature.
-    pub fn find_in_catalog(
+    /// Returns `(catalog_idx, yaw_offset_deg)`.
+    pub fn find_target_in_catalog(
         &self,
         name_keys: &[String],
         shape: Option<&ShapeSignature>,
         catalog: &[CatalogEntry],
-    ) -> Option<usize> {
+    ) -> Option<(usize, f32)> {
         for k in name_keys {
             let norm = normalize_mapping_key(k);
             if norm.is_empty() {
@@ -400,27 +426,39 @@ impl UserCatalogMappings {
             }
             if let Some(target) = self.by_name.get(&norm) {
                 if let Some(idx) = Self::resolve_target(target, catalog) {
-                    return Some(idx);
+                    return Some((idx, target.yaw_offset_deg));
                 }
             }
         }
         if let Some(sig) = shape {
-            let mut best: Option<(f32, usize)> = None;
+            let mut best: Option<(f32, usize, f32)> = None;
             for saved in &self.by_shape {
                 let d = sig.distance(&saved.shape);
                 if d <= 0.25 {
                     if let Some(idx) = Self::resolve_target(&saved.target, catalog) {
-                        if best.is_none_or(|(bd, _)| d < bd) {
-                            best = Some((d, idx));
+                        if best.is_none_or(|(bd, _, _)| d < bd) {
+                            best = Some((d, idx, saved.target.yaw_offset_deg));
                         }
                     }
                 }
             }
-            if let Some((_, idx)) = best {
-                return Some(idx);
+            if let Some((_, idx, off)) = best {
+                return Some((idx, off));
             }
         }
         None
+    }
+
+    /// Look up a saved mapping by normalized name keys first, then by geometric signature.
+    #[cfg(test)]
+    pub fn find_in_catalog(
+        &self,
+        name_keys: &[String],
+        shape: Option<&ShapeSignature>,
+        catalog: &[CatalogEntry],
+    ) -> Option<usize> {
+        self.find_target_in_catalog(name_keys, shape, catalog)
+            .map(|(idx, _)| idx)
     }
 
     pub fn remove_name(&mut self, key: &str) -> bool {
@@ -458,10 +496,15 @@ impl UserCatalogMappings {
 
     pub fn merge_from(&mut self, other: UserCatalogMappings) {
         for (k, v) in other.by_name {
-            self.record_name(&k, &v.manufacturer, &v.model);
+            self.record_name_with_offset(&k, &v.manufacturer, &v.model, v.yaw_offset_deg);
         }
         for s in other.by_shape {
-            self.record_shape(s.shape, &s.target.manufacturer, &s.target.model);
+            self.record_shape_with_offset(
+                s.shape,
+                &s.target.manufacturer,
+                &s.target.model,
+                s.target.yaw_offset_deg,
+            );
         }
     }
 
