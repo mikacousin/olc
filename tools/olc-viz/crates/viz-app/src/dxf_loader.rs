@@ -1704,4 +1704,74 @@ mod tests {
                 < 1e-2
         );
     }
+
+    #[test]
+    fn external_xref_merges_layers_and_respects_insert_scale() {
+        use acadrust::entities::Insert;
+        use acadrust::tables::BlockRecord;
+        use acadrust::types::Vector3;
+        use acadrust::DxfWriter;
+
+        let tmp = std::env::temp_dir().join(format!("olc_xref_test_{}", std::process::id()));
+        let sub = tmp.join("sub");
+        std::fs::create_dir_all(&sub).expect("create temp sub");
+
+        // Child DXF in mm (insunits=4) with a 100-unit line and a 10-unit radius circle
+        let mut child = CadDocument::new();
+        child.header.insertion_units = 4;
+        let _ = child.layers.add(Layer::new("PIPE"));
+        let mut cline = Line::from_coords(0.0, 0.0, 0.0, 100.0, 0.0, 0.0);
+        cline.common.layer = "PIPE".into();
+        child.add_entity(EntityType::Line(cline)).expect("child line");
+        let mut ccirc = Circle::new();
+        ccirc.center = Vector3::new(50.0, 0.0, 0.0);
+        ccirc.radius = 10.0;
+        ccirc.common.layer = "PIPE".into();
+        child.add_entity(EntityType::Circle(ccirc)).expect("child circle");
+
+        let child_path = sub.join("child.dxf");
+        DxfWriter::new(&child)
+            .write_to_file(&child_path)
+            .expect("write child dxf");
+
+        // Parent DXF in cm (insunits=5) with a 10-unit line and XREF INSERT scaled by 0.1
+        let mut parent = CadDocument::new();
+        parent.header.insertion_units = 5;
+        let _ = parent.layers.add(Layer::new("STAGE"));
+        let mut pline = Line::from_coords(0.0, 0.0, 0.0, 10.0, 0.0, 0.0);
+        pline.common.layer = "STAGE".into();
+        parent.add_entity(EntityType::Line(pline)).expect("parent line");
+
+        let mut xblk = BlockRecord::new("CHILD_XREF");
+        xblk.xref_path = ".\\sub\\child.dxf".into();
+        let _ = parent.block_records.add(xblk);
+
+        let mut xins = Insert::new("CHILD_XREF", Vector3::new(0.0, 0.0, 0.0))
+            .with_uniform_scale(0.1);
+        xins.common.layer = "STAGE".into();
+        parent.add_entity(EntityType::Insert(xins)).expect("xref insert");
+
+        let parent_path = tmp.join("parent.dxf");
+        DxfWriter::new(&parent)
+            .write_to_file(&parent_path)
+            .expect("write parent dxf");
+
+        let loaded = load_dxf_or_dwg(&parent_path).expect("load parent with xref");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let xlayer = loaded
+            .layers
+            .iter()
+            .find(|l| l.name == "[XREF] CHILD_XREF|PIPE")
+            .expect("merged xref layer");
+        let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+        for &(a, b) in &xlayer.segments {
+            min_x = min_x.min(a[0]).min(b[0]);
+            max_x = max_x.max(a[0]).max(b[0]);
+        }
+        // 100 * 0.1 = 10.0 (not 1.0 from double scaling)
+        assert!(((max_x - min_x) - 10.0).abs() < 1e-2, "span was {}", max_x - min_x);
+        assert_eq!(loaded.circles.len(), 1);
+        assert!((loaded.circles[0].radius_native - 1.0).abs() < 1e-3);
+    }
 }

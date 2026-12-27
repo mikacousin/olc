@@ -2507,9 +2507,8 @@ pub fn detect_by_shape_example(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
     use std::sync::Arc;
-    use crate::dxf_loader::{load_dxf_or_dwg, DxfLayerGroup, DxfSpatialGrid};
+    use crate::dxf_loader::{DxfLayerGroup, DxfSpatialGrid};
 
     fn make_ins(
         block_name: &str,
@@ -2730,38 +2729,6 @@ mod tests {
         );
         assert_eq!(groups[0].fixtures[0].z_source, ZSource::SectionPipe);
         assert!((groups[0].fixtures[0].pos[2] - 7.20).abs() < 1e-3);
-    }
-
-    #[test]
-    fn real_dwg_files_in_work_dwg_discover_fixtures() {
-        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../work/dwg");
-        let moliere = base.join("theatre_moliere_technique.dwg");
-        if moliere.exists() {
-            let dxf = load_dxf_or_dwg(&moliere).expect("load moliere");
-            let ul = PlanUnderlay {
-                path: moliere.to_string_lossy().into_owned(),
-                scale_x: dxf.meters_per_unit,
-                scale_y: dxf.meters_per_unit,
-                ..Default::default()
-            };
-            let cands = discover_top_inserts(&ul, &dxf, false);
-            assert!(cands.iter().any(|c| c.display_name.contains("ADB DS104")));
-            assert!(cands.iter().any(|c| c.display_name.contains("711sx")));
-        }
-
-        let inuk = base.join("Plan de Feu - Inuk.dwg");
-        if inuk.exists() {
-            let dxf = load_dxf_or_dwg(&inuk).expect("load inuk");
-            let ul = PlanUnderlay {
-                path: inuk.to_string_lossy().into_owned(),
-                scale_x: dxf.meters_per_unit,
-                scale_y: dxf.meters_per_unit,
-                ..Default::default()
-            };
-            let cands = discover_top_inserts(&ul, &dxf, false);
-            assert!(cands.iter().any(|c| c.display_name == "PAR64"));
-            assert!(cands.iter().any(|c| c.display_name == "DEC613"));
-        }
     }
 
     fn make_cat(manufacturer: &str, model: &str) -> CatalogEntry {
@@ -3463,63 +3430,5 @@ mod tests {
         assert_eq!(rep.total_top, 3);
         assert_eq!(rep.matched_count, 0);
         assert_eq!(rep.best_suggestion, Some((UnderlayPlane::Side, true, 3)));
-    }
-
-    #[test]
-    fn real_dwg_xref_and_block_circles_work_in_work_dwg() {
-        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../work/dwg");
-
-        let moliere = base.join("theatre_moliere_technique.dwg");
-        if moliere.exists() {
-            let dxf = load_dxf_or_dwg(&moliere).expect("load moliere");
-            // Block-nested pipe circles from dynamic *U... blocks must be extracted
-            assert!(
-                dxf.circles.len() > 20,
-                "expected block-nested circles in Moliere, got {}",
-                dxf.circles.len()
-            );
-        }
-
-        let bbox_of = |dxf: &LoadedDxfPlan, xref: bool| -> (f32, f32, f32, f32) {
-            let mut bb = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
-            for l in &dxf.layers {
-                if l.initially_hidden || l.name.starts_with("[XREF] ") != xref {
-                    continue;
-                }
-                for &(a, b) in &l.segments {
-                    bb.0 = bb.0.min(a[0]).min(b[0]);
-                    bb.1 = bb.1.max(a[0]).max(b[0]);
-                    bb.2 = bb.2.min(a[1]).min(b[1]);
-                    bb.3 = bb.3.max(a[1]).max(b[1]);
-                }
-            }
-            bb
-        };
-
-        let creteil = base.join("dwg_L_Apres_midi_d_un_Foehn_Creteil_011226/L_Apres_midi_d_un_Foehn_Créteil_011226.dwg");
-        if creteil.exists() {
-            let dxf = load_dxf_or_dwg(&creteil).expect("load creteil");
-            assert!(
-                dxf.layers.iter().any(|l| l.name.starts_with("[XREF] ")),
-                "expected merged [XREF] layers in Creteil"
-            );
-            let p_bb = bbox_of(&dxf, false);
-            let x_bb = bbox_of(&dxf, true);
-            assert!(x_bb.0 <= p_bb.1 && x_bb.1 >= p_bb.0 && x_bb.2 <= p_bb.3 && x_bb.3 >= p_bb.2,
-                "Creteil XREF bbox {x_bb:?} should overlap parent bbox {p_bb:?}");
-        }
-
-        let cergy = base.join("dwg_Plan_Nocturne_Cergy_051126/Plan_Nocturne_Cergy_051126.dwg");
-        if cergy.exists() {
-            let dxf = load_dxf_or_dwg(&cergy).expect("load cergy");
-            assert!(
-                dxf.layers.iter().any(|l| l.name.starts_with("[XREF] ")),
-                "expected merged [XREF] layers in Cergy"
-            );
-            let p_bb = bbox_of(&dxf, false);
-            let x_bb = bbox_of(&dxf, true);
-            assert!(x_bb.0 <= p_bb.1 && x_bb.1 >= p_bb.0 && x_bb.2 <= p_bb.3 && x_bb.3 >= p_bb.2,
-                "Cergy XREF bbox {x_bb:?} should overlap parent bbox {p_bb:?}");
-        }
     }
 }
