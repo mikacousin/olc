@@ -260,15 +260,12 @@ pub fn spot_light_view_proj(
 /// and `origin`, then embeds the resulting `(u, v)` onto `Top` (XY @ Z), `Front` (XZ @ Y),
 /// or `Side` (YZ @ X).
 pub fn underlay_model_matrix(ul: &PlanUnderlay) -> (Mat4, [f32; 3]) {
-    let sx = if ul.flip_x {
-        -ul.scale_x.max(1e-6)
-    } else {
-        ul.scale_x.max(1e-6)
-    };
+    let sx = ul.scale_x.max(1e-6);
     let sy = ul.scale_y.max(1e-6);
+    let flip = if ul.flip_x { -1.0 } else { 1.0 };
     let (s, c) = ul.rotation_deg.to_radians().sin_cos();
-    let a = sx * c;
-    let b = -sy * s;
+    let a = sx * c * flip;
+    let b = -sy * s * flip;
     let tx = ul.origin[0];
     let d = sx * s;
     let e = sy * c;

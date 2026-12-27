@@ -246,15 +246,11 @@ impl VizApp {
                     0.5 * (dlg.p1[1] + dlg.p2[1]),
                 ];
                 let center_local = crate::dxf_loader::world_to_dxf_point(center_world, &src);
-                let sx = if new_ul.flip_x {
-                    -new_ul.scale_x.max(1e-6)
-                } else {
-                    new_ul.scale_x.max(1e-6)
-                };
                 let (s, c) = new_ul.rotation_deg.to_radians().sin_cos();
-                let lx = center_local[0] * sx;
+                let flip = if new_ul.flip_x { -1.0 } else { 1.0 };
+                let lx = center_local[0] * new_ul.scale_x.max(1e-6);
                 let ly = center_local[1] * new_ul.scale_y.max(1e-6);
-                new_ul.origin = [-(lx * c - ly * s), 2.0 - (lx * s + ly * c)];
+                new_ul.origin = [-((lx * c - ly * s) * flip), 2.0 - (lx * s + ly * c)];
 
                 if dlg.hide_from_source {
                     if let Some(c_rect) = crop {
@@ -616,6 +612,132 @@ impl VizApp {
                                         egui::Color32::from_rgb(90, 200, 120),
                                         format!("✓ Section ready: {} [{ptag}]", sul.name),
                                     );
+                                    let key = (
+                                        patch.version,
+                                        sul.uid.clone(),
+                                        dlg.tol_m,
+                                        dlg.include_all_layers,
+                                    );
+                                    if dlg.section_alignment_key.as_ref() != Some(&key) {
+                                        dlg.section_alignment = Some(
+                                            crate::dwg_detect::analyze_section_alignment(
+                                                &patch,
+                                                &self.underlay_rt,
+                                                sul,
+                                                dlg.tol_m,
+                                                dlg.include_all_layers,
+                                            ),
+                                        );
+                                        dlg.section_alignment_key = Some(key);
+                                    }
+                                    if let Some(rep) = &dlg.section_alignment {
+                                        if rep.matched_count > 0 {
+                                            ui.colored_label(
+                                                egui::Color32::from_rgb(90, 200, 120),
+                                                format!(
+                                                    "✓ {}/{} fixtures matched with section ({} anchors found)",
+                                                    rep.matched_count,
+                                                    rep.total_top,
+                                                    rep.section_anchor_count
+                                                ),
+                                            );
+                                        } else {
+                                            ui.colored_label(
+                                                egui::Color32::from_rgb(235, 180, 70),
+                                                format!(
+                                                    "⚠ 0/{} fixtures aligned with section ({} anchors found)",
+                                                    rep.total_top, rep.section_anchor_count
+                                                ),
+                                            );
+                                        }
+                                        if let Some((sug_plane, sug_flip, sug_count)) =
+                                            rep.best_suggestion
+                                        {
+                                            let sug_lbl = match sug_plane {
+                                                viz_core::UnderlayPlane::Side => "Side",
+                                                viz_core::UnderlayPlane::Front => "Front",
+                                                viz_core::UnderlayPlane::Top => "Top",
+                                            };
+                                            if ui
+                                                .button(format!(
+                                                    "↻ Auto-fix ({sug_lbl}, Flip X={sug_flip} → {sug_count}/{})",
+                                                    rep.total_top
+                                                ))
+                                                .clicked()
+                                            {
+                                                let mut updated = sul.clone();
+                                                updated.plane = sug_plane;
+                                                updated.flip_x = sug_flip;
+                                                self.plan_settings.projection = match sug_plane {
+                                                    viz_core::UnderlayPlane::Top => {
+                                                        PlanProjection::Top
+                                                    }
+                                                    viz_core::UnderlayPlane::Front => {
+                                                        PlanProjection::Front
+                                                    }
+                                                    viz_core::UnderlayPlane::Side => {
+                                                        PlanProjection::Side
+                                                    }
+                                                };
+                                                self.selected_underlay_uid =
+                                                    Some(updated.uid.clone());
+                                                self.upsert_underlay(updated);
+                                                dlg.section_alignment_key = None;
+                                            }
+                                        }
+                                    }
+                                    ui.horizontal(|ui| {
+                                        let mut next_plane = sul.plane;
+                                        if ui
+                                            .selectable_value(
+                                                &mut next_plane,
+                                                viz_core::UnderlayPlane::Side,
+                                                "Side (Y/Z)",
+                                            )
+                                            .clicked()
+                                            || ui
+                                                .selectable_value(
+                                                    &mut next_plane,
+                                                    viz_core::UnderlayPlane::Front,
+                                                    "Front (X/Z)",
+                                                )
+                                                .clicked()
+                                        {
+                                            if next_plane != sul.plane {
+                                                let mut updated = sul.clone();
+                                                updated.plane = next_plane;
+                                                self.plan_settings.projection = match next_plane {
+                                                    viz_core::UnderlayPlane::Top => {
+                                                        PlanProjection::Top
+                                                    }
+                                                    viz_core::UnderlayPlane::Front => {
+                                                        PlanProjection::Front
+                                                    }
+                                                    viz_core::UnderlayPlane::Side => {
+                                                        PlanProjection::Side
+                                                    }
+                                                };
+                                                self.selected_underlay_uid =
+                                                    Some(updated.uid.clone());
+                                                self.upsert_underlay(updated);
+                                                dlg.section_alignment_key = None;
+                                            }
+                                        }
+                                        let mut flip = sul.flip_x;
+                                        if ui.checkbox(&mut flip, "Flip X").changed() {
+                                            let mut updated = sul.clone();
+                                            updated.flip_x = flip;
+                                            self.upsert_underlay(updated);
+                                            dlg.section_alignment_key = None;
+                                        }
+                                        if ui.button("↻ 90°").clicked() {
+                                            let mut updated = sul.clone();
+                                            updated.rotation_deg =
+                                                (updated.rotation_deg + 90.0).rem_euclid(360.0);
+                                            self.upsert_underlay(updated);
+                                            dlg.section_alignment_key = None;
+                                        }
+                                    });
                                     let orig_active = matches!(
                                         self.plan_state.underlay_calib,
                                         Some(UnderlayCalibMode::SetOrigin)

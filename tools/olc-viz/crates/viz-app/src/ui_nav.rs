@@ -1010,7 +1010,7 @@ impl VizApp {
                                         use_section_view: has_section,
                                         scanned: false,
                                         views_summary: String::new(),
-                                        tol_m: 0.25,
+                                        tol_m: 0.40,
                                         default_z: 6.5,
                                         include_all_layers: false,
                                         import_gel: true,
@@ -1027,6 +1027,8 @@ impl VizApp {
                                         inspected_group_idx: None,
                                         inspector_zoom: 1.0,
                                         inspector_pan: [0.0, 0.0],
+                                        section_alignment: None,
+                                        section_alignment_key: None,
                                     });
                             }
                         });
@@ -1473,6 +1475,8 @@ impl VizApp {
                                                 inspected_group_idx: None,
                                                 inspector_zoom: 1.0,
                                                 inspector_pan: [0.0, 0.0],
+                                                section_alignment: None,
+                                                section_alignment_key: None,
                                             });
                                     }
                                     let shape_active = matches!(

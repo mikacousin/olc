@@ -1316,6 +1316,14 @@ impl VizApp {
             })
             .map(|dlg| dlg.draperies.clone())
             .unwrap_or_default();
+        let dwg_section_overlay = self
+            .dwg_discovery_dialog
+            .as_ref()
+            .filter(|dlg| {
+                dlg.use_section_view
+                    && dlg.step == crate::dwg_detect::DwgWizardStep::SectionHeight
+            })
+            .and_then(|dlg| dlg.section_alignment.as_ref());
         let plan_action = show_plan_2d(
             ui,
             &mut self.plan_camera,
@@ -1339,6 +1347,7 @@ impl VizApp {
             &dwg_preview,
             &dwg_pipes_preview,
             &dwg_draperies_preview,
+            dwg_section_overlay,
             &mut self.selected_fixtures,
             &mut self.plan_fit_requested,
         );
@@ -2055,14 +2064,30 @@ impl VizApp {
                         .clone()
                         .or_else(|| patch.underlays.first().map(|u| u.uid.clone()));
                     if let Some(src_uid) = source_uid {
+                        let mid = [0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1])];
+                        let ref_orig = patch
+                            .underlays
+                            .iter()
+                            .find(|u| u.uid == src_uid)
+                            .map(|u| u.origin)
+                            .unwrap_or([0.0, 0.0]);
+                        let dx = mid[0] - ref_orig[0];
+                        let dy = mid[1] - ref_orig[1];
+                        let (target_plane, rotation_deg, flip_x) = if dy.abs() > dx.abs() {
+                            (viz_core::UnderlayPlane::Front, 0.0, false)
+                        } else if dx >= 0.0 {
+                            (viz_core::UnderlayPlane::Side, 90.0, true)
+                        } else {
+                            (viz_core::UnderlayPlane::Side, -90.0, false)
+                        };
                         self.section_extract_dialog = Some(SectionExtractDialogState {
                             source_uid: src_uid,
                             p1,
                             p2,
                             name: "Coupe".to_string(),
-                            target_plane: viz_core::UnderlayPlane::Side,
-                            rotation_deg: 0.0,
-                            flip_x: false,
+                            target_plane,
+                            rotation_deg,
+                            flip_x,
                             elevation: 0.0,
                             hide_from_source: true,
                         });
@@ -2157,6 +2182,8 @@ impl VizApp {
                                     inspected_group_idx: None,
                                     inspector_zoom: 1.0,
                                     inspector_pan: [0.0, 0.0],
+                                    section_alignment: None,
+                                    section_alignment_key: None,
                                 });
                         }
                     }

@@ -92,16 +92,19 @@ pub fn find_dxf_osnap(
     let mut best: Option<(u8, f32, OsnapHit)> = None;
 
     // Precompute underlay transform once per query (avoids per-segment sin_cos)
-    let abs_sx = underlay.scale_x.max(1e-6);
-    let sx = if underlay.flip_x { -abs_sx } else { abs_sx };
+    let sx = underlay.scale_x.max(1e-6);
     let sy = underlay.scale_y.max(1e-6);
+    let flip = if underlay.flip_x { -1.0 } else { 1.0 };
     let (sin_r, cos_r) = underlay.rotation_deg.to_radians().sin_cos();
     let ox = underlay.origin[0];
     let oy = underlay.origin[1];
     let to_world = |pt: [f32; 2]| -> [f32; 2] {
         let lx = pt[0] * sx;
         let ly = pt[1] * sy;
-        [ox + lx * cos_r - ly * sin_r, oy + lx * sin_r + ly * cos_r]
+        [
+            ox + (lx * cos_r - ly * sin_r) * flip,
+            oy + lx * sin_r + ly * cos_r,
+        ]
     };
 
     let test_segment = |a_local: [f32; 2], b_local: [f32; 2], best: &mut Option<(u8, f32, OsnapHit)>| {
@@ -180,7 +183,7 @@ pub fn find_dxf_osnap(
         let cursor_local = world_to_dxf_point(cursor_world, underlay);
         let world_r = radius_px / camera.pixels_per_meter.max(1e-3);
         // Conservative local-space radius covering rotated/anisotropic capture circle
-        let local_rx = world_r / abs_sx;
+        let local_rx = world_r / sx;
         let local_ry = world_r / sy;
         let (cx0, cx1, cy0, cy1) = grid.cell_range(
             [cursor_local[0] - local_rx, cursor_local[1] - local_ry],

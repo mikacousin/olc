@@ -27,6 +27,7 @@ pub(super) fn draw_plan_canvas(
     dwg_preview: &[crate::dwg_detect::DetectedFixture3D],
     dwg_pipes_preview: &[crate::dwg_detect::DetectedPipe3D],
     dwg_draperies_preview: &[crate::dwg_detect::DetectedDrapery3D],
+    dwg_section_overlay: Option<&crate::dwg_detect::SectionAlignmentReport>,
     selected_fixtures: &[String],
     proj: PlanProjection,
     proj_str: &str,
@@ -130,6 +131,7 @@ pub(super) fn draw_plan_canvas(
                         origin: [0.0, 0.0],
                         scale: [1.0, 1.0],
                         rotation_deg: 0.0,
+                        flip_x: false,
                         cam_center: camera.center,
                         pixels_per_meter: camera.pixels_per_meter,
                         rect_size: [rect.width(), rect.height()],
@@ -237,11 +239,6 @@ pub(super) fn draw_plan_canvas(
                 painter.add(egui::Shape::mesh(mesh));
             } else if let Some((cache_key, ref verts)) = draw_item.dxf_gpu {
                 if !verts.is_empty() {
-                    let sx = if ul.flip_x {
-                        -ul.scale_x.max(1e-6)
-                    } else {
-                        ul.scale_x.max(1e-6)
-                    };
                     painter.add(viz_render::plan_lines_paint_callback(
                         rect,
                         viz_render::PlanLinesScene {
@@ -249,8 +246,9 @@ pub(super) fn draw_plan_canvas(
                             cache_key,
                             vertices: Arc::clone(verts),
                             origin: ul.origin,
-                            scale: [sx, ul.scale_y.max(1e-6)],
+                            scale: [ul.scale_x.max(1e-6), ul.scale_y.max(1e-6)],
                             rotation_deg: ul.rotation_deg,
+                            flip_x: ul.flip_x,
                             cam_center: camera.center,
                             pixels_per_meter: camera.pixels_per_meter,
                             rect_size: [rect.width(), rect.height()],
@@ -383,6 +381,7 @@ pub(super) fn draw_plan_canvas(
                             origin: [0.0, 0.0],
                             scale: [1.0, 1.0],
                             rotation_deg: 0.0,
+                            flip_x: false,
                             cam_center: camera.center,
                             pixels_per_meter: camera.pixels_per_meter,
                             rect_size: [rect.width(), rect.height()],
@@ -1611,6 +1610,7 @@ pub(super) fn draw_plan_canvas(
                         origin: [0.0, 0.0],
                         scale: [1.0, 1.0],
                         rotation_deg: 0.0,
+                        flip_x: false,
                         cam_center: camera.center,
                         pixels_per_meter: camera.pixels_per_meter,
                         rect_size: [rect.width(), rect.height()],
@@ -3036,6 +3036,60 @@ pub(super) fn draw_plan_canvas(
             let s0 = camera.world_to_screen([dd.x1, dd.y1], rect);
             let s1 = camera.world_to_screen([dd.x2, dd.y2], rect);
             draw_dashed_line(&painter, s0, s1, egui::Stroke::new(2.2, d_col), 5.0, 3.0);
+        }
+    }
+
+    // 6d. Live section alignment overlay (Wizard Step 2 in Side / Front projection)
+    if let Some(sec_ov) = dwg_section_overlay {
+        if matches!(proj, PlanProjection::Side | PlanProjection::Front) {
+            let mut coords = sec_ov.top_coords.clone();
+            coords.sort_by(|a, b| a.total_cmp(b));
+            let mut dedup: Vec<f32> = Vec::new();
+            for c in coords {
+                if dedup.last().is_none_or(|prev| (c - *prev).abs() > 0.15) {
+                    dedup.push(c);
+                }
+            }
+            let guide_stroke = egui::Stroke::new(
+                1.0,
+                egui::Color32::from_rgba_unmultiplied(100, 190, 235, 85),
+            );
+            for c in dedup {
+                let sp = camera.world_to_screen([c, 0.0], rect);
+                if sp.x >= rect.left() && sp.x <= rect.right() {
+                    draw_dashed_line(
+                        &painter,
+                        egui::pos2(sp.x, rect.top()),
+                        egui::pos2(sp.x, rect.bottom()),
+                        guide_stroke,
+                        5.0,
+                        5.0,
+                    );
+                }
+            }
+            for &([coord, z], is_fixture) in &sec_ov.section_anchors {
+                let sp = camera.world_to_screen([coord, z], rect);
+                if !rect.contains(sp) {
+                    continue;
+                }
+                let col = if is_fixture {
+                    egui::Color32::from_rgb(70, 220, 125)
+                } else {
+                    egui::Color32::from_rgb(55, 210, 195)
+                };
+                let r = 4.5;
+                let pts = vec![
+                    egui::pos2(sp.x, sp.y - r),
+                    egui::pos2(sp.x + r, sp.y),
+                    egui::pos2(sp.x, sp.y + r),
+                    egui::pos2(sp.x - r, sp.y),
+                ];
+                painter.add(egui::Shape::convex_polygon(
+                    pts,
+                    col.gamma_multiply(0.25),
+                    egui::Stroke::new(1.5, col),
+                ));
+            }
         }
     }
 

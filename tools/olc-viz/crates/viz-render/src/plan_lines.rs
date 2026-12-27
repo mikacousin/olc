@@ -60,7 +60,7 @@ impl PlanLineVertex {
 pub struct PlanLinesUniform {
     /// `[origin_x, origin_y, scale_x, scale_y]`
     pub underlay_a: [f32; 4],
-    /// `[cos_rot, sin_rot, alpha, _pad]`
+    /// `[cos_rot, sin_rot, alpha, flip_x_sign]`
     pub underlay_b: [f32; 4],
     /// `[cam_center_x, cam_center_y, pixels_per_meter, _pad]`
     pub camera: [f32; 4],
@@ -71,9 +71,10 @@ pub struct PlanLinesUniform {
 impl PlanLinesUniform {
     pub fn from_scene(s: &PlanLinesScene) -> Self {
         let (sin_r, cos_r) = s.rotation_deg.to_radians().sin_cos();
+        let flip = if s.flip_x { -1.0 } else { 1.0 };
         Self {
             underlay_a: [s.origin[0], s.origin[1], s.scale[0], s.scale[1]],
-            underlay_b: [cos_r, sin_r, s.alpha.clamp(0.0, 1.0), 0.0],
+            underlay_b: [cos_r, sin_r, s.alpha.clamp(0.0, 1.0), flip],
             camera: [s.cam_center[0], s.cam_center[1], s.pixels_per_meter, 0.0],
             viewport: [s.rect_size[0].max(1.0), s.rect_size[1].max(1.0), 0.0, 0.0],
         }
@@ -85,7 +86,8 @@ impl PlanLinesUniform {
         let ly = local[1] * self.underlay_a[3];
         let cos_r = self.underlay_b[0];
         let sin_r = self.underlay_b[1];
-        let wx = self.underlay_a[0] + lx * cos_r - ly * sin_r;
+        let flip = self.underlay_b[3];
+        let wx = self.underlay_a[0] + (lx * cos_r - ly * sin_r) * flip;
         let wy = self.underlay_a[1] + lx * sin_r + ly * cos_r;
         let dx_px = (wx - self.camera[0]) * self.camera[2];
         let dy_px = (wy - self.camera[1]) * self.camera[2];
@@ -105,6 +107,7 @@ pub struct PlanLinesScene {
     pub origin: [f32; 2],
     pub scale: [f32; 2],
     pub rotation_deg: f32,
+    pub flip_x: bool,
     pub cam_center: [f32; 2],
     pub pixels_per_meter: f32,
     pub rect_size: [f32; 2],
@@ -114,7 +117,7 @@ pub struct PlanLinesScene {
 const PLAN_LINES_WGSL: &str = r#"
 struct Uniforms {
     underlay_a: vec4<f32>, // origin_x, origin_y, scale_x, scale_y
-    underlay_b: vec4<f32>, // cos_r, sin_r, alpha, _pad
+    underlay_b: vec4<f32>, // cos_r, sin_r, alpha, flip_x_sign
     camera:     vec4<f32>, // cam_cx, cam_cy, ppm, _pad
     viewport:   vec4<f32>, // rect_w, rect_h, _pad0, _pad1
 };
@@ -136,7 +139,7 @@ struct VsOut {
 fn vs_main(in: VsIn) -> VsOut {
     let lx = in.pos.x * u.underlay_a.z;
     let ly = in.pos.y * u.underlay_a.w;
-    let wx = u.underlay_a.x + lx * u.underlay_b.x - ly * u.underlay_b.y;
+    let wx = u.underlay_a.x + (lx * u.underlay_b.x - ly * u.underlay_b.y) * u.underlay_b.w;
     let wy = u.underlay_a.y + lx * u.underlay_b.y + ly * u.underlay_b.x;
 
     let dx_px = (wx - u.camera.x) * u.camera.z;
@@ -360,6 +363,7 @@ mod tests {
             origin: [2.0, -1.0],
             scale: [0.5, 0.5],
             rotation_deg: 90.0,
+            flip_x: false,
             cam_center: [2.0, 4.0],
             pixels_per_meter: 40.0,
             rect_size: [800.0, 600.0],

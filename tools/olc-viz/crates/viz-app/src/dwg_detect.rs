@@ -140,6 +140,20 @@ pub enum DwgWizardStep {
     ConfirmImport,
 }
 
+/// Diagnostic report comparing Top-view fixtures against a Side/Front section underlay.
+#[derive(Debug, Clone, Default)]
+pub struct SectionAlignmentReport {
+    pub total_top: usize,
+    pub matched_count: usize,
+    pub section_anchor_count: usize,
+    /// Suggested `(plane, flip_x, matched_count)` when another orientation improves matching.
+    pub best_suggestion: Option<(UnderlayPlane, bool, usize)>,
+    /// Detected section anchor points `([shared_coord, z], is_fixture)` for 2D overlay.
+    pub section_anchors: Vec<([f32; 2], bool)>,
+    /// Top-view fixture coordinates along the shared axis (`Y` for `Side`, `X` for `Front`).
+    pub top_coords: Vec<f32>,
+}
+
 /// Dialog state for DWG fixture discovery & 3D cross-view reconstruction.
 #[derive(Debug, Clone)]
 pub struct DwgDiscoveryState {
@@ -165,6 +179,8 @@ pub struct DwgDiscoveryState {
     pub inspected_group_idx: Option<usize>,
     pub inspector_zoom: f32,
     pub inspector_pan: [f32; 2],
+    pub section_alignment: Option<SectionAlignmentReport>,
+    pub section_alignment_key: Option<(u64, String, f32, bool)>,
 }
 
 /// Intermediate 2D candidate in world coordinates prior to 3D Z reconstruction.
@@ -1080,7 +1096,7 @@ pub fn parse_elevation_text(text: &str) -> Option<f32> {
                             return Some((meters * 100.0).round() / 100.0);
                         }
                     }
-                } else if low[j..].starts_with("ft") {
+                } else if bytes[j..].starts_with(b"ft") {
                     if let Ok(feet) = low[f_start..j].parse::<f32>() {
                         let meters = feet * 0.3048;
                         if (1.5..=25.0).contains(&meters) {
@@ -1099,8 +1115,8 @@ pub fn parse_elevation_text(text: &str) -> Option<f32> {
         let mut after_prefix: Option<usize> = None;
         let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
         if prev_ok {
-            for kw in ["trim", "alt", "el", "ok", "uk"] {
-                if low[i..].starts_with(kw) {
+            for kw in [b"trim".as_slice(), b"alt", b"el", b"ok", b"uk"] {
+                if bytes[i..].starts_with(kw) {
                     let next = i + kw.len();
                     if next < bytes.len()
                         && matches!(bytes[next], b' ' | b'.' | b':' | b'=' | b'+' | b'0'..=b'9')
@@ -1191,12 +1207,109 @@ fn extract_section_tilt(ins: &DxfBlockInstance) -> Option<f32> {
     Some(raw.clamp(-75.0, 75.0))
 }
 
+fn collect_section_pipes_for_underlay(
+    ul: &PlanUnderlay,
+    dxf: &LoadedDxfPlan,
+) -> (Vec<(f32, f32)>, Vec<(f32, f32, f32)>) {
+    let mut pts = Vec::new();
+    let mut front_bars = Vec::new();
+    if !matches!(ul.plane, UnderlayPlane::Side | UnderlayPlane::Front) {
+        return (pts, front_bars);
+    }
+    let scale = 0.5 * (ul.scale_x.abs() + ul.scale_y.abs()).max(1e-6);
+
+    // 1. End-on pipe circles (3..14 cm diameter), including circles inside blocks
+    for c in &dxf.circles {
+        if ul.hidden_dxf_layers.iter().any(|h| h == &c.layer) {
+            continue;
+        }
+        if !point_allowed(c.center_native, ul.crop, &ul.exclude_crops) {
+            continue;
+        }
+        let diam_m = 2.0 * c.radius_native * scale;
+        if !(0.03..=0.14).contains(&diam_m) {
+            continue;
+        }
+        let w = dxf_point_to_world(c.center_native, ul);
+        if !(1.5..=25.0).contains(&w[1]) {
+            continue;
+        }
+        pts.push((w[0], w[1]));
+    }
+
+    // 2. Rigging / truss / pipe blocks in section (use geometric center for dynamic blocks)
+    for ins in &dxf.inserts {
+        if ul.hidden_dxf_layers.iter().any(|h| h == &ins.layer) {
+            continue;
+        }
+        if !point_allowed(ins.geom_center_native, ul.crop, &ul.exclude_crops) {
+            continue;
+        }
+        let has_num = ins.attributes.contains_key("NUMERO") || ins.attributes.contains_key("N°");
+        if !has_num && !is_rigging_keyword(&ins.block_name) && !is_rigging_keyword(&ins.layer) {
+            continue;
+        }
+        let w = dxf_point_to_world(ins.geom_center_native, ul);
+        if !(1.5..=25.0).contains(&w[1]) {
+            continue;
+        }
+        pts.push((w[0], w[1]));
+    }
+
+    // 3. Elevation text labels ("h= 6.50m", etc.); skip margin labels already matching an anchor Z
+    let anchor_zs: Vec<f32> = pts.iter().map(|(_, z)| *z).collect();
+    for txt in &dxf.texts {
+        if ul.hidden_dxf_layers.iter().any(|h| h == &txt.layer) {
+            continue;
+        }
+        if !point_allowed(txt.pos_native, ul.crop, &ul.exclude_crops) {
+            continue;
+        }
+        if let Some(parsed_z) = parse_elevation_text(&txt.text) {
+            let w = dxf_point_to_world(txt.pos_native, ul);
+            let near_existing = anchor_zs.iter().any(|az| (*az - parsed_z).abs() <= 0.35);
+            if !near_existing || pts.iter().any(|(py, _)| (*py - w[0]).abs() <= 1.0) {
+                pts.push((w[0], parsed_z));
+            }
+        }
+    }
+
+    // 4. In Front (X/Z) views, detect long horizontal pipe bars (>= 2.0 m)
+    if ul.plane == UnderlayPlane::Front {
+        for layer in &dxf.layers {
+            if ul.hidden_dxf_layers.iter().any(|h| h == &layer.name)
+                || is_ignored_layer(&layer.name)
+            {
+                continue;
+            }
+            for &(a, b) in &layer.segments {
+                if !point_allowed(a, ul.crop, &ul.exclude_crops)
+                    || !point_allowed(b, ul.crop, &ul.exclude_crops)
+                {
+                    continue;
+                }
+                let wa = dxf_point_to_world(a, ul);
+                let wb = dxf_point_to_world(b, ul);
+                if (wa[1] - wb[1]).abs() <= 0.08 && (wb[0] - wa[0]).abs() >= 2.0 {
+                    let z = 0.5 * (wa[1] + wb[1]);
+                    if (1.5..=25.0).contains(&z) {
+                        front_bars.push((wa[0].min(wb[0]), wa[0].max(wb[0]), z));
+                    }
+                }
+            }
+        }
+    }
+
+    (pts, front_bars)
+}
+
 fn collect_section_pipe_heights(
     patch: &Patch,
     rt: &UnderlayRuntime,
-) -> (Vec<(f32, f32)>, Vec<(f32, f32)>) {
+) -> (Vec<(f32, f32)>, Vec<(f32, f32)>, Vec<(f32, f32, f32)>) {
     let mut side_yz = Vec::new();
     let mut front_xz = Vec::new();
+    let mut front_bars = Vec::new();
 
     for ul in &patch.underlays {
         if !ul.visible || !is_cad_vector_path(&ul.path) {
@@ -1208,74 +1321,53 @@ fn collect_section_pipe_heights(
         let Some(dxf) = rt.dxf_plan_for(&ul.path) else {
             continue;
         };
-        let scale = 0.5 * (ul.scale_x.abs() + ul.scale_y.abs()).max(1e-6);
-
-        // 1. End-on pipe circles (3..14 cm diameter)
-        for c in &dxf.circles {
-            if ul.hidden_dxf_layers.iter().any(|h| h == &c.layer) {
-                continue;
+        let (pts, bars) = collect_section_pipes_for_underlay(ul, dxf);
+        match ul.plane {
+            UnderlayPlane::Side => side_yz.extend(pts),
+            UnderlayPlane::Front => {
+                front_xz.extend(pts);
+                front_bars.extend(bars);
             }
-            if !point_allowed(c.center_native, ul.crop, &ul.exclude_crops) {
-                continue;
-            }
-            let diam_m = 2.0 * c.radius_native * scale;
-            if !(0.03..=0.14).contains(&diam_m) {
-                continue;
-            }
-            let w = dxf_point_to_world(c.center_native, ul);
-            if !(1.5..=25.0).contains(&w[1]) {
-                continue;
-            }
-            match ul.plane {
-                UnderlayPlane::Side => side_yz.push((w[0], w[1])),
-                UnderlayPlane::Front => front_xz.push((w[0], w[1])),
-                UnderlayPlane::Top => {}
-            }
-        }
-
-        // 2. Rigging / truss / pipe blocks in section
-        for ins in &dxf.inserts {
-            if ul.hidden_dxf_layers.iter().any(|h| h == &ins.layer) {
-                continue;
-            }
-            if !point_allowed(ins.pos_native, ul.crop, &ul.exclude_crops) {
-                continue;
-            }
-            let has_num = ins.attributes.contains_key("NUMERO") || ins.attributes.contains_key("N°");
-            if !has_num && !is_rigging_keyword(&ins.block_name) && !is_rigging_keyword(&ins.layer) {
-                continue;
-            }
-            let w = dxf_point_to_world(ins.pos_native, ul);
-            if !(1.5..=25.0).contains(&w[1]) {
-                continue;
-            }
-            match ul.plane {
-                UnderlayPlane::Side => side_yz.push((w[0], w[1])),
-                UnderlayPlane::Front => front_xz.push((w[0], w[1])),
-                UnderlayPlane::Top => {}
-            }
-        }
-
-        // 3. Elevation text labels ("h= 6.50m", etc.)
-        for txt in &dxf.texts {
-            if ul.hidden_dxf_layers.iter().any(|h| h == &txt.layer) {
-                continue;
-            }
-            if !point_allowed(txt.pos_native, ul.crop, &ul.exclude_crops) {
-                continue;
-            }
-            if let Some(parsed_z) = parse_elevation_text(&txt.text) {
-                let w = dxf_point_to_world(txt.pos_native, ul);
-                match ul.plane {
-                    UnderlayPlane::Side => side_yz.push((w[0], parsed_z)),
-                    UnderlayPlane::Front => front_xz.push((w[0], parsed_z)),
-                    UnderlayPlane::Top => {}
-                }
-            }
+            UnderlayPlane::Top => {}
         }
     }
 
-    (side_yz, front_xz)
+    (side_yz, front_xz, front_bars)
+}
+
+fn collect_section_candidates_for_underlay(
+    ul: &PlanUnderlay,
+    dxf: &LoadedDxfPlan,
+) -> Vec<SectionCandidate> {
+    let mut cands = Vec::new();
+    if !matches!(ul.plane, UnderlayPlane::Side | UnderlayPlane::Front) {
+        return cands;
+    }
+    let scale = 0.5 * (ul.scale_x.abs() + ul.scale_y.abs()).max(1e-6);
+    for ins in &dxf.inserts {
+        if ul.hidden_dxf_layers.iter().any(|h| h == &ins.layer) {
+            continue;
+        }
+        if !point_allowed(ins.geom_center_native, ul.crop, &ul.exclude_crops) {
+            continue;
+        }
+        if is_ignored_layer(&ins.layer) || is_non_fixture_block(&ins.block_name) {
+            continue;
+        }
+        let max_dim_m = ins.size_native[0].max(ins.size_native[1]) * scale;
+        if !(0.08..=2.0).contains(&max_dim_m) {
+            continue;
+        }
+        let w = dxf_point_to_world(ins.geom_center_native, ul);
+        cands.push(SectionCandidate {
+            shared_coord: w[0],
+            z: w[1],
+            layer: ins.layer.clone(),
+            meta: extract_fixture_meta(ins),
+            tilt_deg: extract_section_tilt(ins),
+        });
+    }
+    cands
 }
 
 fn collect_section_candidates(
@@ -1295,34 +1387,11 @@ fn collect_section_candidates(
         let Some(dxf) = rt.dxf_plan_for(&ul.path) else {
             continue;
         };
-        let scale = 0.5 * (ul.scale_x.abs() + ul.scale_y.abs()).max(1e-6);
-        for ins in &dxf.inserts {
-            if ul.hidden_dxf_layers.iter().any(|h| h == &ins.layer) {
-                continue;
-            }
-            if !point_allowed(ins.pos_native, ul.crop, &ul.exclude_crops) {
-                continue;
-            }
-            if is_ignored_layer(&ins.layer) || is_non_fixture_block(&ins.block_name) {
-                continue;
-            }
-            let max_dim_m = ins.size_native[0].max(ins.size_native[1]) * scale;
-            if !(0.08..=2.0).contains(&max_dim_m) {
-                continue;
-            }
-            let w = dxf_point_to_world(ins.pos_native, ul);
-            let cand = SectionCandidate {
-                shared_coord: w[0],
-                z: w[1],
-                layer: ins.layer.clone(),
-                meta: extract_fixture_meta(ins),
-                tilt_deg: extract_section_tilt(ins),
-            };
-            match ul.plane {
-                UnderlayPlane::Side => side_cands.push(cand),
-                UnderlayPlane::Front => front_cands.push(cand),
-                UnderlayPlane::Top => {}
-            }
+        let cands = collect_section_candidates_for_underlay(ul, dxf);
+        match ul.plane {
+            UnderlayPlane::Side => side_cands.extend(cands),
+            UnderlayPlane::Front => front_cands.extend(cands),
+            UnderlayPlane::Top => {}
         }
     }
     (side_cands, front_cands)
@@ -1382,13 +1451,14 @@ pub fn reconstruct_3d_fixtures(
     default_z: f32,
 ) -> Vec<DetectedFixtureGroup> {
     let (side_cands, front_cands) = collect_section_candidates(patch, rt);
-    let (side_pipes, front_pipes) = collect_section_pipe_heights(patch, rt);
+    let (side_pipes, front_pipes, front_bars) = collect_section_pipe_heights(patch, rt);
     reconstruct_3d_with_sections(
         top_candidates,
         &side_cands,
         &front_cands,
         &side_pipes,
         &front_pipes,
+        &front_bars,
         &patch.pipes,
         &patch.catalog,
         tol_m,
@@ -1403,13 +1473,14 @@ fn reconstruct_3d_with_sections(
     front_cands: &[SectionCandidate],
     side_pipe_yz: &[(f32, f32)],
     front_pipe_xz: &[(f32, f32)],
+    front_bars: &[(f32, f32, f32)],
     pipes: &[LightingPipe],
     catalog: &[CatalogEntry],
     tol_m: f32,
     default_z: f32,
 ) -> Vec<DetectedFixtureGroup> {
     let user_mappings = UserCatalogMappings::load_default();
-    let mut by_base_key: BTreeMap<String, Vec<(TopCandidate, DetectedFixture3D)>> = BTreeMap::new();
+    let mut flat_items: Vec<(TopCandidate, DetectedFixture3D)> = Vec::with_capacity(top_candidates.len());
 
     for top in top_candidates {
         let [x, y] = top.world_xy;
@@ -1455,7 +1526,11 @@ fn reconstruct_3d_with_sections(
                     }
                     clusters.push((cz, cs, ctilt));
                 }
-                clusters.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.total_cmp(&b.0)));
+                clusters.sort_by(|a, b| {
+                    b.1.cmp(&a.1)
+                        .then_with(|| (b.0 >= 2.0).cmp(&(a.0 >= 2.0)))
+                        .then_with(|| a.0.total_cmp(&b.0))
+                });
                 let best_score = clusters[0].1;
                 let alts: Vec<f32> = clusters
                     .iter()
@@ -1482,6 +1557,13 @@ fn reconstruct_3d_with_sections(
                 })
             {
                 ((*pz * 100.0).round() / 100.0, ZSource::SectionPipe, vec![(*pz * 100.0).round() / 100.0])
+            } else if let Some((_, _, bz)) = front_bars
+                .iter()
+                .filter(|(x0, x1, _)| x >= *x0 - tol_m && x <= *x1 + tol_m)
+                .min_by(|a, b| (a.2 - default_z).abs().total_cmp(&(b.2 - default_z).abs()))
+            {
+                let z_r = (*bz * 100.0).round() / 100.0;
+                (z_r, ZSource::SectionPipe, vec![z_r])
             } else if let Some((best_p, _)) = pipes
                 .iter()
                 .map(|p| (p, dist_xy_to_pipe([x, y], p)))
@@ -1506,7 +1588,55 @@ fn reconstruct_3d_with_sections(
             z_alternatives,
             selected_z_idx: 0,
         };
+        flat_items.push((top, f3d));
+    }
 
+    // Row/pipe Z propagation: fixtures aligned on the same Y row share the median section Z
+    // when at least half of the row matched the section.
+    let mut row_indices: Vec<usize> = flat_items
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, f))| f.z_source != ZSource::Floor)
+        .map(|(i, _)| i)
+        .collect();
+    row_indices.sort_by(|&a, &b| flat_items[a].1.pos[1].total_cmp(&flat_items[b].1.pos[1]));
+    let mut r_start = 0usize;
+    while r_start < row_indices.len() {
+        let base_y = flat_items[row_indices[r_start]].1.pos[1];
+        let mut r_end = r_start + 1;
+        while r_end < row_indices.len()
+            && (flat_items[row_indices[r_end]].1.pos[1] - base_y).abs() <= 0.25
+        {
+            r_end += 1;
+        }
+        let slice = &row_indices[r_start..r_end];
+        if slice.len() >= 2 {
+            let mut matched_zs: Vec<f32> = slice
+                .iter()
+                .filter_map(|&idx| {
+                    let f = &flat_items[idx].1;
+                    matches!(f.z_source, ZSource::SectionExact | ZSource::SectionPipe)
+                        .then_some(f.pos[2])
+                })
+                .collect();
+            if matched_zs.len() * 2 >= slice.len() && matched_zs.len() < slice.len() {
+                matched_zs.sort_by(|a, b| a.total_cmp(b));
+                let med_z = matched_zs[matched_zs.len() / 2];
+                for &idx in slice {
+                    let f = &mut flat_items[idx].1;
+                    if f.z_source == ZSource::DefaultZ {
+                        f.pos[2] = med_z;
+                        f.z_source = ZSource::SectionPipe;
+                        f.z_alternatives = vec![med_z];
+                    }
+                }
+            }
+        }
+        r_start = r_end;
+    }
+
+    let mut by_base_key: BTreeMap<String, Vec<(TopCandidate, DetectedFixture3D)>> = BTreeMap::new();
+    for (top, f3d) in flat_items {
         by_base_key
             .entry(top.group_key.clone())
             .or_default()
@@ -1623,7 +1753,7 @@ pub fn discover_pipes_3d(
     tol_m: f32,
     default_z: f32,
 ) -> Vec<DetectedPipe3D> {
-    let (side_pipes, _) = collect_section_pipe_heights(patch, rt);
+    let (side_pipes, _, _) = collect_section_pipe_heights(patch, rt);
     let mut rows: Vec<(f32, f32, f32, Option<String>)> = Vec::new(); // (y, x_min, x_max, name)
 
     for ul in &patch.underlays {
@@ -1984,7 +2114,7 @@ pub fn discover_draperies_3d(
     tol_m: f32,
     default_z: f32,
 ) -> Vec<DetectedDrapery3D> {
-    let (side_pipes, _) = collect_section_pipe_heights(patch, rt);
+    let (side_pipes, _, _) = collect_section_pipe_heights(patch, rt);
     let mut out = Vec::new();
     for ul in &patch.underlays {
         if !ul.visible || ul.plane != UnderlayPlane::Top || !is_cad_vector_path(&ul.path) {
@@ -2058,6 +2188,100 @@ pub fn discover_all_top_and_reconstruct(
         )
     };
     (groups, pipes, draperies, summary)
+}
+
+/// Evaluate how well a `Side` or `Front` section underlay aligns with `Top` fixtures,
+/// testing `(Side | Front) × (flip_x: false | true)` to suggest automatic orientation fixes.
+pub fn analyze_section_alignment(
+    patch: &Patch,
+    rt: &UnderlayRuntime,
+    sec_ul: &PlanUnderlay,
+    tol_m: f32,
+    include_all_layers: bool,
+) -> SectionAlignmentReport {
+    let mut top_cands = Vec::new();
+    for ul in &patch.underlays {
+        if ul.visible && ul.plane == UnderlayPlane::Top && is_cad_vector_path(&ul.path) {
+            if let Some(dxf) = rt.dxf_plan_for(&ul.path) {
+                top_cands.extend(
+                    discover_top_inserts(ul, dxf, include_all_layers)
+                        .into_iter()
+                        .filter(|c| !c.meta.is_floor),
+                );
+            }
+        }
+    }
+    let total_top = top_cands.len();
+    let Some(sec_dxf) = rt.dxf_plan_for(&sec_ul.path) else {
+        return SectionAlignmentReport {
+            total_top,
+            ..Default::default()
+        };
+    };
+
+    let eval_ul = |test_ul: &PlanUnderlay| -> (usize, Vec<([f32; 2], bool)>) {
+        let cands = collect_section_candidates_for_underlay(test_ul, sec_dxf);
+        let (pipes, bars) = collect_section_pipes_for_underlay(test_ul, sec_dxf);
+        let mut matched = 0usize;
+        for tc in &top_cands {
+            let coord = match test_ul.plane {
+                UnderlayPlane::Side => tc.world_xy[1],
+                UnderlayPlane::Front => tc.world_xy[0],
+                UnderlayPlane::Top => continue,
+            };
+            let hit = cands.iter().any(|sc| (coord - sc.shared_coord).abs() <= tol_m)
+                || pipes.iter().any(|(pc, _)| (coord - *pc).abs() <= tol_m)
+                || (test_ul.plane == UnderlayPlane::Front
+                    && bars.iter().any(|(x0, x1, _)| coord >= *x0 - tol_m && coord <= *x1 + tol_m));
+            if hit {
+                matched += 1;
+            }
+        }
+        let mut anchors: Vec<([f32; 2], bool)> =
+            cands.iter().map(|c| ([c.shared_coord, c.z], true)).collect();
+        for (pc, pz) in pipes {
+            anchors.push(([pc, pz], false));
+        }
+        (matched, anchors)
+    };
+
+    let (matched_count, section_anchors) = eval_ul(sec_ul);
+    let section_anchor_count = section_anchors.len();
+    let top_coords: Vec<f32> = top_cands
+        .iter()
+        .map(|tc| match sec_ul.plane {
+            UnderlayPlane::Front => tc.world_xy[0],
+            UnderlayPlane::Side | UnderlayPlane::Top => tc.world_xy[1],
+        })
+        .collect();
+
+    let mut best_alt: Option<(UnderlayPlane, bool, usize)> = None;
+    for plane in [UnderlayPlane::Side, UnderlayPlane::Front] {
+        for flip_x in [false, true] {
+            if plane == sec_ul.plane && flip_x == sec_ul.flip_x {
+                continue;
+            }
+            let mut test_ul = sec_ul.clone();
+            test_ul.plane = plane;
+            test_ul.flip_x = flip_x;
+            let (alt_matched, _) = eval_ul(&test_ul);
+            if best_alt.is_none_or(|(_, _, prev)| alt_matched > prev) {
+                best_alt = Some((plane, flip_x, alt_matched));
+            }
+        }
+    }
+    let best_suggestion = best_alt.filter(|&(_, _, alt_matched)| {
+        alt_matched >= matched_count + 2 && alt_matched * 4 >= matched_count * 5
+    });
+
+    SectionAlignmentReport {
+        total_top,
+        matched_count,
+        section_anchor_count,
+        best_suggestion,
+        section_anchors,
+        top_coords,
+    }
 }
 
 /// Rotation-invariant 2D shape descriptor for exploded-geometry matching.
@@ -2303,6 +2527,7 @@ mod tests {
             block_name: block_name.to_string(),
             layer: layer.to_string(),
             pos_native: pos,
+            geom_center_native: pos,
             rotation_deg: rot_deg,
             scale_sign: [1.0, 1.0],
             native_front_deg: 0.0,
@@ -2414,7 +2639,7 @@ mod tests {
                 tilt_deg: None,
             },
         ];
-        let groups = reconstruct_3d_with_sections(top, &side, &[], &[], &[], &[], &[], 0.25, 6.5);
+        let groups = reconstruct_3d_with_sections(top, &side, &[], &[], &[], &[], &[], &[], 0.40, 6.5);
         let f_711 = groups.iter().find(|g| g.display_name == "711sx").unwrap();
         assert_eq!(f_711.fixtures[0].z_source, ZSource::SectionExact);
         assert!((f_711.fixtures[0].pos[2] - 4.5).abs() < 1e-3);
@@ -2474,6 +2699,8 @@ mod tests {
         assert_eq!(parse_elevation_text("COULISSE COUR h= 6.50m"), Some(6.5));
         assert_eq!(parse_elevation_text("COULISSE JARDIN h=3m50"), Some(3.5));
         assert_eq!(parse_elevation_text("Pont 1 +7,25m"), Some(7.25));
+        assert_eq!(parse_elevation_text("éclairage h=6.50m"), Some(6.5));
+        assert_eq!(parse_elevation_text("é"), None);
         assert_eq!(parse_elevation_text("Fauteuils rang 12"), None);
 
         let top = vec![TopCandidate {
@@ -2494,6 +2721,7 @@ mod tests {
             &[],
             &[],
             &[(-2.05, 7.20)],
+            &[],
             &[],
             &[],
             &[],
@@ -2781,6 +3009,7 @@ mod tests {
             &[],
             &[],
             &[],
+            &[],
             &cat,
             0.25,
             6.5,
@@ -2794,6 +3023,7 @@ mod tests {
         // 3. Same block "PC" scaled x1.3 (0.44x0.36 m and 0.62x0.49 m) -> PC 1000W & PC 2000W
         let groups_pc = reconstruct_3d_with_sections(
             vec![mk_cand("PC", [0.44, 0.36]), mk_cand("PC", [0.62, 0.49])],
+            &[],
             &[],
             &[],
             &[],
@@ -2815,6 +3045,7 @@ mod tests {
                 mk_cand("Fresnel", [0.44, 0.35]),
                 mk_cand("Fresnel", [0.58, 0.46]),
             ],
+            &[],
             &[],
             &[],
             &[],
@@ -3106,5 +3337,189 @@ mod tests {
         let cyc = found.iter().find(|d| d.kind == viz_core::DraperyKind::Cyc).expect("cyc");
         assert!(!cyc.pleated);
         assert!((cyc.z_top - 6.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn row_propagation_and_ambiguous_aerial_tiebreak_work() {
+        let mk = |y: f32, x: f32| TopCandidate {
+            group_key: "type:par".into(),
+            display_name: "PAR".into(),
+            block_name: "PAR".into(),
+            layer: "LX".into(),
+            size_m: [0.3, 0.25],
+            sample_attrs: Vec::new(),
+            world_xy: [x, y],
+            yaw_deg: 0.0,
+            mirror_parity: 1.0,
+            meta: FixtureMeta::default(),
+            preview_segments: Vec::new(),
+        };
+        // Row at Y = 2.0: two fixtures, only one matches section directly (at Y=2.0),
+        // the second at Y=2.18 falls inside row clustering (<= 0.25m) and inherits Z=7.5m.
+        // Third fixture at Y = -3.0 has ambiguous candidates at Z=0.5m and Z=6.8m -> prefers >= 2.0m.
+        let top = vec![mk(2.0, -2.0), mk(2.18, 2.0), mk(-3.0, 0.0)];
+        let side = vec![
+            SectionCandidate {
+                shared_coord: -3.0,
+                z: 0.5,
+                layer: "OTHER".into(),
+                meta: FixtureMeta::default(),
+                tilt_deg: None,
+            },
+            SectionCandidate {
+                shared_coord: -3.0,
+                z: 6.8,
+                layer: "OTHER".into(),
+                meta: FixtureMeta::default(),
+                tilt_deg: None,
+            },
+        ];
+        let groups = reconstruct_3d_with_sections(
+            top,
+            &side,
+            &[],
+            &[(2.0, 7.5)],
+            &[],
+            &[],
+            &[],
+            &[],
+            0.10, // tight tol so Y=2.18 misses section directly and relies on row propagation
+            6.5,
+        );
+        let fixtures = &groups[0].fixtures;
+        let row_b = fixtures.iter().find(|f| (f.pos[0] - 2.0).abs() < 1e-3).unwrap();
+        assert_eq!(row_b.z_source, ZSource::SectionPipe);
+        assert!((row_b.pos[2] - 7.5).abs() < 1e-3);
+
+        let amb = fixtures.iter().find(|f| (f.pos[1] - (-3.0)).abs() < 1e-3).unwrap();
+        assert_eq!(amb.z_source, ZSource::SectionAmbiguous);
+        assert!((amb.pos[2] - 6.8).abs() < 1e-3);
+    }
+
+    #[test]
+    fn analyze_section_alignment_suggests_flip_and_plane_fix() {
+        let top_dxf = LoadedDxfPlan {
+            path: "top.dwg".into(),
+            layers: Vec::new(),
+            total_segments: 0,
+            meters_per_unit: 1.0,
+            units_label: "m".into(),
+            span_native: [10.0, 10.0],
+            skipped_entities: Vec::new(),
+            spatial_grid: Arc::new(DxfSpatialGrid::empty()),
+            inserts: vec![
+                make_ins("PAR64", "LX", [-2.0, 3.0], 0.0, 0.0, &[]),
+                make_ins("PAR64", "LX", [2.0, 5.0], 0.0, 0.0, &[]),
+                make_ins("PAR64", "LX", [4.0, -4.0], 0.0, 0.0, &[]),
+            ],
+            texts: Vec::new(),
+            circles: Vec::new(),
+        };
+        // Section drawn as Side with inverted Y (needs flip_x = true)
+        let sec_dxf = LoadedDxfPlan {
+            path: "sec.dwg".into(),
+            layers: Vec::new(),
+            total_segments: 0,
+            meters_per_unit: 1.0,
+            units_label: "m".into(),
+            span_native: [10.0, 10.0],
+            skipped_entities: Vec::new(),
+            spatial_grid: Arc::new(DxfSpatialGrid::empty()),
+            inserts: vec![
+                make_ins("PAR_C", "LX", [-3.0, 6.0], 0.0, 0.0, &[]),
+                make_ins("PAR_C", "LX", [-5.0, 6.0], 0.0, 0.0, &[]),
+                make_ins("PAR_C", "LX", [4.0, 6.0], 0.0, 0.0, &[]),
+            ],
+            texts: Vec::new(),
+            circles: Vec::new(),
+        };
+        let mut rt = UnderlayRuntime::default();
+        rt.dxf_files.insert("top.dwg".into(), Arc::new(top_dxf));
+        rt.dxf_files.insert("sec.dwg".into(), Arc::new(sec_dxf));
+
+        let top_ul = PlanUnderlay {
+            uid: "top".into(),
+            path: "top.dwg".into(),
+            plane: UnderlayPlane::Top,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            visible: true,
+            ..Default::default()
+        };
+        let sec_ul = PlanUnderlay {
+            uid: "sec".into(),
+            path: "sec.dwg".into(),
+            plane: UnderlayPlane::Side,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            flip_x: false,
+            visible: true,
+            ..Default::default()
+        };
+        let mut patch = Patch::default();
+        patch.underlays = vec![top_ul, sec_ul.clone()];
+
+        let rep = analyze_section_alignment(&patch, &rt, &sec_ul, 0.40, false);
+        assert_eq!(rep.total_top, 3);
+        assert_eq!(rep.matched_count, 0);
+        assert_eq!(rep.best_suggestion, Some((UnderlayPlane::Side, true, 3)));
+    }
+
+    #[test]
+    fn real_dwg_xref_and_block_circles_work_in_work_dwg() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../work/dwg");
+
+        let moliere = base.join("theatre_moliere_technique.dwg");
+        if moliere.exists() {
+            let dxf = load_dxf_or_dwg(&moliere).expect("load moliere");
+            // Block-nested pipe circles from dynamic *U... blocks must be extracted
+            assert!(
+                dxf.circles.len() > 20,
+                "expected block-nested circles in Moliere, got {}",
+                dxf.circles.len()
+            );
+        }
+
+        let bbox_of = |dxf: &LoadedDxfPlan, xref: bool| -> (f32, f32, f32, f32) {
+            let mut bb = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+            for l in &dxf.layers {
+                if l.initially_hidden || l.name.starts_with("[XREF] ") != xref {
+                    continue;
+                }
+                for &(a, b) in &l.segments {
+                    bb.0 = bb.0.min(a[0]).min(b[0]);
+                    bb.1 = bb.1.max(a[0]).max(b[0]);
+                    bb.2 = bb.2.min(a[1]).min(b[1]);
+                    bb.3 = bb.3.max(a[1]).max(b[1]);
+                }
+            }
+            bb
+        };
+
+        let creteil = base.join("dwg_L_Apres_midi_d_un_Foehn_Creteil_011226/L_Apres_midi_d_un_Foehn_Créteil_011226.dwg");
+        if creteil.exists() {
+            let dxf = load_dxf_or_dwg(&creteil).expect("load creteil");
+            assert!(
+                dxf.layers.iter().any(|l| l.name.starts_with("[XREF] ")),
+                "expected merged [XREF] layers in Creteil"
+            );
+            let p_bb = bbox_of(&dxf, false);
+            let x_bb = bbox_of(&dxf, true);
+            assert!(x_bb.0 <= p_bb.1 && x_bb.1 >= p_bb.0 && x_bb.2 <= p_bb.3 && x_bb.3 >= p_bb.2,
+                "Creteil XREF bbox {x_bb:?} should overlap parent bbox {p_bb:?}");
+        }
+
+        let cergy = base.join("dwg_Plan_Nocturne_Cergy_051126/Plan_Nocturne_Cergy_051126.dwg");
+        if cergy.exists() {
+            let dxf = load_dxf_or_dwg(&cergy).expect("load cergy");
+            assert!(
+                dxf.layers.iter().any(|l| l.name.starts_with("[XREF] ")),
+                "expected merged [XREF] layers in Cergy"
+            );
+            let p_bb = bbox_of(&dxf, false);
+            let x_bb = bbox_of(&dxf, true);
+            assert!(x_bb.0 <= p_bb.1 && x_bb.1 >= p_bb.0 && x_bb.2 <= p_bb.3 && x_bb.3 >= p_bb.2,
+                "Cergy XREF bbox {x_bb:?} should overlap parent bbox {p_bb:?}");
+        }
     }
 }

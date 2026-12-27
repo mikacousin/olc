@@ -638,20 +638,17 @@ pub fn underlay_quad_local_and_uv(
 /// `[Top-Left, Top-Right, Bottom-Right, Bottom-Left]`, respecting `flip_x` and `crop`.
 pub fn underlay_corners_world(u: &PlanUnderlay, px_w: u32, px_h: u32) -> [[f32; 2]; 4] {
     let (local, _) = underlay_quad_local_and_uv(u, px_w, px_h);
-    let sx = if u.flip_x {
-        -u.scale_x.max(1e-6)
-    } else {
-        u.scale_x.max(1e-6)
-    };
+    let sx = u.scale_x.max(1e-6);
     let sy = u.scale_y.max(1e-6);
+    let flip = if u.flip_x { -1.0 } else { 1.0 };
     let (s, c) = u.rotation_deg.to_radians().sin_cos();
     let mut out = [[0.0f32; 2]; 4];
     for (i, [px, py]) in local.into_iter().enumerate() {
         let lx = px * sx;
         let ly = py * sy;
         out[i] = [
-            u.origin[0] + lx * c - ly * s,
-            u.origin[1] + lx * s + ly * c,
+            u.origin[0] + (lx * c - ly * s) * flip,
+            u.origin[1] + (lx * s + ly * c),
         ];
     }
     out

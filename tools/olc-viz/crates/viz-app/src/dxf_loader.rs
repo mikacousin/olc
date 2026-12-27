@@ -1,9 +1,9 @@
 //! Native pure-Rust DWG & DXF (ASCII and binary) vector floorplan loader
 //! powered by `acadrust` (`R12`–`R2018+`, zero external tools).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use acadrust::{CadDocument, Color, DwgReader, DxfReader, EntityType};
@@ -120,6 +120,9 @@ pub struct DxfBlockInstance {
     pub block_name: String,
     pub layer: String,
     pub pos_native: [f32; 2],
+    /// Bounding-box center of the block's geometry in native coordinates (more reliable than
+    /// `pos_native` for dynamic blocks whose insertion point is anchored away from the symbol).
+    pub geom_center_native: [f32; 2],
     pub rotation_deg: f32,
     pub scale_sign: [f32; 2],
     pub native_front_deg: f32,
@@ -180,40 +183,39 @@ impl LoadedDxfPlan {
 }
 
 /// Transform a centered CAD point `(x, y)` into world coordinates `(X, Y)` in meters.
+/// `flip_x` mirrors horizontally after rotation so flipping a rotated section (`±90°`)
+/// reverses its horizontal axis without inverting vertical `Z`.
 #[inline]
 pub fn dxf_point_to_world(pt: [f32; 2], u: &PlanUnderlay) -> [f32; 2] {
-    let sx = if u.flip_x {
-        -u.scale_x.max(1e-6)
-    } else {
-        u.scale_x.max(1e-6)
-    };
-    let lx = pt[0] * sx;
+    let lx = pt[0] * u.scale_x.max(1e-6);
     let ly = pt[1] * u.scale_y.max(1e-6);
     let (s, c) = u.rotation_deg.to_radians().sin_cos();
+    let flip = if u.flip_x { -1.0 } else { 1.0 };
     [
-        u.origin[0] + lx * c - ly * s,
-        u.origin[1] + lx * s + ly * c,
+        u.origin[0] + (lx * c - ly * s) * flip,
+        u.origin[1] + (lx * s + ly * c),
     ]
 }
 
 /// Inverse transform of `dxf_point_to_world`: 2D world meters -> native DXF/DWG coordinates.
 #[inline]
 pub fn world_to_dxf_point(world: [f32; 2], u: &PlanUnderlay) -> [f32; 2] {
-    let dx = world[0] - u.origin[0];
+    let flip = if u.flip_x { -1.0 } else { 1.0 };
+    let dx = (world[0] - u.origin[0]) * flip;
     let dy = world[1] - u.origin[1];
     let (s, c) = u.rotation_deg.to_radians().sin_cos();
     let rx = dx * c + dy * s;
     let ry = -dx * s + dy * c;
-    let sx = if u.flip_x {
-        -u.scale_x.max(1e-6)
-    } else {
-        u.scale_x.max(1e-6)
-    };
-    [rx / sx, ry / u.scale_y.max(1e-6)]
+    [rx / u.scale_x.max(1e-6), ry / u.scale_y.max(1e-6)]
 }
 
 /// Load a `.dwg` or `.dxf` (ASCII or binary) floorplan natively via `acadrust`.
 pub fn load_dxf_or_dwg(path: &Path) -> Result<LoadedDxfPlan, String> {
+    let mut visited = HashSet::new();
+    load_dxf_or_dwg_with_depth(path, 0, &mut visited)
+}
+
+fn read_cad_document(path: &Path) -> Result<CadDocument, String> {
     if !path.exists() {
         return Err(format!("File not found: {}", path.display()));
     }
@@ -223,21 +225,32 @@ pub fn load_dxf_or_dwg(path: &Path) -> Result<LoadedDxfPlan, String> {
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
 
-    let doc = if ext == "dwg" {
+    if ext == "dwg" {
         let mut reader = DwgReader::from_file(path)
             .map_err(|e| format!("Failed to open DWG: {e}"))?;
         reader
             .read()
-            .map_err(|e| format!("Failed to decode DWG: {e}"))?
+            .map_err(|e| format!("Failed to decode DWG: {e}"))
     } else {
         let reader = DxfReader::from_file(path)
             .map_err(|e| format!("Failed to open DXF: {e}"))?;
         reader
             .read()
-            .map_err(|e| format!("Failed to decode DXF: {e}"))?
-    };
+            .map_err(|e| format!("Failed to decode DXF: {e}"))
+    }
+}
 
-    extract_plan_from_document(&doc, &path.to_string_lossy())
+fn load_dxf_or_dwg_with_depth(
+    path: &Path,
+    depth: u8,
+    visited: &mut HashSet<PathBuf>,
+) -> Result<LoadedDxfPlan, String> {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        visited.insert(canon);
+    }
+    let doc = read_cad_document(path)?;
+    let raw = extract_raw_from_document(&doc, Some(path), depth, visited)?;
+    finalize_raw_plan(raw, &path.to_string_lossy())
 }
 
 fn color_to_rgb(color: Color) -> Option<[u8; 3]> {
@@ -259,11 +272,65 @@ fn insunits_to_meters(code: i16) -> Option<(f32, &'static str)> {
     }
 }
 
+struct RawCadData {
+    by_layer: HashMap<String, Vec<Seg2D>>,
+    layer_colors: HashMap<String, Option<[u8; 3]>>,
+    layer_flags: HashMap<String, (bool, bool)>,
+    skipped_counts: HashMap<&'static str, usize>,
+    inserts: Vec<DxfBlockInstance>,
+    texts: Vec<DxfTextLabel>,
+    circles: Vec<DxfCircle>,
+    meters_per_unit: f32,
+    units_label: String,
+}
+
+fn resolve_xref_path(parent_file: &Path, raw_xref: &str) -> Option<PathBuf> {
+    let base_dir = parent_file.parent()?;
+    let norm = raw_xref.trim().replace('\\', "/");
+    let trimmed = norm.strip_prefix("./").unwrap_or(&norm);
+    let direct = base_dir.join(trimmed);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let rel_path = Path::new(trimmed);
+    let file_name = rel_path.file_name()?.to_string_lossy();
+    let sub_dir = rel_path
+        .parent()
+        .map(|p| base_dir.join(p))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| base_dir.to_path_buf());
+    if let Ok(entries) = std::fs::read_dir(&sub_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                if let Some(n) = p.file_name().and_then(|s| s.to_str()) {
+                    if n.eq_ignore_ascii_case(&file_name) {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Extract centered 2D vector layers from a decoded `acadrust::CadDocument`.
+#[cfg(test)]
 pub fn extract_plan_from_document(
     doc: &CadDocument,
     path_label: &str,
 ) -> Result<LoadedDxfPlan, String> {
+    let mut visited = HashSet::new();
+    let raw = extract_raw_from_document(doc, None, 0, &mut visited)?;
+    finalize_raw_plan(raw, path_label)
+}
+
+fn extract_raw_from_document(
+    doc: &CadDocument,
+    source_path: Option<&Path>,
+    depth: u8,
+    visited: &mut HashSet<PathBuf>,
+) -> Result<RawCadData, String> {
     let mut layer_colors: HashMap<String, Option<[u8; 3]>> = HashMap::new();
     let mut layer_flags: HashMap<String, (bool, bool)> = HashMap::new();
     for layer in doc.layers.iter() {
@@ -274,11 +341,25 @@ pub fn extract_plan_from_document(
         );
     }
 
+    let mut xref_blocks: HashMap<String, (String, [f64; 2])> = HashMap::new();
+    for blk in doc.block_records.iter() {
+        if !blk.xref_path.trim().is_empty() {
+            xref_blocks.insert(
+                blk.name.clone(),
+                (
+                    blk.xref_path.clone(),
+                    [blk.base_point.x, blk.base_point.y],
+                ),
+            );
+        }
+    }
+
     let mut by_layer: HashMap<String, Vec<Seg2D>> = HashMap::new();
     let mut skipped_counts: HashMap<&'static str, usize> = HashMap::new();
     let mut inserts: Vec<DxfBlockInstance> = Vec::new();
     let mut texts: Vec<DxfTextLabel> = Vec::new();
     let mut circles: Vec<DxfCircle> = Vec::new();
+    let mut pending_xrefs: Vec<(acadrust::entities::Insert, String, [f64; 2])> = Vec::new();
     let identity = |p: [f64; 2]| p;
     for ent in doc.model_space_entities() {
         match ent {
@@ -312,7 +393,18 @@ pub fn extract_plan_from_document(
                 }
             }
             EntityType::Insert(ins) => {
-                collect_root_insert(doc, ins, &mut by_layer, &mut skipped_counts, &mut inserts);
+                if let Some((xpath, base)) = xref_blocks.get(&ins.block_name) {
+                    pending_xrefs.push((ins.clone(), xpath.clone(), *base));
+                    continue;
+                }
+                collect_root_insert(
+                    doc,
+                    ins,
+                    &mut by_layer,
+                    &mut skipped_counts,
+                    &mut inserts,
+                    &mut circles,
+                );
                 continue;
             }
             _ => {}
@@ -325,8 +417,145 @@ pub fn extract_plan_from_document(
             0,
             &mut by_layer,
             &mut skipped_counts,
+            None,
         );
     }
+
+    // Determine parent's own units before merging external XREFs.
+    let (mut p_min_x, mut p_max_x, mut p_min_y, mut p_max_y) =
+        (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+    for segs in by_layer.values() {
+        for &(a, b) in segs {
+            if a[0].is_finite() && a[1].is_finite() && b[0].is_finite() && b[1].is_finite() {
+                p_min_x = p_min_x.min(a[0]).min(b[0]);
+                p_max_x = p_max_x.max(a[0]).max(b[0]);
+                p_min_y = p_min_y.min(a[1]).min(b[1]);
+                p_max_y = p_max_y.max(a[1]).max(b[1]);
+            }
+        }
+    }
+    let own_span = (p_max_x - p_min_x).max(p_max_y - p_min_y).max(1.0);
+    let (meters_per_unit, units_label) = match insunits_to_meters(doc.header.insertion_units) {
+        Some((m, lbl)) => (m, lbl.to_string()),
+        None => {
+            if own_span > 5000.0 {
+                (0.001, "mm?".to_string())
+            } else if own_span > 500.0 {
+                (0.01, "cm?".to_string())
+            } else {
+                (1.0, "m?".to_string())
+            }
+        }
+    };
+
+    if depth < 2 {
+        if let Some(parent_path) = source_path {
+            for (ins, raw_xpath, base) in pending_xrefs {
+                let Some(resolved) = resolve_xref_path(parent_path, &raw_xpath) else {
+                    continue;
+                };
+                let canon = std::fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
+                if !visited.insert(canon.clone()) {
+                    continue;
+                }
+                let Ok(xref_doc) = read_cad_document(&resolved) else {
+                    continue;
+                };
+                let xref_raw =
+                    extract_raw_from_document(&xref_doc, Some(&resolved), depth + 1, visited);
+                visited.remove(&canon);
+                let Ok(xref_raw) = xref_raw else {
+                    continue;
+                };
+                // AutoCAD already encodes the unit conversion in the XREF INSERT scale.
+                let sx = ins.x_scale();
+                let sy = ins.y_scale();
+                let (sin_r, cos_r) = ins.rotation.sin_cos();
+                let px = ins.insert_point.x;
+                let py = ins.insert_point.y;
+                let xform_pt = |pt: [f32; 2]| -> [f32; 2] {
+                    let lx = (pt[0] as f64 - base[0]) * sx;
+                    let ly = (pt[1] as f64 - base[1]) * sy;
+                    [
+                        (lx * cos_r - ly * sin_r + px) as f32,
+                        (lx * sin_r + ly * cos_r + py) as f32,
+                    ]
+                };
+                let rad_scale = (0.5 * (sx.abs() + sy.abs())) as f32;
+                let parent_ins_hidden = layer_flags
+                    .get(&ins.common.layer)
+                    .copied()
+                    .map(|(h, _)| h)
+                    .unwrap_or(false);
+
+                for (x_lname, segs) in xref_raw.by_layer {
+                    let prefixed = format!("[XREF] {}|{x_lname}", ins.block_name);
+                    let col = xref_raw.layer_colors.get(&x_lname).copied().flatten();
+                    let (xh, xl) = xref_raw.layer_flags.get(&x_lname).copied().unwrap_or((false, false));
+                    layer_colors.entry(prefixed.clone()).or_insert(col);
+                    layer_flags
+                        .entry(prefixed.clone())
+                        .or_insert((xh || parent_ins_hidden, xl));
+                    let entry = by_layer.entry(prefixed).or_default();
+                    for (a, b) in segs {
+                        entry.push((xform_pt(a), xform_pt(b)));
+                    }
+                }
+                for mut xins in xref_raw.inserts {
+                    xins.layer = format!("[XREF] {}|{}", ins.block_name, xins.layer);
+                    xins.pos_native = xform_pt(xins.pos_native);
+                    xins.geom_center_native = xform_pt(xins.geom_center_native);
+                    xins.size_native = [
+                        xins.size_native[0] * rad_scale,
+                        xins.size_native[1] * rad_scale,
+                    ];
+                    xins.preview_segments = xins
+                        .preview_segments
+                        .into_iter()
+                        .map(|(a, b)| (xform_pt(a), xform_pt(b)))
+                        .collect();
+                    inserts.push(xins);
+                }
+                for mut xtxt in xref_raw.texts {
+                    xtxt.layer = format!("[XREF] {}|{}", ins.block_name, xtxt.layer);
+                    xtxt.pos_native = xform_pt(xtxt.pos_native);
+                    texts.push(xtxt);
+                }
+                for mut xcirc in xref_raw.circles {
+                    xcirc.layer = format!("[XREF] {}|{}", ins.block_name, xcirc.layer);
+                    xcirc.center_native = xform_pt(xcirc.center_native);
+                    xcirc.radius_native *= rad_scale;
+                    circles.push(xcirc);
+                }
+            }
+        }
+    }
+
+    Ok(RawCadData {
+        by_layer,
+        layer_colors,
+        layer_flags,
+        skipped_counts,
+        inserts,
+        texts,
+        circles,
+        meters_per_unit,
+        units_label,
+    })
+}
+
+fn finalize_raw_plan(raw: RawCadData, path_label: &str) -> Result<LoadedDxfPlan, String> {
+    let RawCadData {
+        mut by_layer,
+        layer_colors,
+        layer_flags,
+        skipped_counts,
+        mut inserts,
+        mut texts,
+        mut circles,
+        meters_per_unit,
+        units_label,
+    } = raw;
 
     // Compute bounding box over finite segments (prefer visible layers so distant frozen
     // site/construction layers do not skew centering or unit heuristics).
@@ -364,20 +593,6 @@ pub fn extract_plan_from_document(
     let span_x = (max_x - min_x).max(1e-3);
     let span_y = (max_y - min_y).max(1e-3);
 
-    let (meters_per_unit, units_label) = match insunits_to_meters(doc.header.insertion_units) {
-        Some((m, lbl)) => (m, lbl.to_string()),
-        None => {
-            let max_span = span_x.max(span_y);
-            if max_span > 5000.0 {
-                (0.001, "mm?".to_string())
-            } else if max_span > 500.0 {
-                (0.01, "cm?".to_string())
-            } else {
-                (1.0, "m?".to_string())
-            }
-        }
-    };
-
     let mut layers: Vec<DxfLayerGroup> = by_layer
         .into_iter()
         .filter(|(_, segs)| !segs.is_empty())
@@ -412,6 +627,8 @@ pub fn extract_plan_from_document(
     for ins in &mut inserts {
         ins.pos_native[0] -= cx;
         ins.pos_native[1] -= cy;
+        ins.geom_center_native[0] -= cx;
+        ins.geom_center_native[1] -= cy;
     }
     for txt in &mut texts {
         txt.pos_native[0] -= cx;
@@ -483,6 +700,7 @@ fn collect_root_insert(
     out: &mut HashMap<String, Vec<Seg2D>>,
     skipped: &mut HashMap<&'static str, usize>,
     inserts: &mut Vec<DxfBlockInstance>,
+    circles: &mut Vec<DxfCircle>,
 ) {
     let Some(block_rec) = doc.block_records.get(&ins.block_name) else {
         return;
@@ -527,18 +745,30 @@ fn collect_root_insert(
                     1,
                     &mut local_by_layer,
                     skipped,
+                    Some(circles),
                 );
             }
             let mut block_segs: Vec<Seg2D> = Vec::new();
+            let (mut bx0, mut bx1, mut by0, mut by1) =
+                (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
             for (lname, segs) in local_by_layer {
                 for &(a, b) in &segs {
                     if a[0].is_finite() && a[1].is_finite() && b[0].is_finite() && b[1].is_finite() {
+                        bx0 = bx0.min(a[0]).min(b[0]);
+                        bx1 = bx1.max(a[0]).max(b[0]);
+                        by0 = by0.min(a[1]).min(b[1]);
+                        by1 = by1.max(a[1]).max(b[1]);
                         block_segs.push((a, b));
                     }
                 }
                 out.entry(lname).or_default().extend(segs);
             }
             if px.is_finite() && py.is_finite() {
+                let geom_center_native = if !block_segs.is_empty() && bx0.is_finite() {
+                    [0.5 * (bx0 + bx1), 0.5 * (by0 + by1)]
+                } else {
+                    [px as f32, py as f32]
+                };
                 let (principal_axis_deg, size_native, preview_segments) =
                     compute_pca_and_obb(&block_segs);
                 let local_segs: Vec<Seg2D> = if sx.abs() > 1e-6 && sy.abs() > 1e-6 {
@@ -561,6 +791,7 @@ fn collect_root_insert(
                     block_name: ins.block_name.clone(),
                     layer: eff_parent.to_string(),
                     pos_native: [px as f32, py as f32],
+                    geom_center_native,
                     rotation_deg: ins.rotation.to_degrees() as f32,
                     scale_sign: [if sx < 0.0 { -1.0 } else { 1.0 }, if sy < 0.0 { -1.0 } else { 1.0 }],
                     native_front_deg,
@@ -829,6 +1060,7 @@ fn emit_entity(
     depth: u8,
     out: &mut HashMap<String, Vec<Seg2D>>,
     skipped: &mut HashMap<&'static str, usize>,
+    mut circles: Option<&mut Vec<DxfCircle>>,
 ) {
     if depth > 6 {
         return;
@@ -883,6 +1115,20 @@ fn emit_entity(
         EntityType::Circle(c) => {
             if c.radius > 1e-6 {
                 let layer = resolve_layer(&c.common.layer, parent_layer);
+                if depth > 0 {
+                    if let Some(circs) = circles.as_deref_mut() {
+                        let p0 = xform([c.center.x, c.center.y]);
+                        let p1 = xform([c.center.x + c.radius, c.center.y]);
+                        let r_world = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
+                        if p0[0].is_finite() && p0[1].is_finite() && r_world.is_finite() && r_world > 1e-6 {
+                            circs.push(DxfCircle {
+                                center_native: [p0[0] as f32, p0[1] as f32],
+                                radius_native: r_world as f32,
+                                layer: layer.to_string(),
+                            });
+                        }
+                    }
+                }
                 emit_arc(
                     layer,
                     [c.center.x, c.center.y],
@@ -1019,6 +1265,7 @@ fn emit_entity(
                             depth + 1,
                             out,
                             skipped,
+                            circles.as_deref_mut(),
                         );
                     }
                 }
@@ -1397,5 +1644,64 @@ mod tests {
             ([-0.10, -0.25], [-0.16, 0.25]),
         ];
         assert!((detect_local_front_deg(&pc_ny).abs() - 180.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn post_rotation_flip_x_roundtrips_at_90_deg() {
+        let ul = PlanUnderlay {
+            origin: [1.0, 2.0],
+            scale_x: 0.5,
+            scale_y: 0.25,
+            rotation_deg: 90.0,
+            flip_x: true,
+            ..Default::default()
+        };
+        // +X_dxf = (4, 0) -> lx = 2 -> rot +90° -> (0, 2) -> flip_x -> (0, 2) -> + origin -> (1, 4) (+Z!)
+        let w_x = dxf_point_to_world([4.0, 0.0], &ul);
+        assert!((w_x[0] - 1.0).abs() < 1e-4 && (w_x[1] - 4.0).abs() < 1e-4);
+        // +Y_dxf = (0, 8) -> ly = 2 -> rot +90° -> (-2, 0) -> flip_x -> (+2, 0) -> + origin -> (3, 2) (+Y_side!)
+        let w_y = dxf_point_to_world([0.0, 8.0], &ul);
+        assert!((w_y[0] - 3.0).abs() < 1e-4 && (w_y[1] - 2.0).abs() < 1e-4);
+
+        let rt = world_to_dxf_point([3.5, 4.5], &ul);
+        let back = dxf_point_to_world(rt, &ul);
+        assert!((back[0] - 3.5).abs() < 1e-4 && (back[1] - 4.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn block_nested_circles_and_geom_center_are_extracted() {
+        use acadrust::entities::Insert;
+        use acadrust::tables::BlockRecord;
+        use acadrust::types::Vector3;
+
+        let mut doc = CadDocument::new();
+        doc.header.insertion_units = 6;
+        let _ = doc.layers.add(Layer::new("RIG"));
+
+        let mut blk = BlockRecord::new("PIPE_BLK");
+        let mut circ = Circle::new();
+        circ.center = Vector3::new(0.0, 6.5, 0.0);
+        circ.radius = 0.025;
+        circ.common.layer = "RIG".into();
+        let h = doc.add_entity(EntityType::Circle(circ)).expect("circle");
+        if let Some(ms) = doc.block_records.get_mut("*Model_Space") {
+            ms.entity_handles.retain(|x| *x != h);
+        }
+        blk.entity_handles.push(h);
+        let _ = doc.block_records.add(blk);
+
+        let mut ins = Insert::new("PIPE_BLK", Vector3::new(0.0, 0.0, 0.0));
+        ins.common.layer = "RIG".into();
+        doc.add_entity(EntityType::Insert(ins)).expect("insert");
+
+        let plan = extract_plan_from_document(&doc, "blk_circle.dwg").expect("extract");
+        assert_eq!(plan.circles.len(), 1);
+        assert!((plan.circles[0].radius_native - 0.025).abs() < 1e-4);
+        assert_eq!(plan.inserts.len(), 1);
+        // Insertion point is at (0, 0), whereas geometry center is at (0, 6.5) before centering
+        assert!(
+            (plan.inserts[0].geom_center_native[1] - plan.inserts[0].pos_native[1] - 6.5).abs()
+                < 1e-2
+        );
     }
 }

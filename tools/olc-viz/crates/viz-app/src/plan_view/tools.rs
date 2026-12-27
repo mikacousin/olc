@@ -28,6 +28,7 @@ pub fn show_plan_2d(
     dwg_preview: &[crate::dwg_detect::DetectedFixture3D],
     dwg_pipes_preview: &[crate::dwg_detect::DetectedPipe3D],
     dwg_draperies_preview: &[crate::dwg_detect::DetectedDrapery3D],
+    dwg_section_overlay: Option<&crate::dwg_detect::SectionAlignmentReport>,
     selected_fixtures: &mut Vec<String>,
     fit_requested: &mut bool,
 ) -> Option<PlanAction> {
@@ -2077,6 +2078,7 @@ pub fn show_plan_2d(
         dwg_preview,
         dwg_pipes_preview,
         dwg_draperies_preview,
+        dwg_section_overlay,
         selected_fixtures,
         proj,
         proj_str,
