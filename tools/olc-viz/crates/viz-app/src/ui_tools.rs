@@ -206,7 +206,7 @@ impl VizApp {
 
             // ── BASIC PALETTE (always visible) ───────────────────────────────
             ui.label(
-                egui::RichText::new("BASIC")
+                egui::RichText::new(crate::tr("BASIC"))
                     .size(8.0)
                     .strong()
                     .color(ui.visuals().weak_text_color()),
@@ -741,7 +741,7 @@ impl VizApp {
                     let active = self.plan_state.setting_user_origin;
                     if ui
                         .selectable_label(active, "Set Origin (0,0) by click")
-                        .on_hover_text("Click any point on the Plan (OSnap active) to set (0, 0)")
+                        .on_hover_text(crate::tr("Click any point on the Plan (OSnap active) to set (0, 0)"))
                         .clicked()
                     {
                         self.plan_settings.projection = PlanProjection::Top;
@@ -751,14 +751,14 @@ impl VizApp {
                     }
                     ui.separator();
                     let hd = patch.stage.depth * 0.5;
-                    if ui.button("Center (0, 0)").clicked() {
+                    if ui.button(crate::tr("Center (0, 0)")).clicked() {
                         self.plan_state.setting_user_origin = false;
                         self.set_user_origin([0.0, 0.0], true);
                         ui.close();
                     }
                     if ui
                         .button(format!("Downstage Center (0, {:-.2})", -hd))
-                        .on_hover_text("Stage front edge center (nez de scène)")
+                        .on_hover_text(crate::tr("Stage front edge center (nez de scène)"))
                         .clicked()
                     {
                         self.plan_state.setting_user_origin = false;
@@ -767,7 +767,7 @@ impl VizApp {
                     }
                     if ui
                         .button(format!("Upstage Center (0, {:+.2})", hd))
-                        .on_hover_text("Stage back edge center (lointain)")
+                        .on_hover_text(crate::tr("Stage back edge center (lointain)"))
                         .clicked()
                     {
                         self.plan_state.setting_user_origin = false;
@@ -821,7 +821,7 @@ impl VizApp {
             let scale_den = approx_scale_denominator(self.active_plan_camera().pixels_per_meter);
             if ui
                 .small_button(format!("~1:{scale_den}"))
-                .on_hover_text("Approximate scale · Click to Fit scene")
+                .on_hover_text(crate::tr("Approximate scale · Click to Fit scene"))
                 .clicked()
             {
                 self.request_plan_fit_active();
@@ -829,7 +829,7 @@ impl VizApp {
             ui.separator();
 
             // Compact Snap selector
-            ui.label(egui::RichText::new("Snap:").small().weak());
+            ui.label(egui::RichText::new(crate::tr("Snap:")).small().weak());
             for step in [SnapStep::Off, SnapStep::Q25, SnapStep::Half, SnapStep::One] {
                 ui.selectable_value(&mut self.plan_settings.snap, step, step.label());
             }
@@ -843,15 +843,15 @@ impl VizApp {
             };
             if ui
                 .selectable_label(osnap_on, egui::RichText::new(osnap_lbl).small())
-                .on_hover_text("Object snaps on DXF/DWG underlay (END/MID/NEAR) · Hold Alt to bypass")
+                .on_hover_text(crate::tr("Object snaps on DXF/DWG underlay (END/MID/NEAR) · Hold Alt to bypass"))
                 .clicked()
             {
                 self.plan_settings.osnap.enabled = !self.plan_settings.osnap.enabled;
             }
             ui.menu_button(egui::RichText::new("▾").small(), |ui| {
-                ui.checkbox(&mut self.plan_settings.osnap.endpoint, "Endpoint (END)");
-                ui.checkbox(&mut self.plan_settings.osnap.midpoint, "Midpoint (MID)");
-                ui.checkbox(&mut self.plan_settings.osnap.nearest, "Nearest (NEAR)");
+                ui.checkbox(&mut self.plan_settings.osnap.endpoint, crate::tr("Endpoint (END)"));
+                ui.checkbox(&mut self.plan_settings.osnap.midpoint, crate::tr("Midpoint (MID)"));
+                ui.checkbox(&mut self.plan_settings.osnap.nearest, crate::tr("Nearest (NEAR)"));
             });
 
             // Full-canvas crosshair toggle
@@ -860,7 +860,7 @@ impl VizApp {
                     self.plan_settings.show_crosshair,
                     egui::RichText::new("+").small().strong(),
                 )
-                .on_hover_text("Toggle full-canvas CAD crosshair")
+                .on_hover_text(crate::tr("Toggle full-canvas CAD crosshair"))
                 .clicked()
             {
                 self.plan_settings.show_crosshair = !self.plan_settings.show_crosshair;

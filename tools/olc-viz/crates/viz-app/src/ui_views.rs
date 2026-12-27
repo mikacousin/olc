@@ -1262,25 +1262,25 @@ impl VizApp {
                     ui_widgets::hud_pill_frame().show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
-                            if ui.small_button("Iso").clicked() {
+                            if ui.small_button(crate::tr("Iso")).clicked() {
                                 self.camera_transition = None;
                                 self.camera = OrbitCamera::iso();
                             }
-                            if ui.small_button("Front").clicked() {
+                            if ui.small_button(crate::tr("Front")).clicked() {
                                 self.camera_transition = None;
                                 self.camera = OrbitCamera::front();
                             }
-                            if ui.small_button("Top").clicked() {
+                            if ui.small_button(crate::tr("Top")).clicked() {
                                 self.camera_transition = None;
                                 self.camera = OrbitCamera::top();
                             }
-                            if ui.small_button("Side").clicked() {
+                            if ui.small_button(crate::tr("Side")).clicked() {
                                 self.camera_transition = None;
                                 self.camera = OrbitCamera::side();
                             }
                             ui.separator();
-                            ui.toggle_value(&mut self.focus_mode, "Focus 3D")
-                                .on_hover_text("Click/drag on stage to aim selected fixture(s)");
+                            ui.toggle_value(&mut self.focus_mode, crate::tr("Focus 3D"))
+                                .on_hover_text(crate::tr("Click/drag on stage to aim selected fixture(s)"));
                         });
                     });
                 });
@@ -1310,7 +1310,7 @@ impl VizApp {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(format!("{count} fixtures not placed in 3D"));
-                            if ui.small_button("Auto-layout Grid").clicked() {
+                            if ui.small_button(crate::tr("Auto-layout Grid")).clicked() {
                                 self.auto_layout_unplaced_fixtures(patch, &[]);
                             }
                         });
@@ -2469,7 +2469,7 @@ impl VizApp {
                             );
                             if ui
                                 .small_button("Fit")
-                                .on_hover_text("Frame stage and fixtures in this view")
+                                .on_hover_text(crate::tr("Frame stage and fixtures in this view"))
                                 .clicked()
                             {
                                 self.plan_fit_requested[cam_idx] = true;
@@ -2506,7 +2506,7 @@ impl VizApp {
                             ui.separator();
                             if ui
                                 .small_button("Fit")
-                                .on_hover_text("Frame stage and all fixtures in view")
+                                .on_hover_text(crate::tr("Frame stage and all fixtures in view"))
                                 .clicked()
                             {
                                 self.request_plan_fit_active();
@@ -2519,7 +2519,7 @@ impl VizApp {
                             };
                             if ui
                                 .small_button(theme_lbl)
-                                .on_hover_text("Toggle Paper / Dark drafting theme")
+                                .on_hover_text(crate::tr("Toggle Paper / Dark drafting theme"))
                                 .clicked()
                             {
                                 self.plan_settings.paper_theme = !self.plan_settings.paper_theme;
@@ -2554,12 +2554,12 @@ impl VizApp {
                             ui.separator();
                             if ui
                                 .small_button("Focus (F)")
-                                .on_hover_text("Switch to Focus tool for selected fixtures")
+                                .on_hover_text(crate::tr("Switch to Focus tool for selected fixtures"))
                                 .clicked()
                             {
                                 self.select_plan_tool(PlanTool::Focus);
                             }
-                            if ui.small_button("Fit").clicked() {
+                            if ui.small_button(crate::tr("Fit")).clicked() {
                                 if compact_hud {
                                     self.request_plan_fit_all();
                                 } else {
@@ -2568,14 +2568,14 @@ impl VizApp {
                             }
                             if ui
                                 .small_button("Gel…")
-                                .on_hover_text("Open Gel Swatchbook for selection")
+                                .on_hover_text(crate::tr("Open Gel Swatchbook for selection"))
                                 .clicked()
                             {
                                 self.gel_picker_open = true;
                             }
                             if ui
                                 .small_button("Clear")
-                                .on_hover_text("Clear selection (Esc)")
+                                .on_hover_text(crate::tr("Clear selection (Esc)"))
                                 .clicked()
                             {
                                 self.selected_fixtures.clear();
@@ -2606,7 +2606,7 @@ impl VizApp {
 
     pub(crate) fn levels(&self, ui: &mut egui::Ui) {
         let Some(frame) = self.source.universe(self.selected_universe) else {
-            ui.label("Waiting for data…");
+            ui.label(crate::tr("Waiting for data…"));
             return;
         };
         let avail = ui.available_width();

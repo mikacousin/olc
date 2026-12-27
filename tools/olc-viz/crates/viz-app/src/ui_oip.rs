@@ -7,11 +7,11 @@ impl VizApp {
         let patch = self.source.patch();
         ui.set_max_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.strong("Object Info");
+            ui.strong(crate::tr("Object Info"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .small_button("×")
-                    .on_hover_text("Hide Object Info Palette")
+                    .on_hover_text(crate::tr("Hide Object Info Palette"))
                     .clicked()
                 {
                     self.show_oip_panel = false;
@@ -36,7 +36,7 @@ impl VizApp {
         {
             ui.add_space(6.0);
             ui.label(
-                egui::RichText::new("No selection")
+                egui::RichText::new(crate::tr("No selection"))
                     .italics()
                     .weak(),
             );
@@ -52,7 +52,7 @@ impl VizApp {
             );
             ui.add_space(4.0);
             ui.label(
-                egui::RichText::new("Click a fixture, pipe, drapery or focus point to inspect.")
+                egui::RichText::new(crate::tr("Click a fixture, pipe, drapery or focus point to inspect."))
                     .small()
                     .weak(),
             );
@@ -88,14 +88,14 @@ impl VizApp {
                     ui_widgets::inspector_section(
                         ui,
                         "oip_ann_props",
-                        "Properties",
+                        crate::tr("Properties"),
                         true,
                         |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Text:");
+                        ui.label(crate::tr("Text:"));
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut self.ann_text_buf)
-                                .hint_text("(auto)")
+                                .hint_text(crate::tr("(auto)"))
                                 .desired_width(145.0),
                         );
                         if r.lost_focus()
@@ -108,7 +108,7 @@ impl VizApp {
                     });
                     if ann.kind.uses_offset() {
                         ui.horizontal(|ui| {
-                            ui.label("Offset:");
+                            ui.label(crate::tr("Offset:"));
                             let ro = ui.add(
                                 egui::DragValue::new(&mut offset)
                                     .speed(0.05)
@@ -122,7 +122,7 @@ impl VizApp {
                             if ro.drag_stopped() || ro.lost_focus() {
                                 commit = true;
                             }
-                            if ui.small_button("Flip").clicked() {
+                            if ui.small_button(crate::tr("Flip")).clicked() {
                                 offset = -offset;
                                 changed = true;
                                 commit = true;
@@ -130,14 +130,14 @@ impl VizApp {
                         });
                     }
                     if ann.kind == viz_core::AnnotationKind::DimRadial
-                        && ui.checkbox(&mut diameter, "Ø Diameter").changed()
+                        && ui.checkbox(&mut diameter, crate::tr("Ø Diameter")).changed()
                     {
                         changed = true;
                         commit = true;
                     }
                     if ann.kind == viz_core::AnnotationKind::DimElevation {
                         ui.horizontal(|ui| {
-                            ui.label("Elev Z:");
+                            ui.label(crate::tr("Elev Z:"));
                             let rz = ui.add(
                                 egui::DragValue::new(&mut elev_z)
                                     .speed(0.1)
@@ -154,10 +154,10 @@ impl VizApp {
                         });
                     }
                     ui.horizontal(|ui| {
-                        ui.label("Color:");
+                        ui.label(crate::tr("Color:"));
                         let rc = ui.add(
                             egui::TextEdit::singleline(&mut self.ann_color_buf)
-                                .hint_text("(auto)")
+                                .hint_text(crate::tr("(auto)"))
                                 .desired_width(82.0),
                         );
                         if rc.lost_focus() && self.ann_color_buf.trim() != ann.color {
@@ -173,7 +173,7 @@ impl VizApp {
                         .map(|l| l.name.as_str())
                         .unwrap_or(cur_layer);
                     ui.horizontal(|ui| {
-                        ui.label("Layer:");
+                        ui.label(crate::tr("Layer:"));
                         egui::ComboBox::from_id_salt("oip_ann_layer")
                             .selected_text(cur_layer_name)
                             .width(145.0)
@@ -227,7 +227,7 @@ impl VizApp {
                         );
                     }
                     ui.add_space(6.0);
-                    if ui.button("Delete Annotation").clicked() {
+                    if ui.button(crate::tr("Delete Annotation")).clicked() {
                         let uid = ann.uid.clone();
                         self.source.apply_annotation_delete_local(&uid);
                         self.source
@@ -270,11 +270,11 @@ impl VizApp {
                     ui_widgets::inspector_section(
                         ui,
                         "oip_fp_props",
-                        "Properties",
+                        crate::tr("Properties"),
                         true,
                         |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Name:");
+                        ui.label(crate::tr("Name:"));
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut self.fp_name_buf)
                                 .desired_width(140.0),
@@ -329,19 +329,19 @@ impl VizApp {
                         if rz.drag_stopped() || rz.lost_focus() {
                             commit = true;
                         }
-                        if ui.small_button("Floor").clicked() {
+                        if ui.small_button(crate::tr("Floor")).clicked() {
                             z = 0.0;
                             changed = true;
                             commit = true;
                         }
-                        if ui.small_button("Face").clicked() {
+                        if ui.small_button(crate::tr("Face")).clicked() {
                             z = 1.6;
                             changed = true;
                             commit = true;
                         }
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Radius:");
+                        ui.label(crate::tr("Radius:"));
                         let rr = ui.add(
                             egui::DragValue::new(&mut radius)
                                 .speed(0.02)
@@ -357,7 +357,7 @@ impl VizApp {
                         }
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Color:");
+                        ui.label(crate::tr("Color:"));
                         let rc = ui.add(
                             egui::TextEdit::singleline(&mut self.fp_color_buf)
                                 .desired_width(82.0),
@@ -375,7 +375,7 @@ impl VizApp {
                         .map(|l| l.name.as_str())
                         .unwrap_or(cur_layer);
                     ui.horizontal(|ui| {
-                        ui.label("Layer:");
+                        ui.label(crate::tr("Layer:"));
                         egui::ComboBox::from_id_salt("oip_fp_layer")
                             .selected_text(cur_layer_name)
                             .width(145.0)
@@ -439,7 +439,7 @@ impl VizApp {
                     ui.horizontal(|ui| {
                         ui.label(format!("Linked: {} fixtures", linked_ids.len()));
                         if !linked_ids.is_empty()
-                            && ui.small_button("Select Linked").clicked()
+                            && ui.small_button(crate::tr("Select Linked")).clicked()
                         {
                             self.selected_focus_point_uid = None;
                             self.fp_synced_uid = None;
@@ -448,7 +448,7 @@ impl VizApp {
                         }
                     });
                     ui.add_space(4.0);
-                    if ui.button("Delete Focus Point").clicked() {
+                    if ui.button(crate::tr("Delete Focus Point")).clicked() {
                         let uid = fp.uid.clone();
                         self.source.apply_focus_point_delete_local(&uid);
                         self.source
@@ -491,14 +491,14 @@ impl VizApp {
                     ui_widgets::inspector_section(
                         ui,
                         "oip_pipe_props",
-                        "Geometry & Transform",
+                        crate::tr("Geometry & Transform"),
                         true,
                         |ui| {
                             egui::Grid::new("pipe_oip_grid")
                         .num_columns(2)
                         .spacing([6.0, 4.0])
                         .show(ui, |ui| {
-                            ui.label("Name:");
+                            ui.label(crate::tr("Name:"));
                             let nr = ui.add(
                                 egui::TextEdit::singleline(&mut self.pipe_name_buf)
                                     .desired_width(120.0),
@@ -509,7 +509,7 @@ impl VizApp {
                             }
                             ui.end_row();
 
-                            ui.label("Center:");
+                            ui.label(crate::tr("Center:"));
                             ui.horizontal(|ui| {
                                 let [ox, oy] = patch.stage.user_origin;
                                 let mut ucx = cx - ox;
@@ -544,7 +544,7 @@ impl VizApp {
                             });
                             ui.end_row();
 
-                            ui.label("Length:");
+                            ui.label(crate::tr("Length:"));
                             let lr = ui.add(
                                 egui::DragValue::new(&mut len_2d)
                                     .speed(0.1)
@@ -561,7 +561,7 @@ impl VizApp {
                             }
                             ui.end_row();
 
-                            ui.label("Angle:");
+                            ui.label(crate::tr("Angle:"));
                             ui.horizontal(|ui| {
                                 let ar = ui.add(
                                     egui::DragValue::new(&mut ang_deg)
@@ -589,7 +589,7 @@ impl VizApp {
                             });
                             ui.end_row();
 
-                            ui.label("Z / Z2:");
+                            ui.label(crate::tr("Z / Z2:"));
                             ui.horizontal(|ui| {
                                 let zr1 = ui.add(
                                     egui::DragValue::new(&mut z1)
@@ -631,7 +631,7 @@ impl VizApp {
                                 .find(|l| l.id == cur_pipe_layer)
                                 .map(|l| l.name.as_str())
                                 .unwrap_or(cur_pipe_layer);
-                            ui.label("Layer:");
+                            ui.label(crate::tr("Layer:"));
                             let mut new_pipe_layer: Option<String> = None;
                             egui::ComboBox::from_id_salt("pipe_oip_layer")
                                 .selected_text(cur_layer_name)
@@ -681,7 +681,7 @@ impl VizApp {
                             }
                             ui.end_row();
 
-                            ui.label("Kind:");
+                            ui.label(crate::tr("Kind:"));
                             let mut next_kind = pipe.kind;
                             egui::ComboBox::from_id_salt("pipe_oip_kind")
                                 .selected_text(pipe.kind.label())
@@ -721,7 +721,7 @@ impl VizApp {
                             ui.end_row();
 
                             if pipe.is_truss() {
-                                ui.label("Section:");
+                                ui.label(crate::tr("Section:"));
                                 ui.horizontal(|ui| {
                                     for (lbl, w) in [("290", 0.29f32), ("300", 0.30), ("400", 0.40)] {
                                         if ui
@@ -764,7 +764,7 @@ impl VizApp {
                                 let mut r_val = pipe.arc_radius;
                                 let mut a0_val = pipe.arc_start_deg;
                                 let mut sw_val = pipe.arc_sweep_deg;
-                                ui.label("Radius:");
+                                ui.label(crate::tr("Radius:"));
                                 let rr = ui.add(
                                     egui::DragValue::new(&mut r_val)
                                         .speed(0.05)
@@ -773,7 +773,7 @@ impl VizApp {
                                         .suffix(" m"),
                                 );
                                 ui.end_row();
-                                ui.label("Arc (°):");
+                                ui.label(crate::tr("Arc (°):"));
                                 let mut arc_ch = false;
                                 let mut arc_cm = false;
                                 ui.horizontal(|ui| {
@@ -833,7 +833,7 @@ impl VizApp {
                             if pipe.is_vertical_rig() {
                                 let mut lh = pipe.ladder_height;
                                 let mut rc = pipe.rung_count;
-                                ui.label("Height/Rungs:");
+                                ui.label(crate::tr("Height/Rungs:"));
                                 ui.horizontal(|ui| {
                                     let r_h = ui.add(
                                         egui::DragValue::new(&mut lh)
@@ -881,14 +881,14 @@ impl VizApp {
                                 ui.end_row();
                             }
 
-                            ui.label("Finish:");
+                            ui.label(crate::tr("Finish:"));
                             ui.horizontal(|ui| {
                                 let is_blk = pipe.color == "#1c1d22";
                                 let mut set_col: Option<&str> = None;
-                                if ui.selectable_label(!is_blk, "Alu").clicked() && is_blk {
+                                if ui.selectable_label(!is_blk, crate::tr("Alu")).clicked() && is_blk {
                                     set_col = Some("");
                                 }
-                                if ui.selectable_label(is_blk, "Black").clicked() && !is_blk {
+                                if ui.selectable_label(is_blk, crate::tr("Black")).clicked() && !is_blk {
                                     set_col = Some("#1c1d22");
                                 }
                                 if let Some(col_s) = set_col {
@@ -921,9 +921,9 @@ impl VizApp {
                         });
                         },
                     );
-                    ui.checkbox(&mut self.pipe_move_fixtures, "Move rigged fixtures");
+                    ui.checkbox(&mut self.pipe_move_fixtures, crate::tr("Move rigged fixtures"));
                     ui.horizontal(|ui| {
-                        if ui.small_button("Select fixtures").clicked() {
+                        if ui.small_button(crate::tr("Select fixtures")).clicked() {
                             self.selected_fixtures = patch
                                 .fixtures
                                 .iter()
@@ -935,7 +935,7 @@ impl VizApp {
                                 .map(|f| f.id.clone())
                                 .collect();
                         }
-                        if ui.small_button("Delete").clicked() {
+                        if ui.small_button(crate::tr("Delete")).clicked() {
                             self.source
                                 .send_command(VizCommand::PipeDelete { uid: pipe.uid.clone() });
                             self.selected_pipe_uid = None;
@@ -1015,14 +1015,14 @@ impl VizApp {
                     ui_widgets::inspector_section(
                         ui,
                         "oip_drapery_props",
-                        "Dimensions & Appearance",
+                        crate::tr("Dimensions & Appearance"),
                         true,
                         |ui| {
                             egui::Grid::new("drapery_oip_grid")
                         .num_columns(2)
                         .spacing([6.0, 4.0])
                         .show(ui, |ui| {
-                            ui.label("Name:");
+                            ui.label(crate::tr("Name:"));
                             let nr = ui.add(
                                 egui::TextEdit::singleline(&mut self.drapery_name_buf)
                                     .desired_width(120.0),
@@ -1034,7 +1034,7 @@ impl VizApp {
                             }
                             ui.end_row();
 
-                            ui.label("Type:");
+                            ui.label(crate::tr("Type:"));
                             egui::ComboBox::from_id_salt("drapery_oip_kind")
                                 .selected_text(updated.kind.label())
                                 .show_ui(ui, |ui| {
@@ -1056,7 +1056,7 @@ impl VizApp {
                                 });
                             ui.end_row();
 
-                            ui.label("Center:");
+                            ui.label(crate::tr("Center:"));
                             ui.horizontal(|ui| {
                                 let [ox, oy] = patch.stage.user_origin;
                                 let mut ucx = cx - ox;
@@ -1087,7 +1087,7 @@ impl VizApp {
                             });
                             ui.end_row();
 
-                            ui.label("Length:");
+                            ui.label(crate::tr("Length:"));
                             let rl = ui.add(
                                 egui::DragValue::new(&mut len)
                                     .speed(0.05)
@@ -1104,7 +1104,7 @@ impl VizApp {
                             }
                             ui.end_row();
 
-                            ui.label("Angle:");
+                            ui.label(crate::tr("Angle:"));
                             let ra = ui.add(
                                 egui::DragValue::new(&mut ang)
                                     .speed(1.0)
@@ -1121,7 +1121,7 @@ impl VizApp {
                             }
                             ui.end_row();
 
-                            ui.label("Trim Z:");
+                            ui.label(crate::tr("Trim Z:"));
                             let rz = ui.add(
                                 egui::DragValue::new(&mut updated.z_top)
                                     .speed(0.05)
@@ -1137,7 +1137,7 @@ impl VizApp {
                             }
                             ui.end_row();
 
-                            ui.label("Drop:");
+                            ui.label(crate::tr("Drop:"));
                             let rh = ui.add(
                                 egui::DragValue::new(&mut updated.height)
                                     .speed(0.05)
@@ -1153,9 +1153,9 @@ impl VizApp {
                             }
                             ui.end_row();
 
-                            ui.label("Pleats:");
+                            ui.label(crate::tr("Pleats:"));
                             ui.horizontal(|ui| {
-                                if ui.checkbox(&mut updated.pleated, "Pleated").changed() {
+                                if ui.checkbox(&mut updated.pleated, crate::tr("Pleated")).changed() {
                                     changed = true;
                                     commit = true;
                                 }
@@ -1177,7 +1177,7 @@ impl VizApp {
                             });
                             ui.end_row();
 
-                            ui.label("Opening:");
+                            ui.label(crate::tr("Opening:"));
                             let mut open_pct = updated.opening * 100.0;
                             let ro = ui.add(
                                 egui::Slider::new(&mut open_pct, 0.0..=95.0)
@@ -1193,7 +1193,7 @@ impl VizApp {
                             }
                             ui.end_row();
 
-                            ui.label("Color:");
+                            ui.label(crate::tr("Color:"));
                             let rc = ui.add(
                                 egui::TextEdit::singleline(&mut self.drapery_color_buf)
                                     .desired_width(80.0),
@@ -1205,7 +1205,7 @@ impl VizApp {
                             }
                             ui.end_row();
 
-                            ui.label("Opacity:");
+                            ui.label(crate::tr("Opacity:"));
                             let rop = ui.add(
                                 egui::Slider::new(&mut updated.opacity, 0.1..=1.0)
                                     .fixed_decimals(2),
@@ -1218,7 +1218,7 @@ impl VizApp {
                             }
                             ui.end_row();
 
-                            ui.label("Layer:");
+                            ui.label(crate::tr("Layer:"));
                             let cur_layer = updated.effective_layer().to_string();
                             let layers = patch.effective_layers();
                             let cur_name = layers
@@ -1249,7 +1249,7 @@ impl VizApp {
                         },
                     );
                     ui.add_space(4.0);
-                    if ui.small_button("Delete").clicked() {
+                    if ui.small_button(crate::tr("Delete")).clicked() {
                         self.source.apply_drapery_delete_local(&drap.uid);
                         self.source.send_command(VizCommand::DraperyDelete {
                             uid: drap.uid.clone(),
@@ -1328,14 +1328,14 @@ impl VizApp {
                     ui_widgets::inspector_section(
                         ui,
                         "oip_scene_obj_props",
-                        "Transform & Appearance",
+                        crate::tr("Transform & Appearance"),
                         true,
                         |ui| {
                             egui::Grid::new("scene_obj_oip_grid")
                         .num_columns(2)
                         .spacing([6.0, 4.0])
                         .show(ui, |ui| {
-                            ui.label("Name:");
+                            ui.label(crate::tr("Name:"));
                             let nr = ui.add(
                                 egui::TextEdit::singleline(&mut self.scene_obj_name_buf)
                                     .desired_width(130.0),
@@ -1347,7 +1347,7 @@ impl VizApp {
                             }
                             ui.end_row();
 
-                            ui.label("Kind:");
+                            ui.label(crate::tr("Kind:"));
                             const KINDS: [&str; 7] = [
                                 "primitive",
                                 "prop",
@@ -1373,7 +1373,7 @@ impl VizApp {
                                 });
                             ui.end_row();
 
-                            ui.label("Layer:");
+                            ui.label(crate::tr("Layer:"));
                             let cur_lid = updated.effective_layer().to_string();
                             let cur_lname = patch
                                 .layers
@@ -1397,13 +1397,13 @@ impl VizApp {
                                 });
                             ui.end_row();
 
-                            ui.label("Flags:");
+                            ui.label(crate::tr("Flags:"));
                             ui.horizontal(|ui| {
-                                if ui.checkbox(&mut updated.visible, "Visible").changed() {
+                                if ui.checkbox(&mut updated.visible, crate::tr("Visible")).changed() {
                                     changed = true;
                                     commit = true;
                                 }
-                                if ui.checkbox(&mut updated.locked, "Locked").changed() {
+                                if ui.checkbox(&mut updated.locked, crate::tr("Locked")).changed() {
                                     changed = true;
                                     commit = true;
                                 }
@@ -1416,7 +1416,7 @@ impl VizApp {
                             .num_columns(2)
                             .spacing([6.0, 4.0])
                             .show(ui, |ui| {
-                                ui.label("Pos (m):");
+                                ui.label(crate::tr("Pos (m):"));
                                 ui.horizontal(|ui| {
                                     for (i, pfx) in ["X ", "Y ", "Z "].iter().enumerate() {
                                         let r = ui.add(
@@ -1435,7 +1435,7 @@ impl VizApp {
                                 });
                                 ui.end_row();
 
-                                ui.label("Rot (°):");
+                                ui.label(crate::tr("Rot (°):"));
                                 ui.horizontal(|ui| {
                                     for (i, pfx) in ["X ", "Y ", "Z "].iter().enumerate() {
                                         let r = ui.add(
@@ -1455,7 +1455,7 @@ impl VizApp {
                                 });
                                 ui.end_row();
 
-                                ui.label("Scale:");
+                                ui.label(crate::tr("Scale:"));
                                 ui.horizontal(|ui| {
                                     for (i, pfx) in ["X ", "Y ", "Z "].iter().enumerate() {
                                         let r = ui.add(
@@ -1476,7 +1476,7 @@ impl VizApp {
                                 ui.end_row();
 
                                 if !updated.primitive.is_empty() {
-                                    ui.label("Size (m):");
+                                    ui.label(crate::tr("Size (m):"));
                                     ui.horizontal(|ui| {
                                         for (i, pfx) in ["W ", "D ", "H "].iter().enumerate() {
                                             let r = ui.add(
@@ -1497,7 +1497,7 @@ impl VizApp {
                                     ui.end_row();
                                 }
 
-                                ui.label("Color:");
+                                ui.label(crate::tr("Color:"));
                                 if ui
                                     .color_edit_button_rgb(&mut self.scene_obj_color_rgb)
                                     .changed()
@@ -1508,7 +1508,7 @@ impl VizApp {
                                 }
                                 ui.end_row();
 
-                                ui.label("Opacity:");
+                                ui.label(crate::tr("Opacity:"));
                                 let op_r = ui.add(
                                     egui::Slider::new(&mut mat.opacity, 0.05..=1.0)
                                         .fixed_decimals(2),
@@ -1523,7 +1523,7 @@ impl VizApp {
                                 }
                                 ui.end_row();
 
-                                ui.label("Roughness:");
+                                ui.label(crate::tr("Roughness:"));
                                 let rg_r = ui.add(
                                     egui::Slider::new(&mut mat.roughness, 0.05..=1.0)
                                         .fixed_decimals(2),
@@ -1545,7 +1545,7 @@ impl VizApp {
                         ui.add_enabled_ui(!updated.locked, |ui| {
                             if updated.primitive == "stage_deck" {
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label("Deck:");
+                                    ui.label(crate::tr("Deck:"));
                                     for (lbl, sz) in [
                                         ("2×1", [2.0f32, 1.0]),
                                         ("2×2", [2.0, 2.0]),
@@ -1558,7 +1558,7 @@ impl VizApp {
                                             commit = true;
                                         }
                                     }
-                                    if ui.checkbox(&mut updated.skirt, "Skirt").changed() {
+                                    if ui.checkbox(&mut updated.skirt, crate::tr("Skirt")).changed() {
                                         changed = true;
                                         commit = true;
                                     }
@@ -1576,7 +1576,7 @@ impl VizApp {
                             });
                             if updated.primitive == "stairs" {
                                 ui.horizontal(|ui| {
-                                    ui.label("Steps (0=Auto):");
+                                    ui.label(crate::tr("Steps (0=Auto):"));
                                     let mut sc = updated.step_count as i32;
                                     let sr = ui.add(
                                         egui::DragValue::new(&mut sc).speed(0.1).range(0..=32),
@@ -1594,7 +1594,7 @@ impl VizApp {
                                 ui.label(egui::RichText::new(format!("Slope: {pct:.1}%")).small());
                             }
                             ui.horizontal(|ui| {
-                                ui.label("Railings:");
+                                ui.label(crate::tr("Railings:"));
                                 let sides: &[char] = if updated.primitive == "stage_deck" {
                                     &['N', 'S', 'E', 'W']
                                 } else {
@@ -1637,7 +1637,7 @@ impl VizApp {
                         );
                     } else if updated.primitive == "line_array" {
                         ui.horizontal(|ui| {
-                            ui.label("Boxes (0=Auto):");
+                            ui.label(crate::tr("Boxes (0=Auto):"));
                             let mut bc = updated.step_count as i32;
                             let br = ui.add(egui::DragValue::new(&mut bc).speed(0.1).range(0..=24));
                             if br.changed() {
@@ -1651,15 +1651,15 @@ impl VizApp {
                     }
                     let mut dup_offset: Option<[f32; 3]> = None;
                     ui.horizontal_wrapped(|ui| {
-                        if ui.small_button("Duplicate").clicked() {
+                        if ui.small_button(crate::tr("Duplicate")).clicked() {
                             dup_me = true;
                         }
                         if matches!(updated.primitive.as_str(), "stage_deck" | "stairs" | "ramp") {
                             let (s, c) = updated.rotation[2].to_radians().sin_cos();
-                            if ui.small_button("Dup +X").clicked() {
+                            if ui.small_button(crate::tr("Dup +X")).clicked() {
                                 dup_offset = Some([updated.size[0] * c, updated.size[0] * s, 0.0]);
                             }
-                            if ui.small_button("Dup +Y").clicked() {
+                            if ui.small_button(crate::tr("Dup +Y")).clicked() {
                                 dup_offset = Some([-updated.size[1] * s, updated.size[1] * c, 0.0]);
                             }
                             if ui
@@ -1874,7 +1874,7 @@ impl VizApp {
                             .map(|fp| fp.name.as_str())
                             .unwrap_or("None (Free)");
                         ui.horizontal(|ui| {
-                            ui.label("Focus Pt:");
+                            ui.label(crate::tr("Focus Pt:"));
                             egui::ComboBox::from_id_salt("batch_oip_focus_pt")
                                 .selected_text(cur_lbl)
                                 .width(150.0)
@@ -1921,7 +1921,7 @@ impl VizApp {
                     }
                     // CAD Align & Distribute
                     ui.horizontal(|ui| {
-                        ui.label("Align:");
+                        ui.label(crate::tr("Align:"));
                         for (lbl, axis) in
                             [("X", AlignAxis::X), ("Y", AlignAxis::Y), ("Z", AlignAxis::Z)]
                         {
@@ -1949,7 +1949,7 @@ impl VizApp {
                         }
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Dist:");
+                        ui.label(crate::tr("Dist:"));
                         let can_dist = selected_list.len() >= 3;
                         ui.add_enabled_ui(can_dist, |ui| {
                             for (lbl, axis) in [("X", DistributeAxis::X), ("Y", DistributeAxis::Y)]
@@ -1992,7 +1992,7 @@ impl VizApp {
                         }
                     });
                     ui.horizontal(|ui| {
-                        if ui.button("Dup all").clicked() {
+                        if ui.button(crate::tr("Dup all")).clicked() {
                             for f in &selected_list {
                                 self.duplicate_fixture_as_plot(f);
                             }
@@ -2048,22 +2048,22 @@ impl VizApp {
                             }
                             if z_resp.drag_stopped()
                                 || z_resp.lost_focus()
-                                || ui.button("Set").clicked()
+                                || ui.button(crate::tr("Set")).clicked()
                             {
                                 self.send_z_batch(&selected_list, self.batch_z, true);
                             }
                             ui.end_row();
 
-                            ui.label("Gel:");
+                            ui.label(crate::tr("Gel:"));
                             let gel_r = ui.add(
                                 egui::TextEdit::singleline(&mut self.batch_gel_buf)
-                                    .hint_text("L201 + R119")
+                                    .hint_text(crate::tr("L201 + R119"))
                                     .desired_width(86.0),
                             );
                             ui.horizontal(|ui| {
                                 let gel_enter = gel_r.has_focus()
                                     && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                if ui.button("Set").clicked() || gel_enter {
+                                if ui.button(crate::tr("Set")).clicked() || gel_enter {
                                     let cmds: Vec<VizCommand> = selected_list
                                         .iter()
                                         .filter_map(|f| {
@@ -2097,14 +2097,14 @@ impl VizApp {
                                 }
                                 if ui
                                     .small_button("Pick")
-                                    .on_hover_text("Open Gel Swatchbook (1,301 filters)")
+                                    .on_hover_text(crate::tr("Open Gel Swatchbook (1,301 filters)"))
                                     .clicked()
                                 {
                                     self.gel_picker_open = true;
                                 }
                                 if ui
                                     .small_button("×")
-                                    .on_hover_text("Clear gel on all selected (Open white)")
+                                    .on_hover_text(crate::tr("Clear gel on all selected (Open white)"))
                                     .clicked()
                                 {
                                     self.batch_gel_buf.clear();
@@ -2134,7 +2134,7 @@ impl VizApp {
                                     .unwrap_or(id),
                                 None => "Mixed",
                             };
-                            ui.label("Layer:");
+                            ui.label(crate::tr("Layer:"));
                             let mut chosen_batch_layer: Option<String> = None;
                             egui::ComboBox::from_id_salt("batch_oip_layer")
                                 .selected_text(cur_lbl)
@@ -2358,7 +2358,7 @@ impl VizApp {
                                 });
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Ratio:");
+                                ui.label(crate::tr("Ratio:"));
                                 let r = ui.add(
                                     egui::DragValue::new(&mut self.batch_ratio)
                                         .speed(0.02)
@@ -2375,7 +2375,7 @@ impl VizApp {
                             });
                         } else {
                             ui.horizontal(|ui| {
-                                ui.label("Ratio:");
+                                ui.label(crate::tr("Ratio:"));
                                 let r1 = ui.add(
                                     egui::DragValue::new(&mut self.batch_ratio)
                                         .speed(0.02)
@@ -2389,7 +2389,7 @@ impl VizApp {
                                 if r1.drag_stopped() || r1.lost_focus() {
                                     ratio_commit = true;
                                 }
-                                ui.label("Rot:");
+                                ui.label(crate::tr("Rot:"));
                                 let r2 = ui.add(
                                     egui::DragValue::new(&mut self.batch_rot)
                                         .speed(1.0)
@@ -2457,13 +2457,13 @@ impl VizApp {
                                 format!("Shutters ({profile_count})")
                             };
                             ui.strong(hdr);
-                            if ui.small_button("Reset").clicked() {
+                            if ui.small_button(crate::tr("Reset")).clicked() {
                                 self.batch_shutters = Shutters::default();
                                 sh_changed = true;
                                 sh_commit = true;
                             }
-                            ui.selectable_value(&mut self.oip_shutter_physical_handles, false, "Beam")
-                                .on_hover_text("Edit projected beam edges directly (WYSIWYG)");
+                            ui.selectable_value(&mut self.oip_shutter_physical_handles, false, crate::tr("Beam"))
+                                .on_hover_text(crate::tr("Edit projected beam edges directly (WYSIWYG)"));
                             ui.selectable_value(
                                 &mut self.oip_shutter_physical_handles,
                                 true,
@@ -2498,7 +2498,7 @@ impl VizApp {
                         };
                         let mut ins_pct = self.batch_shutters.blades[bi][0] * 100.0;
                         ui.horizontal(|ui| {
-                            ui.label("In:");
+                            ui.label(crate::tr("In:"));
                             let r = ui.add(
                                 egui::Slider::new(&mut ins_pct, 0.0..=100.0)
                                     .fixed_decimals(0)
@@ -2513,7 +2513,7 @@ impl VizApp {
                             }
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Ang:");
+                            ui.label(crate::tr("Ang:"));
                             let r = ui.add(
                                 egui::Slider::new(
                                     &mut self.batch_shutters.blades[bi][1],
@@ -2530,7 +2530,7 @@ impl VizApp {
                             }
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Gate:");
+                            ui.label(crate::tr("Gate:"));
                             let r = ui.add(
                                 egui::Slider::new(&mut self.batch_shutters.rotation, -90.0..=90.0)
                                     .fixed_decimals(0)
@@ -2611,7 +2611,7 @@ impl VizApp {
                         let mut tilt_changed = false;
                         let mut tilt_commit = false;
                         ui.horizontal(|ui| {
-                            ui.label("Tilt:");
+                            ui.label(crate::tr("Tilt:"));
                             let r = ui.add(
                                 egui::DragValue::new(&mut self.batch_tilt)
                                     .speed(0.5)
@@ -2686,8 +2686,8 @@ impl VizApp {
                             .filter(|f| f.shape() == FixtureShape::MovingHead)
                             .all(|f| f.orientation.roll.abs() <= 90.0);
                         ui.horizontal(|ui| {
-                            ui.label("Mount:");
-                            if ui.selectable_label(all_hung, "Hung").clicked() && !all_hung {
+                            ui.label(crate::tr("Mount:"));
+                            if ui.selectable_label(all_hung, crate::tr("Hung")).clicked() && !all_hung {
                                 for f in &selected_list {
                                     if f.shape() == FixtureShape::MovingHead {
                                         self.send_fixture_update_raw(
@@ -2704,7 +2704,7 @@ impl VizApp {
                                     }
                                 }
                             }
-                            if ui.selectable_label(all_floor, "Floor").clicked() && !all_floor {
+                            if ui.selectable_label(all_floor, crate::tr("Floor")).clicked() && !all_floor {
                                 for f in &selected_list {
                                     if f.shape() == FixtureShape::MovingHead {
                                         self.send_fixture_update_raw(
@@ -2725,7 +2725,7 @@ impl VizApp {
                         let mut yaw_changed = false;
                         let mut yaw_commit = false;
                         ui.horizontal(|ui| {
-                            ui.label("Yaw:");
+                            ui.label(crate::tr("Yaw:"));
                             let r = ui.add(
                                 egui::DragValue::new(&mut self.batch_yaw)
                                     .speed(1.0)
@@ -2780,9 +2780,9 @@ impl VizApp {
                     // Spotlight Auto-Numbering batch
                     if !plot_items.is_empty() {
                         ui.separator();
-                        ui.strong("Auto-Number → OLC");
+                        ui.strong(crate::tr("Auto-Number → OLC"));
                         ui.horizontal(|ui| {
-                            ui.label("Order:");
+                            ui.label(crate::tr("Order:"));
                             egui::ComboBox::from_id_salt("batch_num_order")
                                 .selected_text(self.plan_state.number_order.label())
                                 .width(105.0)
@@ -2802,13 +2802,13 @@ impl VizApp {
                                 });
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Start:");
+                            ui.label(crate::tr("Start:"));
                             ui.add(
                                 egui::DragValue::new(&mut self.plan_state.number_next)
                                     .speed(1)
                                     .range(1..=9999),
                             );
-                            ui.label("Step:");
+                            ui.label(crate::tr("Step:"));
                             ui.add(
                                 egui::DragValue::new(&mut self.plan_state.number_step)
                                     .speed(1)
@@ -2816,8 +2816,8 @@ impl VizApp {
                             );
                         });
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut self.plan_state.number_skip_occupied, "Skip used");
-                            if ui.button("Number → OLC").clicked() {
+                            ui.checkbox(&mut self.plan_state.number_skip_occupied, crate::tr("Skip used"));
+                            if ui.button(crate::tr("Number → OLC")).clicked() {
                                 let sorted_uids = sort_for_numbering(
                                     &plot_items,
                                     self.plan_state.number_order,
@@ -2878,13 +2878,13 @@ impl VizApp {
                                 egui::Color32::from_rgb(245, 190, 80),
                                 "Not placed in 3D",
                             );
-                            if ui.small_button("Place in Scene").clicked() {
+                            if ui.small_button(crate::tr("Place in Scene")).clicked() {
                                 self.send_fixture_placed(&f, true, Some([0.0, 0.0, 5.0]));
                             }
                         });
                     } else if ui
                         .small_button("Remove from 3D")
-                        .on_hover_text("Hide from 3D/2D scene without unpatching")
+                        .on_hover_text(crate::tr("Hide from 3D/2D scene without unpatching"))
                         .clicked()
                     {
                         self.send_fixture_placed(&f, false, None);
@@ -2919,7 +2919,7 @@ impl VizApp {
                         ui_widgets::inspector_section(
                             ui,
                             "oip_fix_props",
-                            "Identity, Transform & Color",
+                            crate::tr("Identity, Transform & Color"),
                             true,
                             |ui| {
                                 egui::Grid::new("plan_oip_grid")
@@ -2929,7 +2929,7 @@ impl VizApp {
                                 if f.channel.is_none() {
                                     if let Some(uid) = f.plot_uid() {
                                         if !patch.catalog.is_empty() {
-                                            ui.label("Model:");
+                                            ui.label(crate::tr("Model:"));
                                             let cur_model = if f.model.is_empty() {
                                                 "Dimmer"
                                             } else {
@@ -2987,7 +2987,7 @@ impl VizApp {
                                             ui.end_row();
                                         }
                                     }
-                                    ui.label("Label:");
+                                    ui.label(crate::tr("Label:"));
                                     let r = ui.add(
                                         egui::TextEdit::singleline(&mut self.oip_label_buf)
                                             .desired_width(125.0),
@@ -3007,7 +3007,7 @@ impl VizApp {
                                         .find(|l| l.id == cur_id)
                                         .map(|l| l.name.as_str())
                                         .unwrap_or(cur_id);
-                                    ui.label("Layer:");
+                                    ui.label(crate::tr("Layer:"));
                                     let mut chosen_l: Option<String> = None;
                                     egui::ComboBox::from_id_salt("solo_oip_layer")
                                         .selected_text(cur_name)
@@ -3035,7 +3035,7 @@ impl VizApp {
                                     ui.end_row();
                                 }
 
-                                ui.label("Gel:");
+                                ui.label(crate::tr("Gel:"));
                                 ui.horizontal(|ui| {
                                     let stack_preview =
                                         viz_core::gels::resolve_gel_stack(&self.oip_gel_buf);
@@ -3085,7 +3085,7 @@ impl VizApp {
 
                                     let r = ui.add(
                                         egui::TextEdit::singleline(&mut self.oip_gel_buf)
-                                            .hint_text("L201 + R119…")
+                                            .hint_text(crate::tr("L201 + R119…"))
                                             .desired_width(96.0),
                                     );
                                     if (r.lost_focus()
@@ -3097,7 +3097,7 @@ impl VizApp {
                                     }
                                     if ui
                                         .small_button("Pick")
-                                        .on_hover_text("Open Gel Swatchbook (1,301 filters)")
+                                        .on_hover_text(crate::tr("Open Gel Swatchbook (1,301 filters)"))
                                         .clicked()
                                     {
                                         self.gel_picker_open = true;
@@ -3105,7 +3105,7 @@ impl VizApp {
                                     if !self.oip_gel_buf.is_empty()
                                         && ui
                                             .small_button("×")
-                                            .on_hover_text("Clear gel (Open white)")
+                                            .on_hover_text(crate::tr("Clear gel (Open white)"))
                                             .clicked()
                                     {
                                         self.oip_gel_buf.clear();
@@ -3144,7 +3144,7 @@ impl VizApp {
                                     }
                                     ui.end_row();
                                 }
-                                ui.label("Yaw:");
+                                ui.label(crate::tr("Yaw:"));
                                 let resp = ui.add(
                                     egui::DragValue::new(&mut yaw)
                                         .speed(1.0)
@@ -3168,8 +3168,8 @@ impl VizApp {
                             ui.add_space(3.0);
                             let is_floor = f.orientation.roll.abs() > 90.0;
                             ui.horizontal(|ui| {
-                                ui.label("Mount:");
-                                if ui.selectable_label(!is_floor, "Hung").clicked() && is_floor {
+                                ui.label(crate::tr("Mount:"));
+                                if ui.selectable_label(!is_floor, crate::tr("Hung")).clicked() && is_floor {
                                     self.send_fixture_transform(
                                         &f,
                                         None,
@@ -3181,7 +3181,7 @@ impl VizApp {
                                         true,
                                     );
                                 }
-                                if ui.selectable_label(is_floor, "Floor").clicked() && !is_floor {
+                                if ui.selectable_label(is_floor, crate::tr("Floor")).clicked() && !is_floor {
                                     self.send_fixture_transform(
                                         &f,
                                         None,
@@ -3224,7 +3224,7 @@ impl VizApp {
 
                             ui.separator();
                             ui.horizontal(|ui| {
-                                ui.strong("Aim / Perche");
+                                ui.strong(crate::tr("Aim / Perche"));
                                 egui::ComboBox::from_id_salt("oip_tilt_conv")
                                     .selected_text(match conv {
                                         TiltConvention::FromHorizontal => "Plongée",
@@ -3245,7 +3245,7 @@ impl VizApp {
                                     });
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Tilt:");
+                                ui.label(crate::tr("Tilt:"));
                                 let r = ui.add(
                                     egui::DragValue::new(&mut tilt_val)
                                         .speed(0.5)
@@ -3259,7 +3259,7 @@ impl VizApp {
                                 if r.drag_stopped() || r.lost_focus() {
                                     aim_commit = true;
                                 }
-                                ui.label("Pan:");
+                                ui.label(crate::tr("Pan:"));
                                 let rp = ui.add(
                                     egui::DragValue::new(&mut pan_val)
                                         .speed(1.0)
@@ -3284,12 +3284,12 @@ impl VizApp {
                                 }
                             });
                             ui.horizontal(|ui| {
-                                if ui.small_button("Loin 0°").clicked() {
+                                if ui.small_button(crate::tr("Loin 0°")).clicked() {
                                     pan_val = 0.0;
                                     aim_changed = true;
                                     aim_commit = true;
                                 }
-                                if ui.small_button("Face 180°").clicked() {
+                                if ui.small_button(crate::tr("Face 180°")).clicked() {
                                     pan_val = 180.0;
                                     aim_changed = true;
                                     aim_commit = true;
@@ -3308,7 +3308,7 @@ impl VizApp {
                                     .map(|fp| fp.name.as_str())
                                     .unwrap_or("None (Free)");
                                 ui.horizontal(|ui| {
-                                    ui.label("Focus Pt:");
+                                    ui.label(crate::tr("Focus Pt:"));
                                     egui::ComboBox::from_id_salt("single_oip_focus_pt")
                                         .selected_text(cur_fp_lbl)
                                         .width(145.0)
@@ -3362,7 +3362,7 @@ impl VizApp {
                         if !is_fixed_beam {
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
-                                ui.label("Zoom:");
+                                ui.label(crate::tr("Zoom:"));
                                 let resp = ui.add(
                                     egui::Slider::new(&mut beam_angle, b_min..=b_max)
                                         .fixed_decimals(1)
@@ -3383,7 +3383,7 @@ impl VizApp {
                             let mut edge_pct = f.beam_softness * 100.0;
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().slider_width = 85.0;
-                                ui.label("Edge:");
+                                ui.label(crate::tr("Edge:"));
                                 let r = ui.add(
                                     egui::Slider::new(&mut edge_pct, 0.0..=100.0)
                                         .fixed_decimals(0)
@@ -3396,10 +3396,10 @@ impl VizApp {
                                         r.drag_stopped() || r.lost_focus(),
                                     );
                                 }
-                                if ui.small_button("Sharp").clicked() {
+                                if ui.small_button(crate::tr("Sharp")).clicked() {
                                     self.send_fixture_beam_softness(&f, 0.0, true);
                                 }
-                                if ui.small_button("Soft").clicked() {
+                                if ui.small_button(crate::tr("Soft")).clicked() {
                                     self.send_fixture_beam_softness(&f, 0.7, true);
                                 }
                             });
@@ -3431,7 +3431,7 @@ impl VizApp {
                         // PAR 64: interactive lamp rotation dial + quick presets + CP60/61/62/95 buttons
                         if shape == FixtureShape::Par64 {
                             ui.separator();
-                            ui.strong("PAR 64 Lamp");
+                            ui.strong(crate::tr("PAR 64 Lamp"));
                             if let Some(uid) = f.plot_uid() {
                                 ui.horizontal(|ui| {
                                     for code in ["CP60", "CP61", "CP62", "CP95"] {
@@ -3520,7 +3520,7 @@ impl VizApp {
                             || f.beam_ratio > 1.01
                         {
                             ui.horizontal(|ui| {
-                                ui.label("Ratio:");
+                                ui.label(crate::tr("Ratio:"));
                                 let r1 = ui.add(
                                     egui::DragValue::new(&mut beam_ratio)
                                         .speed(0.02)
@@ -3534,7 +3534,7 @@ impl VizApp {
                                 if r1.drag_stopped() || r1.lost_focus() {
                                     ratio_commit = true;
                                 }
-                                ui.label("Rot:");
+                                ui.label(crate::tr("Rot:"));
                                 let r2 = ui.add(
                                     egui::DragValue::new(&mut beam_rot)
                                         .speed(1.0)
@@ -3555,7 +3555,7 @@ impl VizApp {
                         let compat_accs = shape.compatible_accessories();
                         if !compat_accs.is_empty() || !f.accessories.is_empty() {
                             ui.separator();
-                            ui.strong("Optics & Accessories");
+                            ui.strong(crate::tr("Optics & Accessories"));
                             const ACC_ITEMS: [(&str, &str); 7] = [
                                 ("barndoor", "Barndoor"),
                                 ("iris", "Iris"),
@@ -3623,8 +3623,8 @@ impl VizApp {
                             {
                                 ui.add_space(2.0);
                                 ui.horizontal(|ui| {
-                                    ui.strong("Barndoors");
-                                    if ui.small_button("Reset").clicked() {
+                                    ui.strong(crate::tr("Barndoors"));
+                                    if ui.small_button(crate::tr("Reset")).clicked() {
                                         shutters = Shutters::default();
                                         shutters_changed = true;
                                         shutters_commit = true;
@@ -3646,7 +3646,7 @@ impl VizApp {
                                 let bi = self.oip_shutter_blade.min(3);
                                 let mut ins_pct = shutters.blades[bi][0] * 100.0;
                                 ui.horizontal(|ui| {
-                                    ui.label("In:");
+                                    ui.label(crate::tr("In:"));
                                     let r = ui.add(
                                         egui::Slider::new(&mut ins_pct, 0.0..=100.0)
                                             .fixed_decimals(0)
@@ -3661,7 +3661,7 @@ impl VizApp {
                                     }
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("Rot:");
+                                    ui.label(crate::tr("Rot:"));
                                     let r = ui.add(
                                         egui::Slider::new(&mut shutters.rotation, -90.0..=90.0)
                                             .fixed_decimals(0)
@@ -3679,7 +3679,7 @@ impl VizApp {
                             if acc_list.iter().any(|a| a.eq_ignore_ascii_case("iris")) {
                                 let mut iris_val = f.static_iris;
                                 ui.horizontal(|ui| {
-                                    ui.label("Iris:");
+                                    ui.label(crate::tr("Iris:"));
                                     let r = ui.add(
                                         egui::Slider::new(&mut iris_val, 5.0..=100.0)
                                             .fixed_decimals(0)
@@ -3728,7 +3728,7 @@ impl VizApp {
                                     });
                                 let mut next_gobo: Option<String> = None;
                                 ui.horizontal(|ui| {
-                                    ui.label("Gobo:");
+                                    ui.label(crate::tr("Gobo:"));
                                     egui::ComboBox::from_id_salt("oip_static_gobo_combo")
                                         .selected_text(cur_lbl)
                                         .width(110.0)
@@ -3756,7 +3756,7 @@ impl VizApp {
                                 if !f.static_gobo.is_empty() {
                                     let mut grot = f.static_gobo_rotation;
                                     ui.horizontal(|ui| {
-                                        ui.label("Gobo Rot:");
+                                        ui.label(crate::tr("Gobo Rot:"));
                                         let r = ui.add(
                                             egui::Slider::new(&mut grot, -180.0..=180.0)
                                                 .fixed_decimals(0)
@@ -3781,8 +3781,8 @@ impl VizApp {
                         if shape == FixtureShape::Profile {
                             ui.separator();
                             ui.horizontal(|ui| {
-                                ui.strong("Shutters");
-                                if ui.small_button("Reset").clicked() {
+                                ui.strong(crate::tr("Shutters"));
+                                if ui.small_button(crate::tr("Reset")).clicked() {
                                     shutters = Shutters::default();
                                     shutters_changed = true;
                                     shutters_commit = true;
@@ -3792,7 +3792,7 @@ impl VizApp {
                                     false,
                                     "Beam",
                                 )
-                                .on_hover_text("Edit projected beam edges directly (WYSIWYG)");
+                                .on_hover_text(crate::tr("Edit projected beam edges directly (WYSIWYG)"));
                                 ui.selectable_value(
                                     &mut self.oip_shutter_physical_handles,
                                     true,
@@ -3827,7 +3827,7 @@ impl VizApp {
                             };
                             let mut ins_pct = shutters.blades[bi][0] * 100.0;
                             ui.horizontal(|ui| {
-                                ui.label("In:");
+                                ui.label(crate::tr("In:"));
                                 let r = ui.add(
                                     egui::Slider::new(&mut ins_pct, 0.0..=100.0)
                                         .fixed_decimals(0)
@@ -3842,7 +3842,7 @@ impl VizApp {
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Ang:");
+                                ui.label(crate::tr("Ang:"));
                                 let r = ui.add(
                                     egui::Slider::new(&mut shutters.blades[bi][1], -45.0..=45.0)
                                         .fixed_decimals(0)
@@ -3856,7 +3856,7 @@ impl VizApp {
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Gate:");
+                                ui.label(crate::tr("Gate:"));
                                 let r = ui.add(
                                     egui::Slider::new(&mut shutters.rotation, -90.0..=90.0)
                                         .fixed_decimals(0)
@@ -3872,12 +3872,12 @@ impl VizApp {
                         }
 
                         ui.add_space(4.0);
-                        ui.label("Focus Notes:");
+                        ui.label(crate::tr("Focus Notes:"));
                         let notes_resp = ui.add(
                             egui::TextEdit::multiline(&mut self.oip_notes_buf)
                                 .desired_rows(2)
                                 .desired_width(f32::INFINITY)
-                                .hint_text("Sharp / soft, shutters, iris..."),
+                                .hint_text(crate::tr("Sharp / soft, shutters, iris...")),
                         );
                         if notes_resp.lost_focus() && self.oip_notes_buf != f.notes {
                             self.send_fixture_notes(&f, self.oip_notes_buf.clone());
@@ -3888,21 +3888,21 @@ impl VizApp {
                             ui.horizontal(|ui| {
                                 if ui
                                     .button("Dup")
-                                    .on_hover_text("Duplicate as plot-only fixture (Ctrl+D)")
+                                    .on_hover_text(crate::tr("Duplicate as plot-only fixture (Ctrl+D)"))
                                     .clicked()
                                 {
                                     self.duplicate_fixture_as_plot(&f);
                                 }
                                 if ui
                                     .button("Mirror")
-                                    .on_hover_text("Duplicate mirrored across X=0 (plot-only)")
+                                    .on_hover_text(crate::tr("Duplicate mirrored across X=0 (plot-only)"))
                                     .clicked()
                                 {
                                     self.mirror_fixture_x_as_plot(&f);
                                 }
                                 if ui
                                     .button("Del")
-                                    .on_hover_text("Remove plot-only fixture (Del)")
+                                    .on_hover_text(crate::tr("Remove plot-only fixture (Del)"))
                                     .clicked()
                                 {
                                     self.source.send_command(VizCommand::PlotDelete {
@@ -3913,7 +3913,7 @@ impl VizApp {
                             });
                             ui.separator();
                             ui.horizontal(|ui| {
-                                ui.label("Ch:");
+                                ui.label(crate::tr("Ch:"));
                                 let r = ui.add(
                                     egui::TextEdit::singleline(&mut self.oip_channel_buf)
                                         .hint_text("12")
@@ -3949,14 +3949,14 @@ impl VizApp {
                             ui.horizontal(|ui| {
                                 if ui
                                     .button("Dup")
-                                    .on_hover_text("Duplicate as plot-only fixture (Ctrl+D)")
+                                    .on_hover_text(crate::tr("Duplicate as plot-only fixture (Ctrl+D)"))
                                     .clicked()
                                 {
                                     self.duplicate_fixture_as_plot(&f);
                                 }
                                 if ui
                                     .button("Mirror")
-                                    .on_hover_text("Duplicate mirrored across X=0 (plot-only)")
+                                    .on_hover_text(crate::tr("Duplicate mirrored across X=0 (plot-only)"))
                                     .clicked()
                                 {
                                     self.mirror_fixture_x_as_plot(&f);

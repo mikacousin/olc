@@ -22,6 +22,7 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+pub(crate) use olc_i18n::{tr, Lang};
 use plan_view::{
     align_positions, all_3d_pipes, approx_scale_denominator, compute_multi_focus_targets,
     distribute_positions, mirror_x_transform, show_plan_2d, sort_for_numbering, AlignAxis,
@@ -788,6 +789,12 @@ impl eframe::App for VizApp {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
+    let cli_lang = args
+        .iter()
+        .position(|a| a == "--lang")
+        .and_then(|i| args.get(i + 1))
+        .cloned();
+    olc_i18n::init(cli_lang.as_deref());
     let demo = args.iter().any(|a| a == "--demo");
     let endpoint = args
         .iter()

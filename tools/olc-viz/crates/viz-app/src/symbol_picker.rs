@@ -283,7 +283,7 @@ pub fn show_active_symbol_button(
         visuals.text_color(),
     );
 
-    response.on_hover_text("Open visual 2D Symbol Selector")
+    response.on_hover_text(crate::tr("Open visual 2D Symbol Selector"))
 }
 
 /// Render the contents of the Symbol Selector (works both in floating window and pinned dock).
@@ -321,14 +321,14 @@ pub fn show_symbol_picker_contents(
             }
             if ui
                 .selectable_label(state.compact_list, "☰")
-                .on_hover_text("Compact list")
+                .on_hover_text(crate::tr("Compact list"))
                 .clicked()
             {
                 state.compact_list = true;
             }
             if ui
                 .selectable_label(!state.compact_list, "▦")
-                .on_hover_text("Thumbnail grid")
+                .on_hover_text(crate::tr("Thumbnail grid"))
                 .clicked()
             {
                 state.compact_list = false;
@@ -340,7 +340,7 @@ pub fn show_symbol_picker_contents(
             ui.add_sized(
                 [search_w, 20.0],
                 egui::TextEdit::singleline(&mut state.filter)
-                    .hint_text("Search (PAR, PC, 614SX, GDTF…)"),
+                    .hint_text(crate::tr("Search (PAR, PC, 614SX, GDTF…)")),
             );
         });
     });
@@ -447,7 +447,7 @@ fn show_entries_body(
     if indices.is_empty() {
         ui.centered_and_justified(|ui| {
             ui.label(
-                egui::RichText::new("No matching symbols")
+                egui::RichText::new(crate::tr("No matching symbols"))
                     .italics()
                     .weak(),
             );

@@ -297,7 +297,7 @@ const PALETTE_ENTRIES: &[PaletteEntry] = &[
     },
 ];
 
-/// Filter palette entries by multi-word case-insensitive substring matching.
+/// Filter palette entries by multi-word case-insensitive substring matching (EN + active locale).
 pub(crate) fn filter_palette_entries(query: &str) -> Vec<&'static PaletteEntry> {
     let terms: Vec<String> = query
         .split_whitespace()
@@ -310,10 +310,12 @@ pub(crate) fn filter_palette_entries(query: &str) -> Vec<&'static PaletteEntry> 
         .iter()
         .filter(|entry| {
             let hay = format!(
-                "{} {} {}",
+                "{} {} {} {} {}",
                 entry.category.to_ascii_lowercase(),
                 entry.title.to_ascii_lowercase(),
-                entry.keywords.to_ascii_lowercase()
+                entry.keywords.to_ascii_lowercase(),
+                tr(entry.category).to_lowercase(),
+                tr(entry.title).to_lowercase(),
             );
             terms.iter().all(|t| hay.contains(t.as_str()))
         })
@@ -396,7 +398,9 @@ impl VizApp {
             .show(ctx, |ui| {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.command_palette.query)
-                        .hint_text("Type a command… (↑↓ navigate, Enter run, Esc close)")
+                        .hint_text(tr(
+                            "Type a command… (↑↓ navigate, Enter run, Esc close)",
+                        ))
                         .desired_width(f32::INFINITY),
                 );
                 if self.command_palette.focus_input {
@@ -415,7 +419,7 @@ impl VizApp {
                     .show(ui, |ui| {
                         if entries.is_empty() {
                             ui.label(
-                                egui::RichText::new("No matching commands")
+                                egui::RichText::new(tr("No matching commands"))
                                     .italics()
                                     .weak(),
                             );
@@ -436,17 +440,19 @@ impl VizApp {
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.label(
-                                            egui::RichText::new(entry.category)
+                                            egui::RichText::new(tr(entry.category))
                                                 .monospace()
                                                 .size(10.0)
                                                 .color(theme::DARK.accent),
                                         );
                                         ui.label(
-                                            egui::RichText::new(entry.title).color(if selected {
-                                                egui::Color32::WHITE
-                                            } else {
-                                                theme::DARK.text_primary
-                                            }),
+                                            egui::RichText::new(tr(entry.title)).color(
+                                                if selected {
+                                                    egui::Color32::WHITE
+                                                } else {
+                                                    theme::DARK.text_primary
+                                                },
+                                            ),
                                         );
                                         if !entry.shortcut.is_empty() {
                                             ui.with_layout(

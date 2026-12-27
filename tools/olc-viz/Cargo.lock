@@ -2495,6 +2495,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "olc-i18n"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3871,6 +3878,7 @@ dependencies = [
  "acadrust",
  "eframe",
  "image",
+ "olc-i18n",
  "rfd",
  "serde",
  "serde_json",

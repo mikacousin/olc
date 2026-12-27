@@ -6,11 +6,11 @@ impl VizApp {
     pub(crate) fn navigation_sidebar(&mut self, ui: &mut egui::Ui) {
         let patch = self.source.patch();
         ui.horizontal(|ui| {
-            ui.strong("Navigation");
+            ui.strong(crate::tr("Navigation"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .small_button("×")
-                    .on_hover_text("Hide Navigation panel")
+                    .on_hover_text(crate::tr("Hide Navigation panel"))
                     .clicked()
                 {
                     self.show_nav_panel = false;
@@ -19,7 +19,7 @@ impl VizApp {
                     if !self.selected_fixtures.is_empty()
                         && ui
                             .small_button("None")
-                            .on_hover_text("Clear selection (Esc)")
+                            .on_hover_text(crate::tr("Clear selection (Esc)"))
                             .clicked()
                     {
                         self.selected_fixtures.clear();
@@ -28,7 +28,7 @@ impl VizApp {
                     if !patch.fixtures.is_empty()
                         && ui
                             .small_button("All")
-                            .on_hover_text("Select all interactive fixtures (Ctrl+A)")
+                            .on_hover_text(crate::tr("Select all interactive fixtures (Ctrl+A)"))
                             .clicked()
                     {
                         self.selected_fixtures = patch
@@ -192,7 +192,7 @@ impl VizApp {
                     let w = (ui.available_width() - 24.0).max(80.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut self.nav_filter)
-                            .hint_text("Filter fixtures…")
+                            .hint_text(crate::tr("Filter fixtures…"))
                             .desired_width(w),
                     );
                     if !self.nav_filter.is_empty() && ui.small_button("×").clicked() {
@@ -248,7 +248,7 @@ impl VizApp {
                     .id_salt("nav_fixtures_scroll")
                     .show(ui, |ui| {
                         if patch.fixtures.is_empty() {
-                            ui.label("No fixtures");
+                            ui.label(crate::tr("No fixtures"));
                         }
                         for (row_idx, f) in patch.fixtures.iter().enumerate() {
                             match self.nav_fixture_filter {
@@ -319,7 +319,7 @@ impl VizApp {
                 ui.horizontal(|ui| {
                     if ui
                         .small_button("+ Add Pipe")
-                        .on_hover_text("Activate interactive pipe placement tool (P)")
+                        .on_hover_text(crate::tr("Activate interactive pipe placement tool (P)"))
                         .clicked()
                     {
                         self.view_mode = ViewMode::Plan2D;
@@ -397,7 +397,7 @@ impl VizApp {
                                     );
                                     if ui
                                         .selectable_label(false, lbl)
-                                        .on_hover_text("Click to select fixtures on this auto pipe")
+                                        .on_hover_text(crate::tr("Click to select fixtures on this auto pipe"))
                                         .clicked()
                                     {
                                         self.selected_pipe_uid = None;
@@ -445,7 +445,7 @@ impl VizApp {
                 ui.horizontal(|ui| {
                     if ui
                         .small_button("+ Add Drapery")
-                        .on_hover_text("Activate interactive drapery placement tool (D)")
+                        .on_hover_text(crate::tr("Activate interactive drapery placement tool (D)"))
                         .clicked()
                     {
                         self.view_mode = ViewMode::Plan2D;
@@ -453,7 +453,7 @@ impl VizApp {
                     }
                     if ui
                         .small_button("Black Box…")
-                        .on_hover_text("Generate symmetric legs, borders & backdrop/cyc kit")
+                        .on_hover_text(crate::tr("Generate symmetric legs, borders & backdrop/cyc kit"))
                         .clicked()
                     {
                         self.black_box_open = true;
@@ -537,7 +537,7 @@ impl VizApp {
                                 );
                                 if ui
                                     .small_button("×")
-                                    .on_hover_text("Delete drapery")
+                                    .on_hover_text(crate::tr("Delete drapery"))
                                     .clicked()
                                 {
                                     delete_uid = Some(d.uid.clone());
@@ -559,7 +559,7 @@ impl VizApp {
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .small_button("+ Volume (B)")
-                        .on_hover_text("Activate 3D Volumes, Walls & Props tool (B)")
+                        .on_hover_text(crate::tr("Activate 3D Volumes, Walls & Props tool (B)"))
                         .clicked()
                     {
                         self.view_mode = ViewMode::Plan2D;
@@ -567,7 +567,7 @@ impl VizApp {
                     }
                     if ui
                         .small_button("+ Deck (K)")
-                        .on_hover_text("Activate Stage Deck / Stairs / Ramp tool (K)")
+                        .on_hover_text(crate::tr("Activate Stage Deck / Stairs / Ramp tool (K)"))
                         .clicked()
                     {
                         self.view_mode = ViewMode::Plan2D;
@@ -575,7 +575,7 @@ impl VizApp {
                     }
                     if ui
                         .small_button("+ A/V (A)")
-                        .on_hover_text("Activate Audio / Video tool (A)")
+                        .on_hover_text(crate::tr("Activate Audio / Video tool (A)"))
                         .clicked()
                     {
                         self.view_mode = ViewMode::Plan2D;
@@ -583,7 +583,7 @@ impl VizApp {
                     }
                     if ui
                         .small_button("Import 3D…")
-                        .on_hover_text("Import 3D model (.glb / .obj / .3ds)")
+                        .on_hover_text(crate::tr("Import 3D model (.glb / .obj / .3ds)"))
                         .clicked()
                     {
                         self.open_scene_model_picker();
@@ -640,7 +640,7 @@ impl VizApp {
                 };
                 if patch.scene_objects.is_empty() {
                     ui.label(
-                        egui::RichText::new("No scene objects. Use Stage tools (B / K) or Import 3D.")
+                        egui::RichText::new(crate::tr("No scene objects. Use Stage tools (B / K) or Import 3D."))
                             .small()
                             .weak(),
                     );
@@ -652,7 +652,7 @@ impl VizApp {
                         .collect();
                     if filtered.is_empty() {
                         ui.label(
-                            egui::RichText::new("No scene objects match this filter.")
+                            egui::RichText::new(crate::tr("No scene objects match this filter."))
                                 .small()
                                 .weak(),
                         );
@@ -671,7 +671,7 @@ impl VizApp {
                                         let vis_lbl = if obj.visible { "👁" } else { "·" };
                                         if ui
                                             .small_button(vis_lbl)
-                                            .on_hover_text("Toggle visibility")
+                                            .on_hover_text(crate::tr("Toggle visibility"))
                                             .clicked()
                                         {
                                             let mut u = obj.clone();
@@ -681,7 +681,7 @@ impl VizApp {
                                         let lock_lbl = if obj.locked { "🔒" } else { "🔓" };
                                         if ui
                                             .small_button(lock_lbl)
-                                            .on_hover_text("Toggle lock")
+                                            .on_hover_text(crate::tr("Toggle lock"))
                                             .clicked()
                                         {
                                             let mut u = obj.clone();
@@ -700,7 +700,7 @@ impl VizApp {
                                         }
                                         if ui
                                             .small_button("×")
-                                            .on_hover_text("Delete scene object")
+                                            .on_hover_text(crate::tr("Delete scene object"))
                                             .clicked()
                                         {
                                             del_uid = Some(obj.uid.clone());
@@ -751,7 +751,7 @@ impl VizApp {
                 ui.horizontal(|ui| {
                     if ui
                         .small_button("+ Add Focus Point")
-                        .on_hover_text("Activate Focus tool in + New Focus Point placement mode")
+                        .on_hover_text(crate::tr("Activate Focus tool in + New Focus Point placement mode"))
                         .clicked()
                     {
                         self.view_mode = ViewMode::Plan2D;
@@ -825,7 +825,7 @@ impl VizApp {
                                 );
                                 if ui
                                     .small_button("×")
-                                    .on_hover_text("Delete focus point (detaches linked fixtures)")
+                                    .on_hover_text(crate::tr("Delete focus point (detaches linked fixtures)"))
                                     .clicked()
                                 {
                                     delete_uid = Some(fp.uid.clone());
@@ -845,7 +845,7 @@ impl VizApp {
             }
             NavTab::Layers => {
                 ui.horizontal(|ui| {
-                    ui.label("Options:");
+                    ui.label(crate::tr("Options:"));
                     egui::ComboBox::from_id_salt("nav_layer_options")
                         .selected_text(self.plan_settings.layer_options.label())
                         .width(128.0)
@@ -885,7 +885,7 @@ impl VizApp {
                                 let act_lbl = if is_active { "✓" } else { "·" };
                                 if ui
                                     .selectable_label(is_active, act_lbl)
-                                    .on_hover_text("Set as Active Layer")
+                                    .on_hover_text(crate::tr("Set as Active Layer"))
                                     .clicked()
                                 {
                                     self.plan_settings.active_layer = l.id.clone();
@@ -930,7 +930,7 @@ impl VizApp {
                                     .small_button(
                                         egui::RichText::new("L").monospace().color(lock_col),
                                     )
-                                    .on_hover_text("Lock / Unlock layer")
+                                    .on_hover_text(crate::tr("Lock / Unlock layer"))
                                     .clicked()
                                 {
                                     let mut updated = l.clone();
@@ -947,7 +947,7 @@ impl VizApp {
                                     .small_button(
                                         egui::RichText::new("P").monospace().color(print_col),
                                     )
-                                    .on_hover_text("Include / Exclude in PDF/SVG Export")
+                                    .on_hover_text(crate::tr("Include / Exclude in PDF/SVG Export"))
                                     .clicked()
                                 {
                                     let mut updated = l.clone();
@@ -976,7 +976,7 @@ impl VizApp {
                             if !sel.builtin
                                 && ui
                                     .small_button("Del")
-                                    .on_hover_text("Delete user layer (reassigns objects)")
+                                    .on_hover_text(crate::tr("Delete user layer (reassigns objects)"))
                                     .clicked()
                             {
                                 self.delete_layer(&sel.id);
@@ -984,7 +984,7 @@ impl VizApp {
                             if sel_idx > 0
                                 && ui
                                     .small_button("↓")
-                                    .on_hover_text("Send layer lower in stacking order")
+                                    .on_hover_text(crate::tr("Send layer lower in stacking order"))
                                     .clicked()
                             {
                                 let mut a = sel.clone();
@@ -999,7 +999,7 @@ impl VizApp {
                             if sel_idx + 1 < layers.len()
                                 && ui
                                     .small_button("↑")
-                                    .on_hover_text("Bring layer higher in stacking order")
+                                    .on_hover_text(crate::tr("Bring layer higher in stacking order"))
                                     .clicked()
                             {
                                 let mut a = sel.clone();
@@ -1015,7 +1015,7 @@ impl VizApp {
                     });
                     if !sel.builtin {
                         ui.horizontal(|ui| {
-                            ui.label("Name:");
+                            ui.label(crate::tr("Name:"));
                             let r = ui.add(
                                 egui::TextEdit::singleline(&mut self.layer_name_buf)
                                     .desired_width(120.0),
@@ -1033,7 +1033,7 @@ impl VizApp {
                     }
                     let mut op_pct = (sel.opacity * 100.0).round();
                     ui.horizontal(|ui| {
-                        ui.label("Opacity:");
+                        ui.label(crate::tr("Opacity:"));
                         let r = ui.add(
                             egui::Slider::new(&mut op_pct, 10.0..=100.0)
                                 .fixed_decimals(0)
@@ -1048,7 +1048,7 @@ impl VizApp {
                     let mut has_z = sel.default_z.is_some();
                     let mut dz = sel.default_z.unwrap_or(self.plan_state.insert_height_z);
                     ui.horizontal(|ui| {
-                        if ui.checkbox(&mut has_z, "Default Z:").changed() {
+                        if ui.checkbox(&mut has_z, crate::tr("Default Z:")).changed() {
                             let mut updated = sel.clone();
                             updated.default_z = has_z.then_some(dz);
                             layer_to_upsert = Some(updated);
@@ -1075,18 +1075,18 @@ impl VizApp {
                     // Dedicated Underlay controls when the Underlay layer is selected
                     if sel.id == viz_core::LAYER_UNDERLAY {
                         ui.separator();
-                        ui.strong("Floorplans & Sections");
+                        ui.strong(crate::tr("Floorplans & Sections"));
                         ui.horizontal(|ui| {
                             if ui
                                 .button("+ Import Plan…")
-                                .on_hover_text("Load a theatre floorplan (PDF, DXF, DWG, PNG or JPEG)")
+                                .on_hover_text(crate::tr("Load a theatre floorplan (PDF, DXF, DWG, PNG or JPEG)"))
                                 .clicked()
                             {
                                 self.open_underlay_file_picker();
                             }
                             if ui
                                 .button("DWG Import Wizard…")
-                                .on_hover_text("Step-by-step guided DWG import (scale, origin, optional section, fixtures & patch)")
+                                .on_hover_text(crate::tr("Step-by-step guided DWG import (scale, origin, optional section, fixtures & patch)"))
                                 .clicked()
                             {
                                 self.view_mode = ViewMode::Plan2D;
@@ -1129,7 +1129,7 @@ impl VizApp {
                             }
                         });
                         if self.underlay_rt.is_loading() {
-                            ui.label(egui::RichText::new("Loading floorplan…").small().weak());
+                            ui.label(egui::RichText::new(crate::tr("Loading floorplan…")).small().weak());
                         }
                         if !patch.underlays.is_empty() {
                             let active_uid = self
@@ -1176,7 +1176,7 @@ impl VizApp {
                                     let mut v2d = item.visible;
                                     if ui
                                         .selectable_label(v2d, "2D")
-                                        .on_hover_text("Toggle visibility in 2D plan")
+                                        .on_hover_text(crate::tr("Toggle visibility in 2D plan"))
                                         .clicked()
                                     {
                                         v2d = !v2d;
@@ -1187,7 +1187,7 @@ impl VizApp {
                                     let mut v3d = item.visible_in_3d;
                                     if ui
                                         .selectable_label(v3d, "3D")
-                                        .on_hover_text("Toggle visibility in 3D view")
+                                        .on_hover_text(crate::tr("Toggle visibility in 3D view"))
                                         .clicked()
                                     {
                                         v3d = !v3d;
@@ -1197,7 +1197,7 @@ impl VizApp {
                                     }
                                     if ui
                                         .small_button("×")
-                                        .on_hover_text("Remove underlay")
+                                        .on_hover_text(crate::tr("Remove underlay"))
                                         .clicked()
                                     {
                                         to_delete = Some(item.uid.clone());
@@ -1248,13 +1248,13 @@ impl VizApp {
                             };
 
                             ui.horizontal(|ui| {
-                                ui.label("Name:");
+                                ui.label(crate::tr("Name:"));
                                 if ui.text_edit_singleline(&mut ul.name).changed() {
                                     ul_changed = true;
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Plane:");
+                                ui.label(crate::tr("Plane:"));
                                 for p in viz_core::UnderlayPlane::ALL {
                                     let lbl = match p {
                                         viz_core::UnderlayPlane::Top => "Top",
@@ -1304,7 +1304,7 @@ impl VizApp {
                                 ui.horizontal(|ui| {
                                     let max_p = self.underlay_rt.page_count_for(&ul.path).max(1);
                                     if max_p > 1 {
-                                        ui.label("Page:");
+                                        ui.label(crate::tr("Page:"));
                                         if ui
                                             .add(
                                                 egui::DragValue::new(&mut ul.page)
@@ -1317,7 +1317,7 @@ impl VizApp {
                                         }
                                         ui.weak(format!("/ {max_p}"));
                                     }
-                                    ui.label("DPI:");
+                                    ui.label(crate::tr("DPI:"));
                                     for d in [150u32, 200, 300] {
                                         if ui.selectable_label(ul.dpi == d, format!("{d}")).clicked()
                                             && ul.dpi != d
@@ -1371,7 +1371,7 @@ impl VizApp {
                                 );
                                 if ui
                                     .selectable_label(orig_active, "Origin (0,0)")
-                                    .on_hover_text("Click stage center / floor Z=0 to align with (0, 0)")
+                                    .on_hover_text(crate::tr("Click stage center / floor Z=0 to align with (0, 0)"))
                                     .clicked()
                                 {
                                     switch_proj(self, ul.plane);
@@ -1445,7 +1445,7 @@ impl VizApp {
                                 if ul.crop.is_some()
                                     && ui
                                         .small_button("Reset Crop")
-                                        .on_hover_text("Remove crop rectangle")
+                                        .on_hover_text(crate::tr("Remove crop rectangle"))
                                         .clicked()
                                 {
                                     ul.crop = None;
@@ -1454,7 +1454,7 @@ impl VizApp {
                                 if !ul.exclude_crops.is_empty()
                                     && ui
                                         .small_button(format!("Restore ({})", ul.exclude_crops.len()))
-                                        .on_hover_text("Restore areas hidden by extracted sections")
+                                        .on_hover_text(crate::tr("Restore areas hidden by extracted sections"))
                                         .clicked()
                                 {
                                     ul.exclude_crops.clear();
@@ -1490,7 +1490,7 @@ impl VizApp {
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Rot:");
+                                ui.label(crate::tr("Rot:"));
                                 if ui
                                     .add(
                                         egui::DragValue::new(&mut ul.rotation_deg)
@@ -1503,13 +1503,13 @@ impl VizApp {
                                 {
                                     ul_changed = true;
                                 }
-                                if ui.checkbox(&mut ul.flip_x, "Flip X").changed() {
+                                if ui.checkbox(&mut ul.flip_x, crate::tr("Flip X")).changed() {
                                     ul_changed = true;
                                 }
-                                if ui.checkbox(&mut ul.invert, "Invert").changed() {
+                                if ui.checkbox(&mut ul.invert, crate::tr("Invert")).changed() {
                                     ul_changed = true;
                                 }
-                                if ui.checkbox(&mut ul.grayscale, "Gray").changed() {
+                                if ui.checkbox(&mut ul.grayscale, crate::tr("Gray")).changed() {
                                     ul_changed = true;
                                 }
                             });
@@ -1601,7 +1601,7 @@ impl VizApp {
                                 ui.add_space(3.0);
                                 // 1-click CAD unit presets + live world span readout
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("Units:").small().weak());
+                                    ui.label(egui::RichText::new(crate::tr("Units:")).small().weak());
                                     for (lbl, factor) in [
                                         ("mm", 0.001f32),
                                         ("cm", 0.01),
@@ -1670,14 +1670,14 @@ impl VizApp {
                                     ui.horizontal(|ui| {
                                         ui.add(
                                             egui::TextEdit::singleline(&mut self.dxf_layer_filter)
-                                                .hint_text("Filter…")
+                                                .hint_text(crate::tr("Filter…"))
                                                 .desired_width(82.0),
                                         );
-                                        if ui.small_button("All").clicked() {
+                                        if ui.small_button(crate::tr("All")).clicked() {
                                             ul.hidden_dxf_layers.clear();
                                             ul_changed = true;
                                         }
-                                        if ui.small_button("None").clicked() {
+                                        if ui.small_button(crate::tr("None")).clicked() {
                                             ul.hidden_dxf_layers =
                                                 dxf.layers.iter().map(|g| g.name.clone()).collect();
                                             ul_changed = true;
@@ -1721,7 +1721,7 @@ impl VizApp {
                                                 };
                                                 let cb = ui.checkbox(&mut shown, lbl);
                                                 let cb = if grp.locked {
-                                                    cb.on_hover_text("Locked in source CAD file")
+                                                    cb.on_hover_text(crate::tr("Locked in source CAD file"))
                                                 } else {
                                                     cb
                                                 };
@@ -1762,11 +1762,11 @@ impl VizApp {
                 ui.horizontal(|ui| {
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut self.new_layer_name_buf)
-                            .hint_text("New layer (Face, Sol…)")
+                            .hint_text(crate::tr("New layer (Face, Sol…)"))
                             .desired_width((ui.available_width() - 34.0).max(80.0)),
                     );
                     let create = (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                        || ui.small_button("+").on_hover_text("Create user layer").clicked();
+                        || ui.small_button("+").on_hover_text(crate::tr("Create user layer")).clicked();
                     if create {
                         let clean = self.new_layer_name_buf.trim().to_string();
                         if !clean.is_empty() {

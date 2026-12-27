@@ -54,7 +54,7 @@ impl VizApp {
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
-        egui::Window::new("Calibrate Underlay Scale")
+        egui::Window::new(crate::tr("Calibrate Underlay Scale"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -63,7 +63,7 @@ impl VizApp {
                 ui.label(format!("Measured on plan: {measured:.2} m"));
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label("Real distance:");
+                    ui.label(crate::tr("Real distance:"));
                     let r = ui.add(
                         egui::DragValue::new(&mut self.underlay_calib_dist_m)
                             .speed(0.05)
@@ -76,7 +76,7 @@ impl VizApp {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Axis:");
+                    ui.label(crate::tr("Axis:"));
                     for ax in [
                         CalibrateAxis::Uniform,
                         CalibrateAxis::XOnly,
@@ -87,10 +87,10 @@ impl VizApp {
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Apply").clicked() {
+                    if ui.button(crate::tr("Apply")).clicked() {
                         apply = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(crate::tr("Cancel")).clicked() {
                         cancel = true;
                     }
                 });
@@ -127,18 +127,18 @@ impl VizApp {
         let mut open = true;
         let mut create = false;
         let mut cancel = false;
-        egui::Window::new("Extract Section / Elevation")
+        egui::Window::new(crate::tr("Extract Section / Elevation"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Name:");
+                    ui.label(crate::tr("Name:"));
                     ui.text_edit_singleline(&mut dlg.name);
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Target Plane:");
+                    ui.label(crate::tr("Target Plane:"));
                     ui.selectable_value(
                         &mut dlg.target_plane,
                         viz_core::UnderlayPlane::Side,
@@ -151,14 +151,14 @@ impl VizApp {
                     );
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Rotation:");
+                    ui.label(crate::tr("Rotation:"));
                     for deg in [0.0f32, -90.0, 90.0, 180.0] {
                         ui.selectable_value(&mut dlg.rotation_deg, deg, format!("{deg:.0}°"));
                     }
-                    ui.checkbox(&mut dlg.flip_x, "Flip X");
+                    ui.checkbox(&mut dlg.flip_x, crate::tr("Flip X"));
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Plane Offset:");
+                    ui.label(crate::tr("Plane Offset:"));
                     ui.add(
                         egui::DragValue::new(&mut dlg.elevation)
                             .speed(0.05)
@@ -166,13 +166,13 @@ impl VizApp {
                             .suffix(" m"),
                     );
                 });
-                ui.checkbox(&mut dlg.hide_from_source, "Hide extracted area from source plan");
+                ui.checkbox(&mut dlg.hide_from_source, crate::tr("Hide extracted area from source plan"));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Create & Place Origin").clicked() {
+                    if ui.button(crate::tr("Create & Place Origin")).clicked() {
                         create = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(crate::tr("Cancel")).clicked() {
                         cancel = true;
                     }
                 });
@@ -308,7 +308,7 @@ impl VizApp {
             .filter_map(|f| f.channel.filter(|&ch| ch > 0))
             .collect();
 
-        egui::Window::new("DWG Import Wizard")
+        egui::Window::new(crate::tr("DWG Import Wizard"))
             .collapsible(true)
             .resizable(true)
             .default_width(540.0)
@@ -387,7 +387,7 @@ impl VizApp {
 
                 match dlg.step {
                     crate::dwg_detect::DwgWizardStep::SetupTop => {
-                        ui.strong("Step 1 — Prepare Top Floorplan");
+                        ui.strong(crate::tr("Step 1 — Prepare Top Floorplan"));
                         ui.weak("Load your DWG/DXF plan, check scale, and click stage center (0,0).");
                         ui.add_space(6.0);
                         if let Some(ul) = &top_ul {
@@ -424,7 +424,7 @@ impl VizApp {
                             ui.horizontal_wrapped(|ui| {
                                 if ui
                                     .selectable_label(calib_active, "1. Calibrate Scale")
-                                    .on_hover_text("Click 2 points of known distance on the Top plan")
+                                    .on_hover_text(crate::tr("Click 2 points of known distance on the Top plan"))
                                     .clicked()
                                 {
                                     self.view_mode = ViewMode::Plan2D;
@@ -435,7 +435,7 @@ impl VizApp {
                                 }
                                 if ui
                                     .selectable_label(orig_active, "2. Set Origin (0,0)")
-                                    .on_hover_text("Click stage center / plaster line to align with (0,0)")
+                                    .on_hover_text(crate::tr("Click stage center / plaster line to align with (0,0)"))
                                     .clicked()
                                 {
                                     self.view_mode = ViewMode::Plan2D;
@@ -446,7 +446,7 @@ impl VizApp {
                                 }
                                 if ui
                                     .selectable_label(align_active, "3. Align Horizontal")
-                                    .on_hover_text("Optional: click 2 points along a horizontal stage edge")
+                                    .on_hover_text(crate::tr("Optional: click 2 points along a horizontal stage edge"))
                                     .clicked()
                                 {
                                     self.view_mode = ViewMode::Plan2D;
@@ -482,7 +482,7 @@ impl VizApp {
                                     ));
                                     if ui
                                         .small_button("Clear")
-                                        .on_hover_text("Remove all excluded areas from Top plan")
+                                        .on_hover_text(crate::tr("Remove all excluded areas from Top plan"))
                                         .clicked()
                                     {
                                         let mut updated = ul.clone();
@@ -530,7 +530,7 @@ impl VizApp {
                                 "No DWG / DXF Top plan loaded yet.",
                             );
                             ui.add_space(4.0);
-                            if ui.button("Load DWG / DXF…").clicked() {
+                            if ui.button(crate::tr("Load DWG / DXF…")).clicked() {
                                 self.open_underlay_file_picker();
                             }
                         }
@@ -544,13 +544,13 @@ impl VizApp {
                                 self.plan_state.underlay_calib = None;
                                 dlg.step = crate::dwg_detect::DwgWizardStep::SectionHeight;
                             }
-                            if ui.button("Close").clicked() {
+                            if ui.button(crate::tr("Close")).clicked() {
                                 close_now = true;
                             }
                         });
                     }
                     crate::dwg_detect::DwgWizardStep::SectionHeight => {
-                        ui.strong("Step 2 — Fixture Heights (Z)");
+                        ui.strong(crate::tr("Step 2 — Fixture Heights (Z)"));
                         ui.weak("Choose between a fixed trim height or extracting a Side/Front section view.");
                         ui.add_space(6.0);
                         ui.radio_value(
@@ -561,7 +561,7 @@ impl VizApp {
                         if !dlg.use_section_view {
                             ui.horizontal(|ui| {
                                 ui.add_space(20.0);
-                                ui.label("Default Z:");
+                                ui.label(crate::tr("Default Z:"));
                                 ui.add(
                                     egui::DragValue::new(&mut dlg.default_z)
                                         .speed(0.1)
@@ -724,7 +724,7 @@ impl VizApp {
                                             }
                                         }
                                         let mut flip = sul.flip_x;
-                                        if ui.checkbox(&mut flip, "Flip X").changed() {
+                                        if ui.checkbox(&mut flip, crate::tr("Flip X")).changed() {
                                             let mut updated = sul.clone();
                                             updated.flip_x = flip;
                                             self.upsert_underlay(updated);
@@ -770,7 +770,7 @@ impl VizApp {
                         ui.add_space(10.0);
                         ui.separator();
                         ui.horizontal(|ui| {
-                            if ui.button("← Back").clicked() {
+                            if ui.button(crate::tr("← Back")).clicked() {
                                 self.plan_state.underlay_calib = None;
                                 dlg.step = crate::dwg_detect::DwgWizardStep::SetupTop;
                             }
@@ -790,7 +790,7 @@ impl VizApp {
                                 dlg.step = crate::dwg_detect::DwgWizardStep::ReviewFixtures;
                                 rescan = true;
                             }
-                            if ui.button("Close").clicked() {
+                            if ui.button(crate::tr("Close")).clicked() {
                                 close_now = true;
                             }
                         });
@@ -828,7 +828,7 @@ impl VizApp {
                         }
                         ui.collapsing("⚙ Advanced options", |ui| {
                             ui.horizontal_wrapped(|ui| {
-                                ui.label("Section Tol:");
+                                ui.label(crate::tr("Section Tol:"));
                                 if ui
                                     .add(
                                         egui::DragValue::new(&mut dlg.tol_m)
@@ -841,7 +841,7 @@ impl VizApp {
                                 {
                                     rescan = true;
                                 }
-                                ui.label("Default Z:");
+                                ui.label(crate::tr("Default Z:"));
                                 if ui
                                     .add(
                                         egui::DragValue::new(&mut dlg.default_z)
@@ -860,7 +860,7 @@ impl VizApp {
                                 {
                                     rescan = true;
                                 }
-                                if ui.button("Re-scan").clicked() {
+                                if ui.button(crate::tr("Re-scan")).clicked() {
                                     rescan = true;
                                 }
                             });
@@ -869,10 +869,10 @@ impl VizApp {
                                     &mut dlg.remember_mappings,
                                     "Remember manual model choices",
                                 );
-                                ui.checkbox(&mut dlg.show_advanced, "Show Z source details");
+                                ui.checkbox(&mut dlg.show_advanced, crate::tr("Show Z source details"));
                                 if ui
                                     .button("Saved Mappings…")
-                                    .on_hover_text("View, edit, or delete saved DWG-to-catalog mappings")
+                                    .on_hover_text(crate::tr("View, edit, or delete saved DWG-to-catalog mappings"))
                                     .clicked()
                                 {
                                     self.dwg_mappings_dialog = Some(crate::DwgMappingsDialogState {
@@ -985,7 +985,7 @@ impl VizApp {
                                         ui.weak(format!("[{}]", grp.layer));
                                         if ui
                                             .small_button("🔍")
-                                            .on_hover_text("Inspect & zoom symbol")
+                                            .on_hover_text(crate::tr("Inspect & zoom symbol"))
                                             .clicked()
                                         {
                                             dlg.inspected_group_idx = Some(g_idx);
@@ -1050,7 +1050,7 @@ impl VizApp {
                                         if let Some(first) = grp.fixtures.first() {
                                             if ui
                                                 .small_button("⌖")
-                                                .on_hover_text("Locate & zoom on 2D Top plan")
+                                                .on_hover_text(crate::tr("Locate & zoom on 2D Top plan"))
                                                 .clicked()
                                             {
                                                 locate_target =
@@ -1149,7 +1149,7 @@ impl VizApp {
                                                 crate::dwg_detect::MatchConfidence::UserSaved => {
                                                     ui.colored_label(
                                                         egui::Color32::from_rgb(100, 175, 250),
-                                                        egui::RichText::new("saved").small(),
+                                                        egui::RichText::new(crate::tr("saved")).small(),
                                                     )
                                                     .on_hover_text(
                                                         "Matched from your saved DWG mappings",
@@ -1182,7 +1182,7 @@ impl VizApp {
                                                 crate::dwg_detect::MatchConfidence::AutoText => {
                                                     ui.colored_label(
                                                         egui::Color32::from_rgb(90, 200, 120),
-                                                        egui::RichText::new("auto").small(),
+                                                        egui::RichText::new(crate::tr("auto")).small(),
                                                     )
                                                     .on_hover_text(
                                                         "Model matched automatically from DWG text",
@@ -1191,7 +1191,7 @@ impl VizApp {
                                                 crate::dwg_detect::MatchConfidence::AutoShape => {
                                                     ui.colored_label(
                                                         egui::Color32::from_rgb(90, 205, 215),
-                                                        egui::RichText::new("shape").small(),
+                                                        egui::RichText::new(crate::tr("shape")).small(),
                                                     )
                                                     .on_hover_text(
                                                         "Model guessed from symbol geometry — please verify",
@@ -1384,7 +1384,7 @@ impl VizApp {
                         ui.add_space(6.0);
                         ui.separator();
                         ui.horizontal(|ui| {
-                            if ui.button("← Back").clicked() {
+                            if ui.button(crate::tr("← Back")).clicked() {
                                 dlg.step = crate::dwg_detect::DwgWizardStep::SectionHeight;
                             }
                             if ui
@@ -1393,13 +1393,13 @@ impl VizApp {
                             {
                                 dlg.step = crate::dwg_detect::DwgWizardStep::ConfirmImport;
                             }
-                            if ui.button("Close").clicked() {
+                            if ui.button(crate::tr("Close")).clicked() {
                                 close_now = true;
                             }
                         });
                     }
                     crate::dwg_detect::DwgWizardStep::ConfirmImport => {
-                        ui.strong("Step 4 — Import into OLC");
+                        ui.strong(crate::tr("Step 4 — Import into OLC"));
                         ui.add_space(6.0);
                         let enabled_pipes = dlg.pipes.iter().filter(|p| p.enabled).count();
                         let enabled_draperies = dlg.draperies.iter().filter(|d| d.enabled).count();
@@ -1423,8 +1423,8 @@ impl VizApp {
                             ui.label(format!("• {enabled_draperies} detected drapery item(s)"));
                         }
                         ui.add_space(6.0);
-                        ui.checkbox(&mut dlg.import_gel, "Import Gel");
-                        ui.checkbox(&mut dlg.import_circuit, "Import Circuit");
+                        ui.checkbox(&mut dlg.import_gel, crate::tr("Import Gel"));
+                        ui.checkbox(&mut dlg.import_circuit, crate::tr("Import Circuit"));
                         ui.add_enabled(
                             dlg.import_circuit,
                             egui::Checkbox::new(
@@ -1503,7 +1503,7 @@ impl VizApp {
                             }
                         }
                         ui.horizontal(|ui| {
-                            ui.label("Target Layer:");
+                            ui.label(crate::tr("Target Layer:"));
                             let layers = patch.effective_layers();
                             egui::ComboBox::from_id_salt("dwg_disc_layer")
                                 .selected_text(&dlg.target_layer)
@@ -1527,7 +1527,7 @@ impl VizApp {
                             format!("Import {total_selected} Plot Fixtures")
                         };
                         ui.horizontal(|ui| {
-                            if ui.button("← Back").clicked() {
+                            if ui.button(crate::tr("← Back")).clicked() {
                                 dlg.step = crate::dwg_detect::DwgWizardStep::ReviewFixtures;
                             }
                             if ui
@@ -1539,7 +1539,7 @@ impl VizApp {
                             {
                                 create_all = true;
                             }
-                            if ui.button("Close").clicked() {
+                            if ui.button(crate::tr("Close")).clicked() {
                                 close_now = true;
                             }
                         });
@@ -1734,7 +1734,7 @@ impl VizApp {
         let mut close_now = false;
         let mut changed = false;
 
-        egui::Window::new("Saved DWG Mappings")
+        egui::Window::new(crate::tr("Saved DWG Mappings"))
             .collapsible(true)
             .resizable(true)
             .default_width(540.0)
@@ -1742,11 +1742,11 @@ impl VizApp {
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Filter:");
+                    ui.label(crate::tr("Filter:"));
                     ui.add(
                         egui::TextEdit::singleline(&mut dlg.filter)
                             .desired_width(220.0)
-                            .hint_text("Block name or model…"),
+                            .hint_text(crate::tr("Block name or model…")),
                     );
                     if !dlg.filter.is_empty() && ui.small_button("×").clicked() {
                         dlg.filter.clear();
@@ -1765,7 +1765,7 @@ impl VizApp {
                         ui.add(
                             egui::TextEdit::singleline(&mut dlg.new_key_buf)
                                 .desired_width(160.0)
-                                .hint_text("Add block / type name…"),
+                                .hint_text(crate::tr("Add block / type name…")),
                         );
                         let new_lbl = patch
                             .catalog
@@ -1829,7 +1829,7 @@ impl VizApp {
                                 continue;
                             }
                             if !any_name_shown {
-                                ui.strong("By Block / Type Name");
+                                ui.strong(crate::tr("By Block / Type Name"));
                                 any_name_shown = true;
                             }
                             ui.horizontal(|ui| {
@@ -1874,7 +1874,7 @@ impl VizApp {
                                     });
                                 if ui
                                     .small_button("×")
-                                    .on_hover_text("Delete this mapping")
+                                    .on_hover_text(crate::tr("Delete this mapping"))
                                     .clicked()
                                 {
                                     del_name = Some(key.clone());
@@ -1901,7 +1901,7 @@ impl VizApp {
                                 if any_name_shown {
                                     ui.add_space(6.0);
                                 }
-                                ui.strong("By Shape (Anonymous Blocks)");
+                                ui.strong(crate::tr("By Shape (Anonymous Blocks)"));
                                 any_shape_shown = true;
                             }
                             ui.horizontal(|ui| {
@@ -1946,7 +1946,7 @@ impl VizApp {
                                     });
                                 if ui
                                     .small_button("×")
-                                    .on_hover_text("Delete this shape mapping")
+                                    .on_hover_text(crate::tr("Delete this shape mapping"))
                                     .clicked()
                                 {
                                     del_shape = Some(s_idx);
@@ -1991,7 +1991,7 @@ impl VizApp {
 
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Import JSON…").clicked() {
+                    if ui.button(crate::tr("Import JSON…")).clicked() {
                         if let Some(path) = rfd::FileDialog::new()
                             .add_filter("JSON", &["json"])
                             .pick_file()
@@ -2004,7 +2004,7 @@ impl VizApp {
                             changed = true;
                         }
                     }
-                    if ui.button("Export JSON…").clicked() {
+                    if ui.button(crate::tr("Export JSON…")).clicked() {
                         if let Some(path) = rfd::FileDialog::new()
                             .set_file_name("dwg_mappings.json")
                             .add_filter("JSON", &["json"])
@@ -2033,7 +2033,7 @@ impl VizApp {
                     } else {
                         if ui
                             .button(
-                                egui::RichText::new("Confirm clear")
+                                egui::RichText::new(crate::tr("Confirm clear"))
                                     .color(egui::Color32::from_rgb(230, 90, 90)),
                             )
                             .clicked()
@@ -2043,12 +2043,12 @@ impl VizApp {
                             dlg.status_msg = "Cleared all saved mappings.".into();
                             changed = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(crate::tr("Cancel")).clicked() {
                             dlg.confirm_clear = false;
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
+                        if ui.button(crate::tr("Close")).clicked() {
                             close_now = true;
                         }
                     });
@@ -2096,14 +2096,14 @@ impl VizApp {
             return;
         }
         let mut open = self.export_dialog_open;
-        egui::Window::new("Export")
+        egui::Window::new(crate::tr("Export"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(380.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.export_kind, ExportKind::Plot, "Lighting Plot");
+                    ui.selectable_value(&mut self.export_kind, ExportKind::Plot, crate::tr("Lighting Plot"));
                     ui.selectable_value(
                         &mut self.export_kind,
                         ExportKind::FocusNotes,
@@ -2117,7 +2117,7 @@ impl VizApp {
                         .num_columns(2)
                         .spacing([10.0, 6.0])
                         .show(ui, |ui| {
-                            ui.label("Format:");
+                            ui.label(crate::tr("Format:"));
                             ui.horizontal(|ui| {
                                 ui.selectable_value(
                                     &mut self.focus_notes_format,
@@ -2137,7 +2137,7 @@ impl VizApp {
                             });
                             ui.end_row();
 
-                            ui.label("Group by:");
+                            ui.label(crate::tr("Group by:"));
                             ui.horizontal(|ui| {
                                 for g in [
                                     FocusNotesGroupBy::Channel,
@@ -2154,7 +2154,7 @@ impl VizApp {
                             ui.end_row();
 
                             if self.focus_notes_format == FocusNotesFormat::CardsPdf {
-                                ui.label("Mini-plan:");
+                                ui.label(crate::tr("Mini-plan:"));
                                 ui.horizontal(|ui| {
                                     for mode in
                                         [CardPlanScale::AutoFitBeam, CardPlanScale::FullStage]
@@ -2169,7 +2169,7 @@ impl VizApp {
                                 ui.end_row();
                             }
 
-                            ui.label("Filter:");
+                            ui.label(crate::tr("Filter:"));
                             ui.vertical(|ui| {
                                 ui.checkbox(
                                     &mut self.focus_notes_include_plot,
@@ -2182,19 +2182,19 @@ impl VizApp {
                             });
                             ui.end_row();
 
-                            ui.label("Title:");
+                            ui.label(crate::tr("Title:"));
                             ui.text_edit_singleline(&mut self.export_title_block.title);
                             ui.end_row();
 
-                            ui.label("Venue:");
+                            ui.label(crate::tr("Venue:"));
                             ui.text_edit_singleline(&mut self.export_title_block.venue);
                             ui.end_row();
 
-                            ui.label("Designer:");
+                            ui.label(crate::tr("Designer:"));
                             ui.text_edit_singleline(&mut self.export_title_block.designer);
                             ui.end_row();
 
-                            ui.label("Date:");
+                            ui.label(crate::tr("Date:"));
                             ui.text_edit_singleline(&mut self.export_title_block.date);
                             ui.end_row();
                         });
@@ -2277,7 +2277,7 @@ impl VizApp {
                             });
                         }
                         if saving {
-                            ui.label("Choosing file…");
+                            ui.label(crate::tr("Choosing file…"));
                         }
                     });
                     if let Some((ok, msg)) = &self.export_status {
@@ -2296,15 +2296,15 @@ impl VizApp {
                     .num_columns(2)
                     .spacing([10.0, 6.0])
                     .show(ui, |ui| {
-                        ui.label("Format:");
+                        ui.label(crate::tr("Format:"));
                         ui.horizontal(|ui| {
-                            ui.selectable_value(&mut self.export_format, ExportFormat::Pdf, "PDF");
-                            ui.selectable_value(&mut self.export_format, ExportFormat::Svg, "SVG");
+                            ui.selectable_value(&mut self.export_format, ExportFormat::Pdf, crate::tr("PDF"));
+                            ui.selectable_value(&mut self.export_format, ExportFormat::Svg, crate::tr("SVG"));
                         });
                         ui.end_row();
 
                         if self.export_format == ExportFormat::Pdf {
-                            ui.label("Pages:");
+                            ui.label(crate::tr("Pages:"));
                             ui.checkbox(
                                 &mut self.export_all_views,
                                 "All views (Top + Front + Side)",
@@ -2312,7 +2312,7 @@ impl VizApp {
                             ui.end_row();
                         }
 
-                        ui.label("Paper:");
+                        ui.label(crate::tr("Paper:"));
                         ui.horizontal(|ui| {
                             for (p, lbl) in [
                                 (Paper::A4, "A4"),
@@ -2326,7 +2326,7 @@ impl VizApp {
                         });
                         ui.end_row();
 
-                        ui.label("Scale:");
+                        ui.label(crate::tr("Scale:"));
                         ui.horizontal(|ui| {
                             for sc in [
                                 ExportScale::Auto,
@@ -2340,25 +2340,25 @@ impl VizApp {
                         });
                         ui.end_row();
 
-                        ui.label("Title:");
+                        ui.label(crate::tr("Title:"));
                         ui.text_edit_singleline(&mut self.export_title_block.title);
                         ui.end_row();
 
-                        ui.label("Venue:");
+                        ui.label(crate::tr("Venue:"));
                         ui.text_edit_singleline(&mut self.export_title_block.venue);
                         ui.end_row();
 
-                        ui.label("Designer:");
+                        ui.label(crate::tr("Designer:"));
                         ui.text_edit_singleline(&mut self.export_title_block.designer);
                         ui.end_row();
 
-                        ui.label("Date:");
+                        ui.label(crate::tr("Date:"));
                         ui.text_edit_singleline(&mut self.export_title_block.date);
                         ui.end_row();
 
-                        ui.label("Angles:");
+                        ui.label(crate::tr("Angles:"));
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut self.plan_settings.show_angles, "Show");
+                            ui.checkbox(&mut self.plan_settings.show_angles, crate::tr("Show"));
                             egui::ComboBox::from_id_salt("export_tilt_conv")
                                 .selected_text(self.plan_settings.tilt_convention.short_label())
                                 .width(140.0)
@@ -2376,7 +2376,7 @@ impl VizApp {
                                 });
                         });
                         ui.end_row();
-                        ui.label("Gel Cut List:");
+                        ui.label(crate::tr("Gel Cut List:"));
                         let gel_mode_lbl = match self.export_gel_cut_list {
                             GelCutListMode::Auto => "Auto (on plot / dedicated page)",
                             GelCutListMode::DedicatedPage => "Dedicated PDF page",
@@ -2555,7 +2555,7 @@ impl VizApp {
                             let _ = tx.send(result);
                         });
                     }
-                    if ui.button("Close").clicked() {
+                    if ui.button(crate::tr("Close")).clicked() {
                         self.export_dialog_open = false;
                     }
                 });
@@ -2581,7 +2581,7 @@ impl VizApp {
         let patch = self.source.patch();
         let stage_w = patch.stage.width.max(4.0);
         let stage_d = patch.stage.depth.max(4.0);
-        egui::Window::new("Black Box Masking Generator")
+        egui::Window::new(crate::tr("Black Box Masking Generator"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -2596,7 +2596,7 @@ impl VizApp {
                     .num_columns(2)
                     .spacing([8.0, 4.0])
                     .show(ui, |ui| {
-                        ui.label("Leg pairs:");
+                        ui.label(crate::tr("Leg pairs:"));
                         ui.add(
                             egui::DragValue::new(&mut self.black_box_pairs)
                                 .speed(0.1)
@@ -2604,7 +2604,7 @@ impl VizApp {
                         );
                         ui.end_row();
 
-                        ui.label("Leg width:");
+                        ui.label(crate::tr("Leg width:"));
                         ui.add(
                             egui::DragValue::new(&mut self.black_box_leg_w)
                                 .speed(0.1)
@@ -2614,7 +2614,7 @@ impl VizApp {
                         );
                         ui.end_row();
 
-                        ui.label("Trim Z:");
+                        ui.label(crate::tr("Trim Z:"));
                         ui.add(
                             egui::DragValue::new(&mut self.black_box_trim_z)
                                 .speed(0.1)
@@ -2624,7 +2624,7 @@ impl VizApp {
                         );
                         ui.end_row();
 
-                        ui.label("Border drop:");
+                        ui.label(crate::tr("Border drop:"));
                         ui.add(
                             egui::DragValue::new(&mut self.black_box_border_drop)
                                 .speed(0.1)
@@ -2635,14 +2635,14 @@ impl VizApp {
                         ui.end_row();
                     });
                 ui.add_space(4.0);
-                ui.checkbox(&mut self.black_box_backdrop, "Include Black Backdrop");
-                ui.checkbox(&mut self.black_box_cyc, "Include Cyclorama (white)");
+                ui.checkbox(&mut self.black_box_backdrop, crate::tr("Include Black Backdrop"));
+                ui.checkbox(&mut self.black_box_cyc, crate::tr("Include Cyclorama (white)"));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Generate").clicked() {
+                    if ui.button(crate::tr("Generate")).clicked() {
                         generate = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(crate::tr("Cancel")).clicked() {
                         self.black_box_open = false;
                     }
                 });
@@ -2784,7 +2784,7 @@ impl VizApp {
             })
         };
 
-        egui::Window::new("Gel Swatchbook")
+        egui::Window::new(crate::tr("Gel Swatchbook"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -2794,7 +2794,7 @@ impl VizApp {
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.gel_picker_query)
-                            .hint_text("Search L201, R80, Congo, Frost…")
+                            .hint_text(crate::tr("Search L201, R80, Congo, Frost…"))
                             .desired_width(220.0),
                     );
                     if !self.gel_picker_query.is_empty() && ui.small_button("×").clicked() {
@@ -2802,7 +2802,7 @@ impl VizApp {
                     }
                     if ui
                         .button("Open")
-                        .on_hover_text("Clear gel (Open white)")
+                        .on_hover_text(crate::tr("Clear gel (Open white)"))
                         .clicked()
                     {
                         chosen_gel = Some(String::new());
@@ -2821,7 +2821,7 @@ impl VizApp {
                 }
 
                 ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut self.gel_picker_mfg, "All".to_string(), "All");
+                    ui.selectable_value(&mut self.gel_picker_mfg, "All".to_string(), crate::tr("All"));
                     for &mfg in GEL_MANUFACTURERS {
                         ui.selectable_value(&mut self.gel_picker_mfg, mfg.to_string(), mfg);
                     }
@@ -2949,7 +2949,7 @@ impl VizApp {
         let rows = &self.plan_state.cached_gel_cut_list;
         let total_sheets: usize = rows.iter().map(|r| r.count).sum();
 
-        egui::Window::new("Gel Cut List")
+        egui::Window::new(crate::tr("Gel Cut List"))
             .open(&mut open)
             .collapsible(true)
             .resizable(true)
@@ -2964,7 +2964,7 @@ impl VizApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .button("Copy CSV")
-                            .on_hover_text("Copy complete Gel Cut List as CSV to clipboard")
+                            .on_hover_text(crate::tr("Copy complete Gel Cut List as CSV to clipboard"))
                             .clicked()
                         {
                             let mut csv = String::from(
@@ -3005,7 +3005,7 @@ impl VizApp {
                 ui.separator();
 
                 if rows.is_empty() {
-                    ui.label("No gels assigned to fixtures.");
+                    ui.label(crate::tr("No gels assigned to fixtures."));
                     return;
                 }
 
@@ -3097,7 +3097,7 @@ impl VizApp {
         let mut open = self.symbol_picker.open;
         let mut chosen: Option<usize> = None;
 
-        egui::Window::new("Symbol Selector")
+        egui::Window::new(crate::tr("Symbol Selector"))
             .open(&mut open)
             .resizable(true)
             .collapsible(false)
