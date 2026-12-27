@@ -72,16 +72,17 @@ enum ViewMode {
     Stage3D,
     Plan2D,
     Split,
+    Quad,
     DmxGrid,
 }
 
 impl ViewMode {
     pub(crate) fn is_2d(self) -> bool {
-        matches!(self, Self::Plan2D | Self::Split)
+        matches!(self, Self::Plan2D | Self::Split | Self::Quad)
     }
 
     pub(crate) fn is_3d(self) -> bool {
-        matches!(self, Self::Stage3D | Self::Split)
+        matches!(self, Self::Stage3D | Self::Split | Self::Quad)
     }
 }
 
@@ -331,10 +332,10 @@ struct VizApp {
     nav_mode: NavMode,
     camera: OrbitCamera,
     camera_transition: Option<viewcube::CameraTransition>,
-    plan_camera: PlanCamera,
+    plan_cameras: [PlanCamera; 3],
     plan_settings: PlanSettings,
     plan_state: PlanInteractionState,
-    plan_fit_requested: bool,
+    plan_fit_requested: [bool; 3],
     export_dialog_open: bool,
     export_kind: ExportKind,
     export_format: ExportFormat,
@@ -405,6 +406,7 @@ struct VizApp {
     show_nav_panel: bool,
     show_oip_panel: bool,
     split_ratio: f32,
+    quad_split_y: f32,
     command_palette: ui_command_palette::CommandPaletteState,
     screenshot_out: Option<PathBuf>,
     screenshot_frames: u32,
@@ -470,10 +472,10 @@ impl VizApp {
             nav_mode: NavMode::Mouse,
             camera: OrbitCamera::iso(),
             camera_transition: None,
-            plan_camera: PlanCamera::default(),
+            plan_cameras: std::array::from_fn(|_| PlanCamera::default()),
             plan_settings: PlanSettings::default(),
             plan_state: PlanInteractionState::default(),
-            plan_fit_requested: true,
+            plan_fit_requested: [true; 3],
             export_dialog_open: false,
             export_kind: ExportKind::Plot,
             export_format: ExportFormat::Pdf,
@@ -544,6 +546,7 @@ impl VizApp {
             show_nav_panel: true,
             show_oip_panel: true,
             split_ratio: 0.5,
+            quad_split_y: 0.5,
             command_palette: ui_command_palette::CommandPaletteState::default(),
             screenshot_out: None,
             screenshot_frames: 0,
@@ -615,6 +618,32 @@ impl VizApp {
             self.last_cmd_sent = Instant::now();
             self.source.send_command(cmd);
         }
+    }
+
+    pub(crate) fn projection_idx(proj: PlanProjection) -> usize {
+        match proj {
+            PlanProjection::Top => 0,
+            PlanProjection::Front => 1,
+            PlanProjection::Side => 2,
+        }
+    }
+
+    pub(crate) fn active_plan_camera(&self) -> &PlanCamera {
+        &self.plan_cameras[Self::projection_idx(self.plan_settings.projection)]
+    }
+
+    pub(crate) fn active_plan_camera_mut(&mut self) -> &mut PlanCamera {
+        let idx = Self::projection_idx(self.plan_settings.projection);
+        &mut self.plan_cameras[idx]
+    }
+
+    pub(crate) fn request_plan_fit_active(&mut self) {
+        let idx = Self::projection_idx(self.plan_settings.projection);
+        self.plan_fit_requested[idx] = true;
+    }
+
+    pub(crate) fn request_plan_fit_all(&mut self) {
+        self.plan_fit_requested = [true; 3];
     }
 }
 
@@ -729,6 +758,7 @@ impl eframe::App for VizApp {
                     ViewMode::Stage3D => self.stage_3d(ui),
                     ViewMode::Plan2D => self.plan_2d(ui),
                     ViewMode::Split => self.split_2d_3d(ui),
+                    ViewMode::Quad => self.quad_2d_3d(ui),
                     ViewMode::DmxGrid => unreachable!(),
                 });
         } else {
@@ -750,7 +780,7 @@ impl eframe::App for VizApp {
         let repaint_ms = match self.view_mode {
             ViewMode::Plan2D if !self.plan_settings.show_live_fill => 200,
             ViewMode::Plan2D => 33,
-            ViewMode::Stage3D | ViewMode::Split | ViewMode::DmxGrid => 16,
+            ViewMode::Stage3D | ViewMode::Split | ViewMode::Quad | ViewMode::DmxGrid => 16,
         };
         ui.ctx().request_repaint_after(Duration::from_millis(repaint_ms));
     }
@@ -771,6 +801,7 @@ fn main() -> eframe::Result {
         .map(|v| match v.to_ascii_lowercase().as_str() {
             "2d" | "plan" | "plan2d" => ViewMode::Plan2D,
             "split" | "2d3d" => ViewMode::Split,
+            "quad" | "4view" => ViewMode::Quad,
             "dmx" | "grid" => ViewMode::DmxGrid,
             _ => ViewMode::Stage3D,
         });
@@ -902,5 +933,14 @@ mod tests {
         // Non-modal tools return false
         assert!(!cycle_primary_tool_mode(PlanTool::SelectMove, &mut st));
         assert!(!cycle_secondary_tool_mode(PlanTool::Ruler, &mut st, &mut picker_open));
+    }
+
+    #[test]
+    fn view_mode_quad_and_projection_idx_work() {
+        assert!(ViewMode::Quad.is_2d());
+        assert!(ViewMode::Quad.is_3d());
+        assert_eq!(VizApp::projection_idx(PlanProjection::Top), 0);
+        assert_eq!(VizApp::projection_idx(PlanProjection::Front), 1);
+        assert_eq!(VizApp::projection_idx(PlanProjection::Side), 2);
     }
 }

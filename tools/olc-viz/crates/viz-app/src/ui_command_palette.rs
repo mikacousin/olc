@@ -15,6 +15,7 @@ pub(crate) enum PaletteCmd {
     View3D,
     ViewPlan2D,
     ViewSplit,
+    ViewQuad,
     ViewDmxGrid,
     FitPlan,
     TogglePaperTheme,
@@ -76,6 +77,13 @@ const PALETTE_ENTRIES: &[PaletteEntry] = &[
         title: "Switch to Split View (2D | 3D)",
         shortcut: "",
         keywords: "split dual side",
+    },
+    PaletteEntry {
+        cmd: PaletteCmd::ViewQuad,
+        category: "View",
+        title: "Switch to Quad View (Top / Front / Side / 3D)",
+        shortcut: "",
+        keywords: "quad 4 view top front side 3d",
     },
     PaletteEntry {
         cmd: PaletteCmd::ViewDmxGrid,
@@ -471,12 +479,17 @@ impl VizApp {
             PaletteCmd::View3D => self.view_mode = ViewMode::Stage3D,
             PaletteCmd::ViewPlan2D => self.view_mode = ViewMode::Plan2D,
             PaletteCmd::ViewSplit => self.view_mode = ViewMode::Split,
+            PaletteCmd::ViewQuad => self.view_mode = ViewMode::Quad,
             PaletteCmd::ViewDmxGrid => self.view_mode = ViewMode::DmxGrid,
             PaletteCmd::FitPlan => {
                 if !self.view_mode.is_2d() {
                     self.view_mode = ViewMode::Plan2D;
                 }
-                self.plan_fit_requested = true;
+                if self.view_mode == ViewMode::Quad {
+                    self.request_plan_fit_all();
+                } else {
+                    self.request_plan_fit_active();
+                }
             }
             PaletteCmd::TogglePaperTheme => {
                 self.plan_settings.paper_theme = !self.plan_settings.paper_theme;
@@ -635,6 +648,8 @@ mod tests {
         assert_eq!(filter_palette_entries("").len(), PALETTE_ENTRIES.len());
         let split_hits = filter_palette_entries("SPLIT 2d");
         assert!(split_hits.iter().any(|e| e.cmd == PaletteCmd::ViewSplit));
+        let quad_hits = filter_palette_entries("quad");
+        assert!(quad_hits.iter().any(|e| e.cmd == PaletteCmd::ViewQuad));
         let dwg_hits = filter_palette_entries("dwg underlay");
         assert!(dwg_hits.iter().any(|e| e.cmd == PaletteCmd::ImportUnderlay));
         assert!(filter_palette_entries("zzznomatch999").is_empty());

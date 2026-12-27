@@ -743,15 +743,15 @@ pub struct PlanInteractionState {
     pub scenery_edges_key: Option<u64>,
     pub scenery_edges_3d: Option<SceneryEdges3D>,
     pub scenery_edges_pending: Option<(u64, mpsc::Receiver<(u64, SceneryEdges3D)>)>,
-    /// Cached GPU display list for MVR 2D scenery wireframes.
-    pub scenery_mesh_key: Option<u64>,
-    pub scenery_mesh_verts: Option<Arc<Vec<viz_render::PlanLineVertex>>>,
-    /// Cached GPU display list for the stage metric grid & axes.
-    pub grid_mesh_key: Option<u64>,
-    pub grid_mesh_verts: Option<Arc<Vec<viz_render::PlanLineVertex>>>,
-    /// Cached GPU display list for static GDTF 2D SVG fixture symbol strokes.
-    pub fixture_strokes_key: Option<u64>,
-    pub fixture_strokes_verts: Option<Arc<Vec<viz_render::PlanLineVertex>>>,
+    /// Cached GPU display list for MVR 2D scenery wireframes (per projection: Top/Front/Side).
+    pub scenery_mesh_key: [Option<u64>; 3],
+    pub scenery_mesh_verts: [Option<Arc<Vec<viz_render::PlanLineVertex>>>; 3],
+    /// Cached GPU display list for the stage metric grid & axes (per projection).
+    pub grid_mesh_key: [Option<u64>; 3],
+    pub grid_mesh_verts: [Option<Arc<Vec<viz_render::PlanLineVertex>>>; 3],
+    /// Cached GPU display list for static GDTF 2D SVG fixture symbol strokes (per projection).
+    pub fixture_strokes_key: [Option<u64>; 3],
+    pub fixture_strokes_verts: [Option<Arc<Vec<viz_render::PlanLineVertex>>>; 3],
     /// Dedicated full Gel Cut List window visibility & compact overlay collapse toggle.
     pub gel_cut_list_open: bool,
     pub gel_cut_list_collapsed: bool,
@@ -898,12 +898,12 @@ impl Default for PlanInteractionState {
             scenery_edges_key: None,
             scenery_edges_3d: None,
             scenery_edges_pending: None,
-            scenery_mesh_key: None,
-            scenery_mesh_verts: None,
-            grid_mesh_key: None,
-            grid_mesh_verts: None,
-            fixture_strokes_key: None,
-            fixture_strokes_verts: None,
+            scenery_mesh_key: [None, None, None],
+            scenery_mesh_verts: [None, None, None],
+            grid_mesh_key: [None, None, None],
+            grid_mesh_verts: [None, None, None],
+            fixture_strokes_key: [None, None, None],
+            fixture_strokes_verts: [None, None, None],
             gel_cut_list_open: false,
             gel_cut_list_collapsed: false,
             summary_cache_version: None,
@@ -1858,5 +1858,21 @@ mod tests {
         // Horizontal clearance includes half label width (12.0) so it never overlaps symbol
         assert!(gel90.x < pos.x - 25.0 && (gel90.y - pos.y).abs() < 1e-4);
         assert!(ch90.x > pos.x + 20.0 && (ch90.y - pos.y).abs() < 1e-4);
+    }
+
+    #[test]
+    fn quad_gpu_slots_are_disjoint_per_projection() {
+        let mut slots = std::collections::HashSet::new();
+        for proj in [
+            PlanProjection::Top,
+            PlanProjection::Front,
+            PlanProjection::Side,
+        ] {
+            let off = (proj_cache_idx(proj) as u32) * 1000;
+            assert!(slots.insert(viz_render::SLOT_STAGE_GRID + off));
+            assert!(slots.insert(viz_render::SLOT_MVR_SCENERY + off));
+            assert!(slots.insert(viz_render::SLOT_FIXTURE_STROKES + off));
+            assert!(slots.insert(viz_render::SLOT_DXF_UNDERLAY_BASE + off));
+        }
     }
 }

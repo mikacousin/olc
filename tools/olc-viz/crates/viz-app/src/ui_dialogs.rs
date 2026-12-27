@@ -1571,8 +1571,9 @@ impl VizApp {
         if let Some((g_idx, target_xy)) = locate_target {
             self.view_mode = ViewMode::Plan2D;
             self.plan_settings.projection = PlanProjection::Top;
-            self.plan_camera.center = target_xy;
-            self.plan_camera.pixels_per_meter = self.plan_camera.pixels_per_meter.max(140.0);
+            let cam = self.active_plan_camera_mut();
+            cam.center = target_xy;
+            cam.pixels_per_meter = cam.pixels_per_meter.max(140.0);
             dlg.inspected_group_idx = Some(g_idx);
             dlg.inspector_zoom = 1.0;
             dlg.inspector_pan = [0.0, 0.0];

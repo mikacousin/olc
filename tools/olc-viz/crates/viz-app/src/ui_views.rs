@@ -68,6 +68,139 @@ impl VizApp {
         });
     }
 
+    pub(crate) fn quad_2d_3d(&mut self, ui: &mut egui::Ui) {
+        let avail = ui.available_rect_before_wrap();
+        if avail.width() < 80.0 || avail.height() < 80.0 {
+            return;
+        }
+        let div = 5.0;
+        let min_x = 180.0_f32.min(avail.width() * 0.35);
+        let max_x = (avail.width() - div - min_x).max(min_x);
+        let left_w = (avail.width() * ui_widgets::clamp_split_ratio(self.split_ratio))
+            .clamp(min_x, max_x);
+
+        let min_y = 140.0_f32.min(avail.height() * 0.35);
+        let max_y = (avail.height() - div - min_y).max(min_y);
+        let top_h = (avail.height() * ui_widgets::clamp_split_ratio(self.quad_split_y))
+            .clamp(min_y, max_y);
+
+        let x_div = avail.left() + left_w;
+        let y_div = avail.top() + top_h;
+
+        let top_left = egui::Rect::from_min_max(avail.min, egui::pos2(x_div, y_div));
+        let top_right = egui::Rect::from_min_max(
+            egui::pos2(x_div + div, avail.top()),
+            egui::pos2(avail.right(), y_div),
+        );
+        let bot_left = egui::Rect::from_min_max(
+            egui::pos2(avail.left(), y_div + div),
+            egui::pos2(x_div, avail.bottom()),
+        );
+        let bot_right = egui::Rect::from_min_max(
+            egui::pos2(x_div + div, y_div + div),
+            avail.max,
+        );
+
+        ui.scope_builder(
+            egui::UiBuilder::new().id_salt("quad_top").max_rect(top_left),
+            |ui| {
+                ui.set_clip_rect(top_left);
+                self.plan_2d_with_projection(ui, PlanProjection::Top, true);
+            },
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new().id_salt("quad_3d").max_rect(top_right),
+            |ui| {
+                ui.set_clip_rect(top_right);
+                self.stage_3d(ui);
+            },
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new().id_salt("quad_front").max_rect(bot_left),
+            |ui| {
+                ui.set_clip_rect(bot_left);
+                self.plan_2d_with_projection(ui, PlanProjection::Front, true);
+            },
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new().id_salt("quad_side").max_rect(bot_right),
+            |ui| {
+                ui.set_clip_rect(bot_right);
+                self.plan_2d_with_projection(ui, PlanProjection::Side, true);
+            },
+        );
+
+        let v_div_rect = egui::Rect::from_min_max(
+            egui::pos2(x_div, avail.top()),
+            egui::pos2(x_div + div, avail.bottom()),
+        );
+        let v_resp = ui.interact(
+            v_div_rect,
+            ui.scope_id().with("quad_v_divider"),
+            egui::Sense::click_and_drag(),
+        );
+        if v_resp.hovered() || v_resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if v_resp.dragged() {
+            let usable = (avail.width() - div).max(1.0);
+            self.split_ratio =
+                ui_widgets::clamp_split_ratio(self.split_ratio + v_resp.drag_delta().x / usable);
+        }
+        if v_resp.double_clicked() {
+            self.split_ratio = 0.5;
+        }
+        ui.painter().line_segment(
+            [
+                egui::pos2(v_div_rect.center().x, avail.top()),
+                egui::pos2(v_div_rect.center().x, avail.bottom()),
+            ],
+            egui::Stroke::new(
+                if v_resp.hovered() || v_resp.dragged() { 2.0 } else { 1.0 },
+                if v_resp.hovered() || v_resp.dragged() {
+                    theme::DARK.accent
+                } else {
+                    theme::DARK.border_subtle
+                },
+            ),
+        );
+
+        let h_div_rect = egui::Rect::from_min_max(
+            egui::pos2(avail.left(), y_div),
+            egui::pos2(avail.right(), y_div + div),
+        );
+        let h_resp = ui.interact(
+            h_div_rect,
+            ui.scope_id().with("quad_h_divider"),
+            egui::Sense::click_and_drag(),
+        );
+        if h_resp.hovered() || h_resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+        if h_resp.dragged() {
+            let usable = (avail.height() - div).max(1.0);
+            self.quad_split_y =
+                ui_widgets::clamp_split_ratio(self.quad_split_y + h_resp.drag_delta().y / usable);
+        }
+        if h_resp.double_clicked() {
+            self.quad_split_y = 0.5;
+        }
+        ui.painter().line_segment(
+            [
+                egui::pos2(avail.left(), h_div_rect.center().y),
+                egui::pos2(avail.right(), h_div_rect.center().y),
+            ],
+            egui::Stroke::new(
+                if h_resp.hovered() || h_resp.dragged() { 2.0 } else { 1.0 },
+                if h_resp.hovered() || h_resp.dragged() {
+                    theme::DARK.accent
+                } else {
+                    theme::DARK.border_subtle
+                },
+            ),
+        );
+    }
+
     pub(crate) fn stage_3d(&mut self, ui: &mut egui::Ui) {
         self.poll_scene_model_picker();
         let patch = self.source.patch();
@@ -1186,6 +1319,16 @@ impl VizApp {
     }
 
     pub(crate) fn plan_2d(&mut self, ui: &mut egui::Ui) {
+        self.plan_2d_with_projection(ui, self.plan_settings.projection, false);
+    }
+
+    pub(crate) fn plan_2d_with_projection(
+        &mut self,
+        ui: &mut egui::Ui,
+        proj: PlanProjection,
+        compact_hud: bool,
+    ) {
+        let cam_idx = Self::projection_idx(proj);
         self.poll_scene_model_picker();
         self.plan_settings.page_paper = self.export_paper;
         self.plan_settings.page_scale_denom = match self.export_scale {
@@ -1215,7 +1358,7 @@ impl VizApp {
                         .and_then(|s| s.to_str())
                         .unwrap_or("Plan")
                         .to_string();
-                    let plane = match self.plan_settings.projection {
+                    let plane = match proj {
                         PlanProjection::Top => viz_core::UnderlayPlane::Top,
                         PlanProjection::Front => viz_core::UnderlayPlane::Front,
                         PlanProjection::Side => viz_core::UnderlayPlane::Side,
@@ -1425,10 +1568,12 @@ impl VizApp {
                     && dlg.step == crate::dwg_detect::DwgWizardStep::SectionHeight
             })
             .and_then(|dlg| dlg.section_alignment.as_ref());
+        let mut settings_for_view = self.plan_settings.clone();
+        settings_for_view.projection = proj;
         let plan_action = show_plan_2d(
             ui,
-            &mut self.plan_camera,
-            &self.plan_settings,
+            &mut self.plan_cameras[cam_idx],
+            &settings_for_view,
             &mut self.plan_state,
             &patch,
             &resolved,
@@ -1450,7 +1595,7 @@ impl VizApp {
             &dwg_draperies_preview,
             dwg_section_overlay,
             &mut self.selected_fixtures,
-            &mut self.plan_fit_requested,
+            &mut self.plan_fit_requested[cam_idx],
         );
         if !self.selected_fixtures.is_empty() {
             self.clear_object_selection();
@@ -2295,11 +2440,45 @@ impl VizApp {
             }
         }
         let plan_rect = ui.max_rect();
-        self.show_unplaced_banner(ui, plan_rect, &patch);
+        if compact_hud
+            && ui
+                .input(|i| i.pointer.hover_pos())
+                .is_some_and(|p| plan_rect.contains(p))
+        {
+            self.plan_settings.projection = proj;
+        }
+        if !compact_hud {
+            self.show_unplaced_banner(ui, plan_rect, &patch);
+        }
 
         // Translucent 2D Viewport HUD pill (top-left corner, CADCraft-style)
-        if plan_rect.width() > 240.0 {
-            egui::Area::new(ui.make_persistent_id("plan2d_hud_pill"))
+        let hud_id = format!("plan2d_hud_pill_{proj:?}");
+        if compact_hud && plan_rect.width() > 110.0 {
+            egui::Area::new(ui.make_persistent_id(hud_id))
+                .order(egui::Order::Foreground)
+                .fixed_pos(plan_rect.left_top() + egui::vec2(8.0, 8.0))
+                .show(ui.ctx(), |ui| {
+                    ui_widgets::hud_pill_frame().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(
+                                egui::RichText::new(proj.label())
+                                    .size(11.0)
+                                    .strong()
+                                    .color(theme::DARK.accent),
+                            );
+                            if ui
+                                .small_button("Fit")
+                                .on_hover_text("Frame stage and fixtures in this view")
+                                .clicked()
+                            {
+                                self.plan_fit_requested[cam_idx] = true;
+                            }
+                        });
+                    });
+                });
+        } else if !compact_hud && plan_rect.width() > 240.0 {
+            egui::Area::new(ui.make_persistent_id(hud_id))
                 .order(egui::Order::Foreground)
                 .fixed_pos(plan_rect.left_top() + egui::vec2(10.0, 10.0))
                 .show(ui.ctx(), |ui| {
@@ -2307,7 +2486,7 @@ impl VizApp {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             let prev_proj = self.plan_settings.projection;
-                            for proj in [
+                            for p in [
                                 PlanProjection::Top,
                                 PlanProjection::Front,
                                 PlanProjection::Side,
@@ -2315,12 +2494,12 @@ impl VizApp {
                                 ui_widgets::segmented_value(
                                     ui,
                                     &mut self.plan_settings.projection,
-                                    proj,
-                                    proj.label(),
+                                    p,
+                                    p.label(),
                                 );
                             }
                             if self.plan_settings.projection != prev_proj {
-                                self.plan_fit_requested = true;
+                                self.request_plan_fit_active();
                                 self.plan_state.ruler = None;
                                 self.plan_state.underlay_calib = None;
                             }
@@ -2330,7 +2509,7 @@ impl VizApp {
                                 .on_hover_text("Frame stage and all fixtures in view")
                                 .clicked()
                             {
-                                self.plan_fit_requested = true;
+                                self.request_plan_fit_active();
                             }
                             ui.separator();
                             let theme_lbl = if self.plan_settings.paper_theme {
@@ -2351,9 +2530,10 @@ impl VizApp {
         }
 
         // Floating contextual action capsule on 2D selection (VectorCraft-style)
-        if !self.selected_fixtures.is_empty()
+        if (!compact_hud || proj == PlanProjection::Top)
+            && !self.selected_fixtures.is_empty()
             && self.plan_settings.tool == PlanTool::SelectMove
-            && plan_rect.width() > 360.0
+            && plan_rect.width() > 300.0
         {
             let sel_count = self.selected_fixtures.len();
             egui::Area::new(ui.make_persistent_id("plan2d_sel_capsule"))
@@ -2380,7 +2560,11 @@ impl VizApp {
                                 self.select_plan_tool(PlanTool::Focus);
                             }
                             if ui.small_button("Fit").clicked() {
-                                self.plan_fit_requested = true;
+                                if compact_hud {
+                                    self.request_plan_fit_all();
+                                } else {
+                                    self.request_plan_fit_active();
+                                }
                             }
                             if ui
                                 .small_button("Gel…")

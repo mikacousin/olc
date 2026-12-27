@@ -229,11 +229,16 @@ impl VizApp {
                 ui.selectable_value(&mut self.view_mode, ViewMode::Stage3D, "Stage 3D");
                 ui.selectable_value(&mut self.view_mode, ViewMode::Plan2D, "Plan 2D");
                 ui.selectable_value(&mut self.view_mode, ViewMode::Split, "Split 2D | 3D");
+                ui.selectable_value(&mut self.view_mode, ViewMode::Quad, "Quad (4 Views)");
                 ui.selectable_value(&mut self.view_mode, ViewMode::DmxGrid, "DMX Grid");
                 ui.separator();
                 if self.view_mode.is_2d() {
                     if ui.button("Fit View").clicked() {
-                        self.plan_fit_requested = true;
+                        if self.view_mode == ViewMode::Quad {
+                            self.request_plan_fit_all();
+                        } else {
+                            self.request_plan_fit_active();
+                        }
                         ui.close();
                     }
                     ui.checkbox(&mut self.plan_settings.paper_theme, "Paper Theme");
@@ -334,6 +339,7 @@ impl VizApp {
             ui_widgets::segmented_value(ui, &mut self.view_mode, ViewMode::Stage3D, "3D");
             ui_widgets::segmented_value(ui, &mut self.view_mode, ViewMode::Plan2D, "Plan");
             ui_widgets::segmented_value(ui, &mut self.view_mode, ViewMode::Split, "Split");
+            ui_widgets::segmented_value(ui, &mut self.view_mode, ViewMode::Quad, "Quad");
             ui_widgets::segmented_value(ui, &mut self.view_mode, ViewMode::DmxGrid, "DMX");
 
             if self.view_mode.is_2d() || self.view_mode.is_3d() {
@@ -341,50 +347,63 @@ impl VizApp {
             }
 
             if self.view_mode.is_2d() {
-                let prev_proj = self.plan_settings.projection;
-                for proj in [
-                    PlanProjection::Top,
-                    PlanProjection::Front,
-                    PlanProjection::Side,
-                ] {
-                    ui_widgets::segmented_value(
-                        ui,
-                        &mut self.plan_settings.projection,
-                        proj,
-                        proj.label(),
-                    );
-                }
-                if self.plan_settings.projection != prev_proj {
-                    self.plan_fit_requested = true;
-                    self.plan_state.ruler = None;
-                    self.plan_state.underlay_calib = None;
-                    let target_plane = match self.plan_settings.projection {
-                        PlanProjection::Top => viz_core::UnderlayPlane::Top,
-                        PlanProjection::Front => viz_core::UnderlayPlane::Front,
-                        PlanProjection::Side => viz_core::UnderlayPlane::Side,
-                    };
-                    let cur_matches = self
-                        .selected_underlay_uid
-                        .as_deref()
-                        .and_then(|id| patch.underlays.iter().find(|u| u.uid == id))
-                        .is_some_and(|u| u.plane == target_plane);
-                    if !cur_matches {
-                        if let Some(u) = patch
-                            .underlays
-                            .iter()
-                            .find(|u| u.plane == target_plane && u.visible)
-                            .or_else(|| patch.underlays.iter().find(|u| u.plane == target_plane))
-                        {
-                            self.selected_underlay_uid = Some(u.uid.clone());
+                if self.view_mode != ViewMode::Quad {
+                    let prev_proj = self.plan_settings.projection;
+                    for proj in [
+                        PlanProjection::Top,
+                        PlanProjection::Front,
+                        PlanProjection::Side,
+                    ] {
+                        ui_widgets::segmented_value(
+                            ui,
+                            &mut self.plan_settings.projection,
+                            proj,
+                            proj.label(),
+                        );
+                    }
+                    if self.plan_settings.projection != prev_proj {
+                        self.request_plan_fit_active();
+                        self.plan_state.ruler = None;
+                        self.plan_state.underlay_calib = None;
+                        let target_plane = match self.plan_settings.projection {
+                            PlanProjection::Top => viz_core::UnderlayPlane::Top,
+                            PlanProjection::Front => viz_core::UnderlayPlane::Front,
+                            PlanProjection::Side => viz_core::UnderlayPlane::Side,
+                        };
+                        let cur_matches = self
+                            .selected_underlay_uid
+                            .as_deref()
+                            .and_then(|id| patch.underlays.iter().find(|u| u.uid == id))
+                            .is_some_and(|u| u.plane == target_plane);
+                        if !cur_matches {
+                            if let Some(u) = patch
+                                .underlays
+                                .iter()
+                                .find(|u| u.plane == target_plane && u.visible)
+                                .or_else(|| {
+                                    patch.underlays.iter().find(|u| u.plane == target_plane)
+                                })
+                            {
+                                self.selected_underlay_uid = Some(u.uid.clone());
+                            }
                         }
                     }
                 }
+                let fit_lbl = if self.view_mode == ViewMode::Quad {
+                    "Fit All"
+                } else {
+                    "Fit"
+                };
                 if ui
-                    .button("Fit")
+                    .button(fit_lbl)
                     .on_hover_text("Frame stage and all fixtures in view")
                     .clicked()
                 {
-                    self.plan_fit_requested = true;
+                    if self.view_mode == ViewMode::Quad {
+                        self.request_plan_fit_all();
+                    } else {
+                        self.request_plan_fit_active();
+                    }
                 }
                 ui.separator();
                 self.active_layer_bar(ui, &patch);
@@ -404,7 +423,7 @@ impl VizApp {
                 )
                 .on_hover_text("Dark technical theme");
                 ui.menu_button("Display ▾", |ui| self.display_menu_contents(ui, &patch));
-                if self.view_mode == ViewMode::Split {
+                if matches!(self.view_mode, ViewMode::Split | ViewMode::Quad) {
                     ui.menu_button("Render ▾", |ui| self.render_menu_contents(ui));
                 }
                 if ui

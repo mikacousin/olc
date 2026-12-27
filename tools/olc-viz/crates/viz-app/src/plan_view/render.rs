@@ -49,6 +49,8 @@ pub(super) fn draw_plan_canvas(
     snap_plan_object: &impl Fn(&PlanCamera, egui::Pos2) -> ([f32; 2], Option<f32>, Option<&'static str>),
 ) {
     let pal = PlanPalette::for_theme(settings.paper_theme);
+    let p_idx = proj_cache_idx(proj) as usize;
+    let proj_slot_offset = (p_idx as u32) * 1000;
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, pal.bg);
 
@@ -93,7 +95,7 @@ pub(super) fn draw_plan_canvas(
         spacing.to_bits().hash(&mut gh);
         settings.paper_theme.hash(&mut gh);
         let grid_key = gh.finish();
-        if state.grid_mesh_key != Some(grid_key) || state.grid_mesh_verts.is_none() {
+        if state.grid_mesh_key[p_idx] != Some(grid_key) || state.grid_mesh_verts[p_idx].is_none() {
             let minor_rgba = pal.grid_minor.to_array();
             let axis_x_rgba = pal.axis_x.to_array();
             let axis_y_rgba = pal.axis_y.to_array();
@@ -117,15 +119,15 @@ pub(super) fn draw_plan_canvas(
                 gverts.push(viz_render::PlanLineVertex::from_rgba_u8([u_min, v], col));
                 gverts.push(viz_render::PlanLineVertex::from_rgba_u8([u_max, v], col));
             }
-            state.grid_mesh_key = Some(grid_key);
-            state.grid_mesh_verts = Some(Arc::new(gverts));
+            state.grid_mesh_key[p_idx] = Some(grid_key);
+            state.grid_mesh_verts[p_idx] = Some(Arc::new(gverts));
         }
-        if let Some(gverts) = &state.grid_mesh_verts {
+        if let Some(gverts) = &state.grid_mesh_verts[p_idx] {
             if !gverts.is_empty() {
                 painter.add(viz_render::plan_lines_paint_callback(
                     rect,
                     viz_render::PlanLinesScene {
-                        slot: viz_render::SLOT_STAGE_GRID,
+                        slot: viz_render::SLOT_STAGE_GRID + proj_slot_offset,
                         cache_key: grid_key,
                         vertices: Arc::clone(gverts),
                         origin: [0.0, 0.0],
@@ -242,7 +244,7 @@ pub(super) fn draw_plan_canvas(
                     painter.add(viz_render::plan_lines_paint_callback(
                         rect,
                         viz_render::PlanLinesScene {
-                            slot: viz_render::SLOT_DXF_UNDERLAY_BASE + idx as u32,
+                            slot: viz_render::SLOT_DXF_UNDERLAY_BASE + idx as u32 + proj_slot_offset,
                             cache_key,
                             vertices: Arc::clone(verts),
                             origin: ul.origin,
@@ -299,7 +301,7 @@ pub(super) fn draw_plan_canvas(
                     if done_key == geom_key {
                         state.scenery_edges_key = Some(done_key);
                         state.scenery_edges_3d = Some(edges_3d);
-                        state.scenery_mesh_key = None;
+                        state.scenery_mesh_key = [None, None, None];
                     }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -319,7 +321,7 @@ pub(super) fn draw_plan_canvas(
                 state.scenery_edges_pending = None;
                 state.scenery_edges_key = Some(geom_key);
                 state.scenery_edges_3d = Some(Arc::new(extract_all_scenery_edges(scenery)));
-                state.scenery_mesh_key = None;
+                state.scenery_mesh_key = [None, None, None];
             } else if state
                 .scenery_edges_pending
                 .as_ref()
@@ -354,7 +356,9 @@ pub(super) fn draw_plan_canvas(
 
         if state.scenery_edges_key == Some(geom_key) {
             if let Some(edges_3d) = &state.scenery_edges_3d {
-                if state.scenery_mesh_key != Some(sc_key) || state.scenery_mesh_verts.is_none() {
+                if state.scenery_mesh_key[p_idx] != Some(sc_key)
+                    || state.scenery_mesh_verts[p_idx].is_none()
+                {
                     let sverts = project_scenery_edges_2d(
                         edges_3d,
                         proj,
@@ -363,19 +367,19 @@ pub(super) fn draw_plan_canvas(
                         &settings.active_layer,
                         settings.layer_options,
                     );
-                    state.scenery_mesh_key = Some(sc_key);
-                    state.scenery_mesh_verts = Some(Arc::new(sverts));
+                    state.scenery_mesh_key[p_idx] = Some(sc_key);
+                    state.scenery_mesh_verts[p_idx] = Some(Arc::new(sverts));
                 }
             }
         }
 
-        if state.scenery_mesh_key == Some(sc_key) {
-            if let Some(sverts) = &state.scenery_mesh_verts {
+        if state.scenery_mesh_key[p_idx] == Some(sc_key) {
+            if let Some(sverts) = &state.scenery_mesh_verts[p_idx] {
                 if !sverts.is_empty() {
                     painter.add(viz_render::plan_lines_paint_callback(
                         rect,
                         viz_render::PlanLinesScene {
-                            slot: viz_render::SLOT_MVR_SCENERY,
+                            slot: viz_render::SLOT_MVR_SCENERY + proj_slot_offset,
                             cache_key: sc_key,
                             vertices: Arc::clone(sverts),
                             origin: [0.0, 0.0],
@@ -1586,7 +1590,9 @@ pub(super) fn draw_plan_canvas(
             }
         }
         let f_key = fh.finish();
-        if state.fixture_strokes_key != Some(f_key) || state.fixture_strokes_verts.is_none() {
+        if state.fixture_strokes_key[p_idx] != Some(f_key)
+            || state.fixture_strokes_verts[p_idx].is_none()
+        {
             let fverts = build_fixture_svg_strokes_gpu(
                 patch,
                 proj,
@@ -1596,15 +1602,15 @@ pub(super) fn draw_plan_canvas(
                 selected_fixtures,
                 state.dragging_group.as_ref(),
             );
-            state.fixture_strokes_key = Some(f_key);
-            state.fixture_strokes_verts = Some(Arc::new(fverts));
+            state.fixture_strokes_key[p_idx] = Some(f_key);
+            state.fixture_strokes_verts[p_idx] = Some(Arc::new(fverts));
         }
-        if let Some(fverts) = &state.fixture_strokes_verts {
+        if let Some(fverts) = &state.fixture_strokes_verts[p_idx] {
             if !fverts.is_empty() {
                 painter.add(viz_render::plan_lines_paint_callback(
                     rect,
                     viz_render::PlanLinesScene {
-                        slot: viz_render::SLOT_FIXTURE_STROKES,
+                        slot: viz_render::SLOT_FIXTURE_STROKES + proj_slot_offset,
                         cache_key: f_key,
                         vertices: Arc::clone(fverts),
                         origin: [0.0, 0.0],

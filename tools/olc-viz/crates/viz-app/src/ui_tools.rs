@@ -635,6 +635,7 @@ impl VizApp {
                 let mode_lbl = match self.view_mode {
                     ViewMode::Stage3D => "Stage 3D",
                     ViewMode::DmxGrid => "DMX Grid",
+                    ViewMode::Quad => "Quad 4-View",
                     ViewMode::Plan2D | ViewMode::Split => "Plan 2D",
                 };
                 ui.label(
@@ -817,13 +818,13 @@ impl VizApp {
             ui.separator();
 
             // Approximate drafting scale (click = Fit)
-            let scale_den = approx_scale_denominator(self.plan_camera.pixels_per_meter);
+            let scale_den = approx_scale_denominator(self.active_plan_camera().pixels_per_meter);
             if ui
                 .small_button(format!("~1:{scale_den}"))
                 .on_hover_text("Approximate scale · Click to Fit scene")
                 .clicked()
             {
-                self.plan_fit_requested = true;
+                self.request_plan_fit_active();
             }
             ui.separator();
 
