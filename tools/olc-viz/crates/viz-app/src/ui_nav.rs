@@ -1086,6 +1086,16 @@ impl VizApp {
                             .cloned()
                         {
                             ui.separator();
+                            let plane_tag = match ul.plane {
+                                viz_core::UnderlayPlane::Top => "Top",
+                                viz_core::UnderlayPlane::Front => "Front",
+                                viz_core::UnderlayPlane::Side => "Side",
+                            };
+                            ui.label(
+                                egui::RichText::new(format!("Selected: {} [{plane_tag}]", ul.name))
+                                    .small()
+                                    .strong(),
+                            );
                             if let Some(err) = self.underlay_rt.error_for(&ul.path) {
                                 ui.colored_label(egui::Color32::from_rgb(230, 95, 95), err);
                             }

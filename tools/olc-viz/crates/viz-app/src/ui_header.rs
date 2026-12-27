@@ -283,6 +283,27 @@ impl VizApp {
                 if self.plan_settings.projection != prev_proj {
                     self.plan_fit_requested = true;
                     self.plan_state.ruler = None;
+                    self.plan_state.underlay_calib = None;
+                    let target_plane = match self.plan_settings.projection {
+                        PlanProjection::Top => viz_core::UnderlayPlane::Top,
+                        PlanProjection::Front => viz_core::UnderlayPlane::Front,
+                        PlanProjection::Side => viz_core::UnderlayPlane::Side,
+                    };
+                    let cur_matches = self
+                        .selected_underlay_uid
+                        .as_deref()
+                        .and_then(|id| patch.underlays.iter().find(|u| u.uid == id))
+                        .is_some_and(|u| u.plane == target_plane);
+                    if !cur_matches {
+                        if let Some(u) = patch
+                            .underlays
+                            .iter()
+                            .find(|u| u.plane == target_plane && u.visible)
+                            .or_else(|| patch.underlays.iter().find(|u| u.plane == target_plane))
+                        {
+                            self.selected_underlay_uid = Some(u.uid.clone());
+                        }
+                    }
                 }
                 if ui
                     .button("Fit")
