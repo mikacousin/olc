@@ -112,6 +112,17 @@ ninja -C builddir
 sudo ninja -C builddir install
 ```
 
+Build types controlling `olc-viz` Rust optimization:
+- `-Dbuildtype=debug` *(default)*: fast incremental dev builds (`opt-level = 0`, dependencies at `-O2`)
+- `-Dbuildtype=debugoptimized`: balanced optimized dev builds (Cargo `dev-opt` profile)
+- `-Dbuildtype=release`: full optimized release build (`--release`, thin LTO, stripped symbols)
+
+```bash
+# Example: optimized release build
+meson setup builddir-release --prefix=/usr/local -Dbuildtype=release
+ninja -C builddir-release
+```
+
 Run the software:
 ```bash
 olc

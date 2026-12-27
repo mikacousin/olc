@@ -16,8 +16,14 @@
 ## Usage
 
 ```sh
-# Without OLC: built-in demo 3D scene and DMX signal
+# Fast dev build (default: opt-level = 0, dependencies at -O2)
 cargo run -p viz-app -- --demo
+
+# Optimized dev build (dev-opt profile: opt-level = 2, line-tables debuginfo)
+cargo run --profile dev-opt -p viz-app -- --demo
+
+# Full release build
+cargo build --release -p viz-app
 
 # Connected to OLC (default monitor_port 5555)
 cargo run -p viz-app -- --endpoint tcp://127.0.0.1:5555
@@ -35,13 +41,33 @@ cargo test --workspace
 
 ## Building and Installing with Meson
 
-The `-Dviz=auto` option (default, or `enabled` / `disabled`) builds `olc-viz` with `cargo` and installs it into `bindir`:
+The `-Dviz=auto` option (default, or `enabled` / `disabled`) builds `olc-viz` with `cargo` and installs it into `bindir`. Meson's `buildtype` selects the Cargo profile:
+
+- `-Dbuildtype=debug` *(default)* → Cargo `dev` (fast incremental builds)
+- `-Dbuildtype=debugoptimized` → Cargo `dev-opt` (optimized dev builds)
+- `-Dbuildtype=release` → Cargo `release` (`--release`, thin LTO, stripped symbols)
 
 ```sh
-meson setup _build -Dviz=auto
-ninja -C _build        # build as a regular user (~/.cargo cache)
-sudo ninja -C _build install
+# Fast dev build
+meson setup build-dev -Dviz=auto -Dbuildtype=debug
+ninja -C build-dev                 # or: meson compile -C build-dev olc-viz
+
+# Balanced optimized dev build (dev-opt)
+meson setup build-opt -Dviz=auto -Dbuildtype=debugoptimized
+ninja -C build-opt
+
+# Full optimized release build & install
+meson setup build-release -Dviz=auto -Dbuildtype=release
+ninja -C build-release             # build as a regular user (~/.cargo cache)
+sudo ninja -C build-release install
 ```
+
+> **Tip (Linux faster linking):** Install `mold` and configure `~/.cargo/config.toml` to speed up incremental Rust links by 3–5×:
+> ```toml
+> [target.x86_64-unknown-linux-gnu]
+> linker = "clang"
+> rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+> ```
 
 ## ZeroMQ Protocol
 

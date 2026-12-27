@@ -2,9 +2,17 @@ viz_opt = get_option('viz')
 cargo = find_program('cargo', required: viz_opt)
 
 if cargo.found() and not viz_opt.disabled()
-  is_release = get_option('buildtype') in ['release', 'debugoptimized']
-  profile_dir = is_release ? 'release' : 'debug'
-  cargo_profile_flag = is_release ? '--release' : ''
+  buildtype = get_option('buildtype')
+  if buildtype == 'release'
+    profile_dir = 'release'
+    cargo_profile_flag = '--release'
+  elif buildtype == 'debugoptimized'
+    profile_dir = 'dev-opt'
+    cargo_profile_flag = '--profile dev-opt'
+  else
+    profile_dir = 'debug'
+    cargo_profile_flag = ''
+  endif
 
   # Delegate full Rust dependency tracking (all crates, Cargo.lock, and
   # include_str! assets such as gels_data.json) to Cargo itself.
