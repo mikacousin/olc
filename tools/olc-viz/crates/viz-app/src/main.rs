@@ -7,6 +7,7 @@ mod symbol_picker;
 mod theme;
 mod underlay;
 mod viewcube;
+mod ui_command_palette;
 mod ui_dialogs;
 mod ui_header;
 mod ui_nav;
@@ -404,6 +405,7 @@ struct VizApp {
     show_nav_panel: bool,
     show_oip_panel: bool,
     split_ratio: f32,
+    command_palette: ui_command_palette::CommandPaletteState,
     screenshot_out: Option<PathBuf>,
     screenshot_frames: u32,
     screenshot_requested: bool,
@@ -542,6 +544,7 @@ impl VizApp {
             show_nav_panel: true,
             show_oip_panel: true,
             split_ratio: 0.5,
+            command_palette: ui_command_palette::CommandPaletteState::default(),
             screenshot_out: None,
             screenshot_frames: 0,
             screenshot_requested: false,
@@ -650,6 +653,7 @@ impl eframe::App for VizApp {
             ui.ctx().request_repaint();
         }
         self.handle_undo_redo_shortcuts(ui.ctx());
+        self.handle_command_palette_shortcut(ui.ctx());
         self.handle_plan_tool_shortcuts(ui.ctx());
         egui::Panel::top("header").show(ui, |ui| self.header(ui));
         egui::Panel::bottom("status_bar")
@@ -739,6 +743,7 @@ impl eframe::App for VizApp {
         self.underlay_extract_section_dialog(ui.ctx());
         self.dwg_fixture_discovery_dialog(ui.ctx());
         self.dwg_mappings_manager_dialog(ui.ctx());
+        self.command_palette_dialog(ui.ctx());
         // Adaptive repaint cadence: 60 Hz in Stage 3D / Split / DMX Grid, ~30 Hz in Plan 2D with
         // Live DMX Fill, and light 5 Hz idle poll in static Plan 2D (input events still
         // trigger immediate repaints).

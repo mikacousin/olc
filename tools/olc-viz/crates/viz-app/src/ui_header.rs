@@ -301,6 +301,14 @@ impl VizApp {
             });
 
             ui.menu_button("Tools", |ui| {
+                if ui.button("Command Palette…\tCtrl+K").clicked() {
+                    self.command_palette.open = true;
+                    self.command_palette.query.clear();
+                    self.command_palette.selected_idx = 0;
+                    self.command_palette.focus_input = true;
+                    ui.close();
+                }
+                ui.separator();
                 if self.view_mode.is_3d() {
                     ui.checkbox(&mut self.focus_mode, "Focus 3D");
                 }

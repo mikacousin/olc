@@ -101,9 +101,13 @@ impl VizApp {
         let aspect = (rect.width() / rect.height().max(1.0)).max(0.1);
         let vp = self.camera.view_proj(aspect);
 
+        let hud_3d_bounds =
+            egui::Rect::from_min_size(rect.left_top() + egui::vec2(8.0, 8.0), egui::vec2(250.0, 32.0));
         let on_viewcube = ui
             .input(|i| i.pointer.hover_pos().or(i.pointer.interact_pos()))
-            .is_some_and(|p| viewcube::viewcube_bounds(rect).contains(p));
+            .is_some_and(|p| {
+                viewcube::viewcube_bounds(rect).contains(p) || hud_3d_bounds.contains(p)
+            });
 
         // Cancel smooth camera transition if user manually drags/orbits the viewport
         if !on_viewcube && response.dragged() {
@@ -1115,6 +1119,39 @@ impl VizApp {
         self.show_unplaced_banner(ui, rect, &patch);
         // Interactive 3D ViewCube overlay (top-right corner)
         viewcube::show_viewcube(ui, rect, &mut self.camera, &mut self.camera_transition);
+
+        // Translucent 3D Viewport HUD pill (top-left corner)
+        if rect.width() > 260.0 {
+            egui::Area::new(ui.make_persistent_id("stage3d_hud_pill"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(rect.left_top() + egui::vec2(10.0, 10.0))
+                .show(ui.ctx(), |ui| {
+                    ui_widgets::hud_pill_frame().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if ui.small_button("Iso").clicked() {
+                                self.camera_transition = None;
+                                self.camera = OrbitCamera::iso();
+                            }
+                            if ui.small_button("Front").clicked() {
+                                self.camera_transition = None;
+                                self.camera = OrbitCamera::front();
+                            }
+                            if ui.small_button("Top").clicked() {
+                                self.camera_transition = None;
+                                self.camera = OrbitCamera::top();
+                            }
+                            if ui.small_button("Side").clicked() {
+                                self.camera_transition = None;
+                                self.camera = OrbitCamera::side();
+                            }
+                            ui.separator();
+                            ui.toggle_value(&mut self.focus_mode, "Focus 3D")
+                                .on_hover_text("Click/drag on stage to aim selected fixture(s)");
+                        });
+                    });
+                });
+        }
     }
 
     pub(crate) fn show_unplaced_banner(
@@ -2257,7 +2294,113 @@ impl VizApp {
                 }
             }
         }
-        self.show_unplaced_banner(ui, ui.max_rect(), &patch);
+        let plan_rect = ui.max_rect();
+        self.show_unplaced_banner(ui, plan_rect, &patch);
+
+        // Translucent 2D Viewport HUD pill (top-left corner, CADCraft-style)
+        if plan_rect.width() > 240.0 {
+            egui::Area::new(ui.make_persistent_id("plan2d_hud_pill"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(plan_rect.left_top() + egui::vec2(10.0, 10.0))
+                .show(ui.ctx(), |ui| {
+                    ui_widgets::hud_pill_frame().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let prev_proj = self.plan_settings.projection;
+                            for proj in [
+                                PlanProjection::Top,
+                                PlanProjection::Front,
+                                PlanProjection::Side,
+                            ] {
+                                ui_widgets::segmented_value(
+                                    ui,
+                                    &mut self.plan_settings.projection,
+                                    proj,
+                                    proj.label(),
+                                );
+                            }
+                            if self.plan_settings.projection != prev_proj {
+                                self.plan_fit_requested = true;
+                                self.plan_state.ruler = None;
+                                self.plan_state.underlay_calib = None;
+                            }
+                            ui.separator();
+                            if ui
+                                .small_button("Fit")
+                                .on_hover_text("Frame stage and all fixtures in view")
+                                .clicked()
+                            {
+                                self.plan_fit_requested = true;
+                            }
+                            ui.separator();
+                            let theme_lbl = if self.plan_settings.paper_theme {
+                                "Paper"
+                            } else {
+                                "Dark"
+                            };
+                            if ui
+                                .small_button(theme_lbl)
+                                .on_hover_text("Toggle Paper / Dark drafting theme")
+                                .clicked()
+                            {
+                                self.plan_settings.paper_theme = !self.plan_settings.paper_theme;
+                            }
+                        });
+                    });
+                });
+        }
+
+        // Floating contextual action capsule on 2D selection (VectorCraft-style)
+        if !self.selected_fixtures.is_empty()
+            && self.plan_settings.tool == PlanTool::SelectMove
+            && plan_rect.width() > 360.0
+        {
+            let sel_count = self.selected_fixtures.len();
+            egui::Area::new(ui.make_persistent_id("plan2d_sel_capsule"))
+                .order(egui::Order::Foreground)
+                .pivot(egui::Align2::CENTER_BOTTOM)
+                .fixed_pos(egui::pos2(plan_rect.center().x, plan_rect.bottom() - 12.0))
+                .show(ui.ctx(), |ui| {
+                    ui_widgets::hud_pill_frame().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(
+                                egui::RichText::new(format!("{sel_count} fix"))
+                                    .monospace()
+                                    .size(11.0)
+                                    .strong()
+                                    .color(theme::DARK.accent),
+                            );
+                            ui.separator();
+                            if ui
+                                .small_button("Focus (F)")
+                                .on_hover_text("Switch to Focus tool for selected fixtures")
+                                .clicked()
+                            {
+                                self.select_plan_tool(PlanTool::Focus);
+                            }
+                            if ui.small_button("Fit").clicked() {
+                                self.plan_fit_requested = true;
+                            }
+                            if ui
+                                .small_button("Gel…")
+                                .on_hover_text("Open Gel Swatchbook for selection")
+                                .clicked()
+                            {
+                                self.gel_picker_open = true;
+                            }
+                            if ui
+                                .small_button("Clear")
+                                .on_hover_text("Clear selection (Esc)")
+                                .clicked()
+                            {
+                                self.selected_fixtures.clear();
+                                self.oip_synced_id = None;
+                            }
+                        });
+                    });
+                });
+        }
     }
 
     pub(crate) fn set_user_origin(&mut self, origin: [f32; 2], commit: bool) {

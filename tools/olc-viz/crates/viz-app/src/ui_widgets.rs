@@ -215,6 +215,15 @@ pub fn oip_header_card(
     ui.add_space(4.0);
 }
 
+/// Translucent floating HUD pill frame for viewport overlays.
+pub fn hud_pill_frame() -> egui::Frame {
+    egui::Frame::NONE
+        .fill(Color32::from_rgba_unmultiplied(22, 24, 29, 220))
+        .stroke(Stroke::new(1.0, DARK.border_control))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(8, 4))
+}
+
 /// Compact single-row vector icon tab for the Navigation sidebar.
 pub fn nav_icon_tab(
     ui: &mut egui::Ui,
