@@ -20,9 +20,9 @@ checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
 name = "acadrust"
-version = "0.6.9"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0dcab7f550953dff02252a0b941a47918142097d50071311135253f0c5fd84f"
+checksum = "1026488fb50e8c08052784dcfd193729d1321b894bd36ce5e90d7492d0ae2a9e"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
