@@ -444,6 +444,7 @@ def _copy_sequence(seq: Sequence, lightshow: LightShow) -> Sequence:
     copied.tracking_mode = bool(getattr(seq, "tracking_mode", False))
     copied.mib_enabled = bool(getattr(seq, "mib_enabled", True))
     copied.mib_fade_time = float(getattr(seq, "mib_fade_time", 2.0))
+    copied.goback_time_mode = str(getattr(seq, "goback_time_mode", "default"))
     return copied
 
 

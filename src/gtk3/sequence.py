@@ -325,6 +325,27 @@ class SequenceTab(Gtk.Grid):
         self.seq_priority_combo.connect("changed", self._on_seq_priority_changed)
         row1.pack_start(self.seq_priority_combo, False, False, 0)
 
+        self.goback_mode_combo = Gtk.ComboBoxText()
+        self.goback_mode_combo.set_tooltip_text(
+            "GoBack timing mode for selected sequence"
+        )
+        for mode_id, mode_lbl in (
+            ("default", "GoBack: Default"),
+            ("cut", "GoBack: Cut (0s)"),
+            ("cue", "GoBack: Cue Time"),
+        ):
+            self.goback_mode_combo.append(mode_id, mode_lbl)
+        initial_goback_mode = getattr(
+            self.lightshow.main_playback, "goback_time_mode", "default"
+        )
+        self.goback_mode_combo.set_active_id(
+            initial_goback_mode
+            if initial_goback_mode in ("default", "cut", "cue")
+            else "default"
+        )
+        self.goback_mode_combo.connect("changed", self._on_goback_mode_changed)
+        row1.pack_start(self.goback_mode_combo, False, False, 0)
+
         row1.pack_start(
             Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), False, False, 2
         )
@@ -430,6 +451,40 @@ class SequenceTab(Gtk.Grid):
             "sequence.set_playback_options",
             self.get_selected_sequence_index(),
             priority=int(active_id),
+        )
+
+    def _sync_goback_mode_combo(self) -> None:
+        seq_idx = self.get_selected_sequence_index()
+        seq = (
+            self.lightshow.main_playback
+            if seq_idx == 1.0
+            else self.lightshow.get_sequence(seq_idx)
+        )
+        if seq is None or not hasattr(self, "goback_mode_combo"):
+            return
+        mode = getattr(seq, "goback_time_mode", "default")
+        if mode not in ("default", "cut", "cue"):
+            mode = "default"
+        self._updating_flag_btns = True
+        try:
+            if self.goback_mode_combo.get_active_id() != mode:
+                self.goback_mode_combo.set_active_id(mode)
+        finally:
+            self._updating_flag_btns = False
+
+    def _on_goback_mode_changed(self, combo: Gtk.ComboBoxText) -> None:
+        if self._updating_flag_btns:
+            return
+        active_id = combo.get_active_id()
+        if active_id is None:
+            return
+        self.set_goback_time_mode(active_id)
+
+    def set_goback_time_mode(self, mode: str) -> None:
+        """Set GoBack timing mode ('default', 'cut', or 'cue') on active sequence."""
+        seq = self.get_selected_sequence() or self.lightshow.main_playback
+        self.window.app.core.action_registry.execute(
+            "sequence.set_goback_mode", seq.index, mode
         )
 
     def _on_flag_toggled(self, button: Gtk.ToggleButton, action_name: str) -> None:
@@ -987,6 +1042,7 @@ class SequenceTab(Gtk.Grid):
         # Display Sequence
         self.populate_liststore(step_idx)
         self._sync_seq_priority_combo()
+        self._sync_goback_mode_combo()
 
     def on_close_icon(self, _widget: Gtk.Widget) -> None:
         """Close Tab on close clicked"""

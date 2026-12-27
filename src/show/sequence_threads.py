@@ -1960,12 +1960,7 @@ class ThreadGoBack(threading.Thread):
         prev_step = self.sequence.position - 1
         self._capture_start_levels()
 
-        go_back_time = 0.0
-        if self.app is not None:
-            go_back_time = (
-                typing.cast(typing.Any, self.app.settings).get_double("go-back-time")
-                * 1000
-            )
+        go_back_time = self.sequence.resolve_goback_time(prev_step) * 1000.0
         if 0 <= prev_step < len(self.sequence.steps):
             prev_resolved = TrackingEngine.resolve_step_state(
                 self.sequence,

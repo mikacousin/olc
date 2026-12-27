@@ -21,7 +21,7 @@ from olc.core.action import Action
 from olc.show.channel_time import ChannelTime
 from olc.show.cue import Cue
 from olc.show.cue_part import MAX_CUE_PARTS, CuePart
-from olc.show.sequence import Sequence
+from olc.show.sequence import Sequence, normalize_goback_time_mode
 from olc.show.step import Step
 
 if typing.TYPE_CHECKING:
@@ -1054,6 +1054,48 @@ class SequenceSetMibEnabledAction(Action):
 
     def redo(self) -> None:
         self._apply(self.enabled)
+
+
+class SequenceSetGoBackModeAction(Action):
+    """Action to set the GoBack timing mode on a sequence."""
+
+    name = "sequence.set_goback_mode"
+    can_undo = True
+
+    def __init__(self, app: CoreApplication) -> None:
+        super().__init__(app)
+        self.sequence_index: float = 1.0
+        self.mode: str = "default"
+        self.old_mode: str = "default"
+
+    def configure(self, sequence_index: float, mode: str) -> None:
+        """Configure the GoBack timing mode change."""
+        self.sequence_index = float(sequence_index)
+        self.mode = normalize_goback_time_mode(mode)
+
+    def _apply(self, mode: str) -> None:
+        lightshow = self.app.lightshow
+        sequence = _resolve_sequence(lightshow, self.sequence_index)
+        if sequence is None:
+            return
+        sequence.goback_time_mode = mode
+        lightshow.set_modified()
+        self.app.emit("sequence.changed", self.sequence_index)
+        self.app.emit("sequence.goback_mode_changed", self.sequence_index)
+
+    def execute(self) -> None:
+        sequence = _resolve_sequence(self.app.lightshow, self.sequence_index)
+        if sequence is not None:
+            self.old_mode = normalize_goback_time_mode(
+                getattr(sequence, "goback_time_mode", "default")
+            )
+        self._apply(self.mode)
+
+    def undo(self) -> None:
+        self._apply(self.old_mode)
+
+    def redo(self) -> None:
+        self._apply(self.mode)
 
 
 def _resolve_sequence(

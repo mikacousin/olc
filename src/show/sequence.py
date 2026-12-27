@@ -44,6 +44,18 @@ if typing.TYPE_CHECKING:
     from olc.show.patch import PatchManager
 
 
+GOBACK_TIME_MODES: tuple[str, ...] = ("default", "cut", "cue")
+
+
+def normalize_goback_time_mode(value: object) -> str:
+    """Normalize a GoBack timing mode value to a supported mode string."""
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in GOBACK_TIME_MODES:
+            return normalized
+    return "default"
+
+
 # pylint: disable=too-many-instance-attributes
 class Sequence:
     """Sequence Object
@@ -90,6 +102,7 @@ class Sequence:
         self.wrap_around: bool = False
         self.release_on_end: bool = False
         self.release_time: float = 0.0
+        self.goback_time_mode: str = "default"
         self._cached_next_levels: tuple[typing.Any, list[int]] | None = None
         self._loop_counters: dict[int, int] = {}
 
@@ -120,6 +133,8 @@ class Sequence:
             data["release_on_end"] = True
         if self.release_time > 0.0:
             data["release_time"] = float(self.release_time)
+        if self.goback_time_mode != "default":
+            data["goback_time_mode"] = self.goback_time_mode
         return data
 
     def apply_playback_options(self, data: typing.Mapping[str, typing.Any]) -> None:
@@ -140,6 +155,8 @@ class Sequence:
             self.release_on_end = bool(data["release_on_end"])
         if "release_time" in data:
             self.release_time = max(0.0, float(data["release_time"]))
+        if "goback_time_mode" in data:
+            self.goback_time_mode = normalize_goback_time_mode(data["goback_time_mode"])
 
     @property
     def patch(self) -> Optional[PatchManager]:
@@ -744,6 +761,38 @@ class Sequence:
             )
             self.thread.start()
 
+    def resolve_goback_time(self, target_step: int) -> float:
+        """Resolve the GoBack fade duration in seconds for a target step."""
+        mode = normalize_goback_time_mode(getattr(self, "goback_time_mode", "default"))
+        if mode == "cut":
+            return 0.0
+        if mode == "cue":
+            if 0 <= target_step < len(self.steps):
+                step = self.steps[target_step]
+                fade = max(
+                    0.0,
+                    float(getattr(step, "total_time", 0.0))
+                    - float(getattr(step, "wait", 0.0)),
+                )
+                if fade <= 0.0:
+                    fade = max(
+                        0.0,
+                        float(getattr(step, "time_in", 0.0)),
+                        float(getattr(step, "time_out", 0.0)),
+                    )
+                return fade
+            return 0.0
+        if self.app is not None:
+            return max(
+                0.0,
+                float(
+                    typing.cast(typing.Any, self.app.settings).get_double(
+                        "go-back-time"
+                    )
+                ),
+            )
+        return 0.0
+
     def go_back(self, _action: object, _param: None) -> bool:
         """Go Back
 
@@ -757,11 +806,7 @@ class Sequence:
 
         self.stop()
 
-        goback_time = 0.0
-        if self.app is not None:
-            goback_time = typing.cast(typing.Any, self.app.settings).get_double(
-                "go-back-time"
-            )
+        goback_time = self.resolve_goback_time(position - 1)
 
         subtitle = (
             f"Cue : {get_cue(self.steps[position]).number} "
@@ -804,10 +849,12 @@ class Sequence:
 
 
 __all__ = [
+    "GOBACK_TIME_MODES",
     "Sequence",
     "ThreadGo",
     "ThreadGoBack",
     "get_cue",
+    "normalize_goback_time_mode",
     "_apply_resolved_device_values",
     "_capture_device_states",
     "_emit_device_changes",

@@ -36,7 +36,7 @@ from olc.show.fader import LEGACY_FADER_TYPE_GROUP, FaderType
 from olc.show.group import Group
 from olc.show.independent import IndependentType
 from olc.show.palette import Palette, PaletteCategory, deserialize_palette_refs
-from olc.show.sequence import Sequence
+from olc.show.sequence import Sequence, normalize_goback_time_mode
 from olc.show.step import Step
 
 if typing.TYPE_CHECKING:
@@ -930,6 +930,9 @@ class ParsedData:
         self.lightshow.main_playback.mib_fade_time = float(
             seq_data.get("mib_fade_time", 2.0)
         )
+        self.lightshow.main_playback.goback_time_mode = normalize_goback_time_mode(
+            seq_data.get("goback_time_mode", "default")
+        )
         self.lightshow.main_playback.apply_playback_options(seq_data)
         for values in seq_data["steps"].values():
             cue_number = values.get("cue")
@@ -1027,6 +1030,12 @@ class ParsedData:
         if "mib_fade_time" in seq_data or action is Action.REPLACE:
             self.lightshow.sequences[index].mib_fade_time = float(
                 seq_data.get("mib_fade_time", 2.0)
+            )
+        if "goback_time_mode" in seq_data or action is Action.REPLACE:
+            self.lightshow.sequences[
+                index
+            ].goback_time_mode = normalize_goback_time_mode(
+                seq_data.get("goback_time_mode", "default")
             )
         self.lightshow.sequences[index].apply_playback_options(seq_data)
         if action is Action.REPLACE:

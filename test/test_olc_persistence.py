@@ -307,6 +307,7 @@ def test_olc_save_and_open_autonomous_show_with_devices_and_gdtf(  # pylint: dis
     show1.main_playback.tracking_mode = True
     show1.main_playback.mib_enabled = False
     show1.main_playback.mib_fade_time = 3.5
+    show1.main_playback.goback_time_mode = "cut"
     cue1 = Cue(0, 1.0, channels={1: 200}, text="Opening")
     cue1.device_values = {
         50: {"intensity": 0.6, "color": "#00FF88"},
@@ -342,6 +343,7 @@ def test_olc_save_and_open_autonomous_show_with_devices_and_gdtf(  # pylint: dis
     seq.tracking_mode = True
     seq.mib_enabled = False
     seq.mib_fade_time = 1.5
+    seq.goback_time_mode = "cue"
     del seq.steps[1:]
     ch_cue = Cue(2, 1.0, channels={1: 255}, text="Flash 1")
     ch_cue.device_values = {50: {"color": "#FF0000"}}
@@ -398,6 +400,7 @@ def test_olc_save_and_open_autonomous_show_with_devices_and_gdtf(  # pylint: dis
     assert show2.main_playback.tracking_mode is True
     assert show2.main_playback.mib_enabled is False
     assert show2.main_playback.mib_fade_time == pytest.approx(3.5)
+    assert show2.main_playback.goback_time_mode == "cut"
     r_step1 = show2.main_playback.steps[1]
     assert r_step1.time_position == pytest.approx(5.0)
     assert r_step1.delay_position == pytest.approx(0.5)
@@ -421,6 +424,7 @@ def test_olc_save_and_open_autonomous_show_with_devices_and_gdtf(  # pylint: dis
     assert r_seq.tracking_mode is True
     assert r_seq.mib_enabled is False
     assert r_seq.mib_fade_time == pytest.approx(1.5)
+    assert r_seq.goback_time_mode == "cue"
 
 
 def test_show_import_olc_devices_and_undo_redo(tmp_path: pathlib.Path) -> None:

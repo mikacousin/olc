@@ -156,6 +156,12 @@ class PlaybackBridgeHandler(BaseEventBridgeHandler):
             lambda seq_idx: self._run_idle(self._on_sequence_renamed, seq_idx),
         )
         self.app.core.subscribe(
+            "sequence.goback_mode_changed",
+            lambda seq_idx: self._run_idle(
+                self._on_sequence_goback_mode_changed, seq_idx
+            ),
+        )
+        self.app.core.subscribe(
             "step.inserted",
             lambda seq_idx, step_idx: self._run_idle(
                 self._on_step_changed, seq_idx, step_idx
@@ -280,6 +286,14 @@ class PlaybackBridgeHandler(BaseEventBridgeHandler):
             if hasattr(self.app.virtual_console, "update_page_display"):
                 self.app.virtual_console.update_page_display()
             self.app.virtual_console.queue_draw()
+        return False
+
+    def _on_sequence_goback_mode_changed(self, seq_idx: float) -> bool:
+        """Sync the Sequences tab GoBack mode selector when mode changes."""
+        if self.app.tabs and self.app.tabs.tabs.get("sequences") is not None:
+            sequences_tab = typing.cast("SequenceTab", self.app.tabs.tabs["sequences"])
+            if float(sequences_tab.get_selected_sequence_index()) == float(seq_idx):
+                sequences_tab._sync_goback_mode_combo()
         return False
 
     def _on_step_changed(self, sequence_idx: float, step_idx: int) -> bool:
