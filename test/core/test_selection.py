@@ -217,3 +217,32 @@ def test_selection_actions_expose_undo_history_api() -> None:
     assert stack[1].get_history_details() == "Ch 10"
     assert stack[3].get_history_details() == "→ Ch 12"
     assert stack[4].get_history_details() == ""
+
+
+def test_selection_stepping_next_and_previous() -> None:
+    """EOS-style Next/Last steps through active multi-channel selections."""
+    cmdline = MagicMock()
+    manager = SelectionManager(commandline=cmdline)
+
+    manager.selected_channels = [1, 4, 7, 12]
+    assert manager.step_next() == 1
+    assert manager.selected_channels == [1]
+    assert manager.step_next() == 4
+    assert manager.step_next() == 7
+    assert manager.step_next() == 12
+    assert manager.step_next() == 1
+
+    assert manager.step_previous() == 12
+    assert manager.step_previous() == 7
+
+    # Explicit single-channel selection clears stepping list
+    manager.execute_action(SelectActiveAction, channel=5)
+    assert manager.step_channels == []
+    assert manager.step_next() is None
+
+    # Re-selecting multiple then clearing via SelectNoneAction clears stepping
+    manager.selected_channels = [2, 8]
+    assert manager.step_previous() == 8
+    manager.execute_action(SelectNoneAction)
+    assert manager.step_channels == []
+    assert manager.step_previous() is None

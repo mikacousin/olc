@@ -63,6 +63,14 @@ class GroupSelectionNode(SelectionItemNode):
 
 
 @dataclasses.dataclass
+class PaletteSelectionNode(SelectionItemNode):
+    """Channels stored in a Palette or Preset (e.g. GROUP PRESET 1, GROUP CP 2)."""
+
+    category: str
+    palette_id: float
+
+
+@dataclasses.dataclass
 class AllSelectionNode(SelectionItemNode):
     """Universal selection (ALL)."""
 

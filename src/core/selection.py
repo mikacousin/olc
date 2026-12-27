@@ -45,11 +45,63 @@ class SelectionManager:
             get_level_callback: Callback to get channel intensity levels.
         """
         self.commandline = commandline
-        self.selected_channels: list[int] = []
+        self._selected_channels: list[int] = []
+        self.step_channels: list[int] = []
+        self.step_index: typing.Optional[int] = None
+        self._stepping_active: bool = False
         self.last_selected_channel: typing.Optional[int] = None
         self.on_changed_callback = on_changed_callback
         self.history = history_manager
         self.get_level_callback = get_level_callback
+
+    @property
+    def selected_channels(self) -> list[int]:
+        """Return the currently selected channel numbers."""
+        return self._selected_channels
+
+    @selected_channels.setter
+    def selected_channels(self, value: list[int]) -> None:
+        """Update selected channels and sync EOS-style Next/Last stepping list."""
+        self._selected_channels = value
+        if not self._stepping_active:
+            if len(value) >= 2:
+                self.step_channels = list(value)
+                self.step_index = None
+            else:
+                self.step_channels = []
+                self.step_index = None
+
+    def step_next(self) -> typing.Optional[int]:
+        """Step forward to the next channel in an active multi-channel selection."""
+        if len(self.step_channels) < 2:
+            return None
+        idx = (
+            0
+            if self.step_index is None
+            else (self.step_index + 1) % len(self.step_channels)
+        )
+        return self._apply_step(idx)
+
+    def step_previous(self) -> typing.Optional[int]:
+        """Step back to the previous channel in an active multi-channel selection."""
+        if len(self.step_channels) < 2:
+            return None
+        idx = (
+            len(self.step_channels) - 1
+            if self.step_index is None
+            else (self.step_index - 1) % len(self.step_channels)
+        )
+        return self._apply_step(idx)
+
+    def _apply_step(self, idx: int) -> int:
+        target = self.step_channels[idx]
+        self.step_index = idx
+        self._stepping_active = True
+        try:
+            self.execute_action(SelectActiveAction, target)
+        finally:
+            self._stepping_active = False
+        return target
 
     def execute_action(
         self,

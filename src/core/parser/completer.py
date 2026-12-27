@@ -334,10 +334,12 @@ class CommandCompleter:
             cues = self._get_show_cue_candidates()
             candidates.extend(cues)
 
-        # Contextual show entities: Groups
-        if TokenType.NUMBER in expected and last_keyword == "GROUP" and self.lightshow:
-            groups = self._get_show_group_candidates()
-            candidates.extend(groups)
+        # Contextual show entities: Groups (and GROUP PRESET / IP / FP / CP / BP)
+        if TokenType.NUMBER in expected and last_keyword == "GROUP":
+            if self.lightshow:
+                groups = self._get_show_group_candidates()
+                candidates = groups + candidates
+            candidates.extend(["PRESET", "IP", "FP", "CP", "BP"])
 
         # Contextual show entities: Palettes & Presets
         if TokenType.NUMBER in expected and self.lightshow:
@@ -467,9 +469,14 @@ class CommandCompleter:
         return res
 
     def _sort_candidates(self, candidates: list[str]) -> list[str]:
-        """Sort candidates putting high-priority keywords first."""
+        """Sort candidates putting show numbers first, then high-priority keywords."""
         priority_map = {kw: idx for idx, kw in enumerate(KEYWORD_PRIORITY)}
         return sorted(
             candidates,
-            key=lambda c: (priority_map.get(c.upper(), 100), c),
+            key=lambda c: (
+                -1
+                if c.replace(".", "", 1).isdigit()
+                else priority_map.get(c.upper(), 100),
+                c,
+            ),
         )

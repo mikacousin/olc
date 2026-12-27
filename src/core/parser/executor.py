@@ -76,6 +76,7 @@ from olc.core.parser.ast_nodes import (
     LabelIndependentCommandNode,
     LabelSequenceCommandNode,
     LocateCommandNode,
+    PaletteSelectionNode,
     ParkUnparkAllCommandNode,
     PatchCommandNode,
     RecordCueCommandNode,
@@ -103,7 +104,7 @@ from olc.define import MAX_CHANNELS
 from olc.devices.channel import ChannelType
 from olc.devices.device import FixtureType
 from olc.show.cue import Cue
-from olc.show.palette import PaletteRef
+from olc.show.palette import PaletteMode, PaletteRef
 from olc.show.step import Step
 
 if typing.TYPE_CHECKING:
@@ -408,7 +409,39 @@ class CommandExecutor:
                     return [int(ch) for ch in channels if 1 <= int(ch) <= MAX_CHANNELS]
             return []
 
+        if isinstance(item, PaletteSelectionNode):
+            return self._resolve_palette_channels(item.category, item.palette_id)
+
         return sorted(self._resolve_selection_item(item))
+
+    def _resolve_palette_channels(self, category: str, palette_id: float) -> list[int]:
+        """Return sorted valid channel IDs stored in the target Palette or Preset."""
+        lightshow = getattr(self.app, "lightshow", None)
+        if lightshow is None or not hasattr(lightshow, "palettes"):
+            return []
+        palette = lightshow.palettes.get(category, palette_id)
+        if palette is None:
+            return []
+        ch_set: set[int] = {
+            int(ch)
+            for ch in set(getattr(palette, "channels", {}))
+            | set(getattr(palette, "device_values", {}))
+            if 1 <= int(ch) <= MAX_CHANNELS
+        }
+        patch = getattr(lightshow, "patch", None)
+        patch_devices = getattr(patch, "devices", None) if patch is not None else None
+        if getattr(palette, "mode", None) is PaletteMode.BY_TYPE and isinstance(
+            patch_devices, dict
+        ):
+            type_keys = set(getattr(palette, "by_type_channels", {})) | set(
+                getattr(palette, "by_type_values", {})
+            )
+            for ch, dev in patch_devices.items():
+                if getattr(dev, "type_key", None) in type_keys and (
+                    1 <= int(ch) <= MAX_CHANNELS
+                ):
+                    ch_set.add(int(ch))
+        return sorted(ch_set)
 
     def _resolve_selection_item(  # pylint: disable=too-many-return-statements
         self, item: SelectionItemNode
@@ -444,6 +477,9 @@ class CommandExecutor:
                     channels = getattr(grp, "channels", [])
                     return {int(ch) for ch in channels if 1 <= int(ch) <= MAX_CHANNELS}
             return set()
+
+        if isinstance(item, PaletteSelectionNode):
+            return set(self._resolve_palette_channels(item.category, item.palette_id))
 
         if isinstance(item, AllSelectionNode):
             # If patch exists, select all patched channels/devices;

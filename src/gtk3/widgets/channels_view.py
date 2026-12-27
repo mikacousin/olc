@@ -840,6 +840,11 @@ class ChannelsView(Gtk.Box):
         """Select next channel"""
         if not self.window:
             return
+        stepped = self.selection_manager.step_next()
+        if stepped is not None:
+            self.last_selected_channel = str(stepped)
+            self._focus_channel(stepped)
+            return
         if self.last_selected_channel and not is_non_nul_int(
             self.last_selected_channel
         ):
@@ -916,6 +921,11 @@ class ChannelsView(Gtk.Box):
     def select_previous(self) -> None:
         """Select previous channel"""
         if not self.window:
+            return
+        stepped = self.selection_manager.step_previous()
+        if stepped is not None:
+            self.last_selected_channel = str(stepped)
+            self._focus_channel(stepped)
             return
         if self.last_selected_channel and not is_non_nul_int(
             self.last_selected_channel

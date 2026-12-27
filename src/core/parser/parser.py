@@ -55,6 +55,7 @@ from olc.core.parser.ast_nodes import (
     LabelIndependentCommandNode,
     LabelSequenceCommandNode,
     LocateCommandNode,
+    PaletteSelectionNode,
     ParkUnparkAllCommandNode,
     PatchCommandNode,
     RecordCueCommandNode,
@@ -1656,6 +1657,10 @@ class CommandParser:
 
         if self._peek_is(TokenType.GROUP):
             self.advance()
+            pal_spec = self._parse_palette_spec()
+            if pal_spec is not None:
+                category, palette_id = pal_spec
+                return PaletteSelectionNode(category=category, palette_id=palette_id)
             num_tok = self.expect(TokenType.NUMBER, "Expected group number after GROUP")
             return GroupSelectionNode(group_id=float(num_tok.value))
 

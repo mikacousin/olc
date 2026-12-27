@@ -551,3 +551,51 @@ def test_preset_update_refreshes_tracked_active_cue() -> None:
     assert arb_after is not None
     assert arb_after.intensities[0] == pytest.approx(0.25)
     assert arb_after.intensities[1] == pytest.approx(0.5)
+
+
+def test_group_preset_and_palette_selection_workflow() -> None:
+    """GROUP PRESET <n> PRESET <n> selects Preset channels and recalls Preset."""
+    from olc.actions import register_all_actions  # noqa: PLC0415
+    from olc.core.parser.executor import CommandExecutor  # noqa: PLC0415
+    from olc.core.parser.parser import CommandParser  # noqa: PLC0415
+
+    settings = MagicMock()
+    settings.get_double.return_value = 5.0
+    settings.get_boolean.return_value = True
+    app = CoreApplication(settings)
+    register_all_actions(app.action_registry)
+    ls = app.lightshow
+
+    ls.palettes.add(
+        Palette(
+            category=PaletteCategory.PRESET,
+            number=1.0,
+            text="Wash",
+            channels={2: 0.6, 5: 0.8},
+        )
+    )
+    ls.palettes.add(
+        Palette(
+            category=PaletteCategory.COLOR,
+            number=3.0,
+            text="Amber",
+            device_values={4: {"color": "#ffaa00"}, 9: {"color": "#ffaa00"}},
+        )
+    )
+
+    parser = CommandParser()
+    executor = CommandExecutor(app)
+
+    res_sel = executor.execute(parser.parse("GROUP PRESET 1"))
+    assert res_sel.success
+    assert app.selected_channels == [2, 5]
+
+    res_cp = executor.execute(parser.parse("GROUP CP 3"))
+    assert res_cp.success
+    assert app.selected_channels == [4, 9]
+
+    app.selected_channels = []
+    res_both = executor.execute(parser.parse("GROUP PRESET 1 PRESET 1"))
+    assert res_both.success
+    assert app.selected_channels == [2, 5]
+    assert app.live_selection.step_channels == [2, 5]
