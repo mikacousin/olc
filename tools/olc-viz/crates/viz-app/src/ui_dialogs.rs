@@ -448,13 +448,14 @@ impl VizApp {
                                 let tp = ui.painter_at(trect);
                                 let thumb_segs =
                                     &grp.preview_segments[..grp.preview_segments.len().min(256)];
+                                let first_yaw = grp.fixtures.first().map(|f| f.yaw_deg);
                                 draw_symbol_preview(
                                     &tp,
                                     trect,
                                     thumb_segs,
                                     1.0,
                                     [0.0, 0.0],
-                                    Some(grp.yaw_offset_deg),
+                                    first_yaw,
                                     false,
                                 );
                                 if is_inspected {
@@ -485,7 +486,7 @@ impl VizApp {
                                         &grp.preview_segments,
                                         1.0,
                                         [0.0, 0.0],
-                                        Some(grp.yaw_offset_deg),
+                                        first_yaw,
                                         true,
                                     );
                                     ui.add_space(4.0);
@@ -873,13 +874,14 @@ impl VizApp {
                                 dlg.inspector_pan[0] += d.x;
                                 dlg.inspector_pan[1] += d.y;
                             }
+                            let first_yaw = grp.fixtures.first().map(|f| f.yaw_deg);
                             draw_symbol_preview(
                                 &ui.painter_at(irect),
                                 irect,
                                 &grp.preview_segments,
                                 dlg.inspector_zoom,
                                 dlg.inspector_pan,
-                                Some(grp.yaw_offset_deg),
+                                first_yaw,
                                 true,
                             );
                             ui.vertical(|ui| {

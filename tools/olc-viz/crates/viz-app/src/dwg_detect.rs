@@ -979,7 +979,7 @@ pub fn discover_top_inserts(
         {
             wrap_deg_180(ins.principal_axis_deg * ul_flip_sign + top_ul.rotation_deg)
         } else {
-            compute_insert_yaw_deg(ins.scale_sign, ins.rotation_deg, 0.0, top_ul)
+            compute_insert_yaw_deg(ins.scale_sign, ins.rotation_deg, ins.native_front_deg, top_ul)
         };
 
         let mut sample_attrs: Vec<(String, String)> = ins
@@ -1982,6 +1982,7 @@ mod tests {
             pos_native: pos,
             rotation_deg: rot_deg,
             scale_sign: [1.0, 1.0],
+            native_front_deg: 0.0,
             principal_axis_deg: pca_deg,
             size_native: [0.5, 0.3],
             attributes: map,

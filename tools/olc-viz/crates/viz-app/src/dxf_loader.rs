@@ -122,6 +122,7 @@ pub struct DxfBlockInstance {
     pub pos_native: [f32; 2],
     pub rotation_deg: f32,
     pub scale_sign: [f32; 2],
+    pub native_front_deg: f32,
     pub principal_axis_deg: f32,
     pub size_native: [f32; 2],
     pub attributes: HashMap<String, String>,
@@ -540,12 +541,29 @@ fn collect_root_insert(
             if px.is_finite() && py.is_finite() {
                 let (principal_axis_deg, size_native, preview_segments) =
                     compute_pca_and_obb(&block_segs);
+                let local_segs: Vec<Seg2D> = if sx.abs() > 1e-6 && sy.abs() > 1e-6 {
+                    let unrot = |p: [f32; 2]| -> [f32; 2] {
+                        let dx = p[0] as f64 - px;
+                        let dy = p[1] as f64 - py;
+                        let rx = dx * cos_r + dy * sin_r;
+                        let ry = -dx * sin_r + dy * cos_r;
+                        [(rx / sx) as f32, (ry / sy) as f32]
+                    };
+                    block_segs
+                        .iter()
+                        .map(|&(a, b)| (unrot(a), unrot(b)))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let native_front_deg = detect_local_front_deg(&local_segs);
                 inserts.push(DxfBlockInstance {
                     block_name: ins.block_name.clone(),
                     layer: eff_parent.to_string(),
                     pos_native: [px as f32, py as f32],
                     rotation_deg: ins.rotation.to_degrees() as f32,
                     scale_sign: [if sx < 0.0 { -1.0 } else { 1.0 }, if sy < 0.0 { -1.0 } else { 1.0 }],
+                    native_front_deg,
                     principal_axis_deg,
                     size_native,
                     attributes: attrs.clone(),
@@ -553,6 +571,101 @@ fn collect_root_insert(
                 });
             }
         }
+    }
+}
+
+/// Estimate the native Front direction (`0° = +Y`, CCW positive, snapped to `0°/±90°/180°`)
+/// from unrotated local block segments using PCA + cross-sectional width asymmetry.
+fn detect_local_front_deg(segs: &[Seg2D]) -> f32 {
+    if segs.len() < 2 {
+        return 0.0;
+    }
+    let mut sum_x = 0.0f64;
+    let mut sum_y = 0.0f64;
+    let n = (segs.len() * 2) as f64;
+    for &(a, b) in segs {
+        sum_x += a[0] as f64 + b[0] as f64;
+        sum_y += a[1] as f64 + b[1] as f64;
+    }
+    let mx = sum_x / n;
+    let my = sum_y / n;
+    let (mut cxx, mut cyy, mut cxy) = (0.0f64, 0.0f64, 0.0f64);
+    for &(a, b) in segs {
+        for p in [a, b] {
+            let dx = p[0] as f64 - mx;
+            let dy = p[1] as f64 - my;
+            cxx += dx * dx;
+            cyy += dy * dy;
+            cxy += dx * dy;
+        }
+    }
+    let angle = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
+    let (s, c) = angle.sin_cos();
+    let (mut u_min, mut u_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut v_min, mut v_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &(a, b) in segs {
+        for p in [a, b] {
+            let dx = p[0] as f64 - mx;
+            let dy = p[1] as f64 - my;
+            let u = dx * c + dy * s;
+            let v = -dx * s + dy * c;
+            u_min = u_min.min(u);
+            u_max = u_max.max(u);
+            v_min = v_min.min(v);
+            v_max = v_max.max(v);
+        }
+    }
+    let major = u_max - u_min;
+    let minor = v_max - v_min;
+    if major < 1e-4 || major / minor.max(1e-4) < 1.15 {
+        return 0.0;
+    }
+
+    let u_pos_thresh = u_max - 0.30 * major;
+    let u_neg_thresh = u_min + 0.30 * major;
+    let (mut vp_min, mut vp_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut vn_min, mut vn_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &(a, b) in segs {
+        for p in [a, b] {
+            let dx = p[0] as f64 - mx;
+            let dy = p[1] as f64 - my;
+            let u = dx * c + dy * s;
+            let v = -dx * s + dy * c;
+            if u >= u_pos_thresh {
+                vp_min = vp_min.min(v);
+                vp_max = vp_max.max(v);
+            }
+            if u <= u_neg_thresh {
+                vn_min = vn_min.min(v);
+                vn_max = vn_max.max(v);
+            }
+        }
+    }
+    let v_span_pos = if vp_max > vp_min { vp_max - vp_min } else { minor };
+    let v_span_neg = if vn_max > vn_min { vn_max - vn_min } else { minor };
+
+    // Front lens/snoot is typically narrower than the rear lamp house; if symmetric,
+    // fall back to the end farther from the hanging base_point (0, 0).
+    let sign = if (v_span_pos - v_span_neg).abs() > 0.05 * minor {
+        if v_span_pos < v_span_neg { 1.0 } else { -1.0 }
+    } else if u_max.abs() >= u_min.abs() {
+        1.0
+    } else {
+        -1.0
+    };
+
+    let fx = (c * sign) as f32;
+    let fy = (s * sign) as f32;
+    let raw_deg = (-fx).atan2(fy).to_degrees();
+    let snapped = (raw_deg / 90.0).round() * 90.0;
+    if snapped <= -180.0 {
+        snapped + 360.0
+    } else if snapped > 180.0 {
+        snapped - 360.0
+    } else if snapped == -0.0 {
+        0.0
+    } else {
+        snapped
     }
 }
 
@@ -1263,5 +1376,26 @@ mod tests {
         // Centered on VISIBLE [0..10] -> [-5..+5]
         let (a, b) = g_vis.segments[0];
         assert!((a[0] - (-5.0)).abs() < 1e-3 && (b[0] - 5.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn detect_local_front_deg_handles_horizontal_profile_and_flipped_pc() {
+        let profile_px = [
+            ([-0.30, -0.15], [0.0, -0.15]),
+            ([0.0, -0.15], [0.35, -0.06]),
+            ([0.35, -0.06], [0.35, 0.06]),
+            ([0.35, 0.06], [0.0, 0.15]),
+            ([0.0, 0.15], [-0.30, 0.15]),
+            ([-0.30, 0.15], [-0.30, -0.15]),
+        ];
+        assert!((detect_local_front_deg(&profile_px) - (-90.0)).abs() < 1e-3);
+
+        let pc_ny = [
+            ([-0.16, 0.25], [0.16, 0.25]),
+            ([0.16, 0.25], [0.10, -0.25]),
+            ([0.10, -0.25], [-0.10, -0.25]),
+            ([-0.10, -0.25], [-0.16, 0.25]),
+        ];
+        assert!((detect_local_front_deg(&pc_ny).abs() - 180.0).abs() < 1e-3);
     }
 }
