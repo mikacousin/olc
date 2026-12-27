@@ -1271,28 +1271,28 @@ def test_osc_keypad_sentence_building() -> None:
 
     delegate = OSCDelegate(app)
 
-    # Type "1 AT 50"
+    # Type "1 AT 50" -> auto-prefixed "CHANNEL 1 AT 50"
     delegate._1("/olc/key/1", [1])
-    assert app.commandline.get_string() == "1"
+    assert app.commandline.get_string() == "CHANNEL 1"
 
     delegate._level("/olc/key/at", [1])
-    assert app.commandline.get_string() == "1 AT "
+    assert app.commandline.get_string() == "CHANNEL 1 AT "
 
     delegate._5("/olc/key/5", [1])
     delegate._0("/olc/key/0", [1])
-    assert app.commandline.get_string() == "1 AT 50"
+    assert app.commandline.get_string() == "CHANNEL 1 AT 50"
 
     delegate._enter("/olc/key/enter", [1])
     assert app.commandline.get_string() == ""
     assert mock_backend.dmx.levels["user"][0] == pytest.approx(0.5)
 
-    # Test THRU and FULL: "1 THRU 3 AT FULL"
+    # Test THRU and FULL: "1 THRU 3 AT FULL" -> "CHANNEL 1 THRU 3 AT FULL"
     delegate._1("/olc/key/1", [1])
     delegate._thru("/olc/key/thru", [1])
-    assert app.commandline.get_string() == "1 THRU "
+    assert app.commandline.get_string() == "CHANNEL 1 THRU "
     delegate._3("/olc/key/3", [1])
     delegate._full("/olc/key/full", [1])
-    assert app.commandline.get_string() == "1 THRU 3 AT FULL"
+    assert app.commandline.get_string() == "CHANNEL 1 THRU 3 AT FULL"
     delegate._enter("/olc/key/enter", [1])
     assert mock_backend.dmx.levels["user"][0] == 1.0
     assert mock_backend.dmx.levels["user"][1] == 1.0

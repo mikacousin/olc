@@ -51,7 +51,7 @@ def test_midi_headless_execution() -> None:
     # 1. Test MIDI Notes in headless mode (e.g. commandline append '5')
     msg_num = mido.Message("note_on", channel=0, note=0, velocity=127)
     midi.messages.notes._execute_midi_action("number_5", msg_num)
-    assert core_app.commandline.get_string() == "5"
+    assert core_app.commandline.get_string() == "CHANNEL 5"
 
     # 2. Test MIDI Jog wheel in headless mode
     core_app.selected_channels = [1]

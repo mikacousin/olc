@@ -272,11 +272,11 @@ def test_osc_delegate_momentary_release_and_touchosc_routes() -> None:
     # Momentary release (0.0) on keypad must be ignored
     delegate._1("/olc/key/1", [1.0])
     delegate._1("/olc/key/1", [0.0])
-    assert app.commandline.get_string() == "1"
+    assert app.commandline.get_string() == "CHANNEL 1"
 
     # Clear on release (0.0) ignored, on press (1.0) clears
     delegate._clear("/olc/key/clear", [0.0])
-    assert app.commandline.get_string() == "1"
+    assert app.commandline.get_string() == "CHANNEL 1"
     delegate._clear("/olc/key/clear", [1.0])
     assert app.commandline.get_string() == ""
 

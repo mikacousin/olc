@@ -313,7 +313,7 @@ def test_virtual_console_normal_key_delegates_to_live_view(
     vc._on_key_controller_pressed(vc.key_controller, Gdk.KEY_9, 0, Gdk.ModifierType(0))
     process_events()
 
-    assert app_gui.core.commandline.get_string() == "9"
+    assert app_gui.core.commandline.get_string() == "CHANNEL 9"
     app_gui.core.action_registry.execute("commandline.clear")
 
     vc.close()

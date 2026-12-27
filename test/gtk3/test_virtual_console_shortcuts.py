@@ -108,12 +108,12 @@ def test_virtual_console_shortcut_labels(app_gui: Application) -> None:
     assert vc.patch.label == "Patch"
     vc.patch.emit("clicked")
     process_events()
-    assert app_gui.core.commandline.get_string() == "1 PATCH "
+    assert app_gui.core.commandline.get_string() == "CHANNEL 1 PATCH "
     assert vc.patch.get_sensitive() is True
     assert vc.patch.label == "Unpatch"
     vc.patch.emit("clicked")
     process_events()
-    assert app_gui.core.commandline.get_string() == "1 UNPATCH "
+    assert app_gui.core.commandline.get_string() == "CHANNEL 1 UNPATCH "
     assert vc.patch.get_sensitive() is True
     assert vc.patch.label == "Patch"
     app_gui.core.action_registry.execute("commandline.clear")
@@ -138,7 +138,7 @@ def test_virtual_console_shortcut_labels(app_gui: Application) -> None:
     vc.palette.emit("clicked")
     vc.two.emit("clicked")
     process_events()
-    assert app_gui.core.commandline.get_string() == "1 COLOR PALETTE 2"
+    assert app_gui.core.commandline.get_string() == "CHANNEL 1 COLOR PALETTE 2"
 
     app_gui.core.action_registry.execute("commandline.clear")
     vc.intensity.emit("clicked")
@@ -360,19 +360,19 @@ def test_virtual_console_button_clicks_and_syntax(app_gui: Application) -> None:
     cmdline.clear()
     vc._on_1(vc.one)
     vc._on_home(vc.home)
-    assert cmdline.get_string() == "1 HOME"
+    assert cmdline.get_string() == "CHANNEL 1 HOME"
 
     cmdline.clear()
     vc._on_1(vc.one)
     vc._on_locate(vc.locate)
-    assert cmdline.get_string() == "1 LOCATE"
+    assert cmdline.get_string() == "CHANNEL 1 LOCATE"
 
     # Test check
     assert vc.check.shortcut_text == "⇧K"
     cmdline.clear()
     vc._on_1(vc.one)
     vc._on_check(vc.check)
-    assert cmdline.get_string() == "1 CHECK "
+    assert cmdline.get_string() == "CHANNEL 1 CHECK "
 
     cmdline.clear()
     vc.close()
@@ -644,7 +644,7 @@ def test_virtual_console_pro_layout_and_controls(app_gui: Application) -> None:
     assert vc.cp_btn.get_sensitive() is True
     vc.cp_btn.emit("clicked")
     process_events()
-    assert cmdline.get_string() == "1 CP "
+    assert cmdline.get_string() == "CHANNEL 1 CP "
     assert "CP" in vc.cmdline_text_label.get_text()
 
     # Direct VC click on Next/Prev/Go Back must not trigger spurious 150ms re-flash

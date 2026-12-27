@@ -511,7 +511,7 @@ def test_console_hotkeys_shift_secondary_layer(app_gui: Application) -> None:
     win._on_key_controller_pressed(
         controller, Gdk.KEY_A, 0, Gdk.ModifierType.SHIFT_MASK
     )
-    assert cmdline.get_string() == "1 AT FULL"
+    assert cmdline.get_string() == "CHANNEL 1 AT FULL"
 
 
 @pytest.mark.gui
@@ -757,7 +757,7 @@ def test_channel_check_shortcut_and_arrows(app_gui: Application) -> None:
         )
         is True
     )
-    assert app_gui.core.commandline.get_string() == "1 CHECK "
+    assert app_gui.core.commandline.get_string() == "CHANNEL 1 CHECK "
 
     app_gui.core.commandline.execute()
     assert app_gui.core.channel_check is not None

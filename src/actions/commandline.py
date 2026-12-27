@@ -110,8 +110,8 @@ class CommandLineAppendCharAction(CommandLineSetAction):
     def execute(self) -> None:
         """Save previous text and append character."""
         self.old_text = self.app.commandline.get_string()
-        self.text = self.old_text + self.char
         self.app.commandline.add_string(self.char)
+        self.text = self.app.commandline.get_string()
 
 
 class CommandLineExecuteAction(Action):

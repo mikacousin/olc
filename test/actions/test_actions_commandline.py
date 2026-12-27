@@ -33,15 +33,15 @@ def test_commandline_append_char_execution_not_in_undo() -> None:
     assert app.commandline.get_string() == ""
 
     app.action_registry.execute("commandline.append_char", "1")
-    assert app.commandline.get_string() == "1"
+    assert app.commandline.get_string() == "CHANNEL 1"
     action = app.action_registry.get("commandline.append_char")
-    assert action.get_feedback_state() == {"text": "1"}
+    assert action.get_feedback_state() == {"text": "CHANNEL 1"}
 
     app.action_registry.execute("commandline.append_char", "2")
-    assert app.commandline.get_string() == "12"
+    assert app.commandline.get_string() == "CHANNEL 12"
 
     app.action_registry.execute("commandline.append_char", ".")
-    assert app.commandline.get_string() == "12."
+    assert app.commandline.get_string() == "CHANNEL 12."
 
     # Keystrokes must not be recorded in console undo stack
     assert len(app.history.undo_stack) == 0
@@ -89,7 +89,7 @@ def test_commandline_append_char_keyword_and_unchanged() -> None:
     assert isinstance(action, CommandLineAppendCharAction)
     action.configure(char="9")
     action.execute()
-    assert app.commandline.get_string() == "9"
+    assert app.commandline.get_string() == "CHANNEL 9"
 
     # Setting identical text should not be undoable
     app.action_registry.execute("commandline.set", "9")

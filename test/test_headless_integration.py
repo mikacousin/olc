@@ -70,7 +70,7 @@ def test_headless_commandline_and_channels_workflow() -> None:
     # 1. Command line text editing
     app.action_registry.execute("commandline.append_char", "1")
     app.action_registry.execute("commandline.append_char", "2")
-    assert app.commandline.get_string() == "12"
+    assert app.commandline.get_string() == "CHANNEL 12"
     app.action_registry.execute("commandline.clear")
     assert app.commandline.get_string() == ""
     app.action_registry.execute("commandline.set", "5")

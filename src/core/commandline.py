@@ -37,6 +37,7 @@ _TEXT_MODE_EMPTY_TAIL_RE = re.compile(
     r"(?:^\s*LABEL\s+(?:SEQ|SEQUENCE|GROUP)\s+\d+(?:\.\d+)?|\S\s+LABEL)\s+$",
     re.IGNORECASE,
 )
+_CUE_AUTO_PREFIX_VERBS: frozenset[str] = frozenset({"RECORD", "UPDATE", "GOTO"})
 
 
 def is_commandline_text_mode(text: str) -> bool:
@@ -193,10 +194,24 @@ class CoreCommandLine:
         self.completer = CommandCompleter(self.parser, getattr(app, "lightshow", None))
         self.history: list[str] = []
         self.history_index: int = -1
+        self._auto_prefix_span: tuple[int, int] | None = None
 
     def update(self) -> None:
         """Emit local core events when command line state changes."""
         self.app.emit("commandline.changed", self._keystring)
+
+    def _resolve_auto_prefix(self, string: str) -> str | None:
+        """Return 'CHANNEL ' or 'CUE ' when *string* starts with a bare digit."""
+        if not string or not string[0].isdigit():
+            return None
+        if is_commandline_text_mode(self._keystring):
+            return None
+        if self._keystring.strip() == "":
+            return "CHANNEL "
+        tokens = self._keystring.strip().upper().split()
+        if tokens and tokens[-1] in _CUE_AUTO_PREFIX_VERBS:
+            return "CUE " if self._keystring.endswith(" ") else " CUE "
+        return None
 
     def add_string(self, string: str) -> None:
         """Add a string segment to the current command line.
@@ -205,7 +220,22 @@ class CoreCommandLine:
             string: The string to append.
         """
         self.completer.reset_cycle()
-        self._keystring += string
+        prefix = self._resolve_auto_prefix(string)
+        if prefix is not None:
+            if self._keystring.strip() == "" and self._keystring:
+                self._keystring = ""
+            start = len(self._keystring)
+            self._keystring += prefix
+            end = len(self._keystring)
+            self._auto_prefix_span = (start, end)
+            self._keystring += string
+        else:
+            is_numeric_continuation = bool(string) and all(
+                ch.isdigit() or ch == "." for ch in string
+            )
+            if not (self._auto_prefix_span is not None and is_numeric_continuation):
+                self._auto_prefix_span = None
+            self._keystring += string
         self.update()
 
     def set_string(self, string: str) -> None:
@@ -215,6 +245,7 @@ class CoreCommandLine:
             string: The new command line string.
         """
         self.completer.reset_cycle()
+        self._auto_prefix_span = None
         self._keystring = string
         self.update()
 
@@ -270,8 +301,31 @@ class CoreCommandLine:
         has_trailing_ws = last_match.end() < len(self._keystring)
 
         # If the last token is an active number without trailing space, erase by digit
+        if (
+            self._auto_prefix_span is not None
+            and len(self._keystring) >= 2
+            and self._keystring.endswith(".")
+            and self._keystring[-2].isdigit()
+        ):
+            _start, end = self._auto_prefix_span
+            new_text = self._keystring[:-1]
+            if len(new_text) >= end:
+                self._keystring = new_text
+                self.update()
+                return
+
         if last_match.lastgroup == "NUMBER" and not has_trailing_ws:
-            self.set_string(self._keystring[:-1])
+            new_text = self._keystring[:-1]
+            if self._auto_prefix_span is not None:
+                start, end = self._auto_prefix_span
+                if new_text == self._keystring[:end]:
+                    self.set_string(self._keystring[:start])
+                    return
+                if len(new_text) > end:
+                    self._keystring = new_text
+                    self.update()
+                    return
+            self.set_string(new_text)
             return
 
         # Otherwise, remove the full token and any trailing whitespace

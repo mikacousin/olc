@@ -596,7 +596,7 @@ def test_commandline_selection_and_intensity_undo_redo() -> None:
     app.action_registry.execute("commandline.append_char", "1")
     app.action_registry.execute("commandline.append_char", " THRU ")
     app.action_registry.execute("commandline.append_char", "20")
-    assert app.commandline.get_string() == "1 THRU 20"
+    assert app.commandline.get_string() == "CHANNEL 1 THRU 20"
     # Keystrokes must NOT be in undo stack
     assert len(app.history.undo_stack) == 0
 
