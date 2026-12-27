@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import typing
+from gettext import gettext as _
 from typing import Any, Callable, Iterable, Optional
 
 from gi.repository import Gdk, GLib, Gtk
@@ -165,23 +166,25 @@ class ChannelsView(Gtk.Box):
         self.readout_combo.connect("changed", self._on_readout_mode_changed)
         self.header.pack_start(self.readout_combo)
 
-        self.labels_btn = Gtk.ToggleButton(label="Labels")
+        self.labels_btn = Gtk.ToggleButton(label=_("Labels"))
         self.labels_btn.set_active(True)
-        self.labels_btn.set_tooltip_text("Show or hide fixture labels (Alt+Shift+L)")
+        self.labels_btn.set_tooltip_text(_("Show or hide fixture labels (Alt+Shift+L)"))
         self.labels_btn.connect("toggled", self._on_labels_btn_toggled)
         self.header.pack_start(self.labels_btn)
 
         self.expand_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         self.expand_box.get_style_context().add_class("linked")
         self.expand_focus_btn = Gtk.ToggleButton(label="F")
-        self.expand_focus_btn.set_tooltip_text("Expand Focus columns (Pan / Tilt)")
+        self.expand_focus_btn.set_tooltip_text(_("Expand Focus columns (Pan / Tilt)"))
         self.expand_focus_btn.connect("toggled", self._on_expand_btn_toggled, "focus")
         self.expand_color_btn = Gtk.ToggleButton(label="C")
-        self.expand_color_btn.set_tooltip_text("Expand Color columns (R/G/B/C/M/Y/…)")
+        self.expand_color_btn.set_tooltip_text(
+            _("Expand Color columns (R/G/B/C/M/Y/…)")
+        )
         self.expand_color_btn.connect("toggled", self._on_expand_btn_toggled, "color")
         self.expand_beam_btn = Gtk.ToggleButton(label="B")
         self.expand_beam_btn.set_tooltip_text(
-            "Expand Beam columns (Zoom / Gobo / Shutter / …)"
+            _("Expand Beam columns (Zoom / Gobo / Shutter / …)")
         )
         self.expand_beam_btn.connect("toggled", self._on_expand_btn_toggled, "beam")
         self.expand_box.pack_start(self.expand_focus_btn, False, False, 0)
@@ -197,7 +200,7 @@ class ChannelsView(Gtk.Box):
             self.combo.append_text(mode)
         self.combo.set_active(0)
         self.combo.set_tooltip_text(
-            "Flexi filter (All/Patched/Active/Devices/Selected/Manual) (Ctrl+F)"
+            _("Flexi filter (All/Patched/Active/Devices/Selected/Manual) (Ctrl+F)")
         )
         self.combo.connect("changed", self._on_view_mode_changed)
         self.header.pack_end(self.combo)

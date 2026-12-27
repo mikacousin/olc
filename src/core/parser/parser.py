@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import typing
+from gettext import gettext as _
 
 from olc.core.parser.ast_nodes import (
     AddressItemNode,
@@ -183,7 +184,7 @@ class CommandParser:
         tok = self.current
         if tok.type != expected_type:
             raise CommandSyntaxError(
-                f"{error_msg}, got {tok.raw_text!r} ({tok.type.name})",
+                _("{}, got {} ({})").format(error_msg, tok.raw_text, tok.type.name),
                 tok.position,
                 tok,
             )
@@ -204,7 +205,7 @@ class CommandParser:
         """
         trimmed = text.strip()
         if not trimmed:
-            raise CommandSyntaxError("Empty command line", 0)
+            raise CommandSyntaxError(_("Empty command line"), 0)
 
         try:
             self.tokens = self.lexer.tokenize(trimmed)
@@ -216,7 +217,7 @@ class CommandParser:
 
         if self.current.type != TokenType.EOF:
             raise CommandSyntaxError(
-                f"Unexpected token {self.current.raw_text!r} after command",
+                _("Unexpected token {} after command").format(self.current.raw_text),
                 self.current.position,
                 self.current,
             )
@@ -281,7 +282,7 @@ class CommandParser:
                         TokenType.MINUS,
                     )
                     return ChannelUnparkCommandNode(selection=None)
-                level, _ = self._parse_intensity_value()
+                level, _is_rel = self._parse_intensity_value()
                 return ChannelParkCommandNode(selection=None, level=level)
             if self._peek_is(TokenType.NUMBER, TokenType.CHANNEL, TokenType.GROUP):
                 sel = self._parse_selection()
@@ -296,7 +297,7 @@ class CommandParser:
                             TokenType.MINUS,
                         )
                     else:
-                        lvl, _ = self._parse_intensity_value()
+                        lvl, _is_rel = self._parse_intensity_value()
                 return ChannelParkCommandNode(selection=sel, level=lvl)
             return ChannelParkCommandNode(selection=None, level=None)
 
@@ -329,7 +330,7 @@ class CommandParser:
                             TokenType.MINUS,
                         )
                         return AddressUnparkCommandNode(addresses=addrs)
-                    lvl, _ = self._parse_intensity_value()
+                    lvl, _is_rel = self._parse_intensity_value()
                     return AddressParkCommandNode(addresses=addrs, level=lvl)
                 return AddressParkCommandNode(addresses=addrs, level=100.0)
             if self.match(TokenType.AT):
@@ -342,11 +343,12 @@ class CommandParser:
                         TokenType.MINUS,
                     )
                     return AddressLevelCommandNode(addresses=addrs, level=None)
-                lvl, _ = self._parse_intensity_value()
+                lvl, _is_rel = self._parse_intensity_value()
                 return AddressLevelCommandNode(addresses=addrs, level=lvl)
             raise CommandSyntaxError(
-                f"Expected PARK, UNPARK, or AT after ADDRESS, "
-                f"got {self.peek().raw_text!r}",
+                _("Expected PARK, UNPARK, or AT after ADDRESS, got {}").format(
+                    self.peek().raw_text
+                ),
                 self.peek().position,
                 self.peek(),
             )
@@ -426,7 +428,7 @@ class CommandParser:
                         TokenType.MINUS,
                     )
                     return ChannelCheckCommandNode(selection=selection, level=0.0)
-                lvl, _ = self._parse_intensity_value()
+                lvl, _is_rel = self._parse_intensity_value()
                 return ChannelCheckCommandNode(selection=selection, level=lvl)
             return ChannelCheckCommandNode(selection=selection, level=None)
 
@@ -444,7 +446,7 @@ class CommandParser:
                         TokenType.MINUS,
                     )
                     return ChannelUnparkCommandNode(selection=selection)
-                level, _ = self._parse_intensity_value()
+                level, _is_rel = self._parse_intensity_value()
                 return ChannelParkCommandNode(selection=selection, level=level)
             return ChannelParkCommandNode(selection=selection, level=None)
 
@@ -661,7 +663,7 @@ class CommandParser:
         num = int(float(tok.value))
         if not 1 <= num <= 9:
             raise CommandSyntaxError(
-                f"Independent number must be between 1 and 9, got {num}",
+                _("Independent number must be between 1 and 9, got {}").format(num),
                 tok.position,
                 tok,
             )
@@ -684,7 +686,7 @@ class CommandParser:
                 indes.append(self._validate_independent_number(next_num))
         else:
             raise CommandSyntaxError(
-                "Expected independent number (1-9) or ALL after INDEPENDENT",
+                _("Expected independent number (1-9) or ALL after INDEPENDENT"),
                 tok.position,
                 tok,
             )
@@ -715,7 +717,7 @@ class CommandParser:
         if self.match(TokenType.RECORD):
             if len(indes) != 1:
                 raise CommandSyntaxError(
-                    "RECORD requires a single independent number (1-9)",
+                    _("RECORD requires a single independent number (1-9)"),
                     tok.position,
                     tok,
                 )
@@ -724,7 +726,7 @@ class CommandParser:
         if self.match(TokenType.UPDATE):
             if len(indes) != 1:
                 raise CommandSyntaxError(
-                    "UPDATE requires a single independent number (1-9)",
+                    _("UPDATE requires a single independent number (1-9)"),
                     tok.position,
                     tok,
                 )
@@ -733,7 +735,7 @@ class CommandParser:
         if self.match(TokenType.LABEL):
             if len(indes) != 1:
                 raise CommandSyntaxError(
-                    "LABEL requires a single independent number (1-9)",
+                    _("LABEL requires a single independent number (1-9)"),
                     tok.position,
                     tok,
                 )
@@ -748,7 +750,7 @@ class CommandParser:
             if not parts_txt:
                 peek_tok = self.peek()
                 raise CommandSyntaxError(
-                    "Expected label text after LABEL", peek_tok.position, peek_tok
+                    _("Expected label text after LABEL"), peek_tok.position, peek_tok
                 )
             return LabelIndependentCommandNode(
                 number=indes[0], label=" ".join(parts_txt).strip()
@@ -757,7 +759,10 @@ class CommandParser:
         if self._peek_is(TokenType.CHANNEL, TokenType.GROUP, TokenType.ALL):
             if len(indes) != 1:
                 raise CommandSyntaxError(
-                    "Targeted channel edit requires a single independent number (1-9)",
+                    _(
+                        "Targeted channel edit requires a single "
+                        "independent number (1-9)"
+                    ),
                     tok.position,
                     tok,
                 )
@@ -772,8 +777,10 @@ class CommandParser:
 
         peek_tok = self.peek()
         raise CommandSyntaxError(
-            "Expected SNEAK, AT, FULL, OUT, RECORD, UPDATE, LABEL, or CHANNEL "
-            "after INDEPENDENT",
+            _(
+                "Expected SNEAK, AT, FULL, OUT, RECORD, UPDATE, LABEL, "
+                "or CHANNEL after INDEPENDENT"
+            ),
             peek_tok.position,
             peek_tok,
         )
@@ -816,8 +823,9 @@ class CommandParser:
                     sequence_id=seq_id, label=str(lbl_tok.value)
                 )
             raise CommandSyntaxError(
-                f"Expected CUE, RECORD, DELETE, or LABEL after SEQUENCE {seq_id}, "
-                f"got {tok_seq_action.raw_text!r}",
+                _(
+                    "Expected CUE, RECORD, DELETE, or LABEL after SEQUENCE {}, got {}"
+                ).format(seq_id, tok_seq_action.raw_text),
                 tok_seq_action.position,
             )
         self.expect(TokenType.CUE, "Expected CUE after SEQUENCE")
@@ -862,9 +870,10 @@ class CommandParser:
             return self._parse_update_cue_timing_options(cue_id, sequence_id=seq_id)
 
         raise CommandSyntaxError(
-            f"Expected cue action (RECORD, UPDATE, DELETE, BLOCK, UNBLOCK, GOTO, "
-            f"TIME, DELAY, WAIT, LABEL) "
-            f"after CUE {tok_num.raw_text}, got {tok_action.raw_text!r}",
+            _(
+                "Expected cue action (RECORD, UPDATE, DELETE, BLOCK, UNBLOCK, "
+                "GOTO, TIME, DELAY, WAIT, LABEL) after CUE {}, got {}"
+            ).format(tok_num.raw_text, tok_action.raw_text),
             tok_action.position,
             tok_action,
         )
@@ -1173,7 +1182,7 @@ class CommandParser:
             return self.advance()
         tok = self.peek()
         raise CommandSyntaxError(
-            f"Expected label string after LABEL, got {tok.raw_text!r}",
+            _("Expected label string after LABEL, got {}").format(tok.raw_text),
             tok.position,
             tok,
         )
@@ -1421,7 +1430,7 @@ class CommandParser:
                 return StopEffectCommandNode(selection=selection, effect_id=None)
             tok = self.peek()
             raise CommandSyntaxError(
-                "Expected effect number after EFFECT", tok.position, tok
+                _("Expected effect number after EFFECT"), tok.position, tok
             )
 
         if self.match(TokenType.AT):
@@ -1431,7 +1440,7 @@ class CommandParser:
                     return StopEffectCommandNode(selection=selection, effect_id=None)
                 tok = self.peek()
                 raise CommandSyntaxError(
-                    "Expected effect number after EFFECT AT", tok.position, tok
+                    _("Expected effect number after EFFECT AT"), tok.position, tok
                 )
 
         tok_num = self.expect(TokenType.NUMBER, "Expected effect number after EFFECT")
@@ -1466,7 +1475,9 @@ class CommandParser:
                 else:
                     tok = self.peek()
                     raise CommandSyntaxError(
-                        f"Expected label string after LABEL, got {tok.raw_text!r}",
+                        _("Expected label string after LABEL, got {}").format(
+                            tok.raw_text
+                        ),
                         tok.position,
                         tok,
                     )
@@ -1678,7 +1689,7 @@ class CommandParser:
 
         tok = self.peek()
         raise CommandSyntaxError(
-            f"Expected channel number, GROUP or ALL, got {tok.raw_text!r}",
+            _("Expected channel number, GROUP or ALL, got {}").format(tok.raw_text),
             tok.position,
             tok,
         )
@@ -1782,7 +1793,7 @@ class CommandParser:
             val = float(tok.value)
             if not 0.0 <= val <= 100.0:
                 raise CommandSyntaxError(
-                    f"Intensity level must be between 0 and 100, got {val}",
+                    _("Intensity level must be between 0 and 100, got {}").format(val),
                     tok.position,
                     tok,
                 )
@@ -1806,7 +1817,7 @@ class CommandParser:
                 return self.advance().value
             tok = self.peek()
             raise CommandSyntaxError(
-                f"Expected color hex code or name, got {tok.raw_text!r}",
+                _("Expected color hex code or name, got {}").format(tok.raw_text),
                 tok.position,
                 tok,
             )
@@ -1828,7 +1839,9 @@ class CommandParser:
 
         tok = self.peek()
         raise CommandSyntaxError(
-            f"Expected value for attribute {attr_type.name}, got {tok.raw_text!r}",
+            _("Expected value for attribute {}, got {}").format(
+                attr_type.name, tok.raw_text
+            ),
             tok.position,
             tok,
         )

@@ -22,6 +22,7 @@ GTK, unit tested). This module is only the drawing and the event plumbing.
 
 from __future__ import annotations
 
+from gettext import gettext as _
 from typing import Any, Callable, Iterable, Optional
 
 from gi.repository import GLib, Gtk
@@ -138,16 +139,16 @@ class ConsoleColorPicker(Gtk.Box):  # pylint: disable=too-many-instance-attribut
         self.view_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.disc = HSDiscWidget(self._on_disc_change, self._throttle.flush)
         self.cie_xy = CIExyWidget(self._on_cie_xy_change, self._on_cie_xy_release)
-        self.view_stack.add_titled(self.disc, "hs", "HS Disc")
-        self.view_stack.add_titled(self.cie_xy, "cie_xy", "CIE 1931 xy")
+        self.view_stack.add_titled(self.disc, "hs", _("HS Disc"))
+        self.view_stack.add_titled(self.cie_xy, "cie_xy", _("CIE 1931 xy"))
 
         top_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         switcher = Gtk.StackSwitcher()
         switcher.set_stack(self.view_stack)
         self.strategy_combo = Gtk.ComboBoxText()
-        self.strategy_combo.append("spectral", "Match: Spectral")
-        self.strategy_combo.append("punch", "Match: Max Punch")
-        self.strategy_combo.append("rgb_only", "Match: RGB Only")
+        self.strategy_combo.append("spectral", _("Match: Spectral"))
+        self.strategy_combo.append("punch", _("Match: Max Punch"))
+        self.strategy_combo.append("rgb_only", _("Match: RGB Only"))
         self.strategy_combo.set_active_id("spectral")
         self.strategy_combo.connect("changed", self._on_strategy_combo_changed)
         top_bar.pack_start(switcher, True, False, 0)
@@ -169,7 +170,7 @@ class ConsoleColorPicker(Gtk.Box):  # pylint: disable=too-many-instance-attribut
 
         # Kelvin (CCT)
         right_col.pack_start(
-            Gtk.Label(label="Color temperature (K)", xalign=0), False, False, 0
+            Gtk.Label(label=_("Color temperature (K)"), xalign=0), False, False, 0
         )
         self.kelvin = Gtk.Scale.new_with_range(
             Gtk.Orientation.HORIZONTAL, cp.KELVIN_MIN, cp.KELVIN_MAX, 50.0
@@ -185,7 +186,9 @@ class ConsoleColorPicker(Gtk.Box):  # pylint: disable=too-many-instance-attribut
         right_col.pack_start(self.kelvin, False, False, 0)
 
         # Tint (Duv)
-        right_col.pack_start(Gtk.Label(label="Tint (Δuv)", xalign=0), False, False, 0)
+        right_col.pack_start(
+            Gtk.Label(label=_("Tint (Δuv)"), xalign=0), False, False, 0
+        )
         self.tint = Gtk.Scale.new_with_range(
             Gtk.Orientation.HORIZONTAL, cp.DUV_MIN, cp.DUV_MAX, 0.001
         )
@@ -229,7 +232,7 @@ class ConsoleColorPicker(Gtk.Box):  # pylint: disable=too-many-instance-attribut
         # Dynamic Color Wheel slots row (shown when COLOR_WHEEL ranges exist)
         self.wheel_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         self.wheel_box.set_no_show_all(True)
-        wheel_lbl = Gtk.Label(label="Color Wheel Slots", xalign=0)
+        wheel_lbl = Gtk.Label(label=_("Color Wheel Slots"), xalign=0)
         wheel_lbl.show()
         self.wheel_flow = Gtk.FlowBox()
         self.wheel_flow.set_halign(Gtk.Align.START)
@@ -252,8 +255,8 @@ class ConsoleColorPicker(Gtk.Box):  # pylint: disable=too-many-instance-attribut
         self.gel_search_entry.connect("changed", self._on_gel_filter_changed)
         self.gel_search_entry.connect("activate", self._on_gel_search_activate)
         self.gel_filter_combo = Gtk.ComboBoxText()
-        self.gel_filter_combo.append("quick", "Quick")
-        self.gel_filter_combo.append("All", "All Gels")
+        self.gel_filter_combo.append("quick", _("Quick"))
+        self.gel_filter_combo.append("All", _("All Gels"))
         for mfg_name in cp.GEL_MANUFACTURERS:
             self.gel_filter_combo.append(mfg_name, mfg_name)
         self.gel_filter_combo.set_active_id("quick")
@@ -287,7 +290,7 @@ class ConsoleColorPicker(Gtk.Box):  # pylint: disable=too-many-instance-attribut
         swatch_scroll.add(self.swatch_flow)
         right_col.pack_start(swatch_scroll, True, True, 0)
 
-        self._more_gels_btn = Gtk.Button(label="Load more gels…")
+        self._more_gels_btn = Gtk.Button(label=_("Load more gels…"))
         self._more_gels_btn.set_no_show_all(True)
         self._more_gels_btn.connect("clicked", lambda _b: self._append_next_gel_batch())
         right_col.pack_start(self._more_gels_btn, False, False, 0)

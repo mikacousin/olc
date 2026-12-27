@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import dataclasses
 import typing
+from gettext import gettext as _
 
 from olc.actions.effect import (
     EffectApplyAction,
@@ -216,7 +217,7 @@ class CommandExecutor:
         if isinstance(node, TargetedCueIntensityCommandNode):
             channels = self.resolve_selection(node.selection)
             if not channels:
-                return CommandResult(False, "No channels selected")
+                return CommandResult(False, _("No channels selected"))
             return self._apply_blind_cue_intensity(
                 sequence_id=node.sequence_id,
                 cue_id=node.cue_id,
@@ -229,7 +230,7 @@ class CommandExecutor:
         if isinstance(node, TargetedIndependentIntensityCommandNode):
             channels = self.resolve_selection(node.selection)
             if not channels:
-                return CommandResult(False, "No channels selected")
+                return CommandResult(False, _("No channels selected"))
             return self._apply_blind_independent_intensity(
                 number=node.number,
                 channels=channels,
@@ -309,7 +310,9 @@ class CommandExecutor:
         if isinstance(node, LabelSequenceCommandNode):
             return self._execute_label_sequence(node)
 
-        return CommandResult(False, f"Unsupported command node: {type(node).__name__}")
+        return CommandResult(
+            False, _("Unsupported command node: {}").format(type(node).__name__)
+        )
 
     # --- Selection Resolution ---
 
@@ -542,7 +545,9 @@ class CommandExecutor:
             self.app.emit("channels.selected_changed", channels)
 
         return CommandResult(
-            True, f"Selected {len(channels)} channel(s)", affected_channels=channels
+            True,
+            _("Selected {} channel(s)").format(len(channels)),
+            affected_channels=channels,
         )
 
     def _execute_intensity(self, node: IntensityCommandNode) -> CommandResult:
@@ -565,7 +570,7 @@ class CommandExecutor:
                 self.app.emit("channels.selected_changed", channels)
 
         if not channels:
-            return CommandResult(False, "No channels selected")
+            return CommandResult(False, _("No channels selected"))
 
         ctx = getattr(self.app, "edit_context", None)
         if ctx is not None and not ctx.is_live:
@@ -580,7 +585,7 @@ class CommandExecutor:
                 )
             if ctx.mode == "blind_independent":
                 if ctx.independent_number is None:
-                    return CommandResult(False, "No Independent selected.")
+                    return CommandResult(False, _("No Independent selected."))
                 return self._apply_blind_independent_intensity(
                     number=ctx.independent_number,
                     channels=channels,
@@ -589,8 +594,10 @@ class CommandExecutor:
                 )
             return CommandResult(
                 False,
-                "Cannot edit levels in this view (switch to Live, Sequences, "
-                "or Independents).",
+                _(
+                    "Cannot edit levels in this view "
+                    "(switch to Live, Sequences, or Independents)."
+                ),
             )
 
         backend = getattr(self.app, "backend", None)
@@ -641,7 +648,9 @@ class CommandExecutor:
 
         return CommandResult(
             True,
-            f"Set {len(channels)} channel(s) intensity to {node.level:.1f}%",
+            _("Set {} channel(s) intensity to {:.1f}%").format(
+                len(channels), node.level
+            ),
             affected_channels=channels,
         )
 
@@ -667,7 +676,7 @@ class CommandExecutor:
                 self.app.emit("channels.selected_changed", channels)
 
         if not channels:
-            return CommandResult(False, "No channels selected")
+            return CommandResult(False, _("No channels selected"))
 
         ctx = getattr(self.app, "edit_context", None)
         if ctx is not None and not ctx.is_live:
@@ -690,12 +699,14 @@ class CommandExecutor:
                         attributes=node.attributes,
                     )
                 return CommandResult(
-                    True, f"Updated {len(channels)} channel(s) in Blind Cue"
+                    True, _("Updated {} channel(s) in Blind Cue").format(len(channels))
                 )
             return CommandResult(
                 False,
-                "Cannot edit fixture attributes in this view (switch to Live "
-                "or Sequences).",
+                _(
+                    "Cannot edit fixture attributes in this view "
+                    "(switch to Live or Sequences)."
+                ),
             )
 
         # Apply intensity first if specified
@@ -808,7 +819,9 @@ class CommandExecutor:
         attr_names = list(node.attributes.keys())
         return CommandResult(
             True,
-            f"Applied attributes {attr_names} on {len(channels)} channel(s)",
+            _("Applied attributes {} on {} channel(s)").format(
+                attr_names, len(channels)
+            ),
             affected_channels=channels,
         )
 
@@ -873,7 +886,7 @@ class CommandExecutor:
     def _execute_home(self, node: HomeCommandNode) -> CommandResult:
         channels = self.resolve_selection(node.selection)
         if not channels:
-            return CommandResult(False, "No channels selected for HOME")
+            return CommandResult(False, _("No channels selected for HOME"))
 
         if node.selection is not None:
             self.app.selected_channels = list(channels)
@@ -882,21 +895,21 @@ class CommandExecutor:
             self.app, "action_registry", getattr(self.app, "actions", None)
         )
         if registry is None:
-            return CommandResult(False, "Action registry not available")
+            return CommandResult(False, _("Action registry not available"))
 
         registry.execute("device.home", channels=channels, category=node.category)
 
         cat_str = f" {node.category.upper()}" if node.category else ""
         return CommandResult(
             True,
-            f"Homed{cat_str} on {len(channels)} fixture(s)",
+            _("Homed{} on {} fixture(s)").format(cat_str, len(channels)),
             affected_channels=channels,
         )
 
     def _execute_locate(self, node: LocateCommandNode) -> CommandResult:
         channels = self.resolve_selection(node.selection)
         if not channels:
-            return CommandResult(False, "No channels selected for LOCATE")
+            return CommandResult(False, _("No channels selected for LOCATE"))
 
         if node.selection is not None:
             self.app.selected_channels = list(channels)
@@ -905,20 +918,20 @@ class CommandExecutor:
             self.app, "action_registry", getattr(self.app, "actions", None)
         )
         if registry is None:
-            return CommandResult(False, "Action registry not available")
+            return CommandResult(False, _("Action registry not available"))
 
         registry.execute("device.locate", channels=channels)
 
         return CommandResult(
             True,
-            f"Located {len(channels)} fixture(s) at full",
+            _("Located {} fixture(s) at full").format(len(channels)),
             affected_channels=channels,
         )
 
     def _execute_sneak(self, node: SneakCommandNode) -> CommandResult:
         sneak_ctrl = getattr(self.app, "sneak_controller", None)
         if sneak_ctrl is None:
-            return CommandResult(False, "Sneak controller not available")
+            return CommandResult(False, _("Sneak controller not available"))
 
         # Case 1: Sneak independents
         if node.independents is not None:
@@ -932,7 +945,7 @@ class CommandExecutor:
             )
             return CommandResult(
                 True,
-                f"Sneaking independent(s) {affected}{time_str}",
+                _("Sneaking independent(s) {}{}").format(affected, time_str),
             )
 
         # Case 2: Sneak channels
@@ -952,8 +965,8 @@ class CommandExecutor:
         )
         if not affected_ch:
             if target_channels is not None:
-                return CommandResult(True, "No manual levels on selected channel(s)")
-            return CommandResult(True, "No manual levels to sneak")
+                return CommandResult(True, _("No manual levels on selected channel(s)"))
+            return CommandResult(True, _("No manual levels to sneak"))
 
         time_str = (
             f" in {node.duration:.1f}s"
@@ -962,7 +975,7 @@ class CommandExecutor:
         )
         return CommandResult(
             True,
-            f"Sneaking {len(affected_ch)} channel(s){time_str}",
+            _("Sneaking {} channel(s){}").format(len(affected_ch), time_str),
             affected_channels=affected_ch,
         )
 
@@ -1203,13 +1216,17 @@ class CommandExecutor:
         """Create a new secondary sequence via RECORD SEQ <n>."""
         lightshow = getattr(self.app, "lightshow", None)
         if not lightshow:
-            return CommandResult(False, "LightShow not available")
+            return CommandResult(False, _("LightShow not available"))
         if node.sequence_id <= 1:
-            return CommandResult(False, f"Sequence {node.sequence_id} already exists")
+            return CommandResult(
+                False, _("Sequence {} already exists").format(node.sequence_id)
+            )
         if self._get_target_sequence(lightshow, node.sequence_id) is not None:
-            return CommandResult(False, f"Sequence {node.sequence_id} already exists")
+            return CommandResult(
+                False, _("Sequence {} already exists").format(node.sequence_id)
+            )
         self._create_secondary_sequence(lightshow, node.sequence_id)
-        return CommandResult(True, f"Created Sequence {node.sequence_id}")
+        return CommandResult(True, _("Created Sequence {}").format(node.sequence_id))
 
     def _execute_delete_sequence(
         self, node: DeleteSequenceCommandNode
@@ -1217,12 +1234,14 @@ class CommandExecutor:
         """Delete a secondary sequence via DELETE SEQ <n>."""
         lightshow = getattr(self.app, "lightshow", None)
         if not lightshow:
-            return CommandResult(False, "LightShow not available")
+            return CommandResult(False, _("LightShow not available"))
         if node.sequence_id <= 1:
-            return CommandResult(False, "Cannot delete Sequence 1")
+            return CommandResult(False, _("Cannot delete Sequence 1"))
         target_seq = self._get_target_sequence(lightshow, node.sequence_id)
         if target_seq is None:
-            return CommandResult(False, f"Sequence {node.sequence_id} does not exist")
+            return CommandResult(
+                False, _("Sequence {} does not exist").format(node.sequence_id)
+            )
         registry = self._get_registry()
         if registry is not None and "sequence.delete" in getattr(
             registry, "_action_classes", {}
@@ -1232,14 +1251,14 @@ class CommandExecutor:
             lightshow.sequences.remove(target_seq)
             lightshow.set_modified()
             self.app.emit("sequence.deleted", target_seq)
-        return CommandResult(True, f"Deleted Sequence {node.sequence_id}")
+        return CommandResult(True, _("Deleted Sequence {}").format(node.sequence_id))
 
     def _execute_record_cue(  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
         self, node: RecordCueCommandNode
     ) -> CommandResult:
         lightshow = getattr(self.app, "lightshow", None)
         if not lightshow:
-            return CommandResult(False, "LightShow not available")
+            return CommandResult(False, _("LightShow not available"))
 
         seq_id = node.sequence_id
         target_seq = self._get_target_sequence(lightshow, seq_id)
@@ -1247,7 +1266,9 @@ class CommandExecutor:
             if seq_id >= 2:
                 target_seq = self._create_secondary_sequence(lightshow, seq_id)
             if not target_seq:
-                return CommandResult(False, f"Sequence {seq_id} does not exist")
+                return CommandResult(
+                    False, _("Sequence {} does not exist").format(seq_id)
+                )
 
         channels_dict, device_values = self._capture_live_cue_state(lightshow)
         palette_refs = self._capture_live_palette_refs(
@@ -1346,7 +1367,7 @@ class CommandExecutor:
                         dev_mixer.clear_layer("user", channels=cleared_chs)
 
         return CommandResult(
-            True, f"Recorded {self._format_cue_label(seq_id, node.cue_id)}"
+            True, _("Recorded {}").format(self._format_cue_label(seq_id, node.cue_id))
         )
 
     def _release_manual_overrides(self, channels: typing.Iterable[int]) -> None:
@@ -1376,7 +1397,7 @@ class CommandExecutor:
     ) -> CommandResult:
         lightshow = getattr(self.app, "lightshow", None)
         if not lightshow:
-            return CommandResult(False, "LightShow not available")
+            return CommandResult(False, _("LightShow not available"))
 
         options = getattr(self.app, "update_options", None)
         if node.cue_id is None:
@@ -1407,7 +1428,7 @@ class CommandExecutor:
         seq_id = node.sequence_id
         target_seq = self._get_target_sequence(lightshow, seq_id)
         if not target_seq:
-            return CommandResult(False, f"Sequence {seq_id} does not exist")
+            return CommandResult(False, _("Sequence {} does not exist").format(seq_id))
 
         cue_num = node.cue_id
         if cue_num is None:
@@ -1418,13 +1439,14 @@ class CommandExecutor:
             else:
                 step = None
             if not step or not step.cue:
-                return CommandResult(False, "No active cue to update")
+                return CommandResult(False, _("No active cue to update"))
             cue_num = step.cue.number
 
         cue = lightshow.get_cue(cue_num, seq_id)
         if cue is None:
             return CommandResult(
-                False, f"{self._format_cue_label(seq_id, cue_num)} does not exist"
+                False,
+                _("{} does not exist").format(self._format_cue_label(seq_id, cue_num)),
             )
 
         new_channels = dict(cue.channels)
@@ -1516,7 +1538,9 @@ class CommandExecutor:
                     if dev_mixer is not None and cleared_chs:
                         dev_mixer.clear_layer("user", channels=cleared_chs)
 
-        return CommandResult(True, f"Updated {self._format_cue_label(seq_id, cue_num)}")
+        return CommandResult(
+            True, _("Updated {}").format(self._format_cue_label(seq_id, cue_num))
+        )
 
     def _execute_update_cue_timing(
         self, node: UpdateCueTimingCommandNode
@@ -1524,16 +1548,18 @@ class CommandExecutor:
         """Update timing fields and/or label of an existing cue via undoable actions."""
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None:
-            return CommandResult(False, "No active lightshow.")
+            return CommandResult(False, _("No active lightshow."))
 
         target_seq = self._get_target_sequence(lightshow, node.sequence_id)
         if target_seq is None:
-            return CommandResult(False, f"Sequence {node.sequence_id} not found.")
+            return CommandResult(
+                False, _("Sequence {} not found.").format(node.sequence_id)
+            )
 
         step_idx = self._find_step_index_for_cue(target_seq, node.cue_id)
         if step_idx is None:
             lbl = self._format_cue_label(node.sequence_id, node.cue_id)
-            return CommandResult(False, f"{lbl} not found.")
+            return CommandResult(False, _("{} not found.").format(lbl))
 
         registry = self._get_registry()
         time_kwargs: dict[str, float] = {}
@@ -1574,7 +1600,7 @@ class CommandExecutor:
                 lightshow.set_modified()
 
         lbl = self._format_cue_label(node.sequence_id, node.cue_id)
-        return CommandResult(True, f"Updated {lbl} timing")
+        return CommandResult(True, _("Updated {} timing").format(lbl))
 
     def _execute_goto_cue(self, node: GotoCueCommandNode) -> CommandResult:
         seq_id = node.sequence_id
@@ -1590,7 +1616,9 @@ class CommandExecutor:
                 lightshow = getattr(self.app, "lightshow", None)
                 main_pb = self._get_main_sequence(lightshow)
                 if not main_pb:
-                    return CommandResult(False, "Main playback sequence not available")
+                    return CommandResult(
+                        False, _("Main playback sequence not available")
+                    )
                 main_pb.goto(str(node.cue_id), override_time=node.time)
         else:
             lightshow = getattr(self.app, "lightshow", None)
@@ -1598,10 +1626,12 @@ class CommandExecutor:
                 self._get_target_sequence(lightshow, seq_id) if lightshow else None
             )
             if not target_seq:
-                return CommandResult(False, f"Sequence {seq_id} does not exist")
+                return CommandResult(
+                    False, _("Sequence {} does not exist").format(seq_id)
+                )
             target_seq.goto(str(node.cue_id), override_time=node.time)
         return CommandResult(
-            True, f"Jumped to {self._format_cue_label(seq_id, node.cue_id)}"
+            True, _("Jumped to {}").format(self._format_cue_label(seq_id, node.cue_id))
         )
 
     def _execute_sequence_control(
@@ -1625,12 +1655,12 @@ class CommandExecutor:
                     ):
                         seq.release()
             count = len(released) if isinstance(released, list) else 0
-            return CommandResult(True, f"Released {count} sequence(s)")
+            return CommandResult(True, _("Released {} sequence(s)").format(count))
 
         seq_id = int(node.sequence_id or 1)
         seq = self._get_target_sequence(lightshow, seq_id) if lightshow else None
         if seq is None:
-            return CommandResult(False, f"Sequence {seq_id} does not exist")
+            return CommandResult(False, _("Sequence {} does not exist").format(seq_id))
 
         action_name = f"sequence.{node.action}"
         if registry is not None and action_name in getattr(
@@ -1647,20 +1677,20 @@ class CommandExecutor:
             seq.assert_playback()
 
         verb = node.action.capitalize()
-        return CommandResult(True, f"{verb} Sequence {seq_id}")
+        return CommandResult(True, _("{} Sequence {}").format(verb, seq_id))
 
     def _execute_block_cue(
         self, node: BlockCueCommandNode | UnblockCueCommandNode, is_block: bool
     ) -> CommandResult:
         lightshow = getattr(self.app, "lightshow", None)
         if not lightshow:
-            return CommandResult(False, "LightShow not available")
+            return CommandResult(False, _("LightShow not available"))
 
         seq_id = node.sequence_id
         label = self._format_cue_label(seq_id, node.cue_id)
         cue = lightshow.get_cue(node.cue_id, seq_id)
         if cue is None:
-            return CommandResult(False, f"{label} not found")
+            return CommandResult(False, _("{} not found").format(label))
 
         registry = self._get_registry()
         if registry is not None and "cue.set_block" in getattr(
@@ -1671,19 +1701,19 @@ class CommandExecutor:
             cue.is_block = is_block
             lightshow.set_modified()
         action_name = "Blocked" if is_block else "Unblocked"
-        return CommandResult(True, f"{action_name} {label}")
+        return CommandResult(True, _("{} {}").format(action_name, label))
 
     def _execute_delete_cue(self, node: DeleteCueCommandNode) -> CommandResult:
         lightshow = getattr(self.app, "lightshow", None)
         if not lightshow:
-            return CommandResult(False, "LightShow not available")
+            return CommandResult(False, _("LightShow not available"))
 
         seq_id = node.sequence_id
         label = self._format_cue_label(seq_id, node.cue_id)
         target_seq = self._get_target_sequence(lightshow, seq_id)
         cue = lightshow.get_cue(node.cue_id, seq_id)
         if cue is None:
-            return CommandResult(False, f"{label} not found")
+            return CommandResult(False, _("{} not found").format(label))
 
         registry = self._get_registry()
         if registry is not None and "cue.delete" in getattr(
@@ -1700,7 +1730,7 @@ class CommandExecutor:
             lightshow.set_modified()
             self.app.emit("cue.deleted", seq_id, node.cue_id)
 
-        return CommandResult(True, f"Deleted {label}")
+        return CommandResult(True, _("Deleted {}").format(label))
 
     def _find_step_index_for_cue(
         self,
@@ -1717,13 +1747,13 @@ class CommandExecutor:
     def _execute_cue_part(self, node: CuePartCommandNode) -> CommandResult:
         lightshow = getattr(self.app, "lightshow", None)
         if not lightshow:
-            return CommandResult(False, "LightShow not available")
+            return CommandResult(False, _("LightShow not available"))
         seq_id = float(node.sequence_id)
         target_seq = self._get_target_sequence(lightshow, node.sequence_id)
         step_idx = self._find_step_index_for_cue(target_seq, node.cue_id)
         cue_lbl = self._format_cue_label(node.sequence_id, node.cue_id)
         if step_idx is None:
-            return CommandResult(False, f"{cue_lbl} not found")
+            return CommandResult(False, _("{} not found").format(cue_lbl))
 
         registry = self._get_registry()
         step = target_seq.steps[step_idx]
@@ -1777,28 +1807,34 @@ class CommandExecutor:
                 )
                 return CommandResult(
                     True,
-                    f"Assigned {len(selected)} channel(s) to {cue_lbl} Part {pnum}",
+                    _("Assigned {} channel(s) to {} Part {}").format(
+                        len(selected), cue_lbl, pnum
+                    ),
                 )
 
-        return CommandResult(True, f"Updated {cue_lbl} Part {pnum}")
+        return CommandResult(True, _("Updated {} Part {}").format(cue_lbl, pnum))
 
     def _execute_delete_cue_part(self, node: DeleteCuePartCommandNode) -> CommandResult:
         lightshow = getattr(self.app, "lightshow", None)
         if not lightshow:
-            return CommandResult(False, "LightShow not available")
+            return CommandResult(False, _("LightShow not available"))
         seq_id = float(node.sequence_id)
         target_seq = self._get_target_sequence(lightshow, node.sequence_id)
         step_idx = self._find_step_index_for_cue(target_seq, node.cue_id)
         cue_lbl = self._format_cue_label(node.sequence_id, node.cue_id)
         if step_idx is None:
-            return CommandResult(False, f"{cue_lbl} not found")
+            return CommandResult(False, _("{} not found").format(cue_lbl))
         step = target_seq.steps[step_idx]
         if node.part_number not in step.parts:
-            return CommandResult(False, f"{cue_lbl} Part {node.part_number} not found")
+            return CommandResult(
+                False, _("{} Part {} not found").format(cue_lbl, node.part_number)
+            )
         registry = self._get_registry()
         if registry is not None:
             registry.execute("step.part.delete", seq_id, step_idx, node.part_number)
-        return CommandResult(True, f"Deleted {cue_lbl} Part {node.part_number}")
+        return CommandResult(
+            True, _("Deleted {} Part {}").format(cue_lbl, node.part_number)
+        )
 
     @staticmethod
     def _is_channel_modified(dev: typing.Any, ch_type_val: str) -> bool:  # noqa: ANN401
@@ -1917,7 +1953,7 @@ class CommandExecutor:
     def _execute_channel_park(self, node: ChannelParkCommandNode) -> CommandResult:
         channels = self.resolve_selection(node.selection)
         if not channels:
-            return CommandResult(False, "No channels selected to park")
+            return CommandResult(False, _("No channels selected to park"))
 
         registry = self._get_registry()
         target_norm: float | None = None
@@ -1931,13 +1967,15 @@ class CommandExecutor:
                 self.app.lightshow.park.park_channel(ch, target_norm or 0.0)
 
         return CommandResult(
-            True, f"Parked {len(channels)} channel(s)", affected_channels=channels
+            True,
+            _("Parked {} channel(s)").format(len(channels)),
+            affected_channels=channels,
         )
 
     def _execute_channel_unpark(self, node: ChannelUnparkCommandNode) -> CommandResult:
         channels = self.resolve_selection(node.selection)
         if not channels:
-            return CommandResult(False, "No channels selected to unpark")
+            return CommandResult(False, _("No channels selected to unpark"))
 
         registry = self._get_registry()
         if registry is not None:
@@ -1947,13 +1985,15 @@ class CommandExecutor:
                 self.app.lightshow.park.unpark_channel(ch)
 
         return CommandResult(
-            True, f"Unparked {len(channels)} channel(s)", affected_channels=channels
+            True,
+            _("Unparked {} channel(s)").format(len(channels)),
+            affected_channels=channels,
         )
 
     def _execute_address_park(self, node: AddressParkCommandNode) -> CommandResult:
         addresses = self.resolve_address_selection(node.addresses)
         if not addresses:
-            return CommandResult(False, "No addresses specified to park")
+            return CommandResult(False, _("No addresses specified to park"))
 
         target_dmx = max(0, min(255, int(round((node.level / 100.0) * 255.0))))
         registry = self._get_registry()
@@ -1963,12 +2003,12 @@ class CommandExecutor:
             for u, o in addresses:
                 self.app.lightshow.park.park_address(u, o, target_dmx)
 
-        return CommandResult(True, f"Parked {len(addresses)} address(es)")
+        return CommandResult(True, _("Parked {} address(es)").format(len(addresses)))
 
     def _execute_address_level(self, node: AddressLevelCommandNode) -> CommandResult:
         addresses = self.resolve_address_selection(node.addresses)
         if not addresses:
-            return CommandResult(False, "No addresses specified")
+            return CommandResult(False, _("No addresses specified"))
 
         targets = [(o, u) for u, o in addresses]
         if node.level is None or node.level <= 0.0:
@@ -1991,17 +2031,21 @@ class CommandExecutor:
                 self.app.address_check = (last_univ, last_out, dmx_level)
             pct = int(round((dmx_level / 255.0) * 100))
             if len(addresses) == 1:
-                return CommandResult(True, f"Address {last_univ}/{last_out} at {pct}%")
-            return CommandResult(True, f"{len(addresses)} address(es) at {pct}%")
+                return CommandResult(
+                    True, _("Address {}/{} at {}%").format(last_univ, last_out, pct)
+                )
+            return CommandResult(
+                True, _("{} address(es) at {}%").format(len(addresses), pct)
+            )
 
         if hasattr(self.app, "address_check"):
             self.app.address_check = None
-        return CommandResult(True, f"Released {len(addresses)} address(es)")
+        return CommandResult(True, _("Released {} address(es)").format(len(addresses)))
 
     def _execute_channel_check(self, node: ChannelCheckCommandNode) -> CommandResult:
         channels = self.resolve_selection(node.selection)
         if not channels:
-            return CommandResult(False, "No channels specified")
+            return CommandResult(False, _("No channels specified"))
 
         raw_level = node.level
         if raw_level is None:
@@ -2024,7 +2068,7 @@ class CommandExecutor:
                     ):
                         backend.dmx.levels["user"][ch - 1] = -1.0
                         backend.dmx.set_levels()
-            return CommandResult(True, "Channel Check released")
+            return CommandResult(True, _("Channel Check released"))
 
         for attr in ("clear_address_check", "clear_channel_check"):
             fn = getattr(self.app, attr, None)
@@ -2050,13 +2094,13 @@ class CommandExecutor:
 
         pct = int(round(norm_lvl * 100.0))
         return CommandResult(
-            True, f"Channel {ch} Check at {pct}%", affected_channels=[ch]
+            True, _("Channel {} Check at {}%").format(ch, pct), affected_channels=[ch]
         )
 
     def _execute_address_unpark(self, node: AddressUnparkCommandNode) -> CommandResult:
         addresses = self.resolve_address_selection(node.addresses)
         if not addresses:
-            return CommandResult(False, "No addresses specified to unpark")
+            return CommandResult(False, _("No addresses specified to unpark"))
 
         registry = self._get_registry()
         if registry is not None:
@@ -2065,7 +2109,7 @@ class CommandExecutor:
             for u, o in addresses:
                 self.app.lightshow.park.unpark_address(u, o)
 
-        return CommandResult(True, f"Unparked {len(addresses)} address(es)")
+        return CommandResult(True, _("Unparked {} address(es)").format(len(addresses)))
 
     def _execute_park_unpark_all(
         self, _node: ParkUnparkAllCommandNode
@@ -2076,7 +2120,7 @@ class CommandExecutor:
         else:
             self.app.lightshow.park.unpark_all()
 
-        return CommandResult(True, "All channels and addresses unparked")
+        return CommandResult(True, _("All channels and addresses unparked"))
 
     def _apply_patch_assignments(
         self, assignments: list[tuple[int, int, int, int]]
@@ -2100,15 +2144,17 @@ class CommandExecutor:
     ) -> CommandResult:
         channels = self.resolve_selection(node.selection)
         if not channels:
-            return CommandResult(False, "No channels selected to patch")
+            return CommandResult(False, _("No channels selected to patch"))
 
         addresses = self.resolve_address_selection(node.addresses)
         if not addresses:
-            return CommandResult(False, "No addresses specified to patch")
+            return CommandResult(False, _("No addresses specified to patch"))
 
         for univ, out in addresses:
             if univ < 1 or not 1 <= out <= 512:
-                return CommandResult(False, f"Invalid DMX address: {univ}/{out}")
+                return CommandResult(
+                    False, _("Invalid DMX address: {}/{}").format(univ, out)
+                )
 
         assignments: list[tuple[int, int, int, int]] = []
         if len(channels) == 1:
@@ -2129,7 +2175,9 @@ class CommandExecutor:
         else:
             return CommandResult(
                 False,
-                f"Cannot map {len(channels)} channels to {len(addresses)} addresses",
+                _("Cannot map {} channels to {} addresses").format(
+                    len(channels), len(addresses)
+                ),
             )
 
         patch = self.app.lightshow.patch
@@ -2138,7 +2186,9 @@ class CommandExecutor:
             if dev is not None and dev.fixture_type != FixtureType.DIMMER:
                 return CommandResult(
                     False,
-                    f"Channel {ch} is patched to non-dimmer ({dev.fixture_name})",
+                    _("Channel {} is patched to non-dimmer ({})").format(
+                        ch, dev.fixture_name
+                    ),
                 )
 
         collisions: list[str] = []
@@ -2175,7 +2225,7 @@ class CommandExecutor:
         unique_channels = sorted({ch for ch, _, _, _ in assignments})
         return CommandResult(
             True,
-            f"Patched {len(assignments)} address(es)",
+            _("Patched {} address(es)").format(len(assignments)),
             affected_channels=unique_channels,
         )
 
@@ -2209,22 +2259,24 @@ class CommandExecutor:
         if node.selection is None and node.addresses is not None:
             addresses = self.resolve_address_selection(node.addresses)
             if not addresses:
-                return CommandResult(False, "No addresses specified to unpatch")
+                return CommandResult(False, _("No addresses specified to unpatch"))
             self._apply_unpatch_batch(addresses=addresses)
-            return CommandResult(True, f"Unpatched {len(addresses)} address(es)")
+            return CommandResult(
+                True, _("Unpatched {} address(es)").format(len(addresses))
+            )
 
         channels = self.resolve_selection(node.selection)
         if not channels:
-            return CommandResult(False, "No channels selected to unpatch")
+            return CommandResult(False, _("No channels selected to unpatch"))
 
         if node.addresses is None:
             patched_ids = [ch for ch in channels if patch.get_device(ch) is not None]
             if not patched_ids:
-                return CommandResult(False, "Selected channels are not patched")
+                return CommandResult(False, _("Selected channels are not patched"))
             self._apply_unpatch_batch(device_ids=patched_ids)
             return CommandResult(
                 True,
-                f"Unpatched {len(patched_ids)} channel(s)",
+                _("Unpatched {} channel(s)").format(len(patched_ids)),
                 affected_channels=patched_ids,
             )
 
@@ -2237,12 +2289,12 @@ class CommandExecutor:
         ]
         if not filtered:
             return CommandResult(
-                False, "No matching patched addresses found on selected channels"
+                False, _("No matching patched addresses found on selected channels")
             )
         self._apply_unpatch_batch(addresses=filtered)
         return CommandResult(
             True,
-            f"Unpatched {len(filtered)} address(es)",
+            _("Unpatched {} address(es)").format(len(filtered)),
             affected_channels=sorted(target_channels),
         )
 
@@ -2251,7 +2303,7 @@ class CommandExecutor:
     def _execute_apply_palette(self, node: ApplyPaletteCommandNode) -> CommandResult:
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None or not hasattr(lightshow, "palettes"):
-            return CommandResult(False, "Palettes store not available")
+            return CommandResult(False, _("Palettes store not available"))
 
         registry = self._get_registry()
         target_channels: list[int] | None = None
@@ -2271,13 +2323,13 @@ class CommandExecutor:
                 self.app.last_selected_channel = last_sel
                 self.app.emit("channels.selected_changed", channels)
             if not channels:
-                return CommandResult(False, "No channels selected")
+                return CommandResult(False, _("No channels selected"))
             target_channels = channels
 
         label = format_palette_label(node.category, node.palette_id)
         palette = lightshow.palettes.get(node.category, node.palette_id)
         if palette is None:
-            return CommandResult(False, f"{label} not found")
+            return CommandResult(False, _("{} not found").format(label))
 
         if registry is not None and "palette.apply" in getattr(
             registry, "_action_classes", {}
@@ -2301,17 +2353,19 @@ class CommandExecutor:
 
         affected_list = list(affected) if isinstance(affected, list) else []
         if not affected_list:
-            return CommandResult(False, f"{label} has no matching channel data")
+            return CommandResult(
+                False, _("{} has no matching channel data").format(label)
+            )
         return CommandResult(
             True,
-            f"Applied {label} to {len(affected_list)} channel(s)",
+            _("Applied {} to {} channel(s)").format(label, len(affected_list)),
             affected_channels=affected_list,
         )
 
     def _execute_record_palette(self, node: RecordPaletteCommandNode) -> CommandResult:
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None or not hasattr(lightshow, "palettes"):
-            return CommandResult(False, "Palettes store not available")
+            return CommandResult(False, _("Palettes store not available"))
 
         registry = self._get_registry()
         if registry is not None and "palette.record" in getattr(
@@ -2327,20 +2381,20 @@ class CommandExecutor:
 
         label = format_palette_label(node.category, node.palette_id)
         if isinstance(res, dict) and res.get("locked"):
-            return CommandResult(False, f"{label} is locked")
-        return CommandResult(True, f"Recorded {label}")
+            return CommandResult(False, _("{} is locked").format(label))
+        return CommandResult(True, _("Recorded {}").format(label))
 
     def _execute_update_palette(self, node: UpdatePaletteCommandNode) -> CommandResult:
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None or not hasattr(lightshow, "palettes"):
-            return CommandResult(False, "Palettes store not available")
+            return CommandResult(False, _("Palettes store not available"))
 
         label = format_palette_label(node.category, node.palette_id)
         existing = lightshow.palettes.get(node.category, node.palette_id)
         if existing is None:
-            return CommandResult(False, f"{label} does not exist")
+            return CommandResult(False, _("{} does not exist").format(label))
         if existing.locked:
-            return CommandResult(False, f"{label} is locked")
+            return CommandResult(False, _("{} is locked").format(label))
 
         registry = self._get_registry()
         if registry is not None and "palette.update" in getattr(
@@ -2370,17 +2424,17 @@ class CommandExecutor:
             )
             if effects_upd:
                 msg += f", {effects_upd} effect(s)"
-            return CommandResult(True, f"{msg})")
-        return CommandResult(True, f"Updated {label}")
+            return CommandResult(True, _("{})").format(msg))
+        return CommandResult(True, _("Updated {}").format(label))
 
     def _execute_delete_palette(self, node: DeletePaletteCommandNode) -> CommandResult:
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None or not hasattr(lightshow, "palettes"):
-            return CommandResult(False, "Palettes store not available")
+            return CommandResult(False, _("Palettes store not available"))
 
         label = format_palette_label(node.category, node.palette_id)
         if lightshow.palettes.get(node.category, node.palette_id) is None:
-            return CommandResult(False, f"{label} not found")
+            return CommandResult(False, _("{} not found").format(label))
 
         registry = self._get_registry()
         if registry is not None and "palette.delete" in getattr(
@@ -2392,14 +2446,14 @@ class CommandExecutor:
             action.configure(node.category, node.palette_id)
             action.execute()
 
-        return CommandResult(True, f"Deleted {label}")
+        return CommandResult(True, _("Deleted {}").format(label))
 
     # --- Effect Commands ---
 
     def _execute_apply_effect(self, node: ApplyEffectCommandNode) -> CommandResult:
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None or not hasattr(lightshow, "effects"):
-            return CommandResult(False, "Effects store not available")
+            return CommandResult(False, _("Effects store not available"))
 
         registry = self._get_registry()
         if node.selection is not None:
@@ -2423,12 +2477,13 @@ class CommandExecutor:
             target_channels = list(getattr(self.app, "selected_channels", []))
 
         if not target_channels:
-            return CommandResult(False, "No channels selected for EFFECT")
+            return CommandResult(False, _("No channels selected for EFFECT"))
 
         effect = lightshow.effects.get(node.effect_id)
         if effect is None:
             return CommandResult(
-                False, f"Effect {format_effect_number(node.effect_id)} not found"
+                False,
+                _("Effect {} not found").format(format_effect_number(node.effect_id)),
             )
 
         rate_scale = (node.rate / 100.0) if node.rate is not None else 1.0
@@ -2466,7 +2521,7 @@ class CommandExecutor:
         num_str = format_effect_number(node.effect_id)
         return CommandResult(
             True,
-            f"Applied Effect {num_str} to {len(affected_list)} channel(s)",
+            _("Applied Effect {} to {} channel(s)").format(num_str, len(affected_list)),
             affected_channels=affected_list,
         )
 
@@ -2489,7 +2544,7 @@ class CommandExecutor:
                 self.app.last_selected_channel = last_sel
                 self.app.emit("channels.selected_changed", target_channels)
             if not target_channels:
-                return CommandResult(False, "No channels selected to stop effect")
+                return CommandResult(False, _("No channels selected to stop effect"))
 
         if registry is not None and "effect.stop" in getattr(
             registry, "_action_classes", {}
@@ -2509,29 +2564,29 @@ class CommandExecutor:
             num_str = format_effect_number(node.effect_id)
             return CommandResult(
                 True,
-                f"Stopped Effect {num_str}",
+                _("Stopped Effect {}").format(num_str),
                 affected_channels=stopped_list,
             )
         if target_channels is not None:
             return CommandResult(
                 True,
-                f"Stopped effects on {len(target_channels)} channel(s)",
+                _("Stopped effects on {} channel(s)").format(len(target_channels)),
                 affected_channels=target_channels,
             )
         return CommandResult(
             True,
-            "Stopped all running effects",
+            _("Stopped all running effects"),
             affected_channels=stopped_list,
         )
 
     def _execute_edit_effect(self, node: EditEffectCommandNode) -> CommandResult:
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None or not hasattr(lightshow, "effects"):
-            return CommandResult(False, "Effects store not available")
+            return CommandResult(False, _("Effects store not available"))
 
         num_str = format_effect_number(node.effect_id)
         if lightshow.effects.get(node.effect_id) is None:
-            return CommandResult(False, f"Effect {num_str} not found")
+            return CommandResult(False, _("Effect {} not found").format(num_str))
 
         registry = self._get_registry()
         has_param_changes = any(
@@ -2564,7 +2619,7 @@ class CommandExecutor:
                     label=node.label,
                 )
                 action.execute()
-            return CommandResult(True, f"Updated Effect {num_str}")
+            return CommandResult(True, _("Updated Effect {}").format(num_str))
 
         if node.label is not None:
             if registry is not None and "effect.rename" in getattr(
@@ -2575,18 +2630,22 @@ class CommandExecutor:
                 action_ren = EffectRenameAction(self.app)
                 action_ren.configure(node.effect_id, node.label)
                 action_ren.execute()
-            return CommandResult(True, f"Labeled Effect {num_str} '{node.label}'")
+            return CommandResult(
+                True, _("Labeled Effect {} '{}'").format(num_str, node.label)
+            )
 
-        return CommandResult(False, f"No changes specified for Effect {num_str}")
+        return CommandResult(
+            False, _("No changes specified for Effect {}").format(num_str)
+        )
 
     def _execute_delete_effect(self, node: DeleteEffectCommandNode) -> CommandResult:
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None or not hasattr(lightshow, "effects"):
-            return CommandResult(False, "Effects store not available")
+            return CommandResult(False, _("Effects store not available"))
 
         num_str = format_effect_number(node.effect_id)
         if lightshow.effects.get(node.effect_id) is None:
-            return CommandResult(False, f"Effect {num_str} not found")
+            return CommandResult(False, _("Effect {} not found").format(num_str))
 
         registry = self._get_registry()
         if registry is not None and "effect.delete" in getattr(
@@ -2598,7 +2657,7 @@ class CommandExecutor:
             action.configure(node.effect_id)
             action.execute()
 
-        return CommandResult(True, f"Deleted Effect {num_str}")
+        return CommandResult(True, _("Deleted Effect {}").format(num_str))
 
     # --- Group Commands ---
 
@@ -2610,7 +2669,7 @@ class CommandExecutor:
     def _execute_record_group(self, node: RecordGroupCommandNode) -> CommandResult:
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None or not hasattr(lightshow, "groups"):
-            return CommandResult(False, "Groups store not available")
+            return CommandResult(False, _("Groups store not available"))
 
         channels = (
             self.resolve_ordered_selection(node.selection)
@@ -2655,19 +2714,19 @@ class CommandExecutor:
 
         return CommandResult(
             True,
-            f"Recorded Group {num_str} ({len(channels)} ch)",
+            _("Recorded Group {} ({} ch)").format(num_str, len(channels)),
             affected_channels=channels,
         )
 
     def _execute_update_group(self, node: UpdateGroupCommandNode) -> CommandResult:
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None or not hasattr(lightshow, "groups"):
-            return CommandResult(False, "Groups store not available")
+            return CommandResult(False, _("Groups store not available"))
 
         group_id = float(node.group_id)
         num_str = self._format_group_id(group_id)
         if lightshow.groups.get(group_id) is None:
-            return CommandResult(False, f"Group {num_str} not found")
+            return CommandResult(False, _("Group {} not found").format(num_str))
 
         channels = (
             self.resolve_ordered_selection(node.selection)
@@ -2686,19 +2745,19 @@ class CommandExecutor:
 
         return CommandResult(
             True,
-            f"Updated Group {num_str} ({len(channels)} ch)",
+            _("Updated Group {} ({} ch)").format(num_str, len(channels)),
             affected_channels=channels,
         )
 
     def _execute_delete_group(self, node: DeleteGroupCommandNode) -> CommandResult:
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None or not hasattr(lightshow, "groups"):
-            return CommandResult(False, "Groups store not available")
+            return CommandResult(False, _("Groups store not available"))
 
         group_id = float(node.group_id)
         num_str = self._format_group_id(group_id)
         if lightshow.groups.get(group_id) is None:
-            return CommandResult(False, f"Group {num_str} not found")
+            return CommandResult(False, _("Group {} not found").format(num_str))
 
         registry = self._get_registry()
         if registry is not None and "group.delete" in getattr(
@@ -2710,17 +2769,17 @@ class CommandExecutor:
             action.configure(group_id)
             action.execute()
 
-        return CommandResult(True, f"Deleted Group {num_str}")
+        return CommandResult(True, _("Deleted Group {}").format(num_str))
 
     def _execute_label_group(self, node: LabelGroupCommandNode) -> CommandResult:
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None or not hasattr(lightshow, "groups"):
-            return CommandResult(False, "Groups store not available")
+            return CommandResult(False, _("Groups store not available"))
 
         group_id = float(node.group_id)
         num_str = self._format_group_id(group_id)
         if lightshow.groups.get(group_id) is None:
-            return CommandResult(False, f"Group {num_str} not found")
+            return CommandResult(False, _("Group {} not found").format(num_str))
 
         registry = self._get_registry()
         if registry is not None and "group.rename" in getattr(
@@ -2732,16 +2791,20 @@ class CommandExecutor:
             action.configure(group_id, node.label)
             action.execute()
 
-        return CommandResult(True, f'Labeled Group {num_str} "{node.label}"')
+        return CommandResult(
+            True, _('Labeled Group {} "{}"').format(num_str, node.label)
+        )
 
     def _execute_label_sequence(self, node: LabelSequenceCommandNode) -> CommandResult:
         """Rename Sequence 1 or a secondary Sequence via LABEL SEQ <n>."""
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None:
-            return CommandResult(False, "LightShow not available")
+            return CommandResult(False, _("LightShow not available"))
         target_seq = self._get_target_sequence(lightshow, node.sequence_id)
         if target_seq is None:
-            return CommandResult(False, f"Sequence {node.sequence_id} does not exist")
+            return CommandResult(
+                False, _("Sequence {} does not exist").format(node.sequence_id)
+            )
 
         registry = self._get_registry()
         if registry is not None and "sequence.rename" in getattr(
@@ -2754,7 +2817,7 @@ class CommandExecutor:
             self.app.emit("sequence.renamed", float(node.sequence_id))
 
         return CommandResult(
-            True, f'Labeled Sequence {node.sequence_id} "{node.label}"'
+            True, _('Labeled Sequence {} "{}"').format(node.sequence_id, node.label)
         )
 
     def _execute_record_independent(
@@ -2763,14 +2826,16 @@ class CommandExecutor:
         """Record or update an Independent's channel levels from Live state."""
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None:
-            return CommandResult(False, "LightShow not available")
+            return CommandResult(False, _("LightShow not available"))
         independents = getattr(lightshow, "independents", None)
         if independents is None or not 1 <= node.number <= len(
             independents.independents
         ):
-            return CommandResult(False, f"Independent {node.number} does not exist")
+            return CommandResult(
+                False, _("Independent {} does not exist").format(node.number)
+            )
 
-        live_channels, _ = self._capture_live_cue_state(lightshow)
+        live_channels, _devs = self._capture_live_cue_state(lightshow)
         inde = independents.independents[node.number - 1]
         if node.update:
             merged: dict[int, float] = {
@@ -2794,7 +2859,7 @@ class CommandExecutor:
             self.app.emit("independent.channels_changed", node.number)
 
         verb = "Updated" if node.update else "Recorded"
-        return CommandResult(True, f"{verb} Independent {node.number}")
+        return CommandResult(True, _("{} Independent {}").format(verb, node.number))
 
     def _execute_independent_level(
         self, node: IndependentLevelCommandNode
@@ -2802,10 +2867,10 @@ class CommandExecutor:
         """Set master intensity level (0.0..1.0) on one or more Independents."""
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None:
-            return CommandResult(False, "LightShow not available")
+            return CommandResult(False, _("LightShow not available"))
         independents = getattr(lightshow, "independents", None)
         if independents is None:
-            return CommandResult(False, "Independents not available")
+            return CommandResult(False, _("Independents not available"))
 
         registry = self._get_registry()
         has_action = registry is not None and "independent.set_level" in getattr(
@@ -2822,8 +2887,12 @@ class CommandExecutor:
 
         pct = int(round(lvl * 100))
         if len(node.independents) == 1:
-            return CommandResult(True, f"Independent {node.independents[0]} at {pct}%")
-        return CommandResult(True, f"Independents ({len(node.independents)}) at {pct}%")
+            return CommandResult(
+                True, _("Independent {} at {}%").format(node.independents[0], pct)
+            )
+        return CommandResult(
+            True, _("Independents ({}) at {}%").format(len(node.independents), pct)
+        )
 
     def _execute_label_independent(
         self, node: LabelIndependentCommandNode
@@ -2831,12 +2900,14 @@ class CommandExecutor:
         """Rename an Independent via INDEPENDENT <n> LABEL <text>."""
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None:
-            return CommandResult(False, "LightShow not available")
+            return CommandResult(False, _("LightShow not available"))
         independents = getattr(lightshow, "independents", None)
         if independents is None or not 1 <= node.number <= len(
             independents.independents
         ):
-            return CommandResult(False, f"Independent {node.number} does not exist")
+            return CommandResult(
+                False, _("Independent {} does not exist").format(node.number)
+            )
 
         registry = self._get_registry()
         if registry is not None and "independent.rename" in getattr(
@@ -2848,7 +2919,9 @@ class CommandExecutor:
             lightshow.set_modified()
             self.app.emit("independent.text_changed", node.number, node.label)
 
-        return CommandResult(True, f'Labeled Independent {node.number} "{node.label}"')
+        return CommandResult(
+            True, _('Labeled Independent {} "{}"').format(node.number, node.label)
+        )
 
     def _apply_blind_cue_intensity(  # pylint: disable=too-many-arguments,too-many-locals
         self,
@@ -2863,11 +2936,11 @@ class CommandExecutor:
         """Edit channel intensity directly in a Cue without touching Live DMX."""
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None:
-            return CommandResult(False, "No active lightshow.")
+            return CommandResult(False, _("No active lightshow."))
 
         target_seq = self._get_target_sequence(lightshow, sequence_id)
         if target_seq is None:
-            return CommandResult(False, f"Sequence {sequence_id} not found.")
+            return CommandResult(False, _("Sequence {} not found.").format(sequence_id))
 
         resolved_idx = (
             self._find_step_index_for_cue(target_seq, cue_id)
@@ -2875,12 +2948,12 @@ class CommandExecutor:
             else step_index
         )
         if resolved_idx is None or not 0 <= resolved_idx < len(target_seq.steps):
-            return CommandResult(False, "No Cue selected for Blind editing.")
+            return CommandResult(False, _("No Cue selected for Blind editing."))
 
         step_obj = target_seq.steps[resolved_idx]
         cue = step_obj.cue
         if cue is None:
-            return CommandResult(False, "Selected step has no Cue.")
+            return CommandResult(False, _("Selected step has no Cue."))
 
         tracking_mode = bool(getattr(target_seq, "tracking_mode", False))
         new_channels = dict(cue.channels)
@@ -2911,7 +2984,9 @@ class CommandExecutor:
         lbl = self._format_cue_label(sequence_id, cue.number)
         return CommandResult(
             True,
-            f"Blind {lbl}: set {len(channels)} channel(s) to {level:.1f}%",
+            _("Blind {}: set {} channel(s) to {:.1f}%").format(
+                lbl, len(channels), level
+            ),
             affected_channels=channels,
         )
 
@@ -2927,11 +3002,11 @@ class CommandExecutor:
         """Edit fixture attributes directly in a Cue without touching Live DMX."""
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None:
-            return CommandResult(False, "No active lightshow.")
+            return CommandResult(False, _("No active lightshow."))
 
         target_seq = self._get_target_sequence(lightshow, sequence_id)
         if target_seq is None:
-            return CommandResult(False, f"Sequence {sequence_id} not found.")
+            return CommandResult(False, _("Sequence {} not found.").format(sequence_id))
 
         resolved_idx = (
             self._find_step_index_for_cue(target_seq, cue_id)
@@ -2939,11 +3014,11 @@ class CommandExecutor:
             else step_index
         )
         if resolved_idx is None or not 0 <= resolved_idx < len(target_seq.steps):
-            return CommandResult(False, "No Cue selected for Blind editing.")
+            return CommandResult(False, _("No Cue selected for Blind editing."))
 
         cue = target_seq.steps[resolved_idx].cue
         if cue is None:
-            return CommandResult(False, "Selected step has no Cue.")
+            return CommandResult(False, _("Selected step has no Cue."))
 
         new_dev_vals = {
             int(dev_id): dict(vals) for dev_id, vals in cue.device_values.items()
@@ -2973,7 +3048,9 @@ class CommandExecutor:
         lbl = self._format_cue_label(sequence_id, cue.number)
         return CommandResult(
             True,
-            f"Blind {lbl}: updated attributes on {len(channels)} channel(s)",
+            _("Blind {}: updated attributes on {} channel(s)").format(
+                lbl, len(channels)
+            ),
             affected_channels=channels,
         )
 
@@ -2988,10 +3065,12 @@ class CommandExecutor:
         """Edit channel intensity directly in an Independent without touching Live."""
         lightshow = getattr(self.app, "lightshow", None)
         if lightshow is None:
-            return CommandResult(False, "No active lightshow.")
+            return CommandResult(False, _("No active lightshow."))
         independents = getattr(lightshow, "independents", None)
         if independents is None or not 1 <= number <= len(independents.independents):
-            return CommandResult(False, f"Independent {number} does not exist.")
+            return CommandResult(
+                False, _("Independent {} does not exist.").format(number)
+            )
 
         inde = independents.independents[number - 1]
         new_levels: dict[int, float] = {
@@ -3024,7 +3103,8 @@ class CommandExecutor:
 
         return CommandResult(
             True,
-            f"Blind Independent {number}: set {len(channels)} channel(s) "
-            f"to {level:.1f}%",
+            _("Blind Independent {}: set {} channel(s) to {:.1f}%").format(
+                number, len(channels), level
+            ),
             affected_channels=channels,
         )

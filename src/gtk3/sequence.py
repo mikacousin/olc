@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import typing
+from gettext import gettext as _
 from typing import Optional
 
 from gi.repository import Gdk, Gtk, Pango
@@ -280,13 +281,15 @@ class SequenceTab(Gtk.Grid):
 
         row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
 
-        self.new_seq_btn = Gtk.Button(label="+ New")
-        self.new_seq_btn.set_tooltip_text("Create a new secondary sequence")
+        self.new_seq_btn = Gtk.Button(label=_("+ New"))
+        self.new_seq_btn.set_tooltip_text(_("Create a new secondary sequence"))
         self.new_seq_btn.connect("clicked", lambda *_: self.create_new_sequence())
         row1.pack_start(self.new_seq_btn, False, False, 0)
 
-        self.delete_seq_btn = Gtk.Button(label="Delete")
-        self.delete_seq_btn.set_tooltip_text("Delete the selected secondary sequence")
+        self.delete_seq_btn = Gtk.Button(label=_("Delete"))
+        self.delete_seq_btn.set_tooltip_text(
+            _("Delete the selected secondary sequence")
+        )
         self.delete_seq_btn.connect(
             "clicked", lambda *_: self.delete_selected_sequence()
         )
@@ -298,27 +301,31 @@ class SequenceTab(Gtk.Grid):
 
         initial_tracking = getattr(self.lightshow.main_playback, "tracking_mode", False)
         self.tracking_mode_btn = Gtk.ToggleButton(
-            label="Tracking" if initial_tracking else "Cue-Only"
+            label=_("Tracking") if initial_tracking else _("Cue-Only")
         )
-        self.tracking_mode_btn.set_tooltip_text("Toggle Tracking vs Cue-Only mode")
+        self.tracking_mode_btn.set_tooltip_text(_("Toggle Tracking vs Cue-Only mode"))
         self.tracking_mode_btn.set_active(initial_tracking)
         self.tracking_mode_btn.connect("toggled", self._on_tracking_mode_toggled)
         row1.pack_start(self.tracking_mode_btn, False, False, 0)
 
         initial_mib = getattr(self.lightshow.main_playback, "mib_enabled", True)
-        self.mib_btn = Gtk.ToggleButton(label="MIB: ON" if initial_mib else "MIB: OFF")
-        self.mib_btn.set_tooltip_text("Toggle Move In Black (MIB)")
+        self.mib_btn = Gtk.ToggleButton(
+            label=_("MIB: ON") if initial_mib else _("MIB: OFF")
+        )
+        self.mib_btn.set_tooltip_text(_("Toggle Move In Black (MIB)"))
         self.mib_btn.set_active(initial_mib)
         self.mib_btn.connect("toggled", self._on_mib_toggled)
         row1.pack_start(self.mib_btn, False, False, 0)
 
         self.seq_priority_combo = Gtk.ComboBoxText()
-        self.seq_priority_combo.set_tooltip_text("Selected sequence playback priority")
+        self.seq_priority_combo.set_tooltip_text(
+            _("Selected sequence playback priority")
+        )
         for prio_val, prio_lbl in (
-            (PlaybackPriority.LOW, "Low"),
-            (PlaybackPriority.NORMAL, "Normal"),
-            (PlaybackPriority.HIGH, "High"),
-            (PlaybackPriority.SUPER, "Super"),
+            (PlaybackPriority.LOW, _("Low")),
+            (PlaybackPriority.NORMAL, _("Normal")),
+            (PlaybackPriority.HIGH, _("High")),
+            (PlaybackPriority.SUPER, _("Super")),
         ):
             self.seq_priority_combo.append(str(int(prio_val)), prio_lbl)
         self.seq_priority_combo.set_active_id(str(int(PlaybackPriority.NORMAL)))
@@ -327,12 +334,12 @@ class SequenceTab(Gtk.Grid):
 
         self.goback_mode_combo = Gtk.ComboBoxText()
         self.goback_mode_combo.set_tooltip_text(
-            "GoBack timing mode for selected sequence"
+            _("GoBack timing mode for selected sequence")
         )
         for mode_id, mode_lbl in (
-            ("default", "GoBack: Default"),
-            ("cut", "GoBack: Cut (0s)"),
-            ("cue", "GoBack: Cue Time"),
+            ("default", _("GoBack: Default")),
+            ("cut", _("GoBack: Cut (0s)")),
+            ("cue", _("GoBack: Cue Time")),
         ):
             self.goback_mode_combo.append(mode_id, mode_lbl)
         initial_goback_mode = getattr(
@@ -350,28 +357,28 @@ class SequenceTab(Gtk.Grid):
             Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), False, False, 2
         )
 
-        self.block_btn = Gtk.ToggleButton(label="Block")
-        self.block_btn.set_tooltip_text("Toggle Block flag (B) on selected cue")
+        self.block_btn = Gtk.ToggleButton(label=_("Block"))
+        self.block_btn.set_tooltip_text(_("Toggle Block flag (B) on selected cue"))
         self.block_btn.connect("toggled", self._on_flag_toggled, "cue.set_block")
         row1.pack_start(self.block_btn, False, False, 0)
 
-        self.int_block_btn = Gtk.ToggleButton(label="Int Block")
+        self.int_block_btn = Gtk.ToggleButton(label=_("Int Block"))
         self.int_block_btn.set_tooltip_text(
-            "Toggle Intensity Block flag (IB) on selected cue"
+            _("Toggle Intensity Block flag (IB) on selected cue")
         )
         self.int_block_btn.connect(
             "toggled", self._on_flag_toggled, "cue.set_int_block"
         )
         row1.pack_start(self.int_block_btn, False, False, 0)
 
-        self.assert_btn = Gtk.ToggleButton(label="Assert")
-        self.assert_btn.set_tooltip_text("Toggle Assert flag (A) on selected cue")
+        self.assert_btn = Gtk.ToggleButton(label=_("Assert"))
+        self.assert_btn.set_tooltip_text(_("Toggle Assert flag (A) on selected cue"))
         self.assert_btn.connect("toggled", self._on_flag_toggled, "cue.set_assert")
         row1.pack_start(self.assert_btn, False, False, 0)
 
         row2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
 
-        self.seq_go_btn = Gtk.Button(label="Go")
+        self.seq_go_btn = Gtk.Button(label=_("Go"))
         self.seq_go_btn.connect(
             "clicked",
             lambda *_: self.app.core.action_registry.execute(
@@ -380,7 +387,7 @@ class SequenceTab(Gtk.Grid):
         )
         row2.pack_start(self.seq_go_btn, False, False, 0)
 
-        self.seq_pause_btn = Gtk.Button(label="Pause")
+        self.seq_pause_btn = Gtk.Button(label=_("Pause"))
         self.seq_pause_btn.connect(
             "clicked",
             lambda *_: self.app.core.action_registry.execute(
@@ -389,7 +396,7 @@ class SequenceTab(Gtk.Grid):
         )
         row2.pack_start(self.seq_pause_btn, False, False, 0)
 
-        self.seq_assert_btn = Gtk.Button(label="Assert Seq")
+        self.seq_assert_btn = Gtk.Button(label=_("Assert Seq"))
         self.seq_assert_btn.connect(
             "clicked",
             lambda *_: self.app.core.action_registry.execute(
@@ -398,7 +405,7 @@ class SequenceTab(Gtk.Grid):
         )
         row2.pack_start(self.seq_assert_btn, False, False, 0)
 
-        self.seq_release_btn = Gtk.Button(label="Release")
+        self.seq_release_btn = Gtk.Button(label=_("Release"))
         self.seq_release_btn.connect(
             "clicked",
             lambda *_: self.app.core.action_registry.execute(
@@ -407,7 +414,7 @@ class SequenceTab(Gtk.Grid):
         )
         row2.pack_start(self.seq_release_btn, False, False, 0)
 
-        self.seq_release_all_btn = Gtk.Button(label="Release All")
+        self.seq_release_all_btn = Gtk.Button(label=_("Release All"))
         self.seq_release_all_btn.connect(
             "clicked",
             lambda *_: self.app.core.action_registry.execute("sequence.release_all"),
@@ -536,7 +543,7 @@ class SequenceTab(Gtk.Grid):
         )
         if self.tracking_mode_btn.get_active() != enabled:
             self.tracking_mode_btn.set_active(enabled)
-        self.tracking_mode_btn.set_label("Tracking" if enabled else "Cue-Only")
+        self.tracking_mode_btn.set_label(_("Tracking") if enabled else _("Cue-Only"))
         self.channels_view.flowbox.invalidate_filter()
         self.channels_view.flowbox.queue_draw()
         if hasattr(self, "liststore2"):
@@ -560,7 +567,7 @@ class SequenceTab(Gtk.Grid):
         )
         if self.mib_btn.get_active() != enabled:
             self.mib_btn.set_active(enabled)
-        self.mib_btn.set_label("MIB: ON" if enabled else "MIB: OFF")
+        self.mib_btn.set_label(_("MIB: ON") if enabled else _("MIB: OFF"))
         self.channels_view.flowbox.invalidate_filter()
         self.channels_view.flowbox.queue_draw()
 
@@ -1523,7 +1530,7 @@ class SequenceTab(Gtk.Grid):
         vbox.set_border_width(8)
 
         combo = Gtk.ComboBoxText()
-        combo.append("", "None")
+        combo.append("", _("None"))
         cur_link = getattr(step_obj, "link_cue", None)
         active_id = ""
         for idx in range(1, len(seq.steps)):
@@ -1538,7 +1545,7 @@ class SequenceTab(Gtk.Grid):
         vbox.add(combo)
 
         loop_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        loop_row.pack_start(Gtk.Label(label="Loops (0 = ∞)"), False, False, 0)
+        loop_row.pack_start(Gtk.Label(label=_("Loops (0 = ∞)")), False, False, 0)
         spin_loops = Gtk.SpinButton(
             adjustment=Gtk.Adjustment(
                 value=int(getattr(step_obj, "loop_count", 0)),
@@ -1554,8 +1561,8 @@ class SequenceTab(Gtk.Grid):
         vbox.add(loop_row)
 
         btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        btn_apply = Gtk.Button(label="Apply")
-        btn_clear = Gtk.Button(label="Clear")
+        btn_apply = Gtk.Button(label=_("Apply"))
+        btn_clear = Gtk.Button(label=_("Clear"))
 
         def _apply(_btn: Gtk.Button) -> None:
             sel = combo.get_active_id()

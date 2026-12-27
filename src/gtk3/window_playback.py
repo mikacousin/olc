@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import typing
+from gettext import gettext as _
 
 from gi.repository import Gdk, Gtk, Pango
 
@@ -146,7 +147,7 @@ class MainPlaybackView(Gtk.Notebook):
         self._setup_treeviews()
         self._setup_layout()
 
-        self._tab_label = Gtk.Label(label="Main Playback")
+        self._tab_label = Gtk.Label(label=_("Main Playback"))
         self.append_page(self.grid, self._tab_label)
         self.set_tab_reorderable(self.grid, True)
         self.set_tab_detachable(self.grid, True)
@@ -169,7 +170,7 @@ class MainPlaybackView(Gtk.Notebook):
         """Update notebook tab label to reflect the active Main Sequence."""
         seq = self._get_main_sequence()
         if seq is None:
-            self._tab_label.set_text("Main Playback")
+            self._tab_label.set_text(_("Main Playback"))
             return
         idx = int(seq.index) if float(seq.index).is_integer() else seq.index
         title = f"Main · Seq {idx} — {seq.text}" if seq.text else f"Main · Seq {idx}"

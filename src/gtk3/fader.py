@@ -347,7 +347,7 @@ class FaderEdit(Gtk.Box):
         """Create edition of main fader"""
         self.label.set_markup(f"<span foreground='#e59933'>Fader {self.index}</span>")
         self.get_style_context().remove_class("empty")
-        self.type_button.set_label("Main Fader")
+        self.type_button.set_label(_("Main Fader"))
         self.contents_button = Gtk.MenuButton()
         self.contents_button.set_label("")
 
@@ -356,7 +356,7 @@ class FaderEdit(Gtk.Box):
         fader = self.lightshow.fader_bank.faders[self.page][self.index]
         self.label.set_markup(f"<span foreground='#e59933'>Fader {self.index}</span>")
         self.get_style_context().remove_class("empty")
-        self.type_button.set_label("Sequence")
+        self.type_button.set_label(_("Sequence"))
         self.contents_button = Gtk.MenuButton()
         vbox = Gtk.Box(spacing=1, orientation=Gtk.Orientation.VERTICAL)
         vbox.set_border_width(5)
@@ -378,7 +378,7 @@ class FaderEdit(Gtk.Box):
         fader = self.lightshow.fader_bank.faders[self.page][self.index]
         self.label.set_markup(f"<span foreground='#e59933'>Fader {self.index}</span>")
         self.get_style_context().remove_class("empty")
-        self.type_button.set_label("Effect")
+        self.type_button.set_label(_("Effect"))
         self.contents_button = Gtk.MenuButton()
         vbox = Gtk.Box(spacing=1, orientation=Gtk.Orientation.VERTICAL)
         vbox.set_border_width(5)
@@ -436,12 +436,12 @@ class FaderEdit(Gtk.Box):
         ch_vbox.set_border_width(5)
 
         btn_sel = Gtk.ModelButton()
-        btn_sel.set_label("Set from Selection")
+        btn_sel.set_label(_("Set from Selection"))
         btn_sel.connect("clicked", self._on_effect_channels_from_selection)
         ch_vbox.add(btn_sel)
 
         btn_clear = Gtk.ModelButton()
-        btn_clear.set_label("Clear (Auto / Selection)")
+        btn_clear.set_label(_("Clear (Auto / Selection)"))
         btn_clear.connect("clicked", self._on_effect_channels_clear)
         ch_vbox.add(btn_clear)
 
@@ -618,7 +618,7 @@ class FaderEdit(Gtk.Box):
         fader = self.lightshow.fader_bank.faders[self.page][self.index]
         self.label.set_markup(f"<span foreground='#e59933'>Fader {self.index}</span>")
         self.get_style_context().remove_class("empty")
-        self.type_button.set_label("Preset")
+        self.type_button.set_label(_("Preset"))
         self.contents_button = Gtk.MenuButton()
         vbox = Gtk.Box(spacing=1, orientation=Gtk.Orientation.VERTICAL)
         vbox.set_border_width(5)

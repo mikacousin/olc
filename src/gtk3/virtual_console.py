@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import threading
 import typing
+from gettext import gettext as _
 
 from gi.repository import Gdk, GLib, Gtk, Pango
 
@@ -172,13 +173,13 @@ class VirtualConsoleWindow(Gtk.Window):
         self.header.props.title = "Virtual Console"
         self.set_titlebar(self.header)
 
-        self.live_btn = Gtk.ToggleButton(label="Live")
-        self.live_btn.set_tooltip_text("Switch to Live view")
+        self.live_btn = Gtk.ToggleButton(label=_("Live"))
+        self.live_btn.set_tooltip_text(_("Switch to Live view"))
         self.live_btn.connect("toggled", self._on_live_toggled)
         self.header.pack_start(self.live_btn)
 
-        self.blind_btn = Gtk.ToggleButton(label="Blind")
-        self.blind_btn.set_tooltip_text("Switch to Blind / Sequences view")
+        self.blind_btn = Gtk.ToggleButton(label=_("Blind"))
+        self.blind_btn.set_tooltip_text(_("Switch to Blind / Sequences view"))
         self.blind_btn.connect("toggled", self._on_blind_toggled)
         self.header.pack_start(self.blind_btn)
 
@@ -190,7 +191,7 @@ class VirtualConsoleWindow(Gtk.Window):
         # Blackout toggle button
         self.blackout = Gtk.ToggleButton(label="BLACKOUT")
         self.blackout.get_style_context().add_class("olc-blackout-toggle")
-        self.blackout.set_tooltip_text("Toggle Scenic Blackout (DBO) (Ctrl+Shift+B)")
+        self.blackout.set_tooltip_text(_("Toggle Scenic Blackout (DBO) (Ctrl+Shift+B)"))
         self.blackout.connect("toggled", self._on_blackout_toggled)
         self.header.pack_start(self.blackout)
 
@@ -1371,7 +1372,9 @@ class VirtualConsoleWindow(Gtk.Window):
             if isinstance(fader, FaderSequence) and fader.contents is not None
             else "FLASH"
         )
-        fl_widget.set_tooltip_text(flash_lbl or f"Fader {index + 1} (Empty)")
+        fl_widget.set_tooltip_text(
+            flash_lbl or _("Fader {num} (Empty)").format(num=index + 1)
+        )
         fl_widget.queue_draw()
 
         if index < len(self.fader_strips):
@@ -1387,7 +1390,7 @@ class VirtualConsoleWindow(Gtk.Window):
             strip.accent_color = accent
             strip.is_empty = is_empty
             strip.is_active = fader.level > 0.0
-            strip.set_tooltip_text(flash_lbl or f"Fader {index + 1}")
+            strip.set_tooltip_text(flash_lbl or _("Fader {num}").format(num=index + 1))
             strip.queue_draw()
 
         self._update_fader_strip_buttons(index, fader)
@@ -2443,7 +2446,7 @@ class VirtualConsoleWindow(Gtk.Window):
             )
             vbox.pack_start(btn, False, False, 0)
         main_btn = Gtk.ModelButton()
-        main_btn.set_label("Set as Main Sequence")
+        main_btn.set_label(_("Set as Main Sequence"))
         main_btn.connect(
             "clicked",
             lambda _b: (
@@ -2483,7 +2486,7 @@ class VirtualConsoleWindow(Gtk.Window):
         if fader.master_kind in ("speed", "rate"):
             frozen = engine.is_master_frozen(fader.master_kind, fader.master_id)
             btn_frz = Gtk.ModelButton()
-            btn_frz.set_label("Unfreeze" if frozen else "Freeze")
+            btn_frz.set_label(_("Unfreeze") if frozen else _("Freeze"))
             btn_frz.connect(
                 "clicked",
                 lambda _b: (
@@ -2494,7 +2497,7 @@ class VirtualConsoleWindow(Gtk.Window):
             vbox.add(btn_frz)
         if fader.master_kind == "rate":
             btn_rst = Gtk.ModelButton()
-            btn_rst.set_label("Reset 1:1")
+            btn_rst.set_label(_("Reset 1:1"))
             btn_rst.connect("clicked", lambda _b: fader.set_level(0.5))
             vbox.add(btn_rst)
         vbox.show_all()

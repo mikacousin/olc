@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import typing
+from gettext import gettext as _
 
 from gi.repository import Gdk, Gtk
 
@@ -94,19 +95,19 @@ class ChanneltimeTab(Gtk.Paned):
 
         parts_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         parts_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        parts_lbl = Gtk.Label(label="Cue Parts")
+        parts_lbl = Gtk.Label(label=_("Cue Parts"))
         parts_lbl.set_xalign(0.0)
         parts_header.pack_start(parts_lbl, True, True, 4)
 
-        self.btn_add_part = Gtk.Button(label="+ Add Part")
+        self.btn_add_part = Gtk.Button(label=_("+ Add Part"))
         self.btn_add_part.connect("clicked", self._on_add_part_clicked)
         parts_header.pack_start(self.btn_add_part, False, False, 0)
 
-        self.btn_assign_part = Gtk.Button(label="Assign Selected")
+        self.btn_assign_part = Gtk.Button(label=_("Assign Selected"))
         self.btn_assign_part.connect("clicked", self._on_assign_part_clicked)
         parts_header.pack_start(self.btn_assign_part, False, False, 0)
 
-        self.btn_delete_part = Gtk.Button(label="Delete Part")
+        self.btn_delete_part = Gtk.Button(label=_("Delete Part"))
         self.btn_delete_part.connect("clicked", self._on_delete_part_clicked)
         parts_header.pack_start(self.btn_delete_part, False, False, 0)
         parts_box.pack_start(parts_header, False, False, 2)

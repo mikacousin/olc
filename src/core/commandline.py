@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 import typing
+from gettext import gettext as _
 
 from olc.core.parser.completer import CommandCompleter, CompletionResult
 from olc.core.parser.executor import CommandExecutor, CommandResult
@@ -363,7 +364,7 @@ class CoreCommandLine:
         """
         raw_cmd = self._keystring.strip()
         if not raw_cmd:
-            return CommandResult(True, "Empty command line")
+            return CommandResult(True, _("Empty command line"))
 
         # Save to command history
         if not self.history or self.history[-1] != raw_cmd:
@@ -393,6 +394,6 @@ class CoreCommandLine:
             return result
 
         except CommandSyntaxError as exc:
-            err_msg = f"Syntax Error: {exc.message}"
+            err_msg = _("Syntax Error: {message}").format(message=exc.message)
             self.app.emit("commandline.error", err_msg)
             return CommandResult(False, err_msg)

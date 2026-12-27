@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from gettext import gettext as _
 from typing import TYPE_CHECKING, Any, Optional
 
 from gi.repository import Gtk
@@ -43,7 +44,7 @@ class AddDeviceDialog(Gtk.Dialog):
         default_address: Optional[int] = None,
     ) -> None:
         super().__init__(
-            title="Add Lighting Device",
+            title=_("Add Lighting Device"),
             transient_for=parent,
         )
         self.add_buttons(
@@ -73,25 +74,25 @@ class AddDeviceDialog(Gtk.Dialog):
         box.add(grid)
 
         # Device ID & Quantity
-        grid.attach(Gtk.Label(label="Device ID:", xalign=0), 0, 0, 1, 1)
+        grid.attach(Gtk.Label(label=_("Device ID:"), xalign=0), 0, 0, 1, 1)
         self.id_spin = Gtk.SpinButton.new_with_range(1, MAX_CHANNELS, 1)
         self.id_spin.set_value(default_device_id)
         grid.attach(self.id_spin, 1, 0, 1, 1)
 
-        grid.attach(Gtk.Label(label="Quantity:", xalign=0), 0, 1, 1, 1)
+        grid.attach(Gtk.Label(label=_("Quantity:"), xalign=0), 0, 1, 1, 1)
         self.quantity_spin = Gtk.SpinButton.new_with_range(1, 512, 1)
         self.quantity_spin.set_value(1)
         self.quantity_spin.connect("value-changed", self._on_quantity_changed)
         grid.attach(self.quantity_spin, 1, 1, 1, 1)
 
         # Label
-        grid.attach(Gtk.Label(label="Label:", xalign=0), 0, 2, 1, 1)
+        grid.attach(Gtk.Label(label=_("Label:"), xalign=0), 0, 2, 1, 1)
         self.label_entry = Gtk.Entry()
         self.label_entry.set_placeholder_text("Optional custom name")
         grid.attach(self.label_entry, 1, 2, 1, 1)
 
         # Fixture profile
-        grid.attach(Gtk.Label(label="Fixture Profile:", xalign=0), 0, 3, 1, 1)
+        grid.attach(Gtk.Label(label=_("Fixture Profile:"), xalign=0), 0, 3, 1, 1)
         self.profile_combo = Gtk.ComboBoxText()
         sorted_keys = sorted(self.library.keys(), key=str.casefold)
         for key in sorted_keys:
@@ -104,13 +105,13 @@ class AddDeviceDialog(Gtk.Dialog):
         grid.attach(self.profile_combo, 1, 3, 1, 1)
 
         # DMX Mode
-        grid.attach(Gtk.Label(label="DMX Mode:", xalign=0), 0, 4, 1, 1)
+        grid.attach(Gtk.Label(label=_("DMX Mode:"), xalign=0), 0, 4, 1, 1)
         self.mode_combo = Gtk.ComboBoxText()
         self.mode_combo.connect("changed", self._on_mode_changed)
         grid.attach(self.mode_combo, 1, 4, 1, 1)
 
         # Universe
-        grid.attach(Gtk.Label(label="Universe:", xalign=0), 0, 5, 1, 1)
+        grid.attach(Gtk.Label(label=_("Universe:"), xalign=0), 0, 5, 1, 1)
         max_univ = max(self.patch.universes) if self.patch.universes else 4
         self.universe_spin = Gtk.SpinButton.new_with_range(1, max(16, max_univ), 1)
         univ_val = (
@@ -123,7 +124,7 @@ class AddDeviceDialog(Gtk.Dialog):
         grid.attach(self.universe_spin, 1, 5, 1, 1)
 
         # Address
-        grid.attach(Gtk.Label(label="DMX Address:", xalign=0), 0, 6, 1, 1)
+        grid.attach(Gtk.Label(label=_("DMX Address:"), xalign=0), 0, 6, 1, 1)
         self.address_spin = Gtk.SpinButton.new_with_range(1, 512, 1)
         addr_val = default_address if default_address is not None else 1
         self.address_spin.set_value(addr_val)
@@ -131,7 +132,7 @@ class AddDeviceDialog(Gtk.Dialog):
         grid.attach(self.address_spin, 1, 6, 1, 1)
 
         # DMX Offset (console step between consecutive fixture start addresses)
-        grid.attach(Gtk.Label(label="DMX Offset (step):", xalign=0), 0, 7, 1, 1)
+        grid.attach(Gtk.Label(label=_("DMX Offset (step):"), xalign=0), 0, 7, 1, 1)
         self.offset_spin = Gtk.SpinButton.new_with_range(1, 512, 1)
         self.offset_spin.set_value(1)
         self.offset_spin.set_tooltip_text(
@@ -143,16 +144,18 @@ class AddDeviceDialog(Gtk.Dialog):
         grid.attach(self.offset_spin, 1, 7, 1, 1)
 
         # Curve ID
-        grid.attach(Gtk.Label(label="Curve ID (0=Linear):", xalign=0), 0, 8, 1, 1)
+        grid.attach(Gtk.Label(label=_("Curve ID (0=Linear):"), xalign=0), 0, 8, 1, 1)
         self.curve_spin = Gtk.SpinButton.new_with_range(0, 99, 1)
         self.curve_spin.set_value(0)
         grid.attach(self.curve_spin, 1, 8, 1, 1)
 
-        self.unpatched_check = Gtk.CheckButton(label="Unpatched (no DMX address)")
+        self.unpatched_check = Gtk.CheckButton(label=_("Unpatched (no DMX address)"))
         self.unpatched_check.connect("toggled", self._on_unpatched_toggled)
         grid.attach(self.unpatched_check, 0, 9, 2, 1)
 
-        self.force_check = Gtk.CheckButton(label="Force overwrite on address collision")
+        self.force_check = Gtk.CheckButton(
+            label=_("Force overwrite on address collision")
+        )
         self.force_check.connect("toggled", self._update_collision_preview)
         grid.attach(self.force_check, 0, 10, 2, 1)
 
@@ -348,7 +351,7 @@ class FixtureExchangeDialog(Gtk.Dialog):
         grid.attach(Gtk.Label(label=info_text, xalign=0), 0, 0, 2, 1)
 
         # New Fixture Profile
-        grid.attach(Gtk.Label(label="New Profile:", xalign=0), 0, 1, 1, 1)
+        grid.attach(Gtk.Label(label=_("New Profile:"), xalign=0), 0, 1, 1, 1)
         self.profile_combo = Gtk.ComboBoxText()
         sorted_keys = sorted(self.library.keys(), key=str.casefold)
         for key in sorted_keys:
@@ -359,13 +362,13 @@ class FixtureExchangeDialog(Gtk.Dialog):
         grid.attach(self.profile_combo, 1, 1, 1, 1)
 
         # New DMX Mode
-        grid.attach(Gtk.Label(label="New DMX Mode:", xalign=0), 0, 2, 1, 1)
+        grid.attach(Gtk.Label(label=_("New DMX Mode:"), xalign=0), 0, 2, 1, 1)
         self.mode_combo = Gtk.ComboBoxText()
         self.mode_combo.connect("changed", self._update_collision_preview)
         grid.attach(self.mode_combo, 1, 2, 1, 1)
 
         # Universe
-        grid.attach(Gtk.Label(label="Universe:", xalign=0), 0, 3, 1, 1)
+        grid.attach(Gtk.Label(label=_("Universe:"), xalign=0), 0, 3, 1, 1)
         max_univ = max(self.patch.universes) if self.patch.universes else 4
         self.universe_spin = Gtk.SpinButton.new_with_range(1, max(16, max_univ), 1)
         self.universe_spin.set_value(default_univ)
@@ -373,14 +376,16 @@ class FixtureExchangeDialog(Gtk.Dialog):
         grid.attach(self.universe_spin, 1, 3, 1, 1)
 
         # Address
-        grid.attach(Gtk.Label(label="DMX Address:", xalign=0), 0, 4, 1, 1)
+        grid.attach(Gtk.Label(label=_("DMX Address:"), xalign=0), 0, 4, 1, 1)
         self.address_spin = Gtk.SpinButton.new_with_range(1, 512, 1)
         self.address_spin.set_value(default_addr)
         self.address_spin.connect("value-changed", self._update_collision_preview)
         grid.attach(self.address_spin, 1, 4, 1, 1)
 
         # Force overwrite
-        self.force_check = Gtk.CheckButton(label="Force overwrite on address collision")
+        self.force_check = Gtk.CheckButton(
+            label=_("Force overwrite on address collision")
+        )
         self.force_check.connect("toggled", self._update_collision_preview)
         grid.attach(self.force_check, 0, 5, 2, 1)
 

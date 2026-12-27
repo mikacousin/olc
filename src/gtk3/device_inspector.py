@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import threading
+from gettext import gettext as _
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 
 from gi.repository import Gdk, GLib, Gtk, Pango
@@ -153,27 +154,29 @@ class DeviceInspectorWidget(Gtk.Box):
         header_box.set_margin_top(4)
 
         top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.selection_summary_label = Gtk.Label(label="No device selected", xalign=0)
+        self.selection_summary_label = Gtk.Label(
+            label=_("No device selected"), xalign=0
+        )
         self.selection_summary_label.set_ellipsize(Pango.EllipsizeMode.END)
         top_row.pack_start(self.selection_summary_label, True, True, 0)
 
-        self.home_btn = Gtk.Button(label="Home")
+        self.home_btn = Gtk.Button(label=_("Home"))
         self.home_btn.set_tooltip_text(
-            "Reset selected fixtures to default parameters (intensity unchanged)"
+            _("Reset selected fixtures to default parameters (intensity unchanged)")
         )
         self.home_btn.connect("clicked", lambda _b: self.home_selected_devices())
         top_row.pack_end(self.home_btn, False, False, 0)
 
-        self.locate_btn = Gtk.Button(label="Locate")
+        self.locate_btn = Gtk.Button(label=_("Locate"))
         self.locate_btn.set_tooltip_text(
-            "Locate selected fixtures with default parameters and full intensity"
+            _("Locate selected fixtures with default parameters and full intensity")
         )
         self.locate_btn.connect("clicked", lambda _b: self.locate_selected_devices())
         top_row.pack_end(self.locate_btn, False, False, 0)
 
-        self.mode_toggle_btn = Gtk.ToggleButton(label="Rel")
+        self.mode_toggle_btn = Gtk.ToggleButton(label=_("Rel"))
         self.mode_toggle_btn.set_tooltip_text(
-            "Toggle Relative (Delta) vs Absolute edit mode"
+            _("Toggle Relative (Delta) vs Absolute edit mode")
         )
         self.mode_toggle_btn.set_active(False)
         self.mode_toggle_btn.connect("toggled", self._on_mode_btn_toggled)
@@ -181,13 +184,13 @@ class DeviceInspectorWidget(Gtk.Box):
         header_box.pack_start(top_row, False, False, 0)
 
         lead_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        lead_row.pack_start(Gtk.Label(label="Lead:", xalign=0), False, False, 0)
+        lead_row.pack_start(Gtk.Label(label=_("Lead:"), xalign=0), False, False, 0)
 
         self.prev_lead_btn = Gtk.Button(label="<")
         self.prev_lead_btn.connect("clicked", lambda _b: self.prev_lead())
         lead_row.pack_start(self.prev_lead_btn, False, False, 0)
 
-        self.lead_label = Gtk.Label(label="None", xalign=0)
+        self.lead_label = Gtk.Label(label=_("None"), xalign=0)
         self.lead_label.set_ellipsize(Pango.EllipsizeMode.END)
         lead_row.pack_start(self.lead_label, True, True, 0)
 
@@ -195,16 +198,20 @@ class DeviceInspectorWidget(Gtk.Box):
         self.next_lead_btn.connect("clicked", lambda _b: self.next_lead())
         lead_row.pack_start(self.next_lead_btn, False, False, 0)
 
-        self.align_btn = Gtk.Button(label="Align")
-        self.align_btn.set_tooltip_text("Align selected fixtures to Lead Fixture")
+        self.align_btn = Gtk.Button(label=_("Align"))
+        self.align_btn.set_tooltip_text(_("Align selected fixtures to Lead Fixture"))
         self.align_btn.connect("clicked", lambda _b: self.align_to_lead())
         lead_row.pack_end(self.align_btn, False, False, 0)
         header_box.pack_start(lead_row, False, False, 0)
 
         # Permanent Intensity Bar (always visible regardless of active IFCB page)
         int_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.intensity_header_label = Gtk.Label(label="INTENSITY [0/0]", xalign=0)
-        self.intensity_value_label = Gtk.Label(label="Dimmer: --", xalign=0)
+        self.intensity_header_label = Gtk.Label(
+            label=_("INTENSITY [{c}/{t}]").format(c=0, t=0), xalign=0
+        )
+        self.intensity_value_label = Gtk.Label(
+            label=_("Dimmer: {val}").format(val="--"), xalign=0
+        )
         self.intensity_value_label.set_ellipsize(Pango.EllipsizeMode.END)
         self.intensity_scale = Gtk.Scale.new_with_range(
             Gtk.Orientation.HORIZONTAL, 0.0, 100.0, 1.0
@@ -222,7 +229,7 @@ class DeviceInspectorWidget(Gtk.Box):
             "clicked",
             lambda _b: self.apply_intensity_percent(50.0, force_absolute=True),
         )
-        btn_full = Gtk.Button(label="Full")
+        btn_full = Gtk.Button(label=_("Full"))
         btn_full.connect(
             "clicked",
             lambda _b: self.apply_intensity_percent(100.0, force_absolute=True),
@@ -295,9 +302,9 @@ class DeviceInspectorWidget(Gtk.Box):
         encoders_row.pack_start(self.tilt_encoder, False, False, 0)
         encoders_col.pack_start(encoders_row, False, False, 0)
 
-        self.fine_position_btn = Gtk.ToggleButton(label="Fine 16-bit (0.05°)")
+        self.fine_position_btn = Gtk.ToggleButton(label=_("Fine 16-bit (0.05°)"))
         self.fine_position_btn.set_tooltip_text(
-            "Toggle fine encoder resolution (or hold Shift while turning)"
+            _("Toggle fine encoder resolution (or hold Shift while turning)")
         )
         self.fine_position_btn.connect(
             "toggled",
@@ -309,15 +316,18 @@ class DeviceInspectorWidget(Gtk.Box):
 
         pos_right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         pos_right.set_valign(Gtk.Align.START)
-        self.position_value_label = Gtk.Label(label="Pan: 0.0° | Tilt: 0.0°", xalign=0)
+        self.position_value_label = Gtk.Label(
+            label=_("Pan: {pan} | Tilt: {tilt}").format(pan="0.0°", tilt="0.0°"),
+            xalign=0,
+        )
         pos_right.pack_start(self.position_value_label, False, False, 0)
 
         pos_btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        center_btn = Gtk.Button(label="Center (0°, 0°)")
+        center_btn = Gtk.Button(label=_("Center (0°, 0°)"))
         center_btn.connect("clicked", lambda _b: self.center_position())
-        inv_pan_btn = Gtk.Button(label="Invert Pan")
+        inv_pan_btn = Gtk.Button(label=_("Invert Pan"))
         inv_pan_btn.connect("clicked", lambda _b: self.invert_pan())
-        inv_tilt_btn = Gtk.Button(label="Invert Tilt")
+        inv_tilt_btn = Gtk.Button(label=_("Invert Tilt"))
         inv_tilt_btn.connect("clicked", lambda _b: self.invert_tilt())
         pos_btn_row.pack_start(center_btn, False, False, 0)
         pos_btn_row.pack_start(inv_pan_btn, False, False, 0)
@@ -325,9 +335,9 @@ class DeviceInspectorWidget(Gtk.Box):
         pos_right.pack_start(pos_btn_row, False, False, 0)
 
         pos_fan_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        fan_pan_45_btn = Gtk.Button(label="Fan Pan ±45°")
+        fan_pan_45_btn = Gtk.Button(label=_("Fan Pan ±45°"))
         fan_pan_45_btn.connect("clicked", lambda _b: self.fan_pan(-45.0, 45.0))
-        fan_pan_90_btn = Gtk.Button(label="Fan Pan ±90°")
+        fan_pan_90_btn = Gtk.Button(label=_("Fan Pan ±90°"))
         fan_pan_90_btn.connect("clicked", lambda _b: self.fan_pan(-90.0, 90.0))
         pos_fan_row.pack_start(fan_pan_45_btn, False, False, 0)
         pos_fan_row.pack_start(fan_pan_90_btn, False, False, 0)
@@ -335,7 +345,11 @@ class DeviceInspectorWidget(Gtk.Box):
 
         pos_content.pack_start(pos_right, False, False, 0)
         self.position_page.add(pos_content)
-        self.stack.add_titled(self.position_page, "position", "POSITION [0/0]")
+        self.stack.add_titled(
+            self.position_page,
+            "position",
+            _("POSITION [{c}/{t}]").format(c=0, t=0),
+        )
 
         # Page 2: COLOR
         self.color_page = Gtk.ScrolledWindow()
@@ -350,10 +364,12 @@ class DeviceInspectorWidget(Gtk.Box):
         color_content.set_margin_bottom(4)
 
         col_top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.color_value_label = Gtk.Label(label="Color: --", xalign=0)
-        fan_short_btn = Gtk.Button(label="Fan Hue Short")
+        self.color_value_label = Gtk.Label(
+            label=_("Color: {val}").format(val="--"), xalign=0
+        )
+        fan_short_btn = Gtk.Button(label=_("Fan Hue Short"))
         fan_short_btn.connect("clicked", lambda _b: self.fan_color(mode="hs_short"))
-        fan_rainbow_btn = Gtk.Button(label="Fan Rainbow")
+        fan_rainbow_btn = Gtk.Button(label=_("Fan Rainbow"))
         fan_rainbow_btn.connect("clicked", lambda _b: self.fan_color(mode="hs_long"))
         col_top_row.pack_start(self.color_value_label, True, True, 0)
         col_top_row.pack_end(fan_rainbow_btn, False, False, 0)
@@ -369,7 +385,9 @@ class DeviceInspectorWidget(Gtk.Box):
         )
         color_content.pack_start(self.color_picker, True, True, 0)
         self.color_page.add(color_content)
-        self.stack.add_titled(self.color_page, "color", "COLOR [0/0]")
+        self.stack.add_titled(
+            self.color_page, "color", _("COLOR [{c}/{t}]").format(c=0, t=0)
+        )
 
         # Page 3: BEAM & GOBOS
         self.beam_page = Gtk.ScrolledWindow()
@@ -383,10 +401,14 @@ class DeviceInspectorWidget(Gtk.Box):
         beam_content.set_margin_bottom(4)
 
         beam_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.beam_header_label = Gtk.Label(label="BEAM & OPTICS [0/0]", xalign=0)
+        self.beam_header_label = Gtk.Label(
+            label=_("BEAM & OPTICS [{c}/{t}]").format(c=0, t=0), xalign=0
+        )
         beam_box.pack_start(self.beam_header_label, False, False, 0)
 
-        self.zoom_value_label = Gtk.Label(label="Zoom: --", xalign=0)
+        self.zoom_value_label = Gtk.Label(
+            label=_("Zoom: {val}").format(val="--"), xalign=0
+        )
         self.zoom_scale = Gtk.Scale.new_with_range(
             Gtk.Orientation.HORIZONTAL, 5.0, 60.0, 0.5
         )
@@ -394,7 +416,9 @@ class DeviceInspectorWidget(Gtk.Box):
         beam_box.pack_start(self.zoom_value_label, False, False, 0)
         beam_box.pack_start(self.zoom_scale, False, False, 0)
 
-        self.focus_value_label = Gtk.Label(label="Focus: --", xalign=0)
+        self.focus_value_label = Gtk.Label(
+            label=_("Focus: {val}").format(val="--"), xalign=0
+        )
         self.focus_scale = Gtk.Scale.new_with_range(
             Gtk.Orientation.HORIZONTAL, 0.5, 50.0, 0.5
         )
@@ -402,7 +426,9 @@ class DeviceInspectorWidget(Gtk.Box):
         beam_box.pack_start(self.focus_value_label, False, False, 0)
         beam_box.pack_start(self.focus_scale, False, False, 0)
 
-        self.iris_value_label = Gtk.Label(label="Iris: --", xalign=0)
+        self.iris_value_label = Gtk.Label(
+            label=_("Iris: {val}").format(val="--"), xalign=0
+        )
         self.iris_scale = Gtk.Scale.new_with_range(
             Gtk.Orientation.HORIZONTAL, 0.0, 100.0, 1.0
         )
@@ -410,7 +436,9 @@ class DeviceInspectorWidget(Gtk.Box):
         beam_box.pack_start(self.iris_value_label, False, False, 0)
         beam_box.pack_start(self.iris_scale, False, False, 0)
 
-        self.strobe_value_label = Gtk.Label(label="Strobe: --", xalign=0)
+        self.strobe_value_label = Gtk.Label(
+            label=_("Strobe: {val}").format(val="--"), xalign=0
+        )
         self.strobe_scale = Gtk.Scale.new_with_range(
             Gtk.Orientation.HORIZONTAL, 0.0, 25.0, 0.5
         )
@@ -418,7 +446,9 @@ class DeviceInspectorWidget(Gtk.Box):
         beam_box.pack_start(self.strobe_value_label, False, False, 0)
         beam_box.pack_start(self.strobe_scale, False, False, 0)
 
-        self.frost_value_label = Gtk.Label(label="Frost: --", xalign=0)
+        self.frost_value_label = Gtk.Label(
+            label=_("Frost: {val}").format(val="--"), xalign=0
+        )
         self.frost_scale = Gtk.Scale.new_with_range(
             Gtk.Orientation.HORIZONTAL, 0.0, 100.0, 1.0
         )
@@ -433,7 +463,9 @@ class DeviceInspectorWidget(Gtk.Box):
         )
 
         gobo_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.gobos_header_label = Gtk.Label(label="GOBOS & EFFECTS [0/0]", xalign=0)
+        self.gobos_header_label = Gtk.Label(
+            label=_("GOBOS & EFFECTS [{c}/{t}]").format(c=0, t=0), xalign=0
+        )
         self.gobo_wheel_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         self.gobo_wheel_box.set_no_show_all(True)
         self.gobo_wheel_box.set_visible(False)
@@ -454,12 +486,16 @@ class DeviceInspectorWidget(Gtk.Box):
             if isinstance(cell, Gtk.CellRendererText):
                 cell.set_property("ellipsize", Pango.EllipsizeMode.END)
         self.gobo_combo.connect("changed", self._on_gobo_combo_changed)
-        self.gobo_value_label = Gtk.Label(label="Gobo: --", xalign=0)
+        self.gobo_value_label = Gtk.Label(
+            label=_("Gobo: {val}").format(val="--"), xalign=0
+        )
         self.gobo_scale = Gtk.Scale.new_with_range(
             Gtk.Orientation.HORIZONTAL, 0.0, 100.0, 1.0
         )
         self.gobo_scale.connect("value-changed", self._on_gobo_scale_changed)
-        self.prism_value_label = Gtk.Label(label="Prism: --", xalign=0)
+        self.prism_value_label = Gtk.Label(
+            label=_("Prism: {val}").format(val="--"), xalign=0
+        )
         self.prism_scale = Gtk.Scale.new_with_range(
             Gtk.Orientation.HORIZONTAL, 0.0, 100.0, 1.0
         )
@@ -475,7 +511,11 @@ class DeviceInspectorWidget(Gtk.Box):
         beam_content.pack_start(gobo_box, False, False, 0)
         self.beam_page.add(beam_content)
 
-        self.stack.add_titled(self.beam_page, "beam", "BEAM & GOBOS [0/0]")
+        self.stack.add_titled(
+            self.beam_page,
+            "beam",
+            _("BEAM & GOBOS [{c}/{t}]").format(c=0, t=0),
+        )
 
         self.pack_start(self.stack, True, True, 0)
 
@@ -687,7 +727,7 @@ class DeviceInspectorWidget(Gtk.Box):
         is_abs = mode == "absolute"
         if self.mode_toggle_btn.get_active() != is_abs:
             self.mode_toggle_btn.set_active(is_abs)
-        self.mode_toggle_btn.set_label("Abs" if is_abs else "Rel")
+        self.mode_toggle_btn.set_label(_("Abs") if is_abs else _("Rel"))
 
     def toggle_edit_mode(self) -> str:
         """Toggle between 'relative' and 'absolute' edit modes."""
@@ -1637,8 +1677,8 @@ class DeviceInspectorWidget(Gtk.Box):
         try:
             total = len(self.selected_devices)
             if total == 0:
-                self.selection_summary_label.set_text("No device selected")
-                self.lead_label.set_text("None")
+                self.selection_summary_label.set_text(_("No device selected"))
+                self.lead_label.set_text(_("None"))
             else:
                 ids_str = ", ".join(
                     f"#{d.fixture_id}" for d in self.selected_devices[:6]
@@ -1646,7 +1686,9 @@ class DeviceInspectorWidget(Gtk.Box):
                 if total > 6:
                     ids_str += f" (+{total - 6})"
                 self.selection_summary_label.set_text(
-                    f"{total} device(s) selected: {ids_str}"
+                    _("{total} device(s) selected: {ids}").format(
+                        total=total, ids=ids_str
+                    )
                 )
                 lead = self.lead_device
                 if lead is not None:
@@ -1666,50 +1708,66 @@ class DeviceInspectorWidget(Gtk.Box):
                 if self._has_beam(d) or self._has_gobos(d)
             )
 
-            self.intensity_header_label.set_text(f"INTENSITY [{i_c}/{i_t}]")
-            self.beam_header_label.set_text(f"BEAM & OPTICS [{b_c}/{b_t}]")
-            self.gobos_header_label.set_text(f"GOBOS & EFFECTS [{g_c}/{g_t}]")
-            self.stack.child_set_property(
-                self.position_page, "title", f"POSITION [{p_c}/{p_t}]"
+            self.intensity_header_label.set_text(
+                _("INTENSITY [{c}/{t}]").format(c=i_c, t=i_t)
+            )
+            self.beam_header_label.set_text(
+                _("BEAM & OPTICS [{c}/{t}]").format(c=b_c, t=b_t)
+            )
+            self.gobos_header_label.set_text(
+                _("GOBOS & EFFECTS [{c}/{t}]").format(c=g_c, t=g_t)
             )
             self.stack.child_set_property(
-                self.color_page, "title", f"COLOR [{c_c}/{c_t}]"
+                self.position_page,
+                "title",
+                _("POSITION [{c}/{t}]").format(c=p_c, t=p_t),
             )
             self.stack.child_set_property(
-                self.beam_page, "title", f"BEAM & GOBOS [{bg_c}/{b_t}]"
+                self.color_page,
+                "title",
+                _("COLOR [{c}/{t}]").format(c=c_c, t=c_t),
+            )
+            self.stack.child_set_property(
+                self.beam_page,
+                "title",
+                _("BEAM & GOBOS [{c}/{t}]").format(c=bg_c, t=b_t),
             )
 
             self.intensity_value_label.set_text(
-                f"Dimmer: {self.format_parameter_display('intensity')}"
+                _("Dimmer: {val}").format(
+                    val=self.format_parameter_display("intensity")
+                )
             )
             pan_str = self.format_parameter_display("pan")
             tilt_str = self.format_parameter_display("tilt")
-            self.position_value_label.set_text(f"Pan: {pan_str} | Tilt: {tilt_str}")
+            self.position_value_label.set_text(
+                _("Pan: {pan} | Tilt: {tilt}").format(pan=pan_str, tilt=tilt_str)
+            )
             self.pan_encoder.set_value_text(pan_str)
             self.tilt_encoder.set_value_text(tilt_str)
             self.color_value_label.set_text(
-                f"Color: {self.format_parameter_display('color')}"
+                _("Color: {val}").format(val=self.format_parameter_display("color"))
             )
             self.zoom_value_label.set_text(
-                f"Zoom: {self.format_parameter_display('zoom')}"
+                _("Zoom: {val}").format(val=self.format_parameter_display("zoom"))
             )
             self.focus_value_label.set_text(
-                f"Focus: {self.format_parameter_display('focus')}"
+                _("Focus: {val}").format(val=self.format_parameter_display("focus"))
             )
             self.iris_value_label.set_text(
-                f"Iris: {self.format_parameter_display('iris')}"
+                _("Iris: {val}").format(val=self.format_parameter_display("iris"))
             )
             self.strobe_value_label.set_text(
-                f"Strobe: {self.format_parameter_display('strobe')}"
+                _("Strobe: {val}").format(val=self.format_parameter_display("strobe"))
             )
             self.frost_value_label.set_text(
-                f"Frost: {self.format_parameter_display('frost')}"
+                _("Frost: {val}").format(val=self.format_parameter_display("frost"))
             )
             self.gobo_value_label.set_text(
-                f"Gobo: {self.format_parameter_display('gobo')}"
+                _("Gobo: {val}").format(val=self.format_parameter_display("gobo"))
             )
             self.prism_value_label.set_text(
-                f"Prism: {self.format_parameter_display('prism')}"
+                _("Prism: {val}").format(val=self.format_parameter_display("prism"))
             )
 
             lead = self.lead_device

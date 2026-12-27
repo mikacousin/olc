@@ -7,7 +7,8 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: olc master\n"
-"POT-Creation-Date: 2020-08-25 14:23+0200\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-27 22:30+0100\n"
 "PO-Revision-Date: \n"
 "Last-Translator: \n"
 "Language-Team: \n"
@@ -15,6 +16,7 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
 "X-Generator: Poedit 3.1\n"
 "X-Poedit-Basepath: ..\n"
 "X-Poedit-SearchPath-0: data/app-menu.ui\n"
@@ -22,481 +24,4888 @@ msgstr ""
 "X-Poedit-SearchPath-2: data/AboutDialog.ui\n"
 "X-Poedit-SearchPath-3: src/application.py\n"
 
+#: data/AboutDialog.ui.in:11
 msgid "A Lighting Console."
 msgstr "Une console lumière."
 
+#: data/AboutDialog.ui.in:13
 msgid "Visit Open Lighting Console website"
 msgstr "Visiter le site web de Open Lighting Console"
 
+#: data/app-menu.ui:6 src/gtk3/fixture_library.py:221
 msgid "New"
 msgstr "Nouveau"
 
+#: data/app-menu.ui:10
 msgid "File"
 msgstr "Fichier"
 
+#: data/app-menu.ui:13 src/gtk3/application.py:377 src/gtk3/application.py:427
 msgid "Open"
 msgstr "Ouvrir"
 
+#: data/app-menu.ui:17 src/gtk3/application.py:690 src/gtk3/application.py:1035
 msgid "Save"
 msgstr "Enregistrer"
 
+#: data/app-menu.ui:21
 msgid "Save As"
 msgstr "Enregistrer sous"
 
+#: data/app-menu.ui:25
 msgid "Import"
 msgstr "Importer"
 
+#: data/app-menu.ui:29
 msgid "Export ASCII"
 msgstr "Exporter ASCII"
 
-msgid "Export"
-msgstr "Exporter"
-
+#: data/app-menu.ui:35
 msgid "Patch"
 msgstr "Patch"
 
+#: data/app-menu.ui:39 src/gtk3/application.py:900
+msgid "Fixtures"
+msgstr "Projecteurs"
+
+#: data/app-menu.ui:43
+msgid "DMX Outputs"
+msgstr "Sorties DMX"
+
+#: data/app-menu.ui:47 src/gtk3/curve.py:577
 msgid "Curves"
 msgstr "Courbes"
 
-msgid "Cues"
-msgstr "Cues"
-
+#: data/app-menu.ui:51
 msgid "Groups"
 msgstr "Groupes"
 
+#: data/app-menu.ui:55 src/gtk3/application.py:771
+msgid "Palettes"
+msgstr "Palettes"
+
+#: data/app-menu.ui:59 src/gtk3/application.py:782
+msgid "Effects"
+msgstr "Effets"
+
+#: data/app-menu.ui:63
 msgid "Sequences"
 msgstr "Séquences"
 
-msgid "Masters"
-msgstr "Masters"
+#: data/app-menu.ui:67 src/gtk3/application.py:793
+msgid "Playbacks"
+msgstr "Restitutions"
 
+#: data/app-menu.ui:71
+msgid "Faders"
+msgstr "Faders"
+
+#: data/app-menu.ui:75
 msgid "Track channels"
 msgstr "Suivi de circuits"
 
-msgid "Virtual Console"
-msgstr "Console virtuelle"
-
-msgid "Preferences"
-msgstr "Préférences"
-
-msgid "Keyboard Shortcuts"
-msgstr "Raccourcis claviers"
-
-msgid "About OLC"
-msgstr "À propos"
-
-msgid "Quit"
-msgstr "Quitter"
-
-msgctxt "shortcut window"
-msgid "General"
-msgstr "Général"
-
-msgctxt "shortcut window"
-msgid "Fullscreen"
-msgstr "Plein écran"
-
-msgctxt "shortcut window"
-msgid "About"
-msgstr "À propos"
-
-msgctxt "shortcut window"
-msgid "Open File"
-msgstr "Ouvrir"
-
-msgctxt "shortcut window"
-msgid "Save File"
-msgstr "Enregistrer"
-
-msgctxt "shortcut window"
-msgid "Save with file name"
-msgstr "Enregistrer sous"
-
-msgctxt "shortcut window"
-msgid "Patch Outputs"
-msgstr "Patch outputs"
-
-msgctxt "shortcut window"
-msgid "Patch Channels"
-msgstr "Patch circuits"
-
-msgctxt "shortcut window"
-msgid "Masters"
-msgstr "Masters"
-
-msgctxt "shortcut window"
-msgid "Edit Sequence"
-msgstr "Éditer séquences"
-
-msgctxt "shortcut window"
-msgid "Track Channels"
-msgstr "Suivi de circuits"
-
-msgctxt "shortcut window"
+#: data/app-menu.ui:79 src/gtk3/independent.py:105
 msgid "Independents"
 msgstr "Indépendants"
 
-msgctxt "shortcut window"
+#: data/app-menu.ui:83 src/gtk3/application.py:884
+msgid "Device Inspector"
+msgstr "Inspecteur de projecteurs"
+
+#: data/app-menu.ui:87 data/com.github.mikacousin.olc.metainfo.xml.in:78
 msgid "Virtual Console"
 msgstr "Console virtuelle"
 
-msgctxt "shortcut window"
+#: data/app-menu.ui:91
+msgid "Preferences"
+msgstr "Préférences"
+
+#: data/app-menu.ui:95
+msgid "Undo History"
+msgstr "Historique d'annulation"
+
+#: data/app-menu.ui:99
+msgid "Keyboard Shortcuts"
+msgstr "Raccourcis claviers"
+
+#: data/app-menu.ui:103
+msgid "About OLC"
+msgstr "À propos"
+
+#: data/app-menu.ui:107
 msgid "Quit"
 msgstr "Quitter"
 
+#: data/com.github.mikacousin.olc.desktop.in:2
+#: data/com.github.mikacousin.olc.metainfo.xml.in:7
+msgid "Open Lighting Console"
+msgstr "Open Lighting Console"
+
+#: data/com.github.mikacousin.olc.desktop.in:3
+msgid "Lighting Console"
+msgstr "Console lumière"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:8
+msgid "Control your lighting shows"
+msgstr "Contrôlez vos spectacles lumière"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:14
+msgid ""
+"Open Lighting Console is free software to control lighting for theater and "
+"live shows."
+msgstr "Open Lighting Console est un logiciel libre de contrôle d'éclairage pour le théâtre et le spectacle vivant."
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:15
+msgid "Some features:"
+msgstr "Quelques fonctionnalités :"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:17
+msgid ""
+"Multi-protocol DMX engine (Art-Net, sACN, Enttec DMX USB Pro/Mk2) and HTP "
+"DMX-In"
+msgstr "Moteur DMX multiprotocole (Art-Net, sACN, Enttec DMX USB Pro/Mk2) et entrée DMX-In HTP"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:18
+msgid ""
+"ETC Eos-style command line with Live/Blind contexts, Virtual Console, and "
+"keyboard shortcuts"
+msgstr "Ligne de commande inspirée d'ETC Eos avec contextes Live/Blind, Console virtuelle et raccourcis clavier"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:19
+msgid ""
+"Intelligent fixtures, GDTF import, Multipatch, GoboLibrary, and scientific "
+"color picker (N-LED NNLS and subtractive CMY+CTO, CIE 1931 xy, Lee/Rosco "
+"gels)"
+msgstr "Projecteurs asservis, import GDTF, Multipatch, bibliothèque de gobos et sélecteur couleur scientifique (N-LED NNLS et CMY+CTO soustractif, CIE 1931 xy, gélatines Lee/Rosco)"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:20
+msgid ""
+"Native binary ETC Eos (.esf3d/.esf2), MVR (DIN SPEC 15801), and USITT ASCII "
+"show import and export"
+msgstr "Import/export de spectacles binaires ETC Eos (.esf3d/.esf2), MVR (DIN SPEC 15801) et USITT ASCII"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:21
+msgid ""
+"Multi-sequence playback (PlaybackArbitrator), Cue Parts, Tracking, Move In "
+"Black (MIB), and per-family IFCB timings"
+msgstr "Restitution multi-séquences (PlaybackArbitrator), Cue Parts, Tracking, Move In Black (MIB) et temps par famille IFCB"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:22
+msgid ""
+"IFCB Palettes (Selective/By-Type/Universal), Presets, Parametric and Step-"
+"Based Effects with FX Masters"
+msgstr "Palettes IFCB (Sélectives/Par type/Universelles), Presets, effets paramétriques et pas à pas avec Masters FX"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:23
+msgid ""
+"Ordered Groups, configurable multi-page Faders (Solo/Swop/Lock, magnetic "
+"center detent), and Curves editor"
+msgstr "Groupes ordonnés, faders multipages configurables (Solo/Swop/Lock, cran central magnétique) et éditeur de courbes"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:24
+msgid ""
+"Decoupled 3D HDR visualizer and Vectorworks-style 2D CAD lighting plot "
+"editor (olc-viz) over 60 Hz ZeroMQ"
+msgstr "Visualiseur 3D HDR découplé et éditeur de plan de feu CAO 2D (olc-viz) synchronisés à 60 Hz via ZeroMQ"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:25
+msgid ""
+"Virtual Console with easy MIDI learn and bidirectional OSC / OSCQuery / "
+"TouchOSC templates"
+msgstr "Console virtuelle avec apprentissage MIDI simplifié et modèles OSC / OSCQuery / TouchOSC bidirectionnels"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:31
+msgid ""
+"Major release introducing the decoupled 3D HDR visualizer and 2D CAD plot "
+"editor (olc-viz), multi-sequence playback, native Cue Parts, step-based "
+"effects, binary ETC Eos and MVR importers, subtractive CMY+CTO colorimetry, "
+"and a redesigned pro Virtual Console."
+msgstr "Version majeure introduisant le visualiseur 3D HDR et l'éditeur de plan CAO 2D (olc-viz), la restitution multi-séquences, les Cue Parts natifs, les effets pas à pas, l'import binaire ETC Eos et MVR, la colorimétrie soustractive CMY+CTO et une Console virtuelle pro repensée."
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:33
+msgid ""
+"Decoupled Rust/wgpu 3D Stage Visualizer and 2D CAD Plot Editor (olc-viz) "
+"synchronized over 60 Hz ZeroMQ with shared Undo/Redo, volumetric beams, 64 "
+"shadow maps, Focus 3D, parametric rigging/decks/scenery/AV, conventional "
+"accessories, and PDF/SVG/Focus Notes export"
+msgstr "Visualiseur 3D Rust/wgpu découplé et éditeur de plan CAO 2D (olc-viz) synchronisés via ZeroMQ 60 Hz avec Undo/Redo partagé, faisceaux volumétriques, 64 shadow maps, Focus 3D, structure/scénographie/AV paramétriques, accessoires traditionnels et export PDF/SVG/Focus Notes"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:34
+msgid ""
+"Multi-sequence playback engine (PlaybackArbitrator with HTP/LTP and priority "
+"stack), Playbacks overview tab, configurable main sequence, Live/Blind edit "
+"contexts, native Eos-style Cue Parts, Block/Assert flags, and real-time IFCB "
+"crossfade countdowns"
+msgstr "Moteur de restitution multi-séquences (PlaybackArbitrator HTP/LTP et pile de priorités), onglet Restitutions, séquence principale configurable, contextes Live/Blind, Cue Parts façon Eos, drapeaux Block/Assert et décomptes IFCB en temps réel"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:35
+msgid ""
+"Native binary ETC Eos (.esf3d/.esf2) showfile importer and MVR (DIN SPEC "
+"15801) importer with smart patch merge, multipatch support, and unplaced "
+"fixture tracking"
+msgstr "Importateurs natifs ETC Eos (.esf3d/.esf2) et MVR (DIN SPEC 15801) avec fusion de patch intelligente, support multipatch et suivi des projecteurs non placés"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:36
+msgid ""
+"Step-based effects with GTK3 editor and Eos chaser conversion, decoupled FX "
+"Master buses (Speed/Rate/Size), cue-level effect overrides, multi-instance "
+"playback, and 100 Hz fast effects"
+msgstr "Effets pas à pas avec éditeur GTK3 et conversion des chasers Eos, bus Master FX découplés (Vitesse/Cadence/Amplitude), surcharges d'effets par cue, restitution multi-instances et effets rapides 100 Hz"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:37
+msgid ""
+"Subtractive CMY+CTO colorimetry, GoboLibrary with Eos/GDTF extraction and 11 "
+"procedural gobos, Selective/By-Type/Universal palette modes with Lock "
+"protection, and Multipatch (PatchPart) with atomic multi-fixture editing"
+msgstr "Colorimétrie soustractive CMY+CTO, bibliothèque de gobos avec extraction Eos/GDTF et 11 gobos procéduraux, modes de palettes Sélectif/Par type/Universel avec verrouillage, et Multipatch (PatchPart) avec édition atomique multi-projecteurs"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:38
+msgid ""
+"Redesigned Virtual Console with role-based colors, CLI mirror, colored "
+"scribble strips, magnetic center detent on faders, 3 contextual strip "
+"buttons per fader, and Solo/Swop/Inhibitive/Lock fader flags"
+msgstr "Console virtuelle repensée avec couleurs par rôle, miroir de ligne de commande, afficheurs couleur, cran central magnétique sur les faders, 3 boutons contextuels par fader et modes Solo/Swop/Inhibitif/Verrouillé"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:44
+msgid "Fix GDTF import bug."
+msgstr "Correction d'un bogue lors de l'import GDTF."
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:49
+msgid ""
+"Major feature release transforming Open Lighting Console into a multi-"
+"parameter fixture and theater console with ETC Eos-inspired workflow, "
+"scientific N-LED colorimetry, and a real-time parametric effects engine."
+msgstr "Version majeure transformant Open Lighting Console en console théâtre et multi-paramètres inspirée d'ETC Eos, avec colorimétrie N-LED scientifique et moteur d'effets paramétriques en temps réel."
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:51
+msgid ""
+"Intelligent fixtures, Fixture Library editor, GDTF (DIN SPEC 15800) import, "
+"and IFCB Device Inspector featuring 16-bit Pan/Tilt encoders and an N-LED "
+"color picker (CIE 1931 xy, Duv tint, Lee/Rosco gels with Delta E matching)"
+msgstr "Projecteurs asservis, éditeur de bibliothèque de projecteurs, import GDTF (DIN SPEC 15800) et inspecteur IFCB avec encodeurs Pan/Tilt 16 bits et sélecteur couleur N-LED (CIE 1931 xy, teinte Duv, gélatines Lee/Rosco avec correspondance Delta E)"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:52
+msgid ""
+"IFCB Palettes (IP, FP, CP, BP) and Presets (PR) with cascade references, "
+"Direct Select, collapsible Inspector, live manual red overrides, and "
+"redesigned ordered Groups with rank badges"
+msgstr "Palettes IFCB (IP, FP, CP, BP) et Presets (PR) avec références en cascade, Direct Select, inspecteur repliable, surcharges manuelles en rouge et groupes ordonnés avec badges de rang"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:53
+msgid ""
+"Real-time parametric Effects engine replacing legacy chasers, with 10 built-"
+"in templates, 1D/2D Cairo visualizer, cue tracking, and Size/Rate/Size+Rate "
+"faders"
+msgstr "Moteur d'effets paramétriques temps réel remplaçant les anciens chasers, avec 10 modèles intégrés, visualiseur Cairo 1D/2D, suivi dans les cues et faders Amplitude/Cadence"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:54
+msgid ""
+"Continuous floating-point [0.0..1.0] DMX pipeline (8/16/24-bit), Summary+ "
+"and expandable Table LiveView modes, Flexi filters, timed Sneak, Park/"
+"Unpark, Channel/Address Check, Home Preset, and multi-page Faders with Fix "
+"pinning"
+msgstr "Pipeline DMX flottant continu [0.0..1.0] (8/16/24 bits), modes de vue Circuits Résumé+ et Tableau extensible, filtres Flexi, Sneak temporisé, Park/Unpark, Channel/Address Check, Home Preset et faders multipages avec épinglage Fix"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:55
+msgid ""
+"Full-width ETC Eos-style LL(1) command line, Virtual Console with F1 "
+"shortcut overlays, modernized Curves editor, passive real-time DMX Outputs "
+"monitor, workspace persistence, and extended USITT ASCII / ETC Eos import "
+"and export"
+msgstr "Ligne de commande LL(1) pleine largeur façon ETC Eos, Console virtuelle avec affichage des raccourcis F1, éditeur de courbes modernisé, moniteur passif Sorties DMX temps réel, persistance d'espace de travail et import/export USITT ASCII / ETC Eos étendus"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:56
+msgid ""
+"Bidirectional normalized OSC with dynamic Pub/Sub subscriptions, OSCQuery/"
+"mDNS discovery, bundled TouchOSC templates, HTP DMX-In merging, and "
+"decoupled headless backends"
+msgstr "OSC normalisé bidirectionnel avec abonnements Pub/Sub dynamiques, découverte OSCQuery/mDNS, modèles TouchOSC inclus, fusion DMX-In HTP et backends découplés"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:62
+msgid ""
+"This release introduces dynamic hot-configuration of DMX universes without "
+"restarts, multi-notebook tab management with drag-and-drop, an interactive "
+"undo history tab, a massive core action refactoring for headless operation, "
+"and major CPU performance optimizations in olc-monitor."
+msgstr "Cette version introduit la configuration à chaud des univers DMX sans redémarrage, la gestion multi-onglets par glisser-déposer, un onglet d'historique d'annulation interactif, une refonte des actions cœur et des optimisations CPU majeures dans olc-monitor."
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:67
+msgid ""
+"This release introduces a major architectural overhaul centered around the "
+"new CoreEngine, brings visual upgrades to cue playback, introduces new "
+"companion utilities, and resolves key stability and hardware compatibility "
+"bugs."
+msgstr "Cette version apporte une refonte architecturale majeure autour du nouveau CoreEngine, des améliorations visuelles pour la restitution des cues, de nouveaux utilitaires compagnons et des corrections de stabilité et de compatibilité matérielle."
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:74
+msgid "Main Window"
+msgstr "Fenêtre principale"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:82
+msgid "olc-viz 3D Stage Visualizer"
+msgstr "Visualiseur de scène 3D olc-viz"
+
+#: data/com.github.mikacousin.olc.metainfo.xml.in:86
+msgid "olc-viz 2D CAD Lighting Plot"
+msgstr "Plan de feu CAO 2D olc-viz"
+
+#: data/help-overlay.ui:9
+msgctxt "shortcut window"
+msgid "Application"
+msgstr "Application"
+
+#: data/help-overlay.ui:14
+msgctxt "shortcut window"
+msgid "General & File"
+msgstr "Général et fichiers"
+
+#: data/help-overlay.ui:19
+msgctxt "shortcut window"
+msgid "Open"
+msgstr "Ouvrir"
+
+#: data/help-overlay.ui:26
+msgctxt "shortcut window"
+msgid "Save"
+msgstr "Enregistrer"
+
+#: data/help-overlay.ui:33
+msgctxt "shortcut window"
+msgid "Save As"
+msgstr "Enregistrer sous"
+
+#: data/help-overlay.ui:40
+msgctxt "shortcut window"
+msgid "Import File"
+msgstr "Importer un fichier"
+
+#: data/help-overlay.ui:47
+msgctxt "shortcut window"
+msgid "Undo"
+msgstr "Annuler"
+
+#: data/help-overlay.ui:54
+msgctxt "shortcut window"
+msgid "Redo"
+msgstr "Rétablir"
+
+#: data/help-overlay.ui:61
+msgctxt "shortcut window"
+msgid "Redo (alt)"
+msgstr "Rétablir (alt.)"
+
+#: data/help-overlay.ui:68
 msgctxt "shortcut window"
 msgid "Close Tab"
 msgstr "Fermer onglet"
 
+#: data/help-overlay.ui:75
 msgctxt "shortcut window"
-msgid "Clear"
-msgstr "Effacer saisie"
+msgid "Fullscreen"
+msgstr "Plein écran"
 
+#: data/help-overlay.ui:82
 msgctxt "shortcut window"
-msgid "Move"
-msgstr "Déplacement"
+msgid "About"
+msgstr "À propos"
 
+#: data/help-overlay.ui:89
 msgctxt "shortcut window"
-msgid "Right"
-msgstr "Droite"
+msgid "Quit"
+msgstr "Quitter"
 
+#: data/help-overlay.ui:97
 msgctxt "shortcut window"
-msgid "Left"
-msgstr "Gauche"
+msgid "Tabs & Windows"
+msgstr "Onglets et fenêtres"
 
+#: data/help-overlay.ui:102
 msgctxt "shortcut window"
-msgid "Up"
-msgstr "Haut"
+msgid "Patch"
+msgstr "Patch"
 
+#: data/help-overlay.ui:109
 msgctxt "shortcut window"
-msgid "Down"
-msgstr "Bas"
+msgid "Fixtures Library"
+msgstr "Bibliothèque de projecteurs"
 
+#: data/help-overlay.ui:116
 msgctxt "shortcut window"
-msgid "Select Channels"
-msgstr "Sélection des circuits"
+msgid "DMX Outputs"
+msgstr "Sorties DMX"
 
+#: data/help-overlay.ui:123
 msgctxt "shortcut window"
-msgid "Select channel number"
-msgstr "Sélection du numéro de circuit"
+msgid "Groups"
+msgstr "Groupes"
 
+#: data/help-overlay.ui:130
 msgctxt "shortcut window"
-msgid "Add channel number"
-msgstr "Ajoute le numéro de circuit"
+msgid "Palettes"
+msgstr "Palettes"
 
+#: data/help-overlay.ui:137
 msgctxt "shortcut window"
-msgid "Remove channel number"
-msgstr "Retire le numéro de circuit"
+msgid "Effects"
+msgstr "Effets"
 
+#: data/help-overlay.ui:144
 msgctxt "shortcut window"
-msgid "Thru channel number"
-msgstr "Thru"
+msgid "Edit Sequence"
+msgstr "Éditer séquences"
 
+#: data/help-overlay.ui:151
 msgctxt "shortcut window"
-msgid "All channels"
-msgstr "Tous les circuits"
+msgid "Track Channels"
+msgstr "Suivi de circuits"
 
+#: data/help-overlay.ui:158
 msgctxt "shortcut window"
-msgid "Levels"
-msgstr "Niveaux"
+msgid "Faders"
+msgstr "Faders"
 
+#: data/help-overlay.ui:165
 msgctxt "shortcut window"
-msgid "@ level"
-msgstr "@ niveau"
+msgid "Independents"
+msgstr "Indépendants"
 
+#: data/help-overlay.ui:172
+msgctxt "shortcut window"
+msgid "Device Inspector"
+msgstr "Inspecteur de projecteurs"
+
+#: data/help-overlay.ui:179
+msgctxt "shortcut window"
+msgid "Virtual Console"
+msgstr "Console virtuelle"
+
+#: data/help-overlay.ui:186
+msgctxt "shortcut window"
+msgid "Virtual Console: Show Shortcuts Overlay (hold)"
+msgstr "Console virtuelle : afficher les raccourcis (maintenir)"
+
+#: data/help-overlay.ui:193
+msgctxt "shortcut window"
+msgid "Undo History"
+msgstr "Historique d'annulation"
+
+#: data/help-overlay.ui:201
+msgctxt "shortcut window"
+msgid "Navigation & Command Line"
+msgstr "Navigation et ligne de commande"
+
+#: data/help-overlay.ui:206
+msgctxt "shortcut window"
+msgid "Execute command"
+msgstr "Exécuter la commande"
+
+#: data/help-overlay.ui:213
+msgctxt "shortcut window"
+msgid "Autocomplete / Switch Focus"
+msgstr "Autocomplétion / Changer le focus"
+
+#: data/help-overlay.ui:220
+msgctxt "shortcut window"
+msgid "Move Tab to other pane"
+msgstr "Déplacer l'onglet vers l'autre panneau"
+
+#: data/help-overlay.ui:227
+msgctxt "shortcut window"
+msgid "Delete last token / character"
+msgstr "Supprimer le dernier élément / caractère"
+
+#: data/help-overlay.ui:234
+msgctxt "shortcut window"
+msgid "Clear command & selection"
+msgstr "Effacer la commande et la sélection"
+
+#: data/help-overlay.ui:241
+msgctxt "shortcut window"
+msgid "Next Channel / Move Right"
+msgstr "Circuit suivant / Déplacer à droite"
+
+#: data/help-overlay.ui:248
+msgctxt "shortcut window"
+msgid "Previous Channel / Move Left"
+msgstr "Circuit précédent / Déplacer à gauche"
+
+#: data/help-overlay.ui:255
+msgctxt "shortcut window"
+msgid "Next Channel / Curve Point"
+msgstr "Circuit suivant / Point de courbe"
+
+#: data/help-overlay.ui:262
+msgctxt "shortcut window"
+msgid "Previous Channel / Curve Point"
+msgstr "Circuit précédent / Point de courbe"
+
+#: data/help-overlay.ui:269
+msgctxt "shortcut window"
+msgid "History Prev / Move Up"
+msgstr "Historique préc. / Monter"
+
+#: data/help-overlay.ui:276
+msgctxt "shortcut window"
+msgid "History Next / Move Down"
+msgstr "Historique suiv. / Descendre"
+
+#: data/help-overlay.ui:283
+msgctxt "shortcut window"
+msgid "Command Line History Prev"
+msgstr "Historique ligne de commande préc."
+
+#: data/help-overlay.ui:290
+msgctxt "shortcut window"
+msgid "Command Line History Next"
+msgstr "Historique ligne de commande suiv."
+
+#: data/help-overlay.ui:298
+msgctxt "shortcut window"
+msgid "Channels & Levels"
+msgstr "Circuits et niveaux"
+
+#: data/help-overlay.ui:303
+msgctxt "shortcut window"
+msgid "Toggle Blackout (DBO)"
+msgstr "Basculer le Blackout (DBO)"
+
+#: data/help-overlay.ui:310
+msgctxt "shortcut window"
+msgid ""
+"Cycle Flexi View Mode (All / Patched / Active / Devices / Selected / Manual)"
+msgstr "Parcourir le mode Flexi (Tous / Patchés / Actifs / Projecteurs / Sélectionnés / Manuels)"
+
+#: data/help-overlay.ui:317
+msgctxt "shortcut window"
+msgid "Cycle Channels Format (Compact / Summary+ / Table)"
+msgstr "Parcourir le format d'affichage (Compact / Résumé+ / Tableau)"
+
+#: data/help-overlay.ui:324
+msgctxt "shortcut window"
+msgid "Toggle Data / Readout (Values vs Palette Refs)"
+msgstr "Basculer l'affichage (Valeurs / Références de palettes)"
+
+#: data/help-overlay.ui:331
+msgctxt "shortcut window"
+msgid "Toggle Fixture Labels"
+msgstr "Afficher/masquer les étiquettes des projecteurs"
+
+#: data/help-overlay.ui:338
+msgctxt "shortcut window"
+msgid "All active channels"
+msgstr "Tous les circuits actifs"
+
+#: data/help-overlay.ui:345
 msgctxt "shortcut window"
 msgid "Level + %"
 msgstr "Niveau + %"
 
+#: data/help-overlay.ui:352
 msgctxt "shortcut window"
 msgid "Level - %"
 msgstr "Niveau - %"
 
+#: data/help-overlay.ui:360
 msgctxt "shortcut window"
-msgid "Time"
-msgstr "Temps"
+msgid "Sequence, Playback & Edition"
+msgstr "Séquence, restitution et édition"
 
-msgctxt "shortcut window"
-msgid "Time In"
-msgstr "Temps de monté"
-
-msgctxt "shortcut window"
-msgid "Time Out"
-msgstr "Temps de descente"
-
-msgctxt "shortcut window"
-msgid "Delay"
-msgstr "Délai"
-
-msgctxt "shortcut window"
-msgid "Delay In"
-msgstr "Délai de monté"
-
-msgctxt "shortcut window"
-msgid "Delay Out"
-msgstr "Délai de descente"
-
-msgctxt "shortcut window"
-msgid "Wait"
-msgstr "Wait"
-
-msgctxt "shortcut window"
-msgid "Sequence"
-msgstr "Séquence"
-
+#: data/help-overlay.ui:365
 msgctxt "shortcut window"
 msgid "Go"
 msgstr "Go"
 
+#: data/help-overlay.ui:372
 msgctxt "shortcut window"
-msgid "Next Cue"
-msgstr "Aller à la cue suivante"
+msgid "Go (everywhere)"
+msgstr "Go (partout)"
 
+#: data/help-overlay.ui:379
 msgctxt "shortcut window"
-msgid "Prev Cue"
-msgstr "Aller à la cue précédente"
+msgid "GoBack"
+msgstr "GoBack"
 
+#: data/help-overlay.ui:386
 msgctxt "shortcut window"
-msgid "Goto Cue"
-msgstr "Aller à la cue"
+msgid "Toggle Pause"
+msgstr "Basculer Pause"
 
+#: data/help-overlay.ui:393
 msgctxt "shortcut window"
-msgid "Cue"
-msgstr "Cue"
+msgid "Next Step / Cue / Group"
+msgstr "Pas / Cue / Groupe suivant"
 
+#: data/help-overlay.ui:400
 msgctxt "shortcut window"
-msgid "Update cue"
-msgstr "Mettre à jour la cue"
+msgid "Prev Step / Cue / Group"
+msgstr "Pas / Cue / Groupe précédent"
 
+#: data/help-overlay.ui:407
 msgctxt "shortcut window"
-msgid "Record cue"
-msgstr "Enregistrer cue"
+msgid "Rename Step / Cue / Group"
+msgstr "Renommer Pas / Cue / Groupe"
 
-msgid "Cancel"
-msgstr "Annuler"
+#: data/help-overlay.ui:414
+msgctxt "shortcut window"
+msgid "Insert Cue / Channel Time"
+msgstr "Insérer une Cue / Temps par circuit"
 
-msgid "MIDI Controllers"
-msgstr "Contrôleurs MIDI"
+#: data/help-overlay.ui:421
+msgctxt "shortcut window"
+msgid "Delete Step / Cue / Curve Point"
+msgstr "Supprimer Pas / Cue / Point de courbe"
 
-msgid "MIDI Port"
-msgstr "Port MIDI"
+#: data/help-overlay.ui:432
+msgctxt "shortcut window"
+msgid "Command Line & Console"
+msgstr "Ligne de commande et console"
 
-msgid "Active"
-msgstr "Actif"
+#: data/help-overlay.ui:437
+msgctxt "shortcut window"
+msgid "Syntax: Targets & Selection"
+msgstr "Syntaxe : Cibles et sélection"
 
-msgid "Rotary encoder Mode"
-msgstr "Mode des rotatifs"
+#: data/help-overlay.ui:442
+msgctxt "shortcut window"
+msgid "CHANNEL"
+msgstr "CHANNEL"
 
-msgid "Save file ?"
-msgstr "Enregistrer le fichier ?"
+#: data/help-overlay.ui:449
+msgctxt "shortcut window"
+msgid "CUE"
+msgstr "CUE"
 
-msgid "Don't Save"
-msgstr "Ne pas enregistrer"
+#: data/help-overlay.ui:456
+msgctxt "shortcut window"
+msgid "GROUP"
+msgstr "GROUP"
 
-msgid "Save changes before closing ?"
-msgstr "Enregistrer les modifications avant la fermeture ?"
+#: data/help-overlay.ui:463
+msgctxt "shortcut window"
+msgid "SEQ"
+msgstr "SEQ"
 
-msgid "Your changes will be lost if you don't save them."
-msgstr "Vos modifications seront perdues si vous ne les enregistrez pas."
+#: data/help-overlay.ui:470
+msgctxt "shortcut window"
+msgid "THRU"
+msgstr "THRU"
 
-msgid "Linear"
-msgstr "Linéaire"
+#: data/help-overlay.ui:477
+msgctxt "shortcut window"
+msgid "ALL"
+msgstr "ALL"
 
-msgid "Square root"
-msgstr "Racine carrée"
+#: data/help-overlay.ui:484
+msgctxt "shortcut window"
+msgid "EVEN"
+msgstr "EVEN"
 
-msgid "Limit"
-msgstr "Limite à"
+#: data/help-overlay.ui:491
+msgctxt "shortcut window"
+msgid "ODD"
+msgstr "ODD"
 
-msgid "Segment"
-msgstr "Segments"
+#: data/help-overlay.ui:499
+msgctxt "shortcut window"
+msgid "Syntax: Levels & Attributes"
+msgstr "Syntaxe : Niveaux et attributs"
 
-msgid "Interpolate"
-msgstr "Interpolation"
+#: data/help-overlay.ui:504
+msgctxt "shortcut window"
+msgid "AT"
+msgstr "AT"
 
-msgid "Full at 1%"
-msgstr "Full à 1%"
+#: data/help-overlay.ui:511
+msgctxt "shortcut window"
+msgid "FULL"
+msgstr "FULL"
 
-msgid "IES Square"
-msgstr "Carré IES"
+#: data/help-overlay.ui:518
+msgctxt "shortcut window"
+msgid "OUT"
+msgstr "OUT"
 
-msgid "Slow Bottom"
-msgstr "Bas lent"
+#: data/help-overlay.ui:525
+msgctxt "shortcut window"
+msgid "SNEAK"
+msgstr "SNEAK"
 
-msgid "Fast Bottom"
-msgstr "Bas rapide"
+#: data/help-overlay.ui:532
+msgctxt "shortcut window"
+msgid "PATCH / UNPATCH"
+msgstr "PATCH / UNPATCH"
 
-msgid "Fast Top"
-msgstr "Haut rapide"
+#: data/help-overlay.ui:539 data/help-overlay.ui:761
+msgctxt "shortcut window"
+msgid "HOME"
+msgstr "HOME"
 
-msgid "Select curve"
-msgstr "Sélectionner une courbe"
+#: data/help-overlay.ui:546 data/help-overlay.ui:768
+msgctxt "shortcut window"
+msgid "LOCATE"
+msgstr "LOCATE"
 
-msgid "Remove curve"
-msgstr "Supprimer la courbe"
+#: data/help-overlay.ui:554
+msgctxt "shortcut window"
+msgid "Syntax: Actions & Timing"
+msgstr "Syntaxe : Actions et temps"
 
-msgid "New Limit curve"                                                                    
-msgstr "Nouvelle courbe Limite" 
+#: data/help-overlay.ui:559
+msgctxt "shortcut window"
+msgid "RECORD"
+msgstr "RECORD"
 
-msgid "New Segments curve"                                                                    
-msgstr "Nouvelle courbe Segments" 
+#: data/help-overlay.ui:566
+msgctxt "shortcut window"
+msgid "UPDATE"
+msgstr "UPDATE"
 
-msgid "New Interpolate curve"                                                                    
-msgstr "Nouvelle courbe Interplation" 
+#: data/help-overlay.ui:573
+msgctxt "shortcut window"
+msgid "DELETE"
+msgstr "DELETE"
 
+#: data/help-overlay.ui:580
+msgctxt "shortcut window"
+msgid "BLOCK"
+msgstr "BLOCK"
+
+#: data/help-overlay.ui:587
+msgctxt "shortcut window"
+msgid "TIME"
+msgstr "TIME"
+
+#: data/help-overlay.ui:594
+msgctxt "shortcut window"
+msgid "DELAY"
+msgstr "DELAY"
+
+#: data/help-overlay.ui:601
+msgctxt "shortcut window"
+msgid "LABEL"
+msgstr "LABEL"
+
+#: data/help-overlay.ui:608
+msgctxt "shortcut window"
+msgid "ASSERT"
+msgstr "ASSERT"
+
+#: data/help-overlay.ui:615
+msgctxt "shortcut window"
+msgid "RELEASE"
+msgstr "RELEASE"
+
+#: data/help-overlay.ui:622
+msgctxt "shortcut window"
+msgid "STOP"
+msgstr "STOP"
+
+#: data/help-overlay.ui:630
+msgctxt "shortcut window"
+msgid "Shift & Alt Combined Syntax"
+msgstr "Syntaxe combinée Maj et Alt"
+
+#: data/help-overlay.ui:635
+msgctxt "shortcut window"
+msgid "ADDRESS"
+msgstr "ADDRESS"
+
+#: data/help-overlay.ui:642
+msgctxt "shortcut window"
+msgid "PARK"
+msgstr "PARK"
+
+#: data/help-overlay.ui:649
+msgctxt "shortcut window"
+msgid "CHECK"
+msgstr "CHECK"
+
+#: data/help-overlay.ui:656
+msgctxt "shortcut window"
+msgid "UNPARK"
+msgstr "UNPARK"
+
+#: data/help-overlay.ui:663
+msgctxt "shortcut window"
+msgid "POSITION"
+msgstr "POSITION"
+
+#: data/help-overlay.ui:670
+msgctxt "shortcut window"
+msgid "UNBLOCK"
+msgstr "UNBLOCK"
+
+#: data/help-overlay.ui:677
+msgctxt "shortcut window"
+msgid "COLOR"
+msgstr "COLOR"
+
+#: data/help-overlay.ui:684
+msgctxt "shortcut window"
+msgid "BEAM"
+msgstr "BEAM"
+
+#: data/help-overlay.ui:691
+msgctxt "shortcut window"
+msgid "INTENSITY"
+msgstr "INTENSITY"
+
+#: data/help-overlay.ui:698
+msgctxt "shortcut window"
+msgid "FOCUS"
+msgstr "FOCUS"
+
+#: data/help-overlay.ui:705
+msgctxt "shortcut window"
+msgid "PALETTE"
+msgstr "PALETTE"
+
+#: data/help-overlay.ui:712
+msgctxt "shortcut window"
+msgid "PRESET"
+msgstr "PRESET"
+
+#: data/help-overlay.ui:719
+msgctxt "shortcut window"
+msgid "EFFECT"
+msgstr "EFFECT"
+
+#: data/help-overlay.ui:726
+msgctxt "shortcut window"
+msgid "GOTO CUE"
+msgstr "GOTO CUE"
+
+#: data/help-overlay.ui:733
+msgctxt "shortcut window"
+msgid "RECORD CUE"
+msgstr "RECORD CUE"
+
+#: data/help-overlay.ui:740
+msgctxt "shortcut window"
+msgid "UPDATE CUE"
+msgstr "UPDATE CUE"
+
+#: data/help-overlay.ui:747
+msgctxt "shortcut window"
+msgid "AT FULL"
+msgstr "AT FULL"
+
+#: data/help-overlay.ui:754
+msgctxt "shortcut window"
+msgid "AT OUT"
+msgstr "AT OUT"
+
+#: data/help-overlay.ui:775
+msgctxt "shortcut window"
+msgid "Clear command & deselect"
+msgstr "Effacer la commande et désélectionner"
+
+#: data/help-overlay.ui:783
+msgctxt "shortcut window"
+msgid "Virtual Console & Stream Deck"
+msgstr "Console virtuelle et Stream Deck"
+
+#: data/help-overlay.ui:788
+msgctxt "shortcut window"
+msgid "Show Shortcuts Overlay on buttons (hold)"
+msgstr "Afficher les raccourcis sur les boutons (maintenir)"
+
+#: data/help-overlay.ui:795
+msgctxt "shortcut window"
+msgid "Close Virtual Console window"
+msgstr "Fermer la fenêtre Console virtuelle"
+
+#: data/help-overlay.ui:802
+msgctxt "shortcut window"
+msgid "Stream Deck / POS syntax layer (<ctrl><alt>[key])"
+msgstr "Couche syntaxe Stream Deck / POS (<ctrl><alt>[touche])"
+
+#: data/help-overlay.ui:809
+msgctxt "shortcut window"
+msgid "POS syntax bypassing OS collisions (<shift><ctrl><alt>[key])"
+msgstr "Syntaxe POS évitant les conflits système (<shift><ctrl><alt>[touche])"
+
+#: data/settings.ui:23
 msgid "Percentage"
 msgstr "Pourcentage"
 
+#: data/settings.ui:51
 msgid "+% and -% value"
 msgstr "Valeur de +% et -%"
 
+#: data/settings.ui:80
 msgid "Default transfer time"
 msgstr "Temps de transfert par défaut"
 
+#: data/settings.ui:110
 msgid "Default Go Back time"
 msgstr "Temps de Go Back par défaut"
 
+#: data/settings.ui:140
+msgid "Default Sneak time"
+msgstr "Temps de Sneak par défaut"
+
+#: data/settings.ui:170
+msgid "Default Channel Check level (%)"
+msgstr "Niveau par défaut du Channel Check (%)"
+
+#: data/settings.ui:200
 msgid "Home Preset (0 = None)"
 msgstr "Preset Home (0 = Aucun)"
 
-msgid "Set Home Preset"
-msgstr "Définir le Preset Home"
-
-msgid "None"
-msgstr "Aucun"
-
+#: data/settings.ui:231
 msgid "Number of fader pages"
 msgstr "Nombre de pages de faders"
 
-msgid "Set fader pages"
-msgstr "Définir le nombre de pages de faders"
-
-msgid "Reduce Fader Pages?"
-msgstr "Réduire le nombre de pages de faders ?"
-
-msgid "{count} configured fader(s) on page(s) {pages} will be lost if you reduce the number of pages to {target}. Do you want to continue?"
-msgstr "{count} fader(s) configuré(s) sur la/les page(s) {pages} seront perdus si vous réduisez le nombre de pages à {target}. Voulez-vous continuer ?"
-
-msgid "Page -"
-msgstr "Page -"
-
-msgid "Page +"
-msgstr "Page +"
-
+#: data/settings.ui:261
 msgid "Skip empty fader pages"
 msgstr "Sauter les pages de faders vides"
 
-msgid "Toggle skip empty fader pages"
-msgstr "Basculer le saut des pages de faders vides"
+#: data/settings.ui:289
+msgid "Desktop notifications"
+msgstr "Notifications du bureau"
 
-msgid "Fix"
-msgstr "Fixer"
+#: data/settings.ui:316
+msgid "General"
+msgstr "Général"
 
-msgid "Fix fader"
-msgstr "Fixer le fader"
+#: data/settings.ui:337
+msgid "Enable OSC service"
+msgstr "Activer le service OSC"
 
-msgid "Fix this fader across all pages"
-msgstr "Fixer ce fader sur toutes les pages"
+#: data/settings.ui:364
+msgid "Server listening port (Inputs)"
+msgstr "Port d'écoute du serveur (Entrées)"
 
-msgid "Fixed on Page {page}"
-msgstr "Fixé sur la page {page}"
-
-msgid "Fixed"
-msgstr "Fixé"
-
-msgid "Unfixed"
-msgstr "Défixé"
-
-msgid "Appearance"
-msgstr "Apparance"
-
+#: data/settings.ui:393
 msgid "Local IP address"
 msgstr "Adresse IP locale"
 
-msgid "Server port"
-msgstr "Port du serveur"
+#: data/settings.ui:406
+msgid "0.0.0.0"
+msgstr "0.0.0.0"
 
-msgid "Client port"
-msgstr "Port du client"
+#: data/settings.ui:419
+msgid "Enable static client (Fallback)"
+msgstr "Activer le client statique (Secours)"
 
-msgid "Client IP address"
-msgstr "Adresse IP du client"
+#: data/settings.ui:446
+msgid "Default client IP (Fallback)"
+msgstr "IP client par défaut (Secours)"
 
-msgid "Error"
-msgstr "Erreur"
+#: data/settings.ui:473
+msgid "Default client port"
+msgstr "Port client par défaut"
 
+#: data/settings.ui:506
+msgid "OSC"
+msgstr "OSC"
+
+#: data/settings.ui:534
+msgid "MIDI Controllers"
+msgstr "Contrôleurs MIDI"
+
+#: data/settings.ui:562
+msgid "MIDI"
+msgstr "MIDI"
+
+#: data/settings.ui:582
+msgid "Devices"
+msgstr "Projecteurs"
+
+#: data/settings.ui:601
+msgid "Art-Net"
+msgstr "Art-Net"
+
+#: src/actions/channel.py:133 src/core/action.py:40
+msgid "Set channel level"
+msgstr "Régler le niveau du circuit"
+
+#: src/actions/channel.py:213 src/actions/channel.py:634
+#: src/actions/channel.py:639 src/actions/dmx.py:265 src/actions/dmx.py:268
+msgid "Released"
+msgstr "Relâché"
+
+#: src/actions/channel.py:271 src/core/action.py:34
+msgid "Select channels"
+msgstr "Sélectionner des circuits"
+
+#: src/actions/channel.py:504 src/core/action.py:41
+msgid "Set level"
+msgstr "Régler le niveau"
+
+#: src/actions/channel.py:560 src/core/action.py:29
+msgid "Increase level (+%)"
+msgstr "Augmenter le niveau (+%)"
+
+#: src/actions/channel.py:574 src/core/action.py:28
+msgid "Decrease level (-%)"
+msgstr "Diminuer le niveau (-%)"
+
+#: src/actions/channel.py:591 src/core/action.py:42
+msgid "Set channels level"
+msgstr "Régler le niveau des circuits"
+
+#: src/actions/channel.py:639 src/actions/channel.py:640
+#: src/actions/channel.py:641
+msgid "channels"
+msgstr "circuits"
+
+#: src/actions/dmx.py:224 src/core/action.py:71
+msgid "Test DMX output"
+msgstr "Tester la sortie DMX"
+
+#: src/actions/dmx.py:268 src/actions/dmx.py:269
+msgid "outputs"
+msgstr "sorties"
+
+#: src/actions/fader.py:579 src/core/action.py:75
+msgid "Set fader pages"
+msgstr "Définir le nombre de pages de faders"
+
+#: src/actions/fader.py:659 src/core/action.py:76
+msgid "Toggle skip empty fader pages"
+msgstr "Basculer le saut des pages de faders vides"
+
+#: src/actions/fader.py:674
+msgid "Enabled"
+msgstr "Activé"
+
+#: src/actions/fader.py:674
+msgid "Disabled"
+msgstr "Désactivé"
+
+#: src/actions/fader.py:715 src/core/action.py:74
+msgid "Fix fader"
+msgstr "Fixer le fader"
+
+#: src/actions/fader.py:735
+msgid "Fixed"
+msgstr "Fixé"
+
+#: src/actions/fader.py:735
+msgid "Unfixed"
+msgstr "Défixé"
+
+#: src/actions/gui.py:30
+msgid "Change zoom"
+msgstr "Modifier le zoom"
+
+#: src/actions/gui.py:69
+msgid "Open tab"
+msgstr "Ouvrir l'onglet"
+
+#: src/actions/gui.py:144
+msgid "Close tab"
+msgstr "Fermer l'onglet"
+
+#: src/actions/gui.py:242
+msgid "Move tab"
+msgstr "Déplacer l'onglet"
+
+#: src/actions/gui.py:422
+msgid "Change theme"
+msgstr "Changer le thème"
+
+#: src/actions/gui.py:462
+msgid "Toggle percent display"
+msgstr "Basculer l'affichage en pourcentage"
+
+#: src/actions/gui.py:521 src/core/action.py:85
+msgid "Toggle notifications"
+msgstr "Activer/désactiver les notifications"
+
+#: src/actions/gui.py:578
+msgid "Set default fade time"
+msgstr "Définir le temps de fondu par défaut"
+
+#: src/actions/patch.py:34
+msgid "Patch DMX outputs"
+msgstr "Patcher les sorties DMX"
+
+#: src/actions/patch.py:107
+msgid "Clear all patch"
+msgstr "Effacer tout le patch"
+
+#: src/actions/patch.py:148
+msgid "Set 1:1 patch"
+msgstr "Appliquer un patch 1:1"
+
+#: src/actions/patch.py:189
+msgid "Set device curve"
+msgstr "Définir la courbe du projecteur"
+
+#: src/actions/patch.py:244
+msgid "Set device gel"
+msgstr "Définir la gélatine du projecteur"
+
+#: src/actions/patch.py:307
+msgid "Patch device"
+msgstr "Patcher un projecteur"
+
+#: src/actions/patch.py:400
+msgid "Unpatch device"
+msgstr "Dépatcher un projecteur"
+
+#: src/actions/patch.py:440
+msgid "Exchange fixture"
+msgstr "Échanger le projecteur"
+
+#: src/actions/patch.py:513
+msgid "Unpatch selection"
+msgstr "Dépatcher la sélection"
+
+#: src/actions/patch.py:591
+msgid "Rename patched device"
+msgstr "Renommer le projecteur patché"
+
+#: src/actions/patch.py:640
+msgid "Move DMX address"
+msgstr "Déplacer l'adresse DMX"
+
+#: src/actions/patch.py:791
+msgid "Edit device notes"
+msgstr "Éditer les notes du projecteur"
+
+#: src/actions/patch.py:838
+msgid "Set Pan/Tilt patch options"
+msgstr "Régler les options Pan/Tilt du patch"
+
+#: src/actions/patch.py:953
+msgid "Patch devices"
+msgstr "Patcher des projecteurs"
+
+#: src/actions/patch.py:1105
+msgid "Add Patch Part"
+msgstr "Ajouter une partie de patch"
+
+#: src/actions/patch.py:1197
+msgid "Remove Patch Part"
+msgstr "Supprimer une partie de patch"
+
+#: src/actions/patch.py:1251
+msgid "Update Patch Part"
+msgstr "Mettre à jour la partie de patch"
+
+#: src/actions/show.py:879 src/core/action.py:125
+msgid "Set Home Preset"
+msgstr "Définir le Preset Home"
+
+#: src/actions/show.py:898 src/gtk3/device_inspector.py:193
+#: src/gtk3/device_inspector.py:1681 src/gtk3/effects.py:884
+#: src/gtk3/effects.py:902 src/gtk3/effects.py:911 src/gtk3/sequence.py:1533
+msgid "None"
+msgstr "Aucun"
+
+#: src/core/action.py:26
+msgid "Park DMX address"
+msgstr "Parquer l'adresse DMX"
+
+#: src/core/action.py:27
+msgid "Unpark DMX address"
+msgstr "Déparquer l'adresse DMX"
+
+#: src/core/action.py:30
+msgid "Park channel"
+msgstr "Parquer le circuit"
+
+#: src/core/action.py:31 src/core/selection.py:187
+msgid "Select active channel"
+msgstr "Sélectionner un circuit actif"
+
+#: src/core/action.py:32 src/core/selection.py:226
+msgid "Add channels to selection"
+msgstr "Ajouter des circuits à la sélection"
+
+#: src/core/action.py:33 src/core/selection.py:356
+msgid "Select all channels"
+msgstr "Sélectionner tous les circuits"
+
+#: src/core/action.py:35
+msgid "Select next channel"
+msgstr "Sélectionner le circuit suivant"
+
+#: src/core/action.py:36 src/core/selection.py:373
+msgid "Clear channel selection"
+msgstr "Effacer la sélection de circuits"
+
+#: src/core/action.py:37
+msgid "Select previous channel"
+msgstr "Sélectionner le circuit précédent"
+
+#: src/core/action.py:38 src/core/selection.py:268
+msgid "Remove channels from selection"
+msgstr "Retirer des circuits de la sélection"
+
+#: src/core/action.py:39 src/core/selection.py:310
+msgid "Select channel range"
+msgstr "Sélectionner une plage de circuits"
+
+#: src/core/action.py:43
+msgid "Unpark channel"
+msgstr "Déparquer le circuit"
+
+#: src/core/action.py:44
+msgid "Adjust channel level"
+msgstr "Ajuster le niveau du circuit"
+
+#: src/core/action.py:45
+msgid "Copy cue"
+msgstr "Copier la cue"
+
+#: src/core/action.py:46
+msgid "Delete cue"
+msgstr "Supprimer la cue"
+
+#: src/core/action.py:47
+msgid "Insert cue"
+msgstr "Insérer une cue"
+
+#: src/core/action.py:48
+msgid "Rename cue"
+msgstr "Renommer la cue"
+
+#: src/core/action.py:49
+msgid "Select cue"
+msgstr "Sélectionner une cue"
+
+#: src/core/action.py:50
+msgid "Toggle cue assert"
+msgstr "Basculer le drapeau Assert de la cue"
+
+#: src/core/action.py:51
+msgid "Toggle cue block"
+msgstr "Basculer le blocage de la cue"
+
+#: src/core/action.py:52
+msgid "Toggle cue intensity block"
+msgstr "Basculer le blocage d'intensité de la cue"
+
+#: src/core/action.py:53
+msgid "Edit cue notes"
+msgstr "Éditer les notes de la cue"
+
+#: src/core/action.py:54
+msgid "Edit cue channel level"
+msgstr "Éditer le niveau du circuit dans la cue"
+
+#: src/core/action.py:55
+msgid "Edit cue channels"
+msgstr "Éditer les circuits de la cue"
+
+#: src/core/action.py:56
+msgid "Update cue"
+msgstr "Mettre à jour la cue"
+
+#: src/core/action.py:57
+msgid "Delete curve"
+msgstr "Supprimer la courbe"
+
+#: src/core/action.py:58
+msgid "Create curve"
+msgstr "Créer une courbe"
+
+#: src/core/action.py:59
+msgid "Rename curve"
+msgstr "Renommer la courbe"
+
+#: src/core/action.py:60
+msgid "Set curve limit"
+msgstr "Définir la limite de la courbe"
+
+#: src/core/action.py:61
+msgid "Edit curve points"
+msgstr "Éditer les points de la courbe"
+
+#: src/core/action.py:62
+msgid "Adjust Pan/Tilt"
+msgstr "Ajuster Pan/Tilt"
+
+#: src/core/action.py:63
+msgid "Adjust fixture parameter"
+msgstr "Ajuster un paramètre du projecteur"
+
+#: src/core/action.py:64
+msgid "Home fixture"
+msgstr "Remettre à Home le projecteur"
+
+#: src/core/action.py:65
+msgid "Locate fixture"
+msgstr "Localiser le projecteur"
+
+#: src/core/action.py:66
+msgid "Set fixture color"
+msgstr "Régler la couleur du projecteur"
+
+#: src/core/action.py:67
+msgid "Set Pan/Tilt"
+msgstr "Régler Pan/Tilt"
+
+#: src/core/action.py:68
+msgid "Set fixture parameter"
+msgstr "Régler un paramètre du projecteur"
+
+#: src/core/action.py:69
+msgid "Toggle blackout all"
+msgstr "Basculer le blackout général"
+
+#: src/core/action.py:70
+msgid "Clear user DMX outputs"
+msgstr "Effacer les sorties DMX utilisateur"
+
+#: src/core/action.py:72
+msgid "Assign fader"
+msgstr "Assigner le fader"
+
+#: src/core/action.py:73
+msgid "Clear fader"
+msgstr "Effacer le fader"
+
+#: src/core/action.py:77
+msgid "Delete fixture profile"
+msgstr "Supprimer le profil de projecteur"
+
+#: src/core/action.py:78
+msgid "Import GDTF fixture"
+msgstr "Importer un projecteur GDTF"
+
+#: src/core/action.py:79
+msgid "Save fixture profile"
+msgstr "Enregistrer le profil de projecteur"
+
+#: src/core/action.py:80
+msgid "Delete group"
+msgstr "Supprimer le groupe"
+
+#: src/core/action.py:81
+msgid "Create group"
+msgstr "Créer un groupe"
+
+#: src/core/action.py:82
+msgid "Rename group"
+msgstr "Renommer le groupe"
+
+#: src/core/action.py:83
+msgid "Select group"
+msgstr "Sélectionner un groupe"
+
+#: src/core/action.py:84
+msgid "Update group channels"
+msgstr "Mettre à jour les circuits du groupe"
+
+#: src/core/action.py:86
+msgid "Change independent type"
+msgstr "Changer le type d'indépendant"
+
+#: src/core/action.py:87
+msgid "Rename independent"
+msgstr "Renommer l'indépendant"
+
+#: src/core/action.py:88
+msgid "Update independent channels"
+msgstr "Mettre à jour les circuits de l'indépendant"
+
+#: src/core/action.py:89
+msgid "Set Grand Master"
+msgstr "Régler le Grand Master"
+
+#: src/core/action.py:90
+msgid "Assign MIDI mapping"
+msgstr "Assigner le mappage MIDI"
+
+#: src/core/action.py:91
+msgid "Clear MIDI mappings"
+msgstr "Effacer les mappages MIDI"
+
+#: src/core/action.py:92
+msgid "Toggle MIDI port"
+msgstr "Basculer le port MIDI"
+
+#: src/core/action.py:93
+msgid "Set MIDI port mode"
+msgstr "Définir le mode du port MIDI"
+
+#: src/core/action.py:94
+msgid "Update OSC settings"
+msgstr "Mettre à jour les paramètres OSC"
+
+#: src/core/action.py:95
+msgid "Toggle OSC"
+msgstr "Basculer OSC"
+
+#: src/core/action.py:96
+msgid "Toggle OSC client"
+msgstr "Basculer le client OSC"
+
+#: src/core/action.py:97
+msgid "Apply palette"
+msgstr "Appliquer la palette"
+
+#: src/core/action.py:98
+msgid "Delete palette"
+msgstr "Supprimer la palette"
+
+#: src/core/action.py:99
+msgid "Record palette"
+msgstr "Enregistrer la palette"
+
+#: src/core/action.py:100
+msgid "Rename palette"
+msgstr "Renommer la palette"
+
+#: src/core/action.py:101
+msgid "Lock/unlock palette"
+msgstr "Verrouiller/déverrouiller la palette"
+
+#: src/core/action.py:102
+msgid "Change palette mode"
+msgstr "Changer le mode de la palette"
+
+#: src/core/action.py:103
+msgid "Update palette"
+msgstr "Mettre à jour la palette"
+
+#: src/core/action.py:104
+msgid "Unpark all"
+msgstr "Tout déparquer"
+
+#: src/core/action.py:105
+msgid "Record cue"
+msgstr "Enregistrer la cue"
+
+#: src/core/action.py:106
+msgid "Set Main Sequence"
+msgstr "Définir comme séquence principale"
+
+#: src/core/action.py:107
+msgid "Update active cue"
+msgstr "Mettre à jour la cue active"
+
+#: src/core/action.py:108
+msgid "Assert sequence"
+msgstr "Forcer (Assert) la séquence"
+
+#: src/core/action.py:109
+msgid "Delete sequence"
+msgstr "Supprimer la séquence"
+
+#: src/core/action.py:110
+msgid "Delete sequence step"
+msgstr "Supprimer le pas de séquence"
+
+#: src/core/action.py:111
+msgid "Go sequence"
+msgstr "Go séquence"
+
+#: src/core/action.py:112
+msgid "Go back sequence"
+msgstr "GoBack séquence"
+
+#: src/core/action.py:113
+msgid "Insert sequence step"
+msgstr "Insérer un pas de séquence"
+
+#: src/core/action.py:114
+msgid "Create sequence"
+msgstr "Créer une séquence"
+
+#: src/core/action.py:115
+msgid "Pause sequence"
+msgstr "Mettre en pause la séquence"
+
+#: src/core/action.py:116
+msgid "Release sequence"
+msgstr "Relâcher la séquence"
+
+#: src/core/action.py:117
+msgid "Release all sequences"
+msgstr "Relâcher toutes les séquences"
+
+#: src/core/action.py:118
+msgid "Rename sequence"
+msgstr "Renommer la séquence"
+
+#: src/core/action.py:119
+msgid "Set GoBack Time Mode"
+msgstr "Définir le mode de temps GoBack"
+
+#: src/core/action.py:120
+msgid "Toggle MIB"
+msgstr "Basculer MIB"
+
+#: src/core/action.py:121
+msgid "Edit sequence playback options"
+msgstr "Éditer les options de restitution de la séquence"
+
+#: src/core/action.py:122
+msgid "Change tracking mode"
+msgstr "Changer le mode de tracking"
+
+#: src/core/action.py:123
+msgid "Import show"
+msgstr "Importer un spectacle"
+
+#: src/core/action.py:124
+msgid "Reset user levels"
+msgstr "Réinitialiser les niveaux utilisateur"
+
+#: src/core/action.py:126
+msgid "Assign channels to cue part"
+msgstr "Assigner les circuits à la partie de cue"
+
+#: src/core/action.py:127
+msgid "Create cue part"
+msgstr "Créer une partie de cue"
+
+#: src/core/action.py:128
+msgid "Delete cue part"
+msgstr "Supprimer une partie de cue"
+
+#: src/core/action.py:129
+msgid "Edit cue part"
+msgstr "Éditer une partie de cue"
+
+#: src/core/action.py:130
+msgid "Edit channel fade time"
+msgstr "Éditer le temps de fondu du circuit"
+
+#: src/core/action.py:131
+msgid "Edit step label"
+msgstr "Éditer le libellé du pas"
+
+#: src/core/action.py:132
+msgid "Edit step timing"
+msgstr "Éditer les temps du pas"
+
+#: src/core/action.py:133
+msgid "Add DMX universe"
+msgstr "Ajouter un univers DMX"
+
+#: src/core/action.py:134
+msgid "Toggle universe blackout"
+msgstr "Basculer le blackout de l'univers"
+
+#: src/core/action.py:135
+msgid "Remove DMX universe"
+msgstr "Supprimer l'univers DMX"
+
+#: src/core/action.py:136
+msgid "Configure universe"
+msgstr "Configurer l'univers"
+
+#: src/core/action.py:137
+msgid "Change universe protocol"
+msgstr "Changer le protocole de l'univers"
+
+#: src/core/commandline.py:367 src/core/parser/parser.py:208
+msgid "Empty command line"
+msgstr "Ligne de commande vide"
+
+#: src/core/commandline.py:397
+#, python-brace-format
+msgid "Syntax Error: {message}"
+msgstr "Erreur de syntaxe : {message}"
+
+#: src/core/dmx_backend.py:144
+msgid "DMX USB Pro connected"
+msgstr "DMX USB Pro connecté"
+
+#: src/core/dmx_backend.py:146
+#, python-brace-format
+msgid "Universe {universe}: ENTTEC device connected on port {port}."
+msgstr "Univers {universe} : périphérique ENTTEC connecté sur le port {port}."
+
+#: src/core/dmx_backend.py:153
+msgid "DMX USB Pro connection failed"
+msgstr "Échec de connexion DMX USB Pro"
+
+#: src/core/dmx_backend.py:155
+#, python-brace-format
+msgid ""
+"Universe {universe}: could not connect to ENTTEC device on port {port} "
+"({error})."
+msgstr "Univers {universe} : impossible de se connecter au périphérique ENTTEC sur le port {port} ({error})."
+
+#: src/core/dmx_backend.py:163
+msgid "DMX USB Pro disconnected"
+msgstr "DMX USB Pro déconnecté"
+
+#: src/core/dmx_backend.py:165
+#, python-brace-format
+msgid ""
+"Universe {universe}: ENTTEC device on port {port} was disconnected ({error})."
+msgstr "Univers {universe} : le périphérique ENTTEC sur le port {port} a été déconnecté ({error})."
+
+#: src/core/parser/executor.py:220 src/core/parser/executor.py:233
+#: src/core/parser/executor.py:573 src/core/parser/executor.py:679
+#: src/core/parser/executor.py:2326
+msgid "No channels selected"
+msgstr "Aucun circuit sélectionné"
+
+#: src/core/parser/executor.py:314
+#, python-brace-format
+msgid "Unsupported command node: {}"
+msgstr "Nœud de commande non pris en charge : {}"
+
+#: src/core/parser/executor.py:549
+#, python-brace-format
+msgid "Selected {} channel(s)"
+msgstr "{} circuit(s) sélectionné(s)"
+
+#: src/core/parser/executor.py:588
+msgid "No Independent selected."
+msgstr "Aucun indépendant sélectionné."
+
+#: src/core/parser/executor.py:598
+msgid ""
+"Cannot edit levels in this view (switch to Live, Sequences, or Independents)."
+msgstr "Impossible d'éditer les niveaux dans cette vue (passez en Live, Séquences ou Indépendants)."
+
+#: src/core/parser/executor.py:651
+#, python-brace-format
+msgid "Set {} channel(s) intensity to {:.1f}%"
+msgstr "Intensité de {} circuit(s) réglée à {:.1f}%"
+
+#: src/core/parser/executor.py:702
+#, python-brace-format
+msgid "Updated {} channel(s) in Blind Cue"
+msgstr "{} circuit(s) mis à jour dans la Cue Blind"
+
+#: src/core/parser/executor.py:707
+msgid ""
+"Cannot edit fixture attributes in this view (switch to Live or Sequences)."
+msgstr "Impossible d'éditer les attributs dans cette vue (passez en Live ou Séquences)."
+
+#: src/core/parser/executor.py:822
+#, python-brace-format
+msgid "Applied attributes {} on {} channel(s)"
+msgstr "Attributs {} appliqués sur {} circuit(s)"
+
+#: src/core/parser/executor.py:889
+msgid "No channels selected for HOME"
+msgstr "Aucun circuit sélectionné pour HOME"
+
+#: src/core/parser/executor.py:898 src/core/parser/executor.py:921
+msgid "Action registry not available"
+msgstr "Registre d'actions indisponible"
+
+#: src/core/parser/executor.py:905
+#, python-brace-format
+msgid "Homed{} on {} fixture(s)"
+msgstr "Home{} appliqué sur {} projecteur(s)"
+
+#: src/core/parser/executor.py:912
+msgid "No channels selected for LOCATE"
+msgstr "Aucun circuit sélectionné pour LOCATE"
+
+#: src/core/parser/executor.py:927
+#, python-brace-format
+msgid "Located {} fixture(s) at full"
+msgstr "{} projecteur(s) localisé(s) à plein"
+
+#: src/core/parser/executor.py:934
+msgid "Sneak controller not available"
+msgstr "Contrôleur Sneak indisponible"
+
+#: src/core/parser/executor.py:948
+#, python-brace-format
+msgid "Sneaking independent(s) {}{}"
+msgstr "Sneak sur indépendant(s) {}{}"
+
+#: src/core/parser/executor.py:968
+msgid "No manual levels on selected channel(s)"
+msgstr "Aucun niveau manuel sur le(s) circuit(s) sélectionné(s)"
+
+#: src/core/parser/executor.py:969
+msgid "No manual levels to sneak"
+msgstr "Aucun niveau manuel à relâcher (Sneak)"
+
+#: src/core/parser/executor.py:978
+#, python-brace-format
+msgid "Sneaking {} channel(s){}"
+msgstr "Sneak sur {} circuit(s){}"
+
+#: src/core/parser/executor.py:1219 src/core/parser/executor.py:1237
+#: src/core/parser/executor.py:1261 src/core/parser/executor.py:1400
+#: src/core/parser/executor.py:1687 src/core/parser/executor.py:1709
+#: src/core/parser/executor.py:1750 src/core/parser/executor.py:1820
+#: src/core/parser/executor.py:2802 src/core/parser/executor.py:2829
+#: src/core/parser/executor.py:2870 src/core/parser/executor.py:2903
+msgid "LightShow not available"
+msgstr "Spectacle indisponible"
+
+#: src/core/parser/executor.py:1222 src/core/parser/executor.py:1226
+#, python-brace-format
+msgid "Sequence {} already exists"
+msgstr "La séquence {} existe déjà"
+
+#: src/core/parser/executor.py:1229
+#, python-brace-format
+msgid "Created Sequence {}"
+msgstr "Séquence {} créée"
+
+#: src/core/parser/executor.py:1239
+msgid "Cannot delete Sequence 1"
+msgstr "Impossible de supprimer la Séquence 1"
+
+#: src/core/parser/executor.py:1243 src/core/parser/executor.py:1270
+#: src/core/parser/executor.py:1431 src/core/parser/executor.py:1630
+#: src/core/parser/executor.py:1663 src/core/parser/executor.py:2806
+#, python-brace-format
+msgid "Sequence {} does not exist"
+msgstr "La séquence {} n'existe pas"
+
+#: src/core/parser/executor.py:1254
+#, python-brace-format
+msgid "Deleted Sequence {}"
+msgstr "Séquence {} supprimée"
+
+#: src/core/parser/executor.py:1370 src/core/parser/executor.py:2385
+#, python-brace-format
+msgid "Recorded {}"
+msgstr "{} enregistré(e)"
+
+#: src/core/parser/executor.py:1442
+msgid "No active cue to update"
+msgstr "Aucune cue active à mettre à jour"
+
+#: src/core/parser/executor.py:1449 src/core/parser/executor.py:2395
+#, python-brace-format
+msgid "{} does not exist"
+msgstr "{} n'existe pas"
+
+#: src/core/parser/executor.py:1542 src/core/parser/executor.py:2428
+#, python-brace-format
+msgid "Updated {}"
+msgstr "{} mis(e) à jour"
+
+#: src/core/parser/executor.py:1551 src/core/parser/executor.py:2939
+#: src/core/parser/executor.py:3005 src/core/parser/executor.py:3068
+msgid "No active lightshow."
+msgstr "Aucun spectacle actif."
+
+#: src/core/parser/executor.py:1556 src/core/parser/executor.py:2943
+#: src/core/parser/executor.py:3009
+#, python-brace-format
+msgid "Sequence {} not found."
+msgstr "Séquence {} introuvable."
+
+#: src/core/parser/executor.py:1562
+#, python-brace-format
+msgid "{} not found."
+msgstr "{} introuvable."
+
+#: src/core/parser/executor.py:1603
+#, python-brace-format
+msgid "Updated {} timing"
+msgstr "Temps de {} mis à jour"
+
+#: src/core/parser/executor.py:1620
+msgid "Main playback sequence not available"
+msgstr "Séquence principale indisponible"
+
+#: src/core/parser/executor.py:1634
+#, python-brace-format
+msgid "Jumped to {}"
+msgstr "Saut vers {}"
+
+#: src/core/parser/executor.py:1658
+#, python-brace-format
+msgid "Released {} sequence(s)"
+msgstr "{} séquence(s) relâchée(s)"
+
+#: src/core/parser/executor.py:1680
+#, python-brace-format
+msgid "{} Sequence {}"
+msgstr "{} Séquence {}"
+
+#: src/core/parser/executor.py:1693 src/core/parser/executor.py:1716
+#: src/core/parser/executor.py:1756 src/core/parser/executor.py:1826
+#: src/core/parser/executor.py:2332 src/core/parser/executor.py:2437
+#, python-brace-format
+msgid "{} not found"
+msgstr "{} introuvable"
+
+#: src/core/parser/executor.py:1704
+#, python-brace-format
+msgid "{} {}"
+msgstr "{} {}"
+
+#: src/core/parser/executor.py:1733 src/core/parser/executor.py:2449
+#, python-brace-format
+msgid "Deleted {}"
+msgstr "{} supprimé(e)"
+
+#: src/core/parser/executor.py:1810
+#, python-brace-format
+msgid "Assigned {} channel(s) to {} Part {}"
+msgstr "{} circuit(s) assigné(s) à {} Part {}"
+
+#: src/core/parser/executor.py:1815
+#, python-brace-format
+msgid "Updated {} Part {}"
+msgstr "{} Part {} mis(e) à jour"
+
+#: src/core/parser/executor.py:1830
+#, python-brace-format
+msgid "{} Part {} not found"
+msgstr "{} Part {} introuvable"
+
+#: src/core/parser/executor.py:1836
+#, python-brace-format
+msgid "Deleted {} Part {}"
+msgstr "{} Part {} supprimé(e)"
+
+#: src/core/parser/executor.py:1956
+msgid "No channels selected to park"
+msgstr "Aucun circuit sélectionné à parquer"
+
+#: src/core/parser/executor.py:1971
+#, python-brace-format
+msgid "Parked {} channel(s)"
+msgstr "{} circuit(s) parqué(s)"
+
+#: src/core/parser/executor.py:1978
+msgid "No channels selected to unpark"
+msgstr "Aucun circuit sélectionné à déparquer"
+
+#: src/core/parser/executor.py:1989
+#, python-brace-format
+msgid "Unparked {} channel(s)"
+msgstr "{} circuit(s) déparqué(s)"
+
+#: src/core/parser/executor.py:1996
+msgid "No addresses specified to park"
+msgstr "Aucune adresse spécifiée à parquer"
+
+#: src/core/parser/executor.py:2006
+#, python-brace-format
+msgid "Parked {} address(es)"
+msgstr "{} adresse(s) parquée(s)"
+
+#: src/core/parser/executor.py:2011
+msgid "No addresses specified"
+msgstr "Aucune adresse spécifiée"
+
+#: src/core/parser/executor.py:2035
+#, python-brace-format
+msgid "Address {}/{} at {}%"
+msgstr "Adresse {}/{} à {}%"
+
+#: src/core/parser/executor.py:2038
+#, python-brace-format
+msgid "{} address(es) at {}%"
+msgstr "{} adresse(s) à {}%"
+
+#: src/core/parser/executor.py:2043
+#, python-brace-format
+msgid "Released {} address(es)"
+msgstr "{} adresse(s) relâchée(s)"
+
+#: src/core/parser/executor.py:2048
+msgid "No channels specified"
+msgstr "Aucun circuit spécifié"
+
+#: src/core/parser/executor.py:2071
+msgid "Channel Check released"
+msgstr "Channel Check relâché"
+
+#: src/core/parser/executor.py:2097
+#, python-brace-format
+msgid "Channel {} Check at {}%"
+msgstr "Channel {} Check à {}%"
+
+#: src/core/parser/executor.py:2103
+msgid "No addresses specified to unpark"
+msgstr "Aucune adresse spécifiée à déparquer"
+
+#: src/core/parser/executor.py:2112
+#, python-brace-format
+msgid "Unparked {} address(es)"
+msgstr "{} adresse(s) déparquée(s)"
+
+#: src/core/parser/executor.py:2123
+msgid "All channels and addresses unparked"
+msgstr "Tous les circuits et adresses ont été déparqués"
+
+#: src/core/parser/executor.py:2147
+msgid "No channels selected to patch"
+msgstr "Aucun circuit sélectionné à patcher"
+
+#: src/core/parser/executor.py:2151
+msgid "No addresses specified to patch"
+msgstr "Aucune adresse spécifiée à patcher"
+
+#: src/core/parser/executor.py:2156
+#, python-brace-format
+msgid "Invalid DMX address: {}/{}"
+msgstr "Adresse DMX invalide : {}/{}"
+
+#: src/core/parser/executor.py:2178
+#, python-brace-format
+msgid "Cannot map {} channels to {} addresses"
+msgstr "Impossible d'associer {} circuits à {} adresses"
+
+#: src/core/parser/executor.py:2189
+#, python-brace-format
+msgid "Channel {} is patched to non-dimmer ({})"
+msgstr "Le circuit {} est patché sur un projecteur multi-paramètres ({})"
+
+#: src/core/parser/executor.py:2228
+#, python-brace-format
+msgid "Patched {} address(es)"
+msgstr "{} adresse(s) patchée(s)"
+
+#: src/core/parser/executor.py:2262
+msgid "No addresses specified to unpatch"
+msgstr "Aucune adresse spécifiée à dépatcher"
+
+#: src/core/parser/executor.py:2265 src/core/parser/executor.py:2297
+#, python-brace-format
+msgid "Unpatched {} address(es)"
+msgstr "{} adresse(s) dépatchée(s)"
+
+#: src/core/parser/executor.py:2270
+msgid "No channels selected to unpatch"
+msgstr "Aucun circuit sélectionné à dépatcher"
+
+#: src/core/parser/executor.py:2275
+msgid "Selected channels are not patched"
+msgstr "Les circuits sélectionnés ne sont pas patchés"
+
+#: src/core/parser/executor.py:2279
+#, python-brace-format
+msgid "Unpatched {} channel(s)"
+msgstr "{} circuit(s) dépatché(s)"
+
+#: src/core/parser/executor.py:2292
+msgid "No matching patched addresses found on selected channels"
+msgstr "Aucune adresse patchée correspondante trouvée sur les circuits sélectionnés"
+
+#: src/core/parser/executor.py:2306 src/core/parser/executor.py:2368
+#: src/core/parser/executor.py:2390 src/core/parser/executor.py:2433
+msgid "Palettes store not available"
+msgstr "Gestionnaire de palettes indisponible"
+
+#: src/core/parser/executor.py:2357
+#, python-brace-format
+msgid "{} has no matching channel data"
+msgstr "{} ne contient aucune donnée de circuit correspondante"
+
+#: src/core/parser/executor.py:2361
+#, python-brace-format
+msgid "Applied {} to {} channel(s)"
+msgstr "{} appliqué(e) à {} circuit(s)"
+
+#: src/core/parser/executor.py:2384 src/core/parser/executor.py:2397
+#, python-brace-format
+msgid "{} is locked"
+msgstr "{} est verrouillé(e)"
+
+#: src/core/parser/executor.py:2427
+#, python-brace-format
+msgid "{})"
+msgstr "{})"
+
+#: src/core/parser/executor.py:2456 src/core/parser/executor.py:2585
+#: src/core/parser/executor.py:2644
+msgid "Effects store not available"
+msgstr "Gestionnaire d'effets indisponible"
+
+#: src/core/parser/executor.py:2480
+msgid "No channels selected for EFFECT"
+msgstr "Aucun circuit sélectionné pour EFFECT"
+
+#: src/core/parser/executor.py:2486 src/core/parser/executor.py:2589
+#: src/core/parser/executor.py:2648
+#, python-brace-format
+msgid "Effect {} not found"
+msgstr "Effet {} introuvable"
+
+#: src/core/parser/executor.py:2524
+#, python-brace-format
+msgid "Applied Effect {} to {} channel(s)"
+msgstr "Effet {} appliqué à {} circuit(s)"
+
+#: src/core/parser/executor.py:2547
+msgid "No channels selected to stop effect"
+msgstr "Aucun circuit sélectionné pour arrêter l'effet"
+
+#: src/core/parser/executor.py:2567
+#, python-brace-format
+msgid "Stopped Effect {}"
+msgstr "Effet {} arrêté"
+
+#: src/core/parser/executor.py:2573
+#, python-brace-format
+msgid "Stopped effects on {} channel(s)"
+msgstr "Effets arrêtés sur {} circuit(s)"
+
+#: src/core/parser/executor.py:2578
+msgid "Stopped all running effects"
+msgstr "Tous les effets actifs ont été arrêtés"
+
+#: src/core/parser/executor.py:2622
+#, python-brace-format
+msgid "Updated Effect {}"
+msgstr "Effet {} mis à jour"
+
+#: src/core/parser/executor.py:2634
+#, python-brace-format
+msgid "Labeled Effect {} '{}'"
+msgstr "Effet {} renommé « {} »"
+
+#: src/core/parser/executor.py:2638
+#, python-brace-format
+msgid "No changes specified for Effect {}"
+msgstr "Aucune modification spécifiée pour l'Effet {}"
+
+#: src/core/parser/executor.py:2660
+#, python-brace-format
+msgid "Deleted Effect {}"
+msgstr "Effet {} supprimé"
+
+#: src/core/parser/executor.py:2672 src/core/parser/executor.py:2724
+#: src/core/parser/executor.py:2755 src/core/parser/executor.py:2777
+msgid "Groups store not available"
+msgstr "Gestionnaire de groupes indisponible"
+
+#: src/core/parser/executor.py:2717
+#, python-brace-format
+msgid "Recorded Group {} ({} ch)"
+msgstr "Groupe {} enregistré ({} circ.)"
+
+#: src/core/parser/executor.py:2729 src/core/parser/executor.py:2760
+#: src/core/parser/executor.py:2782
+#, python-brace-format
+msgid "Group {} not found"
+msgstr "Groupe {} introuvable"
+
+#: src/core/parser/executor.py:2748
+#, python-brace-format
+msgid "Updated Group {} ({} ch)"
+msgstr "Groupe {} mis à jour ({} circ.)"
+
+#: src/core/parser/executor.py:2772
+#, python-brace-format
+msgid "Deleted Group {}"
+msgstr "Groupe {} supprimé"
+
+#: src/core/parser/executor.py:2795
+#, python-brace-format
+msgid "Labeled Group {} \"{}\""
+msgstr "Groupe {} renommé « {} »"
+
+#: src/core/parser/executor.py:2820
+#, python-brace-format
+msgid "Labeled Sequence {} \"{}\""
+msgstr "Séquence {} renommée « {} »"
+
+#: src/core/parser/executor.py:2835 src/core/parser/executor.py:2909
+#, python-brace-format
+msgid "Independent {} does not exist"
+msgstr "L'indépendant {} n'existe pas"
+
+#: src/core/parser/executor.py:2862
+#, python-brace-format
+msgid "{} Independent {}"
+msgstr "{} Indépendant {}"
+
+#: src/core/parser/executor.py:2873
+msgid "Independents not available"
+msgstr "Indépendants non disponibles"
+
+#: src/core/parser/executor.py:2891
+#, python-brace-format
+msgid "Independent {} at {}%"
+msgstr "Indépendant {} à {}%"
+
+#: src/core/parser/executor.py:2894
+#, python-brace-format
+msgid "Independents ({}) at {}%"
+msgstr "Indépendants ({}) à {}%"
+
+#: src/core/parser/executor.py:2923
+#, python-brace-format
+msgid "Labeled Independent {} \"{}\""
+msgstr "Indépendant {} renommé « {} »"
+
+#: src/core/parser/executor.py:2951 src/core/parser/executor.py:3017
+msgid "No Cue selected for Blind editing."
+msgstr "Aucune Cue sélectionnée pour l'édition Blind."
+
+#: src/core/parser/executor.py:2956 src/core/parser/executor.py:3021
+msgid "Selected step has no Cue."
+msgstr "Le pas sélectionné ne contient aucune Cue."
+
+#: src/core/parser/executor.py:2987
+#, python-brace-format
+msgid "Blind {}: set {} channel(s) to {:.1f}%"
+msgstr "Blind {} : {} circuit(s) réglé(s) à {:.1f}%"
+
+#: src/core/parser/executor.py:3051
+#, python-brace-format
+msgid "Blind {}: updated attributes on {} channel(s)"
+msgstr "Blind {} : attributs mis à jour sur {} circuit(s)"
+
+#: src/core/parser/executor.py:3072
+#, python-brace-format
+msgid "Independent {} does not exist."
+msgstr "L'indépendant {} n'existe pas."
+
+#: src/core/parser/executor.py:3106
+#, python-brace-format
+msgid "Blind Independent {}: set {} channel(s) to {:.1f}%"
+msgstr "Blind Indépendant {} : {} circuit(s) réglé(s) à {:.1f}%"
+
+#: src/core/parser/parser.py:187
+#, python-brace-format
+msgid "{}, got {} ({})"
+msgstr "{}, reçu {} ({})"
+
+#: src/core/parser/parser.py:220
+#, python-brace-format
+msgid "Unexpected token {} after command"
+msgstr "Élément inattendu {} après la commande"
+
+#: src/core/parser/parser.py:349
+#, python-brace-format
+msgid "Expected PARK, UNPARK, or AT after ADDRESS, got {}"
+msgstr "PARK, UNPARK ou AT attendu après ADDRESS, reçu {}"
+
+#: src/core/parser/parser.py:666
+#, python-brace-format
+msgid "Independent number must be between 1 and 9, got {}"
+msgstr "Le numéro d'indépendant doit être entre 1 et 9, reçu {}"
+
+#: src/core/parser/parser.py:689
+msgid "Expected independent number (1-9) or ALL after INDEPENDENT"
+msgstr "Numéro d'indépendant (1-9) ou ALL attendu après INDEPENDENT"
+
+#: src/core/parser/parser.py:720
+msgid "RECORD requires a single independent number (1-9)"
+msgstr "RECORD nécessite un seul numéro d'indépendant (1-9)"
+
+#: src/core/parser/parser.py:729
+msgid "UPDATE requires a single independent number (1-9)"
+msgstr "UPDATE nécessite un seul numéro d'indépendant (1-9)"
+
+#: src/core/parser/parser.py:738
+msgid "LABEL requires a single independent number (1-9)"
+msgstr "LABEL nécessite un seul numéro d'indépendant (1-9)"
+
+#: src/core/parser/parser.py:753
+msgid "Expected label text after LABEL"
+msgstr "Texte de libellé attendu après LABEL"
+
+#: src/core/parser/parser.py:763
+msgid "Targeted channel edit requires a single independent number (1-9)"
+msgstr "L'édition ciblée de circuits nécessite un seul numéro d'indépendant (1-9)"
+
+#: src/core/parser/parser.py:781
+msgid ""
+"Expected SNEAK, AT, FULL, OUT, RECORD, UPDATE, LABEL, or CHANNEL after "
+"INDEPENDENT"
+msgstr "SNEAK, AT, FULL, OUT, RECORD, UPDATE, LABEL ou CHANNEL attendu après INDEPENDENT"
+
+#: src/core/parser/parser.py:827
+#, python-brace-format
+msgid "Expected CUE, RECORD, DELETE, or LABEL after SEQUENCE {}, got {}"
+msgstr "CUE, RECORD, DELETE ou LABEL attendu après SEQUENCE {}, reçu {}"
+
+#: src/core/parser/parser.py:874
+#, python-brace-format
+msgid ""
+"Expected cue action (RECORD, UPDATE, DELETE, BLOCK, UNBLOCK, GOTO, TIME, "
+"DELAY, WAIT, LABEL) after CUE {}, got {}"
+msgstr "Action de cue attendue (RECORD, UPDATE, DELETE, BLOCK, UNBLOCK, GOTO, TIME, DELAY, WAIT, LABEL) après CUE {}, reçu {}"
+
+#: src/core/parser/parser.py:1185 src/core/parser/parser.py:1478
+#, python-brace-format
+msgid "Expected label string after LABEL, got {}"
+msgstr "Chaîne de libellé attendue après LABEL, reçu {}"
+
+#: src/core/parser/parser.py:1433
+msgid "Expected effect number after EFFECT"
+msgstr "Numéro d'effet attendu après EFFECT"
+
+#: src/core/parser/parser.py:1443
+msgid "Expected effect number after EFFECT AT"
+msgstr "Numéro d'effet attendu après EFFECT AT"
+
+#: src/core/parser/parser.py:1692
+#, python-brace-format
+msgid "Expected channel number, GROUP or ALL, got {}"
+msgstr "Numéro de circuit, GROUP ou ALL attendu, reçu {}"
+
+#: src/core/parser/parser.py:1796
+#, python-brace-format
+msgid "Intensity level must be between 0 and 100, got {}"
+msgstr "Le niveau d'intensité doit être compris entre 0 et 100, reçu {}"
+
+#: src/core/parser/parser.py:1820
+#, python-brace-format
+msgid "Expected color hex code or name, got {}"
+msgstr "Code hexadécimal ou nom de couleur attendu, reçu {}"
+
+#: src/core/parser/parser.py:1842
+#, python-brace-format
+msgid "Expected value for attribute {}, got {}"
+msgstr "Valeur attendue pour l'attribut {}, reçu {}"
+
+#: src/gtk3/application.py:234
+#, python-brace-format
+msgid ""
+"A show is already loaded. Do you want to load '{}'?\n"
+"Unsaved changes will be lost."
+msgstr ""
+"Un spectacle est déjà chargé. Voulez-vous charger « {} » ?\n"
+"Les modifications non enregistrées seront perdues."
+
+#: src/gtk3/application.py:374
+msgid "Open File"
+msgstr "Ouvrir un fichier"
+
+#: src/gtk3/application.py:378 src/gtk3/application.py:428
+#: src/gtk3/application.py:661 src/gtk3/application.py:691
+#: src/gtk3/application.py:1037 src/gtk3/settings_universes.py:164
+msgid "Cancel"
+msgstr "Annuler"
+
+#: src/gtk3/application.py:382 src/gtk3/application.py:431
+msgid "Supported Files"
+msgstr "Fichiers pris en charge"
+
+#: src/gtk3/application.py:389 src/gtk3/application.py:452
 msgid "OLC Files"
 msgstr "Fichiers OLC"
 
-msgid "ASCII Files"
-msgstr "Fichiers ASCII"
+#: src/gtk3/application.py:393 src/gtk3/application.py:439
+msgid "MVR Files"
+msgstr "Fichiers MVR"
 
+#: src/gtk3/application.py:397 src/gtk3/application.py:447
+msgid "ETC Eos Files"
+msgstr "Fichiers ETC Eos"
+
+#: src/gtk3/application.py:402 src/gtk3/application.py:456
 msgid "All Files"
 msgstr "Tous les fichiers"
 
-msgid "sACN Monitor"
-msgstr "Moniteur sACN"
+#: src/gtk3/application.py:424
+msgid "Import File"
+msgstr "Importer un fichier"
 
-msgid "Universe"
-msgstr "Univers"
+#: src/gtk3/application.py:443
+msgid "ASCII Files"
+msgstr "Fichiers ASCII"
 
+#: src/gtk3/application.py:570
+msgid "Importing File"
+msgstr "Importation du fichier"
+
+#: src/gtk3/application.py:571
+#, python-brace-format
+msgid "Importing {name}…"
+msgstr "Importation de {name}…"
+
+#: src/gtk3/application.py:579
+msgid "Reading File"
+msgstr "Lecture du fichier"
+
+#: src/gtk3/application.py:580
+#, python-brace-format
+msgid "Reading {name}…"
+msgstr "Lecture de {name}…"
+
+#: src/gtk3/application.py:657
+msgid "Export ASCII File"
+msgstr "Exporter un fichier ASCII"
+
+#: src/gtk3/application.py:660
+msgid "Export"
+msgstr "Exporter"
+
+#: src/gtk3/application.py:687
+msgid "Save file"
+msgstr "Enregistrer le fichier"
+
+#: src/gtk3/application.py:942
+msgid "History"
+msgstr "Historique"
+
+#: src/gtk3/application.py:1033
+msgid "Save file ?"
+msgstr "Enregistrer le fichier ?"
+
+#: src/gtk3/application.py:1039
+msgid "Don't Save"
+msgstr "Ne pas enregistrer"
+
+#: src/gtk3/application.py:1044
+msgid "Save changes before closing ?"
+msgstr "Enregistrer les modifications avant la fermeture ?"
+
+#: src/gtk3/application.py:1046
+msgid "Your changes will be lost if you don't save them."
+msgstr "Vos modifications seront perdues si vous ne les enregistrez pas."
+
+#: src/gtk3/channel_time.py:98
+msgid "Cue Parts"
+msgstr "Parties de cue"
+
+#: src/gtk3/channel_time.py:102
+msgid "+ Add Part"
+msgstr "+ Ajouter une partie"
+
+#: src/gtk3/channel_time.py:106
+msgid "Assign Selected"
+msgstr "Assigner la sélection"
+
+#: src/gtk3/channel_time.py:110
+msgid "Delete Part"
+msgstr "Supprimer la partie"
+
+#: src/gtk3/curve.py:86
+msgid "Select curve"
+msgstr "Sélectionner une courbe"
+
+#: src/gtk3/curve.py:102
+msgid "Display unit:"
+msgstr "Unité d'affichage :"
+
+#: src/gtk3/curve.py:115
+msgid "Limit:"
+msgstr "Limite :"
+
+#: src/gtk3/curve.py:139
+msgid "+ Add Point"
+msgstr "+ Ajouter un point"
+
+#: src/gtk3/curve.py:143
+msgid "- Delete Point"
+msgstr "- Supprimer le point"
+
+#: src/gtk3/curve.py:160
+msgid "Sampled Readout (11 steps)"
+msgstr "Échantillonnage (11 pas)"
+
+#: src/gtk3/curve.py:175
+msgid "Control Points (In / Out)"
+msgstr "Points de contrôle (Entrée / Sortie)"
+
+#: src/gtk3/curve.py:218
+msgid "Remove curve"
+msgstr "Supprimer la courbe"
+
+#. Left of HeaderBar: Toggle library button & Curve creation buttons
+#: src/gtk3/curve.py:580
+msgid "Library"
+msgstr "Bibliothèque"
+
+#: src/gtk3/curve.py:581
+msgid "Show or hide curves library"
+msgstr "Afficher ou masquer la bibliothèque de courbes"
+
+#: src/gtk3/curve.py:587
+msgid "New Limit curve"
+msgstr "Nouvelle courbe Limite"
+
+#: src/gtk3/curve.py:591
+msgid "New Segments curve"
+msgstr "Nouvelle courbe Segments"
+
+#: src/gtk3/curve.py:595
+msgid "New Interpolate curve"
+msgstr "Nouvelle courbe Interplation"
+
+#: src/gtk3/device_inspector.py:158 src/gtk3/device_inspector.py:1680
+msgid "No device selected"
+msgstr "Aucun projecteur sélectionné"
+
+#: src/gtk3/device_inspector.py:163
+msgid "Home"
+msgstr "Home"
+
+#: src/gtk3/device_inspector.py:165
+msgid "Reset selected fixtures to default parameters (intensity unchanged)"
+msgstr "Réinitialiser les paramètres des projecteurs sélectionnés (intensité inchangée)"
+
+#: src/gtk3/device_inspector.py:170
+msgid "Locate"
+msgstr "Locate"
+
+#: src/gtk3/device_inspector.py:172
+msgid "Locate selected fixtures with default parameters and full intensity"
+msgstr "Localiser les projecteurs sélectionnés avec les paramètres par défaut et à plein"
+
+#: src/gtk3/device_inspector.py:177 src/gtk3/device_inspector.py:730
+msgid "Rel"
+msgstr "Rel"
+
+#: src/gtk3/device_inspector.py:179
+msgid "Toggle Relative (Delta) vs Absolute edit mode"
+msgstr "Basculer entre le mode relatif (Delta) et absolu"
+
+#: src/gtk3/device_inspector.py:187
+msgid "Lead:"
+msgstr "Référence :"
+
+#: src/gtk3/device_inspector.py:201
+msgid "Align"
+msgstr "Aligner"
+
+#: src/gtk3/device_inspector.py:202
+msgid "Align selected fixtures to Lead Fixture"
+msgstr "Aligner les projecteurs sélectionnés sur le projecteur de référence"
+
+#: src/gtk3/device_inspector.py:210 src/gtk3/device_inspector.py:1712
+#, python-brace-format
+msgid "INTENSITY [{c}/{t}]"
+msgstr "INTENSITÉ [{c}/{t}]"
+
+#: src/gtk3/device_inspector.py:213 src/gtk3/device_inspector.py:1737
+#, python-brace-format
+msgid "Dimmer: {val}"
+msgstr "Gradateur : {val}"
+
+#: src/gtk3/device_inspector.py:232
+msgid "Full"
+msgstr "Plein"
+
+#: src/gtk3/device_inspector.py:305
+msgid "Fine 16-bit (0.05°)"
+msgstr "Fin 16 bits (0,05°)"
+
+#: src/gtk3/device_inspector.py:307
+msgid "Toggle fine encoder resolution (or hold Shift while turning)"
+msgstr "Basculer la résolution fine des encodeurs (ou maintenir Maj en tournant)"
+
+#: src/gtk3/device_inspector.py:320 src/gtk3/device_inspector.py:1744
+#, python-brace-format
+msgid "Pan: {pan} | Tilt: {tilt}"
+msgstr "Pan : {pan} | Tilt : {tilt}"
+
+#: src/gtk3/device_inspector.py:326
+msgid "Center (0°, 0°)"
+msgstr "Centrer (0°, 0°)"
+
+#: src/gtk3/device_inspector.py:328 src/gtk3/patch_channels.py:944
+msgid "Invert Pan"
+msgstr "Inverser Pan"
+
+#: src/gtk3/device_inspector.py:330 src/gtk3/patch_channels.py:949
+msgid "Invert Tilt"
+msgstr "Inverser Tilt"
+
+#: src/gtk3/device_inspector.py:338
+msgid "Fan Pan ±45°"
+msgstr "Éventail Pan ±45°"
+
+#: src/gtk3/device_inspector.py:340
+msgid "Fan Pan ±90°"
+msgstr "Éventail Pan ±90°"
+
+#: src/gtk3/device_inspector.py:351 src/gtk3/device_inspector.py:1723
+#, python-brace-format
+msgid "POSITION [{c}/{t}]"
+msgstr "POSITION [{c}/{t}]"
+
+#: src/gtk3/device_inspector.py:368 src/gtk3/device_inspector.py:1749
+#, python-brace-format
+msgid "Color: {val}"
+msgstr "Couleur : {val}"
+
+#: src/gtk3/device_inspector.py:370
+msgid "Fan Hue Short"
+msgstr "Éventail teinte court"
+
+#: src/gtk3/device_inspector.py:372
+msgid "Fan Rainbow"
+msgstr "Éventail arc-en-ciel"
+
+#: src/gtk3/device_inspector.py:389 src/gtk3/device_inspector.py:1728
+#, python-brace-format
+msgid "COLOR [{c}/{t}]"
+msgstr "COULEUR [{c}/{t}]"
+
+#: src/gtk3/device_inspector.py:405 src/gtk3/device_inspector.py:1715
+#, python-brace-format
+msgid "BEAM & OPTICS [{c}/{t}]"
+msgstr "FAISCEAU & OPTIQUE [{c}/{t}]"
+
+#: src/gtk3/device_inspector.py:410 src/gtk3/device_inspector.py:1752
+#, python-brace-format
+msgid "Zoom: {val}"
+msgstr "Zoom : {val}"
+
+#: src/gtk3/device_inspector.py:420 src/gtk3/device_inspector.py:1755
+#, python-brace-format
+msgid "Focus: {val}"
+msgstr "Focus : {val}"
+
+#: src/gtk3/device_inspector.py:430 src/gtk3/device_inspector.py:1758
+#, python-brace-format
+msgid "Iris: {val}"
+msgstr "Iris : {val}"
+
+#: src/gtk3/device_inspector.py:440 src/gtk3/device_inspector.py:1761
+#, python-brace-format
+msgid "Strobe: {val}"
+msgstr "Strobe : {val}"
+
+#: src/gtk3/device_inspector.py:450 src/gtk3/device_inspector.py:1764
+#, python-brace-format
+msgid "Frost: {val}"
+msgstr "Frost : {val}"
+
+#: src/gtk3/device_inspector.py:467 src/gtk3/device_inspector.py:1718
+#, python-brace-format
+msgid "GOBOS & EFFECTS [{c}/{t}]"
+msgstr "GOBOS & EFFETS [{c}/{t}]"
+
+#: src/gtk3/device_inspector.py:490 src/gtk3/device_inspector.py:1767
+#, python-brace-format
+msgid "Gobo: {val}"
+msgstr "Gobo : {val}"
+
+#: src/gtk3/device_inspector.py:497 src/gtk3/device_inspector.py:1770
+#, python-brace-format
+msgid "Prism: {val}"
+msgstr "Prisme : {val}"
+
+#: src/gtk3/device_inspector.py:517 src/gtk3/device_inspector.py:1733
+#, python-brace-format
+msgid "BEAM & GOBOS [{c}/{t}]"
+msgstr "FAISCEAU & GOBOS [{c}/{t}]"
+
+#: src/gtk3/device_inspector.py:730
+msgid "Abs"
+msgstr "Abs"
+
+#: src/gtk3/device_inspector.py:1689
+#, python-brace-format
+msgid "{total} device(s) selected: {ids}"
+msgstr "{total} projecteur(s) sélectionné(s) : {ids}"
+
+#: src/gtk3/dialogs/import_dialog.py:47
+msgid "Data to import"
+msgstr "Données à importer"
+
+#: src/gtk3/dialogs/import_dialog.py:116
+msgid "Replace (overwrite patch with MVR)"
+msgstr "Remplacer (écraser le patch par le MVR)"
+
+#: src/gtk3/dialogs/import_dialog.py:117
+msgid "Merge (update 3D, preserve DMX & cues)"
+msgstr "Fusionner (mettre à jour la 3D, conserver DMX et cues)"
+
+#: src/gtk3/dialogs/import_dialog.py:118
+msgid "Ignore (scenery & rigging only)"
+msgstr "Ignorer (décor et structure uniquement)"
+
+#: src/gtk3/dialogs/import_dialog.py:239
+#, python-brace-format
+msgid "Convert detected chaser sequences to Effects ({n})"
+msgstr "Convertir les séquences chaser détectées en Effets ({n})"
+
+#: src/gtk3/dialogs/import_dialog.py:246
+msgid "Keep original sequences"
+msgstr "Conserver les séquences d'origine"
+
+#: src/gtk3/dialogs/import_dialog.py:350
+msgid "MVR Import Options"
+msgstr "Options d'import MVR"
+
+#: src/gtk3/dialogs/import_dialog.py:355
+msgid "Include 3D Scenery"
+msgstr "Inclure la scénographie 3D"
+
+#: src/gtk3/dialogs/import_dialog.py:365
+msgid "Skip annotation layers (Dimensions, Text, Notes…)"
+msgstr "Ignorer les calques d'annotation (Cotes, Textes, Notes…)"
+
+#: src/gtk3/dialogs/import_dialog.py:374
+msgid "Max scenery triangles (0 = Unlimited):"
+msgstr "Triangles max du décor (0 = illimité) :"
+
+#: src/gtk3/dialogs/import_dialog.py:412
+msgid "Recenter XY on stage"
+msgstr "Recentrer XY sur le plateau"
+
+#: src/gtk3/dialogs/import_dialog.py:418
+msgid "Normalize synthetic Vectorworks GDTFs (4ch/0ch → 1ch Dimmer)"
+msgstr "Normaliser les GDTF Vectorworks synthétiques (4ch/0ch → Gradateur 1ch)"
+
+#: src/gtk3/dialogs/import_dialog.py:422
+msgid ""
+"Convert Vectorworks auto-generated Custom@*.gdtf templates with dummy 4-"
+"channel (Dimmer/Pan/Tilt/Zoom 0..1) or 0-channel footprints into 1-channel "
+"dimmers while preserving 3D models and 2D SVG symbols."
+msgstr "Convertit les modèles Custom@*.gdtf générés par Vectorworks à 4 canaux factices ou 0 canal en gradateurs 1 canal tout en conservant les modèles 3D et symboles SVG 2D."
+
+#: src/gtk3/dialogs/import_dialog.py:435
+msgid "Convert detected drapery to editable objects"
+msgstr "Convertir les pendrillons détectés en objets éditables"
+
+#: src/gtk3/dialogs/import_dialog.py:439
+msgid ""
+"Convert thin drapery SceneObjects (legs, borders, curtains, cycs) into "
+"editable parametric Drapery objects on the Drapery layer."
+msgstr "Convertit les objets de draperie fins (pendrillons, frises, rideaux, cyclos) en objets paramétriques éditables sur le calque Draperie."
+
+#: src/gtk3/dialogs/import_dialog.py:448
+msgid "Normalize anomalous drapery heights"
+msgstr "Normaliser les hauteurs de draperie anormales"
+
+#: src/gtk3/dialogs/import_dialog.py:453
+msgid ""
+"Fix Vectorworks default 2 m / floating / below-floor drapery heights using "
+"the stage trim height while leaving valid heights untouched."
+msgstr "Corrige les hauteurs par défaut de 2 m / flottantes / sous le plateau issues de Vectorworks à l'aide de la hauteur sous gril tout en préservant les hauteurs valides."
+
+#: src/gtk3/dialogs/import_dialog.py:520
+msgid "Auto-disable default stage floor if scenery includes one"
+msgstr "Désactiver le plateau par défaut si le décor en inclut un"
+
+#: src/gtk3/dialogs/import_dialog.py:526
+msgid ""
+"Automatically disable OLC's default 12 × 10 m stage floor when the imported "
+"3D scenery already contains a floor at Z ≈ 0, preventing 3D Z-fighting and "
+"duplicate 2D outlines."
+msgstr "Désactive automatiquement le plateau par défaut 12 × 10 m d'OLC lorsque le décor 3D importé contient déjà un sol à Z ≈ 0, évitant les conflits de profondeur 3D et doublons 2D."
+
+#: src/gtk3/dialogs/import_dialog.py:546
+msgid "Use compatible local GDTF profiles"
+msgstr "Utiliser les profils GDTF locaux compatibles"
+
+#: src/gtk3/dialogs/import_dialog.py:556
+msgid "Find on GDTF Share"
+msgstr "Rechercher sur GDTF Share"
+
+#: src/gtk3/dialogs/import_dialog.py:561 src/gtk3/dialogs/import_dialog.py:686
+msgid "Download all"
+msgstr "Tout télécharger"
+
+#: src/gtk3/dialogs/import_dialog.py:621
+msgid "Incompatible"
+msgstr "Incompatible"
+
+#: src/gtk3/dialogs/import_dialog.py:624 src/gtk3/gdtf_share_dialog.py:348
+msgid "Official"
+msgstr "Officiel"
+
+#: src/gtk3/dialogs/import_dialog.py:624 src/gtk3/fixture_library.py:850
+#: src/gtk3/gdtf_share_dialog.py:348
+msgid "User"
+msgstr "Utilisateur"
+
+#: src/gtk3/dialogs/import_dialog.py:627
+msgid "No local GDTF"
+msgstr "Aucun GDTF local"
+
+#: src/gtk3/dialogs/import_dialog.py:660
+msgid "Download"
+msgstr "Télécharger"
+
+#: src/gtk3/dialogs/import_dialog.py:682
+#, python-brace-format
+msgid "Download all ({count})"
+msgstr "Tout télécharger ({count})"
+
+#: src/gtk3/dialogs/patch_device.py:47
+msgid "Add Lighting Device"
+msgstr "Ajouter un projecteur"
+
+#. Device ID & Quantity
+#: src/gtk3/dialogs/patch_device.py:77
+msgid "Device ID:"
+msgstr "ID projecteur :"
+
+#: src/gtk3/dialogs/patch_device.py:82
+msgid "Quantity:"
+msgstr "Quantité :"
+
+#. Label
+#. Row 0: Label
+#. Label
+#: src/gtk3/dialogs/patch_device.py:89 src/gtk3/effects.py:792
+#: src/gtk3/fixture_library.py:472
+msgid "Label:"
+msgstr "Libellé :"
+
+#. Fixture profile
+#: src/gtk3/dialogs/patch_device.py:95
+msgid "Fixture Profile:"
+msgstr "Profil de projecteur :"
+
+#. DMX Mode
+#: src/gtk3/dialogs/patch_device.py:108
+msgid "DMX Mode:"
+msgstr "Mode DMX :"
+
+#. Universe
+#: src/gtk3/dialogs/patch_device.py:114 src/gtk3/dialogs/patch_device.py:371
+#: tools/sacn-monitor.in:164
 msgid "Universe:"
 msgstr "Univers :"
 
-msgid "Waiting for sACN signal..."
-msgstr "En attente de signal sACN..."
+#. Address
+#: src/gtk3/dialogs/patch_device.py:127 src/gtk3/dialogs/patch_device.py:379
+msgid "DMX Address:"
+msgstr "Adresse DMX :"
 
-msgid "Active listening for transmitters on the network..."
-msgstr "Écoute active des émetteurs sur le réseau..."
+#. DMX Offset (console step between consecutive fixture start addresses)
+#: src/gtk3/dialogs/patch_device.py:135
+msgid "DMX Offset (step):"
+msgstr "Décalage DMX (pas) :"
 
-msgid "Detected sACN Sources"
-msgstr "Sources sACN détectées"
+#. Curve ID
+#: src/gtk3/dialogs/patch_device.py:147
+msgid "Curve ID (0=Linear):"
+msgstr "ID courbe (0=Linéaire) :"
 
-msgid "Active transmitters on the network or this universe"
-msgstr "Émetteurs actifs sur le réseau ou sur cet univers"
+#: src/gtk3/dialogs/patch_device.py:152
+msgid "Unpatched (no DMX address)"
+msgstr "Non patché (sans adresse DMX)"
 
-msgid "Active listening on the network..."
-msgstr "Écoute active sur le réseau..."
+#: src/gtk3/dialogs/patch_device.py:157 src/gtk3/dialogs/patch_device.py:387
+msgid "Force overwrite on address collision"
+msgstr "Forcer l'écrasement en cas de collision d'adresse"
 
-msgid "OLC sACN Monitor"
-msgstr "Moniteur sACN OLC"
+#. New Fixture Profile
+#: src/gtk3/dialogs/patch_device.py:354
+msgid "New Profile:"
+msgstr "Nouveau profil :"
 
-msgid "Unknown"
-msgstr "Inconnu"
+#. New DMX Mode
+#: src/gtk3/dialogs/patch_device.py:365
+msgid "New DMX Mode:"
+msgstr "Nouveau mode DMX :"
 
-msgid "No signal detected on the network."
-msgstr "Aucun signal détecté sur le réseau."
+#: src/gtk3/effects.py:231
+msgid "No Effect Selected"
+msgstr "Aucun effet sélectionné"
 
+#: src/gtk3/effects.py:693 src/gtk3/sequence.py:284
+msgid "+ New"
+msgstr "+ Nouveau"
+
+#: src/gtk3/effects.py:697
+msgid "+ Step FX"
+msgstr "+ FX pas à pas"
+
+#: src/gtk3/effects.py:698
+msgid "Create a new Step-Based Effect (Chaser)"
+msgstr "Créer un nouvel effet pas à pas (Chaser)"
+
+#: src/gtk3/effects.py:704 src/gtk3/fixture_library.py:231
+#: src/gtk3/fixture_library.py:364 src/gtk3/group.py:348
+#: src/gtk3/palettes.py:711 src/gtk3/palettes.py:1091 src/gtk3/sequence.py:289
+msgid "Delete"
+msgstr "Supprimer"
+
+#: src/gtk3/effects.py:717
+msgid "+ Tpl"
+msgstr "+ Modèle"
+
+#: src/gtk3/effects.py:719
+msgid "Create effect from selected template"
+msgstr "Créer un effet depuis le modèle sélectionné"
+
+#: src/gtk3/effects.py:734 src/gtk3/effects.py:1122
+msgid "Label"
+msgstr "Libellé"
+
+#: src/gtk3/effects.py:734
+msgid "Rate"
+msgstr "Cadence"
+
+#: src/gtk3/effects.py:734
+msgid "Run"
+msgstr "Exécuter"
+
+#: src/gtk3/effects.py:761 src/gtk3/fader.py:496 src/gtk3/sequence.py:1564
+#: src/gtk3/widgets/patch_popovers.py:368
+msgid "Apply"
+msgstr "Appliquer"
+
+#: src/gtk3/effects.py:762
+msgid "Apply effect to selected channels"
+msgstr "Appliquer l'effet aux circuits sélectionnés"
+
+#: src/gtk3/effects.py:766
+msgid "Stop"
+msgstr "Arrêter"
+
+#: src/gtk3/effects.py:767
+msgid "Stop selected effect"
+msgstr "Arrêter l'effet sélectionné"
+
+#: src/gtk3/effects.py:771
+msgid "All Off"
+msgstr "Tout arrêter"
+
+#: src/gtk3/effects.py:772
+msgid "Stop all running effects"
+msgstr "Arrêter tous les effets actifs"
+
+#: src/gtk3/effects.py:800
+msgid "Tap Tempo"
+msgstr "Tap Tempo"
+
+#. Row 1: Cycle (s) & BPM
+#: src/gtk3/effects.py:805
+msgid "Cycle (s):"
+msgstr "Cycle (s) :"
+
+#: src/gtk3/effects.py:813
+msgid "BPM:"
+msgstr "BPM :"
+
+#. Row 2: Direction & Groups
+#: src/gtk3/effects.py:822
+msgid "Dir:"
+msgstr "Sens :"
+
+#: src/gtk3/effects.py:829
+msgid "Groups:"
+msgstr "Groupes :"
+
+#: src/gtk3/effects.py:834
+msgid "0 = Full Spread, 1 = Unison, k = Grouping"
+msgstr "0 = Répartition complète, 1 = Unisson, k = Groupement"
+
+#. Row 3: Blocks & Wings
+#: src/gtk3/effects.py:840
+msgid "Blocks:"
+msgstr "Blocs :"
+
+#: src/gtk3/effects.py:847
+msgid "Wings:"
+msgstr "Ailes :"
+
+#. Row 4: Axis (°), Phase Start / End
+#: src/gtk3/effects.py:855
+msgid "Axis°:"
+msgstr "Axe° :"
+
+#: src/gtk3/effects.py:863
+msgid "Spread°:"
+msgstr "Écart° :"
+
+#: src/gtk3/effects.py:869
+msgid "Phase Start (°)"
+msgstr "Phase début (°)"
+
+#: src/gtk3/effects.py:876
+msgid "Phase End (°)"
+msgstr "Phase fin (°)"
+
+#. Row 5: Speed Bus & Multiplier
+#: src/gtk3/effects.py:882
+msgid "Speed Bus:"
+msgstr "Bus vitesse :"
+
+#: src/gtk3/effects.py:891
+msgid "Mult:"
+msgstr "Mult. :"
+
+#. Row 6: Rate Bus & Size Bus
+#: src/gtk3/effects.py:900
+msgid "Rate Bus:"
+msgstr "Bus cadence :"
+
+#: src/gtk3/effects.py:909
+msgid "Size Bus:"
+msgstr "Bus amplitude :"
+
+#. Row 7: Entry & Exit Modes
+#: src/gtk3/effects.py:919
+msgid "Entry:"
+msgstr "Entrée :"
+
+#: src/gtk3/effects.py:927
+msgid "Exit:"
+msgstr "Sortie :"
+
+#. Row 8: Global Trail (%)
+#: src/gtk3/effects.py:936
+msgid "Trail (%):"
+msgstr "Traîne (%) :"
+
+#: src/gtk3/effects.py:943
+msgid ""
+"Syncs Duty% across all layers (use the Duty% column for per-layer control)"
+msgstr "Synchronise Duty% sur toutes les couches (utilisez la colonne Duty% pour un contrôle par couche)"
+
+#: src/gtk3/effects.py:961
+msgid "Effect Layers"
+msgstr "Couches d'effet"
+
+#: src/gtk3/effects.py:965
+msgid "+ Add Layer"
+msgstr "+ Ajouter une couche"
+
+#: src/gtk3/effects.py:969
+msgid "- Remove Layer"
+msgstr "- Supprimer la couche"
+
+#: src/gtk3/effects.py:995
+msgid "Effect Steps (Step-Based)"
+msgstr "Pas de l'effet (pas à pas)"
+
+#: src/gtk3/effects.py:999
+msgid "Use BPM"
+msgstr "Utiliser BPM"
+
+#: src/gtk3/effects.py:1001
+msgid "Use fixed BPM tempo instead of individual step In/Dwell/Out times"
+msgstr "Utiliser un tempo BPM fixe au lieu des temps In/Dwell/Out par pas"
+
+#: src/gtk3/effects.py:1006
+msgid "Single Shot"
+msgstr "Coup unique"
+
+#: src/gtk3/effects.py:1010
+msgid "Bg %:"
+msgstr "Fond % :"
+
+#: src/gtk3/effects.py:1017
+msgid "Background intensity (%) for inactive step channels"
+msgstr "Intensité de fond (%) pour les circuits inactifs du pas"
+
+#: src/gtk3/effects.py:1024
+msgid "+ Step"
+msgstr "+ Pas"
+
+#: src/gtk3/effects.py:1028
+msgid "+ From Live"
+msgstr "+ Depuis Live"
+
+#: src/gtk3/effects.py:1030
+msgid "Append a new step captured from active live / selected channels"
+msgstr "Ajouter un nouveau pas capturé depuis les circuits Live actifs / sélectionnés"
+
+#: src/gtk3/effects.py:1037
+msgid "Capture Live"
+msgstr "Capturer Live"
+
+#: src/gtk3/effects.py:1039
+msgid "Replace selected step's channels from active live / selected channels"
+msgstr "Remplacer les circuits du pas sélectionné depuis les circuits Live actifs / sélectionnés"
+
+#: src/gtk3/effects.py:1046 src/gtk3/fixture_library.py:226
+#: src/gtk3/fixture_library.py:359
+msgid "Duplicate"
+msgstr "Dupliquer"
+
+#: src/gtk3/effects.py:1053
+msgid "Move selected step up"
+msgstr "Monter le pas sélectionné"
+
+#: src/gtk3/effects.py:1060
+msgid "Move selected step down"
+msgstr "Descendre le pas sélectionné"
+
+#: src/gtk3/effects.py:1066
+msgid "- Remove"
+msgstr "- Supprimer"
+
+#: src/gtk3/effects.py:1100
+msgid "Channels (@%)"
+msgstr "Circuits (@%)"
+
+#: src/gtk3/effects.py:1107
+msgid "In (s)"
+msgstr "In (s)"
+
+#: src/gtk3/effects.py:1108
+msgid "Dwell (s)"
+msgstr "Dwell (s)"
+
+#: src/gtk3/effects.py:1109
+msgid "Out (s)"
+msgstr "Out (s)"
+
+#: src/gtk3/effects.py:1138
+msgid "Param"
+msgstr "Param."
+
+#: src/gtk3/effects.py:1154
+msgid "Mode"
+msgstr "Mode"
+
+#: src/gtk3/effects.py:1170
+msgid "Wave"
+msgstr "Onde"
+
+#: src/gtk3/effects.py:1178 src/gtk3/gdtf_share_dialog.py:178
+msgid "Size"
+msgstr "Amplitude"
+
+#: src/gtk3/effects.py:1179
+msgid "Ph°"
+msgstr "Ph°"
+
+#: src/gtk3/effects.py:1180
+msgid "Freq"
+msgstr "Fréq."
+
+#: src/gtk3/effects.py:1181
+msgid "Duty%"
+msgstr "Duty%"
+
+#: src/gtk3/effects.py:1182
+msgid "Soft%"
+msgstr "Lissage%"
+
+#: src/gtk3/effects.py:1200 src/gtk3/fader.py:174 src/gtk3/sequence.py:325
+msgid "Low"
+msgstr "Bas"
+
+#: src/gtk3/effects.py:1201 src/gtk3/fader.py:176 src/gtk3/sequence.py:327
+msgid "High"
+msgstr "Haut"
+
+#: src/gtk3/effects.py:1229
+msgid "Visualizer:"
+msgstr "Visualiseur :"
+
+#: src/gtk3/effects.py:1233
+msgid "Auto (1D / 2D)"
+msgstr "Auto (1D / 2D)"
+
+#: src/gtk3/effects.py:1234
+msgid "1D Waveform"
+msgstr "Forme d'onde 1D"
+
+#: src/gtk3/effects.py:1235
+msgid "2D Pan/Tilt XY"
+msgstr "Pan/Tilt 2D XY"
+
+#: src/gtk3/fader.py:96
+msgid "Fix"
+msgstr "Fixer"
+
+#: src/gtk3/fader.py:97
+msgid "Fix this fader across all pages"
+msgstr "Fixer ce fader sur toutes les pages"
+
+#: src/gtk3/fader.py:109 src/gtk3/fader.py:525
+msgid "FX Master"
+msgstr "Master FX"
+
+#: src/gtk3/fader.py:143
+msgid "Options"
+msgstr "Options"
+
+#: src/gtk3/fader.py:148
+msgid "Exclude from Record"
+msgstr "Exclure de Record"
+
+#: src/gtk3/fader.py:149
+msgid "GM / Blackout Exempt"
+msgstr "Exempté GM / Blackout"
+
+#: src/gtk3/fader.py:150
+msgid "Intensity Master"
+msgstr "Master d'intensité"
+
+#: src/gtk3/fader.py:151
+msgid "Inhibitive"
+msgstr "Inhibitif"
+
+#: src/gtk3/fader.py:152
+msgid "Solo / Swop Mode"
+msgstr "Mode Solo / Swop"
+
+#: src/gtk3/fader.py:153
+msgid "Swop Protect"
+msgstr "Protégé du Swop"
+
+#: src/gtk3/fader.py:154
+msgid "Lock Fader"
+msgstr "Verrouiller le fader"
+
+#. Priority
+#: src/gtk3/fader.py:171 src/gtk3/settings_universes.py:380
+msgid "Priority:"
+msgstr "Priorité :"
+
+#: src/gtk3/fader.py:175 src/gtk3/sequence.py:326
+msgid "Normal"
+msgstr "Normal"
+
+#: src/gtk3/fader.py:177 src/gtk3/sequence.py:328
+msgid "Super"
+msgstr "Super"
+
+#: src/gtk3/fader.py:186
+msgid "Auto Start"
+msgstr "Démarrage auto"
+
+#: src/gtk3/fader.py:187
+msgid "Auto Stop (Release 0)"
+msgstr "Arrêt auto (Relâchement à 0)"
+
+#: src/gtk3/fader.py:188
+msgid "Wrap Around"
+msgstr "Boucler en fin de séquence"
+
+#: src/gtk3/fader.py:189
+msgid "Release on End"
+msgstr "Relâcher en fin de séquence"
+
+#: src/gtk3/fader.py:190
+msgid "Off on Overwritten"
+msgstr "Couper si écrasé"
+
+#: src/gtk3/fader.py:229
+#, python-brace-format
+msgid "Fixed on Page {page}"
+msgstr "Fixé sur la page {page}"
+
+#: src/gtk3/fader.py:350
+msgid "Main Fader"
+msgstr "Fader principal"
+
+#: src/gtk3/fader.py:359
+msgid "Sequence"
+msgstr "Séquence"
+
+#: src/gtk3/fader.py:381
+msgid "Effect"
+msgstr "Effet"
+
+#: src/gtk3/fader.py:439
+msgid "Set from Selection"
+msgstr "Définir depuis la sélection"
+
+#: src/gtk3/fader.py:444
+msgid "Clear (Auto / Selection)"
+msgstr "Effacer (Auto / Sélection)"
+
+#: src/gtk3/fader.py:464
+msgid "Size (%)"
+msgstr "Amplitude (%)"
+
+#: src/gtk3/fader.py:480
+msgid "Rate (%)"
+msgstr "Cadence (%)"
+
+#: src/gtk3/fader.py:504
+msgid "Reset (100%)"
+msgstr "Réinit. (100%)"
+
+#: src/gtk3/fader.py:555
+msgid "Tap"
+msgstr "Tap"
+
+#: src/gtk3/fader.py:558 src/gtk3/fader.py:569 src/gtk3/virtual_console.py:2489
+msgid "Freeze"
+msgstr "Figer"
+
+#: src/gtk3/fader.py:621
+msgid "Preset"
+msgstr "Preset"
+
+#: src/gtk3/fader.py:824
+msgid "Page -"
+msgstr "Page -"
+
+#: src/gtk3/fader.py:828
+msgid "Page"
+msgstr "Page"
+
+#: src/gtk3/fader.py:849
+msgid "Page +"
+msgstr "Page +"
+
+#: src/gtk3/fixture_library.py:162
+msgid "Search fixtures..."
+msgstr "Rechercher des projecteurs..."
+
+#: src/gtk3/fixture_library.py:216 src/gtk3/gdtf_share_dialog.py:176
+#: src/gtk3/gdtf_updates_dialog.py:136
+msgid "GDTF"
+msgstr "GDTF"
+
+#: src/gtk3/fixture_library.py:217
+msgid "Import GDTF File"
+msgstr "Importer un fichier GDTF"
+
+#: src/gtk3/fixture_library.py:222
+msgid "Create New Custom Fixture"
+msgstr "Créer un nouveau projecteur personnalisé"
+
+#: src/gtk3/fixture_library.py:227
+msgid "Duplicate Selected Profile to Edit"
+msgstr "Dupliquer le profil sélectionné pour l'éditer"
+
+#: src/gtk3/fixture_library.py:232
+msgid "Delete Selected User Profile"
+msgstr "Supprimer le profil utilisateur sélectionné"
+
+#: src/gtk3/fixture_library.py:236
+msgid "GDTF Share…"
+msgstr "GDTF Share…"
+
+#: src/gtk3/fixture_library.py:238
+msgid "Search and download fixtures from GDTF Share"
+msgstr "Rechercher et télécharger des projecteurs depuis GDTF Share"
+
+#: src/gtk3/fixture_library.py:243
+msgid "Updates…"
+msgstr "Mises à jour…"
+
+#: src/gtk3/fixture_library.py:245
+msgid "Check GDTF Share for updates to local fixtures"
+msgstr "Vérifier les mises à jour sur GDTF Share pour les projecteurs locaux"
+
+#. Manufacturer Entry
+#: src/gtk3/fixture_library.py:273
+msgid "Mfg:"
+msgstr "Fab. :"
+
+#. Model Entry
+#. Model Label
+#: src/gtk3/fixture_library.py:279 src/gtk3/settings_universes.py:465
+msgid "Model:"
+msgstr "Modèle :"
+
+#. Type Combo
+#. Type
+#: src/gtk3/fixture_library.py:286 src/gtk3/fixture_library.py:479
+msgid "Type:"
+msgstr "Type :"
+
+#. Notes Entry
+#: src/gtk3/fixture_library.py:293
+msgid "Notes:"
+msgstr "Notes :"
+
+#: src/gtk3/fixture_library.py:305
+msgid "Apply to Show"
+msgstr "Appliquer au spectacle"
+
+#: src/gtk3/fixture_library.py:326
+msgid "Modes & Channels"
+msgstr "Modes et canaux"
+
+#: src/gtk3/fixture_library.py:327
+msgid "Channel Ranges"
+msgstr "Plages de canaux"
+
+#: src/gtk3/fixture_library.py:328
+msgid "Color Profile"
+msgstr "Profil couleur"
+
+#: src/gtk3/fixture_library.py:344
+msgid "Mode:"
+msgstr "Mode :"
+
+#: src/gtk3/fixture_library.py:354
+msgid "+ Mode"
+msgstr "+ Mode"
+
+#: src/gtk3/fixture_library.py:355
+msgid "Add New DMX Mode"
+msgstr "Ajouter un nouveau mode DMX"
+
+#: src/gtk3/fixture_library.py:360
+msgid "Duplicate Active Mode"
+msgstr "Dupliquer le mode actif"
+
+#: src/gtk3/fixture_library.py:365
+msgid "Delete Active Mode"
+msgstr "Supprimer le mode actif"
+
+#: src/gtk3/fixture_library.py:372 src/gtk3/fixture_library.py:770
+msgid "Name:"
+msgstr "Nom :"
+
+#: src/gtk3/fixture_library.py:378
+msgid "Mode description"
+msgstr "Description du mode"
+
+#: src/gtk3/fixture_library.py:443
+msgid "+ Add Channel"
+msgstr "+ Ajouter un canal"
+
+#: src/gtk3/fixture_library.py:447
+msgid "- Remove Channel"
+msgstr "- Supprimer le canal"
+
+#: src/gtk3/fixture_library.py:466
+msgid "Channel Properties"
+msgstr "Propriétés du canal"
+
+#. Offset & Fine
+#: src/gtk3/fixture_library.py:487
+msgid "Offset:"
+msgstr "Décalage :"
+
+#: src/gtk3/fixture_library.py:491
+msgid "Fine (16b):"
+msgstr "Fin (16b) :"
+
+#: src/gtk3/fixture_library.py:493
+msgid "0 = None (8-bit single channel)"
+msgstr "0 = Aucun (canal simple 8 bits)"
+
+#. Merge Rule
+#: src/gtk3/fixture_library.py:497
+msgid "Merge:"
+msgstr "Fusion :"
+
+#. Home & Locate
+#: src/gtk3/fixture_library.py:504
+msgid "Home:"
+msgstr "Home :"
+
+#: src/gtk3/fixture_library.py:508
+msgid "Locate:"
+msgstr "Locate :"
+
+#: src/gtk3/fixture_library.py:510
+msgid "-1 = Same as Home"
+msgstr "-1 = Identique à Home"
+
+#. Physical Min, Max & Unit
+#: src/gtk3/fixture_library.py:514
+msgid "Phys Min:"
+msgstr "Min phys. :"
+
+#: src/gtk3/fixture_library.py:519
+msgid "Phys Max:"
+msgstr "Max phys. :"
+
+#: src/gtk3/fixture_library.py:524
+msgid "Unit:"
+msgstr "Unité :"
+
+#: src/gtk3/fixture_library.py:527
+msgid "deg, %, lux..."
+msgstr "deg, %, lux..."
+
+#: src/gtk3/fixture_library.py:532
+msgid "Update Channel"
+msgstr "Mettre à jour le canal"
+
+#: src/gtk3/fixture_library.py:549
+msgid "Select a channel in Modes & Channels to view/edit its ranges"
+msgstr "Sélectionnez un canal dans Modes et canaux pour voir/éditer ses plages"
+
+#: src/gtk3/fixture_library.py:590
+msgid "+ Add Range"
+msgstr "+ Ajouter une plage"
+
+#: src/gtk3/fixture_library.py:594
+msgid "- Remove Range"
+msgstr "- Supprimer la plage"
+
+#: src/gtk3/fixture_library.py:613
+msgid "Slot / Range Properties"
+msgstr "Propriétés de créneau / plage"
+
+#: src/gtk3/fixture_library.py:617
+msgid "Slot Label:"
+msgstr "Libellé du créneau :"
+
+#: src/gtk3/fixture_library.py:623
+msgid "DMX Min:"
+msgstr "DMX min :"
+
+#: src/gtk3/fixture_library.py:627
+msgid "DMX Max:"
+msgstr "DMX max :"
+
+#: src/gtk3/fixture_library.py:631
+msgid "Snap Value:"
+msgstr "Valeur d'accrochage :"
+
+#: src/gtk3/fixture_library.py:637
+msgid "Update Range"
+msgstr "Mettre à jour la plage"
+
+#: src/gtk3/fixture_library.py:655
+msgid "CIE 1931 xyY Color Calibration"
+msgstr "Calibration couleur CIE 1931 xyY"
+
+#: src/gtk3/fixture_library.py:660
+msgid "Mixing:"
+msgstr "Mélange :"
+
+#: src/gtk3/fixture_library.py:662
+msgid "Additive (LED)"
+msgstr "Additif (LED)"
+
+#: src/gtk3/fixture_library.py:663
+msgid "Subtractive (CMY)"
+msgstr "Soustractif (CMY)"
+
+#: src/gtk3/fixture_library.py:668
+msgid "Preset CMY+CTO"
+msgstr "Préréglage CMY+CTO"
+
+#: src/gtk3/fixture_library.py:674
+msgid "Preset CMY"
+msgstr "Préréglage CMY"
+
+#: src/gtk3/fixture_library.py:680
+msgid "Preset sRGB"
+msgstr "Préréglage sRGB"
+
+#: src/gtk3/fixture_library.py:686
+msgid "Preset RGBW"
+msgstr "Préréglage RGBW"
+
+#: src/gtk3/fixture_library.py:741 src/gtk3/fixture_library.py:1205
+msgid "+ Add Emitter"
+msgstr "+ Ajouter un émetteur"
+
+#: src/gtk3/fixture_library.py:745 src/gtk3/fixture_library.py:1207
+msgid "- Remove Emitter"
+msgstr "- Supprimer l'émetteur"
+
+#: src/gtk3/fixture_library.py:765 src/gtk3/fixture_library.py:1202
+msgid "Emitter Calibration"
+msgstr "Calibration de l'émetteur"
+
+#: src/gtk3/fixture_library.py:776
+msgid "GDTF Attr:"
+msgstr "Attr. GDTF :"
+
+#: src/gtk3/fixture_library.py:782
+msgid "CIE x:"
+msgstr "CIE x :"
+
+#: src/gtk3/fixture_library.py:787
+msgid "CIE y:"
+msgstr "CIE y :"
+
+#: src/gtk3/fixture_library.py:792
+msgid "Luminance (Y):"
+msgstr "Luminance (Y) :"
+
+#: src/gtk3/fixture_library.py:797
+msgid "Gamma:"
+msgstr "Gamma :"
+
+#: src/gtk3/fixture_library.py:813 src/gtk3/fixture_library.py:1210
+msgid "Update Emitter"
+msgstr "Mettre à jour l'émetteur"
+
+#: src/gtk3/fixture_library.py:850
+msgid "Built-in"
+msgstr "Intégré"
+
+#: src/gtk3/fixture_library.py:1002
+msgid "Built-in profile (Read-Only). Click 'Duplicate' to edit."
+msgstr "Profil intégré (lecture seule). Cliquez sur « Dupliquer » pour l'éditer."
+
+#: src/gtk3/fixture_library.py:1012
+msgid "User profile (Editable)"
+msgstr "Profil utilisateur (éditable)"
+
+#: src/gtk3/fixture_library.py:1194
+msgid "Filter"
+msgstr "Filtre"
+
+#: src/gtk3/fixture_library.py:1194
+msgid "Emitter"
+msgstr "Émetteur"
+
+#: src/gtk3/fixture_library.py:1202
+msgid "Filter Calibration"
+msgstr "Calibration du filtre"
+
+#: src/gtk3/fixture_library.py:1205
+msgid "+ Add Filter"
+msgstr "+ Ajouter un filtre"
+
+#: src/gtk3/fixture_library.py:1207
+msgid "- Remove Filter"
+msgstr "- Supprimer le filtre"
+
+#: src/gtk3/fixture_library.py:1210
+msgid "Update Filter"
+msgstr "Mettre à jour le filtre"
+
+#: src/gtk3/fixture_library.py:1570
+#, python-format
+msgid "Spectral curve: %d pts"
+msgstr "Courbe spectrale : %d pts"
+
+#: src/gtk3/fixture_library.py:1572
+msgid "No spectral curve (CIE xyY fallback)"
+msgstr "Aucune courbe spectrale (repli CIE xyY)"
+
+#: src/gtk3/fixture_library.py:1632
+msgid "Import GDTF Fixture File"
+msgstr "Importer un fichier projecteur GDTF"
+
+#: src/gtk3/fixture_library.py:1635
+msgid "_Open"
+msgstr "_Ouvrir"
+
+#: src/gtk3/fixture_library.py:1636
+msgid "_Cancel"
+msgstr "_Annuler"
+
+#: src/gtk3/fixture_library.py:1639
+msgid "GDTF files (*.gdtf)"
+msgstr "Fichiers GDTF (*.gdtf)"
+
+#: src/gtk3/fixture_library.py:1657
+msgid "Failed to import GDTF file"
+msgstr "Échec de l'import du fichier GDTF"
+
+#: src/gtk3/gdtf_share_dialog.py:66
+msgid "Download from GDTF Share"
+msgstr "Télécharger depuis GDTF Share"
+
+#: src/gtk3/gdtf_share_dialog.py:79 src/gtk3/gdtf_updates_dialog.py:82
+msgid "Close"
+msgstr "Fermer"
+
+#: src/gtk3/gdtf_share_dialog.py:80
+msgid "Download & Import"
+msgstr "Télécharger et importer"
+
+#: src/gtk3/gdtf_share_dialog.py:106
+msgid "GDTF Share Account"
+msgstr "Compte GDTF Share"
+
+#: src/gtk3/gdtf_share_dialog.py:114
+msgid "Username"
+msgstr "Nom d'utilisateur"
+
+#: src/gtk3/gdtf_share_dialog.py:119
+msgid "Password"
+msgstr "Mot de passe"
+
+#: src/gtk3/gdtf_share_dialog.py:125
+msgid "Remember"
+msgstr "Mémoriser"
+
+#: src/gtk3/gdtf_share_dialog.py:129
+msgid "Sign In"
+msgstr "Connexion"
+
+#: src/gtk3/gdtf_share_dialog.py:133
+msgid "Sign Out"
+msgstr "Déconnexion"
+
+#: src/gtk3/gdtf_share_dialog.py:149
+msgid "Search manufacturer, fixture or revision…"
+msgstr "Rechercher fabricant, projecteur ou révision…"
+
+#: src/gtk3/gdtf_share_dialog.py:154 src/gtk3/gdtf_updates_dialog.py:96
+msgid "Manufacturer official only"
+msgstr "Fabricant officiel uniquement"
+
+#: src/gtk3/gdtf_share_dialog.py:158
+msgid "Refresh Catalog"
+msgstr "Actualiser le catalogue"
+
+#: src/gtk3/gdtf_share_dialog.py:171 src/gtk3/gdtf_updates_dialog.py:132
+msgid "Manufacturer"
+msgstr "Fabricant"
+
+#: src/gtk3/gdtf_share_dialog.py:172 src/gtk3/palettes.py:1170
+msgid "Fixture"
+msgstr "Projecteur"
+
+#: src/gtk3/gdtf_share_dialog.py:173
+msgid "Revision"
+msgstr "Révision"
+
+#: src/gtk3/gdtf_share_dialog.py:174
+msgid "Source"
+msgstr "Source"
+
+#: src/gtk3/gdtf_share_dialog.py:175
+msgid "DMX Modes"
+msgstr "Modes DMX"
+
+#: src/gtk3/gdtf_share_dialog.py:177
+msgid "Rating"
+msgstr "Note"
+
+#: src/gtk3/gdtf_share_dialog.py:201
+msgid "Sign in with your GDTF Share account to browse fixtures."
+msgstr "Connectez-vous avec votre compte GDTF Share pour parcourir les projecteurs."
+
+#: src/gtk3/gdtf_share_dialog.py:230
+msgid "Connected"
+msgstr "Connecté"
+
+#: src/gtk3/gdtf_share_dialog.py:230
+msgid "Signed out"
+msgstr "Déconnecté"
+
+#: src/gtk3/gdtf_share_dialog.py:249
+msgid "Please enter username and password."
+msgstr "Veuillez saisir un nom d'utilisateur et un mot de passe."
+
+#: src/gtk3/gdtf_share_dialog.py:252
+msgid "Signing in to GDTF Share…"
+msgstr "Connexion à GDTF Share…"
+
+#: src/gtk3/gdtf_share_dialog.py:273
+#, python-brace-format
+msgid "Signed in ({backend})."
+msgstr "Connecté ({backend})."
+
+#: src/gtk3/gdtf_share_dialog.py:284
+msgid "Signed out from GDTF Share."
+msgstr "Déconnecté de GDTF Share."
+
+#: src/gtk3/gdtf_share_dialog.py:290
+msgid "Loading GDTF Share catalog…"
+msgstr "Chargement du catalogue GDTF Share…"
+
+#: src/gtk3/gdtf_share_dialog.py:313
+#, python-brace-format
+msgid "Catalog ready ({count} revisions)."
+msgstr "Catalogue prêt ({count} révisions)."
+
+#: src/gtk3/gdtf_share_dialog.py:364
+#, python-brace-format
+msgid "Showing {count} matching revisions."
+msgstr "{count} révisions correspondantes affichées."
+
+#: src/gtk3/gdtf_share_dialog.py:383
+#, python-brace-format
+msgid "Downloading {name}…"
+msgstr "Téléchargement de {name}…"
+
+#: src/gtk3/gdtf_share_dialog.py:413
+#, python-brace-format
+msgid "Imported '{name}' into Fixture Library."
+msgstr "« {name} » importé dans la bibliothèque de projecteurs."
+
+#: src/gtk3/gdtf_updates_dialog.py:69
+msgid "Check GDTF Updates"
+msgstr "Vérifier les mises à jour GDTF"
+
+#: src/gtk3/gdtf_updates_dialog.py:83
+msgid "Update Selected"
+msgstr "Mettre à jour la sélection"
+
+#: src/gtk3/gdtf_updates_dialog.py:100
+msgid "Recheck"
+msgstr "Revérifier"
+
+#: src/gtk3/gdtf_updates_dialog.py:133
+msgid "Model"
+msgstr "Modèle"
+
+#: src/gtk3/gdtf_updates_dialog.py:134
+msgid "Local Revision"
+msgstr "Révision locale"
+
+#: src/gtk3/gdtf_updates_dialog.py:135
+msgid "New Revision"
+msgstr "Nouvelle révision"
+
+#. Status column
+#: src/gtk3/gdtf_updates_dialog.py:137 src/gtk3/history.py:82
+msgid "Status"
+msgstr "État"
+
+#: src/gtk3/gdtf_updates_dialog.py:191
+msgid "Sign in to GDTF Share to check for fixture updates."
+msgstr "Connectez-vous à GDTF Share pour vérifier les mises à jour."
+
+#: src/gtk3/gdtf_updates_dialog.py:221
+#, python-brace-format
+msgid "⚠ Used ({n}), footprint changed"
+msgstr "⚠ Utilisé ({n}), empreinte modifiée"
+
+#: src/gtk3/gdtf_updates_dialog.py:225
+#, python-brace-format
+msgid "Used in show ({n})"
+msgstr "Utilisé dans le spectacle ({n})"
+
+#: src/gtk3/gdtf_updates_dialog.py:227
+msgid "Ready"
+msgstr "Prêt"
+
+#: src/gtk3/group.py:276 src/gtk3/palettes.py:1026
+msgid "Direct Select"
+msgstr "Sélection directe"
+
+#: src/gtk3/group.py:279
+msgid ""
+"When active, clicking a group tile immediately selects its channels in Live"
+msgstr "Lorsque actif, cliquer sur une tuile de groupe sélectionne immédiatement ses circuits en Live"
+
+#: src/gtk3/group.py:285 src/gtk3/palettes.py:1046
+msgid "Select Live"
+msgstr "Sélectionner en Live"
+
+#: src/gtk3/group.py:288
+msgid ""
+"Recall the selected group into Live channel selection (or double-click tile)"
+msgstr "Rappeler le groupe sélectionné dans la sélection Live (ou double-cliquer sur la tuile)"
+
+#: src/gtk3/group.py:300 src/gtk3/palettes.py:1068
+msgid "Record"
+msgstr "Enregistrer"
+
+#: src/gtk3/group.py:302
+msgid "Create a group from selection (optional number in command line)"
+msgstr "Créer un groupe à partir de la sélection (numéro optionnel en ligne de commande)"
+
+#: src/gtk3/group.py:307 src/gtk3/independent.py:109 src/gtk3/palettes.py:1075
+msgid "Update"
+msgstr "Mettre à jour"
+
+#: src/gtk3/group.py:309
+msgid "Replace selected group channels from local or Live selection"
+msgstr "Remplacer les circuits du groupe sélectionné depuis la sélection locale ou Live"
+
+#: src/gtk3/group.py:318
+msgid "Reverse"
+msgstr "Inverser"
+
+#: src/gtk3/group.py:320
+msgid "Reverse channel selection order in the selected group"
+msgstr "Inverser l'ordre de sélection des circuits dans le groupe sélectionné"
+
+#: src/gtk3/group.py:325
+msgid "Sort"
+msgstr "Trier"
+
+#: src/gtk3/group.py:327
+msgid "Sort group channels in ascending numerical order"
+msgstr "Trier les circuits du groupe par ordre numérique croissant"
+
+#: src/gtk3/group.py:332 src/gtk3/independent.py:116
+#: src/gtk3/patch_channels.py:2351 src/gtk3/sequence.py:1565
+msgid "Clear"
+msgstr "Effacer"
+
+#: src/gtk3/group.py:334
+msgid "Remove all channels from the selected group"
+msgstr "Retirer tous les circuits du groupe sélectionné"
+
+#: src/gtk3/group.py:343 src/gtk3/palettes.py:707 src/gtk3/palettes.py:1086
+msgid "Rename"
+msgstr "Renommer"
+
+#: src/gtk3/group.py:344
+msgid "Rename selected group (F2)"
+msgstr "Renommer le groupe sélectionné (F2)"
+
+#: src/gtk3/group.py:349
+msgid "Delete selected group (Delete)"
+msgstr "Supprimer le groupe sélectionné (Suppr)"
+
+#: src/gtk3/group.py:464
+msgid "Select a group tile (double-click or Direct Select to recall)"
+msgstr "Sélectionnez une tuile de groupe (double-clic ou Sélection directe pour rappeler)"
+
+#: src/gtk3/group.py:468
+msgid "No groups yet. Click Record or run RECORD GROUP <n>."
+msgstr "Aucun groupe pour le moment. Cliquez sur Enregistrer ou exécutez RECORD GROUP <n>."
+
+#: src/gtk3/history.py:51
+msgid "Undo last action"
+msgstr "Annuler la dernière action"
+
+#: src/gtk3/history.py:57
+msgid "Redo last undone action"
+msgstr "Rétablir la dernière action annulée"
+
+#: src/gtk3/history.py:63
+msgid "Clear history"
+msgstr "Effacer l'historique"
+
+#. Action column
+#: src/gtk3/history.py:90
+msgid "Action"
+msgstr "Action"
+
+#. Details column
+#: src/gtk3/history.py:98 src/gtk3/widgets/update_summary.py:82
+msgid "Details"
+msgstr "Détails"
+
+#: src/gtk3/palettes.py:60
+msgid "Intensity"
+msgstr "Intensité"
+
+#: src/gtk3/palettes.py:61 src/gtk3/patch_channels.py:2316
+msgid "Focus"
+msgstr "Focus"
+
+#: src/gtk3/palettes.py:62 src/gtk3/palettes.py:1177
+msgid "Color"
+msgstr "Couleur"
+
+#: src/gtk3/palettes.py:63
+msgid "Beam"
+msgstr "Faisceau"
+
+#: src/gtk3/palettes.py:64
+msgid "Presets"
+msgstr "Presets"
+
+#: src/gtk3/palettes.py:426 src/gtk3/palettes.py:882 src/gtk3/palettes.py:1064
+msgid "Universal"
+msgstr "Universel"
+
+#: src/gtk3/palettes.py:617
+#, python-brace-format
+msgid "+{count} more gobos..."
+msgstr "+{count} autres gobos..."
+
+#: src/gtk3/palettes.py:670
+msgid "Apply Absolute"
+msgstr "Appliquer en absolu"
+
+#: src/gtk3/palettes.py:681
+msgid "Mode: Selective"
+msgstr "Mode : Sélectif"
+
+#: src/gtk3/palettes.py:682
+msgid "Mode: By Type"
+msgstr "Mode : Par type"
+
+#: src/gtk3/palettes.py:683
+msgid "Mode: Universal"
+msgstr "Mode : Universel"
+
+#: src/gtk3/palettes.py:697
+msgid "Unlock"
+msgstr "Déverrouiller"
+
+#: src/gtk3/palettes.py:697
+msgid "Lock"
+msgstr "Verrouiller"
+
+#: src/gtk3/palettes.py:885
+msgid "Empty"
+msgstr "Vide"
+
+#: src/gtk3/palettes.py:1029
+msgid ""
+"When active, clicking a tile immediately recalls its palette/preset in Live"
+msgstr "Lorsque actif, cliquer sur une tuile rappelle immédiatement sa palette/preset en Live"
+
+#: src/gtk3/palettes.py:1036
+msgid "Recall"
+msgstr "Rappeler"
+
+#: src/gtk3/palettes.py:1039
+msgid ""
+"Apply the selected palette/preset to Live selection, or to all stored "
+"channels when nothing is selected (or double-click tile)"
+msgstr "Appliquer la palette/preset sélectionné à la sélection Live, ou à tous ses circuits si rien n'est sélectionné (ou double-clic)"
+
+#: src/gtk3/palettes.py:1048
+msgid "Select all channels stored in the selected palette/preset in Live"
+msgstr "Sélectionner en Live tous les circuits enregistrés dans la palette/preset sélectionné"
+
+#: src/gtk3/palettes.py:1060
+msgid "Recording mode for new palettes/presets (Selective, By Type, Universal)"
+msgstr "Mode d'enregistrement des nouvelles palettes/presets (Sélectif, Par type, Universel)"
+
+#: src/gtk3/palettes.py:1062
+msgid "Selective"
+msgstr "Sélectif"
+
+#: src/gtk3/palettes.py:1063
+msgid "By Type"
+msgstr "Par type"
+
+#: src/gtk3/palettes.py:1070
+msgid "Record Live state into current category (optional number in CLI)"
+msgstr "Enregistrer l'état Live dans la catégorie actuelle (numéro optionnel en ligne de commande)"
+
+#: src/gtk3/palettes.py:1077
+msgid "Update selected palette/preset with current Live values"
+msgstr "Mettre à jour la palette/preset sélectionné avec les valeurs Live actuelles"
+
+#: src/gtk3/palettes.py:1087
+msgid "Rename selected palette/preset (F2)"
+msgstr "Renommer la palette/preset sélectionné (F2)"
+
+#: src/gtk3/palettes.py:1092
+msgid "Delete selected palette/preset (Delete)"
+msgstr "Supprimer la palette/preset sélectionné (Suppr)"
+
+#: src/gtk3/palettes.py:1100 src/gtk3/palettes.py:1483
+msgid "Inspector"
+msgstr "Inspecteur"
+
+#: src/gtk3/palettes.py:1102
+msgid "Show or hide the stored channels and values inspector panel"
+msgstr "Afficher ou masquer le panneau d'inspection des circuits et valeurs enregistrés"
+
+#: src/gtk3/palettes.py:1120
+msgid "Select Ch"
+msgstr "Sélectionner circuits"
+
+#: src/gtk3/palettes.py:1122
+msgid "Select highlighted channel(s) in Live"
+msgstr "Sélectionner en Live le(s) circuit(s) surligné(s)"
+
+#: src/gtk3/palettes.py:1129
+msgid "Remove Ch"
+msgstr "Retirer circuits"
+
+#: src/gtk3/palettes.py:1131
+msgid "Remove highlighted channel(s) from the selected palette/preset"
+msgstr "Retirer le(s) circuit(s) surligné(s) de la palette/preset sélectionné"
+
+#: src/gtk3/palettes.py:1167
+msgid "Ch"
+msgstr "Circ."
+
+#: src/gtk3/palettes.py:1173
+msgid "Int"
+msgstr "Int"
+
+#: src/gtk3/palettes.py:1187
+msgid "Gobo"
+msgstr "Gobo"
+
+#: src/gtk3/palettes.py:1197
+msgid "Parameters"
+msgstr "Paramètres"
+
+#: src/gtk3/palettes.py:1200
+msgid "Refs"
+msgstr "Réf."
+
+#: src/gtk3/palettes.py:1485
+msgid "Select a tile to inspect stored channels and values"
+msgstr "Sélectionnez une tuile pour inspecter les circuits et valeurs enregistrés"
+
+#: src/gtk3/palettes.py:1674
+msgid "Select a tile (double-click or Direct Select to apply)"
+msgstr "Sélectionnez une tuile (double-clic ou Sélection directe pour appliquer)"
+
+#: src/gtk3/palettes.py:1679
+msgid ""
+"No entries in this category. Click Record or run RECORD <CATEGORY> PALETTE "
+"<n>."
+msgstr "Aucune entrée dans cette catégorie. Cliquez sur Enregistrer ou exécutez RECORD <CATEGORY> PALETTE <n>."
+
+#: src/gtk3/palettes.py:1745
+#, python-brace-format
+msgid "{badge} has no stored channels to recall"
+msgstr "{badge} ne contient aucun circuit enregistré à rappeler"
+
+#: src/gtk3/palettes.py:1751
+#, python-brace-format
+msgid "{badge}: Live selection does not match stored channels ({channels})"
+msgstr "{badge} : la sélection Live ne correspond pas aux circuits enregistrés ({channels})"
+
+#: src/gtk3/patch_channels.py:247
+msgid "Add Part"
+msgstr "Ajouter une partie"
+
+#: src/gtk3/patch_channels.py:249
+msgid "Add another physical fixture on the same channel"
+msgstr "Ajouter un autre projecteur physique sur le même circuit"
+
+#: src/gtk3/patch_channels.py:260
+msgid "3D / Focus…"
+msgstr "3D / Focus…"
+
+#: src/gtk3/patch_channels.py:262
+msgid "Edit 3D position, focus point, orientation, and beam angle"
+msgstr "Éditer la position 3D, le point de focus, l'orientation et l'angle de faisceau"
+
+#: src/gtk3/patch_channels.py:267
+msgid "Stage / Fog…"
+msgstr "Scène / Brouillard…"
+
+#: src/gtk3/patch_channels.py:269
+msgid "Configure 3D stage floor dimensions, grid, color, and fog"
+msgstr "Configurer les dimensions, la grille, la couleur du plateau 3D et le brouillard"
+
+#: src/gtk3/patch_channels.py:533 src/gtk3/patch_channels.py:601
+#: src/gtk3/patch_channels.py:637 src/gtk3/patch_channels.py:677
+#: src/gtk3/patch_channels.py:745 src/gtk3/patch_channels.py:773
+msgid "Linear"
+msgstr "Linéaire"
+
+#: src/gtk3/patch_channels.py:536
+msgid "Two-fer"
+msgstr "Doubleur (Two-fer)"
+
+#: src/gtk3/patch_channels.py:954
+msgid "Swap Pan / Tilt"
+msgstr "Permuter Pan / Tilt"
+
+#: src/gtk3/patch_channels.py:989
+msgid "Edit Pan/Tilt options"
+msgstr "Éditer les options Pan/Tilt"
+
+#: src/gtk3/patch_channels.py:1097
+msgid "Set fixture curve"
+msgstr "Définir la courbe du projecteur"
+
+#: src/gtk3/patch_channels.py:1115
+msgid "Set fixture gel"
+msgstr "Définir la gélatine du projecteur"
+
+#: src/gtk3/patch_channels.py:1139
+msgid "Change DMX mode"
+msgstr "Changer de mode DMX"
+
+#: src/gtk3/patch_channels.py:1156 src/gtk3/patch_channels.py:2097
+msgid "Exchange fixtures"
+msgstr "Échanger des projecteurs"
+
+#: src/gtk3/patch_channels.py:1375
+msgid "Address Collision"
+msgstr "Collision d'adresse"
+
+#: src/gtk3/patch_channels.py:1389 src/gtk3/patch_channels.py:1418
+#: src/gtk3/patch_channels.py:1455
+msgid "Overwrite colliding DMX address(es)?"
+msgstr "Écraser la/les adresse(s) DMX en collision ?"
+
+#: src/gtk3/patch_channels.py:1499
+msgid "Patch Collision"
+msgstr "Collision de patch"
+
+#: src/gtk3/patch_channels.py:1520
+msgid "Rename fixtures"
+msgstr "Renommer les projecteurs"
+
+#: src/gtk3/patch_channels.py:1548
+msgid "Edit fixture notes"
+msgstr "Éditer les notes du projecteur"
+
+#: src/gtk3/patch_channels.py:1574
+msgid "Move fixtures universe"
+msgstr "Déplacer l'univers des projecteurs"
+
+#: src/gtk3/patch_channels.py:1611
+msgid "Clear DMX addresses"
+msgstr "Effacer les adresses DMX"
+
+#: src/gtk3/patch_channels.py:1633
+msgid "Repatch DMX addresses"
+msgstr "Repatcher les adresses DMX"
+
+#: src/gtk3/patch_channels.py:2012
+msgid "Two-fer (same DMX address)"
+msgstr "Doubleur (même adresse DMX)"
+
+#: src/gtk3/patch_channels.py:2019
+msgid "Multi-Dimmer (next free DMX address)"
+msgstr "Multi-gradateur (prochaine adresse DMX libre)"
+
+#: src/gtk3/patch_channels.py:2033
+msgid "Remove Patch Parts"
+msgstr "Supprimer les parties de patch"
+
+#: src/gtk3/patch_channels.py:2059
+#, python-brace-format
+msgid "Exchange {count} Fixtures"
+msgstr "Échanger {count} projecteurs"
+
+#: src/gtk3/patch_channels.py:2124
+#, python-brace-format
+msgid "... and {count} more parameter(s)"
+msgstr "… et {count} autre(s) paramètre(s)"
+
+#: src/gtk3/patch_channels.py:2132
+#, python-brace-format
+msgid "Warning: {count} value(s) exceed mechanical range"
+msgstr "Attention : {count} valeur(s) dépassent la plage mécanique"
+
+#: src/gtk3/patch_channels.py:2251
+#, python-brace-format
+msgid "3D & Focus — {count} fixtures"
+msgstr "3D & Focus — {count} projecteurs"
+
+#: src/gtk3/patch_channels.py:2253
+#, python-brace-format
+msgid "3D & Focus — #{id}{part} {label}"
+msgstr "3D & Focus — #{id}{part} {label}"
+
+#: src/gtk3/patch_channels.py:2315
+msgid "Position"
+msgstr "Position"
+
+#: src/gtk3/patch_channels.py:2317
+msgid "Orientation (°)"
+msgstr "Orientation (°)"
+
+#: src/gtk3/patch_channels.py:2322
+msgid "Beam Angle (°)"
+msgstr "Angle de faisceau (°)"
+
+#: src/gtk3/patch_channels.py:2338
+msgid "L201, R80..."
+msgstr "L201, R80..."
+
+#: src/gtk3/patch_channels.py:2374
+msgid "Gel"
+msgstr "Gélatine"
+
+#: src/gtk3/patch_channels.py:2380
+msgid "Only modified fields will be applied to all selected fixtures."
+msgstr "Seuls les champs modifiés seront appliqués à tous les projecteurs sélectionnés."
+
+#: src/gtk3/patch_channels.py:2395
+msgid "Edit 3D & Focus"
+msgstr "Éditer 3D & Focus"
+
+#: src/gtk3/patch_channels.py:2519
+msgid "Stage & Fog Settings"
+msgstr "Paramètres Scène & Brouillard"
+
+#: src/gtk3/patch_channels.py:2572
+msgid "Show Stage"
+msgstr "Afficher le plateau"
+
+#: src/gtk3/patch_channels.py:2573
+msgid "Width (m)"
+msgstr "Largeur (m)"
+
+#: src/gtk3/patch_channels.py:2574
+msgid "Depth (m)"
+msgstr "Profondeur (m)"
+
+#: src/gtk3/patch_channels.py:2575
+msgid "Grid Spacing (m)"
+msgstr "Pas de grille (m)"
+
+#: src/gtk3/patch_channels.py:2576
+msgid "Floor Color"
+msgstr "Couleur du plateau"
+
+#: src/gtk3/patch_channels.py:2577
+msgid "Fog Density"
+msgstr "Densité du brouillard"
+
+#: src/gtk3/playbacks.py:111
+msgid "Active Only"
+msgstr "Actifs uniquement"
+
+#: src/gtk3/playbacks.py:113
+msgid "Show only running, fading, or paused sequences"
+msgstr "Afficher uniquement les séquences actives, en fondu ou en pause"
+
+#: src/gtk3/playbacks.py:124
+msgid "+ New Sequence"
+msgstr "+ Nouvelle séquence"
+
+#: src/gtk3/playbacks.py:125 src/gtk3/sequence.py:285
+msgid "Create a new secondary sequence"
+msgstr "Créer une nouvelle séquence secondaire"
+
+#: src/gtk3/playbacks.py:129
+msgid "Set as Main"
+msgstr "Définir comme principale"
+
+#: src/gtk3/playbacks.py:131
+msgid "Bind selected sequence to CrossFade and Main Header"
+msgstr "Lier la séquence sélectionnée au CrossFade et à l'en-tête principal"
+
+#: src/gtk3/playbacks.py:136
+msgid "Pause All"
+msgstr "Tout mettre en pause"
+
+#: src/gtk3/playbacks.py:140 src/gtk3/sequence.py:417
+msgid "Release All"
+msgstr "Tout relâcher"
+
+#: src/gtk3/playbacks.py:163
+msgid "Seq"
+msgstr "Séq."
+
+#: src/gtk3/playbacks.py:164
+msgid "Role"
+msgstr "Rôle"
+
+#: src/gtk3/playbacks.py:165 src/gtk3/settings.py:544
+msgid "Name"
+msgstr "Nom"
+
+#: src/gtk3/playbacks.py:166
+msgid "Cue → Next"
+msgstr "Cue → Suivante"
+
+#: src/gtk3/playbacks.py:179
+msgid "State"
+msgstr "État"
+
+#: src/gtk3/playbacks.py:186
+msgid "Progress"
+msgstr "Progression"
+
+#: src/gtk3/playbacks.py:194
+msgid "Fader"
+msgstr "Fader"
+
+#: src/gtk3/playbacks.py:195
 msgid "Priority"
 msgstr "Priorité"
 
+#: src/gtk3/playbacks.py:196
+msgid "Channels"
+msgstr "Circuits"
+
+#: src/gtk3/playbacks.py:212 src/gtk3/sequence.py:381
+msgid "Go"
+msgstr "Go"
+
+#: src/gtk3/playbacks.py:216
+msgid "Go Back"
+msgstr "Go Back"
+
+#: src/gtk3/playbacks.py:222 src/gtk3/sequence.py:390
+msgid "Pause"
+msgstr "Pause"
+
+#: src/gtk3/playbacks.py:228 src/gtk3/sequence.py:374
+msgid "Assert"
+msgstr "Assert"
+
+#: src/gtk3/playbacks.py:234 src/gtk3/sequence.py:408
+msgid "Release"
+msgstr "Relâcher"
+
+#: src/gtk3/playbacks.py:321
+#, python-brace-format
+msgid "{count} active playback(s)"
+msgstr "{count} restitution(s) active(s)"
+
+#: src/gtk3/sequence.py:291
+msgid "Delete the selected secondary sequence"
+msgstr "Supprimer la séquence secondaire sélectionnée"
+
+#: src/gtk3/sequence.py:304 src/gtk3/sequence.py:546
+msgid "Tracking"
+msgstr "Tracking"
+
+#: src/gtk3/sequence.py:304 src/gtk3/sequence.py:546
+msgid "Cue-Only"
+msgstr "Cue-Only"
+
+#: src/gtk3/sequence.py:306
+msgid "Toggle Tracking vs Cue-Only mode"
+msgstr "Basculer entre le mode Tracking et Cue-Only"
+
+#: src/gtk3/sequence.py:313 src/gtk3/sequence.py:570
+msgid "MIB: ON"
+msgstr "MIB : ON"
+
+#: src/gtk3/sequence.py:313 src/gtk3/sequence.py:570
+msgid "MIB: OFF"
+msgstr "MIB : OFF"
+
+#: src/gtk3/sequence.py:315
+msgid "Toggle Move In Black (MIB)"
+msgstr "Basculer Move In Black (MIB)"
+
+#: src/gtk3/sequence.py:322
+msgid "Selected sequence playback priority"
+msgstr "Priorité de restitution de la séquence sélectionnée"
+
+#: src/gtk3/sequence.py:337
+msgid "GoBack timing mode for selected sequence"
+msgstr "Mode de temps GoBack pour la séquence sélectionnée"
+
+#: src/gtk3/sequence.py:340
+msgid "GoBack: Default"
+msgstr "GoBack : Défaut"
+
+#: src/gtk3/sequence.py:341
+msgid "GoBack: Cut (0s)"
+msgstr "GoBack : Cut (0s)"
+
+#: src/gtk3/sequence.py:342
+msgid "GoBack: Cue Time"
+msgstr "GoBack : Temps Cue"
+
+#: src/gtk3/sequence.py:360
+msgid "Block"
+msgstr "Block"
+
+#: src/gtk3/sequence.py:361
+msgid "Toggle Block flag (B) on selected cue"
+msgstr "Basculer le drapeau Block (B) sur la cue sélectionnée"
+
+#: src/gtk3/sequence.py:365
+msgid "Int Block"
+msgstr "Int Block"
+
+#: src/gtk3/sequence.py:367
+msgid "Toggle Intensity Block flag (IB) on selected cue"
+msgstr "Basculer le drapeau Intensity Block (IB) sur la cue sélectionnée"
+
+#: src/gtk3/sequence.py:375
+msgid "Toggle Assert flag (A) on selected cue"
+msgstr "Basculer le drapeau Assert (A) sur la cue sélectionnée"
+
+#: src/gtk3/sequence.py:399
+msgid "Assert Seq"
+msgstr "Assert Séq."
+
+#: src/gtk3/sequence.py:1548
+msgid "Loops (0 = ∞)"
+msgstr "Boucles (0 = ∞)"
+
+#: src/gtk3/settings.py:67 src/gtk3/settings.py:565
+msgid "Universes"
+msgstr "Univers"
+
+#: src/gtk3/settings.py:288 src/gtk3/settings.py:918 src/gtk3/settings.py:925
+msgid "mDNS Discovery:"
+msgstr "Découverte mDNS :"
+
+#: src/gtk3/settings.py:289
+msgid "Inactive"
+msgstr "Inactif"
+
+#: src/gtk3/settings.py:295
+msgid ""
+"All fader and channel levels are exchanged on a normalized 0.0 - 1.0 scale."
+msgstr "Tous les niveaux de faders et circuits sont échangés sur une échelle normalisée de 0.0 à 1.0."
+
+#: src/gtk3/settings.py:307
+msgid "Active Dynamic Subscribers (Pub/Sub)"
+msgstr "Abonnés dynamiques actifs (Pub/Sub)"
+
+#: src/gtk3/settings.py:323
+msgid "Client (IP:Port)"
+msgstr "Client (IP:Port)"
+
+#: src/gtk3/settings.py:332
+msgid "Topics"
+msgstr "Sujets"
+
+#: src/gtk3/settings.py:341
+msgid "Last Contact"
+msgstr "Dernier contact"
+
+#: src/gtk3/settings.py:357
+msgid "Total: 0 active client(s)"
+msgstr "Total : 0 client actif"
+
+#: src/gtk3/settings.py:362
+msgid "Disconnect Selection"
+msgstr "Déconnecter la sélection"
+
+#: src/gtk3/settings.py:366
+msgid "Refresh"
+msgstr "Actualiser"
+
+#: src/gtk3/settings.py:388
+msgid "MIDI Port"
+msgstr "Port MIDI"
+
+#: src/gtk3/settings.py:395
+msgid "Active"
+msgstr "Actif"
+
+#: src/gtk3/settings.py:406
+msgid "Rotary encoder Mode"
+msgstr "Mode des rotatifs"
+
+#: src/gtk3/settings.py:551
+msgid "IP Address"
+msgstr "Adresse IP"
+
+#: src/gtk3/settings.py:558
+msgid "Type"
+msgstr "Type"
+
+#: src/gtk3/settings.py:654
+msgid "Reduce Fader Pages?"
+msgstr "Réduire le nombre de pages de faders ?"
+
+#: src/gtk3/settings.py:658
+#, python-brace-format
+msgid ""
+"{count} configured fader(s) on page(s) {pages} will be lost if you reduce "
+"the number of pages to {target}. Do you want to continue?"
+msgstr ""
+"{count} fader(s) configuré(s) sur la/les page(s) {pages} seront perdus si "
+"vous réduisez le nombre de pages à {target}. Voulez-vous continuer ?"
+
+#: src/gtk3/settings.py:883
+msgid "Persistent"
+msgstr "Persistant"
+
+#: src/gtk3/settings.py:888
+msgid "just now"
+msgstr "à l'instant"
+
+#: src/gtk3/settings.py:888
+#, python-format
+msgid "about %ds ago"
+msgstr "il y a env. %ds"
+
+#: src/gtk3/settings.py:899
+#, python-format
+msgid "Total: %d active client(s)"
+msgstr "Total : %d client(s) actif(s)"
+
+#: src/gtk3/settings.py:926
+msgid "Inactive (OSC server stopped)"
+msgstr "Inactif (serveur OSC arrêté)"
+
+#: src/gtk3/settings_universes.py:157 src/gtk3/settings_universes.py:570
+msgid "Add Universe"
+msgstr "Ajouter un univers"
+
+#: src/gtk3/settings_universes.py:166
+msgid "Add"
+msgstr "Ajouter"
+
+#: src/gtk3/settings_universes.py:177
+msgid "Universe Number:"
+msgstr "Numéro d'univers :"
+
+#: src/gtk3/settings_universes.py:232 src/gtk3/settings_universes.py:291
+#, python-brace-format
+msgid "Delete Universe {universe}"
+msgstr "Supprimer l'univers {universe}"
+
+#: src/gtk3/settings_universes.py:236
+#, python-brace-format
+msgid ""
+"Universe {universe} has {count} patched output(s).\n"
+"Deleting it will unpatch these outputs. Continue?"
+msgstr ""
+"L'univers {universe} possède {count} sortie(s) patchée(s).\n"
+"Le supprimer dépatchera ces sorties. Continuer ?"
+
+#: src/gtk3/settings_universes.py:284
+#, python-brace-format
+msgid "Universe {universe}"
+msgstr "Univers {universe}"
+
+#: src/gtk3/settings_universes.py:318
+msgid "Enable Art-Net"
+msgstr "Activer Art-Net"
+
+#. Net
+#: src/gtk3/settings_universes.py:327
+msgid "Net:"
+msgstr "Net :"
+
+#. Sub
+#: src/gtk3/settings_universes.py:343
+msgid "Sub:"
+msgstr "Sous-réseau :"
+
+#. Sync
+#: src/gtk3/settings_universes.py:359
+msgid "ArtSync:"
+msgstr "ArtSync :"
+
+#: src/gtk3/settings_universes.py:371
+msgid "Enable sACN"
+msgstr "Activer sACN"
+
+#. Sync Address
+#: src/gtk3/settings_universes.py:396
+msgid "Sync Address:"
+msgstr "Adresse de synchro :"
+
+#: src/gtk3/settings_universes.py:416
+msgid "Enable DMX USB Pro"
+msgstr "Activer DMX USB Pro"
+
+#. Port Label
+#: src/gtk3/settings_universes.py:425
+msgid "Port:"
+msgstr "Port :"
+
+#. Port Index Label
+#: src/gtk3/settings_universes.py:450
+msgid "Output Port:"
+msgstr "Port de sortie :"
+
+#: src/gtk3/settings_universes.py:457
+msgid "Port 1 (DMX 1)"
+msgstr "Port 1 (DMX 1)"
+
+#: src/gtk3/settings_universes.py:458
+msgid "Port 2 (DMX 2 / Mk2)"
+msgstr "Port 2 (DMX 2 / Mk2)"
+
+#: src/gtk3/settings_universes.py:472
+msgid "Auto-detect"
+msgstr "Détection auto"
+
+#: src/gtk3/settings_universes.py:473
+msgid "Force Pro V1 (Standard)"
+msgstr "Forcer Pro V1 (Standard)"
+
+#: src/gtk3/settings_universes.py:474
+msgid "Force Pro Mk2"
+msgstr "Forcer Pro Mk2"
+
+#: src/gtk3/virtual_console.py:176
+msgid "Live"
+msgstr "Live"
+
+#: src/gtk3/virtual_console.py:177
+msgid "Switch to Live view"
+msgstr "Basculer vers la vue Live"
+
+#: src/gtk3/virtual_console.py:181
+msgid "Blind"
+msgstr "Blind"
+
+#: src/gtk3/virtual_console.py:182
+msgid "Switch to Blind / Sequences view"
+msgstr "Basculer vers la vue Blind / Séquences"
+
+#: src/gtk3/virtual_console.py:194
+msgid "Toggle Scenic Blackout (DBO) (Ctrl+Shift+B)"
+msgstr "Basculer le Blackout général (DBO) (Ctrl+Maj+B)"
+
+#: src/gtk3/virtual_console.py:1376
+#, python-brace-format
+msgid "Fader {num} (Empty)"
+msgstr "Fader {num} (Vide)"
+
+#: src/gtk3/virtual_console.py:1393
+#, python-brace-format
+msgid "Fader {num}"
+msgstr "Fader {num}"
+
+#: src/gtk3/virtual_console.py:2449
+msgid "Set as Main Sequence"
+msgstr "Définir comme séquence principale"
+
+#: src/gtk3/virtual_console.py:2489
+msgid "Unfreeze"
+msgstr "Défiger"
+
+#: src/gtk3/virtual_console.py:2500
+msgid "Reset 1:1"
+msgstr "Réinit. 1:1"
+
+#: src/gtk3/widgets/channels_view.py:169
+msgid "Labels"
+msgstr "Étiquettes"
+
+#: src/gtk3/widgets/channels_view.py:171
+msgid "Show or hide fixture labels (Alt+Shift+L)"
+msgstr "Afficher ou masquer les étiquettes des projecteurs (Alt+Maj+L)"
+
+#: src/gtk3/widgets/channels_view.py:178
+msgid "Expand Focus columns (Pan / Tilt)"
+msgstr "Développer les colonnes Focus (Pan / Tilt)"
+
+#: src/gtk3/widgets/channels_view.py:182
+msgid "Expand Color columns (R/G/B/C/M/Y/…)"
+msgstr "Développer les colonnes Couleur (R/V/B/C/M/J/…)"
+
+#: src/gtk3/widgets/channels_view.py:187
+msgid "Expand Beam columns (Zoom / Gobo / Shutter / …)"
+msgstr "Développer les colonnes Faisceau (Zoom / Gobo / Obturateur / …)"
+
+#: src/gtk3/widgets/channels_view.py:203
+msgid "Flexi filter (All/Patched/Active/Devices/Selected/Manual) (Ctrl+F)"
+msgstr "Filtre Flexi (Tous/Patchés/Actifs/Projecteurs/Sélectionnés/Manuels) (Ctrl+F)"
+
+#: src/gtk3/widgets/color_picker.py:142
+msgid "HS Disc"
+msgstr "Disque TS"
+
+#: src/gtk3/widgets/color_picker.py:143
+msgid "CIE 1931 xy"
+msgstr "CIE 1931 xy"
+
+#: src/gtk3/widgets/color_picker.py:149
+msgid "Match: Spectral"
+msgstr "Corresp. : Spectrale"
+
+#: src/gtk3/widgets/color_picker.py:150
+msgid "Match: Max Punch"
+msgstr "Corresp. : Flux max"
+
+#: src/gtk3/widgets/color_picker.py:151
+msgid "Match: RGB Only"
+msgstr "Corresp. : RGB seul"
+
+#: src/gtk3/widgets/color_picker.py:173
+msgid "Color temperature (K)"
+msgstr "Température de couleur (K)"
+
+#: src/gtk3/widgets/color_picker.py:190
+msgid "Tint (Δuv)"
+msgstr "Teinte (Δuv)"
+
+#: src/gtk3/widgets/color_picker.py:235
+msgid "Color Wheel Slots"
+msgstr "Créneaux de roue de couleurs"
+
+#: src/gtk3/widgets/color_picker.py:258
+msgid "Quick"
+msgstr "Rapide"
+
+#: src/gtk3/widgets/color_picker.py:259
+msgid "All Gels"
+msgstr "Toutes les gélatines"
+
+#: src/gtk3/widgets/color_picker.py:293
+msgid "Load more gels…"
+msgstr "Charger plus de gélatines…"
+
+#: src/gtk3/widgets/commandline.py:92
+msgid "Channels or addresses locked in PARK. Click to unpark all."
+msgstr "Des circuits ou adresses sont verrouillés en PARK. Cliquez pour tout déparquer."
+
+#: src/gtk3/widgets/curve_points_table.py:64
+msgid "#"
+msgstr "#"
+
+#: src/gtk3/widgets/curve_points_table.py:73
+msgid "Input (In)"
+msgstr "Entrée (In)"
+
+#: src/gtk3/widgets/curve_points_table.py:82
+msgid "Output (Out)"
+msgstr "Sortie (Out)"
+
+#: src/gtk3/widgets/curve_units.py:35
+msgid "% (0 - 100)"
+msgstr "% (0 - 100)"
+
+#: src/gtk3/widgets/curve_units.py:36
+msgid "Normalized (0.0 - 1.0)"
+msgstr "Normalisé (0.0 - 1.0)"
+
+#: src/gtk3/widgets/curve_units.py:37
+msgid "DMX 8-bit (0 - 255)"
+msgstr "DMX 8 bits (0 - 255)"
+
+#: src/gtk3/widgets/curve_units.py:38
+msgid "DMX 16-bit (0 - 65535)"
+msgstr "DMX 16 bits (0 - 65535)"
+
+#: src/gtk3/widgets/patch_popovers.py:55
+msgid "Clear search"
+msgstr "Effacer la recherche"
+
+#: src/gtk3/widgets/patch_popovers.py:186
+msgid "Search fixture..."
+msgstr "Rechercher un projecteur..."
+
+#: src/gtk3/widgets/patch_popovers.py:200
+msgid "Advanced Exchange..."
+msgstr "Échange avancé..."
+
+#: src/gtk3/widgets/patch_popovers.py:294
+msgid "Search gel (L201, R80, Amber)..."
+msgstr "Rechercher une gélatine (L201, R80, Amber)..."
+
+#: src/gtk3/widgets/patch_popovers.py:301
+msgid "All"
+msgstr "Tout"
+
+#: src/gtk3/widgets/patch_popovers.py:310
+msgid "Open / Clear Gel"
+msgstr "Ouvert / Effacer gélatine"
+
+#: src/gtk3/widgets/patch_popovers.py:314
+msgid "+ Stack"
+msgstr "+ Empiler"
+
+#: src/gtk3/widgets/patch_popovers.py:316
+msgid "Append clicked gels to the holder instead of replacing"
+msgstr "Ajouter les gélatines cliquées au porte-filtre au lieu de remplacer"
+
+#: src/gtk3/widgets/patch_popovers.py:367
+msgid "L201 + R119..."
+msgstr "L201 + R119..."
+
+#: src/gtk3/widgets/patch_popovers.py:431
+#: src/gtk3/widgets/patch_popovers.py:434
+msgid "Click to remove from holder"
+msgstr "Cliquer pour retirer du porte-filtre"
+
+#: src/gtk3/widgets/update_summary.py:67
+msgid "Cue Only"
+msgstr "Cue Only"
+
+#: src/gtk3/widgets/update_summary.py:72
+msgid "Make Absolute"
+msgstr "Rendre absolu"
+
+#: src/gtk3/widgets/update_summary.py:147
+msgid "no changes"
+msgstr "aucune modification"
+
+#: src/gtk3/widgets/update_summary.py:236
+#, python-brace-format
+msgid "Details ({count} changes)"
+msgstr "Détails ({count} modifications)"
+
+#: src/gtk3/window_playback.py:150 src/gtk3/window_playback.py:173
+msgid "Main Playback"
+msgstr "Restitution principale"
+
+#: tools/sacn-monitor.in:145
+msgid "sACN Monitor"
+msgstr "Moniteur sACN"
+
+#: tools/sacn-monitor.in:187
+msgid "Waiting for sACN signal..."
+msgstr "En attente de signal sACN..."
+
+#: tools/sacn-monitor.in:189
+msgid "Active listening for transmitters on the network..."
+msgstr "Écoute active des émetteurs sur le réseau..."
+
+#: tools/sacn-monitor.in:204
+msgid "Detected sACN Sources"
+msgstr "Sources sACN détectées"
+
+#: tools/sacn-monitor.in:206
+msgid "Active transmitters on the network or this universe"
+msgstr "Émetteurs actifs sur le réseau ou sur cet univers"
+
+#: tools/sacn-monitor.in:262
+msgid "Active listening on the network..."
+msgstr "Écoute active sur le réseau..."
+
+#: tools/sacn-monitor.in:266
+msgid "OLC sACN Monitor"
+msgstr "Moniteur sACN OLC"
+
+#: tools/sacn-monitor.in:321
+msgid "Unknown"
+msgstr "Inconnu"
+
+#: tools/sacn-monitor.in:333
+msgid "No signal detected on the network."
+msgstr "Aucun signal détecté sur le réseau."
+
+#: tools/sacn-monitor.in:350
 msgid "{} universe"
 msgid_plural "{} universes"
 msgstr[0] "{} univers"
 msgstr[1] "{} univers"
 
+#: tools/sacn-monitor.in:355
 msgid "IP: {ip} | Priority: {priority} (Active) | {universes}"
 msgstr "IP : {ip} | Priorité : {priority} (Actif) | {universes}"
 
+#: tools/sacn-monitor.in:362
 msgid "IP: {ip} | {universes}"
 msgstr "IP : {ip} | {universes}"
 
+#: tools/sacn-monitor.in:411
 msgid "{count} active transmitter detected on this universe."
 msgid_plural "{count} active transmitters detected on this universe."
 msgstr[0] "{count} émetteur actif détecté sur cet univers."
 msgstr[1] "{count} émetteurs actifs détectés sur cet univers."
 
-msgid "Desktop notifications"
-msgstr "Notifications du bureau"
+#~ msgid "Cues"
+#~ msgstr "Cues"
 
-msgid "Toggle notifications"
-msgstr "Activer/désactiver les notifications"
+#~ msgctxt "shortcut window"
+#~ msgid "Save File"
+#~ msgstr "Enregistrer"
 
-msgid "Toggle cue assert"
-msgstr "Basculer le drapeau Assert de la cue"
+#~ msgctxt "shortcut window"
+#~ msgid "Masters"
+#~ msgstr "Masters"
 
-msgid "Toggle cue intensity block"
-msgstr "Basculer le blocage d'intensité de la cue"
+#~ msgctxt "shortcut window"
+#~ msgid "Right"
+#~ msgstr "Droite"
 
-msgid "Edit cue notes"
-msgstr "Éditer les notes de la cue"
+#~ msgctxt "shortcut window"
+#~ msgid "Left"
+#~ msgstr "Gauche"
+
+#~ msgctxt "shortcut window"
+#~ msgid "Up"
+#~ msgstr "Haut"
+
+#~ msgctxt "shortcut window"
+#~ msgid "Thru channel number"
+#~ msgstr "Thru"
+
+#~ msgctxt "shortcut window"
+#~ msgid "Levels"
+#~ msgstr "Niveaux"
+
+#~ msgctxt "shortcut window"
+#~ msgid "Time"
+#~ msgstr "Temps"
+
+#~ msgctxt "shortcut window"
+#~ msgid "Time In"
+#~ msgstr "Temps de monté"
+
+#~ msgctxt "shortcut window"
+#~ msgid "Delay"
+#~ msgstr "Délai"
+
+#~ msgctxt "shortcut window"
+#~ msgid "Delay In"
+#~ msgstr "Délai de monté"
+
+#~ msgctxt "shortcut window"
+#~ msgid "Wait"
+#~ msgstr "Wait"
+
+#~ msgctxt "shortcut window"
+#~ msgid "Next Cue"
+#~ msgstr "Aller à la cue suivante"
+
+#~ msgctxt "shortcut window"
+#~ msgid "Prev Cue"
+#~ msgstr "Aller à la cue précédente"
+
+#~ msgctxt "shortcut window"
+#~ msgid "Goto Cue"
+#~ msgstr "Aller à la cue"
+
+#~ msgctxt "shortcut window"
+#~ msgid "Cue"
+#~ msgstr "Cue"
+
+#~ msgid "Square root"
+#~ msgstr "Racine carrée"
+
+#~ msgid "Segment"
+#~ msgstr "Segments"
+
+#~ msgid "Interpolate"
+#~ msgstr "Interpolation"
+
+#~ msgid "Full at 1%"
+#~ msgstr "Full à 1%"
+
+#~ msgid "IES Square"
+#~ msgstr "Carré IES"
+
+#~ msgid "Slow Bottom"
+#~ msgstr "Bas lent"
+
+#~ msgid "Fast Top"
+#~ msgstr "Haut rapide"
+
+#~ msgid "Appearance"
+#~ msgstr "Apparance"
+
+#~ msgid "Server port"
+#~ msgstr "Port du serveur"
+
+#~ msgid "Error"
+#~ msgstr "Erreur"

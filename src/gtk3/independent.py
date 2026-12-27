@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import typing
+from gettext import gettext as _
 
 import numpy as np
 from gi.repository import Gdk, Gtk
@@ -101,18 +102,18 @@ class IndependentsTab(Gtk.Paned):
             self.treeview.append_column(column)
         bottom_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        header_lbl = Gtk.Label(label="Independents")
+        header_lbl = Gtk.Label(label=_("Independents"))
         header_lbl.set_xalign(0.0)
         header_box.pack_start(header_lbl, True, True, 4)
 
-        self.btn_update = Gtk.Button(label="Update")
+        self.btn_update = Gtk.Button(label=_("Update"))
         self.btn_update.set_tooltip_text(
             "Commit channel level edits to the selected Independent"
         )
         self.btn_update.connect("clicked", self._on_update_clicked)
         header_box.pack_start(self.btn_update, False, False, 0)
 
-        self.btn_clear = Gtk.Button(label="Clear")
+        self.btn_clear = Gtk.Button(label=_("Clear"))
         self.btn_clear.set_tooltip_text(
             "Clear all channel levels from the selected Independent"
         )
