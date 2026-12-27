@@ -13,6 +13,7 @@ pub struct ThemeTokens {
     pub bg_control_active: Color32,
     pub bg_input: Color32,
     pub bg_faint: Color32,
+    pub bg_card: Color32,
 
     pub border_subtle: Color32,
     pub border_control: Color32,
@@ -37,17 +38,18 @@ pub struct ThemeTokens {
 
 /// Technical slate-dark theme calibrated for lighting booth / CAD legibility.
 pub const DARK: ThemeTokens = ThemeTokens {
-    bg_window: Color32::from_rgb(24, 26, 31),
-    bg_panel: Color32::from_rgb(30, 33, 39),
-    bg_control: Color32::from_rgb(41, 45, 54),
-    bg_control_hover: Color32::from_rgb(53, 59, 71),
-    bg_control_active: Color32::from_rgb(63, 71, 86),
-    bg_input: Color32::from_rgb(20, 22, 27),
-    bg_faint: Color32::from_rgb(35, 38, 46),
+    bg_window: Color32::from_rgb(22, 24, 29),
+    bg_panel: Color32::from_rgb(28, 31, 37),
+    bg_control: Color32::from_rgb(38, 42, 50),
+    bg_control_hover: Color32::from_rgb(50, 56, 67),
+    bg_control_active: Color32::from_rgb(60, 68, 82),
+    bg_input: Color32::from_rgb(18, 20, 25),
+    bg_faint: Color32::from_rgb(32, 35, 43),
+    bg_card: Color32::from_rgb(36, 39, 47),
 
-    border_subtle: Color32::from_rgb(50, 55, 66),
-    border_control: Color32::from_rgb(62, 68, 82),
-    border_hover: Color32::from_rgb(92, 102, 122),
+    border_subtle: Color32::from_rgb(46, 50, 60),
+    border_control: Color32::from_rgb(58, 64, 76),
+    border_hover: Color32::from_rgb(88, 98, 118),
 
     text_primary: Color32::from_rgb(232, 236, 242),
     text_secondary: Color32::from_rgb(176, 183, 196),
@@ -134,8 +136,59 @@ pub fn build_visuals(t: &ThemeTokens) -> egui::Visuals {
     v
 }
 
+const SANS_FONT_CANDIDATES: &[&str] = &[
+    "/usr/share/fonts/TTF/Inter-Regular.ttf",
+    "/usr/share/fonts/inter/Inter-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/OTF/FiraSans-Regular.otf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+];
+
+const MONO_FONT_CANDIDATES: &[&str] = &[
+    "/usr/share/fonts/TTF/JetBrainsMonoNL-Regular.ttf",
+    "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf",
+    "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+];
+
+fn load_first_available_font(candidates: &[&str]) -> Option<Vec<u8>> {
+    candidates.iter().find_map(|path| std::fs::read(path).ok())
+}
+
+/// Install crisp sans-serif UI and tabular monospace fonts if available on the host.
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let mut changed = false;
+
+    if let Some(bytes) = load_first_available_font(SANS_FONT_CANDIDATES) {
+        fonts.font_data.insert(
+            "olc_sans".to_owned(),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+            family.insert(0, "olc_sans".to_owned());
+        }
+        changed = true;
+    }
+
+    if let Some(bytes) = load_first_available_font(MONO_FONT_CANDIDATES) {
+        fonts.font_data.insert(
+            "olc_mono".to_owned(),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+            family.insert(0, "olc_mono".to_owned());
+        }
+        changed = true;
+    }
+
+    if changed {
+        ctx.set_fonts(fonts);
+    }
+}
+
 /// Apply the unified `olc-viz` dark theme and CAD-oriented spacing to `ctx`.
 pub fn apply_theme(ctx: &egui::Context) {
+    install_fonts(ctx);
     let mut style = (*ctx.global_style()).clone();
     style.visuals = build_visuals(&DARK);
 
@@ -162,5 +215,11 @@ mod tests {
         assert_eq!(v.widgets.inactive.bg_fill, DARK.bg_control);
         assert_eq!(v.widgets.hovered.bg_fill, DARK.bg_control_hover);
         assert_eq!(v.widgets.active.bg_stroke.color, DARK.accent);
+        assert_eq!(DARK.bg_card, Color32::from_rgb(36, 39, 47));
+    }
+
+    #[test]
+    fn missing_font_candidates_return_none_safely() {
+        assert!(load_first_available_font(&["/nonexistent/font-does-not-exist.ttf"]).is_none());
     }
 }

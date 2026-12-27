@@ -3082,7 +3082,7 @@ impl VizApp {
     pub(crate) fn symbol_picker_dialog(&mut self, ctx: &egui::Context) {
         if !self.symbol_picker.open
             || self.symbol_picker.pinned
-            || self.view_mode != ViewMode::Plan2D
+            || !self.view_mode.is_2d()
             || self.plan_settings.tool != PlanTool::Insert
         {
             return;

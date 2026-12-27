@@ -25,7 +25,7 @@ impl VizApp {
             .iter()
             .filter_map(|sel| patch.fixtures.iter().find(|f| f.id == *sel).cloned())
             .collect();
-        let oip_active = matches!(self.view_mode, ViewMode::Plan2D | ViewMode::Stage3D);
+        let oip_active = self.view_mode.is_2d() || self.view_mode.is_3d();
 
         if selected_list.is_empty()
             && self.selected_pipe_uid.is_none()
@@ -2537,7 +2537,7 @@ impl VizApp {
                                 .sum();
                             self.batch_tilt = (sum / conv_count as f32).round();
                         }
-                        let target_z = if self.view_mode == ViewMode::Plan2D {
+                        let target_z = if self.view_mode.is_2d() {
                             self.plan_state.focus_height_z
                         } else {
                             self.focus_height_z
@@ -2784,13 +2784,48 @@ impl VizApp {
                     self.oip_channel_buf.clear();
                     self.source.set_command_error(None);
                 }
-                ui.separator();
                 let shape = f.shape();
-                match (f.channel, f.patch_part()) {
-                    (Some(ch), Some(p)) => ui.strong(format!("Object Info #{ch} · Part {p}")),
-                    (Some(ch), None) => ui.strong(format!("Object Info #{ch}")),
-                    (None, _) => ui.strong("Object Info (Plan only)"),
-                };
+                egui::Frame::NONE
+                    .fill(theme::DARK.bg_card)
+                    .stroke(egui::Stroke::new(1.0, theme::DARK.border_subtle))
+                    .corner_radius(egui::CornerRadius::same(4))
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let title = match (f.channel, f.patch_part()) {
+                                (Some(ch), Some(p)) => format!("Ch #{ch} · Part {p}"),
+                                (Some(ch), None) => format!("Ch #{ch}"),
+                                (None, _) => "Plot Fixture".to_string(),
+                            };
+                            ui.strong(title);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let dmx_badge = f.address.map_or_else(
+                                        || "Unpatched".to_string(),
+                                        |addr| format!("U{}.{:03}", addr.universe, addr.channel),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(dmx_badge)
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(theme::DARK.accent),
+                                    );
+                                },
+                            );
+                        });
+                        let subtitle = if !f.model.is_empty() {
+                            f.model.clone()
+                        } else {
+                            format!("{:?}", f.fixture_type)
+                        };
+                        ui.label(
+                            egui::RichText::new(subtitle)
+                                .size(11.0)
+                                .color(theme::DARK.text_secondary),
+                        );
+                    });
+                ui.add_space(4.0);
                 if f.channel.is_some() {
                     if !f.placed {
                         ui.horizontal(|ui| {
@@ -3124,7 +3159,7 @@ impl VizApp {
                             // Conventional fixture: physical rigging aim angles (Tilt / Pan / Throw)
                             let angles = f.rigging_angles();
                             let conv = self.plan_settings.tilt_convention;
-                            let target_z = if self.view_mode == ViewMode::Plan2D {
+                            let target_z = if self.view_mode.is_2d() {
                                 self.plan_state.focus_height_z
                             } else {
                                 self.focus_height_z

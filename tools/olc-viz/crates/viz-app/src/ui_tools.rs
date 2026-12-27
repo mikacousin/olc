@@ -65,7 +65,7 @@ impl VizApp {
     }
 
     pub(crate) fn handle_plan_tool_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.view_mode != ViewMode::Plan2D || ctx.egui_wants_keyboard_input() {
+        if !self.view_mode.is_2d() || ctx.egui_wants_keyboard_input() {
             return;
         }
         let key = ctx.input(|i| {
@@ -625,9 +625,79 @@ impl VizApp {
         });
     }
 
-    pub(crate) fn plan_status_bar(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn unified_status_bar(&mut self, ui: &mut egui::Ui) {
+        let status = self.source.status();
         let patch = self.source.patch();
         ui.horizontal_centered(|ui| {
+            if self.view_mode.is_2d() {
+                self.plan_status_bar_inner(ui, &patch);
+            } else {
+                let mode_lbl = match self.view_mode {
+                    ViewMode::Stage3D => "Stage 3D",
+                    ViewMode::DmxGrid => "DMX Grid",
+                    ViewMode::Plan2D | ViewMode::Split => "Plan 2D",
+                };
+                ui.label(
+                    egui::RichText::new(mode_lbl)
+                        .small()
+                        .color(theme::DARK.text_secondary),
+                );
+                ui.separator();
+                let sel_txt = if !self.selected_fixtures.is_empty() {
+                    format!("{} fixture(s) selected", self.selected_fixtures.len())
+                } else {
+                    "Click fixture to select · Orbit: drag · Pan: Shift/Right-drag · Zoom: wheel"
+                        .to_string()
+                };
+                ui.label(egui::RichText::new(sel_txt).small().weak());
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let dot_color = if status.connected {
+                    theme::DARK.success
+                } else {
+                    theme::DARK.danger
+                };
+                let conn_word = if status.connected {
+                    "OLC"
+                } else {
+                    "Offline"
+                };
+                let hz_txt = if status.hz > 0.0 {
+                    format!(" · {:.0} Hz", status.hz)
+                } else {
+                    String::new()
+                };
+                let summary = format!(
+                    "● {}{} · {} fix",
+                    conn_word,
+                    hz_txt,
+                    patch.fixtures.len()
+                );
+                ui.label(
+                    egui::RichText::new(summary)
+                        .monospace()
+                        .size(11.0)
+                        .color(if status.connected {
+                            theme::DARK.text_secondary
+                        } else {
+                            dot_color
+                        }),
+                )
+                .on_hover_text(format!(
+                    "Endpoint: {}\nStatus: {}\nFrames: {}\nPatch: v{} ({} fixtures)",
+                    self.endpoint,
+                    if status.connected { "connected" } else { "disconnected" },
+                    status.frames,
+                    patch.version,
+                    patch.fixtures.len()
+                ));
+            });
+        });
+    }
+
+    fn plan_status_bar_inner(&mut self, ui: &mut egui::Ui, patch: &viz_core::Patch) {
+        {
             // Live cursor coordinates (relative to User Origin)
             let (ax_u, ax_v) = match self.plan_settings.projection {
                 PlanProjection::Top => ("X", "Y"),
@@ -832,42 +902,41 @@ impl VizApp {
                 "Ready".to_string()
             };
             ui.label(egui::RichText::new(sel_txt).small());
+            ui.separator();
 
-            // Contextual hint on the right
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let hint = match self.plan_settings.tool {
-                    PlanTool::SelectMove => {
-                        "Alt: free · Shift/Ctrl: multi · Dbl-click pipe: select row"
-                    }
-                    PlanTool::Insert => {
-                        "U: mode · O: Symbol Selector · Alt: free · Esc/R-click: cancel"
-                    }
-                    PlanTool::InsertPipe => {
-                        "U: Fixed/Span · Alt: free · Esc/R-click: cancel"
-                    }
-                    PlanTool::InsertDrapery => {
-                        "U: type · O: Fixed/Span · Alt: free · Esc/R-click: cancel"
-                    }
-                    PlanTool::InsertStageDeck => {
-                        "U: Deck/Stairs/Ramp · R: +90° · Alt: free edge snap · Esc: cancel"
-                    }
-                    PlanTool::InsertScenery => {
-                        "U: type · O: Click/2-Point · R: +90° · Shift: 15° snap (Wall) · Esc: cancel"
-                    }
-                    PlanTool::InsertAV => {
-                        "U: type · O: 2-Point/Mirror · R: +90° · Shift: 15° snap · Esc: cancel"
-                    }
-                    PlanTool::Focus => {
-                        "Click/drag: aim · Shift/Ctrl+click: select fixtures · U: mode · O: Floor/Face Z · Esc: clear"
-                    }
-                    PlanTool::Number => "Click plot-only fixtures to assign sequential channels",
-                    PlanTool::Ruler => "Drag between two points · Alt: free",
-                    PlanTool::Annotate => {
-                        "U: cycle type · O: flip offset / Ø · R-click or Enter: finish chain · Esc: cancel"
-                    }
-                };
-                ui.label(egui::RichText::new(hint).small().weak());
-            });
-        });
+            // Contextual hint
+            let hint = match self.plan_settings.tool {
+                PlanTool::SelectMove => {
+                    "Alt: free · Shift/Ctrl: multi · Dbl-click pipe: select row"
+                }
+                PlanTool::Insert => {
+                    "U: mode · O: Symbol Selector · Alt: free · Esc/R-click: cancel"
+                }
+                PlanTool::InsertPipe => {
+                    "U: Fixed/Span · Alt: free · Esc/R-click: cancel"
+                }
+                PlanTool::InsertDrapery => {
+                    "U: type · O: Fixed/Span · Alt: free · Esc/R-click: cancel"
+                }
+                PlanTool::InsertStageDeck => {
+                    "U: Deck/Stairs/Ramp · R: +90° · Alt: free edge snap · Esc: cancel"
+                }
+                PlanTool::InsertScenery => {
+                    "U: type · O: Click/2-Point · R: +90° · Shift: 15° snap (Wall) · Esc: cancel"
+                }
+                PlanTool::InsertAV => {
+                    "U: type · O: 2-Point/Mirror · R: +90° · Shift: 15° snap · Esc: cancel"
+                }
+                PlanTool::Focus => {
+                    "Click/drag: aim · Shift/Ctrl+click: select fixtures · U: mode · O: Floor/Face Z · Esc: clear"
+                }
+                PlanTool::Number => "Click plot-only fixtures to assign sequential channels",
+                PlanTool::Ruler => "Drag between two points · Alt: free",
+                PlanTool::Annotate => {
+                    "U: cycle type · O: flip offset / Ø · R-click or Enter: finish chain · Esc: cancel"
+                }
+            };
+            ui.label(egui::RichText::new(hint).small().weak());
+        }
     }
 }

@@ -4,6 +4,70 @@ use super::*;
 use crate::plan_view::PlanUnderlayDrawItem;
 
 impl VizApp {
+    pub(crate) fn split_2d_3d(&mut self, ui: &mut egui::Ui) {
+        let avail = ui.available_rect_before_wrap();
+        if avail.width() < 60.0 || avail.height() < 60.0 {
+            return;
+        }
+        let divider_w = 5.0;
+        let min_pane = 200.0_f32.min(avail.width() * 0.35);
+        let max_left = (avail.width() - divider_w - min_pane).max(min_pane);
+        let left_w = (avail.width() * ui_widgets::clamp_split_ratio(self.split_ratio))
+            .clamp(min_pane, max_left);
+
+        let left_rect =
+            egui::Rect::from_min_max(avail.min, egui::pos2(avail.left() + left_w, avail.bottom()));
+        let div_rect = egui::Rect::from_min_max(
+            egui::pos2(left_rect.right(), avail.top()),
+            egui::pos2(left_rect.right() + divider_w, avail.bottom()),
+        );
+        let right_rect = egui::Rect::from_min_max(
+            egui::pos2(div_rect.right(), avail.top()),
+            avail.max,
+        );
+
+        ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
+            ui.set_clip_rect(left_rect);
+            self.plan_2d(ui);
+        });
+
+        let div_resp = ui.interact(
+            div_rect,
+            ui.scope_id().with("split_2d_3d_divider"),
+            egui::Sense::click_and_drag(),
+        );
+        if div_resp.hovered() || div_resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if div_resp.dragged() {
+            let delta = div_resp.drag_delta().x;
+            let usable = (avail.width() - divider_w).max(1.0);
+            self.split_ratio = ui_widgets::clamp_split_ratio(self.split_ratio + delta / usable);
+        }
+        if div_resp.double_clicked() {
+            self.split_ratio = 0.5;
+        }
+
+        let sep_color = if div_resp.hovered() || div_resp.dragged() {
+            theme::DARK.accent
+        } else {
+            theme::DARK.border_subtle
+        };
+        let sep_x = div_rect.center().x;
+        ui.painter().line_segment(
+            [
+                egui::pos2(sep_x, div_rect.top()),
+                egui::pos2(sep_x, div_rect.bottom()),
+            ],
+            egui::Stroke::new(if div_resp.hovered() || div_resp.dragged() { 2.0 } else { 1.0 }, sep_color),
+        );
+
+        ui.scope_builder(egui::UiBuilder::new().max_rect(right_rect), |ui| {
+            ui.set_clip_rect(right_rect);
+            self.stage_3d(ui);
+        });
+    }
+
     pub(crate) fn stage_3d(&mut self, ui: &mut egui::Ui) {
         self.poll_scene_model_picker();
         let patch = self.source.patch();

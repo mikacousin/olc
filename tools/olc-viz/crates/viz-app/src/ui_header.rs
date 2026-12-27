@@ -3,278 +3,344 @@
 use super::*;
 
 impl VizApp {
-    pub(crate) fn header(&mut self, ui: &mut egui::Ui) {
-        let status = self.source.status();
-        let patch = self.source.patch();
-        ui.horizontal(|ui| {
-            let (color, label) = if status.connected {
-                (theme::DARK.success, "connected")
-            } else {
-                (theme::DARK.danger, "disconnected")
-            };
-            ui.colored_label(color, label);
+    fn display_menu_contents(&mut self, ui: &mut egui::Ui, patch: &viz_core::Patch) {
+        if self.view_mode.is_3d() {
+            ui.checkbox(&mut self.show_labels, "Labels #id");
+            ui.checkbox(&mut self.show_scenery, "Scenery");
+            ui.checkbox(&mut self.plan_settings.show_drapery, "Drapery");
+            if !patch.underlays.is_empty() {
+                ui.checkbox(&mut self.show_underlays_3d, "DWG / Plans 3D");
+            }
+            if ui.checkbox(&mut self.local_stage_enabled, "Stage").changed() {
+                self.send_throttled(
+                    VizCommand::SetStage {
+                        enabled: Some(self.local_stage_enabled),
+                        width: None,
+                        depth: None,
+                        color: None,
+                        grid_spacing: None,
+                        fog_density: None,
+                        user_origin: None,
+                        commit: true,
+                    },
+                    true,
+                );
+            }
             ui.separator();
-            ui.label(&self.endpoint);
-            ui.separator();
-            if status.hz > 0.0 {
-                ui.label(format!("{:.0} Hz", status.hz));
+            ui.horizontal(|ui| {
+                ui.label("Nav:");
+                ui.selectable_value(&mut self.nav_mode, NavMode::Mouse, "Mouse")
+                    .on_hover_text("Wheel: zoom · Drag: orbit · Right/Shift+Drag: pan");
+                ui.selectable_value(&mut self.nav_mode, NavMode::Touchpad, "Pad")
+                    .on_hover_text(
+                        "2-finger: orbit · Shift+2-finger: pan · Pinch/Ctrl+2-finger: zoom",
+                    );
+            });
+        }
+        if self.view_mode.is_2d() {
+            if self.view_mode.is_3d() {
                 ui.separator();
             }
-            ui.label(format!("{} frames", status.frames));
+            ui.horizontal(|ui| {
+                ui.label("Symbols:");
+                ui.selectable_value(&mut self.plan_settings.use_gdtf_symbols, false, "Schem")
+                    .on_hover_text("Normalized schematic symbols");
+                ui.selectable_value(&mut self.plan_settings.use_gdtf_symbols, true, "GDTF")
+                    .on_hover_text("Real-scale 2D footprints projected from GDTF 3D models");
+            });
             ui.separator();
-            ui.label(format!(
-                "patch v{} · {} fixtures",
-                patch.version,
-                patch.fixtures.len()
-            ));
+            ui.strong("Labels");
+            ui.checkbox(&mut self.plan_settings.show_channel, "Channel (#id)");
+            ui.checkbox(&mut self.plan_settings.show_address, "DMX Address");
+            ui.checkbox(&mut self.plan_settings.show_gel, "Gel / Color");
+            ui.checkbox(&mut self.plan_settings.show_z_height, "Trim Height (Z)");
+            ui.checkbox(&mut self.plan_settings.show_angles, "Rigging Tilt Angle");
+            ui.separator();
+            ui.strong("Overlays");
+            ui.checkbox(&mut self.plan_settings.show_focus_lines, "Focus Vectors");
+            ui.checkbox(
+                &mut self.plan_settings.show_beam_footprints,
+                "Beam Footprints",
+            )
+            .on_hover_text(
+                "Project real 3D beam footprints onto stage (always active for selection in Focus mode)",
+            );
+            ui.checkbox(&mut self.plan_settings.show_pipes, "Lighting Pipes");
+            ui.checkbox(&mut self.plan_settings.show_drapery, "Drapery");
+            ui.checkbox(&mut self.plan_settings.show_live_fill, "Live DMX Fill");
+            ui.checkbox(&mut self.plan_settings.show_scenery, "Scenery Wireframe");
+            ui.checkbox(&mut self.plan_settings.show_summary, "Instrument Summary");
+            if ui.button("Gel Cut List…").clicked() {
+                self.plan_state.gel_cut_list_open = true;
+                ui.close();
+            }
+            ui.checkbox(&mut self.plan_settings.show_page_frame, "Page Boundary");
+        }
+    }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if matches!(self.view_mode, ViewMode::Stage3D | ViewMode::Plan2D) {
-                    ui.toggle_value(&mut self.show_oip_panel, "OIP")
-                        .on_hover_text("Toggle Object Info Palette (right panel)");
-                    ui.toggle_value(&mut self.show_nav_panel, "Nav")
-                        .on_hover_text("Toggle Navigation panel (Fixtures & Pipes)");
+    fn render_menu_contents(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Models:");
+            let prev_q = self.model_quality;
+            ui.selectable_value(&mut self.model_quality, FixtureModelQuality::Procedural, "Proc");
+            ui.selectable_value(&mut self.model_quality, FixtureModelQuality::Standard, "GDTF");
+            ui.selectable_value(&mut self.model_quality, FixtureModelQuality::High, "High");
+            if self.model_quality != prev_q {
+                self.source.set_model_quality(self.model_quality);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Shadows:");
+            for sq in [
+                viz_render::ShadowQuality::Off,
+                viz_render::ShadowQuality::Low,
+                viz_render::ShadowQuality::High,
+            ] {
+                let tip = match sq {
+                    viz_render::ShadowQuality::Off => "Disable real-time shadows",
+                    viz_render::ShadowQuality::Low => "256×256 shadow maps (fast)",
+                    viz_render::ShadowQuality::High => "512×512 shadow maps (sharper)",
+                };
+                ui.selectable_value(&mut self.shadow_quality, sq, sq.label())
+                    .on_hover_text(tip);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Beams:");
+            for vq in [
+                viz_render::VolumetricQuality::Off,
+                viz_render::VolumetricQuality::Simple,
+                viz_render::VolumetricQuality::Medium,
+                viz_render::VolumetricQuality::High,
+            ] {
+                let tip = match vq {
+                    viz_render::VolumetricQuality::Off => "Hide volumetric beams",
+                    viz_render::VolumetricQuality::Simple => {
+                        "Fast additive surface cones (lowest GPU cost)"
+                    }
+                    viz_render::VolumetricQuality::Medium => {
+                        "Ray-marched volumetric fog & god rays (1/4 res, 12 steps)"
+                    }
+                    viz_render::VolumetricQuality::High => {
+                        "High-quality ray-marched volumetric fog & god rays (1/2 res, 24 steps)"
+                    }
+                };
+                ui.selectable_value(&mut self.volumetric_quality, vq, vq.label())
+                    .on_hover_text(tip);
+            }
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.bloom_enabled, "Bloom")
+                .on_hover_text("Toggle HDR Kawase bloom halo on bright lenses and beams");
+            let exp_resp = ui
+                .add(
+                    egui::DragValue::new(&mut self.hdr_exposure)
+                        .speed(0.02)
+                        .range(0.4..=2.5)
+                        .fixed_decimals(2)
+                        .prefix("Exp "),
+                )
+                .on_hover_text("HDR ACES Filmic exposure (double-click to reset to 1.00)");
+            if exp_resp.double_clicked() {
+                self.hdr_exposure = 1.0;
+            }
+        });
+    }
+
+    pub(crate) fn header(&mut self, ui: &mut egui::Ui) {
+        let patch = self.source.patch();
+
+        // Line 1: Clean desktop menu bar
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if ui.button("Import Underlay / DWG…").clicked() {
+                    self.show_nav_panel = true;
+                    self.nav_tab = NavTab::Layers;
+                    self.selected_layer_id = viz_core::LAYER_UNDERLAY.to_string();
+                    self.layer_synced_id = None;
+                    ui.close();
+                }
+                if ui.button("Saved DWG Mappings…").clicked() {
+                    self.dwg_mappings_dialog = Some(crate::DwgMappingsDialogState {
+                        mappings: crate::dwg_rules::UserCatalogMappings::load_default(),
+                        filter: String::new(),
+                        new_key_buf: String::new(),
+                        new_catalog_idx: 0,
+                        confirm_clear: false,
+                        status_msg: String::new(),
+                    });
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Export PDF / SVG…").clicked() {
+                    self.export_dialog_open = true;
+                    self.export_status = None;
+                    ui.close();
+                }
+                if ui.button("Gel Cut List…").clicked() {
+                    self.plan_state.gel_cut_list_open = true;
+                    ui.close();
+                }
+            });
+
+            ui.menu_button("Edit", |ui| {
+                if ui.button("Undo\tCtrl+Z").clicked() {
+                    self.source.send_command(VizCommand::Undo);
+                    ui.close();
+                }
+                if ui.button("Redo\tCtrl+Shift+Z").clicked() {
+                    self.source.send_command(VizCommand::Redo);
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Select All\tCtrl+A").clicked() {
+                    self.selected_fixtures = patch
+                        .fixtures
+                        .iter()
+                        .filter(|f| {
+                            patch
+                                .resolve_layer(
+                                    f.effective_layer(),
+                                    &self.plan_settings.active_layer,
+                                    self.plan_settings.layer_options,
+                                )
+                                .interactive
+                        })
+                        .map(|f| f.id.clone())
+                        .collect();
+                    self.selected_pipe_uid = None;
+                    self.oip_synced_id = None;
+                    ui.close();
+                }
+                if ui.button("Clear Selection\tEsc").clicked() {
+                    self.selected_fixtures.clear();
+                    self.selected_pipe_uid = None;
+                    self.selected_drapery_uid = None;
+                    self.selected_focus_point_uid = None;
+                    self.selected_annotation_uid = None;
+                    self.selected_scene_object_uid = None;
+                    self.oip_synced_id = None;
+                    ui.close();
+                }
+            });
+
+            ui.menu_button("View", |ui| {
+                ui.selectable_value(&mut self.view_mode, ViewMode::Stage3D, "Stage 3D");
+                ui.selectable_value(&mut self.view_mode, ViewMode::Plan2D, "Plan 2D");
+                ui.selectable_value(&mut self.view_mode, ViewMode::Split, "Split 2D | 3D");
+                ui.selectable_value(&mut self.view_mode, ViewMode::DmxGrid, "DMX Grid");
+                ui.separator();
+                if self.view_mode.is_2d() {
+                    if ui.button("Fit View").clicked() {
+                        self.plan_fit_requested = true;
+                        ui.close();
+                    }
+                    ui.checkbox(&mut self.plan_settings.paper_theme, "Paper Theme");
                     ui.separator();
                 }
-                ui.selectable_value(&mut self.view_mode, ViewMode::DmxGrid, "DMX");
-                ui.selectable_value(&mut self.view_mode, ViewMode::Plan2D, "Plan");
-                ui.selectable_value(&mut self.view_mode, ViewMode::Stage3D, "3D");
+                ui.checkbox(&mut self.show_nav_panel, "Navigation Panel");
+                ui.checkbox(&mut self.show_oip_panel, "Object Info Panel");
+                if self.view_mode.is_2d() || self.view_mode.is_3d() {
+                    ui.separator();
+                    ui.menu_button("Display", |ui| self.display_menu_contents(ui, &patch));
+                }
+                if self.view_mode.is_3d() {
+                    ui.menu_button("Render", |ui| self.render_menu_contents(ui));
+                }
+            });
+
+            ui.menu_button("Insert", |ui| {
+                if ui.button("Fixture\tI").clicked() {
+                    if !self.view_mode.is_2d() {
+                        self.view_mode = ViewMode::Plan2D;
+                    }
+                    self.select_plan_tool(PlanTool::Insert);
+                    ui.close();
+                }
+                if ui.button("Pipe / Truss\tP").clicked() {
+                    if !self.view_mode.is_2d() {
+                        self.view_mode = ViewMode::Plan2D;
+                    }
+                    self.activate_insert_pipe_tool();
+                    ui.close();
+                }
+                if ui.button("Drapery\tD").clicked() {
+                    if !self.view_mode.is_2d() {
+                        self.view_mode = ViewMode::Plan2D;
+                    }
+                    self.activate_insert_drapery_tool();
+                    ui.close();
+                }
+                if ui.button("Stage Deck\tK").clicked() {
+                    if !self.view_mode.is_2d() {
+                        self.view_mode = ViewMode::Plan2D;
+                    }
+                    self.activate_insert_stage_deck_tool();
+                    ui.close();
+                }
+                if ui.button("Scenery\tB").clicked() {
+                    if !self.view_mode.is_2d() {
+                        self.view_mode = ViewMode::Plan2D;
+                    }
+                    self.activate_insert_scenery_tool();
+                    ui.close();
+                }
+                if ui.button("AV Screen / Speaker\tA").clicked() {
+                    if !self.view_mode.is_2d() {
+                        self.view_mode = ViewMode::Plan2D;
+                    }
+                    self.activate_insert_av_tool();
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Black Box Masking Generator…").clicked() {
+                    self.black_box_open = true;
+                    ui.close();
+                }
+            });
+
+            ui.menu_button("Tools", |ui| {
+                if self.view_mode.is_3d() {
+                    ui.checkbox(&mut self.focus_mode, "Focus 3D");
+                }
+                if ui.button("Measure / Ruler\tM").clicked() {
+                    if !self.view_mode.is_2d() {
+                        self.view_mode = ViewMode::Plan2D;
+                    }
+                    self.select_plan_tool(PlanTool::Ruler);
+                    ui.close();
+                }
+                if ui.button("Gel Swatchbook…").clicked() {
+                    self.gel_picker_open = true;
+                    ui.close();
+                }
             });
         });
 
-        if self.view_mode == ViewMode::Stage3D {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Camera:");
-                if ui.button("Iso").clicked() {
-                    self.camera_transition = None;
-                    self.camera = OrbitCamera::iso();
-                }
-                if ui.button("Front").clicked() {
-                    self.camera_transition = None;
-                    self.camera = OrbitCamera::front();
-                }
-                if ui.button("Top").clicked() {
-                    self.camera_transition = None;
-                    self.camera = OrbitCamera::top();
-                }
-                if ui.button("Side").clicked() {
-                    self.camera_transition = None;
-                    self.camera = OrbitCamera::side();
-                }
-                ui.separator();
-                self.active_layer_bar(ui, &patch);
-                ui.separator();
+        ui.separator();
 
-                if !patch.underlays.is_empty() {
-                    ui.toggle_value(&mut self.show_underlays_3d, "DWG 3D")
-                        .on_hover_text("Show/hide calibrated 2D DWG/PDF underlays in 3D view");
-                }
-                ui.menu_button("Display ▾", |ui| {
-                    ui.checkbox(&mut self.show_labels, "Labels #id");
-                    ui.checkbox(&mut self.show_scenery, "Scenery");
-                    ui.checkbox(&mut self.plan_settings.show_drapery, "Drapery");
-                    if !patch.underlays.is_empty() {
-                        ui.checkbox(&mut self.show_underlays_3d, "DWG / Plans 3D");
-                    }
-                    if ui.checkbox(&mut self.local_stage_enabled, "Stage").changed() {
-                        self.send_throttled(
-                            VizCommand::SetStage {
-                                enabled: Some(self.local_stage_enabled),
-                                width: None,
-                                depth: None,
-                                color: None,
-                                grid_spacing: None,
-                                fog_density: None,
-                                user_origin: None,
-                                commit: true,
-                            },
-                            true,
-                        );
-                    }
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label("Nav:");
-                        ui.selectable_value(&mut self.nav_mode, NavMode::Mouse, "Mouse")
-                            .on_hover_text("Wheel: zoom · Drag: orbit · Right/Shift+Drag: pan");
-                        ui.selectable_value(&mut self.nav_mode, NavMode::Touchpad, "Pad")
-                            .on_hover_text(
-                                "2-finger: orbit · Shift+2-finger: pan · Pinch/Ctrl+2-finger: zoom",
-                            );
-                    });
-                });
+        // Line 2: Fixed single-row contextual toolbar (never wraps)
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui_widgets::segmented_value(ui, &mut self.view_mode, ViewMode::Stage3D, "3D");
+            ui_widgets::segmented_value(ui, &mut self.view_mode, ViewMode::Plan2D, "Plan");
+            ui_widgets::segmented_value(ui, &mut self.view_mode, ViewMode::Split, "Split");
+            ui_widgets::segmented_value(ui, &mut self.view_mode, ViewMode::DmxGrid, "DMX");
 
-                ui.menu_button("Render ▾", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Models:");
-                        let prev_q = self.model_quality;
-                        ui.selectable_value(
-                            &mut self.model_quality,
-                            FixtureModelQuality::Procedural,
-                            "Proc",
-                        );
-                        ui.selectable_value(
-                            &mut self.model_quality,
-                            FixtureModelQuality::Standard,
-                            "GDTF",
-                        );
-                        ui.selectable_value(
-                            &mut self.model_quality,
-                            FixtureModelQuality::High,
-                            "High",
-                        );
-                        if self.model_quality != prev_q {
-                            self.source.set_model_quality(self.model_quality);
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Shadows:");
-                        for sq in [
-                            viz_render::ShadowQuality::Off,
-                            viz_render::ShadowQuality::Low,
-                            viz_render::ShadowQuality::High,
-                        ] {
-                            let tip = match sq {
-                                viz_render::ShadowQuality::Off => "Disable real-time shadows",
-                                viz_render::ShadowQuality::Low => "256×256 shadow maps (fast)",
-                                viz_render::ShadowQuality::High => "512×512 shadow maps (sharper)",
-                            };
-                            ui.selectable_value(&mut self.shadow_quality, sq, sq.label())
-                                .on_hover_text(tip);
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Beams:");
-                        for vq in [
-                            viz_render::VolumetricQuality::Off,
-                            viz_render::VolumetricQuality::Simple,
-                            viz_render::VolumetricQuality::Medium,
-                            viz_render::VolumetricQuality::High,
-                        ] {
-                            let tip = match vq {
-                                viz_render::VolumetricQuality::Off => "Hide volumetric beams",
-                                viz_render::VolumetricQuality::Simple => {
-                                    "Fast additive surface cones (lowest GPU cost)"
-                                }
-                                viz_render::VolumetricQuality::Medium => {
-                                    "Ray-marched volumetric fog & god rays (1/4 res, 12 steps)"
-                                }
-                                viz_render::VolumetricQuality::High => {
-                                    "High-quality ray-marched volumetric fog & god rays (1/2 res, 24 steps)"
-                                }
-                            };
-                            ui.selectable_value(&mut self.volumetric_quality, vq, vq.label())
-                                .on_hover_text(tip);
-                        }
-                    });
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut self.bloom_enabled, "Bloom")
-                            .on_hover_text("Toggle HDR Kawase bloom halo on bright lenses and beams");
-                        let exp_resp = ui
-                            .add(
-                                egui::DragValue::new(&mut self.hdr_exposure)
-                                    .speed(0.02)
-                                    .range(0.4..=2.5)
-                                    .fixed_decimals(2)
-                                    .prefix("Exp "),
-                            )
-                            .on_hover_text(
-                                "HDR ACES Filmic exposure (double-click to reset to 1.00)",
-                            );
-                        if exp_resp.double_clicked() {
-                            self.hdr_exposure = 1.0;
-                        }
-                    });
-                });
+            if self.view_mode.is_2d() || self.view_mode.is_3d() {
                 ui.separator();
+            }
 
-                ui.label("Fog:");
-                let fog_resp = ui.add(
-                    egui::Slider::new(&mut self.local_fog, 0.0..=1.0)
-                        .fixed_decimals(2)
-                        .show_value(true),
-                );
-                if fog_resp.changed() {
-                    self.send_throttled(
-                        VizCommand::SetStage {
-                            enabled: None,
-                            width: None,
-                            depth: None,
-                            color: None,
-                            grid_spacing: None,
-                            fog_density: Some(self.local_fog),
-                            user_origin: None,
-                            commit: false,
-                        },
-                        false,
-                    );
-                }
-                if fog_resp.drag_stopped() || (fog_resp.lost_focus() && fog_resp.changed()) {
-                    self.send_throttled(
-                        VizCommand::SetStage {
-                            enabled: None,
-                            width: None,
-                            depth: None,
-                            color: None,
-                            grid_spacing: None,
-                            fog_density: Some(self.local_fog),
-                            user_origin: None,
-                            commit: true,
-                        },
-                        true,
-                    );
-                }
-
-                ui.separator();
-                ui.toggle_value(&mut self.focus_mode, "Focus 3D")
-                    .on_hover_text("Click/drag on stage to aim the selected fixture(s)");
-                if self.focus_mode {
-                    let cur_3d = match self.plan_state.focus_mode {
-                        FocusMode::Parallel => FocusMode::Parallel,
-                        _ => FocusMode::Point,
-                    };
-                    for mode in [FocusMode::Point, FocusMode::Parallel] {
-                        let tip = match mode {
-                            FocusMode::Point => "All selected fixtures converge on one point",
-                            FocusMode::Parallel => {
-                                "Selected fixtures stay parallel relative to their centroid"
-                            }
-                            FocusMode::Spread => "",
-                        };
-                        if ui
-                            .selectable_label(cur_3d == mode, mode.label())
-                            .on_hover_text(tip)
-                            .clicked()
-                        {
-                            self.plan_state.focus_mode = mode;
-                        }
-                    }
-                    ui.label("Z:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.focus_height_z)
-                            .speed(0.05)
-                            .range(0.0..=4.0)
-                            .suffix(" m"),
-                    );
-                    if ui.button("Floor").clicked() {
-                        self.focus_height_z = 0.0;
-                    }
-                    if ui.button("Face").clicked() {
-                        self.focus_height_z = 1.6;
-                    }
-                }
-                ui.separator();
-                self.add_scene_menu(ui);
-            });
-        } else if self.view_mode == ViewMode::Plan2D {
-            ui.horizontal_wrapped(|ui| {
+            if self.view_mode.is_2d() {
                 let prev_proj = self.plan_settings.projection;
                 for proj in [
                     PlanProjection::Top,
                     PlanProjection::Front,
                     PlanProjection::Side,
                 ] {
-                    ui.selectable_value(
+                    ui_widgets::segmented_value(
+                        ui,
                         &mut self.plan_settings.projection,
                         proj,
                         proj.label(),
@@ -315,52 +381,24 @@ impl VizApp {
                 ui.separator();
                 self.active_layer_bar(ui, &patch);
                 ui.separator();
-                ui.selectable_value(&mut self.plan_settings.paper_theme, true, "Paper")
-                    .on_hover_text("Drafting sheet theme");
-                ui.selectable_value(&mut self.plan_settings.paper_theme, false, "Dark")
-                    .on_hover_text("Dark technical theme");
-                ui.separator();
-                ui.menu_button("Display ▾", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Symbols:");
-                        ui.selectable_value(
-                            &mut self.plan_settings.use_gdtf_symbols,
-                            false,
-                            "Schem",
-                        )
-                        .on_hover_text("Normalized schematic symbols");
-                        ui.selectable_value(&mut self.plan_settings.use_gdtf_symbols, true, "GDTF")
-                            .on_hover_text("Real-scale 2D footprints projected from GDTF 3D models");
-                    });
-                    ui.separator();
-                    ui.strong("Labels");
-                    ui.checkbox(&mut self.plan_settings.show_channel, "Channel (#id)");
-                    ui.checkbox(&mut self.plan_settings.show_address, "DMX Address");
-                    ui.checkbox(&mut self.plan_settings.show_gel, "Gel / Color");
-                    ui.checkbox(&mut self.plan_settings.show_z_height, "Trim Height (Z)");
-                    ui.checkbox(&mut self.plan_settings.show_angles, "Rigging Tilt Angle");
-                    ui.separator();
-                    ui.strong("Overlays");
-                    ui.checkbox(&mut self.plan_settings.show_focus_lines, "Focus Vectors");
-                    ui.checkbox(
-                        &mut self.plan_settings.show_beam_footprints,
-                        "Beam Footprints",
-                    )
-                    .on_hover_text(
-                        "Project real 3D beam footprints onto stage (always active for selection in Focus mode)",
-                    );
-                    ui.checkbox(&mut self.plan_settings.show_pipes, "Lighting Pipes");
-                    ui.checkbox(&mut self.plan_settings.show_drapery, "Drapery");
-                    ui.checkbox(&mut self.plan_settings.show_live_fill, "Live DMX Fill");
-                    ui.checkbox(&mut self.plan_settings.show_scenery, "Scenery Wireframe");
-                    ui.checkbox(&mut self.plan_settings.show_summary, "Instrument Summary");
-                    if ui.button("Gel Cut List…").clicked() {
-                        self.plan_state.gel_cut_list_open = true;
-                        ui.close();
-                    }
-                    ui.checkbox(&mut self.plan_settings.show_page_frame, "Page Boundary");
-                });
-                ui.separator();
+                ui_widgets::segmented_value(
+                    ui,
+                    &mut self.plan_settings.paper_theme,
+                    true,
+                    "Paper",
+                )
+                .on_hover_text("Drafting sheet theme");
+                ui_widgets::segmented_value(
+                    ui,
+                    &mut self.plan_settings.paper_theme,
+                    false,
+                    "Dark",
+                )
+                .on_hover_text("Dark technical theme");
+                ui.menu_button("Display ▾", |ui| self.display_menu_contents(ui, &patch));
+                if self.view_mode == ViewMode::Split {
+                    ui.menu_button("Render ▾", |ui| self.render_menu_contents(ui));
+                }
                 if ui
                     .button("Underlay…")
                     .on_hover_text("Import & calibrate PDF / DXF / DWG / PNG / JPG floorplan")
@@ -379,8 +417,109 @@ impl VizApp {
                     self.export_dialog_open = true;
                     self.export_status = None;
                 }
-            });
+            } else if self.view_mode == ViewMode::Stage3D {
+                if ui.button("Iso").clicked() {
+                    self.camera_transition = None;
+                    self.camera = OrbitCamera::iso();
+                }
+                if ui.button("Front").clicked() {
+                    self.camera_transition = None;
+                    self.camera = OrbitCamera::front();
+                }
+                if ui.button("Top").clicked() {
+                    self.camera_transition = None;
+                    self.camera = OrbitCamera::top();
+                }
+                if ui.button("Side").clicked() {
+                    self.camera_transition = None;
+                    self.camera = OrbitCamera::side();
+                }
+                ui.separator();
+                self.active_layer_bar(ui, &patch);
+                ui.separator();
+                if !patch.underlays.is_empty() {
+                    ui.toggle_value(&mut self.show_underlays_3d, "DWG 3D")
+                        .on_hover_text("Show/hide calibrated 2D DWG/PDF underlays in 3D view");
+                }
+                ui.menu_button("Display ▾", |ui| self.display_menu_contents(ui, &patch));
+                ui.menu_button("Render ▾", |ui| self.render_menu_contents(ui));
+                ui.separator();
+                ui.label("Fog:");
+                let fog_resp = ui_widgets::thin_slider(ui, &mut self.local_fog, 0.0..=1.0, 68.0);
+                if fog_resp.changed() {
+                    self.send_throttled(
+                        VizCommand::SetStage {
+                            enabled: None,
+                            width: None,
+                            depth: None,
+                            color: None,
+                            grid_spacing: None,
+                            fog_density: Some(self.local_fog),
+                            user_origin: None,
+                            commit: false,
+                        },
+                        false,
+                    );
+                }
+                if fog_resp.drag_stopped() || (fog_resp.lost_focus() && fog_resp.changed()) {
+                    self.send_throttled(
+                        VizCommand::SetStage {
+                            enabled: None,
+                            width: None,
+                            depth: None,
+                            color: None,
+                            grid_spacing: None,
+                            fog_density: Some(self.local_fog),
+                            user_origin: None,
+                            commit: true,
+                        },
+                        true,
+                    );
+                }
+                ui.separator();
+                ui.toggle_value(&mut self.focus_mode, "Focus 3D")
+                    .on_hover_text("Click/drag on stage to aim the selected fixture(s)");
+                if self.focus_mode {
+                    let cur_3d = match self.plan_state.focus_mode {
+                        FocusMode::Parallel => FocusMode::Parallel,
+                        _ => FocusMode::Point,
+                    };
+                    for mode in [FocusMode::Point, FocusMode::Parallel] {
+                        if ui
+                            .selectable_label(cur_3d == mode, mode.label())
+                            .clicked()
+                        {
+                            self.plan_state.focus_mode = mode;
+                        }
+                    }
+                    ui.label("Z:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.focus_height_z)
+                            .speed(0.05)
+                            .range(0.0..=4.0)
+                            .suffix(" m"),
+                    );
+                    if ui.button("Floor").clicked() {
+                        self.focus_height_z = 0.0;
+                    }
+                    if ui.button("Face").clicked() {
+                        self.focus_height_z = 1.6;
+                    }
+                }
+                self.add_scene_menu(ui);
+            }
 
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.view_mode.is_2d() || self.view_mode.is_3d() {
+                    ui.toggle_value(&mut self.show_oip_panel, "OIP")
+                        .on_hover_text("Toggle Object Info Palette (right panel)");
+                    ui.toggle_value(&mut self.show_nav_panel, "Nav")
+                        .on_hover_text("Toggle Navigation panel (left panel)");
+                }
+            });
+        });
+
+        if self.view_mode.is_2d() {
             // Dedicated contextual sub-bar for Insert / InsertPipe / InsertDrapery / Number / Focus (never clipped)
             if matches!(
                 self.plan_settings.tool,

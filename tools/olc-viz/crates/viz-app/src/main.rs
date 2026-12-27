@@ -13,6 +13,7 @@ mod ui_nav;
 mod ui_oip;
 mod ui_tools;
 mod ui_views;
+mod ui_widgets;
 mod viz_commands;
 
 use std::path::PathBuf;
@@ -69,7 +70,18 @@ pub(crate) struct SectionExtractDialogState {
 enum ViewMode {
     Stage3D,
     Plan2D,
+    Split,
     DmxGrid,
+}
+
+impl ViewMode {
+    pub(crate) fn is_2d(self) -> bool {
+        matches!(self, Self::Plan2D | Self::Split)
+    }
+
+    pub(crate) fn is_3d(self) -> bool {
+        matches!(self, Self::Stage3D | Self::Split)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -391,6 +403,7 @@ struct VizApp {
     black_box_cyc: bool,
     show_nav_panel: bool,
     show_oip_panel: bool,
+    split_ratio: f32,
     screenshot_out: Option<PathBuf>,
     screenshot_frames: u32,
     screenshot_requested: bool,
@@ -528,6 +541,7 @@ impl VizApp {
             black_box_cyc: false,
             show_nav_panel: true,
             show_oip_panel: true,
+            split_ratio: 0.5,
             screenshot_out: None,
             screenshot_frames: 0,
             screenshot_requested: false,
@@ -638,14 +652,12 @@ impl eframe::App for VizApp {
         self.handle_undo_redo_shortcuts(ui.ctx());
         self.handle_plan_tool_shortcuts(ui.ctx());
         egui::Panel::top("header").show(ui, |ui| self.header(ui));
-        if self.view_mode == ViewMode::Plan2D {
-            egui::Panel::bottom("plan_status")
-                .resizable(false)
-                .exact_size(24.0)
-                .show(ui, |ui| self.plan_status_bar(ui));
-        }
-        if matches!(self.view_mode, ViewMode::Stage3D | ViewMode::Plan2D) {
-            if self.view_mode == ViewMode::Plan2D {
+        egui::Panel::bottom("status_bar")
+            .resizable(false)
+            .exact_size(24.0)
+            .show(ui, |ui| self.unified_status_bar(ui));
+        if self.view_mode.is_2d() || self.view_mode.is_3d() {
+            if self.view_mode.is_2d() {
                 egui::Panel::left("plan_tools")
                     .resizable(false)
                     .exact_size(48.0)
@@ -664,7 +676,7 @@ impl eframe::App for VizApp {
                     .max_size(450.0)
                     .show(ui, |ui| self.oip_sidebar(ui));
             }
-            if self.view_mode == ViewMode::Plan2D
+            if self.view_mode.is_2d()
                 && self.plan_settings.tool == PlanTool::Insert
                 && self.symbol_picker.open
                 && self.symbol_picker.pinned
@@ -712,6 +724,7 @@ impl eframe::App for VizApp {
                 .show(ui, |ui| match self.view_mode {
                     ViewMode::Stage3D => self.stage_3d(ui),
                     ViewMode::Plan2D => self.plan_2d(ui),
+                    ViewMode::Split => self.split_2d_3d(ui),
                     ViewMode::DmxGrid => unreachable!(),
                 });
         } else {
@@ -726,13 +739,13 @@ impl eframe::App for VizApp {
         self.underlay_extract_section_dialog(ui.ctx());
         self.dwg_fixture_discovery_dialog(ui.ctx());
         self.dwg_mappings_manager_dialog(ui.ctx());
-        // Adaptive repaint cadence: 60 Hz in Stage 3D / DMX Grid, ~30 Hz in Plan 2D with
+        // Adaptive repaint cadence: 60 Hz in Stage 3D / Split / DMX Grid, ~30 Hz in Plan 2D with
         // Live DMX Fill, and light 5 Hz idle poll in static Plan 2D (input events still
         // trigger immediate repaints).
         let repaint_ms = match self.view_mode {
             ViewMode::Plan2D if !self.plan_settings.show_live_fill => 200,
             ViewMode::Plan2D => 33,
-            ViewMode::Stage3D | ViewMode::DmxGrid => 16,
+            ViewMode::Stage3D | ViewMode::Split | ViewMode::DmxGrid => 16,
         };
         ui.ctx().request_repaint_after(Duration::from_millis(repaint_ms));
     }
@@ -752,6 +765,7 @@ fn main() -> eframe::Result {
         .and_then(|i| args.get(i + 1))
         .map(|v| match v.to_ascii_lowercase().as_str() {
             "2d" | "plan" | "plan2d" => ViewMode::Plan2D,
+            "split" | "2d3d" => ViewMode::Split,
             "dmx" | "grid" => ViewMode::DmxGrid,
             _ => ViewMode::Stage3D,
         });
@@ -790,7 +804,7 @@ fn main() -> eframe::Result {
                 app.view_mode = vm;
             }
             if let Some(path) = screenshot_out {
-                if app.view_mode == ViewMode::Plan2D {
+                if app.view_mode.is_2d() {
                     app.plan_settings.show_live_fill = true;
                 }
                 app.screenshot_out = Some(path);
