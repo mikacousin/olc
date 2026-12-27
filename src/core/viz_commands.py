@@ -1170,6 +1170,7 @@ class VizCommandHandler:
                 label=label,
             )
             dev.position = pos
+            dev.placed = True
             dev.focus_point = focus_pt
             dev.orientation = ori
             dev.beam_angle = clamped_beam
@@ -1488,6 +1489,7 @@ class VizCommandHandler:
             label=pf.label or pf.model,
         )
         dev.position = pf.position
+        dev.placed = True
         dev.focus_point = pf.focus_point
         dev.focus_point_uid = pf.focus_point_uid
         dev.orientation = pf.orientation
@@ -1566,6 +1568,7 @@ class VizCommandHandler:
                 label=pf.label or pf.model,
             )
             dev.position = pf.position
+            dev.placed = True
             dev.focus_point = pf.focus_point
             dev.focus_point_uid = pf.focus_point_uid
             dev.orientation = pf.orientation
@@ -1579,6 +1582,7 @@ class VizCommandHandler:
             dev.gel_color = pf.gel_color
             dev.static_gobo = pf.static_gobo
             dev.layer = pf.layer
+            dev.notes = pf.notes
             promoted_uids.add(uid)
 
         self.app.lightshow.plot_fixtures = [

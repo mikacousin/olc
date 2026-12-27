@@ -352,6 +352,7 @@ def test_fixture_notes_sync_and_undo_for_patched_and_plot() -> None:
 
     assert _cmd(app, {"cmd": "plot_assign_channel", "uid": uid, "channel": 5})["ok"]
     assert ls.patch.devices[5].notes == "Sharp gobo"
+    assert ls.patch.devices[5].placed is True
 
 
 def test_plot_add_with_channel_patches_directly_and_falls_back_on_conflict() -> None:
@@ -375,6 +376,7 @@ def test_plot_add_with_channel_patches_directly_and_falls_back_on_conflict() -> 
     dev12 = ls.patch.devices[12]
     assert dev12.universe == 0
     assert dev12.address == 0
+    assert dev12.placed is True
     assert dev12.position == (1.5, -2.0, 6.2)
     assert dev12.gel == "L201"
     assert dev12.layer == "lighting"
