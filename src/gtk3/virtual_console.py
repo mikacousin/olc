@@ -20,7 +20,11 @@ import typing
 
 from gi.repository import Gdk, GLib, Gtk, Pango
 
-from olc.core.commandline import toggle_patch_keyword, trailing_patch_keyword
+from olc.core.commandline import (
+    apply_console_keyword,
+    toggle_patch_keyword,
+    trailing_patch_keyword,
+)
 from olc.core.edit_context import EditContext
 from olc.core.parser.highlighter import highlight_commandline_markup
 from olc.core.parser.tokens import TokenType
@@ -2111,18 +2115,18 @@ class VirtualConsoleWindow(Gtk.Window):
             )
 
     def _on_full(self, _widget: Gtk.Widget) -> None:
-        """Full"""
+        """Full (FULL without AT; FULL FULL executes)."""
         if self.is_learning_midi:
             self._select_midi_learn_target("full")
         else:
-            self.app.core.action_registry.execute("commandline.append_char", " AT FULL")
+            apply_console_keyword(self.app.core, "FULL", trailing_space=False)
 
     def _on_out(self, _widget: Gtk.Widget) -> None:
-        """Out"""
+        """Out (OUT without AT; OUT OUT executes)."""
         if self.is_learning_midi:
             self._select_midi_learn_target("out")
         else:
-            self.app.core.action_registry.execute("commandline.append_char", " AT OUT")
+            apply_console_keyword(self.app.core, "OUT", trailing_space=False)
 
     def _on_odd(self, _widget: Gtk.Widget) -> None:
         """Odd"""
@@ -2174,11 +2178,11 @@ class VirtualConsoleWindow(Gtk.Window):
             self.app.core.action_registry.execute("commandline.append_char", "ALL")
 
     def _on_at(self, _widget: Gtk.Widget) -> None:
-        """At level"""
+        """At level (AT AT executes AT FULL)."""
         if self.is_learning_midi:
             self._select_midi_learn_target("at")
         else:
-            self.app.core.action_registry.execute("commandline.append_char", " AT ")
+            apply_console_keyword(self.app.core, "AT", trailing_space=True)
 
     def _on_percent_plus(self, _widget: Gtk.Widget) -> None:
         """% +"""

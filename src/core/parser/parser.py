@@ -393,7 +393,9 @@ class CommandParser:
             selection = self._parse_relative_filter_selection()
         # Check if command starts directly with an intensity or attribute
         # (implicit selection on currently active fixtures)
-        elif self._peek_is(TokenType.AT, *ATTRIBUTE_TOKENS.keys()):
+        elif self._peek_is(
+            TokenType.AT, TokenType.FULL, TokenType.OUT, *ATTRIBUTE_TOKENS.keys()
+        ):
             return self._parse_action_clause(selection=None)
         else:
             # Otherwise, starts with channel selection
@@ -1696,6 +1698,16 @@ class CommandParser:
                 level, relative = self._parse_intensity_value()
                 intensity_level = level
                 is_intensity_relative = relative
+
+            elif tok.type == TokenType.FULL:
+                self.advance()
+                intensity_level = 100.0
+                is_intensity_relative = False
+
+            elif tok.type == TokenType.OUT:
+                self.advance()
+                intensity_level = 0.0
+                is_intensity_relative = False
 
             elif tok.type in ATTRIBUTE_TOKENS:
                 attr_name = ATTRIBUTE_TOKENS[tok.type]

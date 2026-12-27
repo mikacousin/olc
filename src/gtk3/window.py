@@ -20,7 +20,11 @@ import typing
 
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk
 
-from olc.core.commandline import is_commandline_text_mode, toggle_patch_keyword
+from olc.core.commandline import (
+    apply_console_keyword,
+    is_commandline_text_mode,
+    toggle_patch_keyword,
+)
 from olc.core.edit_context import EditContext
 from olc.gtk3.dialog import ConfirmationDialog
 from olc.gtk3.widgets.commandline import CommandLineWidget
@@ -555,18 +559,8 @@ class Window(Gtk.ApplicationWindow):
     def _append_console_keyword(
         self, keyword: str, trailing_space: bool = True
     ) -> None:
-        """Append a keyword to the command line with intelligent spacing.
-
-        Avoids leading whitespace on an empty command line and ensures a single
-        space separator between consecutive tokens.
-        """
-        curr = self.app.core.commandline.get_string()
-        prefix = ""
-        if curr and not curr.endswith(" "):
-            prefix = " "
-        suffix = " " if trailing_space else ""
-        text = f"{prefix}{keyword}{suffix}"
-        self.app.core.action_registry.execute("commandline.append_char", text)
+        """Append a keyword to the command line with EOS/MA double-tap execution."""
+        apply_console_keyword(self.app.core, keyword, trailing_space=trailing_space)
 
     def _handle_modifier_shortcuts(  # pylint: disable=too-many-return-statements
         self,

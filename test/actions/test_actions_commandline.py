@@ -198,12 +198,12 @@ def test_virtual_console_commandline_buttons() -> None:
 
     vc._on_full(MagicMock())
     mock_app.core.action_registry.execute.assert_called_with(
-        "commandline.append_char", " AT FULL"
+        "commandline.append_char", "FULL"
     )
 
     vc._on_out(MagicMock())
     mock_app.core.action_registry.execute.assert_called_with(
-        "commandline.append_char", " AT OUT"
+        "commandline.append_char", "OUT"
     )
 
     vc._on_odd(MagicMock())

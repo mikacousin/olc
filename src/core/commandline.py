@@ -147,6 +147,36 @@ def toggle_patch_keyword(core: CoreApplication) -> None:
         core.action_registry.execute("commandline.append_char", f"{spacing}PATCH ")
 
 
+def apply_console_keyword(
+    app: CoreApplication, keyword: str, trailing_space: bool = True
+) -> bool:
+    """Append *keyword* or auto-execute on double-tap (FULL FULL, OUT OUT, AT AT).
+
+    Returns:
+        True if the command line was auto-executed, False if appended.
+    """
+    curr = app.commandline.get_string()
+    tokens = curr.strip().upper().split()
+    kw = keyword.strip().upper()
+
+    if kw == "FULL" and tokens and tokens[-1] == "FULL":
+        app.action_registry.execute("commandline.execute")
+        return True
+    if kw == "OUT" and tokens and tokens[-1] == "OUT":
+        app.action_registry.execute("commandline.execute")
+        return True
+    if kw == "AT" and tokens and tokens[-1] == "AT":
+        sep = "" if (not curr or curr.endswith(" ")) else " "
+        app.action_registry.execute("commandline.append_char", f"{sep}FULL")
+        app.action_registry.execute("commandline.execute")
+        return True
+
+    prefix = " " if (curr and not curr.endswith(" ")) else ""
+    suffix = " " if trailing_space else ""
+    app.action_registry.execute("commandline.append_char", f"{prefix}{keyword}{suffix}")
+    return False
+
+
 class CoreCommandLine:
     """Logical command line state helper, decoupled from the GUI."""
 

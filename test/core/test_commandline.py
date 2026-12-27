@@ -116,3 +116,54 @@ def test_commandline_backspace_hybrid_token() -> None:
     assert commandline.get_string() == "CUE 1"
     commandline.backspace()
     assert commandline.get_string() == "CUE "
+
+
+def test_apply_console_keyword_full_out_and_double_tap() -> None:
+    """Verify FULL/OUT without AT and double-tap FULL FULL / OUT OUT / AT AT."""
+    from olc.actions import register_all_actions  # noqa: PLC0415
+    from olc.core.app import CoreApplication  # noqa: PLC0415
+    from olc.core.commandline import apply_console_keyword  # noqa: PLC0415
+
+    settings = MagicMock()
+    settings.get_double.return_value = 5.0
+    settings.get_boolean.return_value = True
+    app = CoreApplication(settings)
+    register_all_actions(app.action_registry)
+    user_levels = [0.0] * 512
+    backend = MagicMock()
+    backend.dmx = MagicMock()
+    backend.dmx.levels = {"user": user_levels}
+    app.backend = backend
+    app.lightshow.patch.patch_dimmer(channel=1, universe=1, address=1)
+    app.lightshow.patch.patch_dimmer(channel=2, universe=1, address=2)
+
+    # 1 FULL -> "1 FULL", then second FULL -> executes
+    app.commandline.set_string("1")
+    assert apply_console_keyword(app, "FULL", trailing_space=False) is False
+    assert app.commandline.get_string() == "1 FULL"
+    assert apply_console_keyword(app, "FULL", trailing_space=False) is True
+    assert app.commandline.get_string() == ""
+    assert user_levels[0] == 1.0
+
+    # 1 OUT -> "1 OUT", then second OUT -> executes
+    app.commandline.set_string("1")
+    assert apply_console_keyword(app, "OUT", trailing_space=False) is False
+    assert app.commandline.get_string() == "1 OUT"
+    assert apply_console_keyword(app, "OUT", trailing_space=False) is True
+    assert app.commandline.get_string() == ""
+    assert user_levels[0] == 0.0
+
+    # 1 AT AT -> executes 1 AT FULL
+    app.commandline.set_string("1")
+    assert apply_console_keyword(app, "AT", trailing_space=True) is False
+    assert app.commandline.get_string() == "1 AT "
+    assert apply_console_keyword(app, "AT", trailing_space=True) is True
+    assert app.commandline.get_string() == ""
+    assert user_levels[0] == 1.0
+
+    # Empty buffer -> FULL -> FULL executes on active selection
+    app.selected_channels = [2]
+    assert apply_console_keyword(app, "FULL", trailing_space=True) is False
+    assert app.commandline.get_string() == "FULL "
+    assert apply_console_keyword(app, "FULL", trailing_space=True) is True
+    assert user_levels[1] == 1.0
