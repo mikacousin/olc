@@ -988,6 +988,45 @@ impl VizApp {
                             {
                                 self.open_underlay_file_picker();
                             }
+                            if ui
+                                .button("DWG Import Wizard…")
+                                .on_hover_text("Step-by-step guided DWG import (scale, origin, optional section, fixtures & patch)")
+                                .clicked()
+                            {
+                                self.view_mode = ViewMode::Plan2D;
+                                self.plan_settings.projection = PlanProjection::Top;
+                                self.plan_state.underlay_calib = None;
+                                let has_section = patch.underlays.iter().any(|u| {
+                                    matches!(
+                                        u.plane,
+                                        viz_core::UnderlayPlane::Side
+                                            | viz_core::UnderlayPlane::Front
+                                    ) && crate::underlay::is_cad_vector_path(&u.path)
+                                });
+                                self.dwg_discovery_dialog =
+                                    Some(crate::dwg_detect::DwgDiscoveryState {
+                                        step: crate::dwg_detect::DwgWizardStep::SetupTop,
+                                        show_advanced: false,
+                                        use_section_view: has_section,
+                                        scanned: false,
+                                        views_summary: String::new(),
+                                        tol_m: 0.25,
+                                        default_z: 6.5,
+                                        include_all_layers: false,
+                                        import_gel: true,
+                                        import_circuit: true,
+                                        create_pipes: true,
+                                        patch_from_circuit: true,
+                                        remember_mappings: true,
+                                        target_layer: viz_core::LAYER_LIGHTING.to_string(),
+                                        groups: Vec::new(),
+                                        pipes: Vec::new(),
+                                        status_msg: String::new(),
+                                        inspected_group_idx: None,
+                                        inspector_zoom: 1.0,
+                                        inspector_pan: [0.0, 0.0],
+                                    });
+                            }
                         });
                         if self.underlay_rt.is_loading() {
                             ui.label(egui::RichText::new("Loading floorplan…").small().weak());
@@ -1407,6 +1446,10 @@ impl VizApp {
                                         let p_count = pipes.len();
                                         self.dwg_discovery_dialog =
                                             Some(crate::dwg_detect::DwgDiscoveryState {
+                                                step: crate::dwg_detect::DwgWizardStep::ReviewFixtures,
+                                                show_advanced: false,
+                                                use_section_view: false,
+                                                scanned: true,
                                                 views_summary,
                                                 tol_m,
                                                 default_z,

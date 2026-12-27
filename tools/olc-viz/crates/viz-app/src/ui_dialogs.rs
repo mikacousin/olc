@@ -312,130 +312,467 @@ impl VizApp {
             .filter_map(|f| f.channel.filter(|&ch| ch > 0))
             .collect();
 
-        egui::Window::new("DWG Fixture Discovery & 3D Match")
+        egui::Window::new("DWG Import Wizard")
             .collapsible(true)
             .resizable(true)
             .default_width(540.0)
-            .default_height(460.0)
+            .default_height(480.0)
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label(egui::RichText::new(&dlg.views_summary).small().strong());
-                ui.add_space(2.0);
+                // Clickable 4-step progress bar
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Section Tol:");
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut dlg.tol_m)
-                                .speed(0.02)
-                                .range(0.05..=1.5)
-                                .fixed_decimals(2)
-                                .suffix(" m"),
-                        )
-                        .changed()
-                    {
-                        rescan = true;
-                    }
-                    ui.label("Default Z:");
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut dlg.default_z)
-                                .speed(0.1)
-                                .range(0.0..=25.0)
-                                .fixed_decimals(2)
-                                .suffix(" m"),
-                        )
-                        .changed()
-                    {
-                        rescan = true;
-                    }
-                    if ui
-                        .checkbox(&mut dlg.include_all_layers, "Include legends/all")
-                        .changed()
-                    {
-                        rescan = true;
-                    }
-                    if ui.button("Re-scan").clicked() {
-                        rescan = true;
+                    let steps = [
+                        (crate::dwg_detect::DwgWizardStep::SetupTop, "1. Top Plan"),
+                        (crate::dwg_detect::DwgWizardStep::SectionHeight, "2. Section / Z"),
+                        (crate::dwg_detect::DwgWizardStep::ReviewFixtures, "3. Fixtures"),
+                        (crate::dwg_detect::DwgWizardStep::ConfirmImport, "4. Import"),
+                    ];
+                    for (idx, (st, lbl)) in steps.iter().enumerate() {
+                        if idx > 0 {
+                            ui.weak("›");
+                        }
+                        if ui.selectable_label(dlg.step == *st, *lbl).clicked() {
+                            dlg.step = *st;
+                            if matches!(
+                                *st,
+                                crate::dwg_detect::DwgWizardStep::ReviewFixtures
+                                    | crate::dwg_detect::DwgWizardStep::ConfirmImport
+                            ) && !dlg.scanned
+                            {
+                                rescan = true;
+                                self.plan_settings.projection = PlanProjection::Top;
+                                self.plan_state.underlay_calib = None;
+                            }
+                        }
                     }
                 });
-                ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut dlg.import_gel, "Import Gel");
-                    ui.checkbox(&mut dlg.import_circuit, "Import Circuit");
-                    ui.add_enabled(
-                        dlg.import_circuit,
-                        egui::Checkbox::new(&mut dlg.patch_from_circuit, "Patch from DWG circuit"),
-                    )
-                    .on_hover_text(
-                        "Patch fixtures with a valid, free DWG circuit number directly into OLC's patch (no DMX address). Duplicates or missing circuits remain plot-only.",
-                    );
-                    ui.checkbox(&mut dlg.remember_mappings, "Remember manual model choices");
-                    if ui
-                        .button("Saved Mappings…")
-                        .on_hover_text("View, edit, or delete saved DWG-to-catalog mappings")
-                        .clicked()
-                    {
-                        self.dwg_mappings_dialog = Some(crate::DwgMappingsDialogState {
-                            mappings: crate::dwg_rules::UserCatalogMappings::load_default(),
-                            filter: String::new(),
-                            new_key_buf: String::new(),
-                            new_catalog_idx: 0,
-                            confirm_clear: false,
-                            status_msg: String::new(),
+                ui.separator();
+
+                let top_ul = patch
+                    .underlays
+                    .iter()
+                    .find(|u| {
+                        u.plane == viz_core::UnderlayPlane::Top
+                            && crate::underlay::is_cad_vector_path(&u.path)
+                    })
+                    .cloned();
+                let sec_ul = patch
+                    .underlays
+                    .iter()
+                    .find(|u| {
+                        matches!(
+                            u.plane,
+                            viz_core::UnderlayPlane::Side | viz_core::UnderlayPlane::Front
+                        ) && crate::underlay::is_cad_vector_path(&u.path)
+                    })
+                    .cloned();
+
+                // Precompute direct-patch vs plot-only counts for Step 4
+                let mut direct_count = 0usize;
+                let mut plot_count = 0usize;
+                let use_direct_patch = dlg.import_circuit && dlg.patch_from_circuit;
+                let mut preview_claimed = occupied_channels.clone();
+                for grp in dlg.groups.iter().filter(|g| g.enabled) {
+                    for fx in &grp.fixtures {
+                        let can_patch = use_direct_patch
+                            && fx
+                                .circuit
+                                .as_deref()
+                                .and_then(crate::dwg_detect::parse_dwg_circuit_number)
+                                .is_some_and(|ch| preview_claimed.insert(ch));
+                        if can_patch {
+                            direct_count += 1;
+                        } else {
+                            plot_count += 1;
+                        }
+                    }
+                }
+                let total_selected = direct_count + plot_count;
+
+                match dlg.step {
+                    crate::dwg_detect::DwgWizardStep::SetupTop => {
+                        ui.strong("Step 1 — Prepare Top Floorplan");
+                        ui.weak("Load your DWG/DXF plan, check scale, and click stage center (0,0).");
+                        ui.add_space(6.0);
+                        if let Some(ul) = &top_ul {
+                            let dxf_info = self
+                                .underlay_rt
+                                .dxf_plan_for(&ul.path)
+                                .map(|d| {
+                                    format!(
+                                        "{} · units: {} · span ≈ {:.1} × {:.1} m",
+                                        ul.name,
+                                        d.units_label,
+                                        d.span_native[0] * ul.scale_x,
+                                        d.span_native[1] * ul.scale_y
+                                    )
+                                })
+                                .unwrap_or_else(|| ul.name.clone());
+                            ui.colored_label(
+                                egui::Color32::from_rgb(90, 200, 120),
+                                format!("✓ Plan loaded: {dxf_info}"),
+                            );
+                            ui.add_space(6.0);
+                            let calib_active = matches!(
+                                self.plan_state.underlay_calib,
+                                Some(UnderlayCalibMode::CalibrateScale { .. })
+                            );
+                            let orig_active = matches!(
+                                self.plan_state.underlay_calib,
+                                Some(UnderlayCalibMode::SetOrigin)
+                            );
+                            let align_active = matches!(
+                                self.plan_state.underlay_calib,
+                                Some(UnderlayCalibMode::AlignHorizontal { .. })
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .selectable_label(calib_active, "1. Calibrate Scale")
+                                    .on_hover_text("Click 2 points of known distance on the Top plan")
+                                    .clicked()
+                                {
+                                    self.view_mode = ViewMode::Plan2D;
+                                    self.plan_settings.projection = PlanProjection::Top;
+                                    self.selected_underlay_uid = Some(ul.uid.clone());
+                                    self.plan_state.underlay_calib = (!calib_active)
+                                        .then_some(UnderlayCalibMode::CalibrateScale { p1: None });
+                                }
+                                if ui
+                                    .selectable_label(orig_active, "2. Set Origin (0,0)")
+                                    .on_hover_text("Click stage center / plaster line to align with (0,0)")
+                                    .clicked()
+                                {
+                                    self.view_mode = ViewMode::Plan2D;
+                                    self.plan_settings.projection = PlanProjection::Top;
+                                    self.selected_underlay_uid = Some(ul.uid.clone());
+                                    self.plan_state.underlay_calib =
+                                        (!orig_active).then_some(UnderlayCalibMode::SetOrigin);
+                                }
+                                if ui
+                                    .selectable_label(align_active, "3. Align Horizontal")
+                                    .on_hover_text("Optional: click 2 points along a horizontal stage edge")
+                                    .clicked()
+                                {
+                                    self.view_mode = ViewMode::Plan2D;
+                                    self.plan_settings.projection = PlanProjection::Top;
+                                    self.selected_underlay_uid = Some(ul.uid.clone());
+                                    self.plan_state.underlay_calib = (!align_active)
+                                        .then_some(UnderlayCalibMode::AlignHorizontal { p1: None });
+                                }
+                                let excl_active = matches!(
+                                    self.plan_state.underlay_calib,
+                                    Some(UnderlayCalibMode::ExcludeArea { .. })
+                                );
+                                if ui
+                                    .selectable_label(excl_active, "4. Exclude Area (legend…)")
+                                    .on_hover_text(
+                                        "Optional: click 2 opposite corners to exclude a legend, title block, or unwanted area",
+                                    )
+                                    .clicked()
+                                {
+                                    self.view_mode = ViewMode::Plan2D;
+                                    self.plan_settings.projection = PlanProjection::Top;
+                                    self.selected_underlay_uid = Some(ul.uid.clone());
+                                    self.plan_state.underlay_calib = (!excl_active)
+                                        .then_some(UnderlayCalibMode::ExcludeArea { p1: None });
+                                }
+                            });
+                            if !ul.exclude_crops.is_empty() {
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.weak(format!(
+                                        "{} excluded area(s) on Top plan",
+                                        ul.exclude_crops.len()
+                                    ));
+                                    if ui
+                                        .small_button("Clear")
+                                        .on_hover_text("Remove all excluded areas from Top plan")
+                                        .clicked()
+                                    {
+                                        let mut updated = ul.clone();
+                                        updated.exclude_crops.clear();
+                                        self.upsert_underlay(updated);
+                                    }
+                                });
+                            }
+                            if let Some(calib) = &self.plan_state.underlay_calib {
+                                let hint = match calib {
+                                    UnderlayCalibMode::CalibrateScale { p1: None } => {
+                                        "Click the first reference point on the Top plan…"
+                                    }
+                                    UnderlayCalibMode::CalibrateScale { p1: Some(_) } => {
+                                        "Click the second reference point on the Top plan…"
+                                    }
+                                    UnderlayCalibMode::SetOrigin => {
+                                        "Click stage center / plaster line to place (0,0)…"
+                                    }
+                                    UnderlayCalibMode::AlignHorizontal { p1: None } => {
+                                        "Click the first point on a horizontal line…"
+                                    }
+                                    UnderlayCalibMode::AlignHorizontal { p1: Some(_) } => {
+                                        "Click the second point on that horizontal line…"
+                                    }
+                                    UnderlayCalibMode::ExcludeArea { p1: None } => {
+                                        "Click the first corner of the area to exclude (legend, title block)…"
+                                    }
+                                    UnderlayCalibMode::ExcludeArea { p1: Some(_) } => {
+                                        "Click the opposite corner to exclude this area…"
+                                    }
+                                    _ => "",
+                                };
+                                if !hint.is_empty() {
+                                    ui.add_space(4.0);
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(80, 190, 245),
+                                        hint,
+                                    );
+                                }
+                            }
+                        } else {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(235, 180, 70),
+                                "No DWG / DXF Top plan loaded yet.",
+                            );
+                            ui.add_space(4.0);
+                            if ui.button("Load DWG / DXF…").clicked() {
+                                self.open_underlay_file_picker();
+                            }
+                        }
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(top_ul.is_some(), egui::Button::new("Next: Section / Z →"))
+                                .clicked()
+                            {
+                                self.plan_state.underlay_calib = None;
+                                dlg.step = crate::dwg_detect::DwgWizardStep::SectionHeight;
+                            }
+                            if ui.button("Close").clicked() {
+                                close_now = true;
+                            }
                         });
                     }
-                    ui.label("Layer:");
-                    let layers = patch.effective_layers();
-                    egui::ComboBox::from_id_salt("dwg_disc_layer")
-                        .selected_text(&dlg.target_layer)
-                        .show_ui(ui, |ui| {
-                            for lay in &layers {
-                                ui.selectable_value(
-                                    &mut dlg.target_layer,
-                                    lay.id.clone(),
-                                    &lay.name,
+                    crate::dwg_detect::DwgWizardStep::SectionHeight => {
+                        ui.strong("Step 2 — Fixture Heights (Z)");
+                        ui.weak("Choose between a fixed trim height or extracting a Side/Front section view.");
+                        ui.add_space(6.0);
+                        ui.radio_value(
+                            &mut dlg.use_section_view,
+                            false,
+                            "Use a fixed height for all fixtures",
+                        );
+                        if !dlg.use_section_view {
+                            ui.horizontal(|ui| {
+                                ui.add_space(20.0);
+                                ui.label("Default Z:");
+                                ui.add(
+                                    egui::DragValue::new(&mut dlg.default_z)
+                                        .speed(0.1)
+                                        .range(0.0..=25.0)
+                                        .fixed_decimals(2)
+                                        .suffix(" m"),
+                                );
+                            });
+                        }
+                        ui.add_space(4.0);
+                        ui.radio_value(
+                            &mut dlg.use_section_view,
+                            true,
+                            "Extract a Side / Front section from the DWG for 3D heights",
+                        );
+                        if dlg.use_section_view {
+                            ui.indent("wiz_sec_indent", |ui| {
+                                let ext_active = matches!(
+                                    self.plan_state.underlay_calib,
+                                    Some(UnderlayCalibMode::ExtractSectionCrop { .. })
+                                );
+                                if let Some(ul) = &top_ul {
+                                    if ui
+                                        .selectable_label(
+                                            ext_active,
+                                            "1. Draw rectangle around section on Top plan",
+                                        )
+                                        .on_hover_text(
+                                            "Click two corners around the Side/Front section view in the Top drawing",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.view_mode = ViewMode::Plan2D;
+                                        self.plan_settings.projection = PlanProjection::Top;
+                                        self.selected_underlay_uid = Some(ul.uid.clone());
+                                        self.plan_state.underlay_calib = (!ext_active).then_some(
+                                            UnderlayCalibMode::ExtractSectionCrop { p1: None },
+                                        );
+                                    }
+                                }
+                                if let Some(sul) = &sec_ul {
+                                    let ptag = match sul.plane {
+                                        viz_core::UnderlayPlane::Side => "Side",
+                                        viz_core::UnderlayPlane::Front => "Front",
+                                        viz_core::UnderlayPlane::Top => "Top",
+                                    };
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(90, 200, 120),
+                                        format!("✓ Section ready: {} [{ptag}]", sul.name),
+                                    );
+                                    let orig_active = matches!(
+                                        self.plan_state.underlay_calib,
+                                        Some(UnderlayCalibMode::SetOrigin)
+                                    );
+                                    if ui
+                                        .selectable_label(
+                                            orig_active,
+                                            "2. Set Floor Z=0 on Section",
+                                        )
+                                        .on_hover_text(
+                                            "Switch to the section view and click floor Z=0 / stage center",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.view_mode = ViewMode::Plan2D;
+                                        self.plan_settings.projection = match sul.plane {
+                                            viz_core::UnderlayPlane::Top => PlanProjection::Top,
+                                            viz_core::UnderlayPlane::Front => PlanProjection::Front,
+                                            viz_core::UnderlayPlane::Side => PlanProjection::Side,
+                                        };
+                                        self.selected_underlay_uid = Some(sul.uid.clone());
+                                        self.plan_state.underlay_calib =
+                                            (!orig_active).then_some(UnderlayCalibMode::SetOrigin);
+                                    }
+                                } else {
+                                    ui.weak("No section extracted yet (optional — falls back to Default Z).");
+                                }
+                            });
+                        }
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            if ui.button("← Back").clicked() {
+                                self.plan_state.underlay_calib = None;
+                                dlg.step = crate::dwg_detect::DwgWizardStep::SetupTop;
+                            }
+                            if ui
+                                .add_enabled(
+                                    top_ul.is_some(),
+                                    egui::Button::new("Next: Detect Fixtures →"),
+                                )
+                                .clicked()
+                            {
+                                self.plan_state.underlay_calib = None;
+                                self.view_mode = ViewMode::Plan2D;
+                                self.plan_settings.projection = PlanProjection::Top;
+                                if let Some(ul) = &top_ul {
+                                    self.selected_underlay_uid = Some(ul.uid.clone());
+                                }
+                                dlg.step = crate::dwg_detect::DwgWizardStep::ReviewFixtures;
+                                rescan = true;
+                            }
+                            if ui.button("Close").clicked() {
+                                close_now = true;
+                            }
+                        });
+                    }
+                    crate::dwg_detect::DwgWizardStep::ReviewFixtures => {
+                        let total_found: usize = dlg.groups.iter().map(|g| g.fixtures.len()).sum();
+                        let to_verify = dlg
+                            .groups
+                            .iter()
+                            .filter(|g| {
+                                g.enabled
+                                    && g.match_confidence
+                                        == crate::dwg_detect::MatchConfidence::Fallback
+                            })
+                            .count();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(format!(
+                                "Step 3 — Verify Fixtures ({total_found} in {} groups)",
+                                dlg.groups.len()
+                            ));
+                            if to_verify > 0 {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(235, 180, 70),
+                                    format!("· {to_verify} type(s) to verify (?)"),
+                                );
+                            } else if !dlg.groups.is_empty() {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(90, 200, 120),
+                                    "· All types matched",
                                 );
                             }
                         });
-                });
-                if !dlg.status_msg.is_empty() {
-                    ui.label(egui::RichText::new(&dlg.status_msg).small().weak());
-                }
-                if !dlg.pipes.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.checkbox(
-                            &mut dlg.create_pipes,
-                            format!("Also create detected pipes ({})", dlg.pipes.len()),
-                        );
-                    });
-                    if dlg.create_pipes {
-                        egui::CollapsingHeader::new(format!(
-                            "Detected Pipes ({})",
-                            dlg.pipes.iter().filter(|p| p.enabled).count()
-                        ))
-                        .id_salt("dwg_disc_pipes_hdr")
-                        .default_open(false)
-                        .show(ui, |ui| {
-                            for p in &mut dlg.pipes {
-                                ui.horizontal(|ui| {
-                                    ui.checkbox(&mut p.enabled, "");
-                                    ui.label(format!(
-                                        "{}  (Y={:.2}m, Z={:.2}m{})",
-                                        p.name,
-                                        p.y,
-                                        p.z,
-                                        if p.z_from_section { " · Sec" } else { "" }
-                                    ));
-                                });
-                            }
+                        if !dlg.views_summary.is_empty() {
+                            ui.label(egui::RichText::new(&dlg.views_summary).small().weak());
+                        }
+                        ui.collapsing("⚙ Advanced options", |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Section Tol:");
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut dlg.tol_m)
+                                            .speed(0.02)
+                                            .range(0.05..=1.5)
+                                            .fixed_decimals(2)
+                                            .suffix(" m"),
+                                    )
+                                    .changed()
+                                {
+                                    rescan = true;
+                                }
+                                ui.label("Default Z:");
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut dlg.default_z)
+                                            .speed(0.1)
+                                            .range(0.0..=25.0)
+                                            .fixed_decimals(2)
+                                            .suffix(" m"),
+                                    )
+                                    .changed()
+                                {
+                                    rescan = true;
+                                }
+                                if ui
+                                    .checkbox(&mut dlg.include_all_layers, "Include legends/all")
+                                    .changed()
+                                {
+                                    rescan = true;
+                                }
+                                if ui.button("Re-scan").clicked() {
+                                    rescan = true;
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.checkbox(
+                                    &mut dlg.remember_mappings,
+                                    "Remember manual model choices",
+                                );
+                                ui.checkbox(&mut dlg.show_advanced, "Show Z source details");
+                                if ui
+                                    .button("Saved Mappings…")
+                                    .on_hover_text("View, edit, or delete saved DWG-to-catalog mappings")
+                                    .clicked()
+                                {
+                                    self.dwg_mappings_dialog = Some(crate::DwgMappingsDialogState {
+                                        mappings: crate::dwg_rules::UserCatalogMappings::load_default(),
+                                        filter: String::new(),
+                                        new_key_buf: String::new(),
+                                        new_catalog_idx: 0,
+                                        confirm_clear: false,
+                                        status_msg: String::new(),
+                                    });
+                                }
+                            });
                         });
-                    }
-                }
-                ui.separator();
+                        ui.separator();
 
-                egui::ScrollArea::vertical()
-                    .max_height(310.0)
-                    .show(ui, |ui| {
-                        for (g_idx, grp) in dlg.groups.iter_mut().enumerate() {
+                        egui::ScrollArea::vertical()
+                            .max_height(280.0)
+                            .show(ui, |ui| {
+                                if dlg.groups.is_empty() {
+                                    ui.weak("No fixture blocks found. Check Top plan calibration or enable 'Include legends/all' in Advanced options.");
+                                }
+                                for (g_idx, grp) in dlg.groups.iter_mut().enumerate() {
                             ui.horizontal(|ui| {
                                 ui.checkbox(&mut grp.enabled, "");
 
@@ -749,85 +1086,88 @@ impl VizApp {
                                                 }
                                             }
                                         }
-                                        let sec_cnt = grp
-                                            .fixtures
-                                            .iter()
-                                            .filter(|f| {
-                                                f.z_source
-                                                    == crate::dwg_detect::ZSource::SectionExact
-                                            })
-                                            .count();
-                                        let spipe_cnt = grp
-                                            .fixtures
-                                            .iter()
-                                            .filter(|f| {
-                                                f.z_source
-                                                    == crate::dwg_detect::ZSource::SectionPipe
-                                            })
-                                            .count();
-                                        let amb_cnt = grp
-                                            .fixtures
-                                            .iter()
-                                            .filter(|f| {
-                                                f.z_source
-                                                    == crate::dwg_detect::ZSource::SectionAmbiguous
-                                            })
-                                            .count();
-                                        let flr_cnt = grp
-                                            .fixtures
-                                            .iter()
-                                            .filter(|f| {
-                                                f.z_source == crate::dwg_detect::ZSource::Floor
-                                            })
-                                            .count();
-                                        if sec_cnt > 0 {
-                                            ui.colored_label(
-                                                egui::Color32::from_rgb(70, 220, 125),
-                                                format!("Sec:{sec_cnt}"),
-                                            );
-                                        }
-                                        if spipe_cnt > 0 {
-                                            ui.colored_label(
-                                                egui::Color32::from_rgb(55, 210, 195),
-                                                format!("SPipe:{spipe_cnt}"),
-                                            );
-                                        }
-                                        if amb_cnt > 0 {
-                                            ui.colored_label(
-                                                egui::Color32::from_rgb(245, 200, 65),
-                                                format!("Amb:{amb_cnt}"),
-                                            );
-                                        }
-                                        if flr_cnt > 0 {
-                                            ui.colored_label(
-                                                egui::Color32::from_rgb(80, 165, 250),
-                                                format!("Floor:{flr_cnt}"),
-                                            );
+                                        if dlg.show_advanced {
+                                            let sec_cnt = grp
+                                                .fixtures
+                                                .iter()
+                                                .filter(|f| {
+                                                    f.z_source
+                                                        == crate::dwg_detect::ZSource::SectionExact
+                                                })
+                                                .count();
+                                            let spipe_cnt = grp
+                                                .fixtures
+                                                .iter()
+                                                .filter(|f| {
+                                                    f.z_source
+                                                        == crate::dwg_detect::ZSource::SectionPipe
+                                                })
+                                                .count();
+                                            let amb_cnt = grp
+                                                .fixtures
+                                                .iter()
+                                                .filter(|f| {
+                                                    f.z_source
+                                                        == crate::dwg_detect::ZSource::SectionAmbiguous
+                                                })
+                                                .count();
+                                            let flr_cnt = grp
+                                                .fixtures
+                                                .iter()
+                                                .filter(|f| {
+                                                    f.z_source == crate::dwg_detect::ZSource::Floor
+                                                })
+                                                .count();
+                                            if sec_cnt > 0 {
+                                                ui.colored_label(
+                                                    egui::Color32::from_rgb(70, 220, 125),
+                                                    format!("Sec:{sec_cnt}"),
+                                                );
+                                            }
+                                            if spipe_cnt > 0 {
+                                                ui.colored_label(
+                                                    egui::Color32::from_rgb(55, 210, 195),
+                                                    format!("SPipe:{spipe_cnt}"),
+                                                );
+                                            }
+                                            if amb_cnt > 0 {
+                                                ui.colored_label(
+                                                    egui::Color32::from_rgb(245, 200, 65),
+                                                    format!("Amb:{amb_cnt}"),
+                                                );
+                                            }
+                                            if flr_cnt > 0 {
+                                                ui.colored_label(
+                                                    egui::Color32::from_rgb(80, 165, 250),
+                                                    format!("Floor:{flr_cnt}"),
+                                                );
+                                            }
                                         }
                                     });
-                                    // Per-fixture alternative Z picker when ambiguous
-                                    for (fi, fx) in grp.fixtures.iter_mut().enumerate() {
-                                        if fx.z_source
-                                            == crate::dwg_detect::ZSource::SectionAmbiguous
-                                            && fx.z_alternatives.len() > 1
-                                        {
-                                            ui.horizontal(|ui| {
-                                                ui.weak(format!(
-                                                    "  #{} ({:.1},{:.1}) Z:",
-                                                    fi + 1,
-                                                    fx.pos[0],
-                                                    fx.pos[1]
-                                                ));
-                                                for (zi, &zv) in
-                                                    fx.z_alternatives.iter().enumerate()
-                                                {
-                                                    ui.selectable_value(
-                                                        &mut fx.selected_z_idx,
-                                                        zi,
-                                                        format!("{zv:.2}m"),
-                                                    );
-                                                }
-                                            });
+                                    if dlg.show_advanced {
+                                        for (fi, fx) in grp.fixtures.iter_mut().enumerate() {
+                                            if fx.z_source
+                                                == crate::dwg_detect::ZSource::SectionAmbiguous
+                                                && fx.z_alternatives.len() > 1
+                                            {
+                                                ui.horizontal(|ui| {
+                                                    ui.weak(format!(
+                                                        "  #{} ({:.1},{:.1}) Z:",
+                                                        fi + 1,
+                                                        fx.pos[0],
+                                                        fx.pos[1]
+                                                    ));
+                                                    for (zi, &zv) in
+                                                        fx.z_alternatives.iter().enumerate()
+                                                    {
+                                                        ui.selectable_value(
+                                                            &mut fx.selected_z_idx,
+                                                            zi,
+                                                            format!("{zv:.2}m"),
+                                                        );
+                                                    }
+                                                });
+                                            }
                                         }
                                     }
                                 });
@@ -919,51 +1259,127 @@ impl VizApp {
                     }
                 }
 
-                let mut direct_count = 0usize;
-                let mut plot_count = 0usize;
-                let use_direct_patch = dlg.import_circuit && dlg.patch_from_circuit;
-                let mut preview_claimed = occupied_channels.clone();
-                for grp in dlg.groups.iter().filter(|g| g.enabled) {
-                    for fx in &grp.fixtures {
-                        let can_patch = use_direct_patch
-                            && fx
-                                .circuit
-                                .as_deref()
-                                .and_then(crate::dwg_detect::parse_dwg_circuit_number)
-                                .is_some_and(|ch| preview_claimed.insert(ch));
-                        if can_patch {
-                            direct_count += 1;
-                        } else {
-                            plot_count += 1;
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            if ui.button("← Back").clicked() {
+                                dlg.step = crate::dwg_detect::DwgWizardStep::SectionHeight;
+                            }
+                            if ui
+                                .add_enabled(total_selected > 0, egui::Button::new("Next: Import →"))
+                                .clicked()
+                            {
+                                dlg.step = crate::dwg_detect::DwgWizardStep::ConfirmImport;
+                            }
+                            if ui.button("Close").clicked() {
+                                close_now = true;
+                            }
+                        });
+                    }
+                    crate::dwg_detect::DwgWizardStep::ConfirmImport => {
+                        ui.strong("Step 4 — Import into OLC");
+                        ui.add_space(6.0);
+                        let enabled_pipes = dlg.pipes.iter().filter(|p| p.enabled).count();
+                        if direct_count > 0 {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(90, 200, 120),
+                                format!(
+                                    "• {direct_count} fixture(s) with DWG circuit → Patched directly in OLC (no DMX address)"
+                                ),
+                            );
                         }
+                        if plot_count > 0 {
+                            ui.label(format!(
+                                "• {plot_count} fixture(s) (missing/duplicate circuit) → Added as Plot Fixtures on 2D plan"
+                            ));
+                        }
+                        if !dlg.pipes.is_empty() {
+                            ui.label(format!("• {enabled_pipes} detected 3D pipe(s)"));
+                        }
+                        ui.add_space(6.0);
+                        ui.checkbox(&mut dlg.import_gel, "Import Gel");
+                        ui.checkbox(&mut dlg.import_circuit, "Import Circuit");
+                        ui.add_enabled(
+                            dlg.import_circuit,
+                            egui::Checkbox::new(
+                                &mut dlg.patch_from_circuit,
+                                "Patch from DWG circuit (no DMX address)",
+                            ),
+                        );
+                        if !dlg.pipes.is_empty() {
+                            ui.checkbox(
+                                &mut dlg.create_pipes,
+                                format!("Also create detected pipes ({})", dlg.pipes.len()),
+                            );
+                            if dlg.create_pipes {
+                                egui::CollapsingHeader::new(format!(
+                                    "Detected Pipes ({enabled_pipes})"
+                                ))
+                                .id_salt("dwg_disc_pipes_hdr")
+                                .default_open(false)
+                                .show(ui, |ui| {
+                                    for p in &mut dlg.pipes {
+                                        ui.horizontal(|ui| {
+                                            ui.checkbox(&mut p.enabled, "");
+                                            ui.label(format!(
+                                                "{}  (Y={:.2}m, Z={:.2}m{})",
+                                                p.name,
+                                                p.y,
+                                                p.z,
+                                                if p.z_from_section { " · Sec" } else { "" }
+                                            ));
+                                        });
+                                    }
+                                });
+                            }
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("Target Layer:");
+                            let layers = patch.effective_layers();
+                            egui::ComboBox::from_id_salt("dwg_disc_layer")
+                                .selected_text(&dlg.target_layer)
+                                .show_ui(ui, |ui| {
+                                    for lay in &layers {
+                                        ui.selectable_value(
+                                            &mut dlg.target_layer,
+                                            lay.id.clone(),
+                                            &lay.name,
+                                        );
+                                    }
+                                });
+                        });
+                        ui.add_space(8.0);
+                        ui.separator();
+                        let create_btn_label = if direct_count > 0 && plot_count > 0 {
+                            format!("Import {direct_count} Patched + {plot_count} Plot Fixtures")
+                        } else if direct_count > 0 {
+                            format!("Import {direct_count} Patched Fixtures")
+                        } else {
+                            format!("Import {total_selected} Plot Fixtures")
+                        };
+                        ui.horizontal(|ui| {
+                            if ui.button("← Back").clicked() {
+                                dlg.step = crate::dwg_detect::DwgWizardStep::ReviewFixtures;
+                            }
+                            if ui
+                                .add_enabled(
+                                    total_selected > 0 && !patch.catalog.is_empty(),
+                                    egui::Button::new(create_btn_label),
+                                )
+                                .clicked()
+                            {
+                                create_all = true;
+                            }
+                            if ui.button("Close").clicked() {
+                                close_now = true;
+                            }
+                        });
                     }
                 }
-                let total_selected = direct_count + plot_count;
-                let create_btn_label = if direct_count > 0 && plot_count > 0 {
-                    format!("Create {direct_count} Patched + {plot_count} Plot Fixtures")
-                } else if direct_count > 0 {
-                    format!("Create {direct_count} Patched Fixtures")
-                } else {
-                    format!("Create {total_selected} Plot Fixtures")
-                };
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            total_selected > 0 && !patch.catalog.is_empty(),
-                            egui::Button::new(create_btn_label),
-                        )
-                        .clicked()
-                    {
-                        create_all = true;
-                    }
-                    if ui.button("Close").clicked() {
-                        close_now = true;
-                    }
-                });
             });
 
         if rescan {
+            dlg.scanned = true;
             let (groups, pipes, views_summary) =
                 crate::dwg_detect::discover_all_top_and_reconstruct(
                     &patch,

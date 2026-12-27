@@ -115,9 +115,22 @@ pub struct DetectedPipe3D {
     pub enabled: bool,
 }
 
+/// Active step in the guided 4-step DWG Import Wizard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DwgWizardStep {
+    SetupTop,
+    SectionHeight,
+    ReviewFixtures,
+    ConfirmImport,
+}
+
 /// Dialog state for DWG fixture discovery & 3D cross-view reconstruction.
 #[derive(Debug, Clone)]
 pub struct DwgDiscoveryState {
+    pub step: DwgWizardStep,
+    pub show_advanced: bool,
+    pub use_section_view: bool,
+    pub scanned: bool,
     pub views_summary: String,
     pub tol_m: f32,
     pub default_z: f32,
@@ -1575,7 +1588,13 @@ fn reconstruct_3d_with_sections(
             });
         }
     }
-    out.sort_by(|a, b| b.fixtures.len().cmp(&a.fixtures.len()).then_with(|| a.display_name.cmp(&b.display_name)));
+    out.sort_by(|a, b| {
+        let a_fb = a.match_confidence == MatchConfidence::Fallback;
+        let b_fb = b.match_confidence == MatchConfidence::Fallback;
+        b_fb.cmp(&a_fb)
+            .then_with(|| b.fixtures.len().cmp(&a.fixtures.len()))
+            .then_with(|| a.display_name.cmp(&b.display_name))
+    });
     out
 }
 

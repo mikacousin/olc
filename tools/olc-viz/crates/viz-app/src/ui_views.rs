@@ -1274,6 +1274,13 @@ impl VizApp {
         let dwg_preview: Vec<crate::dwg_detect::DetectedFixture3D> = self
             .dwg_discovery_dialog
             .as_ref()
+            .filter(|dlg| {
+                matches!(
+                    dlg.step,
+                    crate::dwg_detect::DwgWizardStep::ReviewFixtures
+                        | crate::dwg_detect::DwgWizardStep::ConfirmImport
+                )
+            })
             .map(|dlg| {
                 dlg.groups
                     .iter()
@@ -1286,7 +1293,14 @@ impl VizApp {
         let dwg_pipes_preview: Vec<crate::dwg_detect::DetectedPipe3D> = self
             .dwg_discovery_dialog
             .as_ref()
-            .filter(|dlg| dlg.create_pipes)
+            .filter(|dlg| {
+                dlg.create_pipes
+                    && matches!(
+                        dlg.step,
+                        crate::dwg_detect::DwgWizardStep::ReviewFixtures
+                            | crate::dwg_detect::DwgWizardStep::ConfirmImport
+                    )
+            })
             .map(|dlg| dlg.pipes.clone())
             .unwrap_or_default();
         let plan_action = show_plan_2d(
@@ -2105,6 +2119,10 @@ impl VizApp {
                             let count: usize = groups.iter().map(|g| g.fixtures.len()).sum();
                             self.dwg_discovery_dialog =
                                 Some(crate::dwg_detect::DwgDiscoveryState {
+                                    step: crate::dwg_detect::DwgWizardStep::ReviewFixtures,
+                                    show_advanced: false,
+                                    use_section_view: false,
+                                    scanned: true,
                                     views_summary: format!("Shape match on {}", ul.name),
                                     tol_m,
                                     default_z,
