@@ -1665,7 +1665,26 @@ impl VizApp {
                         None
                     };
                     let gel = if dlg.import_gel { fx.gel.clone() } else { None };
-                    let focus_point = if fx.pitch_deg.abs() > 0.5 {
+                    let is_floor =
+                        fx.z_source == crate::dwg_detect::ZSource::Floor || z < 0.35;
+                    let roll_deg = if is_floor { 180.0 } else { 0.0 };
+                    let focus_point = if is_floor {
+                        let rad = fx.yaw_deg.to_radians();
+                        let dir = [-rad.sin(), rad.cos()];
+                        let tilt_from_up = if fx.pitch_deg.abs() > 1.0 {
+                            fx.pitch_deg.abs().clamp(10.0, 75.0)
+                        } else {
+                            45.0
+                        };
+                        let target_z = 2.5f32;
+                        let horiz =
+                            (target_z * tilt_from_up.to_radians().tan()).clamp(0.5, 8.0);
+                        Some([
+                            fx.pos[0] + dir[0] * horiz,
+                            fx.pos[1] + dir[1] * horiz,
+                            z + target_z,
+                        ])
+                    } else if fx.pitch_deg.abs() > 0.5 {
                         let rad = fx.yaw_deg.to_radians();
                         let dir = [-rad.sin(), rad.cos()];
                         let horiz = (z * fx.pitch_deg.abs().to_radians().tan()).clamp(0.5, 12.0);
@@ -1681,7 +1700,7 @@ impl VizApp {
                         position: [fx.pos[0], fx.pos[1], z],
                         focus_point,
                         focus_point_uid: None,
-                        orientation: Some([fx.yaw_deg, fx.pitch_deg, 0.0]),
+                        orientation: Some([fx.yaw_deg, fx.pitch_deg, roll_deg]),
                         beam_angle: Some(entry.beam_angle),
                         beam_ratio: Some(entry.beam_ratio),
                         beam_rotation: None,

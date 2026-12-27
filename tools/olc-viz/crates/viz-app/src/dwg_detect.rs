@@ -325,10 +325,14 @@ pub fn extract_fixture_meta(ins: &DxfBlockInstance) -> FixtureMeta {
     let gel = get_any(&aliases.gel_keys).and_then(|v| clean_gel_value(&v));
     let dmx_address = get_any(&aliases.address_keys).filter(|v| !v.eq_ignore_ascii_case("xx"));
 
-    let is_floor = get_any(&aliases.floor_keys).is_some_and(|v| {
+    let is_floor_attr = get_any(&aliases.floor_keys).is_some_and(|v| {
         let low = fold_unicode_lower(&v);
         aliases.floor_values.iter().any(|fv| low == *fv)
     });
+    let is_floor_layer = fold_unicode_lower(&ins.layer)
+        .split(['_', '-', ' ', '/', '.'])
+        .any(|tok| matches!(tok, "sol" | "floor" | "boden" | "suelo" | "pavimento"));
+    let is_floor = is_floor_attr || is_floor_layer;
 
     FixtureMeta {
         type_name,
@@ -1194,17 +1198,32 @@ fn is_rigging_keyword(s: &str) -> bool {
         .any(|kw| low.contains(&fold_unicode_lower(kw)))
 }
 
-fn extract_section_tilt(ins: &DxfBlockInstance) -> Option<f32> {
-    let raw = if ins.rotation_deg.abs() > 2.0 {
-        ins.rotation_deg
-    } else {
+fn extract_section_tilt(ins: &DxfBlockInstance, ul: &PlanUnderlay) -> Option<f32> {
+    let (nx, ny) = if ins.rotation_deg.abs() <= 1.0 && ins.native_front_deg.abs() <= 1.0 {
         let a = wrap_deg_180(ins.principal_axis_deg);
         if a.abs() <= 2.0 || (a.abs() - 90.0).abs() <= 2.0 || (a.abs() - 180.0).abs() <= 2.0 {
-            return None;
+            (0.0f32, 1.0f32)
+        } else {
+            let rad = a.to_radians();
+            (-rad.sin(), rad.cos())
         }
-        a
+    } else {
+        let nf = ins.native_front_deg.to_radians();
+        let dx_loc = -nf.sin() * ins.scale_sign[0];
+        let dy_loc = nf.cos() * ins.scale_sign[1];
+        let (sr, cr) = ins.rotation_deg.to_radians().sin_cos();
+        (dx_loc * cr - dy_loc * sr, dx_loc * sr + dy_loc * cr)
     };
-    Some(raw.clamp(-75.0, 75.0))
+    let w0 = dxf_point_to_world([0.0, 0.0], ul);
+    let w1 = dxf_point_to_world([nx, ny], ul);
+    let dir_h = w1[0] - w0[0];
+    let dir_z = w1[1] - w0[1];
+    let tilt_deg = dir_h.abs().atan2(dir_z.abs()).to_degrees();
+    if tilt_deg < 1.0 {
+        None
+    } else {
+        Some(tilt_deg.clamp(0.0, 75.0))
+    }
 }
 
 fn collect_section_pipes_for_underlay(
@@ -1364,7 +1383,7 @@ fn collect_section_candidates_for_underlay(
             z: w[1],
             layer: ins.layer.clone(),
             meta: extract_fixture_meta(ins),
-            tilt_deg: extract_section_tilt(ins),
+            tilt_deg: extract_section_tilt(ins, ul),
         });
     }
     cands
@@ -1537,10 +1556,10 @@ fn reconstruct_3d_with_sections(
                     .map(|(cz, _, _)| (*cz * 100.0).round() / 100.0)
                     .collect();
                 let tied = clusters.iter().filter(|(_, s, _)| *s == best_score).count();
+                if let Some(t) = clusters[0].2 {
+                    pitch_deg = t;
+                }
                 if alts.len() == 1 || tied == 1 && best_score > clusters.get(1).map(|c| c.1).unwrap_or(0) {
-                    if let Some(t) = clusters[0].2 {
-                        pitch_deg = t;
-                    }
                     (alts[0], ZSource::SectionExact, alts)
                 } else {
                     (alts[0], ZSource::SectionAmbiguous, alts)
@@ -1628,6 +1647,23 @@ fn reconstruct_3d_with_sections(
                         f.pos[2] = med_z;
                         f.z_source = ZSource::SectionPipe;
                         f.z_alternatives = vec![med_z];
+                    }
+                }
+            }
+            let mut row_tilts: Vec<f32> = slice
+                .iter()
+                .filter_map(|&idx| {
+                    let p = flat_items[idx].1.pitch_deg;
+                    (p.abs() > 1.0).then_some(p)
+                })
+                .collect();
+            if !row_tilts.is_empty() && row_tilts.len() < slice.len() {
+                row_tilts.sort_by(|a, b| a.total_cmp(b));
+                let med_tilt = row_tilts[row_tilts.len() / 2];
+                for &idx in slice {
+                    let f = &mut flat_items[idx].1;
+                    if f.pitch_deg.abs() <= 1.0 {
+                        f.pitch_deg = med_tilt;
                     }
                 }
             }
@@ -3430,5 +3466,44 @@ mod tests {
         assert_eq!(rep.total_top, 3);
         assert_eq!(rep.matched_count, 0);
         assert_eq!(rep.best_suggestion, Some((UnderlayPlane::Side, true, 3)));
+    }
+
+    #[test]
+    fn extract_section_tilt_handles_rotated_section_and_floor_layer_tokens() {
+        let mut sec_rot90 = PlanUnderlay {
+            plane: UnderlayPlane::Side,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation_deg: 90.0,
+            flip_x: true,
+            ..Default::default()
+        };
+        // 270° in a +90°-rotated section = 0° (vertical) -> None (not clamped to 75°)
+        let ins_vert = make_ins("PAR", "LX", [0.0, 0.0], 270.0, 0.0, &[]);
+        assert_eq!(extract_section_tilt(&ins_vert, &sec_rot90), None);
+
+        // 254.2° in a +90°-rotated section = 15.8° from vertical
+        let ins_15 = make_ins("PC", "LX", [0.0, 0.0], 254.2, 0.0, &[]);
+        let t15 = extract_section_tilt(&ins_15, &sec_rot90).expect("tilt 15.8");
+        assert!((t15 - 15.8).abs() < 0.2, "got {t15}");
+
+        // 283.2° with X-mirror scale_sign=[-1, 1] = 13.2° from vertical
+        let mut ins_mir = make_ins("DEC", "LX", [0.0, 0.0], 283.2, 0.0, &[]);
+        ins_mir.scale_sign = [-1.0, 1.0];
+        let t13 = extract_section_tilt(&ins_mir, &sec_rot90).expect("tilt 13.2");
+        assert!((t13 - 13.2).abs() < 0.2, "got {t13}");
+
+        // Upright section (rotation_deg = 0): 28° -> 28°
+        sec_rot90.rotation_deg = 0.0;
+        sec_rot90.flip_x = false;
+        let ins_28 = make_ins("DEC", "LX", [0.0, 0.0], 28.0, 0.0, &[]);
+        let t28 = extract_section_tilt(&ins_28, &sec_rot90).expect("tilt 28");
+        assert!((t28 - 28.0).abs() < 0.2, "got {t28}");
+
+        // Floor layer detection without attributes
+        let meta_floor = extract_fixture_meta(&make_ins("PC", "Lumière_Foehn_Sol", [0.0, 0.0], 0.0, 0.0, &[]));
+        assert!(meta_floor.is_floor);
+        let meta_console = extract_fixture_meta(&make_ins("PC", "Console", [0.0, 0.0], 0.0, 0.0, &[]));
+        assert!(!meta_console.is_floor);
     }
 }
