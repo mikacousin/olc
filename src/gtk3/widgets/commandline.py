@@ -28,6 +28,7 @@ from olc.gtk3.widgets.common import (
     get_system_font_family,
     register_system_font_listener,
 )
+from olc.gtk3.widgets.update_summary import UpdateSummaryWidget
 
 if typing.TYPE_CHECKING:
     from olc.gtk3.application import Application
@@ -48,19 +49,24 @@ class CommandLineWidget:
         """
         self.app = app
 
-        # Root horizontal container
-        self.widget = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.widget.set_margin_start(8)
-        self.widget.set_margin_end(8)
-        self.widget.set_margin_top(4)
-        self.widget.set_margin_bottom(4)
+        # Root vertical container: [UpdateSummaryWidget, prompt_row]
+        self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.update_summary = UpdateSummaryWidget(app)
+        self.widget.pack_start(self.update_summary.widget, False, False, 0)
+
+        self.prompt_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.prompt_box.set_margin_start(8)
+        self.prompt_box.set_margin_end(8)
+        self.prompt_box.set_margin_top(4)
+        self.prompt_box.set_margin_bottom(4)
+        self.widget.pack_start(self.prompt_box, False, False, 0)
 
         # Context prompt badge (Live > )
         self.prompt_label = Gtk.Label()
         self.prompt_label.set_markup(
             '<span foreground="#FFD54F" weight="bold">Live &gt; </span>'
         )
-        self.widget.pack_start(self.prompt_label, False, False, 0)
+        self.prompt_box.pack_start(self.prompt_label, False, False, 0)
 
         # Main command text label with markup and left alignment
         self.command_label = Gtk.Label()
@@ -68,7 +74,7 @@ class CommandLineWidget:
         self.command_label.set_use_markup(True)
         self.command_label.set_ellipsize(Pango.EllipsizeMode.START)
         self.command_label.set_width_chars(10)
-        self.widget.pack_start(self.command_label, True, True, 0)
+        self.prompt_box.pack_start(self.command_label, True, True, 0)
 
         # Status / Feedback label on the right
         self.feedback_label = Gtk.Label()
@@ -77,7 +83,7 @@ class CommandLineWidget:
         self.feedback_label.set_ellipsize(Pango.EllipsizeMode.END)
         self.feedback_label.set_max_width_chars(60)
         self.feedback_label.set_width_chars(0)
-        self.widget.pack_end(self.feedback_label, False, False, 0)
+        self.prompt_box.pack_end(self.feedback_label, False, False, 0)
 
         # Park alert indicator badge in status bar
         self.park_status_button = Gtk.Button()
@@ -88,7 +94,7 @@ class CommandLineWidget:
         self.park_status_button.set_no_show_all(True)
         self.park_status_button.set_visible(False)
         self.park_status_button.connect("clicked", self._on_park_status_clicked)
-        self.widget.pack_end(self.park_status_button, False, False, 4)
+        self.prompt_box.pack_end(self.park_status_button, False, False, 4)
 
         # Render initial empty state
         self._render_text("")
@@ -155,6 +161,7 @@ class CommandLineWidget:
 
     def _on_changed_ui(self, keystring: str) -> bool:
         self._render_text(keystring)
+        self.update_summary.update_for_command(keystring)
         self.feedback_label.set_text("")
         return False
 
@@ -167,6 +174,7 @@ class CommandLineWidget:
         GLib.idle_add(self._on_error_ui, message)
 
     def _on_error_ui(self, message: str) -> bool:
+        self.update_summary.hide()
         escaped = html.escape(message, quote=True)
         self.feedback_label.set_markup(
             f'<span foreground="#FF5252" weight="bold">⚠ {escaped}</span>'
@@ -182,6 +190,7 @@ class CommandLineWidget:
         GLib.idle_add(self._on_executed_ui, message)
 
     def _on_executed_ui(self, message: str) -> bool:
+        self.update_summary.hide()
         if message and message != "Empty command line":
             escaped = html.escape(message, quote=True)
             self.feedback_label.set_markup(

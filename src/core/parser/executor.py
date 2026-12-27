@@ -1378,6 +1378,30 @@ class CommandExecutor:
         if not lightshow:
             return CommandResult(False, "LightShow not available")
 
+        options = getattr(self.app, "update_options", None)
+        if (
+            node.cue_id is None
+            and options is not None
+            and (
+                options.cue_only
+                or options.make_absolute
+                or options.selected_keys is not None
+            )
+        ):
+            from olc.core.update_preview import (  # noqa: PLC0415
+                build_update_plan,
+                execute_update_plan,
+            )
+
+            plan = build_update_plan(self.app, "UPDATE", options=options)
+            if plan.targets:
+                ok, msg = execute_update_plan(self.app, plan, options)
+                if hasattr(self.app, "reset_update_options"):
+                    self.app.reset_update_options()
+                return CommandResult(ok, msg)
+        if hasattr(self.app, "reset_update_options"):
+            self.app.reset_update_options()
+
         seq_id = node.sequence_id
         target_seq = self._get_target_sequence(lightshow, seq_id)
         if not target_seq:

@@ -35,6 +35,7 @@ from olc.core.registry import ActionRegistry
 from olc.core.selection import SelectionManager
 from olc.core.sneak import SneakController
 from olc.core.tabs import CoreTabs
+from olc.core.update_preview import UpdateOptions
 from olc.core.viz_commands import VizCommandHandler
 from olc.define import MAX_CHANNELS
 from olc.show.lightshow import LightShow
@@ -141,6 +142,7 @@ class CoreApplication(EventDispatcher):
         )
         self.selected_cue: typing.Optional[tuple[float, int]] = None
         self.selected_group: typing.Optional[float] = None
+        self.update_options: UpdateOptions = UpdateOptions()
         self.address_check: typing.Optional[tuple[int, int, int]] = None
         self.channel_check: typing.Optional[tuple[int, float, float]] = None
         self.zoom_level: float = 1.0
@@ -171,6 +173,10 @@ class CoreApplication(EventDispatcher):
     @gdtf_share.setter
     def gdtf_share(self, client: typing.Any) -> None:  # noqa: ANN401
         self._gdtf_share = client
+
+    def reset_update_options(self) -> None:
+        """Reset interactive UPDATE summary options to defaults."""
+        self.update_options = UpdateOptions()
 
     def step_address_check(self, delta: int) -> bool:
         """Step active Address Check to next (+1) or previous (-1) DMX address."""
