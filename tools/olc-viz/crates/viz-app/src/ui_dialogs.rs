@@ -1280,6 +1280,7 @@ impl VizApp {
                         ui.strong("Step 4 — Import into OLC");
                         ui.add_space(6.0);
                         let enabled_pipes = dlg.pipes.iter().filter(|p| p.enabled).count();
+                        let enabled_draperies = dlg.draperies.iter().filter(|d| d.enabled).count();
                         if direct_count > 0 {
                             ui.colored_label(
                                 egui::Color32::from_rgb(90, 200, 120),
@@ -1295,6 +1296,9 @@ impl VizApp {
                         }
                         if !dlg.pipes.is_empty() {
                             ui.label(format!("• {enabled_pipes} detected 3D pipe(s)"));
+                        }
+                        if !dlg.draperies.is_empty() {
+                            ui.label(format!("• {enabled_draperies} detected drapery item(s)"));
                         }
                         ui.add_space(6.0);
                         ui.checkbox(&mut dlg.import_gel, "Import Gel");
@@ -1327,6 +1331,49 @@ impl VizApp {
                                                 p.y,
                                                 p.z,
                                                 if p.z_from_section { " · Sec" } else { "" }
+                                            ));
+                                        });
+                                    }
+                                });
+                            }
+                        }
+                        if !dlg.draperies.is_empty() {
+                            ui.checkbox(
+                                &mut dlg.create_draperies,
+                                format!("Also create detected draperies ({})", dlg.draperies.len()),
+                            );
+                            if dlg.create_draperies {
+                                egui::CollapsingHeader::new(format!(
+                                    "Detected Draperies ({enabled_draperies})"
+                                ))
+                                .id_salt("dwg_disc_drap_hdr")
+                                .default_open(false)
+                                .show(ui, |ui| {
+                                    for (di, d) in dlg.draperies.iter_mut().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            ui.checkbox(&mut d.enabled, "");
+                                            egui::ComboBox::from_id_salt(("dwg_drap_kind", di))
+                                                .width(85.0)
+                                                .selected_text(d.kind.label())
+                                                .show_ui(ui, |ui| {
+                                                    for k in [
+                                                        viz_core::DraperyKind::Leg,
+                                                        viz_core::DraperyKind::Border,
+                                                        viz_core::DraperyKind::Curtain,
+                                                        viz_core::DraperyKind::Cyc,
+                                                        viz_core::DraperyKind::Scrim,
+                                                    ] {
+                                                        ui.selectable_value(&mut d.kind, k, k.label());
+                                                    }
+                                                });
+                                            let len_m = (d.x2 - d.x1).hypot(d.y2 - d.y1);
+                                            ui.label(format!(
+                                                "{}  ({:.2}m, Z={:.2}m{}{})",
+                                                d.name,
+                                                len_m,
+                                                d.z_top,
+                                                if d.pleated { ", pleated" } else { "" },
+                                                if d.z_from_section { " · Sec" } else { "" }
                                             ));
                                         });
                                     }
@@ -1380,7 +1427,7 @@ impl VizApp {
 
         if rescan {
             dlg.scanned = true;
-            let (groups, pipes, views_summary) =
+            let (groups, pipes, draperies, views_summary) =
                 crate::dwg_detect::discover_all_top_and_reconstruct(
                     &patch,
                     &self.underlay_rt,
@@ -1390,11 +1437,13 @@ impl VizApp {
                 );
             let count: usize = groups.iter().map(|g| g.fixtures.len()).sum();
             let p_count = pipes.len();
+            let d_count = draperies.len();
             dlg.views_summary = views_summary;
             dlg.groups = groups;
             dlg.pipes = pipes;
+            dlg.draperies = draperies;
             dlg.inspected_group_idx = None;
-            dlg.status_msg = format!("Found {count} fixture(s) and {p_count} pipe(s)");
+            dlg.status_msg = format!("Found {count} fixture(s), {p_count} pipe(s), {d_count} drapery item(s)");
         }
 
         if let Some((g_idx, target_xy)) = locate_target {
@@ -1433,6 +1482,39 @@ impl VizApp {
                         rung_count: None,
                         ladder_height: None,
                         color: None,
+                    });
+                }
+            }
+            if dlg.create_draperies {
+                for dd in &dlg.draperies {
+                    if !dd.enabled {
+                        continue;
+                    }
+                    let (color, opacity) = match dd.kind {
+                        viz_core::DraperyKind::Cyc => ("#e8e8ec".to_string(), 1.0),
+                        viz_core::DraperyKind::Scrim => ("#2a2a30".to_string(), 0.45),
+                        _ => ("#141418".to_string(), 1.0),
+                    };
+                    let height = if dd.kind == viz_core::DraperyKind::Border {
+                        dd.height.min(1.8)
+                    } else {
+                        dd.z_top
+                    };
+                    cmds.push(VizCommand::DraperyAdd {
+                        name: Some(dd.name.clone()),
+                        kind: Some(dd.kind),
+                        x1: dd.x1,
+                        y1: dd.y1,
+                        x2: dd.x2,
+                        y2: dd.y2,
+                        z_top: Some(dd.z_top),
+                        height: Some(height),
+                        pleated: Some(dd.pleated),
+                        pleat_depth: None,
+                        opening: None,
+                        color: Some(color),
+                        opacity: Some(opacity),
+                        layer: Some(viz_core::LAYER_DRAPERY.to_string()),
                     });
                 }
             }

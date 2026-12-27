@@ -53,10 +53,23 @@ impl Default for FamilyRule {
     }
 }
 
+/// Multilingual drapery layer & kind keywords (EN/FR/DE/ES/IT).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DraperyKeywords {
+    pub layer_keywords: Vec<String>,
+    pub leg: Vec<String>,
+    pub border: Vec<String>,
+    pub cyc: Vec<String>,
+    pub scrim: Vec<String>,
+    pub curtain: Vec<String>,
+}
+
 /// Multilingual DWG discovery & catalog matching ruleset.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DwgRules {
+    pub drapery_keywords: DraperyKeywords,
     pub ignored_layer_keywords: Vec<String>,
     pub non_fixture_block_keywords: Vec<String>,
     pub rigging_keywords: Vec<String>,
@@ -75,6 +88,12 @@ impl DwgRules {
                 }
             }
         }
+        extend_unique(&mut self.drapery_keywords.layer_keywords, other.drapery_keywords.layer_keywords);
+        extend_unique(&mut self.drapery_keywords.leg, other.drapery_keywords.leg);
+        extend_unique(&mut self.drapery_keywords.border, other.drapery_keywords.border);
+        extend_unique(&mut self.drapery_keywords.cyc, other.drapery_keywords.cyc);
+        extend_unique(&mut self.drapery_keywords.scrim, other.drapery_keywords.scrim);
+        extend_unique(&mut self.drapery_keywords.curtain, other.drapery_keywords.curtain);
         extend_unique(&mut self.ignored_layer_keywords, other.ignored_layer_keywords);
         extend_unique(
             &mut self.non_fixture_block_keywords,

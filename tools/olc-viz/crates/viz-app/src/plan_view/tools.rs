@@ -27,6 +27,7 @@ pub fn show_plan_2d(
     underlay_draws: &[PlanUnderlayDrawItem],
     dwg_preview: &[crate::dwg_detect::DetectedFixture3D],
     dwg_pipes_preview: &[crate::dwg_detect::DetectedPipe3D],
+    dwg_draperies_preview: &[crate::dwg_detect::DetectedDrapery3D],
     selected_fixtures: &mut Vec<String>,
     fit_requested: &mut bool,
 ) -> Option<PlanAction> {
@@ -2075,6 +2076,7 @@ pub fn show_plan_2d(
         underlay_draws,
         dwg_preview,
         dwg_pipes_preview,
+        dwg_draperies_preview,
         selected_fixtures,
         proj,
         proj_str,

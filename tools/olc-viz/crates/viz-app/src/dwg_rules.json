@@ -1,4 +1,69 @@
 {
+  "drapery_keywords": {
+    "layer_keywords": [
+      "drapery",
+      "masking",
+      "habillage",
+      "boite noire",
+      "pendrillon",
+      "rideau",
+      "frise",
+      "cyclo",
+      "tulle",
+      "vorhang",
+      "gasse",
+      "sofitte",
+      "soffitte",
+      "telon",
+      "bambalina",
+      "quinta",
+      "fondale"
+    ],
+    "leg": [
+      "pendrillon",
+      "leg",
+      "gasse",
+      "pata",
+      "quinta",
+      "tormentor"
+    ],
+    "border": [
+      "frise",
+      "border",
+      "sofitte",
+      "soffitte",
+      "bambalina",
+      "soffitta"
+    ],
+    "cyc": [
+      "cyclo",
+      "cyc",
+      "cyclorama",
+      "fond blanc",
+      "horizon",
+      "horizont",
+      "ciclorama"
+    ],
+    "scrim": [
+      "tulle",
+      "scrim",
+      "gaze",
+      "tul",
+      "sharkstooth"
+    ],
+    "curtain": [
+      "rideau",
+      "curtain",
+      "backdrop",
+      "fond noir",
+      "fond",
+      "vorhang",
+      "telon",
+      "sipario",
+      "fondale",
+      "drape"
+    ]
+  },
   "ignored_layer_keywords": [
     "légende",
     "legende",

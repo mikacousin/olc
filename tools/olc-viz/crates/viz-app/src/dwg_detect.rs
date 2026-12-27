@@ -115,6 +115,22 @@ pub struct DetectedPipe3D {
     pub enabled: bool,
 }
 
+/// One candidate 3D drapery (leg, border, curtain, cyc, scrim) detected from DWG blocks or layers.
+#[derive(Debug, Clone)]
+pub struct DetectedDrapery3D {
+    pub name: String,
+    pub kind: viz_core::DraperyKind,
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+    pub z_top: f32,
+    pub height: f32,
+    pub pleated: bool,
+    pub z_from_section: bool,
+    pub enabled: bool,
+}
+
 /// Active step in the guided 4-step DWG Import Wizard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DwgWizardStep {
@@ -138,11 +154,13 @@ pub struct DwgDiscoveryState {
     pub import_gel: bool,
     pub import_circuit: bool,
     pub create_pipes: bool,
+    pub create_draperies: bool,
     pub patch_from_circuit: bool,
     pub remember_mappings: bool,
     pub target_layer: String,
     pub groups: Vec<DetectedFixtureGroup>,
     pub pipes: Vec<DetectedPipe3D>,
+    pub draperies: Vec<DetectedDrapery3D>,
     pub status_msg: String,
     pub inspected_group_idx: Option<usize>,
     pub inspector_zoom: f32,
@@ -1705,15 +1723,300 @@ pub fn discover_pipes_3d(
     out
 }
 
+/// Classify drapery kind from block/layer text, falling back to chord/position geometry.
+fn classify_drapery_kind(text: &str, chord_m: f32, mid_x: f32) -> Option<viz_core::DraperyKind> {
+    let low = fold_unicode_lower(text);
+    let dk = &dwg_rules().drapery_keywords;
+    let matches_any = |list: &[String]| {
+        list.iter()
+            .any(|kw| low.contains(&fold_unicode_lower(kw)))
+    };
+    if matches_any(&dk.cyc) {
+        return Some(viz_core::DraperyKind::Cyc);
+    }
+    if matches_any(&dk.scrim) {
+        return Some(viz_core::DraperyKind::Scrim);
+    }
+    if matches_any(&dk.border) {
+        return Some(viz_core::DraperyKind::Border);
+    }
+    if matches_any(&dk.leg) {
+        return Some(viz_core::DraperyKind::Leg);
+    }
+    if matches_any(&dk.curtain) {
+        return Some(viz_core::DraperyKind::Curtain);
+    }
+    if matches_any(&dk.layer_keywords) {
+        if chord_m <= 4.5 && mid_x.abs() >= 1.5 {
+            return Some(viz_core::DraperyKind::Leg);
+        }
+        return Some(viz_core::DraperyKind::Curtain);
+    }
+    None
+}
+
+/// Extract principal axis endpoints and total path length for a component of world 2D segments.
+fn component_chord_and_len(segs: &[Seg2D]) -> Option<([f32; 2], [f32; 2], f32, f32)> {
+    if segs.is_empty() {
+        return None;
+    }
+    let mut sum_x = 0.0f64;
+    let mut sum_y = 0.0f64;
+    let mut total_len = 0.0f64;
+    let n = (segs.len() * 2) as f64;
+    for &(a, b) in segs {
+        sum_x += a[0] as f64 + b[0] as f64;
+        sum_y += a[1] as f64 + b[1] as f64;
+        total_len += ((b[0] - a[0]) as f64).hypot((b[1] - a[1]) as f64);
+    }
+    let mx = sum_x / n;
+    let my = sum_y / n;
+    let (mut cxx, mut cyy, mut cxy) = (0.0f64, 0.0f64, 0.0f64);
+    for &(a, b) in segs {
+        for p in [a, b] {
+            let dx = p[0] as f64 - mx;
+            let dy = p[1] as f64 - my;
+            cxx += dx * dx;
+            cyy += dy * dy;
+            cxy += dx * dy;
+        }
+    }
+    let angle = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
+    let (s, c) = angle.sin_cos();
+    let (mut u_min, mut u_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &(a, b) in segs {
+        for p in [a, b] {
+            let u = (p[0] as f64 - mx) * c + (p[1] as f64 - my) * s;
+            u_min = u_min.min(u);
+            u_max = u_max.max(u);
+        }
+    }
+    let chord = (u_max - u_min) as f32;
+    let p1 = [(mx + u_min * c) as f32, (my + u_min * s) as f32];
+    let p2 = [(mx + u_max * c) as f32, (my + u_max * s) as f32];
+    Some((p1, p2, chord, total_len as f32))
+}
+
+/// Discover draperies from a single `Top` CAD underlay given pre-collected `Side` section heights.
+pub fn discover_draperies_from_top_dxf(
+    ul: &PlanUnderlay,
+    dxf: &LoadedDxfPlan,
+    side_pipes: &[(f32, f32)],
+    tol_m: f32,
+    default_z: f32,
+) -> Vec<DetectedDrapery3D> {
+    let scale = 0.5 * (ul.scale_x.abs() + ul.scale_y.abs()).max(1e-6);
+    let mut out: Vec<DetectedDrapery3D> = Vec::new();
+    let mut counts: [usize; 5] = [0; 5];
+    let kind_idx = |k: viz_core::DraperyKind| match k {
+        viz_core::DraperyKind::Curtain => 0,
+        viz_core::DraperyKind::Leg => 1,
+        viz_core::DraperyKind::Border => 2,
+        viz_core::DraperyKind::Cyc => 3,
+        viz_core::DraperyKind::Scrim => 4,
+    };
+
+    let mut push_drapery = |kind: viz_core::DraperyKind,
+                            p1: [f32; 2],
+                            p2: [f32; 2],
+                            pleated: bool| {
+        let chord = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
+        if !(0.6..=25.0).contains(&chord) {
+            return;
+        }
+        let mx = 0.5 * (p1[0] + p2[0]);
+        let my = 0.5 * (p1[1] + p2[1]);
+        if out.iter().any(|d| {
+            let dmx = 0.5 * (d.x1 + d.x2);
+            let dmy = 0.5 * (d.y1 + d.y2);
+            let dlen = (d.x2 - d.x1).hypot(d.y2 - d.y1);
+            (dmx - mx).hypot(dmy - my) <= 0.25 && (dlen - chord).abs() <= 0.25
+        }) {
+            return;
+        }
+        let (z_top, z_from_section) = if let Some((_, pz)) = side_pipes
+            .iter()
+            .filter(|(py, _)| (my - *py).abs() <= tol_m)
+            .min_by(|a, b| (my - a.0).abs().total_cmp(&(my - b.0).abs()))
+        {
+            (((*pz * 100.0).round() / 100.0).max(1.0), true)
+        } else {
+            (default_z.max(1.0), false)
+        };
+        let height = if kind == viz_core::DraperyKind::Border {
+            1.5
+        } else {
+            z_top
+        };
+        let ki = kind_idx(kind);
+        counts[ki] += 1;
+        out.push(DetectedDrapery3D {
+            name: format!("{} {}", kind.label(), counts[ki]),
+            kind,
+            x1: p1[0],
+            y1: p1[1],
+            x2: p2[0],
+            y2: p2[1],
+            z_top,
+            height,
+            pleated,
+            z_from_section,
+            enabled: true,
+        });
+    };
+
+    // Source A: INSERT blocks whose block_name or layer identifies a drapery
+    for ins in &dxf.inserts {
+        if ul.hidden_dxf_layers.iter().any(|h| h == &ins.layer) {
+            continue;
+        }
+        if !point_allowed(ins.pos_native, ul.crop, &ul.exclude_crops) {
+            continue;
+        }
+        let major_m = ins.size_native[0].max(ins.size_native[1]) * scale;
+        if !(0.6..=25.0).contains(&major_m) {
+            continue;
+        }
+        let w = dxf_point_to_world(ins.pos_native, ul);
+        let hint = format!("{} {}", ins.block_name, ins.layer);
+        let Some(kind) = classify_drapery_kind(&hint, major_m, w[0]) else {
+            continue;
+        };
+        let ang = (ins.principal_axis_deg + ul.rotation_deg).to_radians();
+        let half = 0.5 * major_m;
+        let dx = half * ang.cos();
+        let dy = half * ang.sin();
+        let pleated = !matches!(
+            kind,
+            viz_core::DraperyKind::Cyc | viz_core::DraperyKind::Scrim
+        );
+        push_drapery(kind, [w[0] - dx, w[1] - dy], [w[0] + dx, w[1] + dy], pleated);
+    }
+
+    // Source B: connected segment components on drapery layers
+    let dk = &dwg_rules().drapery_keywords;
+    for grp in &dxf.layers {
+        if ul.hidden_dxf_layers.iter().any(|h| h == &grp.name) {
+            continue;
+        }
+        let low_layer = fold_unicode_lower(&grp.name);
+        if !dk
+            .layer_keywords
+            .iter()
+            .any(|kw| low_layer.contains(&fold_unicode_lower(kw)))
+        {
+            continue;
+        }
+        let mut world_segs: Vec<Seg2D> = Vec::new();
+        for &(a, b) in &grp.segments {
+            if !point_allowed(a, ul.crop, &ul.exclude_crops)
+                && !point_allowed(b, ul.crop, &ul.exclude_crops)
+            {
+                continue;
+            }
+            let wa = dxf_point_to_world(a, ul);
+            let wb = dxf_point_to_world(b, ul);
+            if (wb[0] - wa[0]).hypot(wb[1] - wa[1]) > 1e-3 {
+                world_segs.push((wa, wb));
+            }
+        }
+        if world_segs.is_empty() {
+            continue;
+        }
+        // Connected components by endpoint proximity (<= 0.18 m)
+        let n = world_segs.len();
+        let mut visited = vec![false; n];
+        for start in 0..n {
+            if visited[start] {
+                continue;
+            }
+            visited[start] = true;
+            let mut stack = vec![start];
+            let mut comp = Vec::new();
+            while let Some(idx) = stack.pop() {
+                let s = world_segs[idx];
+                comp.push(s);
+                for j in 0..n {
+                    if visited[j] {
+                        continue;
+                    }
+                    let o = world_segs[j];
+                    let near = (s.0[0] - o.0[0]).hypot(s.0[1] - o.0[1]) <= 0.18
+                        || (s.0[0] - o.1[0]).hypot(s.0[1] - o.1[1]) <= 0.18
+                        || (s.1[0] - o.0[0]).hypot(s.1[1] - o.0[1]) <= 0.18
+                        || (s.1[0] - o.1[0]).hypot(s.1[1] - o.1[1]) <= 0.18;
+                    if near {
+                        visited[j] = true;
+                        stack.push(j);
+                    }
+                }
+            }
+            let Some((p1, p2, chord, total_len)) = component_chord_and_len(&comp) else {
+                continue;
+            };
+            if !(0.8..=25.0).contains(&chord) {
+                continue;
+            }
+            let mx = 0.5 * (p1[0] + p2[0]);
+            let Some(kind) = classify_drapery_kind(&grp.name, chord, mx) else {
+                continue;
+            };
+            let wavy = (total_len / chord.max(0.01)) > 1.15;
+            let pleated = if matches!(
+                kind,
+                viz_core::DraperyKind::Cyc | viz_core::DraperyKind::Scrim
+            ) {
+                wavy
+            } else {
+                wavy || true
+            };
+            push_drapery(kind, p1, p2, pleated);
+        }
+    }
+
+    out
+}
+
+/// Discover 3D draperies across all visible `Top` CAD underlays, using `Side` section heights.
+pub fn discover_draperies_3d(
+    patch: &Patch,
+    rt: &UnderlayRuntime,
+    tol_m: f32,
+    default_z: f32,
+) -> Vec<DetectedDrapery3D> {
+    let (side_pipes, _) = collect_section_pipe_heights(patch, rt);
+    let mut out = Vec::new();
+    for ul in &patch.underlays {
+        if !ul.visible || ul.plane != UnderlayPlane::Top || !is_cad_vector_path(&ul.path) {
+            continue;
+        }
+        if let Some(dxf) = rt.dxf_plan_for(&ul.path) {
+            out.extend(discover_draperies_from_top_dxf(
+                ul,
+                dxf,
+                &side_pipes,
+                tol_m,
+                default_z,
+            ));
+        }
+    }
+    out
+}
+
 /// Discover fixtures across all visible `Top` vector underlays, reconstruct 3D `(X, Y, Z)` from
-/// visible `Side`/`Front` sections, and discover `Top` pipes.
+/// visible `Side`/`Front` sections, and discover `Top` pipes & draperies.
 pub fn discover_all_top_and_reconstruct(
     patch: &Patch,
     rt: &UnderlayRuntime,
     tol_m: f32,
     default_z: f32,
     include_all_layers: bool,
-) -> (Vec<DetectedFixtureGroup>, Vec<DetectedPipe3D>, String) {
+) -> (
+    Vec<DetectedFixtureGroup>,
+    Vec<DetectedPipe3D>,
+    Vec<DetectedDrapery3D>,
+    String,
+) {
     let mut top_cands = Vec::new();
     let mut top_names = Vec::new();
     let mut sec_names = Vec::new();
@@ -1744,6 +2047,7 @@ pub fn discover_all_top_and_reconstruct(
 
     let groups = reconstruct_3d_fixtures(top_cands, patch, rt, tol_m, default_z);
     let pipes = discover_pipes_3d(patch, rt, tol_m, default_z);
+    let draperies = discover_draperies_3d(patch, rt, tol_m, default_z);
     let summary = if sec_names.is_empty() {
         format!("Top: {} · No Side/Front section loaded", top_names.join(", "))
     } else {
@@ -1753,7 +2057,7 @@ pub fn discover_all_top_and_reconstruct(
             sec_names.join(", ")
         )
     };
-    (groups, pipes, summary)
+    (groups, pipes, draperies, summary)
 }
 
 /// Rotation-invariant 2D shape descriptor for exploded-geometry matching.
@@ -2742,5 +3046,65 @@ mod tests {
         assert!((grp.yaw_offset_deg - 90.0).abs() < 1e-3);
         assert!((grp.fixtures[0].yaw_deg - 90.0).abs() < 1e-3);
         assert!((grp.fixtures[1].yaw_deg - (-55.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn discover_draperies_detects_blocks_wavy_borders_and_flat_cyc() {
+        let mut ins_leg = make_ins("Pendrillon_2m", "0", [-5.0, -1.0], 0.0, 0.0, &[]);
+        ins_leg.size_native = [2.0, 0.2];
+        let mut dxf = LoadedDxfPlan {
+            path: "drap.dwg".into(),
+            layers: vec![
+                DxfLayerGroup {
+                    name: "Frises".into(),
+                    color_rgb: None,
+                    initially_hidden: false,
+                    locked: false,
+                    segments: vec![
+                        ([-4.0, 0.0], [-2.0, 0.6]),
+                        ([-2.0, 0.6], [0.0, -0.6]),
+                        ([0.0, -0.6], [2.0, 0.6]),
+                        ([2.0, 0.6], [4.0, 0.0]),
+                    ],
+                },
+                DxfLayerGroup {
+                    name: "Cyclorama".into(),
+                    color_rgb: None,
+                    initially_hidden: false,
+                    locked: false,
+                    segments: vec![([-6.0, 5.0], [6.0, 5.0])],
+                },
+            ],
+            total_segments: 5,
+            meters_per_unit: 1.0,
+            units_label: "m".into(),
+            span_native: [16.0, 16.0],
+            skipped_entities: Vec::new(),
+            spatial_grid: Arc::new(DxfSpatialGrid::empty()),
+            inserts: vec![ins_leg],
+            texts: Vec::new(),
+            circles: Vec::new(),
+        };
+        let _ = &mut dxf;
+        let ul = PlanUnderlay {
+            path: "drap.dwg".into(),
+            scale_x: 1.0,
+            scale_y: 1.0,
+            ..Default::default()
+        };
+        let found = discover_draperies_from_top_dxf(&ul, &dxf, &[(-1.0, 7.20)], 0.25, 6.5);
+        assert_eq!(found.len(), 3);
+
+        let leg = found.iter().find(|d| d.kind == viz_core::DraperyKind::Leg).expect("leg");
+        assert!(leg.z_from_section);
+        assert!((leg.z_top - 7.20).abs() < 1e-3);
+
+        let border = found.iter().find(|d| d.kind == viz_core::DraperyKind::Border).expect("border");
+        assert!(border.pleated);
+        assert!((border.height - 1.5).abs() < 1e-3);
+
+        let cyc = found.iter().find(|d| d.kind == viz_core::DraperyKind::Cyc).expect("cyc");
+        assert!(!cyc.pleated);
+        assert!((cyc.z_top - 6.5).abs() < 1e-3);
     }
 }

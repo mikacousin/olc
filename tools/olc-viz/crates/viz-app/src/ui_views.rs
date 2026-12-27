@@ -1303,6 +1303,19 @@ impl VizApp {
             })
             .map(|dlg| dlg.pipes.clone())
             .unwrap_or_default();
+        let dwg_draperies_preview: Vec<crate::dwg_detect::DetectedDrapery3D> = self
+            .dwg_discovery_dialog
+            .as_ref()
+            .filter(|dlg| {
+                dlg.create_draperies
+                    && matches!(
+                        dlg.step,
+                        crate::dwg_detect::DwgWizardStep::ReviewFixtures
+                            | crate::dwg_detect::DwgWizardStep::ConfirmImport
+                    )
+            })
+            .map(|dlg| dlg.draperies.clone())
+            .unwrap_or_default();
         let plan_action = show_plan_2d(
             ui,
             &mut self.plan_camera,
@@ -1325,6 +1338,7 @@ impl VizApp {
             &underlay_draws,
             &dwg_preview,
             &dwg_pipes_preview,
+            &dwg_draperies_preview,
             &mut self.selected_fixtures,
             &mut self.plan_fit_requested,
         );
@@ -2130,11 +2144,13 @@ impl VizApp {
                                     import_gel: true,
                                     import_circuit: true,
                                     create_pipes: false,
+                                    create_draperies: false,
                                     patch_from_circuit: true,
                                     remember_mappings: true,
                                     target_layer: viz_core::LAYER_LIGHTING.to_string(),
                                     groups,
                                     pipes: Vec::new(),
+                                    draperies: Vec::new(),
                                     status_msg: format!(
                                         "Shape match found {count} candidate(s)"
                                     ),

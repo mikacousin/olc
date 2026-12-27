@@ -1016,11 +1016,13 @@ impl VizApp {
                                         import_gel: true,
                                         import_circuit: true,
                                         create_pipes: true,
+                                        create_draperies: true,
                                         patch_from_circuit: true,
                                         remember_mappings: true,
                                         target_layer: viz_core::LAYER_LIGHTING.to_string(),
                                         groups: Vec::new(),
                                         pipes: Vec::new(),
+                                        draperies: Vec::new(),
                                         status_msg: String::new(),
                                         inspected_group_idx: None,
                                         inspector_zoom: 1.0,
@@ -1433,7 +1435,7 @@ impl VizApp {
                                     {
                                         let tol_m = 0.25;
                                         let default_z = 6.5;
-                                        let (groups, pipes, views_summary) =
+                                        let (groups, pipes, draperies, views_summary) =
                                             crate::dwg_detect::discover_all_top_and_reconstruct(
                                                 &patch,
                                                 &self.underlay_rt,
@@ -1444,6 +1446,7 @@ impl VizApp {
                                         let count: usize =
                                             groups.iter().map(|g| g.fixtures.len()).sum();
                                         let p_count = pipes.len();
+                                        let d_count = draperies.len();
                                         self.dwg_discovery_dialog =
                                             Some(crate::dwg_detect::DwgDiscoveryState {
                                                 step: crate::dwg_detect::DwgWizardStep::ReviewFixtures,
@@ -1457,13 +1460,15 @@ impl VizApp {
                                                 import_gel: true,
                                                 import_circuit: true,
                                                 create_pipes: !pipes.is_empty(),
+                                                create_draperies: !draperies.is_empty(),
                                                 patch_from_circuit: true,
                                                 remember_mappings: true,
                                                 target_layer: viz_core::LAYER_LIGHTING.to_string(),
                                                 groups,
                                                 pipes,
+                                                draperies,
                                                 status_msg: format!(
-                                                    "Found {count} fixture(s) and {p_count} pipe(s)"
+                                                    "Found {count} fixture(s), {p_count} pipe(s), {d_count} drapery item(s)"
                                                 ),
                                                 inspected_group_idx: None,
                                                 inspector_zoom: 1.0,

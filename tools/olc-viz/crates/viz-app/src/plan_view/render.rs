@@ -26,6 +26,7 @@ pub(super) fn draw_plan_canvas(
     underlay_draws: &[PlanUnderlayDrawItem],
     dwg_preview: &[crate::dwg_detect::DetectedFixture3D],
     dwg_pipes_preview: &[crate::dwg_detect::DetectedPipe3D],
+    dwg_draperies_preview: &[crate::dwg_detect::DetectedDrapery3D],
     selected_fixtures: &[String],
     proj: PlanProjection,
     proj_str: &str,
@@ -3023,6 +3024,18 @@ pub(super) fn draw_plan_canvas(
                     painter.circle_stroke(sp, 4.5, egui::Stroke::new(2.0, p_col));
                 }
             }
+        }
+    }
+
+    if !dwg_draperies_preview.is_empty() && proj == PlanProjection::Top {
+        let d_col = egui::Color32::from_rgb(175, 130, 235);
+        for dd in dwg_draperies_preview {
+            if !dd.enabled {
+                continue;
+            }
+            let s0 = camera.world_to_screen([dd.x1, dd.y1], rect);
+            let s1 = camera.world_to_screen([dd.x2, dd.y2], rect);
+            draw_dashed_line(&painter, s0, s1, egui::Stroke::new(2.2, d_col), 5.0, 3.0);
         }
     }
 
