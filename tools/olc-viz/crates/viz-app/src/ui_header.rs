@@ -544,6 +544,16 @@ impl VizApp {
                     }
                 }
                 self.add_scene_menu(ui);
+            } else if self.view_mode == ViewMode::DmxGrid {
+                ui.separator();
+                ui.label(crate::tr("Universes:"));
+                let universes = self.source.universes();
+                if universes.is_empty() {
+                    ui.label(crate::tr("none"));
+                }
+                for u in universes {
+                    ui.selectable_value(&mut self.selected_universe, u, u.to_string());
+                }
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1305,17 +1315,6 @@ impl VizApp {
                     _ => {}
                 });
             }
-        } else {
-            ui.horizontal(|ui| {
-                ui.label(crate::tr("Universes:"));
-                let universes = self.source.universes();
-                if universes.is_empty() {
-                    ui.label(crate::tr("none"));
-                }
-                for u in universes {
-                    ui.selectable_value(&mut self.selected_universe, u, u.to_string());
-                }
-            });
         }
     }
 
