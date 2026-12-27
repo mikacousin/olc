@@ -73,13 +73,24 @@ impl VizApp {
                         self.ann_color_buf = ann.color.clone();
                         self.ann_synced_uid = Some(ann.uid.clone());
                     }
-                    ui.strong(ann.kind.full_label());
-                    ui.separator();
+                    ui_widgets::oip_header_card(
+                        ui,
+                        ann.kind.full_label(),
+                        Some("Annotation"),
+                        None,
+                    );
                     let mut offset = ann.offset;
                     let mut diameter = ann.diameter;
                     let mut elev_z = ann.elevation_z.unwrap_or(0.0);
                     let mut changed = false;
                     let mut commit = false;
+                    let mut next_layer: Option<String> = None;
+                    ui_widgets::inspector_section(
+                        ui,
+                        "oip_ann_props",
+                        "Properties",
+                        true,
+                        |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Text:");
                         let r = ui.add(
@@ -154,7 +165,6 @@ impl VizApp {
                             commit = true;
                         }
                     });
-                    let mut next_layer: Option<String> = None;
                     let layers = patch.effective_layers();
                     let cur_layer = ann.effective_layer();
                     let cur_layer_name = layers
@@ -178,6 +188,8 @@ impl VizApp {
                                 }
                             });
                     });
+                    },
+                    );
                     if next_layer.is_some() {
                         changed = true;
                         commit = true;
@@ -242,14 +254,25 @@ impl VizApp {
                         self.fp_color_buf = fp.color.clone();
                         self.fp_synced_uid = Some(fp.uid.clone());
                     }
-                    ui.strong(format!("Focus Point: {}", fp.name));
-                    ui.separator();
+                    ui_widgets::oip_header_card(
+                        ui,
+                        &fp.name,
+                        Some("Focus Point"),
+                        None,
+                    );
                     let mut x = fp.x;
                     let mut y = fp.y;
                     let mut z = fp.z;
                     let mut radius = fp.radius;
                     let mut changed = false;
                     let mut commit = false;
+                    let mut next_layer: Option<String> = None;
+                    ui_widgets::inspector_section(
+                        ui,
+                        "oip_fp_props",
+                        "Properties",
+                        true,
+                        |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Name:");
                         let r = ui.add(
@@ -344,7 +367,6 @@ impl VizApp {
                             commit = true;
                         }
                     });
-                    let mut next_layer: Option<String> = None;
                     let layers = patch.effective_layers();
                     let cur_layer = fp.effective_layer();
                     let cur_layer_name = layers
@@ -368,6 +390,8 @@ impl VizApp {
                                 }
                             });
                     });
+                    },
+                    );
                     if next_layer.is_some() {
                         changed = true;
                         commit = true;
@@ -445,8 +469,12 @@ impl VizApp {
                         self.pipe_name_buf = pipe.name.clone();
                         self.pipe_synced_uid = Some(pipe.uid.clone());
                     }
-                    ui.strong(format!("Pipe: {}", pipe.name));
-                    ui.add_space(4.0);
+                    ui_widgets::oip_header_card(
+                        ui,
+                        &pipe.name,
+                        Some(pipe.kind.label()),
+                        None,
+                    );
                     let mut p0 = pipe.p0();
                     let mut p1 = pipe.p1();
                     let orig_center = pipe.center();
@@ -460,7 +488,13 @@ impl VizApp {
                     let mut geom_changed = false;
                     let mut changed = false;
                     let mut commit = false;
-                    egui::Grid::new("pipe_oip_grid")
+                    ui_widgets::inspector_section(
+                        ui,
+                        "oip_pipe_props",
+                        "Geometry & Transform",
+                        true,
+                        |ui| {
+                            egui::Grid::new("pipe_oip_grid")
                         .num_columns(2)
                         .spacing([6.0, 4.0])
                         .show(ui, |ui| {
@@ -885,6 +919,8 @@ impl VizApp {
                             });
                             ui.end_row();
                         });
+                        },
+                    );
                     ui.checkbox(&mut self.pipe_move_fixtures, "Move rigged fixtures");
                     ui.horizontal(|ui| {
                         if ui.small_button("Select fixtures").clicked() {
@@ -963,8 +999,12 @@ impl VizApp {
                         self.drapery_color_buf = drap.color.clone();
                         self.drapery_synced_uid = Some(drap.uid.clone());
                     }
-                    ui.strong(format!("Drapery: {}", drap.name));
-                    ui.add_space(4.0);
+                    ui_widgets::oip_header_card(
+                        ui,
+                        &drap.name,
+                        Some(drap.kind.label()),
+                        None,
+                    );
                     let mut updated = drap.clone();
                     let [mut cx, mut cy] = drap.center_2d();
                     let mut len = drap.length().max(0.2);
@@ -972,7 +1012,13 @@ impl VizApp {
                     let mut geom_changed = false;
                     let mut changed = false;
                     let mut commit = false;
-                    egui::Grid::new("drapery_oip_grid")
+                    ui_widgets::inspector_section(
+                        ui,
+                        "oip_drapery_props",
+                        "Dimensions & Appearance",
+                        true,
+                        |ui| {
+                            egui::Grid::new("drapery_oip_grid")
                         .num_columns(2)
                         .spacing([6.0, 4.0])
                         .show(ui, |ui| {
@@ -1200,6 +1246,8 @@ impl VizApp {
                                 });
                             ui.end_row();
                         });
+                        },
+                    );
                     ui.add_space(4.0);
                     if ui.small_button("Delete").clicked() {
                         self.source.apply_drapery_delete_local(&drap.uid);
@@ -1262,8 +1310,13 @@ impl VizApp {
                         self.scene_obj_color_rgb = obj.color;
                         self.scene_obj_synced_uid = Some(obj.uid.clone());
                     }
-                    ui.strong(format!("Scene Object: {}", obj.name));
-                    ui.add_space(4.0);
+                    let kind_badge = format!("{:?}", obj.kind);
+                    ui_widgets::oip_header_card(
+                        ui,
+                        &obj.name,
+                        Some(kind_badge.as_str()),
+                        None,
+                    );
                     let mut updated = obj.clone();
                     let mut changed = false;
                     let mut commit = false;
@@ -1272,7 +1325,13 @@ impl VizApp {
                     let mut mat = updated.material.clone().unwrap_or_default();
                     let mut mat_changed = false;
 
-                    egui::Grid::new("scene_obj_oip_grid")
+                    ui_widgets::inspector_section(
+                        ui,
+                        "oip_scene_obj_props",
+                        "Transform & Appearance",
+                        true,
+                        |ui| {
+                            egui::Grid::new("scene_obj_oip_grid")
                         .num_columns(2)
                         .spacing([6.0, 4.0])
                         .show(ui, |ui| {
@@ -1561,6 +1620,8 @@ impl VizApp {
                             });
                         });
                     }
+                        },
+                    );
 
                     ui.add_space(4.0);
                     if updated.primitive == "led_wall" {
@@ -1783,12 +1844,17 @@ impl VizApp {
                 .map(|f| (f.id.clone(), [f.position.x, f.position.y, f.position.z]))
                 .collect();
 
-            ui.separator();
-            ui.strong(format!(
-                "{} selected ({} plot-only)",
-                selected_list.len(),
-                plot_items.len()
-            ));
+            let batch_badge = if plot_items.is_empty() {
+                "Patched".to_string()
+            } else {
+                format!("{} plot", plot_items.len())
+            };
+            ui_widgets::oip_header_card(
+                ui,
+                &format!("{} Fixtures Selected", selected_list.len()),
+                Some(batch_badge.as_str()),
+                None,
+            );
 
             egui::ScrollArea::vertical()
                 .id_salt("batch_oip_scroll")
@@ -2785,47 +2851,26 @@ impl VizApp {
                     self.source.set_command_error(None);
                 }
                 let shape = f.shape();
-                egui::Frame::NONE
-                    .fill(theme::DARK.bg_card)
-                    .stroke(egui::Stroke::new(1.0, theme::DARK.border_subtle))
-                    .corner_radius(egui::CornerRadius::same(4))
-                    .inner_margin(egui::Margin::symmetric(8, 6))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let title = match (f.channel, f.patch_part()) {
-                                (Some(ch), Some(p)) => format!("Ch #{ch} · Part {p}"),
-                                (Some(ch), None) => format!("Ch #{ch}"),
-                                (None, _) => "Plot Fixture".to_string(),
-                            };
-                            ui.strong(title);
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let dmx_badge = f.address.map_or_else(
-                                        || "Unpatched".to_string(),
-                                        |addr| format!("U{}.{:03}", addr.universe, addr.channel),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(dmx_badge)
-                                            .monospace()
-                                            .size(11.0)
-                                            .color(theme::DARK.accent),
-                                    );
-                                },
-                            );
-                        });
-                        let subtitle = if !f.model.is_empty() {
-                            f.model.clone()
-                        } else {
-                            format!("{:?}", f.fixture_type)
-                        };
-                        ui.label(
-                            egui::RichText::new(subtitle)
-                                .size(11.0)
-                                .color(theme::DARK.text_secondary),
-                        );
-                    });
-                ui.add_space(4.0);
+                let title = match (f.channel, f.patch_part()) {
+                    (Some(ch), Some(p)) => format!("Ch #{ch} · Part {p}"),
+                    (Some(ch), None) => format!("Ch #{ch}"),
+                    (None, _) => "Plot Fixture".to_string(),
+                };
+                let dmx_badge = f.address.map_or_else(
+                    || "Unpatched".to_string(),
+                    |addr| format!("U{}.{:03}", addr.universe, addr.channel),
+                );
+                let subtitle = if !f.model.is_empty() {
+                    f.model.clone()
+                } else {
+                    format!("{:?}", f.fixture_type)
+                };
+                ui_widgets::oip_header_card(
+                    ui,
+                    &title,
+                    Some(dmx_badge.as_str()),
+                    Some(subtitle.as_str()),
+                );
                 if f.channel.is_some() {
                     if !f.placed {
                         ui.horizontal(|ui| {
@@ -2871,7 +2916,13 @@ impl VizApp {
                     .id_salt("oip_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        egui::Grid::new("plan_oip_grid")
+                        ui_widgets::inspector_section(
+                            ui,
+                            "oip_fix_props",
+                            "Identity, Transform & Color",
+                            true,
+                            |ui| {
+                                egui::Grid::new("plan_oip_grid")
                             .num_columns(2)
                             .spacing([8.0, 4.0])
                             .show(ui, |ui| {
@@ -3109,6 +3160,8 @@ impl VizApp {
                                 }
                                 ui.end_row();
                             });
+                            },
+                        );
 
                         // Moving Head mounting orientation shortcuts (Hung/Floor + 0°/90°/180°/-90°)
                         if shape == FixtureShape::MovingHead {

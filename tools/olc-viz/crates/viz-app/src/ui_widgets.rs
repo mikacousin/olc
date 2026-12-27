@@ -152,7 +152,6 @@ pub fn property_row(
 }
 
 /// Subtle elevated card with a clean collapsible header for OIP sections.
-#[allow(dead_code)]
 pub fn inspector_section(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -175,6 +174,43 @@ pub fn inspector_section(
             .id_salt(id_salt)
             .default_open(default_open)
             .show(ui, add_contents);
+        });
+    ui.add_space(4.0);
+}
+
+/// Compact summary card at the top of the Object Info Palette.
+pub fn oip_header_card(
+    ui: &mut egui::Ui,
+    title: &str,
+    badge: Option<&str>,
+    subtitle: Option<&str>,
+) {
+    egui::Frame::NONE
+        .fill(DARK.bg_card)
+        .stroke(Stroke::new(1.0, DARK.border_subtle))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong(title);
+                if let Some(badge_txt) = badge {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(badge_txt)
+                                .monospace()
+                                .size(11.0)
+                                .color(DARK.accent),
+                        );
+                    });
+                }
+            });
+            if let Some(sub_txt) = subtitle.filter(|s| !s.is_empty()) {
+                ui.label(
+                    egui::RichText::new(sub_txt)
+                        .size(11.0)
+                        .color(DARK.text_secondary),
+                );
+            }
         });
     ui.add_space(4.0);
 }
