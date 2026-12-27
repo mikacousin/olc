@@ -378,6 +378,7 @@ impl VizApp {
             }
         }
 
+        let mut scroll_to_selected = (up || down) && !entries.is_empty();
         let mut chosen: Option<PaletteCmd> = None;
         egui::Window::new("Command Palette")
             .title_bar(false)
@@ -401,9 +402,11 @@ impl VizApp {
                 if self.command_palette.focus_input {
                     resp.request_focus();
                     self.command_palette.focus_input = false;
+                    scroll_to_selected = true;
                 }
                 if resp.changed() {
                     self.command_palette.selected_idx = 0;
+                    scroll_to_selected = true;
                 }
                 ui.separator();
                 egui::ScrollArea::vertical()
@@ -461,6 +464,9 @@ impl VizApp {
                                     });
                                 })
                                 .response;
+                            if selected && scroll_to_selected {
+                                inner_resp.scroll_to_me(None);
+                            }
                             if inner_resp.interact(egui::Sense::click()).clicked() {
                                 chosen = Some(entry.cmd);
                             }
