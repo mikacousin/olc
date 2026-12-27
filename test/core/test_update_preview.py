@@ -200,3 +200,71 @@ def test_execute_update_plan_update_refs_cascades_to_preset() -> None:
     preset1 = ls.palettes.get("preset", 1.0)
     assert preset1 is not None
     assert preset1.channels[1] == pytest.approx(1.0)
+
+
+def test_group_preset_modify_tilt_then_update_targets_only_preset_tilt() -> None:
+    """GROUP PRESET 100 -> change tilt -> UPDATE targets Preset 100 (tilt only)."""
+    from olc.devices.channel import Channel, ChannelType  # noqa: PLC0415
+    from olc.devices.device import FixtureType, LightingDevice  # noqa: PLC0415
+
+    app, _user_levels = _make_app()
+    ls = app.lightshow
+    dev = LightingDevice(
+        fixture_id=1,
+        label="Spot 1",
+        fixture_type=FixtureType.MOVING_HEAD,
+        channels=[
+            Channel(ChannelType.INTENSITY, universe=1, address=1),
+            Channel(
+                ChannelType.PAN,
+                universe=1,
+                address=2,
+                physical_min=-135.0,
+                physical_max=135.0,
+            ),
+            Channel(
+                ChannelType.TILT,
+                universe=1,
+                address=3,
+                physical_min=-135.0,
+                physical_max=135.0,
+            ),
+        ],
+    )
+    ls.patch.devices[1] = dev
+    ls.palettes.add(
+        Palette(
+            category=PaletteCategory.PRESET,
+            number=100.0,
+            text="Look 100",
+            channels={1: 1.0},
+            device_values={1: {"pan": 10.0, "tilt": 20.0}},
+        )
+    )
+
+    executor = CommandExecutor(app)
+    parser = CommandParser()
+    res_rec = executor.execute(parser.parse("GROUP PRESET 100 PRESET 100"))
+    assert res_rec.success
+
+    # Simulate user moving only tilt on ch 1 from 20° to 35°
+    dev.set_tilt_degrees(35.0)
+    app.device_mixer.set_layer_values("user", 1, {"tilt": 35.0})
+    app.live_state.mark_manual_params(1, ["tilt"], break_refs=True)
+
+    plan = build_update_plan(app, "UPDATE")
+    assert len(plan.targets) == 1
+    t = plan.targets[0]
+    assert t.kind == "preset"
+    assert "Preset 100" in t.label
+    assert [d.param for d in t.diffs] == ["tilt"]
+    assert float(t.diffs[0].old_value) == pytest.approx(20.0, abs=0.2)
+    assert float(t.diffs[0].new_value) == pytest.approx(35.0, abs=1.2)
+
+    res_upd = executor.execute(parser.parse("UPDATE"))
+    assert res_upd.success
+    p100 = ls.palettes.get("preset", 100.0)
+    assert p100 is not None
+    assert p100.device_values[1]["tilt"] == pytest.approx(35.0, abs=1.2)
+    assert p100.device_values[1]["pan"] == pytest.approx(10.0, abs=0.2)
+    assert app.live_state.get_modified_refs(1) == {}

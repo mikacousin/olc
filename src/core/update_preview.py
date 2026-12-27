@@ -543,6 +543,105 @@ def _build_group_target(
     ]
 
 
+def _build_modified_ref_targets(
+    app: CoreApplication,
+    options: UpdateOptions | None,
+) -> list[UpdateTargetSummary]:
+    """Build Preset/Palette targets for parameters modified after recalling a ref."""
+    from olc.core.parser.executor import CommandExecutor  # noqa: PLC0415
+
+    lightshow = getattr(app, "lightshow", None)
+    live_state = getattr(app, "live_state", None)
+    palettes = getattr(lightshow, "palettes", None) if lightshow is not None else None
+    if (
+        live_state is None
+        or palettes is None
+        or not hasattr(live_state, "get_all_modified_refs")
+    ):
+        return []
+
+    mod_refs = live_state.get_all_modified_refs()
+    if not mod_refs:
+        return []
+
+    executor = CommandExecutor(app)
+    live_user = _get_live_user_levels(app)
+    live_devs = _get_live_device_values(app, executor)
+
+    by_ref: dict[tuple[str, float], list[ChannelParamDiff]] = {}
+    for ch, param_refs in sorted(mod_refs.items()):
+        for param, ref in sorted(param_refs.items()):
+            rc, rn = str(ref[0]).lower(), float(ref[1])
+            pal = palettes.get(rc, rn)
+            if pal is None:
+                continue
+            if param == "intensity":
+                if ch not in live_user:
+                    continue
+                raw_u = float(live_user[ch])
+                new_u = raw_u / 255.0 if raw_u > 1.0 else raw_u
+                old_u = float(pal.channels.get(ch, 0.0))
+                if abs(new_u - old_u) < 0.005:
+                    continue
+                by_ref.setdefault((rc, rn), []).append(
+                    ChannelParamDiff(
+                        channel=ch,
+                        param="intensity",
+                        family="I",
+                        old_value=_fmt_pct_unit(old_u),
+                        new_value=_fmt_pct_unit(new_u),
+                        ref_label=_fmt_palette_label(rc, rn),
+                    )
+                )
+            else:
+                new_pvals = live_devs.get(ch, {})
+                if param not in new_pvals:
+                    continue
+                new_v = new_pvals[param]
+                old_v = pal.device_values.get(ch, {}).get(param)
+                if old_v == new_v:
+                    continue
+                by_ref.setdefault((rc, rn), []).append(
+                    ChannelParamDiff(
+                        channel=ch,
+                        param=param,
+                        family=_param_family_code(param),
+                        old_value=_fmt_param_val(param, old_v)
+                        if old_v is not None
+                        else "—",
+                        new_value=_fmt_param_val(param, new_v),
+                        ref_label=_fmt_palette_label(rc, rn),
+                    )
+                )
+
+    make_abs = bool(options and options.make_absolute)
+    targets: list[UpdateTargetSummary] = []
+    for (rc, rn), rdiffs in sorted(by_ref.items()):
+        pal = palettes.get(rc, rn)
+        pal_name = getattr(pal, "text", "") if pal is not None else ""
+        lbl = _fmt_palette_label(rc, rn)
+        if pal_name:
+            lbl = f'{lbl} "{pal_name}"'
+        key = f"palette:{rc}:{rn}"
+        kind: typing.Literal["preset", "palette"] = (
+            "preset" if rc == "preset" else "palette"
+        )
+        targets.append(
+            UpdateTargetSummary(
+                key=key,
+                kind=kind,
+                label=lbl,
+                target_id=(rc, rn),
+                channels=sorted({d.channel for d in rdiffs}),
+                families=sorted({d.family for d in rdiffs}),
+                diffs=rdiffs,
+                cascade_cues=find_cascade_cues(lightshow, rc, rn),
+                selected=_is_selected(key, not make_abs, options),
+            )
+        )
+    return targets
+
+
 def build_update_plan(
     app: CoreApplication,
     raw_cmd: str,
@@ -573,11 +672,21 @@ def build_update_plan(
     warning: str | None = None
 
     if isinstance(node, UpdateCueCommandNode):
+        mod_ref_targets = (
+            _build_modified_ref_targets(app, options) if node.cue_id is None else []
+        )
         _seq, eff_seq, cue = _resolve_target_cue(
             lightshow, node.sequence_id, node.cue_id
         )
-        if cue is not None:
-            targets = _build_cue_and_ref_targets(app, cue, eff_seq, options)
+        if cue is not None and (float(cue.number) != 0.0 or not mod_ref_targets):
+            cue_targets = _build_cue_and_ref_targets(app, cue, eff_seq, options)
+            seen_keys = {t.key for t in mod_ref_targets}
+            targets = list(mod_ref_targets)
+            for t in cue_targets:
+                if t.key not in seen_keys:
+                    targets.append(t)
+        elif mod_ref_targets:
+            targets = mod_ref_targets
         else:
             warning = "No active cue to update"
     elif isinstance(node, UpdatePaletteCommandNode):
@@ -684,7 +793,35 @@ def execute_update_plan(
     for target in selected_targets:
         if target.kind in ("palette", "preset"):
             cat, num = str(target.target_id[0]), float(target.target_id[1])
-            app.action_registry.execute("palette.update", cat, num)
+            live_user = _get_live_user_levels(app)
+            live_devs = _get_live_device_values(app, executor)
+            channels_data: dict[int, float] = {}
+            device_data: dict[int, dict[str, typing.Any]] = {}
+            for d in target.diffs:
+                if d.param == "intensity" and d.channel in live_user:
+                    raw_u = float(live_user[d.channel])
+                    channels_data[d.channel] = raw_u / 255.0 if raw_u > 1.0 else raw_u
+                elif d.channel in live_devs and d.param in live_devs[d.channel]:
+                    device_data.setdefault(d.channel, {})[d.param] = live_devs[
+                        d.channel
+                    ][d.param]
+            app.action_registry.execute(
+                "palette.update",
+                cat,
+                num,
+                channels_data=channels_data or None,
+                device_values=device_data or None,
+            )
+            live_state = getattr(app, "live_state", None)
+            if live_state is not None and hasattr(live_state, "clear_modified_refs"):
+                by_ch: dict[int, list[str]] = {}
+                for d in target.diffs:
+                    by_ch.setdefault(d.channel, []).append(d.param)
+                for ch, plist in by_ch.items():
+                    live_state.set_palette_refs(
+                        ch, {p: (cat, num) for p in plist}, mark_manual=False
+                    )
+                    live_state.clear_modified_refs(ch, plist)
             updated_labels.append(_fmt_palette_label(cat, num))
             total_diffs += len(target.diffs)
         elif target.kind == "cue":

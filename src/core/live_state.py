@@ -87,6 +87,7 @@ class LiveParameterState:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._palette_refs: dict[int, dict[str, PaletteRef]] = {}
+        self._modified_refs: dict[int, dict[str, PaletteRef]] = {}
         self._manual_params: dict[int, set[str]] = {}
         self._effect_refs: dict[int, dict[str, typing.Any]] = {}
 
@@ -151,6 +152,7 @@ class LiveParameterState:
         ch = int(channel)
         with self._lock:
             ch_refs = self._palette_refs.setdefault(ch, {})
+            ch_mod = self._modified_refs.get(ch)
             ch_manual = (
                 self._manual_params.setdefault(ch, set()) if mark_manual else None
             )
@@ -159,8 +161,12 @@ class LiveParameterState:
                 if not p_norm:
                     continue
                 ch_refs[p_norm] = (str(ref[0]), float(ref[1]))
+                if ch_mod is not None:
+                    ch_mod.pop(p_norm, None)
                 if ch_manual is not None:
                     ch_manual.add(p_norm)
+            if ch_mod is not None and not ch_mod:
+                self._modified_refs.pop(ch, None)
 
     def mark_manual_params(
         self,
@@ -180,12 +186,46 @@ class LiveParameterState:
                     continue
                 ch_manual.add(p_norm)
                 if break_refs and ch_refs:
+                    saved_ref: PaletteRef | None = None
                     for key in self._expand_break_keys(p_norm):
-                        ch_refs.pop(key, None)
+                        popped = ch_refs.pop(key, None)
+                        if popped is not None and saved_ref is None:
+                            saved_ref = popped
+                    if saved_ref is not None:
+                        self._modified_refs.setdefault(ch, {})[p_norm] = saved_ref
             if ch_refs is not None and not ch_refs:
                 self._palette_refs.pop(ch, None)
             if not ch_manual:
                 self._manual_params.pop(ch, None)
+
+    def get_modified_refs(self, channel: int) -> dict[str, PaletteRef]:
+        """Return a shallow copy of modified (recently broken) refs for *channel*."""
+        with self._lock:
+            return dict(self._modified_refs.get(int(channel), {}))
+
+    def get_all_modified_refs(self) -> dict[int, dict[str, PaletteRef]]:
+        """Return all modified palette/preset references keyed by channel."""
+        with self._lock:
+            return {ch: dict(refs) for ch, refs in self._modified_refs.items() if refs}
+
+    def clear_modified_refs(
+        self, channel: int, params: Iterable[str] | None = None
+    ) -> None:
+        """Clear modified reference records for *channel* (all or selected params)."""
+        ch = int(channel)
+        with self._lock:
+            if params is None:
+                self._modified_refs.pop(ch, None)
+                return
+            ch_mod = self._modified_refs.get(ch)
+            if ch_mod is None:
+                return
+            for raw_param in params:
+                p_norm = _normalize_param_name(raw_param)
+                if p_norm:
+                    ch_mod.pop(p_norm, None)
+            if not ch_mod:
+                self._modified_refs.pop(ch, None)
 
     def break_family_refs(self, channel: int, family: str | None) -> None:
         """Break live palette references belonging to *family* on *channel*.
@@ -230,6 +270,7 @@ class LiveParameterState:
         with self._lock:
             if params is None:
                 self._palette_refs.pop(ch, None)
+                self._modified_refs.pop(ch, None)
                 self._manual_params.pop(ch, None)
                 return
 
@@ -264,6 +305,7 @@ class LiveParameterState:
         """Reset all live manual states and palette references across all channels."""
         with self._lock:
             self._palette_refs.clear()
+            self._modified_refs.clear()
             self._manual_params.clear()
             self._effect_refs.clear()
 

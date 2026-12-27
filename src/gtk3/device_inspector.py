@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 import threading
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 
 from gi.repository import Gdk, GLib, Gtk, Pango
 
@@ -544,6 +544,7 @@ class DeviceInspectorWidget(Gtk.Box):
         devices: list[LightingDevice],
         sync_intensity: bool = False,
         is_color: bool = False,
+        changed_params: Iterable[str] | None = None,
     ) -> None:
         """Synchronize modified device parameters to Core DMX engine and LiveView."""
         if self.app is None or not hasattr(self.app, "core"):
@@ -562,6 +563,36 @@ class DeviceInspectorWidget(Gtk.Box):
                         "channel.set_multi_levels", channels_dict
                     )
             else:
+                params = (
+                    [p for p in changed_params if p]
+                    if changed_params is not None
+                    else (["color"] if is_color else [])
+                )
+                if params:
+                    live_state = getattr(core, "live_state", None)
+                    dev_mixer = getattr(core, "device_mixer", None)
+                    from olc.core.device_mixer import (  # noqa: PLC0415
+                        read_device_parameter,
+                    )
+
+                    for dev in devices:
+                        if dev.fixture_id < 1:
+                            continue
+                        if live_state is not None and hasattr(
+                            live_state, "mark_manual_params"
+                        ):
+                            live_state.mark_manual_params(
+                                dev.fixture_id, params, break_refs=True
+                            )
+                        if dev_mixer is not None and hasattr(
+                            dev_mixer, "set_layer_param"
+                        ):
+                            for p in params:
+                                val = read_device_parameter(dev, p)
+                                if val is not None:
+                                    dev_mixer.set_layer_param(
+                                        "user", dev.fixture_id, p, val
+                                    )
                 backend = getattr(core, "backend", None)
                 dmx = getattr(backend, "dmx", None) if backend is not None else None
                 if dmx is not None:
@@ -871,7 +902,7 @@ class DeviceInspectorWidget(Gtk.Box):
                 if dev.get_channel(ChannelType.TILT) is not None:
                     dev.set_tilt_degrees(tilt_deg)
 
-        self._sync_devices_to_live_and_dmx(eligible)
+        self._sync_devices_to_live_and_dmx(eligible, changed_params=("pan", "tilt"))
         self.refresh_ui()
 
     def step_position(self, d_pan_deg: float = 0.0, d_tilt_deg: float = 0.0) -> None:
@@ -897,7 +928,12 @@ class DeviceInspectorWidget(Gtk.Box):
                 if d_tilt_deg != 0.0 and dev.get_channel(ChannelType.TILT) is not None:
                     dev.set_tilt_degrees(new_tilt)
 
-        self._sync_devices_to_live_and_dmx(eligible)
+        moved_params = [
+            p for p, delta in (("pan", d_pan_deg), ("tilt", d_tilt_deg)) if delta != 0.0
+        ]
+        self._sync_devices_to_live_and_dmx(
+            eligible, changed_params=moved_params or ("pan", "tilt")
+        )
         self.refresh_ui()
 
     def _on_position_encoder(self, axis: str, turns: float, is_shift: bool) -> None:
@@ -972,7 +1008,9 @@ class DeviceInspectorWidget(Gtk.Box):
                 dev.set_pan_degrees(0.0)
             if dev.get_channel(ChannelType.TILT) is not None:
                 dev.set_tilt_degrees(0.0)
-        self._sync_devices_to_live_and_dmx(self.selected_devices)
+        self._sync_devices_to_live_and_dmx(
+            self.selected_devices, changed_params=("pan", "tilt")
+        )
         self.refresh_ui()
 
     def invert_pan(self) -> None:
@@ -980,7 +1018,9 @@ class DeviceInspectorWidget(Gtk.Box):
         for dev in self.selected_devices:
             if dev.get_channel(ChannelType.PAN) is not None:
                 dev.set_pan_degrees(-dev.pan_degrees)
-        self._sync_devices_to_live_and_dmx(self.selected_devices)
+        self._sync_devices_to_live_and_dmx(
+            self.selected_devices, changed_params=("pan",)
+        )
         self.refresh_ui()
 
     def invert_tilt(self) -> None:
@@ -988,7 +1028,9 @@ class DeviceInspectorWidget(Gtk.Box):
         for dev in self.selected_devices:
             if dev.get_channel(ChannelType.TILT) is not None:
                 dev.set_tilt_degrees(-dev.tilt_degrees)
-        self._sync_devices_to_live_and_dmx(self.selected_devices)
+        self._sync_devices_to_live_and_dmx(
+            self.selected_devices, changed_params=("tilt",)
+        )
         self.refresh_ui()
 
     def fan_pan(self, min_deg: float, max_deg: float) -> None:
@@ -1233,7 +1275,17 @@ class DeviceInspectorWidget(Gtk.Box):
             for dev in eligible:
                 getattr(dev, setter_name)(float(value))
 
-        self._sync_devices_to_live_and_dmx(eligible)
+        phys_param_names = {
+            ChannelType.ZOOM: "zoom",
+            ChannelType.FOCUS: "focus",
+            ChannelType.STROBE: "strobe",
+            ChannelType.COLOR_TEMP: "cct",
+            ChannelType.PAN: "pan",
+            ChannelType.TILT: "tilt",
+        }
+        self._sync_devices_to_live_and_dmx(
+            eligible, changed_params=(phys_param_names[channel_type],)
+        )
         self.refresh_ui()
 
     @staticmethod
@@ -1299,7 +1351,12 @@ class DeviceInspectorWidget(Gtk.Box):
                 if ch is not None:
                     ch.set_value(round(target * 255.0))
 
-        self._sync_devices_to_live_and_dmx(eligible)
+        p_name = channel_type.name.lower()
+        if p_name == "gobo_wheel":
+            p_name = "gobo"
+        elif p_name == "color_temp":
+            p_name = "cct"
+        self._sync_devices_to_live_and_dmx(eligible, changed_params=(p_name,))
         self.refresh_ui()
 
     def apply_discrete_range(
@@ -1319,7 +1376,14 @@ class DeviceInspectorWidget(Gtk.Box):
                     ch.set_value(r.activation_value)
                     activated_count += 1
                     break
-        self._sync_devices_to_live_and_dmx(self.selected_devices)
+        p_name = channel_type.name.lower()
+        if p_name == "gobo_wheel":
+            p_name = "gobo"
+        elif p_name == "color_temp":
+            p_name = "cct"
+        self._sync_devices_to_live_and_dmx(
+            self.selected_devices, changed_params=(p_name,)
+        )
         self.refresh_ui()
         return activated_count
 
