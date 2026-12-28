@@ -70,10 +70,6 @@ impl VizApp {
             ui.checkbox(&mut self.plan_settings.show_live_fill, crate::tr("Live DMX Fill"));
             ui.checkbox(&mut self.plan_settings.show_scenery, crate::tr("Scenery Wireframe"));
             ui.checkbox(&mut self.plan_settings.show_summary, crate::tr("Instrument Summary"));
-            if ui.button(crate::tr("Gel Cut List…")).clicked() {
-                self.plan_state.gel_cut_list_open = true;
-                ui.close();
-            }
             ui.checkbox(&mut self.plan_settings.show_page_frame, crate::tr("Page Boundary"));
         }
     }
@@ -357,127 +353,40 @@ impl VizApp {
             }
 
             if self.view_mode.is_2d() {
-                if self.view_mode != ViewMode::Quad {
-                    let prev_proj = self.plan_settings.projection;
-                    for proj in [
-                        PlanProjection::Top,
-                        PlanProjection::Front,
-                        PlanProjection::Side,
-                    ] {
-                        ui_widgets::segmented_value(
-                            ui,
-                            &mut self.plan_settings.projection,
-                            proj,
-                            proj.label(),
-                        );
-                    }
-                    if self.plan_settings.projection != prev_proj {
-                        self.request_plan_fit_active();
-                        self.plan_state.ruler = None;
-                        self.plan_state.underlay_calib = None;
-                        let target_plane = match self.plan_settings.projection {
-                            PlanProjection::Top => viz_core::UnderlayPlane::Top,
-                            PlanProjection::Front => viz_core::UnderlayPlane::Front,
-                            PlanProjection::Side => viz_core::UnderlayPlane::Side,
-                        };
-                        let cur_matches = self
-                            .selected_underlay_uid
-                            .as_deref()
-                            .and_then(|id| patch.underlays.iter().find(|u| u.uid == id))
-                            .is_some_and(|u| u.plane == target_plane);
-                        if !cur_matches {
-                            if let Some(u) = patch
-                                .underlays
-                                .iter()
-                                .find(|u| u.plane == target_plane && u.visible)
-                                .or_else(|| {
-                                    patch.underlays.iter().find(|u| u.plane == target_plane)
-                                })
-                            {
-                                self.selected_underlay_uid = Some(u.uid.clone());
-                            }
-                        }
-                    }
-                }
-                let fit_lbl = if self.view_mode == ViewMode::Quad {
-                    "Fit All"
-                } else {
-                    "Fit"
-                };
-                if ui
-                    .button(fit_lbl)
-                    .on_hover_text(crate::tr("Frame stage and all fixtures in view"))
-                    .clicked()
-                {
-                    if self.view_mode == ViewMode::Quad {
+                if self.view_mode == ViewMode::Quad {
+                    if ui
+                        .button("Fit All")
+                        .on_hover_text(crate::tr("Frame stage and all fixtures in view"))
+                        .clicked()
+                    {
                         self.request_plan_fit_all();
-                    } else {
-                        self.request_plan_fit_active();
                     }
+                    ui.separator();
+                    ui_widgets::segmented_value(
+                        ui,
+                        &mut self.plan_settings.paper_theme,
+                        true,
+                        "Paper",
+                    )
+                    .on_hover_text(crate::tr("Drafting sheet theme"));
+                    ui_widgets::segmented_value(
+                        ui,
+                        &mut self.plan_settings.paper_theme,
+                        false,
+                        "Dark",
+                    )
+                    .on_hover_text(crate::tr("Dark technical theme"));
+                    ui.separator();
                 }
-                ui.separator();
                 self.active_layer_bar(ui, &patch);
                 ui.separator();
-                ui_widgets::segmented_value(
-                    ui,
-                    &mut self.plan_settings.paper_theme,
-                    true,
-                    "Paper",
-                )
-                .on_hover_text(crate::tr("Drafting sheet theme"));
-                ui_widgets::segmented_value(
-                    ui,
-                    &mut self.plan_settings.paper_theme,
-                    false,
-                    "Dark",
-                )
-                .on_hover_text(crate::tr("Dark technical theme"));
                 ui.menu_button(crate::tr("Display ▾"), |ui| self.display_menu_contents(ui, &patch));
                 if matches!(self.view_mode, ViewMode::Split | ViewMode::Quad) {
                     ui.menu_button(crate::tr("Render ▾"), |ui| self.render_menu_contents(ui));
                 }
-                if ui
-                    .button("Underlay…")
-                    .on_hover_text(crate::tr("Import & calibrate PDF / DXF / DWG / PNG / JPG floorplan"))
-                    .clicked()
-                {
-                    self.show_nav_panel = true;
-                    self.nav_tab = NavTab::Layers;
-                    self.selected_layer_id = viz_core::LAYER_UNDERLAY.to_string();
-                    self.layer_synced_id = None;
-                }
-                if ui
-                    .button("Export…")
-                    .on_hover_text(crate::tr("Export scaled PDF or SVG lighting plot with title block"))
-                    .clicked()
-                {
-                    self.export_dialog_open = true;
-                    self.export_status = None;
-                }
             } else if self.view_mode == ViewMode::Stage3D {
-                if ui.button(crate::tr("Iso")).clicked() {
-                    self.camera_transition = None;
-                    self.camera = OrbitCamera::iso();
-                }
-                if ui.button(crate::tr("Front")).clicked() {
-                    self.camera_transition = None;
-                    self.camera = OrbitCamera::front();
-                }
-                if ui.button(crate::tr("Top")).clicked() {
-                    self.camera_transition = None;
-                    self.camera = OrbitCamera::top();
-                }
-                if ui.button(crate::tr("Side")).clicked() {
-                    self.camera_transition = None;
-                    self.camera = OrbitCamera::side();
-                }
-                ui.separator();
                 self.active_layer_bar(ui, &patch);
                 ui.separator();
-                if !patch.underlays.is_empty() {
-                    ui.toggle_value(&mut self.show_underlays_3d, crate::tr("DWG 3D"))
-                        .on_hover_text(crate::tr("Show/hide calibrated 2D DWG/PDF underlays in 3D view"));
-                }
                 ui.menu_button(crate::tr("Display ▾"), |ui| self.display_menu_contents(ui, &patch));
                 ui.menu_button(crate::tr("Render ▾"), |ui| self.render_menu_contents(ui));
                 ui.separator();
@@ -514,35 +423,6 @@ impl VizApp {
                     );
                 }
                 ui.separator();
-                ui.toggle_value(&mut self.focus_mode, crate::tr("Focus 3D"))
-                    .on_hover_text(crate::tr("Click/drag on stage to aim the selected fixture(s)"));
-                if self.focus_mode {
-                    let cur_3d = match self.plan_state.focus_mode {
-                        FocusMode::Parallel => FocusMode::Parallel,
-                        _ => FocusMode::Point,
-                    };
-                    for mode in [FocusMode::Point, FocusMode::Parallel] {
-                        if ui
-                            .selectable_label(cur_3d == mode, mode.label())
-                            .clicked()
-                        {
-                            self.plan_state.focus_mode = mode;
-                        }
-                    }
-                    ui.label("Z:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.focus_height_z)
-                            .speed(0.05)
-                            .range(0.0..=4.0)
-                            .suffix(" m"),
-                    );
-                    if ui.button(crate::tr("Floor")).clicked() {
-                        self.focus_height_z = 0.0;
-                    }
-                    if ui.button(crate::tr("Face")).clicked() {
-                        self.focus_height_z = 1.6;
-                    }
-                }
                 self.add_scene_menu(ui);
             } else if self.view_mode == ViewMode::DmxGrid {
                 ui.separator();

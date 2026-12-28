@@ -1281,6 +1281,33 @@ impl VizApp {
                             ui.separator();
                             ui.toggle_value(&mut self.focus_mode, crate::tr("Focus 3D"))
                                 .on_hover_text(crate::tr("Click/drag on stage to aim selected fixture(s)"));
+                            if self.focus_mode {
+                                let cur_3d = match self.plan_state.focus_mode {
+                                    FocusMode::Parallel => FocusMode::Parallel,
+                                    _ => FocusMode::Point,
+                                };
+                                for mode in [FocusMode::Point, FocusMode::Parallel] {
+                                    if ui
+                                        .selectable_label(cur_3d == mode, mode.label())
+                                        .clicked()
+                                    {
+                                        self.plan_state.focus_mode = mode;
+                                    }
+                                }
+                                ui.label("Z:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.focus_height_z)
+                                        .speed(0.05)
+                                        .range(0.0..=4.0)
+                                        .suffix(" m"),
+                                );
+                                if ui.small_button(crate::tr("Floor")).clicked() {
+                                    self.focus_height_z = 0.0;
+                                }
+                                if ui.small_button(crate::tr("Face")).clicked() {
+                                    self.focus_height_z = 1.6;
+                                }
+                            }
                         });
                     });
                 });
@@ -2502,6 +2529,28 @@ impl VizApp {
                                 self.request_plan_fit_active();
                                 self.plan_state.ruler = None;
                                 self.plan_state.underlay_calib = None;
+                                let target_plane = match self.plan_settings.projection {
+                                    PlanProjection::Top => viz_core::UnderlayPlane::Top,
+                                    PlanProjection::Front => viz_core::UnderlayPlane::Front,
+                                    PlanProjection::Side => viz_core::UnderlayPlane::Side,
+                                };
+                                let cur_matches = self
+                                    .selected_underlay_uid
+                                    .as_deref()
+                                    .and_then(|id| patch.underlays.iter().find(|u| u.uid == id))
+                                    .is_some_and(|u| u.plane == target_plane);
+                                if !cur_matches {
+                                    if let Some(u) = patch
+                                        .underlays
+                                        .iter()
+                                        .find(|u| u.plane == target_plane && u.visible)
+                                        .or_else(|| {
+                                            patch.underlays.iter().find(|u| u.plane == target_plane)
+                                        })
+                                    {
+                                        self.selected_underlay_uid = Some(u.uid.clone());
+                                    }
+                                }
                             }
                             ui.separator();
                             if ui
@@ -2558,13 +2607,6 @@ impl VizApp {
                                 .clicked()
                             {
                                 self.select_plan_tool(PlanTool::Focus);
-                            }
-                            if ui.small_button(crate::tr("Fit")).clicked() {
-                                if compact_hud {
-                                    self.request_plan_fit_all();
-                                } else {
-                                    self.request_plan_fit_active();
-                                }
                             }
                             if ui
                                 .small_button("Gel…")
