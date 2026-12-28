@@ -1,3 +1,4 @@
+mod app_state;
 mod dxf_loader;
 mod dwg_detect;
 mod dwg_rules;
@@ -22,6 +23,7 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use app_state::*;
 pub(crate) use olc_i18n::{tr, Lang};
 use plan_view::{
     align_positions, all_3d_pipes, approx_scale_denominator, compute_multi_focus_targets,
@@ -337,119 +339,27 @@ struct VizApp {
     plan_settings: PlanSettings,
     plan_state: PlanInteractionState,
     plan_fit_requested: [bool; 3],
-    export_dialog_open: bool,
-    export_kind: ExportKind,
-    export_format: ExportFormat,
-    focus_notes_format: FocusNotesFormat,
-    focus_notes_group_by: FocusNotesGroupBy,
-    focus_notes_card_scale: CardPlanScale,
-    focus_notes_include_plot: bool,
-    focus_notes_visible_only: bool,
-    export_all_views: bool,
-    export_paper: Paper,
-    export_scale: ExportScale,
-    export_gel_cut_list: GelCutListMode,
-    export_title_block: TitleBlock,
-    export_last_dir: Option<PathBuf>,
-    export_save_rx: Option<mpsc::Receiver<Result<Option<PathBuf>, String>>>,
-    export_status: Option<(bool, String)>,
-    gel_picker_open: bool,
-    gel_picker_query: String,
-    gel_picker_mfg: String,
-    selected_fixtures: Vec<String>,
     insert_catalog_idx: usize,
     symbol_picker: SymbolPickerState,
-    oip_synced_id: Option<String>,
-    oip_label_buf: String,
-    oip_gel_buf: String,
-    oip_channel_buf: String,
-    oip_notes_buf: String,
-    oip_shutter_blade: usize,
-    oip_shutter_physical_handles: bool,
-    batch_z: f32,
-    batch_synced_key: Vec<String>,
-    batch_gel_buf: String,
-    batch_zoom: f32,
-    batch_ratio: f32,
-    batch_rot: f32,
-    batch_tilt: f32,
-    batch_yaw: f32,
-    batch_shutters: Shutters,
-    selected_pipe_uid: Option<String>,
-    pipe_synced_uid: Option<String>,
-    pipe_name_buf: String,
-    pipe_move_fixtures: bool,
-    selected_drapery_uid: Option<String>,
-    drapery_synced_uid: Option<String>,
-    drapery_name_buf: String,
-    drapery_color_buf: String,
-    selected_focus_point_uid: Option<String>,
-    fp_synced_uid: Option<String>,
-    fp_name_buf: String,
-    fp_color_buf: String,
-    selected_annotation_uid: Option<String>,
-    ann_synced_uid: Option<String>,
-    ann_text_buf: String,
-    ann_color_buf: String,
-    selected_scene_object_uid: Option<String>,
-    scene_obj_synced_uid: Option<String>,
-    scene_obj_name_buf: String,
-    scene_obj_color_rgb: [f32; 3],
     scene_import_pick_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
-    scenery_2d_cache: Option<(u64, Arc<Vec<viz_core::SceneryMesh>>)>,
-    black_box_open: bool,
-    black_box_pairs: usize,
-    black_box_leg_w: f32,
-    black_box_trim_z: f32,
-    black_box_border_drop: f32,
-    black_box_backdrop: bool,
-    black_box_cyc: bool,
     show_nav_panel: bool,
     show_oip_panel: bool,
     split_ratio: f32,
     quad_split_y: f32,
     command_palette: ui_command_palette::CommandPaletteState,
-    screenshot_out: Option<PathBuf>,
-    screenshot_frames: u32,
-    screenshot_requested: bool,
     active_tool_set: ToolSet,
-    nav_tab: NavTab,
-    nav_fixture_filter: NavFixtureFilter,
-    nav_filter: String,
-    scene_nav_filter: String,
-    selected_layer_id: String,
-    layer_synced_id: Option<String>,
-    layer_name_buf: String,
-    new_layer_name_buf: String,
-    underlay_rt: UnderlayRuntime,
-    underlay_pick_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
-    selected_underlay_uid: Option<String>,
-    show_underlays_3d: bool,
-    underlay_auto_fit_uid: Option<String>,
-    underlay_calib_dialog: Option<(String, [f32; 2], [f32; 2])>,
-    underlay_calib_dist_m: f32,
-    underlay_calib_axis: CalibrateAxis,
-    section_extract_dialog: Option<SectionExtractDialogState>,
-    dwg_discovery_dialog: Option<dwg_detect::DwgDiscoveryState>,
-    dwg_mappings_dialog: Option<DwgMappingsDialogState>,
-    dxf_layer_filter: String,
-    show_labels: bool,
-    show_scenery: bool,
-    scenery_3d_cache: Option<(u64, Arc<Vec<viz_core::SceneryMesh>>)>,
-    model_quality: FixtureModelQuality,
-    shadow_quality: viz_render::ShadowQuality,
-    volumetric_quality: viz_render::VolumetricQuality,
-    hdr_exposure: f32,
-    bloom_enabled: bool,
-    local_stage_enabled: bool,
-    focus_mode: bool,
-    focus_height_z: f32,
-    local_fog: f32,
     last_patch_version: u64,
     last_cmd_sent: Instant,
     start_time: Instant,
-    gobo_phase: GoboPhaseTracker,
-    focus_preview: Vec<(String, [f32; 3])>,
+    selection: SelectionState,
+    oip: OipBuffers,
+    nav: NavPanelState,
+    underlay: UnderlayUiState,
+    render3d: Render3DState,
+    export: ExportDialogState,
+    gel_picker: GelPickerState,
+    black_box: BlackBoxState,
+    screenshot: ScreenshotState,
 }
 
 #[derive(Debug, Clone)]
@@ -477,119 +387,27 @@ impl VizApp {
             plan_settings: PlanSettings::default(),
             plan_state: PlanInteractionState::default(),
             plan_fit_requested: [true; 3],
-            export_dialog_open: false,
-            export_kind: ExportKind::Plot,
-            export_format: ExportFormat::Pdf,
-            focus_notes_format: FocusNotesFormat::TablePdf,
-            focus_notes_group_by: FocusNotesGroupBy::Channel,
-            focus_notes_card_scale: CardPlanScale::AutoFitBeam,
-            focus_notes_include_plot: true,
-            focus_notes_visible_only: true,
-            export_all_views: false,
-            export_paper: Paper::A3,
-            export_scale: ExportScale::Auto,
-            export_gel_cut_list: GelCutListMode::Auto,
-            export_title_block: TitleBlock::default(),
-            export_last_dir: None,
-            export_save_rx: None,
-            export_status: None,
-            gel_picker_open: false,
-            gel_picker_query: String::new(),
-            gel_picker_mfg: "All".to_string(),
-            selected_fixtures: Vec::new(),
             insert_catalog_idx: 0,
             symbol_picker: SymbolPickerState::default(),
-            oip_synced_id: None,
-            oip_label_buf: String::new(),
-            oip_gel_buf: String::new(),
-            oip_channel_buf: String::new(),
-            oip_notes_buf: String::new(),
-            oip_shutter_blade: 0,
-            oip_shutter_physical_handles: false,
-            batch_z: 5.0,
-            batch_synced_key: Vec::new(),
-            batch_gel_buf: String::new(),
-            batch_zoom: 25.0,
-            batch_ratio: 1.0,
-            batch_rot: 0.0,
-            batch_tilt: 45.0,
-            batch_yaw: 0.0,
-            batch_shutters: Shutters::default(),
-            selected_pipe_uid: None,
-            pipe_synced_uid: None,
-            pipe_name_buf: String::new(),
-            pipe_move_fixtures: true,
-            selected_drapery_uid: None,
-            drapery_synced_uid: None,
-            drapery_name_buf: String::new(),
-            drapery_color_buf: String::new(),
-            selected_focus_point_uid: None,
-            fp_synced_uid: None,
-            fp_name_buf: String::new(),
-            fp_color_buf: String::new(),
-            selected_annotation_uid: None,
-            ann_synced_uid: None,
-            ann_text_buf: String::new(),
-            ann_color_buf: String::new(),
-            selected_scene_object_uid: None,
-            scene_obj_synced_uid: None,
-            scene_obj_name_buf: String::new(),
-            scene_obj_color_rgb: [0.7, 0.7, 0.72],
             scene_import_pick_rx: None,
-            scenery_2d_cache: None,
-            black_box_open: false,
-            black_box_pairs: 3,
-            black_box_leg_w: 2.0,
-            black_box_trim_z: 7.0,
-            black_box_border_drop: 1.5,
-            black_box_backdrop: true,
-            black_box_cyc: false,
             show_nav_panel: true,
             show_oip_panel: true,
             split_ratio: 0.5,
             quad_split_y: 0.5,
             command_palette: ui_command_palette::CommandPaletteState::default(),
-            screenshot_out: None,
-            screenshot_frames: 0,
-            screenshot_requested: false,
             active_tool_set: ToolSet::Lighting,
-            nav_tab: NavTab::Fixtures,
-            nav_fixture_filter: NavFixtureFilter::All,
-            nav_filter: String::new(),
-            scene_nav_filter: String::new(),
-            selected_layer_id: viz_core::LAYER_LIGHTING.to_string(),
-            layer_synced_id: None,
-            layer_name_buf: String::new(),
-            new_layer_name_buf: String::new(),
-            underlay_rt: UnderlayRuntime::default(),
-            underlay_pick_rx: None,
-            selected_underlay_uid: None,
-            show_underlays_3d: true,
-            underlay_auto_fit_uid: None,
-            underlay_calib_dialog: None,
-            underlay_calib_dist_m: 10.0,
-            underlay_calib_axis: CalibrateAxis::Uniform,
-            section_extract_dialog: None,
-            dwg_discovery_dialog: None,
-            dwg_mappings_dialog: None,
-            dxf_layer_filter: String::new(),
-            show_labels: true,
-            show_scenery: true,
-            scenery_3d_cache: None,
-            model_quality: FixtureModelQuality::Standard,
-            shadow_quality: viz_render::ShadowQuality::Low,
-            volumetric_quality: viz_render::VolumetricQuality::Medium,
-            hdr_exposure: 1.0,
-            bloom_enabled: true,
-            local_stage_enabled: true,
-            focus_mode: false,
-            focus_height_z: 0.0,
-            local_fog: 0.35,
             last_patch_version: 0,
             last_cmd_sent: now - Duration::from_secs(1),
             start_time: now,
-            gobo_phase: GoboPhaseTracker::new(),
-            focus_preview: Vec::new(),
+            selection: SelectionState::default(),
+            oip: OipBuffers::default(),
+            nav: NavPanelState::default(),
+            underlay: UnderlayUiState::default(),
+            render3d: Render3DState::default(),
+            export: ExportDialogState::default(),
+            gel_picker: GelPickerState::default(),
+            black_box: BlackBoxState::default(),
+            screenshot: ScreenshotState::default(),
         }
     }
 
@@ -599,17 +417,17 @@ impl VizApp {
             self.selected_universe = universes[0];
         }
         if let Some(next_id) = self.source.take_pending_select_id() {
-            self.selected_fixtures.clear();
-            self.selected_fixtures.push(next_id);
-            self.oip_synced_id = None;
+            self.selection.fixtures.clear();
+            self.selection.fixtures.push(next_id);
+            self.oip.synced_id = None;
         }
         let patch = self.source.patch();
         if patch.version != self.last_patch_version {
             self.last_patch_version = patch.version;
-            self.local_fog = patch.stage.fog_density;
-            self.local_stage_enabled = patch.stage.enabled;
-            self.focus_preview.clear();
-            self.selected_fixtures
+            self.render3d.local_fog = patch.stage.fog_density;
+            self.render3d.local_stage_enabled = patch.stage.enabled;
+            self.render3d.focus_preview.clear();
+            self.selection.fixtures
                 .retain(|sel| patch.fixtures.iter().any(|f| f.id == *sel));
         }
     }
@@ -653,16 +471,16 @@ use ui_oip::{draw_gel_stack_chips, format_gel_optical_summary};
 impl eframe::App for VizApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.sync_from_source();
-        if let Some(out_path) = self.screenshot_out.clone() {
-            if self.selected_fixtures.is_empty() {
+        if let Some(out_path) = self.screenshot.out.clone() {
+            if self.selection.fixtures.is_empty() {
                 let patch = self.source.patch();
                 if let Some(first) = patch.fixtures.first() {
-                    self.selected_fixtures.push(first.id.clone());
+                    self.selection.fixtures.push(first.id.clone());
                 }
             }
-            self.screenshot_frames = self.screenshot_frames.saturating_add(1);
-            if self.screenshot_frames >= 25 && !self.screenshot_requested {
-                self.screenshot_requested = true;
+            self.screenshot.frames = self.screenshot.frames.saturating_add(1);
+            if self.screenshot.frames >= 25 && !self.screenshot.requested {
+                self.screenshot.requested = true;
                 let ctx_clone = ui.ctx().clone();
                 let out_clone = out_path.clone();
                 ui.ctx().request_screenshot(move |img| {
@@ -743,7 +561,7 @@ impl eframe::App for VizApp {
                             self.insert_catalog_idx,
                             &mut self.plan_state.footprint_cache,
                             &fixture_models,
-                            self.model_quality,
+                            self.render3d.model_quality,
                             self.plan_settings.use_gdtf_symbols,
                             true,
                         );
@@ -850,7 +668,7 @@ fn main() -> eframe::Result {
                 if app.view_mode.is_2d() {
                     app.plan_settings.show_live_fill = true;
                 }
-                app.screenshot_out = Some(path);
+                app.screenshot.out = Some(path);
             }
             Ok(Box::new(app))
         }),

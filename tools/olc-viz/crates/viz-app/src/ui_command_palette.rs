@@ -540,7 +540,7 @@ impl VizApp {
                 if !self.view_mode.is_3d() {
                     self.view_mode = ViewMode::Stage3D;
                 }
-                self.focus_mode = !self.focus_mode;
+                self.render3d.focus_mode = !self.render3d.focus_mode;
             }
             PaletteCmd::ToolSelect => {
                 if !self.view_mode.is_2d() {
@@ -611,12 +611,12 @@ impl VizApp {
             }
             PaletteCmd::ImportUnderlay => {
                 self.show_nav_panel = true;
-                self.nav_tab = NavTab::Layers;
-                self.selected_layer_id = viz_core::LAYER_UNDERLAY.to_string();
-                self.layer_synced_id = None;
+                self.nav.tab = NavTab::Layers;
+                self.nav.selected_layer_id = viz_core::LAYER_UNDERLAY.to_string();
+                self.nav.layer_synced_id = None;
             }
             PaletteCmd::SavedDwgMappings => {
-                self.dwg_mappings_dialog = Some(crate::DwgMappingsDialogState {
+                self.underlay.dwg_mappings_dialog = Some(crate::DwgMappingsDialogState {
                     mappings: crate::dwg_rules::UserCatalogMappings::load_default(),
                     filter: String::new(),
                     new_key_buf: String::new(),
@@ -626,12 +626,12 @@ impl VizApp {
                 });
             }
             PaletteCmd::ExportPlot => {
-                self.export_dialog_open = true;
-                self.export_status = None;
+                self.export.open = true;
+                self.export.status = None;
             }
-            PaletteCmd::GelSwatchbook => self.gel_picker_open = true,
+            PaletteCmd::GelSwatchbook => self.gel_picker.open = true,
             PaletteCmd::GelCutList => self.plan_state.gel_cut_list_open = true,
-            PaletteCmd::BlackBoxGenerator => self.black_box_open = true,
+            PaletteCmd::BlackBoxGenerator => self.black_box.open = true,
             PaletteCmd::Undo => {
                 let _ = self.source.send_command(VizCommand::Undo);
             }
@@ -639,13 +639,13 @@ impl VizApp {
                 let _ = self.source.send_command(VizCommand::Redo);
             }
             PaletteCmd::ClearSelection => {
-                self.selected_fixtures.clear();
-                self.selected_pipe_uid = None;
-                self.selected_drapery_uid = None;
-                self.selected_focus_point_uid = None;
-                self.selected_annotation_uid = None;
-                self.selected_scene_object_uid = None;
-                self.oip_synced_id = None;
+                self.selection.fixtures.clear();
+                self.selection.pipe_uid = None;
+                self.selection.drapery_uid = None;
+                self.selection.focus_point_uid = None;
+                self.selection.annotation_uid = None;
+                self.selection.scene_object_uid = None;
+                self.oip.synced_id = None;
             }
         }
     }

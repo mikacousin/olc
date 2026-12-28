@@ -24,18 +24,18 @@ impl VizApp {
 
     pub(crate) fn activate_insert_stage_deck_tool(&mut self) {
         self.select_plan_tool(PlanTool::InsertStageDeck);
-        self.show_scenery = true;
+        self.render3d.show_scenery = true;
     }
 
     pub(crate) fn activate_insert_scenery_tool(&mut self) {
         self.select_plan_tool(PlanTool::InsertScenery);
-        self.show_scenery = true;
+        self.render3d.show_scenery = true;
         self.plan_state.scenery_anchor = None;
     }
 
     pub(crate) fn activate_insert_av_tool(&mut self) {
         self.select_plan_tool(PlanTool::InsertAV);
-        self.show_scenery = true;
+        self.render3d.show_scenery = true;
         self.plan_state.av_anchor = None;
     }
 
@@ -569,7 +569,7 @@ impl VizApp {
                     // Quick action: Black Box masking kit generator
                     if draw_btn(
                         ui,
-                        self.black_box_open,
+                        self.black_box.open,
                         "BB",
                         "Generate Black Box Masking Kit…\nCreates symmetric legs, borders & backdrop/cyc",
                         &|p, r, c| {
@@ -592,7 +592,7 @@ impl VizApp {
                             );
                         },
                     ) {
-                        self.black_box_open = true;
+                        self.black_box.open = true;
                     }
                     ui.add_space(3.0);
 
@@ -644,8 +644,8 @@ impl VizApp {
                         .color(theme::DARK.text_secondary),
                 );
                 ui.separator();
-                let sel_txt = if !self.selected_fixtures.is_empty() {
-                    format!("{} fixture(s) selected", self.selected_fixtures.len())
+                let sel_txt = if !self.selection.fixtures.is_empty() {
+                    format!("{} fixture(s) selected", self.selection.fixtures.len())
                 } else {
                     "Click fixture to select · Orbit: drag · Pan: Shift/Right-drag · Zoom: wheel"
                         .to_string()
@@ -868,16 +868,16 @@ impl VizApp {
             ui.separator();
 
             // Selection status
-            let sel_txt = if !self.selected_fixtures.is_empty() {
-                format!("{} fixture(s) selected", self.selected_fixtures.len())
-            } else if let Some(puid) = &self.selected_pipe_uid {
+            let sel_txt = if !self.selection.fixtures.is_empty() {
+                format!("{} fixture(s) selected", self.selection.fixtures.len())
+            } else if let Some(puid) = &self.selection.pipe_uid {
                 patch
                     .pipes
                     .iter()
                     .find(|p| &p.uid == puid)
                     .map(|p| format!("Pipe: {} (Z={:.2}m)", p.name, p.z))
                     .unwrap_or_else(|| "Ready".to_string())
-            } else if let Some(duid) = &self.selected_drapery_uid {
+            } else if let Some(duid) = &self.selection.drapery_uid {
                 patch
                     .draperies
                     .iter()
@@ -892,7 +892,7 @@ impl VizApp {
                         )
                     })
                     .unwrap_or_else(|| "Ready".to_string())
-            } else if let Some(suid) = &self.selected_scene_object_uid {
+            } else if let Some(suid) = &self.selection.scene_object_uid {
                 patch
                     .scene_objects
                     .iter()

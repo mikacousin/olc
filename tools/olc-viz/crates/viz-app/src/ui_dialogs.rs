@@ -47,7 +47,7 @@ fn draw_symbol_preview(
 
 impl VizApp {
     pub(crate) fn underlay_calibrate_dialog(&mut self, ctx: &egui::Context) {
-        let Some((target_uid, p1, p2)) = self.underlay_calib_dialog.clone() else {
+        let Some((target_uid, p1, p2)) = self.underlay.calib_dialog.clone() else {
             return;
         };
         let measured = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
@@ -65,7 +65,7 @@ impl VizApp {
                 ui.horizontal(|ui| {
                     ui.label(crate::tr("Real distance:"));
                     let r = ui.add(
-                        egui::DragValue::new(&mut self.underlay_calib_dist_m)
+                        egui::DragValue::new(&mut self.underlay.calib_dist_m)
                             .speed(0.05)
                             .range(0.05..=500.0)
                             .fixed_decimals(2)
@@ -82,7 +82,7 @@ impl VizApp {
                         CalibrateAxis::XOnly,
                         CalibrateAxis::YOnly,
                     ] {
-                        ui.selectable_value(&mut self.underlay_calib_axis, ax, ax.label());
+                        ui.selectable_value(&mut self.underlay.calib_axis, ax, ax.label());
                     }
                 });
                 ui.add_space(6.0);
@@ -107,21 +107,21 @@ impl VizApp {
                     &ul,
                     p1,
                     p2,
-                    self.underlay_calib_dist_m,
-                    self.underlay_calib_axis,
+                    self.underlay.calib_dist_m,
+                    self.underlay.calib_axis,
                 );
                 ul.scale_x = sx;
                 ul.scale_y = sy;
                 self.upsert_underlay(ul);
             }
-            self.underlay_calib_dialog = None;
+            self.underlay.calib_dialog = None;
         } else if cancel || !open {
-            self.underlay_calib_dialog = None;
+            self.underlay.calib_dialog = None;
         }
     }
 
     pub(crate) fn underlay_extract_section_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut dlg) = self.section_extract_dialog.clone() else {
+        let Some(mut dlg) = self.underlay.section_extract_dialog.clone() else {
             return;
         };
         let mut open = true;
@@ -194,7 +194,7 @@ impl VizApp {
                         c1[0].max(c2[0]),
                         c1[1].max(c2[1]),
                     ])
-                } else if let Some((pw, ph)) = self.underlay_rt.image_size_for(&src) {
+                } else if let Some((pw, ph)) = self.underlay.rt.image_size_for(&src) {
                     let c1 = crate::dxf_loader::world_to_dxf_point(dlg.p1, &src);
                     let c2 = crate::dxf_loader::world_to_dxf_point(dlg.p2, &src);
                     let w = pw.max(1) as f32;
@@ -275,7 +275,7 @@ impl VizApp {
                 } else {
                     self.upsert_underlay(new_ul);
                 }
-                self.selected_underlay_uid = Some(new_uid);
+                self.underlay.selected_uid = Some(new_uid);
                 self.plan_settings.projection = match dlg.target_plane {
                     viz_core::UnderlayPlane::Top => PlanProjection::Top,
                     viz_core::UnderlayPlane::Front => PlanProjection::Front,
@@ -283,16 +283,16 @@ impl VizApp {
                 };
                 self.plan_state.underlay_calib = Some(UnderlayCalibMode::SetOrigin);
             }
-            self.section_extract_dialog = None;
+            self.underlay.section_extract_dialog = None;
         } else if cancel || !open {
-            self.section_extract_dialog = None;
+            self.underlay.section_extract_dialog = None;
         } else {
-            self.section_extract_dialog = Some(dlg);
+            self.underlay.section_extract_dialog = Some(dlg);
         }
     }
 
     pub(crate) fn dwg_fixture_discovery_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut dlg) = self.dwg_discovery_dialog.clone() else {
+        let Some(mut dlg) = self.underlay.dwg_discovery_dialog.clone() else {
             return;
         };
         let patch = self.source.patch();
@@ -392,7 +392,7 @@ impl VizApp {
                         ui.add_space(6.0);
                         if let Some(ul) = &top_ul {
                             let dxf_info = self
-                                .underlay_rt
+                                .underlay.rt
                                 .dxf_plan_for(&ul.path)
                                 .map(|d| {
                                     format!(
@@ -429,7 +429,7 @@ impl VizApp {
                                 {
                                     self.view_mode = ViewMode::Plan2D;
                                     self.plan_settings.projection = PlanProjection::Top;
-                                    self.selected_underlay_uid = Some(ul.uid.clone());
+                                    self.underlay.selected_uid = Some(ul.uid.clone());
                                     self.plan_state.underlay_calib = (!calib_active)
                                         .then_some(UnderlayCalibMode::CalibrateScale { p1: None });
                                 }
@@ -440,7 +440,7 @@ impl VizApp {
                                 {
                                     self.view_mode = ViewMode::Plan2D;
                                     self.plan_settings.projection = PlanProjection::Top;
-                                    self.selected_underlay_uid = Some(ul.uid.clone());
+                                    self.underlay.selected_uid = Some(ul.uid.clone());
                                     self.plan_state.underlay_calib =
                                         (!orig_active).then_some(UnderlayCalibMode::SetOrigin);
                                 }
@@ -451,7 +451,7 @@ impl VizApp {
                                 {
                                     self.view_mode = ViewMode::Plan2D;
                                     self.plan_settings.projection = PlanProjection::Top;
-                                    self.selected_underlay_uid = Some(ul.uid.clone());
+                                    self.underlay.selected_uid = Some(ul.uid.clone());
                                     self.plan_state.underlay_calib = (!align_active)
                                         .then_some(UnderlayCalibMode::AlignHorizontal { p1: None });
                                 }
@@ -468,7 +468,7 @@ impl VizApp {
                                 {
                                     self.view_mode = ViewMode::Plan2D;
                                     self.plan_settings.projection = PlanProjection::Top;
-                                    self.selected_underlay_uid = Some(ul.uid.clone());
+                                    self.underlay.selected_uid = Some(ul.uid.clone());
                                     self.plan_state.underlay_calib = (!excl_active)
                                         .then_some(UnderlayCalibMode::ExcludeArea { p1: None });
                                 }
@@ -596,7 +596,7 @@ impl VizApp {
                                     {
                                         self.view_mode = ViewMode::Plan2D;
                                         self.plan_settings.projection = PlanProjection::Top;
-                                        self.selected_underlay_uid = Some(ul.uid.clone());
+                                        self.underlay.selected_uid = Some(ul.uid.clone());
                                         self.plan_state.underlay_calib = (!ext_active).then_some(
                                             UnderlayCalibMode::ExtractSectionCrop { p1: None },
                                         );
@@ -622,7 +622,7 @@ impl VizApp {
                                         dlg.section_alignment = Some(
                                             crate::dwg_detect::analyze_section_alignment(
                                                 &patch,
-                                                &self.underlay_rt,
+                                                &self.underlay.rt,
                                                 sul,
                                                 dlg.tol_m,
                                                 dlg.include_all_layers,
@@ -679,7 +679,7 @@ impl VizApp {
                                                         PlanProjection::Side
                                                     }
                                                 };
-                                                self.selected_underlay_uid =
+                                                self.underlay.selected_uid =
                                                     Some(updated.uid.clone());
                                                 self.upsert_underlay(updated);
                                                 dlg.section_alignment_key = None;
@@ -716,7 +716,7 @@ impl VizApp {
                                                     PlanProjection::Side
                                                 }
                                             };
-                                            self.selected_underlay_uid =
+                                            self.underlay.selected_uid =
                                                 Some(updated.uid.clone());
                                             self.upsert_underlay(updated);
                                             dlg.section_alignment_key = None;
@@ -756,7 +756,7 @@ impl VizApp {
                                             viz_core::UnderlayPlane::Front => PlanProjection::Front,
                                             viz_core::UnderlayPlane::Side => PlanProjection::Side,
                                         };
-                                        self.selected_underlay_uid = Some(sul.uid.clone());
+                                        self.underlay.selected_uid = Some(sul.uid.clone());
                                         self.plan_state.underlay_calib =
                                             (!orig_active).then_some(UnderlayCalibMode::SetOrigin);
                                     }
@@ -783,7 +783,7 @@ impl VizApp {
                                 self.view_mode = ViewMode::Plan2D;
                                 self.plan_settings.projection = PlanProjection::Top;
                                 if let Some(ul) = &top_ul {
-                                    self.selected_underlay_uid = Some(ul.uid.clone());
+                                    self.underlay.selected_uid = Some(ul.uid.clone());
                                 }
                                 dlg.step = crate::dwg_detect::DwgWizardStep::ReviewFixtures;
                                 rescan = true;
@@ -873,7 +873,7 @@ impl VizApp {
                                     .on_hover_text(crate::tr("View, edit, or delete saved DWG-to-catalog mappings"))
                                     .clicked()
                                 {
-                                    self.dwg_mappings_dialog = Some(crate::DwgMappingsDialogState {
+                                    self.underlay.dwg_mappings_dialog = Some(crate::DwgMappingsDialogState {
                                         mappings: crate::dwg_rules::UserCatalogMappings::load_default(),
                                         filter: String::new(),
                                         new_key_buf: String::new(),
@@ -1171,7 +1171,7 @@ impl VizApp {
                                                             &patch.catalog,
                                                         );
                                                         if let Some(mdlg) =
-                                                            self.dwg_mappings_dialog.as_mut()
+                                                            self.underlay.dwg_mappings_dialog.as_mut()
                                                         {
                                                             mdlg.mappings = maps;
                                                         }
@@ -1550,7 +1550,7 @@ impl VizApp {
             let (groups, pipes, draperies, views_summary) =
                 crate::dwg_detect::discover_all_top_and_reconstruct(
                     &patch,
-                    &self.underlay_rt,
+                    &self.underlay.rt,
                     dlg.tol_m,
                     dlg.default_z,
                     dlg.include_all_layers,
@@ -1715,16 +1715,16 @@ impl VizApp {
                     commands: cmds,
                 });
             }
-            self.dwg_discovery_dialog = None;
+            self.underlay.dwg_discovery_dialog = None;
         } else if close_now || !open {
-            self.dwg_discovery_dialog = None;
+            self.underlay.dwg_discovery_dialog = None;
         } else {
-            self.dwg_discovery_dialog = Some(dlg);
+            self.underlay.dwg_discovery_dialog = Some(dlg);
         }
     }
 
     pub(crate) fn dwg_mappings_manager_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut dlg) = self.dwg_mappings_dialog.take() else {
+        let Some(mut dlg) = self.underlay.dwg_mappings_dialog.take() else {
             return;
         };
         let patch = self.source.patch();
@@ -2055,7 +2055,7 @@ impl VizApp {
 
         if changed {
             dlg.mappings.save_default();
-            if let Some(disc) = self.dwg_discovery_dialog.as_mut() {
+            if let Some(disc) = self.underlay.dwg_discovery_dialog.as_mut() {
                 crate::dwg_detect::rematch_groups_with_mappings(
                     &mut disc.groups,
                     &dlg.mappings,
@@ -2064,36 +2064,36 @@ impl VizApp {
             }
         }
         if !close_now && open {
-            self.dwg_mappings_dialog = Some(dlg);
+            self.underlay.dwg_mappings_dialog = Some(dlg);
         }
     }
 
     pub(crate) fn export_svg_dialog(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.export_save_rx {
+        if let Some(rx) = &self.export.save_rx {
             match rx.try_recv() {
                 Ok(Ok(Some(path))) => {
                     if let Some(parent) = path.parent() {
                         if parent.is_dir() {
-                            self.export_last_dir = Some(parent.to_path_buf());
+                            self.export.last_dir = Some(parent.to_path_buf());
                         }
                     }
-                    self.export_status = Some((true, format!("Saved: {}", path.display())));
-                    self.export_save_rx = None;
+                    self.export.status = Some((true, format!("Saved: {}", path.display())));
+                    self.export.save_rx = None;
                 }
                 Ok(Ok(None)) | Err(mpsc::TryRecvError::Disconnected) => {
-                    self.export_save_rx = None;
+                    self.export.save_rx = None;
                 }
                 Ok(Err(e)) => {
-                    self.export_status = Some((false, format!("Error: {e}")));
-                    self.export_save_rx = None;
+                    self.export.status = Some((false, format!("Error: {e}")));
+                    self.export.save_rx = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if !self.export_dialog_open {
+        if !self.export.open {
             return;
         }
-        let mut open = self.export_dialog_open;
+        let mut open = self.export.open;
         egui::Window::new(crate::tr("Export"))
             .open(&mut open)
             .collapsible(false)
@@ -2101,16 +2101,16 @@ impl VizApp {
             .default_width(380.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.export_kind, ExportKind::Plot, crate::tr("Lighting Plot"));
+                    ui.selectable_value(&mut self.export.kind, ExportKind::Plot, crate::tr("Lighting Plot"));
                     ui.selectable_value(
-                        &mut self.export_kind,
+                        &mut self.export.kind,
                         ExportKind::FocusNotes,
                         "Focus Notes",
                     );
                 });
                 ui.separator();
 
-                if self.export_kind == ExportKind::FocusNotes {
+                if self.export.kind == ExportKind::FocusNotes {
                     egui::Grid::new("export_focus_notes_grid")
                         .num_columns(2)
                         .spacing([10.0, 6.0])
@@ -2118,17 +2118,17 @@ impl VizApp {
                             ui.label(crate::tr("Format:"));
                             ui.horizontal(|ui| {
                                 ui.selectable_value(
-                                    &mut self.focus_notes_format,
+                                    &mut self.export.focus_notes_format,
                                     FocusNotesFormat::TablePdf,
                                     "Table PDF",
                                 );
                                 ui.selectable_value(
-                                    &mut self.focus_notes_format,
+                                    &mut self.export.focus_notes_format,
                                     FocusNotesFormat::CardsPdf,
                                     "Cards PDF",
                                 );
                                 ui.selectable_value(
-                                    &mut self.focus_notes_format,
+                                    &mut self.export.focus_notes_format,
                                     FocusNotesFormat::Csv,
                                     "CSV",
                                 );
@@ -2143,7 +2143,7 @@ impl VizApp {
                                     FocusNotesGroupBy::FocusPoint,
                                 ] {
                                     ui.selectable_value(
-                                        &mut self.focus_notes_group_by,
+                                        &mut self.export.focus_notes_group_by,
                                         g,
                                         g.label(),
                                     );
@@ -2151,14 +2151,14 @@ impl VizApp {
                             });
                             ui.end_row();
 
-                            if self.focus_notes_format == FocusNotesFormat::CardsPdf {
+                            if self.export.focus_notes_format == FocusNotesFormat::CardsPdf {
                                 ui.label(crate::tr("Mini-plan:"));
                                 ui.horizontal(|ui| {
                                     for mode in
                                         [CardPlanScale::AutoFitBeam, CardPlanScale::FullStage]
                                     {
                                         ui.selectable_value(
-                                            &mut self.focus_notes_card_scale,
+                                            &mut self.export.focus_notes_card_scale,
                                             mode,
                                             mode.label(),
                                         );
@@ -2170,37 +2170,37 @@ impl VizApp {
                             ui.label(crate::tr("Filter:"));
                             ui.vertical(|ui| {
                                 ui.checkbox(
-                                    &mut self.focus_notes_include_plot,
+                                    &mut self.export.focus_notes_include_plot,
                                     "Include plot-only fixtures",
                                 );
                                 ui.checkbox(
-                                    &mut self.focus_notes_visible_only,
+                                    &mut self.export.focus_notes_visible_only,
                                     "Visible layers only",
                                 );
                             });
                             ui.end_row();
 
                             ui.label(crate::tr("Title:"));
-                            ui.text_edit_singleline(&mut self.export_title_block.title);
+                            ui.text_edit_singleline(&mut self.export.title_block.title);
                             ui.end_row();
 
                             ui.label(crate::tr("Venue:"));
-                            ui.text_edit_singleline(&mut self.export_title_block.venue);
+                            ui.text_edit_singleline(&mut self.export.title_block.venue);
                             ui.end_row();
 
                             ui.label(crate::tr("Designer:"));
-                            ui.text_edit_singleline(&mut self.export_title_block.designer);
+                            ui.text_edit_singleline(&mut self.export.title_block.designer);
                             ui.end_row();
 
                             ui.label(crate::tr("Date:"));
-                            ui.text_edit_singleline(&mut self.export_title_block.date);
+                            ui.text_edit_singleline(&mut self.export.title_block.date);
                             ui.end_row();
                         });
 
                     ui.separator();
                     ui.horizontal(|ui| {
-                        let saving = self.export_save_rx.is_some();
-                        let save_label = match self.focus_notes_format {
+                        let saving = self.export.save_rx.is_some();
+                        let save_label = match self.export.focus_notes_format {
                             FocusNotesFormat::TablePdf => "Save Table PDF…",
                             FocusNotesFormat::CardsPdf => "Save Cards PDF…",
                             FocusNotesFormat::Csv => "Save CSV…",
@@ -2211,16 +2211,16 @@ impl VizApp {
                         {
                             let patch = self.source.patch();
                             let opts = FocusNotesOptions {
-                                group_by: self.focus_notes_group_by,
-                                card_plan_scale: self.focus_notes_card_scale,
-                                include_plot_only: self.focus_notes_include_plot,
-                                visible_layers_only: self.focus_notes_visible_only,
-                                title: self.export_title_block.title.clone(),
-                                venue: self.export_title_block.venue.clone(),
-                                designer: self.export_title_block.designer.clone(),
-                                date: self.export_title_block.date.clone(),
+                                group_by: self.export.focus_notes_group_by,
+                                card_plan_scale: self.export.focus_notes_card_scale,
+                                include_plot_only: self.export.focus_notes_include_plot,
+                                visible_layers_only: self.export.focus_notes_visible_only,
+                                title: self.export.title_block.title.clone(),
+                                venue: self.export.title_block.venue.clone(),
+                                designer: self.export.title_block.designer.clone(),
+                                date: self.export.title_block.date.clone(),
                             };
-                            let fmt = self.focus_notes_format;
+                            let fmt = self.export.focus_notes_format;
                             let payload: Vec<u8> = match fmt {
                                 FocusNotesFormat::TablePdf => {
                                     render_focus_notes_table_pdf(&patch, &opts)
@@ -2237,16 +2237,16 @@ impl VizApp {
                                 FocusNotesFormat::CardsPdf => ("pdf", "focus-cards"),
                                 FocusNotesFormat::Csv => ("csv", "focus-notes"),
                             };
-                            let base_title = if self.export_title_block.title.trim().is_empty() {
+                            let base_title = if self.export.title_block.title.trim().is_empty() {
                                 suffix.to_string()
                             } else {
-                                format!("{}-{suffix}", self.export_title_block.title.trim())
+                                format!("{}-{suffix}", self.export.title_block.title.trim())
                             };
                             let suggested = default_export_filename(&base_title, ext);
-                            let last_dir = self.export_last_dir.clone();
+                            let last_dir = self.export.last_dir.clone();
                             let (tx, rx) = mpsc::channel();
-                            self.export_save_rx = Some(rx);
-                            self.export_status = None;
+                            self.export.save_rx = Some(rx);
+                            self.export.status = None;
                             std::thread::spawn(move || {
                                 let mut dialog = rfd::FileDialog::new().set_file_name(&suggested);
                                 if let Some(dir) = last_dir {
@@ -2278,7 +2278,7 @@ impl VizApp {
                             ui.label(crate::tr("Choosing file…"));
                         }
                     });
-                    if let Some((ok, msg)) = &self.export_status {
+                    if let Some((ok, msg)) = &self.export.status {
                         let col = if *ok {
                             egui::Color32::from_rgb(120, 210, 140)
                         } else {
@@ -2296,15 +2296,15 @@ impl VizApp {
                     .show(ui, |ui| {
                         ui.label(crate::tr("Format:"));
                         ui.horizontal(|ui| {
-                            ui.selectable_value(&mut self.export_format, ExportFormat::Pdf, crate::tr("PDF"));
-                            ui.selectable_value(&mut self.export_format, ExportFormat::Svg, crate::tr("SVG"));
+                            ui.selectable_value(&mut self.export.format, ExportFormat::Pdf, crate::tr("PDF"));
+                            ui.selectable_value(&mut self.export.format, ExportFormat::Svg, crate::tr("SVG"));
                         });
                         ui.end_row();
 
-                        if self.export_format == ExportFormat::Pdf {
+                        if self.export.format == ExportFormat::Pdf {
                             ui.label(crate::tr("Pages:"));
                             ui.checkbox(
-                                &mut self.export_all_views,
+                                &mut self.export.all_views,
                                 "All views (Top + Front + Side)",
                             );
                             ui.end_row();
@@ -2319,7 +2319,7 @@ impl VizApp {
                                 (Paper::A1, "A1"),
                                 (Paper::A0, "A0"),
                             ] {
-                                ui.selectable_value(&mut self.export_paper, p, lbl);
+                                ui.selectable_value(&mut self.export.paper, p, lbl);
                             }
                         });
                         ui.end_row();
@@ -2333,25 +2333,25 @@ impl VizApp {
                                 ExportScale::Fixed(100),
                                 ExportScale::Fixed(200),
                             ] {
-                                ui.selectable_value(&mut self.export_scale, sc, sc.label());
+                                ui.selectable_value(&mut self.export.scale, sc, sc.label());
                             }
                         });
                         ui.end_row();
 
                         ui.label(crate::tr("Title:"));
-                        ui.text_edit_singleline(&mut self.export_title_block.title);
+                        ui.text_edit_singleline(&mut self.export.title_block.title);
                         ui.end_row();
 
                         ui.label(crate::tr("Venue:"));
-                        ui.text_edit_singleline(&mut self.export_title_block.venue);
+                        ui.text_edit_singleline(&mut self.export.title_block.venue);
                         ui.end_row();
 
                         ui.label(crate::tr("Designer:"));
-                        ui.text_edit_singleline(&mut self.export_title_block.designer);
+                        ui.text_edit_singleline(&mut self.export.title_block.designer);
                         ui.end_row();
 
                         ui.label(crate::tr("Date:"));
-                        ui.text_edit_singleline(&mut self.export_title_block.date);
+                        ui.text_edit_singleline(&mut self.export.title_block.date);
                         ui.end_row();
 
                         ui.label(crate::tr("Angles:"));
@@ -2375,7 +2375,7 @@ impl VizApp {
                         });
                         ui.end_row();
                         ui.label(crate::tr("Gel Cut List:"));
-                        let gel_mode_lbl = match self.export_gel_cut_list {
+                        let gel_mode_lbl = match self.export.gel_cut_list {
                             GelCutListMode::Auto => "Auto (on plot / dedicated page)",
                             GelCutListMode::DedicatedPage => "Dedicated PDF page",
                             GelCutListMode::Off => "Off",
@@ -2385,17 +2385,17 @@ impl VizApp {
                             .width(210.0)
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
-                                    &mut self.export_gel_cut_list,
+                                    &mut self.export.gel_cut_list,
                                     GelCutListMode::Auto,
                                     "Auto (on plot / dedicated page)",
                                 );
                                 ui.selectable_value(
-                                    &mut self.export_gel_cut_list,
+                                    &mut self.export.gel_cut_list,
                                     GelCutListMode::DedicatedPage,
                                     "Dedicated PDF page",
                                 );
                                 ui.selectable_value(
-                                    &mut self.export_gel_cut_list,
+                                    &mut self.export.gel_cut_list,
                                     GelCutListMode::Off,
                                     "Off",
                                 );
@@ -2405,8 +2405,8 @@ impl VizApp {
 
                 ui.separator();
                 ui.horizontal(|ui| {
-                    let saving = self.export_save_rx.is_some();
-                    let save_label = match self.export_format {
+                    let saving = self.export.save_rx.is_some();
+                    let save_label = match self.export.format {
                         ExportFormat::Pdf => "Save PDF…",
                         ExportFormat::Svg => "Save SVG…",
                     };
@@ -2423,7 +2423,7 @@ impl VizApp {
                                 if let Some(g) = &f.gdtf {
                                     if !map.contains_key(g) {
                                         if let Some(m) = all
-                                            .get(&(g.clone(), self.model_quality))
+                                            .get(&(g.clone(), self.render3d.model_quality))
                                             .or_else(|| {
                                                 all.get(&(
                                                     g.clone(),
@@ -2445,7 +2445,7 @@ impl VizApp {
                             if !ul.visible || !crate::underlay::is_cad_vector_path(&ul.path) {
                                 continue;
                             }
-                            let Some(dxf) = self.underlay_rt.dxf_plan_for(&ul.path) else {
+                            let Some(dxf) = self.underlay.rt.dxf_plan_for(&ul.path) else {
                                 continue;
                             };
                             let export_proj = match ul.plane {
@@ -2479,10 +2479,10 @@ impl VizApp {
                             }
                         }
                         let opts = ExportOptions {
-                            paper: self.export_paper,
-                            scale: self.export_scale,
+                            paper: self.export.paper,
+                            scale: self.export.scale,
                             projection: self.plan_settings.projection,
-                            title_block: self.export_title_block.clone(),
+                            title_block: self.export.title_block.clone(),
                             show_channel: self.plan_settings.show_channel,
                             show_address: self.plan_settings.show_address,
                             show_gel: self.plan_settings.show_gel,
@@ -2494,14 +2494,14 @@ impl VizApp {
                             show_scenery: self.plan_settings.show_scenery,
                             show_drapery: self.plan_settings.show_drapery,
                             show_summary: self.plan_settings.show_summary,
-                            gel_cut_list: self.export_gel_cut_list,
+                            gel_cut_list: self.export.gel_cut_list,
                             gdtf_models,
                             underlay_lines,
                         };
-                        let fmt = self.export_format;
+                        let fmt = self.export.format;
                         let payload: Vec<u8> = match fmt {
                             ExportFormat::Pdf => {
-                                if self.export_all_views {
+                                if self.export.all_views {
                                     render_plan_pdf_pages(
                                         &patch,
                                         &scenery,
@@ -2522,11 +2522,11 @@ impl VizApp {
                             ExportFormat::Pdf => "pdf",
                             ExportFormat::Svg => "svg",
                         };
-                        let suggested = default_export_filename(&self.export_title_block.title, ext);
-                        let last_dir = self.export_last_dir.clone();
+                        let suggested = default_export_filename(&self.export.title_block.title, ext);
+                        let last_dir = self.export.last_dir.clone();
                         let (tx, rx) = mpsc::channel();
-                        self.export_save_rx = Some(rx);
-                        self.export_status = None;
+                        self.export.save_rx = Some(rx);
+                        self.export.status = None;
                         std::thread::spawn(move || {
                             let mut dialog = rfd::FileDialog::new().set_file_name(&suggested);
                             if let Some(dir) = last_dir {
@@ -2554,11 +2554,11 @@ impl VizApp {
                         });
                     }
                     if ui.button(crate::tr("Close")).clicked() {
-                        self.export_dialog_open = false;
+                        self.export.open = false;
                     }
                 });
 
-                if let Some((ok, msg)) = &self.export_status {
+                if let Some((ok, msg)) = &self.export.status {
                     let color = if *ok {
                         egui::Color32::from_rgb(80, 200, 120)
                     } else {
@@ -2567,14 +2567,14 @@ impl VizApp {
                     ui.colored_label(color, msg);
                 }
             });
-        self.export_dialog_open = open && self.export_dialog_open;
+        self.export.open = open && self.export.open;
     }
 
     pub(crate) fn black_box_dialog(&mut self, ctx: &egui::Context) {
-        if !self.black_box_open {
+        if !self.black_box.open {
             return;
         }
-        let mut open = self.black_box_open;
+        let mut open = self.black_box.open;
         let mut generate = false;
         let patch = self.source.patch();
         let stage_w = patch.stage.width.max(4.0);
@@ -2596,7 +2596,7 @@ impl VizApp {
                     .show(ui, |ui| {
                         ui.label(crate::tr("Leg pairs:"));
                         ui.add(
-                            egui::DragValue::new(&mut self.black_box_pairs)
+                            egui::DragValue::new(&mut self.black_box.pairs)
                                 .speed(0.1)
                                 .range(1..=8),
                         );
@@ -2604,7 +2604,7 @@ impl VizApp {
 
                         ui.label(crate::tr("Leg width:"));
                         ui.add(
-                            egui::DragValue::new(&mut self.black_box_leg_w)
+                            egui::DragValue::new(&mut self.black_box.leg_w)
                                 .speed(0.1)
                                 .range(0.5..=6.0)
                                 .fixed_decimals(1)
@@ -2614,7 +2614,7 @@ impl VizApp {
 
                         ui.label(crate::tr("Trim Z:"));
                         ui.add(
-                            egui::DragValue::new(&mut self.black_box_trim_z)
+                            egui::DragValue::new(&mut self.black_box.trim_z)
                                 .speed(0.1)
                                 .range(3.0..=20.0)
                                 .fixed_decimals(1)
@@ -2624,7 +2624,7 @@ impl VizApp {
 
                         ui.label(crate::tr("Border drop:"));
                         ui.add(
-                            egui::DragValue::new(&mut self.black_box_border_drop)
+                            egui::DragValue::new(&mut self.black_box.border_drop)
                                 .speed(0.1)
                                 .range(0.5..=4.0)
                                 .fixed_decimals(1)
@@ -2633,23 +2633,23 @@ impl VizApp {
                         ui.end_row();
                     });
                 ui.add_space(4.0);
-                ui.checkbox(&mut self.black_box_backdrop, crate::tr("Include Black Backdrop"));
-                ui.checkbox(&mut self.black_box_cyc, crate::tr("Include Cyclorama (white)"));
+                ui.checkbox(&mut self.black_box.backdrop, crate::tr("Include Black Backdrop"));
+                ui.checkbox(&mut self.black_box.cyc, crate::tr("Include Cyclorama (white)"));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button(crate::tr("Generate")).clicked() {
                         generate = true;
                     }
                     if ui.button(crate::tr("Cancel")).clicked() {
-                        self.black_box_open = false;
+                        self.black_box.open = false;
                     }
                 });
             });
         if generate {
             let half_w = stage_w * 0.5;
             let half_d = stage_d * 0.5;
-            let leg_w = self.black_box_leg_w.min(half_w * 0.8);
-            let pairs = self.black_box_pairs.clamp(1, 8);
+            let leg_w = self.black_box.leg_w.min(half_w * 0.8);
+            let pairs = self.black_box.pairs.clamp(1, 8);
             let y_front = -half_d + 1.0;
             let y_back = (half_d - 1.2).max(y_front + 0.5);
             let mut bb_cmds: Vec<VizCommand> = Vec::new();
@@ -2669,8 +2669,8 @@ impl VizApp {
                     y1: y,
                     x2: -half_w + leg_w,
                     y2: y,
-                    z_top: Some(self.black_box_trim_z),
-                    height: Some(self.black_box_trim_z),
+                    z_top: Some(self.black_box.trim_z),
+                    height: Some(self.black_box.trim_z),
                     pleated: Some(true),
                     pleat_depth: None,
                     opening: None,
@@ -2686,8 +2686,8 @@ impl VizApp {
                     y1: y,
                     x2: half_w,
                     y2: y,
-                    z_top: Some(self.black_box_trim_z),
-                    height: Some(self.black_box_trim_z),
+                    z_top: Some(self.black_box.trim_z),
+                    height: Some(self.black_box.trim_z),
                     pleated: Some(true),
                     pleat_depth: None,
                     opening: None,
@@ -2703,8 +2703,8 @@ impl VizApp {
                     y1: y - 0.15,
                     x2: half_w,
                     y2: y - 0.15,
-                    z_top: Some(self.black_box_trim_z + 0.5),
-                    height: Some(self.black_box_border_drop),
+                    z_top: Some(self.black_box.trim_z + 0.5),
+                    height: Some(self.black_box.border_drop),
                     pleated: Some(true),
                     pleat_depth: None,
                     opening: None,
@@ -2713,7 +2713,7 @@ impl VizApp {
                     layer: None,
                 });
             }
-            if self.black_box_backdrop {
+            if self.black_box.backdrop {
                 bb_cmds.push(VizCommand::DraperyAdd {
                     name: Some("Backdrop".into()),
                     kind: Some(viz_core::DraperyKind::Curtain),
@@ -2721,8 +2721,8 @@ impl VizApp {
                     y1: half_d - 0.5,
                     x2: half_w,
                     y2: half_d - 0.5,
-                    z_top: Some(self.black_box_trim_z),
-                    height: Some(self.black_box_trim_z),
+                    z_top: Some(self.black_box.trim_z),
+                    height: Some(self.black_box.trim_z),
                     pleated: Some(true),
                     pleat_depth: None,
                     opening: None,
@@ -2731,7 +2731,7 @@ impl VizApp {
                     layer: None,
                 });
             }
-            if self.black_box_cyc {
+            if self.black_box.cyc {
                 bb_cmds.push(VizCommand::DraperyAdd {
                     name: Some("Cyclorama".into()),
                     kind: Some(viz_core::DraperyKind::Cyc),
@@ -2739,8 +2739,8 @@ impl VizApp {
                     y1: half_d - 0.15,
                     x2: half_w,
                     y2: half_d - 0.15,
-                    z_top: Some(self.black_box_trim_z),
-                    height: Some(self.black_box_trim_z),
+                    z_top: Some(self.black_box.trim_z),
+                    height: Some(self.black_box.trim_z),
                     pleated: Some(false),
                     pleat_depth: None,
                     opening: None,
@@ -2751,16 +2751,16 @@ impl VizApp {
             }
             self.send_batch("Black Box Masking Kit", bb_cmds);
             self.plan_settings.show_drapery = true;
-            self.black_box_open = false;
+            self.black_box.open = false;
         }
-        self.black_box_open = open && self.black_box_open;
+        self.black_box.open = open && self.black_box.open;
     }
 
     pub(crate) fn gel_picker_dialog(&mut self, ctx: &egui::Context) {
-        if !self.gel_picker_open {
+        if !self.gel_picker.open {
             return;
         }
-        let mut open = self.gel_picker_open;
+        let mut open = self.gel_picker.open;
         let mut chosen_gel: Option<String> = None;
         let mut append_gel: Option<String> = None;
         let mut remove_idx: Option<usize> = None;
@@ -2769,7 +2769,7 @@ impl VizApp {
         let shared_gel: Option<String> = {
             let patch = self.source.patch();
             let mut gels = self
-                .selected_fixtures
+                .selection.fixtures
                 .iter()
                 .filter_map(|id| patch.fixtures.iter().find(|f| &f.id == id))
                 .map(|f| f.gel.as_str());
@@ -2791,12 +2791,12 @@ impl VizApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut self.gel_picker_query)
+                        egui::TextEdit::singleline(&mut self.gel_picker.query)
                             .hint_text(crate::tr("Search L201, R80, Congo, Frost…"))
                             .desired_width(220.0),
                     );
-                    if !self.gel_picker_query.is_empty() && ui.small_button("×").clicked() {
-                        self.gel_picker_query.clear();
+                    if !self.gel_picker.query.is_empty() && ui.small_button("×").clicked() {
+                        self.gel_picker.query.clear();
                     }
                     if ui
                         .button("Open")
@@ -2819,18 +2819,18 @@ impl VizApp {
                 }
 
                 ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut self.gel_picker_mfg, "All".to_string(), crate::tr("All"));
+                    ui.selectable_value(&mut self.gel_picker.mfg, "All".to_string(), crate::tr("All"));
                     for &mfg in GEL_MANUFACTURERS {
-                        ui.selectable_value(&mut self.gel_picker_mfg, mfg.to_string(), mfg);
+                        ui.selectable_value(&mut self.gel_picker.mfg, mfg.to_string(), mfg);
                     }
                 });
 
-                let matches = filter_gel_catalog(&self.gel_picker_query, &self.gel_picker_mfg);
+                let matches = filter_gel_catalog(&self.gel_picker.query, &self.gel_picker.mfg);
                 ui.label(
                     egui::RichText::new(format!(
                         "{} gels  (click = replace, + = stack on {} selected)",
                         matches.len(),
-                        self.selected_fixtures.len()
+                        self.selection.fixtures.len()
                     ))
                     .small()
                     .weak(),
@@ -2872,7 +2872,7 @@ impl VizApp {
                                     gel.code, gel.name, gel.transmission_y
                                 );
                                 if ui
-                                    .selectable_label(self.oip_gel_buf == gel.code, label)
+                                    .selectable_label(self.oip.gel_buf == gel.code, label)
                                     .clicked()
                                 {
                                     chosen_gel = Some(gel.code.clone());
@@ -2885,7 +2885,7 @@ impl VizApp {
         if chosen_gel.is_some() || append_gel.is_some() || remove_idx.is_some() {
             let patch = self.source.patch();
             let targets: Vec<viz_core::Fixture> = self
-                .selected_fixtures
+                .selection.fixtures
                 .iter()
                 .filter_map(|id| patch.fixtures.iter().find(|f| &f.id == id).cloned())
                 .collect();
@@ -2895,8 +2895,8 @@ impl VizApp {
                     .filter_map(|f| self.build_fixture_gel_cmd(f, code.clone()))
                     .collect();
                 self.send_batch("Set Gel", cmds);
-                self.oip_gel_buf = code.clone();
-                self.batch_gel_buf = code;
+                self.oip.gel_buf = code.clone();
+                self.oip.batch_gel_buf = code;
             } else if let Some(code) = append_gel {
                 let mut last_expr = String::new();
                 let mut cmds: Vec<VizCommand> = Vec::new();
@@ -2909,8 +2909,8 @@ impl VizApp {
                 }
                 self.send_batch("Append Gel", cmds);
                 if targets.len() == 1 || shared_gel.is_some() {
-                    self.oip_gel_buf = last_expr.clone();
-                    self.batch_gel_buf = last_expr;
+                    self.oip.gel_buf = last_expr.clone();
+                    self.oip.batch_gel_buf = last_expr;
                 }
             } else if let Some(idx) = remove_idx {
                 let mut last_expr = String::new();
@@ -2923,11 +2923,11 @@ impl VizApp {
                     last_expr = next;
                 }
                 self.send_batch("Remove Gel", cmds);
-                self.oip_gel_buf = last_expr.clone();
-                self.batch_gel_buf = last_expr;
+                self.oip.gel_buf = last_expr.clone();
+                self.oip.batch_gel_buf = last_expr;
             }
         }
-        self.gel_picker_open = open;
+        self.gel_picker.open = open;
     }
 
     pub(crate) fn gel_cut_list_window(&mut self, ctx: &egui::Context) {
@@ -3111,7 +3111,7 @@ impl VizApp {
                     self.insert_catalog_idx,
                     &mut self.plan_state.footprint_cache,
                     &fixture_models,
-                    self.model_quality,
+                    self.render3d.model_quality,
                     self.plan_settings.use_gdtf_symbols,
                     false,
                 );

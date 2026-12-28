@@ -5,16 +5,16 @@ use super::*;
 impl VizApp {
     fn display_menu_contents(&mut self, ui: &mut egui::Ui, patch: &viz_core::Patch) {
         if self.view_mode.is_3d() {
-            ui.checkbox(&mut self.show_labels, crate::tr("Labels #id"));
-            ui.checkbox(&mut self.show_scenery, crate::tr("Scenery"));
+            ui.checkbox(&mut self.render3d.show_labels, crate::tr("Labels #id"));
+            ui.checkbox(&mut self.render3d.show_scenery, crate::tr("Scenery"));
             ui.checkbox(&mut self.plan_settings.show_drapery, crate::tr("Drapery"));
             if !patch.underlays.is_empty() {
-                ui.checkbox(&mut self.show_underlays_3d, crate::tr("DWG / Plans 3D"));
+                ui.checkbox(&mut self.underlay.show_3d, crate::tr("DWG / Plans 3D"));
             }
-            if ui.checkbox(&mut self.local_stage_enabled, crate::tr("Stage")).changed() {
+            if ui.checkbox(&mut self.render3d.local_stage_enabled, crate::tr("Stage")).changed() {
                 self.send_throttled(
                     VizCommand::SetStage {
-                        enabled: Some(self.local_stage_enabled),
+                        enabled: Some(self.render3d.local_stage_enabled),
                         width: None,
                         depth: None,
                         color: None,
@@ -77,12 +77,12 @@ impl VizApp {
     fn render_menu_contents(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(crate::tr("Models:"));
-            let prev_q = self.model_quality;
-            ui.selectable_value(&mut self.model_quality, FixtureModelQuality::Procedural, crate::tr("Proc"));
-            ui.selectable_value(&mut self.model_quality, FixtureModelQuality::Standard, "GDTF");
-            ui.selectable_value(&mut self.model_quality, FixtureModelQuality::High, crate::tr("High"));
-            if self.model_quality != prev_q {
-                self.source.set_model_quality(self.model_quality);
+            let prev_q = self.render3d.model_quality;
+            ui.selectable_value(&mut self.render3d.model_quality, FixtureModelQuality::Procedural, crate::tr("Proc"));
+            ui.selectable_value(&mut self.render3d.model_quality, FixtureModelQuality::Standard, "GDTF");
+            ui.selectable_value(&mut self.render3d.model_quality, FixtureModelQuality::High, crate::tr("High"));
+            if self.render3d.model_quality != prev_q {
+                self.source.set_model_quality(self.render3d.model_quality);
             }
         });
         ui.horizontal(|ui| {
@@ -97,7 +97,7 @@ impl VizApp {
                     viz_render::ShadowQuality::Low => "256×256 shadow maps (fast)",
                     viz_render::ShadowQuality::High => "512×512 shadow maps (sharper)",
                 };
-                ui.selectable_value(&mut self.shadow_quality, sq, sq.label())
+                ui.selectable_value(&mut self.render3d.shadow_quality, sq, sq.label())
                     .on_hover_text(tip);
             }
         });
@@ -121,17 +121,17 @@ impl VizApp {
                         "High-quality ray-marched volumetric fog & god rays (1/2 res, 24 steps)"
                     }
                 };
-                ui.selectable_value(&mut self.volumetric_quality, vq, vq.label())
+                ui.selectable_value(&mut self.render3d.volumetric_quality, vq, vq.label())
                     .on_hover_text(tip);
             }
         });
         ui.separator();
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.bloom_enabled, crate::tr("Bloom"))
+            ui.checkbox(&mut self.render3d.bloom_enabled, crate::tr("Bloom"))
                 .on_hover_text(crate::tr("Toggle HDR Kawase bloom halo on bright lenses and beams"));
             let exp_resp = ui
                 .add(
-                    egui::DragValue::new(&mut self.hdr_exposure)
+                    egui::DragValue::new(&mut self.render3d.hdr_exposure)
                         .speed(0.02)
                         .range(0.4..=2.5)
                         .fixed_decimals(2)
@@ -139,7 +139,7 @@ impl VizApp {
                 )
                 .on_hover_text(crate::tr("HDR ACES Filmic exposure (double-click to reset to 1.00)"));
             if exp_resp.double_clicked() {
-                self.hdr_exposure = 1.0;
+                self.render3d.hdr_exposure = 1.0;
             }
         });
     }
@@ -152,13 +152,13 @@ impl VizApp {
             ui.menu_button(crate::tr("File"), |ui| {
                 if ui.button(crate::tr("Import Underlay / DWG…")).clicked() {
                     self.show_nav_panel = true;
-                    self.nav_tab = NavTab::Layers;
-                    self.selected_layer_id = viz_core::LAYER_UNDERLAY.to_string();
-                    self.layer_synced_id = None;
+                    self.nav.tab = NavTab::Layers;
+                    self.nav.selected_layer_id = viz_core::LAYER_UNDERLAY.to_string();
+                    self.nav.layer_synced_id = None;
                     ui.close();
                 }
                 if ui.button(crate::tr("Saved DWG Mappings…")).clicked() {
-                    self.dwg_mappings_dialog = Some(crate::DwgMappingsDialogState {
+                    self.underlay.dwg_mappings_dialog = Some(crate::DwgMappingsDialogState {
                         mappings: crate::dwg_rules::UserCatalogMappings::load_default(),
                         filter: String::new(),
                         new_key_buf: String::new(),
@@ -170,8 +170,8 @@ impl VizApp {
                 }
                 ui.separator();
                 if ui.button(crate::tr("Export PDF / SVG…")).clicked() {
-                    self.export_dialog_open = true;
-                    self.export_status = None;
+                    self.export.open = true;
+                    self.export.status = None;
                     ui.close();
                 }
                 if ui.button(crate::tr("Gel Cut List…")).clicked() {
@@ -191,7 +191,7 @@ impl VizApp {
                 }
                 ui.separator();
                 if ui.button(crate::tr("Select All\tCtrl+A")).clicked() {
-                    self.selected_fixtures = patch
+                    self.selection.fixtures = patch
                         .fixtures
                         .iter()
                         .filter(|f| {
@@ -205,18 +205,18 @@ impl VizApp {
                         })
                         .map(|f| f.id.clone())
                         .collect();
-                    self.selected_pipe_uid = None;
-                    self.oip_synced_id = None;
+                    self.selection.pipe_uid = None;
+                    self.oip.synced_id = None;
                     ui.close();
                 }
                 if ui.button(crate::tr("Clear Selection\tEsc")).clicked() {
-                    self.selected_fixtures.clear();
-                    self.selected_pipe_uid = None;
-                    self.selected_drapery_uid = None;
-                    self.selected_focus_point_uid = None;
-                    self.selected_annotation_uid = None;
-                    self.selected_scene_object_uid = None;
-                    self.oip_synced_id = None;
+                    self.selection.fixtures.clear();
+                    self.selection.pipe_uid = None;
+                    self.selection.drapery_uid = None;
+                    self.selection.focus_point_uid = None;
+                    self.selection.annotation_uid = None;
+                    self.selection.scene_object_uid = None;
+                    self.oip.synced_id = None;
                     ui.close();
                 }
             });
@@ -306,7 +306,7 @@ impl VizApp {
                 }
                 ui.separator();
                 if ui.button(crate::tr("Black Box Masking Generator…")).clicked() {
-                    self.black_box_open = true;
+                    self.black_box.open = true;
                     ui.close();
                 }
             });
@@ -321,7 +321,7 @@ impl VizApp {
                 }
                 ui.separator();
                 if self.view_mode.is_3d() {
-                    ui.checkbox(&mut self.focus_mode, crate::tr("Focus 3D"));
+                    ui.checkbox(&mut self.render3d.focus_mode, crate::tr("Focus 3D"));
                 }
                 if ui.button(crate::tr("Measure / Ruler\tM")).clicked() {
                     if !self.view_mode.is_2d() {
@@ -331,7 +331,7 @@ impl VizApp {
                     ui.close();
                 }
                 if ui.button(crate::tr("Gel Swatchbook…")).clicked() {
-                    self.gel_picker_open = true;
+                    self.gel_picker.open = true;
                     ui.close();
                 }
             });
@@ -391,7 +391,7 @@ impl VizApp {
                 ui.menu_button(crate::tr("Render ▾"), |ui| self.render_menu_contents(ui));
                 ui.separator();
                 ui.label(crate::tr("Fog:"));
-                let fog_resp = ui_widgets::thin_slider(ui, &mut self.local_fog, 0.0..=1.0, 68.0);
+                let fog_resp = ui_widgets::thin_slider(ui, &mut self.render3d.local_fog, 0.0..=1.0, 68.0);
                 if fog_resp.changed() {
                     self.send_throttled(
                         VizCommand::SetStage {
@@ -400,7 +400,7 @@ impl VizApp {
                             depth: None,
                             color: None,
                             grid_spacing: None,
-                            fog_density: Some(self.local_fog),
+                            fog_density: Some(self.render3d.local_fog),
                             user_origin: None,
                             commit: false,
                         },
@@ -415,7 +415,7 @@ impl VizApp {
                             depth: None,
                             color: None,
                             grid_spacing: None,
-                            fog_density: Some(self.local_fog),
+                            fog_density: Some(self.render3d.local_fog),
                             user_origin: None,
                             commit: true,
                         },
@@ -475,7 +475,7 @@ impl VizApp {
                             self.symbol_picker.open,
                             &mut self.plan_state.footprint_cache,
                             &fixture_models,
-                            self.model_quality,
+                            self.render3d.model_quality,
                             self.plan_settings.use_gdtf_symbols,
                         )
                         .clicked()
@@ -760,7 +760,7 @@ impl VizApp {
                             .on_hover_text(crate::tr("Generate a complete legs + borders + backdrop/cyc masking kit"))
                             .clicked()
                         {
-                            self.black_box_open = true;
+                            self.black_box.open = true;
                         }
                     }
                     PlanTool::Number => {
@@ -829,12 +829,12 @@ impl VizApp {
                             self.plan_state.focus_create_mode = !self.plan_state.focus_create_mode;
                             self.plan_state.focus_spread_anchor = None;
                         }
-                        if !self.selected_fixtures.is_empty() {
+                        if !self.selection.fixtures.is_empty() {
                             ui.separator();
                             ui.label(
                                 egui::RichText::new(format!(
                                     "{} sel",
-                                    self.selected_fixtures.len()
+                                    self.selection.fixtures.len()
                                 ))
                                 .small()
                                 .weak(),
@@ -1243,7 +1243,7 @@ impl VizApp {
                 ui.separator();
                 if ui.button(crate::tr("Manage Layers…")).clicked() {
                     self.show_nav_panel = true;
-                    self.nav_tab = NavTab::Layers;
+                    self.nav.tab = NavTab::Layers;
                     ui.close();
                 }
             });

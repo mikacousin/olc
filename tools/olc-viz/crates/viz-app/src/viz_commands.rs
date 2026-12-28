@@ -4,16 +4,16 @@ use super::*;
 
 impl VizApp {
     pub(crate) fn clear_object_selection(&mut self) {
-        self.selected_pipe_uid = None;
-        self.pipe_synced_uid = None;
-        self.selected_drapery_uid = None;
-        self.drapery_synced_uid = None;
-        self.selected_focus_point_uid = None;
-        self.fp_synced_uid = None;
-        self.selected_annotation_uid = None;
-        self.ann_synced_uid = None;
-        self.selected_scene_object_uid = None;
-        self.scene_obj_synced_uid = None;
+        self.selection.pipe_uid = None;
+        self.oip.pipe_synced_uid = None;
+        self.selection.drapery_uid = None;
+        self.oip.drapery_synced_uid = None;
+        self.selection.focus_point_uid = None;
+        self.oip.fp_synced_uid = None;
+        self.selection.annotation_uid = None;
+        self.oip.ann_synced_uid = None;
+        self.selection.scene_object_uid = None;
+        self.oip.scene_obj_synced_uid = None;
     }
 
     pub(crate) fn open_scene_model_picker(&mut self) {
@@ -739,9 +739,9 @@ impl VizApp {
         if self.plan_settings.active_layer == id {
             self.plan_settings.active_layer = viz_core::LAYER_LIGHTING.to_string();
         }
-        if self.selected_layer_id == id {
-            self.selected_layer_id = viz_core::LAYER_LIGHTING.to_string();
-            self.layer_synced_id = None;
+        if self.nav.selected_layer_id == id {
+            self.nav.selected_layer_id = viz_core::LAYER_LIGHTING.to_string();
+            self.nav.layer_synced_id = None;
         }
     }
 
@@ -758,12 +758,12 @@ impl VizApp {
     }
 
     pub(crate) fn open_underlay_file_picker(&mut self) {
-        if self.underlay_pick_rx.is_some() {
+        if self.underlay.pick_rx.is_some() {
             return;
         }
-        let initial_dir = self.export_last_dir.clone();
+        let initial_dir = self.export.last_dir.clone();
         let (tx, rx) = mpsc::channel();
-        self.underlay_pick_rx = Some(rx);
+        self.underlay.pick_rx = Some(rx);
         std::thread::spawn(move || {
             let mut dialog = rfd::FileDialog::new()
                 .set_title("Import Floorplan Underlay (PDF / DXF / DWG / PNG / JPG)")
@@ -1021,7 +1021,7 @@ impl VizApp {
         }
 
         let sel_pipe = self
-            .selected_pipe_uid
+            .selection.pipe_uid
             .as_deref()
             .and_then(|uid| patch.pipes.iter().find(|p| p.uid == uid));
         let count = targets.len();

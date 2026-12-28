@@ -21,18 +21,18 @@ impl VizApp {
         ui.separator();
 
         let selected_list: Vec<viz_core::Fixture> = self
-            .selected_fixtures
+            .selection.fixtures
             .iter()
             .filter_map(|sel| patch.fixtures.iter().find(|f| f.id == *sel).cloned())
             .collect();
         let oip_active = self.view_mode.is_2d() || self.view_mode.is_3d();
 
         if selected_list.is_empty()
-            && self.selected_pipe_uid.is_none()
-            && self.selected_drapery_uid.is_none()
-            && self.selected_focus_point_uid.is_none()
-            && self.selected_annotation_uid.is_none()
-            && self.selected_scene_object_uid.is_none()
+            && self.selection.pipe_uid.is_none()
+            && self.selection.drapery_uid.is_none()
+            && self.selection.focus_point_uid.is_none()
+            && self.selection.annotation_uid.is_none()
+            && self.selection.scene_object_uid.is_none()
         {
             ui.add_space(6.0);
             ui.label(
@@ -61,17 +61,17 @@ impl VizApp {
 
         // Annotation OIP (when a persistent dimension / axis / callout / note is selected)
         if oip_active && selected_list.is_empty() {
-            if let Some(sel_ann_uid) = self.selected_annotation_uid.clone() {
+            if let Some(sel_ann_uid) = self.selection.annotation_uid.clone() {
                 if let Some(ann) = patch
                     .annotations
                     .iter()
                     .find(|item| item.uid == sel_ann_uid)
                     .cloned()
                 {
-                    if self.ann_synced_uid.as_deref() != Some(ann.uid.as_str()) {
-                        self.ann_text_buf = ann.text.clone();
-                        self.ann_color_buf = ann.color.clone();
-                        self.ann_synced_uid = Some(ann.uid.clone());
+                    if self.oip.ann_synced_uid.as_deref() != Some(ann.uid.as_str()) {
+                        self.oip.ann_text_buf = ann.text.clone();
+                        self.oip.ann_color_buf = ann.color.clone();
+                        self.oip.ann_synced_uid = Some(ann.uid.clone());
                     }
                     ui_widgets::oip_header_card(
                         ui,
@@ -94,13 +94,13 @@ impl VizApp {
                     ui.horizontal(|ui| {
                         ui.label(crate::tr("Text:"));
                         let r = ui.add(
-                            egui::TextEdit::singleline(&mut self.ann_text_buf)
+                            egui::TextEdit::singleline(&mut self.oip.ann_text_buf)
                                 .hint_text(crate::tr("(auto)"))
                                 .desired_width(145.0),
                         );
                         if r.lost_focus()
                             && (ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                || self.ann_text_buf != ann.text)
+                                || self.oip.ann_text_buf != ann.text)
                         {
                             changed = true;
                             commit = true;
@@ -156,11 +156,11 @@ impl VizApp {
                     ui.horizontal(|ui| {
                         ui.label(crate::tr("Color:"));
                         let rc = ui.add(
-                            egui::TextEdit::singleline(&mut self.ann_color_buf)
+                            egui::TextEdit::singleline(&mut self.oip.ann_color_buf)
                                 .hint_text(crate::tr("(auto)"))
                                 .desired_width(82.0),
                         );
-                        if rc.lost_focus() && self.ann_color_buf.trim() != ann.color {
+                        if rc.lost_focus() && self.oip.ann_color_buf.trim() != ann.color {
                             changed = true;
                             commit = true;
                         }
@@ -195,8 +195,8 @@ impl VizApp {
                         commit = true;
                     }
                     if changed {
-                        let new_text = self.ann_text_buf.clone();
-                        let new_color = self.ann_color_buf.trim().to_string();
+                        let new_text = self.oip.ann_text_buf.clone();
+                        let new_color = self.oip.ann_color_buf.trim().to_string();
                         let mut updated = ann.clone();
                         updated.text = new_text.clone();
                         updated.offset = offset;
@@ -232,8 +232,8 @@ impl VizApp {
                         self.source.apply_annotation_delete_local(&uid);
                         self.source
                             .send_command(VizCommand::AnnotationDelete { uid });
-                        self.selected_annotation_uid = None;
-                        self.ann_synced_uid = None;
+                        self.selection.annotation_uid = None;
+                        self.oip.ann_synced_uid = None;
                     }
                     return;
                 }
@@ -242,17 +242,17 @@ impl VizApp {
 
         // Focus Point OIP (when a named Focus Point is selected)
         if oip_active && selected_list.is_empty() {
-            if let Some(sel_fp_uid) = self.selected_focus_point_uid.clone() {
+            if let Some(sel_fp_uid) = self.selection.focus_point_uid.clone() {
                 if let Some(fp) = patch
                     .focus_points
                     .iter()
                     .find(|item| item.uid == sel_fp_uid)
                     .cloned()
                 {
-                    if self.fp_synced_uid.as_deref() != Some(fp.uid.as_str()) {
-                        self.fp_name_buf = fp.name.clone();
-                        self.fp_color_buf = fp.color.clone();
-                        self.fp_synced_uid = Some(fp.uid.clone());
+                    if self.oip.fp_synced_uid.as_deref() != Some(fp.uid.as_str()) {
+                        self.oip.fp_name_buf = fp.name.clone();
+                        self.oip.fp_color_buf = fp.color.clone();
+                        self.oip.fp_synced_uid = Some(fp.uid.clone());
                     }
                     ui_widgets::oip_header_card(
                         ui,
@@ -276,12 +276,12 @@ impl VizApp {
                     ui.horizontal(|ui| {
                         ui.label(crate::tr("Name:"));
                         let r = ui.add(
-                            egui::TextEdit::singleline(&mut self.fp_name_buf)
+                            egui::TextEdit::singleline(&mut self.oip.fp_name_buf)
                                 .desired_width(140.0),
                         );
                         if r.lost_focus()
                             && (ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                || self.fp_name_buf.trim() != fp.name)
+                                || self.oip.fp_name_buf.trim() != fp.name)
                         {
                             changed = true;
                             commit = true;
@@ -359,10 +359,10 @@ impl VizApp {
                     ui.horizontal(|ui| {
                         ui.label(crate::tr("Color:"));
                         let rc = ui.add(
-                            egui::TextEdit::singleline(&mut self.fp_color_buf)
+                            egui::TextEdit::singleline(&mut self.oip.fp_color_buf)
                                 .desired_width(82.0),
                         );
-                        if rc.lost_focus() && self.fp_color_buf.trim() != fp.color {
+                        if rc.lost_focus() && self.oip.fp_color_buf.trim() != fp.color {
                             changed = true;
                             commit = true;
                         }
@@ -397,8 +397,8 @@ impl VizApp {
                         commit = true;
                     }
                     if changed {
-                        let new_name = self.fp_name_buf.trim().to_string();
-                        let new_color = self.fp_color_buf.trim().to_string();
+                        let new_name = self.oip.fp_name_buf.trim().to_string();
+                        let new_color = self.oip.fp_color_buf.trim().to_string();
                         let mut updated = fp.clone();
                         if !new_name.is_empty() {
                             updated.name = new_name.clone();
@@ -441,10 +441,10 @@ impl VizApp {
                         if !linked_ids.is_empty()
                             && ui.small_button(crate::tr("Select Linked")).clicked()
                         {
-                            self.selected_focus_point_uid = None;
-                            self.fp_synced_uid = None;
-                            self.selected_fixtures = linked_ids;
-                            self.oip_synced_id = None;
+                            self.selection.focus_point_uid = None;
+                            self.oip.fp_synced_uid = None;
+                            self.selection.fixtures = linked_ids;
+                            self.oip.synced_id = None;
                         }
                     });
                     ui.add_space(4.0);
@@ -453,8 +453,8 @@ impl VizApp {
                         self.source.apply_focus_point_delete_local(&uid);
                         self.source
                             .send_command(VizCommand::FocusPointDelete { uid });
-                        self.selected_focus_point_uid = None;
-                        self.fp_synced_uid = None;
+                        self.selection.focus_point_uid = None;
+                        self.oip.fp_synced_uid = None;
                     }
                     return;
                 }
@@ -463,11 +463,11 @@ impl VizApp {
 
         // Object Info Palette (OIP) in Plan 2D and 3D modes
         if oip_active && selected_list.is_empty() && !patch.pipes.is_empty() {
-            if let Some(sel_uid) = self.selected_pipe_uid.clone() {
+            if let Some(sel_uid) = self.selection.pipe_uid.clone() {
                 if let Some(pipe) = patch.pipes.iter().find(|p| p.uid == sel_uid).cloned() {
-                    if self.pipe_synced_uid.as_deref() != Some(pipe.uid.as_str()) {
-                        self.pipe_name_buf = pipe.name.clone();
-                        self.pipe_synced_uid = Some(pipe.uid.clone());
+                    if self.oip.pipe_synced_uid.as_deref() != Some(pipe.uid.as_str()) {
+                        self.oip.pipe_name_buf = pipe.name.clone();
+                        self.oip.pipe_synced_uid = Some(pipe.uid.clone());
                     }
                     ui_widgets::oip_header_card(
                         ui,
@@ -500,10 +500,10 @@ impl VizApp {
                         .show(ui, |ui| {
                             ui.label(crate::tr("Name:"));
                             let nr = ui.add(
-                                egui::TextEdit::singleline(&mut self.pipe_name_buf)
+                                egui::TextEdit::singleline(&mut self.oip.pipe_name_buf)
                                     .desired_width(120.0),
                             );
-                            if nr.lost_focus() && self.pipe_name_buf.trim() != pipe.name {
+                            if nr.lost_focus() && self.oip.pipe_name_buf.trim() != pipe.name {
                                 commit = true;
                                 changed = true;
                             }
@@ -921,10 +921,10 @@ impl VizApp {
                         });
                         },
                     );
-                    ui.checkbox(&mut self.pipe_move_fixtures, crate::tr("Move rigged fixtures"));
+                    ui.checkbox(&mut self.oip.pipe_move_fixtures, crate::tr("Move rigged fixtures"));
                     ui.horizontal(|ui| {
                         if ui.small_button(crate::tr("Select fixtures")).clicked() {
-                            self.selected_fixtures = patch
+                            self.selection.fixtures = patch
                                 .fixtures
                                 .iter()
                                 .filter(|f| {
@@ -938,8 +938,8 @@ impl VizApp {
                         if ui.small_button(crate::tr("Delete")).clicked() {
                             self.source
                                 .send_command(VizCommand::PipeDelete { uid: pipe.uid.clone() });
-                            self.selected_pipe_uid = None;
-                            self.pipe_synced_uid = None;
+                            self.selection.pipe_uid = None;
+                            self.oip.pipe_synced_uid = None;
                         }
                     });
                     if geom_changed {
@@ -955,11 +955,11 @@ impl VizApp {
                     }
                     if changed || commit {
                         self.source
-                            .apply_pipe_local(&pipe.uid, p0, p1, self.pipe_move_fixtures);
+                            .apply_pipe_local(&pipe.uid, p0, p1, self.oip.pipe_move_fixtures);
                         self.send_throttled(
                             VizCommand::PipeUpdate {
                                 uid: pipe.uid,
-                                name: Some(self.pipe_name_buf.clone()),
+                                name: Some(self.oip.pipe_name_buf.clone()),
                                 x_min: Some(p0[0]),
                                 x_max: Some(p1[0]),
                                 y: Some(p0[1]),
@@ -977,7 +977,7 @@ impl VizApp {
                                 rung_count: None,
                                 ladder_height: None,
                                 color: None,
-                                move_fixtures: self.pipe_move_fixtures,
+                                move_fixtures: self.oip.pipe_move_fixtures,
                                 commit,
                             },
                             commit,
@@ -986,18 +986,18 @@ impl VizApp {
                 }
             }
         }
-        if oip_active && selected_list.is_empty() && self.selected_pipe_uid.is_none() {
-            if let Some(sel_uid) = self.selected_drapery_uid.clone() {
+        if oip_active && selected_list.is_empty() && self.selection.pipe_uid.is_none() {
+            if let Some(sel_uid) = self.selection.drapery_uid.clone() {
                 if let Some(drap) = patch
                     .draperies
                     .iter()
                     .find(|d| d.uid == sel_uid)
                     .cloned()
                 {
-                    if self.drapery_synced_uid.as_deref() != Some(drap.uid.as_str()) {
-                        self.drapery_name_buf = drap.name.clone();
-                        self.drapery_color_buf = drap.color.clone();
-                        self.drapery_synced_uid = Some(drap.uid.clone());
+                    if self.oip.drapery_synced_uid.as_deref() != Some(drap.uid.as_str()) {
+                        self.oip.drapery_name_buf = drap.name.clone();
+                        self.oip.drapery_color_buf = drap.color.clone();
+                        self.oip.drapery_synced_uid = Some(drap.uid.clone());
                     }
                     ui_widgets::oip_header_card(
                         ui,
@@ -1024,11 +1024,11 @@ impl VizApp {
                         .show(ui, |ui| {
                             ui.label(crate::tr("Name:"));
                             let nr = ui.add(
-                                egui::TextEdit::singleline(&mut self.drapery_name_buf)
+                                egui::TextEdit::singleline(&mut self.oip.drapery_name_buf)
                                     .desired_width(120.0),
                             );
-                            if nr.lost_focus() && self.drapery_name_buf.trim() != drap.name {
-                                updated.name = self.drapery_name_buf.trim().to_string();
+                            if nr.lost_focus() && self.oip.drapery_name_buf.trim() != drap.name {
+                                updated.name = self.oip.drapery_name_buf.trim().to_string();
                                 changed = true;
                                 commit = true;
                             }
@@ -1195,11 +1195,11 @@ impl VizApp {
 
                             ui.label(crate::tr("Color:"));
                             let rc = ui.add(
-                                egui::TextEdit::singleline(&mut self.drapery_color_buf)
+                                egui::TextEdit::singleline(&mut self.oip.drapery_color_buf)
                                     .desired_width(80.0),
                             );
-                            if rc.lost_focus() && self.drapery_color_buf.trim() != drap.color {
-                                updated.color = self.drapery_color_buf.trim().to_string();
+                            if rc.lost_focus() && self.oip.drapery_color_buf.trim() != drap.color {
+                                updated.color = self.oip.drapery_color_buf.trim().to_string();
                                 changed = true;
                                 commit = true;
                             }
@@ -1254,8 +1254,8 @@ impl VizApp {
                         self.source.send_command(VizCommand::DraperyDelete {
                             uid: drap.uid.clone(),
                         });
-                        self.selected_drapery_uid = None;
-                        self.drapery_synced_uid = None;
+                        self.selection.drapery_uid = None;
+                        self.oip.drapery_synced_uid = None;
                     } else if changed || commit {
                         if geom_changed {
                             let rad = ang.to_radians();
@@ -1295,20 +1295,20 @@ impl VizApp {
         }
         if oip_active
             && selected_list.is_empty()
-            && self.selected_pipe_uid.is_none()
-            && self.selected_drapery_uid.is_none()
+            && self.selection.pipe_uid.is_none()
+            && self.selection.drapery_uid.is_none()
         {
-            if let Some(sel_uid) = self.selected_scene_object_uid.clone() {
+            if let Some(sel_uid) = self.selection.scene_object_uid.clone() {
                 if let Some(obj) = patch
                     .scene_objects
                     .iter()
                     .find(|o| o.uid == sel_uid)
                     .cloned()
                 {
-                    if self.scene_obj_synced_uid.as_deref() != Some(obj.uid.as_str()) {
-                        self.scene_obj_name_buf = obj.name.clone();
-                        self.scene_obj_color_rgb = obj.color;
-                        self.scene_obj_synced_uid = Some(obj.uid.clone());
+                    if self.oip.scene_obj_synced_uid.as_deref() != Some(obj.uid.as_str()) {
+                        self.oip.scene_obj_name_buf = obj.name.clone();
+                        self.oip.scene_obj_color_rgb = obj.color;
+                        self.oip.scene_obj_synced_uid = Some(obj.uid.clone());
                     }
                     let kind_badge = format!("{:?}", obj.kind);
                     ui_widgets::oip_header_card(
@@ -1337,11 +1337,11 @@ impl VizApp {
                         .show(ui, |ui| {
                             ui.label(crate::tr("Name:"));
                             let nr = ui.add(
-                                egui::TextEdit::singleline(&mut self.scene_obj_name_buf)
+                                egui::TextEdit::singleline(&mut self.oip.scene_obj_name_buf)
                                     .desired_width(130.0),
                             );
-                            if nr.lost_focus() && self.scene_obj_name_buf.trim() != obj.name {
-                                updated.name = self.scene_obj_name_buf.trim().to_string();
+                            if nr.lost_focus() && self.oip.scene_obj_name_buf.trim() != obj.name {
+                                updated.name = self.oip.scene_obj_name_buf.trim().to_string();
                                 changed = true;
                                 commit = true;
                             }
@@ -1499,10 +1499,10 @@ impl VizApp {
 
                                 ui.label(crate::tr("Color:"));
                                 if ui
-                                    .color_edit_button_rgb(&mut self.scene_obj_color_rgb)
+                                    .color_edit_button_rgb(&mut self.oip.scene_obj_color_rgb)
                                     .changed()
                                 {
-                                    updated.color = self.scene_obj_color_rgb;
+                                    updated.color = self.oip.scene_obj_color_rgb;
                                     changed = true;
                                     commit = true;
                                 }
@@ -1702,8 +1702,8 @@ impl VizApp {
                         self.source.apply_scene_object_delete_local(&obj.uid);
                         self.source
                             .send_command(VizCommand::DeleteSceneObject { uid: obj.uid });
-                        self.selected_scene_object_uid = None;
-                        self.scene_obj_synced_uid = None;
+                        self.selection.scene_object_uid = None;
+                        self.oip.scene_obj_synced_uid = None;
                     } else if dup_me || dup_offset.is_some() {
                         self.source.send_command(VizCommand::DuplicateSceneObject {
                             uid: obj.uid,
@@ -1751,18 +1751,18 @@ impl VizApp {
                 f.shape() != FixtureShape::MovingHead && !f.is_atmospheric()
             };
 
-            if self.selected_fixtures != self.batch_synced_key {
+            if self.selection.fixtures != self.oip.batch_synced_key {
                 let conv = self.plan_settings.tilt_convention;
                 let avg_z = selected_list.iter().map(|f| f.position.z).sum::<f32>()
                     / selected_list.len() as f32;
-                self.batch_z = (avg_z * 100.0).round() / 100.0;
+                self.oip.batch_z = (avg_z * 100.0).round() / 100.0;
 
                 // Prefill Gel only if every selected fixture shares the same value
                 let first_gel = selected_list[0].gel.as_str();
                 if selected_list.iter().all(|f| f.gel == first_gel) {
-                    self.batch_gel_buf = first_gel.to_string();
+                    self.oip.batch_gel_buf = first_gel.to_string();
                 } else {
-                    self.batch_gel_buf.clear();
+                    self.oip.batch_gel_buf.clear();
                 }
 
                 // Mean Zoom across zoomable fixtures
@@ -1775,7 +1775,7 @@ impl VizApp {
                     }
                 }
                 if z_cnt > 0 {
-                    self.batch_zoom = (z_sum / z_cnt as f32 * 10.0).round() / 10.0;
+                    self.oip.batch_zoom = (z_sum / z_cnt as f32 * 10.0).round() / 10.0;
                 }
 
                 // Mean Ratio & Rot across PAR / elliptical fixtures
@@ -1790,8 +1790,8 @@ impl VizApp {
                     }
                 }
                 if e_cnt > 0 {
-                    self.batch_ratio = (r_sum / e_cnt as f32 * 100.0).round() / 100.0;
-                    self.batch_rot = (rot_sum / e_cnt as f32).round();
+                    self.oip.batch_ratio = (r_sum / e_cnt as f32 * 100.0).round() / 100.0;
+                    self.oip.batch_rot = (rot_sum / e_cnt as f32).round();
                 }
 
                 // Mean Tilt across conventional fixtures
@@ -1804,7 +1804,7 @@ impl VizApp {
                     }
                 }
                 if t_cnt > 0 {
-                    self.batch_tilt = (t_sum / t_cnt as f32).round();
+                    self.oip.batch_tilt = (t_sum / t_cnt as f32).round();
                 }
 
                 // Mean Yaw across moving heads
@@ -1817,7 +1817,7 @@ impl VizApp {
                     }
                 }
                 if y_cnt > 0 {
-                    self.batch_yaw = (y_sum / y_cnt as f32).round();
+                    self.oip.batch_yaw = (y_sum / y_cnt as f32).round();
                 }
 
                 // Shutters from first Profile fixture in selection
@@ -1825,12 +1825,12 @@ impl VizApp {
                     .iter()
                     .find(|f| f.shape() == FixtureShape::Profile)
                 {
-                    self.batch_shutters = pf.shutters;
+                    self.oip.batch_shutters = pf.shutters;
                 } else {
-                    self.batch_shutters = Shutters::default();
+                    self.oip.batch_shutters = Shutters::default();
                 }
 
-                self.batch_synced_key = self.selected_fixtures.clone();
+                self.oip.batch_synced_key = self.selection.fixtures.clone();
             }
             let plot_items: Vec<(String, [f32; 3])> = selected_list
                 .iter()
@@ -2025,7 +2025,7 @@ impl VizApp {
                                 });
                             }
                             self.send_batch("Delete Fixtures", del_cmds);
-                            self.selected_fixtures.clear();
+                            self.selection.fixtures.clear();
                         }
                     });
 
@@ -2037,26 +2037,26 @@ impl VizApp {
                         .show(ui, |ui| {
                             ui.label("Z:");
                             let z_resp = ui.add(
-                                egui::DragValue::new(&mut self.batch_z)
+                                egui::DragValue::new(&mut self.oip.batch_z)
                                     .speed(0.05)
                                     .range(0.0..=15.0)
                                     .fixed_decimals(2)
                                     .suffix(" m"),
                             );
                             if z_resp.changed() {
-                                self.send_z_batch(&selected_list, self.batch_z, false);
+                                self.send_z_batch(&selected_list, self.oip.batch_z, false);
                             }
                             if z_resp.drag_stopped()
                                 || z_resp.lost_focus()
                                 || ui.button(crate::tr("Set")).clicked()
                             {
-                                self.send_z_batch(&selected_list, self.batch_z, true);
+                                self.send_z_batch(&selected_list, self.oip.batch_z, true);
                             }
                             ui.end_row();
 
                             ui.label(crate::tr("Gel:"));
                             let gel_r = ui.add(
-                                egui::TextEdit::singleline(&mut self.batch_gel_buf)
+                                egui::TextEdit::singleline(&mut self.oip.batch_gel_buf)
                                     .hint_text(crate::tr("L201 + R119"))
                                     .desired_width(86.0),
                             );
@@ -2069,13 +2069,13 @@ impl VizApp {
                                         .filter_map(|f| {
                                             self.build_fixture_gel_cmd(
                                                 f,
-                                                self.batch_gel_buf.clone(),
+                                                self.oip.batch_gel_buf.clone(),
                                             )
                                         })
                                         .collect();
                                     self.send_batch("Set Gel", cmds);
                                 }
-                                if !self.batch_gel_buf.trim().is_empty()
+                                if !self.oip.batch_gel_buf.trim().is_empty()
                                     && ui
                                         .small_button("+")
                                         .on_hover_text(
@@ -2088,7 +2088,7 @@ impl VizApp {
                                         .filter_map(|f| {
                                             let next = viz_core::gels::append_gel_code(
                                                 &f.gel,
-                                                &self.batch_gel_buf,
+                                                &self.oip.batch_gel_buf,
                                             );
                                             self.build_fixture_gel_cmd(f, next)
                                         })
@@ -2100,14 +2100,14 @@ impl VizApp {
                                     .on_hover_text(crate::tr("Open Gel Swatchbook (1,301 filters)"))
                                     .clicked()
                                 {
-                                    self.gel_picker_open = true;
+                                    self.gel_picker.open = true;
                                 }
                                 if ui
                                     .small_button("×")
                                     .on_hover_text(crate::tr("Clear gel on all selected (Open white)"))
                                     .clicked()
                                 {
-                                    self.batch_gel_buf.clear();
+                                    self.oip.batch_gel_buf.clear();
                                     let cmds: Vec<VizCommand> = selected_list
                                         .iter()
                                         .filter_map(|f| {
@@ -2193,7 +2193,7 @@ impl VizApp {
                         ui.horizontal(|ui| {
                             ui.label(lbl);
                             let r = ui.add(
-                                egui::Slider::new(&mut self.batch_zoom, zoom_lo..=zoom_hi)
+                                egui::Slider::new(&mut self.oip.batch_zoom, zoom_lo..=zoom_hi)
                                     .fixed_decimals(1)
                                     .suffix("°"),
                             );
@@ -2210,7 +2210,7 @@ impl VizApp {
                                 .filter_map(|f| {
                                     let (lo, hi, fixed) = beam_angle_bounds(f);
                                     if !fixed {
-                                        let clamped = self.batch_zoom.clamp(lo, hi);
+                                        let clamped = self.oip.batch_zoom.clamp(lo, hi);
                                         self.build_fixture_update_cmd(
                                             f,
                                             None,
@@ -2314,8 +2314,8 @@ impl VizApp {
                             ui.horizontal(|ui| {
                                 let (dc, dcom) = show_par_rotation_dial(
                                     ui,
-                                    &mut self.batch_rot,
-                                    self.batch_ratio,
+                                    &mut self.oip.batch_rot,
+                                    self.oip.batch_ratio,
                                 );
                                 if dc {
                                     rot_changed = true;
@@ -2327,7 +2327,7 @@ impl VizApp {
                                     ui.horizontal(|ui| {
                                         for (lbl, deg) in [("0°", 0.0f32), ("90°", 90.0)] {
                                             if ui.button(lbl).clicked() {
-                                                self.batch_rot = deg;
+                                                self.oip.batch_rot = deg;
                                                 rot_changed = true;
                                                 rot_commit = true;
                                             }
@@ -2336,14 +2336,14 @@ impl VizApp {
                                     ui.horizontal(|ui| {
                                         for (lbl, deg) in [("-45°", -45.0f32), ("+45°", 45.0)] {
                                             if ui.button(lbl).clicked() {
-                                                self.batch_rot = deg;
+                                                self.oip.batch_rot = deg;
                                                 rot_changed = true;
                                                 rot_commit = true;
                                             }
                                         }
                                     });
                                     let resp = ui.add(
-                                        egui::DragValue::new(&mut self.batch_rot)
+                                        egui::DragValue::new(&mut self.oip.batch_rot)
                                             .speed(1.0)
                                             .range(-180.0..=180.0)
                                             .fixed_decimals(0)
@@ -2360,7 +2360,7 @@ impl VizApp {
                             ui.horizontal(|ui| {
                                 ui.label(crate::tr("Ratio:"));
                                 let r = ui.add(
-                                    egui::DragValue::new(&mut self.batch_ratio)
+                                    egui::DragValue::new(&mut self.oip.batch_ratio)
                                         .speed(0.02)
                                         .range(1.0..=4.0)
                                         .fixed_decimals(2)
@@ -2377,7 +2377,7 @@ impl VizApp {
                             ui.horizontal(|ui| {
                                 ui.label(crate::tr("Ratio:"));
                                 let r1 = ui.add(
-                                    egui::DragValue::new(&mut self.batch_ratio)
+                                    egui::DragValue::new(&mut self.oip.batch_ratio)
                                         .speed(0.02)
                                         .range(1.0..=4.0)
                                         .fixed_decimals(2)
@@ -2391,7 +2391,7 @@ impl VizApp {
                                 }
                                 ui.label(crate::tr("Rot:"));
                                 let r2 = ui.add(
-                                    egui::DragValue::new(&mut self.batch_rot)
+                                    egui::DragValue::new(&mut self.oip.batch_rot)
                                         .speed(1.0)
                                         .range(-180.0..=180.0)
                                         .fixed_decimals(0)
@@ -2415,7 +2415,7 @@ impl VizApp {
                                         None,
                                         None,
                                         None,
-                                        Some(self.batch_rot),
+                                        Some(self.oip.batch_rot),
                                         None,
                                         rot_commit,
                                     );
@@ -2431,7 +2431,7 @@ impl VizApp {
                                         None,
                                         None,
                                         None,
-                                        Some(self.batch_ratio),
+                                        Some(self.oip.batch_ratio),
                                         None,
                                         None,
                                         ratio_commit,
@@ -2458,14 +2458,14 @@ impl VizApp {
                             };
                             ui.strong(hdr);
                             if ui.small_button(crate::tr("Reset")).clicked() {
-                                self.batch_shutters = Shutters::default();
+                                self.oip.batch_shutters = Shutters::default();
                                 sh_changed = true;
                                 sh_commit = true;
                             }
-                            ui.selectable_value(&mut self.oip_shutter_physical_handles, false, crate::tr("Beam"))
+                            ui.selectable_value(&mut self.oip.shutter_physical_handles, false, crate::tr("Beam"))
                                 .on_hover_text(crate::tr("Edit projected beam edges directly (WYSIWYG)"));
                             ui.selectable_value(
-                                &mut self.oip_shutter_physical_handles,
+                                &mut self.oip.shutter_physical_handles,
                                 true,
                                 "Handles",
                             )
@@ -2475,9 +2475,9 @@ impl VizApp {
                         });
                         let (sc, scom) = show_shutter_pad(
                             ui,
-                            &mut self.batch_shutters,
-                            self.oip_shutter_blade,
-                            self.oip_shutter_physical_handles,
+                            &mut self.oip.batch_shutters,
+                            self.oip.shutter_blade,
+                            self.oip.shutter_physical_handles,
                         );
                         if sc {
                             sh_changed = true;
@@ -2487,16 +2487,16 @@ impl VizApp {
                         }
                         ui.horizontal(|ui| {
                             for (i, lbl) in [(0, "T"), (1, "R"), (2, "B"), (3, "L")] {
-                                ui.selectable_value(&mut self.oip_shutter_blade, i, lbl);
+                                ui.selectable_value(&mut self.oip.shutter_blade, i, lbl);
                             }
                         });
-                        let bi_raw = self.oip_shutter_blade.min(3);
-                        let bi = if self.oip_shutter_physical_handles {
+                        let bi_raw = self.oip.shutter_blade.min(3);
+                        let bi = if self.oip.shutter_physical_handles {
                             (bi_raw + 2) % 4
                         } else {
                             bi_raw
                         };
-                        let mut ins_pct = self.batch_shutters.blades[bi][0] * 100.0;
+                        let mut ins_pct = self.oip.batch_shutters.blades[bi][0] * 100.0;
                         ui.horizontal(|ui| {
                             ui.label(crate::tr("In:"));
                             let r = ui.add(
@@ -2505,7 +2505,7 @@ impl VizApp {
                                     .suffix("%"),
                             );
                             if r.changed() {
-                                self.batch_shutters.blades[bi][0] = ins_pct / 100.0;
+                                self.oip.batch_shutters.blades[bi][0] = ins_pct / 100.0;
                                 sh_changed = true;
                             }
                             if r.drag_stopped() || r.lost_focus() {
@@ -2516,7 +2516,7 @@ impl VizApp {
                             ui.label(crate::tr("Ang:"));
                             let r = ui.add(
                                 egui::Slider::new(
-                                    &mut self.batch_shutters.blades[bi][1],
+                                    &mut self.oip.batch_shutters.blades[bi][1],
                                     -45.0..=45.0,
                                 )
                                 .fixed_decimals(0)
@@ -2532,7 +2532,7 @@ impl VizApp {
                         ui.horizontal(|ui| {
                             ui.label(crate::tr("Gate:"));
                             let r = ui.add(
-                                egui::Slider::new(&mut self.batch_shutters.rotation, -90.0..=90.0)
+                                egui::Slider::new(&mut self.oip.batch_shutters.rotation, -90.0..=90.0)
                                     .fixed_decimals(0)
                                     .suffix("°"),
                             );
@@ -2544,7 +2544,7 @@ impl VizApp {
                             }
                         });
                         if (sh_changed || sh_commit) && self.batch_throttle_ok(sh_commit) {
-                            let sh = self.batch_shutters;
+                            let sh = self.oip.batch_shutters;
                             for f in &selected_list {
                                 if f.shape() == FixtureShape::Profile {
                                     self.send_fixture_update_raw(
@@ -2601,19 +2601,19 @@ impl VizApp {
                                 .filter(|f| is_conventional(f))
                                 .map(|f| f.rigging_angles().display_tilt(conv))
                                 .sum();
-                            self.batch_tilt = (sum / conv_count as f32).round();
+                            self.oip.batch_tilt = (sum / conv_count as f32).round();
                         }
                         let target_z = if self.view_mode.is_2d() {
                             self.plan_state.focus_height_z
                         } else {
-                            self.focus_height_z
+                            self.render3d.focus_height_z
                         };
                         let mut tilt_changed = false;
                         let mut tilt_commit = false;
                         ui.horizontal(|ui| {
                             ui.label(crate::tr("Tilt:"));
                             let r = ui.add(
-                                egui::DragValue::new(&mut self.batch_tilt)
+                                egui::DragValue::new(&mut self.oip.batch_tilt)
                                     .speed(0.5)
                                     .range(conv.slider_range())
                                     .fixed_decimals(0)
@@ -2629,7 +2629,7 @@ impl VizApp {
                         ui.horizontal(|ui| {
                             for &(deg, lbl) in conv.presets() {
                                 if ui.small_button(lbl).clicked() {
-                                    self.batch_tilt = deg;
+                                    self.oip.batch_tilt = deg;
                                     tilt_changed = true;
                                     tilt_commit = true;
                                 }
@@ -2644,7 +2644,7 @@ impl VizApp {
                                 let fp = focus_point_from_rigging_angles(
                                     [f.position.x, f.position.y, f.position.z],
                                     a.pan_deg,
-                                    self.batch_tilt,
+                                    self.oip.batch_tilt,
                                     conv,
                                     target_z,
                                     a.throw_m.max(4.0),
@@ -2727,7 +2727,7 @@ impl VizApp {
                         ui.horizontal(|ui| {
                             ui.label(crate::tr("Yaw:"));
                             let r = ui.add(
-                                egui::DragValue::new(&mut self.batch_yaw)
+                                egui::DragValue::new(&mut self.oip.batch_yaw)
                                     .speed(1.0)
                                     .range(-180.0..=180.0)
                                     .fixed_decimals(1)
@@ -2748,7 +2748,7 @@ impl VizApp {
                                 ("-90°", -90.0),
                             ] {
                                 if ui.small_button(lbl).clicked() {
-                                    self.batch_yaw = deg;
+                                    self.oip.batch_yaw = deg;
                                     yaw_changed = true;
                                     yaw_commit = true;
                                 }
@@ -2762,7 +2762,7 @@ impl VizApp {
                                         None,
                                         None,
                                         Some([
-                                            self.batch_yaw,
+                                            self.oip.batch_yaw,
                                             f.orientation.pitch,
                                             f.orientation.roll,
                                         ]),
@@ -2842,12 +2842,12 @@ impl VizApp {
                 });
         } else if oip_active {
             if let Some(f) = selected_list.into_iter().next() {
-                if self.oip_synced_id.as_deref() != Some(f.id.as_str()) {
-                    self.oip_synced_id = Some(f.id.clone());
-                    self.oip_label_buf = f.name.clone();
-                    self.oip_gel_buf = f.gel.clone();
-                    self.oip_notes_buf = f.notes.clone();
-                    self.oip_channel_buf.clear();
+                if self.oip.synced_id.as_deref() != Some(f.id.as_str()) {
+                    self.oip.synced_id = Some(f.id.clone());
+                    self.oip.label_buf = f.name.clone();
+                    self.oip.gel_buf = f.gel.clone();
+                    self.oip.notes_buf = f.notes.clone();
+                    self.oip.channel_buf.clear();
                     self.source.set_command_error(None);
                 }
                 let shape = f.shape();
@@ -2982,17 +2982,17 @@ impl VizApp {
                                                     accessories: None,
                                                     commit: true,
                                                 });
-                                                self.oip_synced_id = None;
+                                                self.oip.synced_id = None;
                                             }
                                             ui.end_row();
                                         }
                                     }
                                     ui.label(crate::tr("Label:"));
                                     let r = ui.add(
-                                        egui::TextEdit::singleline(&mut self.oip_label_buf)
+                                        egui::TextEdit::singleline(&mut self.oip.label_buf)
                                             .desired_width(125.0),
                                     );
-                                    if r.lost_focus() && self.oip_label_buf != f.name {
+                                    if r.lost_focus() && self.oip.label_buf != f.name {
                                         label_commit = true;
                                     }
                                     ui.end_row();
@@ -3038,12 +3038,12 @@ impl VizApp {
                                 ui.label(crate::tr("Gel:"));
                                 ui.horizontal(|ui| {
                                     let stack_preview =
-                                        viz_core::gels::resolve_gel_stack(&self.oip_gel_buf);
+                                        viz_core::gels::resolve_gel_stack(&self.oip.gel_buf);
                                     let swatch_col = stack_preview
                                         .color_rgb
                                         .map(|rgb| egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]))
                                         .or_else(|| {
-                                            lookup_gel(&self.oip_gel_buf).map(|g| {
+                                            lookup_gel(&self.oip.gel_buf).map(|g| {
                                                 egui::Color32::from_rgb(
                                                     g.rgb[0], g.rgb[1], g.rgb[2],
                                                 )
@@ -3073,25 +3073,25 @@ impl VizApp {
                                         egui::Stroke::new(1.0, egui::Color32::from_gray(120)),
                                         egui::StrokeKind::Middle,
                                     );
-                                    let opt_tip = format_gel_optical_summary(&self.oip_gel_buf);
+                                    let opt_tip = format_gel_optical_summary(&self.oip.gel_buf);
                                     let swatch_tip = if opt_tip.is_empty() {
                                         "Click to open Gel Swatchbook".to_string()
                                     } else {
                                         format!("{opt_tip}\nClick to open Gel Swatchbook")
                                     };
                                     if resp.on_hover_text(swatch_tip).clicked() {
-                                        self.gel_picker_open = true;
+                                        self.gel_picker.open = true;
                                     }
 
                                     let r = ui.add(
-                                        egui::TextEdit::singleline(&mut self.oip_gel_buf)
+                                        egui::TextEdit::singleline(&mut self.oip.gel_buf)
                                             .hint_text(crate::tr("L201 + R119…"))
                                             .desired_width(96.0),
                                     );
                                     if (r.lost_focus()
                                         || (r.has_focus()
                                             && ui.input(|i| i.key_pressed(egui::Key::Enter))))
-                                        && self.oip_gel_buf != f.gel
+                                        && self.oip.gel_buf != f.gel
                                     {
                                         gel_commit = true;
                                     }
@@ -3100,15 +3100,15 @@ impl VizApp {
                                         .on_hover_text(crate::tr("Open Gel Swatchbook (1,301 filters)"))
                                         .clicked()
                                     {
-                                        self.gel_picker_open = true;
+                                        self.gel_picker.open = true;
                                     }
-                                    if !self.oip_gel_buf.is_empty()
+                                    if !self.oip.gel_buf.is_empty()
                                         && ui
                                             .small_button("×")
                                             .on_hover_text(crate::tr("Clear gel (Open white)"))
                                             .clicked()
                                     {
-                                        self.oip_gel_buf.clear();
+                                        self.oip.gel_buf.clear();
                                         gel_commit = true;
                                     }
                                 });
@@ -3116,7 +3116,7 @@ impl VizApp {
                                 if !f.gel.is_empty() {
                                     ui.label("");
                                     if let Some(rm_idx) = draw_gel_stack_chips(ui, &f.gel) {
-                                        self.oip_gel_buf =
+                                        self.oip.gel_buf =
                                             viz_core::gels::remove_gel_at(&f.gel, rm_idx);
                                         gel_commit = true;
                                     }
@@ -3215,7 +3215,7 @@ impl VizApp {
                             let target_z = if self.view_mode.is_2d() {
                                 self.plan_state.focus_height_z
                             } else {
-                                self.focus_height_z
+                                self.render3d.focus_height_z
                             };
                             let mut tilt_val = angles.display_tilt(conv);
                             let mut pan_val = angles.pan_deg;
@@ -3467,7 +3467,7 @@ impl VizApp {
                                                     accessories: None,
                                                     commit: true,
                                                 });
-                                                self.oip_synced_id = None;
+                                                self.oip.synced_id = None;
                                             }
                                         }
                                     }
@@ -3631,7 +3631,7 @@ impl VizApp {
                                     }
                                 });
                                 let (sc, scom) =
-                                    show_shutter_pad(ui, &mut shutters, self.oip_shutter_blade, false);
+                                    show_shutter_pad(ui, &mut shutters, self.oip.shutter_blade, false);
                                 if sc {
                                     shutters_changed = true;
                                 }
@@ -3640,10 +3640,10 @@ impl VizApp {
                                 }
                                 ui.horizontal(|ui| {
                                     for (i, lbl) in [(0, "T"), (1, "R"), (2, "B"), (3, "L")] {
-                                        ui.selectable_value(&mut self.oip_shutter_blade, i, lbl);
+                                        ui.selectable_value(&mut self.oip.shutter_blade, i, lbl);
                                     }
                                 });
-                                let bi = self.oip_shutter_blade.min(3);
+                                let bi = self.oip.shutter_blade.min(3);
                                 let mut ins_pct = shutters.blades[bi][0] * 100.0;
                                 ui.horizontal(|ui| {
                                     ui.label(crate::tr("In:"));
@@ -3788,13 +3788,13 @@ impl VizApp {
                                     shutters_commit = true;
                                 }
                                 ui.selectable_value(
-                                    &mut self.oip_shutter_physical_handles,
+                                    &mut self.oip.shutter_physical_handles,
                                     false,
                                     "Beam",
                                 )
                                 .on_hover_text(crate::tr("Edit projected beam edges directly (WYSIWYG)"));
                                 ui.selectable_value(
-                                    &mut self.oip_shutter_physical_handles,
+                                    &mut self.oip.shutter_physical_handles,
                                     true,
                                     "Handles",
                                 )
@@ -3805,8 +3805,8 @@ impl VizApp {
                             let (sc, scom) = show_shutter_pad(
                                 ui,
                                 &mut shutters,
-                                self.oip_shutter_blade,
-                                self.oip_shutter_physical_handles,
+                                self.oip.shutter_blade,
+                                self.oip.shutter_physical_handles,
                             );
                             if sc {
                                 shutters_changed = true;
@@ -3816,11 +3816,11 @@ impl VizApp {
                             }
                             ui.horizontal(|ui| {
                                 for (i, lbl) in [(0, "T"), (1, "R"), (2, "B"), (3, "L")] {
-                                    ui.selectable_value(&mut self.oip_shutter_blade, i, lbl);
+                                    ui.selectable_value(&mut self.oip.shutter_blade, i, lbl);
                                 }
                             });
-                            let bi_raw = self.oip_shutter_blade.min(3);
-                            let bi = if self.oip_shutter_physical_handles {
+                            let bi_raw = self.oip.shutter_blade.min(3);
+                            let bi = if self.oip.shutter_physical_handles {
                                 (bi_raw + 2) % 4
                             } else {
                                 bi_raw
@@ -3874,13 +3874,13 @@ impl VizApp {
                         ui.add_space(4.0);
                         ui.label(crate::tr("Focus Notes:"));
                         let notes_resp = ui.add(
-                            egui::TextEdit::multiline(&mut self.oip_notes_buf)
+                            egui::TextEdit::multiline(&mut self.oip.notes_buf)
                                 .desired_rows(2)
                                 .desired_width(f32::INFINITY)
                                 .hint_text(crate::tr("Sharp / soft, shutters, iris...")),
                         );
-                        if notes_resp.lost_focus() && self.oip_notes_buf != f.notes {
-                            self.send_fixture_notes(&f, self.oip_notes_buf.clone());
+                        if notes_resp.lost_focus() && self.oip.notes_buf != f.notes {
+                            self.send_fixture_notes(&f, self.oip.notes_buf.clone());
                         }
 
                         if let Some(uid) = f.plot_uid() {
@@ -3908,14 +3908,14 @@ impl VizApp {
                                     self.source.send_command(VizCommand::PlotDelete {
                                         uid: uid.to_string(),
                                     });
-                                    self.selected_fixtures.clear();
+                                    self.selection.fixtures.clear();
                                 }
                             });
                             ui.separator();
                             ui.horizontal(|ui| {
                                 ui.label(crate::tr("Ch:"));
                                 let r = ui.add(
-                                    egui::TextEdit::singleline(&mut self.oip_channel_buf)
+                                    egui::TextEdit::singleline(&mut self.oip.channel_buf)
                                         .hint_text("12")
                                         .desired_width(48.0),
                                 );
@@ -3928,7 +3928,7 @@ impl VizApp {
                                         )
                                         .clicked();
                                 if submit {
-                                    if let Ok(ch) = self.oip_channel_buf.trim().parse::<u32>() {
+                                    if let Ok(ch) = self.oip.channel_buf.trim().parse::<u32>() {
                                         if ch > 0 {
                                             self.source.send_command(
                                                 VizCommand::PlotAssignChannel {
@@ -3936,7 +3936,7 @@ impl VizApp {
                                                     channel: ch,
                                                 },
                                             );
-                                            self.oip_channel_buf.clear();
+                                            self.oip.channel_buf.clear();
                                         }
                                     }
                                 }
@@ -3971,7 +3971,7 @@ impl VizApp {
                                     self.source.send_command(VizCommand::DeviceDelete {
                                         channels: vec![ch],
                                     });
-                                    self.selected_fixtures.clear();
+                                    self.selection.fixtures.clear();
                                 }
                             });
                         }
@@ -4055,7 +4055,7 @@ impl VizApp {
                     self.send_fixture_shutters(&f, shutters, shutters_commit);
                 }
                 if gel_commit {
-                    self.send_fixture_gel(&f, self.oip_gel_buf.clone());
+                    self.send_fixture_gel(&f, self.oip.gel_buf.clone());
                 }
                 if let Some(uid) = f.plot_uid() {
                     if label_commit {
@@ -4069,7 +4069,7 @@ impl VizApp {
                             beam_ratio: None,
                             beam_rotation: None,
                             shutters: None,
-                            label: Some(self.oip_label_buf.clone()),
+                            label: Some(self.oip.label_buf.clone()),
                             gel: None,
                             manufacturer: None,
                             model: None,
