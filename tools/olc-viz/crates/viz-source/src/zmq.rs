@@ -1,11 +1,17 @@
 //! ZeroMQ receiver from OLC.
 
-use super::*;
+use std::collections::HashMap;
+
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tokio::sync::watch;
-use viz_core::{DmxAddress, DmxChannel, Fixture, FixtureType, Orientation, Stage, Vec3};
+use viz_core::{
+    DmxAddress, DmxChannel, DmxFrame, Fixture, FixtureModel3D, FixtureModelQuality, FixtureType,
+    Orientation, Patch, Stage, Vec3,
+};
+
+use crate::{DmxSource, SharedState, VizCommand};
 
 /// Default `monitor_port` endpoint used by the OLC application.
 pub const DEFAULT_ENDPOINT: &str = "tcp://127.0.0.1:5555";
@@ -1227,6 +1233,8 @@ async fn dmx_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{DmxSource, FixtureLocalEdit, zmq};
+    use viz_core::DMX_CHANNELS;
 
     fn meta_json(extra: &str) -> Vec<u8> {
         format!(r#"{{"hz": 44.0, "frames": 10, "protocols": ["Art-Net"]{extra}}}"#).into_bytes()

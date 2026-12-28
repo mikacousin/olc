@@ -47,7 +47,7 @@ use geometry::{extract_all_scenery_edges, project_scenery_edges_2d};
 use picking::*;
 pub use symbols::draw_fixture_thumbnail;
 use symbols::*;
-pub use tools::show_plan_2d;
+pub use tools::{PlanViewInput, show_plan_2d};
 
 /// Orthographic 2D top-down camera (world +X right, +Y upstage/up).
 #[derive(Debug, Clone)]

@@ -1,8 +1,16 @@
 //! Scaled 2D lighting plot sheet layout and annotation rendering.
 
+use std::collections::{BTreeMap, HashMap};
+
+use viz_core::{Fixture, FixtureShape, Patch, SceneryMesh, TiltConvention};
+
+use crate::footprint::{ModelFootprint2D, compute_model_footprint};
 use crate::gel_cut_list::draw_gel_cut_row_compact;
 use crate::symbols::{detect_pipes, draw_footprint_symbol, draw_symbol, fixture_angle_deg};
-use crate::*;
+use crate::{
+    ExportOptions, FontKind, GelCutListMode, PlanProjection, TextAlign, VectorCanvas,
+    build_accessories_summary, paper_name, world_to_paper_mm,
+};
 
 pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
     canvas: &mut C,
@@ -1774,7 +1782,9 @@ pub(crate) fn draw_annotation_export<C: VectorCanvas + ?Sized, F: Fn([f32; 2]) -
         }
         AnnotationKind::DimChain if ann.points.len() >= 2 => {
             let first = ann.points[0];
-            let last = *ann.points.last().unwrap();
+            let Some(&last) = ann.points.last() else {
+                return;
+            };
             let horiz = (last[0] - first[0]).abs() >= (last[1] - first[1]).abs();
             let ref_coord = if horiz {
                 if ann.offset >= 0.0 {
@@ -1831,7 +1841,9 @@ pub(crate) fn draw_annotation_export<C: VectorCanvas + ?Sized, F: Fn([f32; 2]) -
         }
         AnnotationKind::DimBaseline if ann.points.len() >= 2 => {
             let p0 = ann.points[0];
-            let last = *ann.points.last().unwrap();
+            let Some(&last) = ann.points.last() else {
+                return;
+            };
             let horiz = (last[0] - p0[0]).abs() >= (last[1] - p0[1]).abs();
             let sign = if ann.offset >= 0.0 { 1.0 } else { -1.0 };
             let step = ann.offset.abs().max(0.45);

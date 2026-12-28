@@ -51,9 +51,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use pdf::{FontKind, PdfPageCanvas, TextAlign, build_pdf_document};
-use viz_core::{
-    Fixture, FixtureModel3D, FixtureShape, Paper, Patch, SceneryMesh, TiltConvention, View,
-};
+use viz_core::{Fixture, FixtureModel3D, Paper, Patch, SceneryMesh, TiltConvention, View};
 
 pub use focus_notes::{
     CardPlanScale, FocusNoteRow, FocusNotesGroupBy, FocusNotesOptions, collect_focus_notes,
@@ -666,6 +664,7 @@ pub fn render_plan_pdf_pages(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use viz_core::FixtureShape;
     use viz_core::{DmxAddress, FixtureType, Orientation, Stage, Vec3};
 
     fn sample_patch() -> Patch {

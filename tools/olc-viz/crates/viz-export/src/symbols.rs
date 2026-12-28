@@ -1,6 +1,9 @@
 //! Vector symbol drawing and pipe clustering for PDF/SVG export.
 
-use crate::*;
+use viz_core::{Fixture, FixtureShape};
+
+use crate::footprint::ModelFootprint2D;
+use crate::{PlanProjection, VectorCanvas};
 
 pub(crate) struct ExportPipe {
     pub(crate) y: f32,

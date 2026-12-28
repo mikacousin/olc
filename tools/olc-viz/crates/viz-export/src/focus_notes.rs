@@ -624,16 +624,19 @@ pub fn render_focus_notes_table_pdf(patch: &Patch, opts: &FocusNotesOptions) -> 
         let grp = r.group_key(opts.group_by);
         let need_group = !grp.is_empty() && grp != current_group;
         let needed_h = if need_group { group_h + row_h } else { row_h };
-        if y + needed_h > bottom_limit && !pages_items.last().unwrap().is_empty() {
+        if y + needed_h > bottom_limit && !pages_items.last().is_some_and(Vec::is_empty) {
             pages_items.push(Vec::new());
             y = table_top + header_h;
         }
+        let cur_page = pages_items
+            .last_mut()
+            .expect("pages_items initialized with 1 page");
         if need_group {
             current_group.clone_from(&grp);
-            pages_items.last_mut().unwrap().push(TableItem::Group(grp));
+            cur_page.push(TableItem::Group(grp));
             y += group_h;
         }
-        pages_items.last_mut().unwrap().push(TableItem::Row(idx));
+        cur_page.push(TableItem::Row(idx));
         y += row_h;
     }
 

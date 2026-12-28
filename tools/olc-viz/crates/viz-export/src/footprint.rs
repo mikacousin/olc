@@ -114,18 +114,20 @@ fn decimate_svg_strokes_for_thumb(
             continue;
         }
         let mut simp: Vec<[f32; 2]> = Vec::with_capacity(poly.points.len().min(32));
-        simp.push(poly.points[0]);
+        let mut prev = poly.points[0];
+        simp.push(prev);
         for &pt in &poly.points[1..poly.points.len() - 1] {
-            let last = *simp.last().unwrap();
-            let dx = pt[0] - last[0];
-            let dy = pt[1] - last[1];
+            let dx = pt[0] - prev[0];
+            let dy = pt[1] - prev[1];
             if dx * dx + dy * dy >= min_step_sq {
                 simp.push(pt);
+                prev = pt;
             }
         }
-        let end_pt = *poly.points.last().unwrap();
-        let last = *simp.last().unwrap();
-        if (end_pt[0] - last[0]).hypot(end_pt[1] - last[1]) >= min_step * 0.25 || simp.len() == 1 {
+        if let Some(&end_pt) = poly.points.last()
+            && ((end_pt[0] - prev[0]).hypot(end_pt[1] - prev[1]) >= min_step * 0.25
+                || simp.len() == 1)
+        {
             simp.push(end_pt);
         }
         if simp.len() < 2 {

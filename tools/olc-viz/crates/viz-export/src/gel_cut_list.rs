@@ -1,6 +1,9 @@
 //! Gel cut list table and dedicated PDF page layout.
 
-use crate::*;
+use viz_core::{Fixture, Patch};
+
+use crate::pdf::PdfPageCanvas;
+use crate::{ExportOptions, FontKind, TextAlign, VectorCanvas};
 
 pub(crate) fn draw_gel_cut_row_compact<C: VectorCanvas>(
     canvas: &mut C,
