@@ -3218,12 +3218,14 @@ pub(super) fn draw_plan_canvas(
     // 8. CAD Rulers (top + left with live cursor tracking)
     draw_plan_rulers(
         &ui.painter_at(outer_rect),
-        outer_rect,
-        rect,
-        camera,
-        proj,
-        patch.stage.user_origin,
-        state.hover_world,
+        &super::chrome::RulerView {
+            outer_rect,
+            canvas_rect: rect,
+            camera,
+            proj,
+            user_origin: patch.stage.user_origin,
+            hover_world: state.hover_world,
+        },
         &pal,
     );
 

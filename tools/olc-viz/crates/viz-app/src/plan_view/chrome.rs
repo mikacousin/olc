@@ -28,16 +28,28 @@ pub fn approx_scale_denominator(ppm: f32) -> u32 {
         .unwrap_or(raw.max(1))
 }
 
+pub(super) struct RulerView<'a> {
+    pub outer_rect: egui::Rect,
+    pub canvas_rect: egui::Rect,
+    pub camera: &'a PlanCamera,
+    pub proj: PlanProjection,
+    pub user_origin: [f32; 2],
+    pub hover_world: Option<[f32; 2]>,
+}
+
 pub(super) fn draw_plan_rulers(
     painter: &egui::Painter,
-    outer_rect: egui::Rect,
-    canvas_rect: egui::Rect,
-    camera: &PlanCamera,
-    proj: PlanProjection,
-    user_origin: [f32; 2],
-    hover_world: Option<[f32; 2]>,
+    view: &RulerView<'_>,
     pal: &PlanPalette,
 ) {
+    let RulerView {
+        outer_rect,
+        canvas_rect,
+        camera,
+        proj,
+        user_origin,
+        hover_world,
+    } = *view;
     let top_rect = egui::Rect::from_min_max(
         egui::pos2(canvas_rect.left(), outer_rect.top()),
         egui::pos2(outer_rect.right(), canvas_rect.top()),

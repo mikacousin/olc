@@ -67,6 +67,12 @@ pub enum UnderlayLoadInfo {
     },
 }
 
+type TextureCacheEntry = ((String, u32, u32), u64, egui::TextureHandle);
+type PendingUnderlayRx = (
+    (String, u32, u32),
+    mpsc::Receiver<Result<LoadedUnderlayPayload, String>>,
+);
+
 /// Multi-underlay GPU texture / vector cache and async loading state.
 ///
 /// Decoded `LoadedDxfPlan` and raster images are shared by file key so extracted
@@ -75,10 +81,10 @@ pub enum UnderlayLoadInfo {
 pub struct UnderlayRuntime {
     pub dxf_files: HashMap<String, Arc<LoadedDxfPlan>>,
     pub raster_files: HashMap<(String, u32, u32), Arc<LoadedUnderlayImage>>,
-    pub textures: HashMap<String, ((String, u32, u32), u64, egui::TextureHandle)>,
+    pub textures: HashMap<String, TextureCacheEntry>,
     pub dxf_meshes: HashMap<String, (u64, Arc<Vec<PlanLineVertex>>)>,
     pub loading_keys: HashSet<(String, u32, u32)>,
-    pub pending_rxs: Vec<((String, u32, u32), mpsc::Receiver<Result<LoadedUnderlayPayload, String>>)>,
+    pub pending_rxs: Vec<PendingUnderlayRx>,
     pub page_counts: HashMap<String, u32>,
     pub errors: HashMap<String, String>,
 }

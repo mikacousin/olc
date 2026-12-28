@@ -1726,7 +1726,7 @@ pub mod zmq {
     pub enum Message {
         Frame {
             universe: u16,
-            frame: DmxFrame,
+            frame: Box<DmxFrame>,
             meta: Meta,
         },
         UniverseDeleted {
@@ -1753,7 +1753,7 @@ pub mod zmq {
         let frame: DmxFrame = data.try_into().ok()?;
         Some(Message::Frame {
             universe,
-            frame,
+            frame: Box::new(frame),
             meta,
         })
     }
@@ -2856,7 +2856,7 @@ pub mod zmq {
                 }) => {
                     state.set_connected(true);
                     state.set_hz(meta.hz);
-                    state.set_universe(universe, frame);
+                    state.set_universe(universe, *frame);
                     if !meta.active_universes.is_empty() || !meta.virtual_universes.is_empty() {
                         let mut keep = meta.active_universes.clone();
                         keep.extend_from_slice(&meta.virtual_universes);

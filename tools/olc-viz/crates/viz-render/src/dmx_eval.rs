@@ -314,10 +314,12 @@ fn splitmix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
+type StrobeDuration = (f32, Option<(f32, f32)>, bool);
+
 fn read_strobe_duration(
     f: &Fixture,
     get_universe: &impl Fn(u16) -> Option<DmxFrame>,
-) -> Option<(f32, Option<(f32, f32)>, bool)> {
+) -> Option<StrobeDuration> {
     let ch = f.channels.iter().find(|c| {
         if c.fine || c.ultra_fine {
             return false;
@@ -996,7 +998,7 @@ fn evaluate_one(
         }
     }
     if engaged_count == 0 {
-        let mut rot0 = resolve_wheel_angle(f, 1, time_sec, dt, tracker.as_deref_mut(), get_universe);
+        let mut rot0 = resolve_wheel_angle(f, 1, time_sec, dt, tracker, get_universe);
         if !f.static_gobo.is_empty() {
             rot0 += f.static_gobo_rotation.to_radians();
         }

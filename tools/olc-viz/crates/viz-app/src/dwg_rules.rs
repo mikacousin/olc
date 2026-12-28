@@ -33,24 +33,13 @@ pub struct DefaultHint {
 }
 
 /// Declarative synonym/family expansion rule for catalog matching.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FamilyRule {
     pub triggers: Vec<String>,
     pub exclude_triggers: Vec<String>,
     pub hints: Vec<(String, i32)>,
     pub default_if_absent: Option<DefaultHint>,
-}
-
-impl Default for FamilyRule {
-    fn default() -> Self {
-        Self {
-            triggers: Vec::new(),
-            exclude_triggers: Vec::new(),
-            hints: Vec::new(),
-            default_if_absent: None,
-        }
-    }
 }
 
 /// Multilingual drapery layer & kind keywords (EN/FR/DE/ES/IT).

@@ -94,13 +94,11 @@ fn push_tri(
 fn push_quad(
     out: &mut Vec<FixtureVertex>,
     m: Mat4,
-    a: [f32; 3],
-    b: [f32; 3],
-    c: [f32; 3],
-    d: [f32; 3],
+    quad: [[f32; 3]; 4],
     color: [f32; 3],
     emissive: f32,
 ) {
+    let [a, b, c, d] = quad;
     push_tri(out, m, a, b, c, color, emissive);
     push_tri(out, m, a, c, d, color, emissive);
 }
@@ -122,12 +120,12 @@ fn push_box(
     let (cx, cy, cz) = (center[0], center[1], center[2]);
     let p = |sx: f32, sy: f32, sz: f32| [cx + sx * hx, cy + sy * hy, cz + sz * hz];
     // +Z, -Z, +X, -X, +Y, -Y
-    push_quad(out, m, p(-1., -1., 1.), p(1., -1., 1.), p(1., 1., 1.), p(-1., 1., 1.), color, emissive);
-    push_quad(out, m, p(-1., 1., -1.), p(1., 1., -1.), p(1., -1., -1.), p(-1., -1., -1.), color, emissive);
-    push_quad(out, m, p(1., -1., -1.), p(1., 1., -1.), p(1., 1., 1.), p(1., -1., 1.), color, emissive);
-    push_quad(out, m, p(-1., 1., -1.), p(-1., -1., -1.), p(-1., -1., 1.), p(-1., 1., 1.), color, emissive);
-    push_quad(out, m, p(1., 1., -1.), p(-1., 1., -1.), p(-1., 1., 1.), p(1., 1., 1.), color, emissive);
-    push_quad(out, m, p(-1., -1., -1.), p(1., -1., -1.), p(1., -1., 1.), p(-1., -1., 1.), color, emissive);
+    push_quad(out, m, [p(-1., -1., 1.), p(1., -1., 1.), p(1., 1., 1.), p(-1., 1., 1.)], color, emissive);
+    push_quad(out, m, [p(-1., 1., -1.), p(1., 1., -1.), p(1., -1., -1.), p(-1., -1., -1.)], color, emissive);
+    push_quad(out, m, [p(1., -1., -1.), p(1., 1., -1.), p(1., 1., 1.), p(1., -1., 1.)], color, emissive);
+    push_quad(out, m, [p(-1., 1., -1.), p(-1., -1., -1.), p(-1., -1., 1.), p(-1., 1., 1.)], color, emissive);
+    push_quad(out, m, [p(1., 1., -1.), p(-1., 1., -1.), p(-1., 1., 1.), p(1., 1., 1.)], color, emissive);
+    push_quad(out, m, [p(-1., -1., -1.), p(1., -1., -1.), p(1., -1., 1.), p(-1., -1., 1.)], color, emissive);
 }
 
 /// Cylinder along local Z axis, from `z0` to `z1` (emissive lens at `z0`).
@@ -155,7 +153,7 @@ fn push_cylinder_z(
         let p01 = [c0 * r1, s0 * r1, z1];
         let p11 = [c1 * r1, s1 * r1, z1];
         // Side wall
-        push_quad(out, m, p00, p01, p11, p10, body_color, 0.0);
+        push_quad(out, m, [p00, p01, p11, p10], body_color, 0.0);
         // Fond (z1)
         push_tri(out, m, [0.0, 0.0, z1], p01, p11, body_color, 0.0);
         // Lentille frontale (z0)
@@ -407,7 +405,7 @@ pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::Lighti
         };
         for i in 0..SIDES {
             let j = (i + 1) % SIDES;
-            push_quad(out, ident, ring(c0, i), ring(c1, i), ring(c1, j), ring(c0, j), body_color, 0.0);
+            push_quad(out, ident, [ring(c0, i), ring(c1, i), ring(c1, j), ring(c0, j)], body_color, 0.0);
         }
         for i in 0..SIDES {
             let j = (i + 1) % SIDES;

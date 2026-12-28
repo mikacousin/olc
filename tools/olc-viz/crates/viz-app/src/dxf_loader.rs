@@ -415,9 +415,11 @@ fn extract_raw_from_document(
             None,
             &identity,
             0,
-            &mut by_layer,
-            &mut skipped_counts,
-            None,
+            &mut EmitTargets {
+                out: &mut by_layer,
+                skipped: &mut skipped_counts,
+                circles: None,
+            },
         );
     }
 
@@ -673,7 +675,7 @@ fn clean_mtext(raw: &str) -> String {
                     chars.next();
                     out.push(' ');
                 }
-                Some(c) if matches!(c, 'f' | 'F' | 'W' | 'H' | 'C' | 'T' | 'Q' | 'A' | 'S' | 'p') => {
+                Some('f' | 'F' | 'W' | 'H' | 'C' | 'T' | 'Q' | 'A' | 'S') => {
                     chars.next();
                     for next_c in chars.by_ref() {
                         if next_c == ';' {
@@ -736,6 +738,11 @@ fn collect_root_insert(
                 [rx, ry]
             };
             let mut local_by_layer: HashMap<String, Vec<Seg2D>> = HashMap::new();
+            let mut local_targets = EmitTargets {
+                out: &mut local_by_layer,
+                skipped,
+                circles: Some(circles),
+            };
             for child in doc.entities_in_block(&ins.block_name) {
                 emit_entity(
                     doc,
@@ -743,9 +750,7 @@ fn collect_root_insert(
                     Some(eff_parent),
                     &child_xform,
                     1,
-                    &mut local_by_layer,
-                    skipped,
-                    Some(circles),
+                    &mut local_targets,
                 );
             }
             let mut block_segs: Vec<Seg2D> = Vec::new();
@@ -1052,19 +1057,26 @@ fn entity_kind_label(ent: &EntityType) -> &'static str {
     }
 }
 
+struct EmitTargets<'a> {
+    out: &'a mut HashMap<String, Vec<Seg2D>>,
+    skipped: &'a mut HashMap<&'static str, usize>,
+    circles: Option<&'a mut Vec<DxfCircle>>,
+}
+
 fn emit_entity(
     doc: &CadDocument,
     ent: &EntityType,
     parent_layer: Option<&str>,
     xform: &dyn Fn([f64; 2]) -> [f64; 2],
     depth: u8,
-    out: &mut HashMap<String, Vec<Seg2D>>,
-    skipped: &mut HashMap<&'static str, usize>,
-    mut circles: Option<&mut Vec<DxfCircle>>,
+    targets: &mut EmitTargets<'_>,
 ) {
     if depth > 6 {
         return;
     }
+    let out = &mut *targets.out;
+    let skipped = &mut *targets.skipped;
+    let mut circles = targets.circles.as_deref_mut();
     match ent {
         EntityType::Line(line) => {
             let layer = resolve_layer(&line.common.layer, parent_layer);
@@ -1257,15 +1269,18 @@ fn emit_entity(
                         xform([rx, ry])
                     };
                     for child in doc.entities_in_block(&ins.block_name) {
+                        let mut child_targets = EmitTargets {
+                            out,
+                            skipped,
+                            circles: circles.as_deref_mut(),
+                        };
                         emit_entity(
                             doc,
                             child,
                             Some(eff_parent),
                             &child_xform,
                             depth + 1,
-                            out,
-                            skipped,
-                            circles.as_deref_mut(),
+                            &mut child_targets,
                         );
                     }
                 }

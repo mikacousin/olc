@@ -713,7 +713,7 @@ impl VizApp {
                             self.clear_object_selection();
                             self.selected_scene_object_uid = Some(suid);
                         }
-                        for updated in toggle_vis.into_iter().chain(toggle_lock.into_iter()) {
+                        for updated in toggle_vis.into_iter().chain(toggle_lock) {
                             self.source.apply_scene_object_local(updated.clone());
                             self.source.send_command(VizCommand::UpdateSceneObject {
                                 uid: updated.uid,

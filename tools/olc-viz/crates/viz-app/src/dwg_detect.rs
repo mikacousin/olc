@@ -327,7 +327,7 @@ pub fn extract_fixture_meta(ins: &DxfBlockInstance) -> FixtureMeta {
 
     let is_floor_attr = get_any(&aliases.floor_keys).is_some_and(|v| {
         let low = fold_unicode_lower(&v);
-        aliases.floor_values.iter().any(|fv| low == *fv)
+        aliases.floor_values.contains(&low)
     });
     let is_floor_layer = fold_unicode_lower(&ins.layer)
         .split(['_', '-', ' ', '/', '.'])
@@ -395,15 +395,17 @@ fn enrich_meta_from_nearby_texts(
             continue;
         }
         for tok in txt.text.split_whitespace() {
-            if meta.circuit.is_none() && looks_like_circuit_token(tok) {
-                if best_circ.as_ref().is_none_or(|(bd, _)| d2 < *bd) {
-                    best_circ = Some((d2, tok.to_string()));
-                }
+            if meta.circuit.is_none()
+                && looks_like_circuit_token(tok)
+                && best_circ.as_ref().is_none_or(|(bd, _)| d2 < *bd)
+            {
+                best_circ = Some((d2, tok.to_string()));
             }
-            if meta.gel.is_none() && looks_like_gel_token(tok) {
-                if best_gel.as_ref().is_none_or(|(bd, _)| d2 < *bd) {
-                    best_gel = Some((d2, tok.to_string()));
-                }
+            if meta.gel.is_none()
+                && looks_like_gel_token(tok)
+                && best_gel.as_ref().is_none_or(|(bd, _)| d2 < *bd)
+            {
+                best_gel = Some((d2, tok.to_string()));
             }
         }
     }
@@ -600,45 +602,44 @@ fn geometric_catalog_fallback(
     None
 }
 
+/// Query describing a discovered DWG fixture for catalog matching.
+pub struct CatalogMatchQuery<'a> {
+    pub display_name: &'a str,
+    pub block_name: &'a str,
+    pub layer: &'a str,
+    pub sample_attrs: &'a [(String, String)],
+    pub shape: Option<&'a ShapeSignature>,
+    pub size_rank: Option<SizeClusterRank>,
+}
+
 /// Match a discovered DWG fixture against `patch.catalog` using:
 /// 1. Persistent `UserCatalogMappings` (name or geometric signature),
 /// 2. Multilingual `DwgRules` + weighted text/attribute tokens,
 /// 3. Prudent geometric fallback (`ShapeSignature`).
 #[cfg(test)]
 pub fn best_catalog_match_with_mappings(
-    display_name: &str,
-    block_name: &str,
-    layer: &str,
-    sample_attrs: &[(String, String)],
-    shape: Option<&ShapeSignature>,
-    size_rank: Option<SizeClusterRank>,
+    query: &CatalogMatchQuery<'_>,
     mappings: Option<&UserCatalogMappings>,
     catalog: &[CatalogEntry],
 ) -> (usize, MatchConfidence) {
-    let (idx, conf, _) = best_catalog_match_with_offset(
+    let (idx, conf, _) = best_catalog_match_with_offset(query, mappings, catalog);
+    (idx, conf)
+}
+
+/// Match a discovered DWG fixture against `patch.catalog`, also returning any saved `yaw_offset_deg`.
+pub fn best_catalog_match_with_offset(
+    query: &CatalogMatchQuery<'_>,
+    mappings: Option<&UserCatalogMappings>,
+    catalog: &[CatalogEntry],
+) -> (usize, MatchConfidence, f32) {
+    let CatalogMatchQuery {
         display_name,
         block_name,
         layer,
         sample_attrs,
         shape,
         size_rank,
-        mappings,
-        catalog,
-    );
-    (idx, conf)
-}
-
-/// Match a discovered DWG fixture against `patch.catalog`, also returning any saved `yaw_offset_deg`.
-pub fn best_catalog_match_with_offset(
-    display_name: &str,
-    block_name: &str,
-    layer: &str,
-    sample_attrs: &[(String, String)],
-    shape: Option<&ShapeSignature>,
-    size_rank: Option<SizeClusterRank>,
-    mappings: Option<&UserCatalogMappings>,
-    catalog: &[CatalogEntry],
-) -> (usize, MatchConfidence, f32) {
+    } = *query;
     if catalog.is_empty() {
         return (0, MatchConfidence::Fallback, 0.0);
     }
@@ -852,12 +853,14 @@ pub fn best_catalog_match(
     catalog: &[CatalogEntry],
 ) -> (usize, bool) {
     let (idx, conf) = best_catalog_match_with_mappings(
-        display_name,
-        block_name,
-        layer,
-        sample_attrs,
-        None,
-        None,
+        &CatalogMatchQuery {
+            display_name,
+            block_name,
+            layer,
+            sample_attrs,
+            shape: None,
+            size_rank: None,
+        },
         None,
         catalog,
     );
@@ -910,12 +913,14 @@ pub fn rematch_groups_with_mappings(
             None
         };
         let (idx, conf, saved_yaw_off) = best_catalog_match_with_offset(
-            &grp.display_name,
-            &grp.block_name,
-            &grp.layer,
-            &grp.sample_attrs,
-            Some(&shape),
-            size_rank,
+            &CatalogMatchQuery {
+                display_name: &grp.display_name,
+                block_name: &grp.block_name,
+                layer: &grp.layer,
+                sample_attrs: &grp.sample_attrs,
+                shape: Some(&shape),
+                size_rank,
+            },
             Some(mappings),
             catalog,
         );
@@ -1226,10 +1231,13 @@ fn extract_section_tilt(ins: &DxfBlockInstance, ul: &PlanUnderlay) -> Option<f32
     }
 }
 
+type SectionPipesResult = (Vec<(f32, f32)>, Vec<(f32, f32, f32)>);
+type AllSectionPipes = (Vec<(f32, f32)>, Vec<(f32, f32)>, Vec<(f32, f32, f32)>);
+
 fn collect_section_pipes_for_underlay(
     ul: &PlanUnderlay,
     dxf: &LoadedDxfPlan,
-) -> (Vec<(f32, f32)>, Vec<(f32, f32, f32)>) {
+) -> SectionPipesResult {
     let mut pts = Vec::new();
     let mut front_bars = Vec::new();
     if !matches!(ul.plane, UnderlayPlane::Side | UnderlayPlane::Front) {
@@ -1322,10 +1330,7 @@ fn collect_section_pipes_for_underlay(
     (pts, front_bars)
 }
 
-fn collect_section_pipe_heights(
-    patch: &Patch,
-    rt: &UnderlayRuntime,
-) -> (Vec<(f32, f32)>, Vec<(f32, f32)>, Vec<(f32, f32, f32)>) {
+fn collect_section_pipe_heights(patch: &Patch, rt: &UnderlayRuntime) -> AllSectionPipes {
     let mut side_yz = Vec::new();
     let mut front_xz = Vec::new();
     let mut front_bars = Vec::new();
@@ -1727,12 +1732,14 @@ fn reconstruct_3d_with_sections(
                 max_major_m,
             };
             let (catalog_idx, match_confidence, saved_yaw_offset) = best_catalog_match_with_offset(
-                &first_top.display_name,
-                &first_top.block_name,
-                &first_top.layer,
-                &first_top.sample_attrs,
-                Some(&shape),
-                Some(rank),
+                &CatalogMatchQuery {
+                    display_name: &first_top.display_name,
+                    block_name: &first_top.block_name,
+                    layer: &first_top.layer,
+                    sample_attrs: &first_top.sample_attrs,
+                    shape: Some(&shape),
+                    size_rank: Some(rank),
+                },
                 Some(&user_mappings),
                 catalog,
             );
@@ -2128,14 +2135,10 @@ pub fn discover_draperies_from_top_dxf(
                 continue;
             };
             let wavy = (total_len / chord.max(0.01)) > 1.15;
-            let pleated = if matches!(
+            let pleated = !matches!(
                 kind,
                 viz_core::DraperyKind::Cyc | viz_core::DraperyKind::Scrim
-            ) {
-                wavy
-            } else {
-                wavy || true
-            };
+            ) || wavy;
             push_drapery(kind, p1, p2, pleated);
         }
     }
@@ -2687,17 +2690,18 @@ mod tests {
 
     #[test]
     fn shape_by_example_finds_rotated_exploded_symbols() {
-        let mut segs = Vec::new();
-        // Symbol 1 centered at (0, 0)
-        segs.push(([-0.2, -0.1], [0.2, -0.1]));
-        segs.push(([0.2, -0.1], [0.2, 0.1]));
-        segs.push(([0.2, 0.1], [-0.2, 0.1]));
-        segs.push(([-0.2, 0.1], [-0.2, -0.1]));
-        // Symbol 2 rotated 90° centered at (5, 2)
-        segs.push(([4.9, 1.8], [5.1, 1.8]));
-        segs.push(([5.1, 1.8], [5.1, 2.2]));
-        segs.push(([5.1, 2.2], [4.9, 2.2]));
-        segs.push(([4.9, 2.2], [4.9, 1.8]));
+        let segs = vec![
+            // Symbol 1 centered at (0, 0)
+            ([-0.2, -0.1], [0.2, -0.1]),
+            ([0.2, -0.1], [0.2, 0.1]),
+            ([0.2, 0.1], [-0.2, 0.1]),
+            ([-0.2, 0.1], [-0.2, -0.1]),
+            // Symbol 2 rotated 90° centered at (5, 2)
+            ([4.9, 1.8], [5.1, 1.8]),
+            ([5.1, 1.8], [5.1, 2.2]),
+            ([5.1, 2.2], [4.9, 2.2]),
+            ([4.9, 2.2], [4.9, 1.8]),
+        ];
 
         let layers = vec![DxfLayerGroup {
             name: "LX".into(),
@@ -2882,12 +2886,14 @@ mod tests {
         let mut maps = UserCatalogMappings::default();
         maps.record_name("DEC613", "Generic", "Profile 714SX");
         let (idx_ovr, conf_ovr) = best_catalog_match_with_mappings(
-            "DEC613",
-            "DEC613",
-            "0",
-            &[],
-            None,
-            None,
+            &CatalogMatchQuery {
+                display_name: "DEC613",
+                block_name: "DEC613",
+                layer: "0",
+                sample_attrs: &[],
+                shape: None,
+                size_rank: None,
+            },
             Some(&maps),
             &cat,
         );
@@ -2900,12 +2906,14 @@ mod tests {
         );
         maps.record_shape(anon_sig.clone(), "Ayrton", "Diablo");
         let (idx_anon, conf_anon) = best_catalog_match_with_mappings(
-            "*U42",
-            "*U42",
-            "0",
-            &[],
-            Some(&anon_sig),
-            None,
+            &CatalogMatchQuery {
+                display_name: "*U42",
+                block_name: "*U42",
+                layer: "0",
+                sample_attrs: &[],
+                shape: Some(&anon_sig),
+                size_rank: None,
+            },
             Some(&maps),
             &cat,
         );
@@ -2918,12 +2926,14 @@ mod tests {
             &[([-0.5, -0.06], [0.5, -0.06]), ([0.5, -0.06], [0.5, 0.06]), ([0.5, 0.06], [-0.5, 0.06])],
         );
         let (idx_bar, conf_bar) = best_catalog_match_with_mappings(
-            "SYM_99",
-            "SYM_99",
-            "0",
-            &[],
-            Some(&bar_sig),
-            None,
+            &CatalogMatchQuery {
+                display_name: "SYM_99",
+                block_name: "SYM_99",
+                layer: "0",
+                sample_attrs: &[],
+                shape: Some(&bar_sig),
+                size_rank: None,
+            },
             None,
             &cat,
         );
@@ -2935,12 +2945,14 @@ mod tests {
             &[([-0.14, -0.32], [0.14, -0.32]), ([0.14, -0.32], [0.14, 0.32]), ([0.14, 0.32], [-0.14, 0.32])],
         );
         let (idx_prof, conf_prof) = best_catalog_match_with_mappings(
-            "SYM_88",
-            "SYM_88",
-            "0",
-            &[],
-            Some(&prof_sig),
-            None,
+            &CatalogMatchQuery {
+                display_name: "SYM_88",
+                block_name: "SYM_88",
+                layer: "0",
+                sample_attrs: &[],
+                shape: Some(&prof_sig),
+                size_rank: None,
+            },
             None,
             &cat,
         );
@@ -2952,12 +2964,14 @@ mod tests {
             &[([-0.2, -0.2], [0.2, -0.2]), ([0.2, -0.2], [0.2, 0.2]), ([0.2, 0.2], [-0.2, 0.2])],
         );
         let (idx_sq, conf_sq) = best_catalog_match_with_mappings(
-            "SYM_77",
-            "SYM_77",
-            "0",
-            &[],
-            Some(&sq_sig),
-            None,
+            &CatalogMatchQuery {
+                display_name: "SYM_77",
+                block_name: "SYM_77",
+                layer: "0",
+                sample_attrs: &[],
+                shape: Some(&sq_sig),
+                size_rank: None,
+            },
             None,
             &cat,
         );
@@ -2978,12 +2992,14 @@ mod tests {
         let mut maps = UserCatalogMappings::default();
         maps.record_name("PAR64", "Generic", "PAR 64 CP60 (VNSP)");
         let (idx_p, conf_p) = best_catalog_match_with_mappings(
-            "PAR 64",
-            "PAR_64",
-            "0",
-            &[],
-            None,
-            None,
+            &CatalogMatchQuery {
+                display_name: "PAR 64",
+                block_name: "PAR_64",
+                layer: "0",
+                sample_attrs: &[],
+                shape: None,
+                size_rank: None,
+            },
             Some(&maps),
             &cat,
         );
@@ -3067,12 +3083,14 @@ mod tests {
         // 5. Explicit text wins over small size: "PAR64" drawn at 0.18x0.14 m stays PAR 64
         let small_par64 = ShapeSignature::from_group([0.18, 0.14], &[]);
         let (idx_explicit, _) = best_catalog_match_with_mappings(
-            "PAR64",
-            "PAR64",
-            "LX",
-            &[],
-            Some(&small_par64),
-            None,
+            &CatalogMatchQuery {
+                display_name: "PAR64",
+                block_name: "PAR64",
+                layer: "LX",
+                sample_attrs: &[],
+                shape: Some(&small_par64),
+                size_rank: None,
+            },
             None,
             &cat,
         );
@@ -3086,12 +3104,14 @@ mod tests {
 
         let match_full = |disp: &str, blk: &str| {
             let (idx, conf) = best_catalog_match_with_mappings(
-                disp,
-                blk,
-                "LX",
-                &[],
-                None,
-                None,
+                &CatalogMatchQuery {
+                    display_name: disp,
+                    block_name: blk,
+                    layer: "LX",
+                    sample_attrs: &[],
+                    shape: None,
+                    size_rank: None,
+                },
                 None,
                 &cat,
             );
@@ -3459,8 +3479,10 @@ mod tests {
             visible: true,
             ..Default::default()
         };
-        let mut patch = Patch::default();
-        patch.underlays = vec![top_ul, sec_ul.clone()];
+        let patch = Patch {
+            underlays: vec![top_ul, sec_ul.clone()],
+            ..Default::default()
+        };
 
         let rep = analyze_section_alignment(&patch, &rt, &sec_ul, 0.40, false);
         assert_eq!(rep.total_top, 3);

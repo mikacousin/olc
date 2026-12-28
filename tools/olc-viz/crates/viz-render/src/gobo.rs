@@ -111,7 +111,7 @@ pub fn generate_builtin_layer(index: u32) -> Vec<u8> {
                     // Radial spokes
                     let ang = y.atan2(x);
                     let sector = (ang * 8.0 / std::f32::consts::TAU).fract().abs();
-                    if r > 0.15 && (sector < 0.28 || sector > 0.72) {
+                    if r > 0.15 && !(0.28..=0.72).contains(&sector) {
                         1.0
                     } else {
                         0.0

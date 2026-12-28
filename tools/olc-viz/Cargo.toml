@@ -15,6 +15,12 @@ version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
 [workspace.dependencies]
 olc-i18n = { path = "crates/olc-i18n" }
 viz-core = { path = "crates/viz-core" }

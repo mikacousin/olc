@@ -119,8 +119,8 @@ impl VizApp {
                 placed: None,
                 commit: true,
             })
-        } else if let Some(uid) = f.plot_uid() {
-            Some(VizCommand::PlotUpdate {
+        } else {
+            f.plot_uid().map(|uid| VizCommand::PlotUpdate {
                 uid: uid.to_string(),
                 position: None,
                 focus_point: focus_pos,
@@ -144,8 +144,6 @@ impl VizApp {
                 accessories: None,
                 commit: true,
             })
-        } else {
-            None
         }
     }
 
@@ -219,8 +217,8 @@ impl VizApp {
                 placed: None,
                 commit,
             })
-        } else if let Some(uid) = f.plot_uid() {
-            Some(VizCommand::PlotUpdate {
+        } else {
+            f.plot_uid().map(|uid| VizCommand::PlotUpdate {
                 uid: uid.to_string(),
                 position,
                 focus_point,
@@ -244,8 +242,6 @@ impl VizApp {
                 accessories: None,
                 commit,
             })
-        } else {
-            None
         }
     }
 
@@ -575,8 +571,8 @@ impl VizApp {
                 placed: None,
                 commit: true,
             })
-        } else if let Some(uid) = f.plot_uid() {
-            Some(VizCommand::PlotUpdate {
+        } else {
+            f.plot_uid().map(|uid| VizCommand::PlotUpdate {
                 uid: uid.to_string(),
                 position: None,
                 focus_point: None,
@@ -600,8 +596,6 @@ impl VizApp {
                 accessories: None,
                 commit: true,
             })
-        } else {
-            None
         }
     }
 
@@ -640,8 +634,8 @@ impl VizApp {
                 placed: None,
                 commit: true,
             })
-        } else if let Some(uid) = f.plot_uid() {
-            Some(VizCommand::PlotUpdate {
+        } else {
+            f.plot_uid().map(|uid| VizCommand::PlotUpdate {
                 uid: uid.to_string(),
                 position: None,
                 focus_point: None,
@@ -665,8 +659,6 @@ impl VizApp {
                 accessories: None,
                 commit: true,
             })
-        } else {
-            None
         }
     }
 

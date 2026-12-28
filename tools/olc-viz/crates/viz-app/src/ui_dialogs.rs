@@ -688,7 +688,7 @@ impl VizApp {
                                     }
                                     ui.horizontal(|ui| {
                                         let mut next_plane = sul.plane;
-                                        if ui
+                                        let clicked_plane = ui
                                             .selectable_value(
                                                 &mut next_plane,
                                                 viz_core::UnderlayPlane::Side,
@@ -701,27 +701,25 @@ impl VizApp {
                                                     viz_core::UnderlayPlane::Front,
                                                     "Front (X/Z)",
                                                 )
-                                                .clicked()
-                                        {
-                                            if next_plane != sul.plane {
-                                                let mut updated = sul.clone();
-                                                updated.plane = next_plane;
-                                                self.plan_settings.projection = match next_plane {
-                                                    viz_core::UnderlayPlane::Top => {
-                                                        PlanProjection::Top
-                                                    }
-                                                    viz_core::UnderlayPlane::Front => {
-                                                        PlanProjection::Front
-                                                    }
-                                                    viz_core::UnderlayPlane::Side => {
-                                                        PlanProjection::Side
-                                                    }
-                                                };
-                                                self.selected_underlay_uid =
-                                                    Some(updated.uid.clone());
-                                                self.upsert_underlay(updated);
-                                                dlg.section_alignment_key = None;
-                                            }
+                                                .clicked();
+                                        if clicked_plane && next_plane != sul.plane {
+                                            let mut updated = sul.clone();
+                                            updated.plane = next_plane;
+                                            self.plan_settings.projection = match next_plane {
+                                                viz_core::UnderlayPlane::Top => {
+                                                    PlanProjection::Top
+                                                }
+                                                viz_core::UnderlayPlane::Front => {
+                                                    PlanProjection::Front
+                                                }
+                                                viz_core::UnderlayPlane::Side => {
+                                                    PlanProjection::Side
+                                                }
+                                            };
+                                            self.selected_underlay_uid =
+                                                Some(updated.uid.clone());
+                                            self.upsert_underlay(updated);
+                                            dlg.section_alignment_key = None;
                                         }
                                         let mut flip = sul.flip_x;
                                         if ui.checkbox(&mut flip, crate::tr("Flip X")).changed() {

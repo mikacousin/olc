@@ -1542,9 +1542,10 @@ mod tests {
     use viz_core::{FixtureType, FocusPoint, Orientation, PlanLayer, Stage, Vec3};
 
     fn sample_patch_for_focus_notes() -> Patch {
-        let mut shutters = Shutters::default();
-        shutters.blades = [[0.25, 5.0], [0.0, 0.0], [0.15, -3.0], [0.0, 0.0]];
-        shutters.rotation = 10.0;
+        let shutters = Shutters {
+            blades: [[0.25, 5.0], [0.0, 0.0], [0.15, -3.0], [0.0, 0.0]],
+            rotation: 10.0,
+        };
 
         Patch {
             version: 1,
@@ -1679,8 +1680,10 @@ mod tests {
         assert!((r0.beam_diam_m - 2.66).abs() < 0.05);
 
         // Filtering out plot-only fixtures
-        let mut opts_no_plot = FocusNotesOptions::default();
-        opts_no_plot.include_plot_only = false;
+        let opts_no_plot = FocusNotesOptions {
+            include_plot_only: false,
+            ..Default::default()
+        };
         let rows2 = collect_focus_notes(&patch, &opts_no_plot);
         assert_eq!(rows2.len(), 1);
     }
@@ -1706,9 +1709,11 @@ mod tests {
             patch.fixtures.push(f);
         }
 
-        let mut opts = FocusNotesOptions::default();
-        opts.title = "Hamlet Act I".into();
-        opts.group_by = FocusNotesGroupBy::Pipe;
+        let opts = FocusNotesOptions {
+            title: "Hamlet Act I".into(),
+            group_by: FocusNotesGroupBy::Pipe,
+            ..Default::default()
+        };
 
         let table_pdf = render_focus_notes_table_pdf(&patch, &opts);
         assert!(table_pdf.starts_with(b"%PDF-1.4\n"));

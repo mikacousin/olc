@@ -155,19 +155,20 @@ pub fn mat4_invert(m: Mat4) -> Option<Mat4> {
         for v in &mut a[i] {
             *v /= div;
         }
-        for r in 0..4 {
+        let pivot_row = a[i];
+        for (r, row) in a.iter_mut().enumerate() {
             if r != i {
-                let factor = a[r][i];
-                for c in 0..8 {
-                    a[r][c] -= factor * a[i][c];
+                let factor = row[i];
+                for (dst, &src) in row.iter_mut().zip(pivot_row.iter()) {
+                    *dst -= factor * src;
                 }
             }
         }
     }
     let mut out = [[0.0f32; 4]; 4];
-    for c in 0..4 {
-        for r in 0..4 {
-            out[c][r] = a[r][4 + c] as f32;
+    for (c, out_col) in out.iter_mut().enumerate() {
+        for (r, out_cell) in out_col.iter_mut().enumerate() {
+            *out_cell = a[r][4 + c] as f32;
         }
     }
     Some(out)
@@ -322,10 +323,10 @@ mod tests {
         );
         let inv = mat4_invert(vp).expect("inversible");
         let id = mat4_mul(vp, inv);
-        for c in 0..4 {
-            for r in 0..4 {
+        for (c, col) in id.iter().enumerate() {
+            for (r, &val) in col.iter().enumerate() {
                 let expected = if c == r { 1.0 } else { 0.0 };
-                assert!((id[c][r] - expected).abs() < 1e-4);
+                assert!((val - expected).abs() < 1e-4);
             }
         }
     }
