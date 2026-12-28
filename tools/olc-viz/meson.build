@@ -16,6 +16,8 @@ if cargo.found() and not viz_opt.disabled()
 
   # Delegate full Rust dependency tracking (all crates, Cargo.lock, and
   # include_str! assets such as gels_data.json) to Cargo itself.
+  # Skip re-running Cargo when invoked as root via `sudo ninja install` if the
+  # binary is already built, avoiding root-owned target/ files and double builds.
   custom_target(
     'olc-viz',
     output: 'olc-viz',
@@ -27,7 +29,7 @@ if cargo.found() and not viz_opt.disabled()
     command: [
       'sh',
       '-c',
-      'cargo build --manifest-path "$1" --target-dir "$2" -p viz-app $3 && (cmp -s "$2/$4/olc-viz" "$5" || cp "$2/$4/olc-viz" "$5")',
+      'if [ "$(id -u)" = "0" ] && [ -f "$5" ]; then exit 0; fi; cargo build --manifest-path "$1" --target-dir "$2" -p viz-app $3 && (cmp -s "$2/$4/olc-viz" "$5" || cp "$2/$4/olc-viz" "$5")',
       '_',
       meson.current_source_dir() / 'Cargo.toml',
       meson.current_build_dir() / 'target',

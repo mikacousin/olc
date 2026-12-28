@@ -59,7 +59,7 @@ ninja -C build-opt
 # Full optimized release build & install
 meson setup build-release -Dviz=auto -Dbuildtype=release
 ninja -C build-release             # build as a regular user (~/.cargo cache)
-sudo ninja -C build-release install
+sudo meson install -C build-release --no-rebuild
 ```
 
 > **Tip (Linux faster linking):** Install `mold` and configure `~/.cargo/config.toml` to speed up incremental Rust links by 3–5×:
