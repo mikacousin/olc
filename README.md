@@ -87,7 +87,7 @@ Any help creating packages for other distributions is welcome.
 - **GDTF fixture import**: `pygdtf` (`pip install pygdtf`)
 - **Enhanced OSC / OSCQuery mDNS discovery**: `zeroconf` (pure-Python mDNS responder fallback is built in)
 - **`sacn-monitor` GUI utility**: GTK4 + libadwaita (`gtk4`, `libadwaita`)
-- **`olc-viz` 3D visualizer & 2D CAD**: Rust toolchain (`cargo`, `rustc`) — controlled by Meson `-Dviz=auto` (`enabled` / `disabled`)
+- **`olc-viz` 3D visualizer & 2D CAD**: Rust toolchain (`cargo`, `rustc >= 1.85`) — controlled by Meson `-Dviz=auto` (`enabled` / `disabled`)
 
 #### Ubuntu / Debian
 

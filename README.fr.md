@@ -87,7 +87,7 @@ Toute aide pour créer des paquets pour différentes distributions est bienvenue
 - **Import de projecteurs GDTF** : `pygdtf` (`pip install pygdtf`)
 - **Découverte mDNS OSC / OSCQuery étendue** : `zeroconf` (un répondeur mDNS natif pur Python est intégré en repli)
 - **Utilitaire graphique `sacn-monitor`** : GTK4 + libadwaita (`gtk4`, `libadwaita`)
-- **Visualiseur 3D & Plan 2D `olc-viz`** : chaîne Rust (`cargo`, `rustc`) — contrôlée par l'option Meson `-Dviz=auto` (`enabled` / `disabled`)
+- **Visualiseur 3D & Plan 2D `olc-viz`** : chaîne Rust (`cargo`, `rustc >= 1.85`) — contrôlée par l'option Meson `-Dviz=auto` (`enabled` / `disabled`)
 
 #### Ubuntu / Debian
 

@@ -2787,8 +2787,8 @@ pub mod zmq {
                     let now = Instant::now();
                     let due_key = gdtf_retries
                         .iter()
-                        .filter(|(_, &(_, due))| due <= now)
-                        .min_by_key(|(_, &(_, due))| due)
+                        .filter(|(_, (_, due))| *due <= now)
+                        .min_by_key(|(_, (_, due))| *due)
                         .map(|(k, _)| k.clone());
                     if let Some((gdtf_id, quality)) = due_key {
                         if state.has_or_failed_fixture_model(&gdtf_id, quality) {
