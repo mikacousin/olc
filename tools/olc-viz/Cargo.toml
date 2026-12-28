@@ -21,6 +21,9 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+map_unwrap_or = "warn"
+assigning_clones = "warn"
+if_not_else = "warn"
 
 [workspace.dependencies]
 olc-i18n = { path = "crates/olc-i18n" }

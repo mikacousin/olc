@@ -1,7 +1,7 @@
 //! 2D scenery wireframe projection and stage deck rendering.
 
-use super::PlanRenderCtx;
 use super::super::*;
+use super::PlanRenderCtx;
 
 pub(super) fn draw_scenery_and_decks(
     ctx: &PlanRenderCtx<'_>,
@@ -56,14 +56,51 @@ pub(super) fn draw_scenery_and_decks(
         snap_plan_object,
     } = *ctx;
     let _ = (
-        painter, rect, camera, settings, patch, pal, proj, proj_str, p_idx, proj_slot_offset,
-        resolved, scenery, scene_assets, fixture_models, model_quality, selected_pipe,
-        selected_drapery, selected_focus_point, selected_annotation, selected_scene_object,
-        selected_underlay_uid, underlay_draws, dwg_preview, dwg_pipes_preview,
-        dwg_draperies_preview, dwg_section_overlay, selected_fixtures, alt_held, shift_held,
-        canvas_hovered, canvas_hover_pos, layer_order, underlay_st, stage_st, scenery_st,
-        rigging_st, ann_st, snappable_pipes, detected_pipes, preview_fix, get_layer_state,
-        resolve_point, sym_size, hover_pos, snap_plan_object,
+        painter,
+        rect,
+        camera,
+        settings,
+        patch,
+        pal,
+        proj,
+        proj_str,
+        p_idx,
+        proj_slot_offset,
+        resolved,
+        scenery,
+        scene_assets,
+        fixture_models,
+        model_quality,
+        selected_pipe,
+        selected_drapery,
+        selected_focus_point,
+        selected_annotation,
+        selected_scene_object,
+        selected_underlay_uid,
+        underlay_draws,
+        dwg_preview,
+        dwg_pipes_preview,
+        dwg_draperies_preview,
+        dwg_section_overlay,
+        selected_fixtures,
+        alt_held,
+        shift_held,
+        canvas_hovered,
+        canvas_hover_pos,
+        layer_order,
+        underlay_st,
+        stage_st,
+        scenery_st,
+        rigging_st,
+        ann_st,
+        snappable_pipes,
+        detected_pipes,
+        preview_fix,
+        get_layer_state,
+        resolve_point,
+        sym_size,
+        hover_pos,
+        snap_plan_object,
     );
     // 2. Scenery 2D wireframe projection (decoupled 3D edge cache + async worker for >60k tris)
     if settings.show_scenery && scenery_st.visible && !scenery.is_empty() {
@@ -229,7 +266,12 @@ pub(super) fn draw_scenery_and_decks(
                 let r = egui::Rect::from_min_max(smin, smax);
                 let cyan = egui::Color32::from_rgb(70, 175, 245);
                 painter.rect_filled(r, 2.0, cyan.gamma_multiply(0.10));
-                painter.rect_stroke(r, 2.0, egui::Stroke::new(2.0, cyan), egui::StrokeKind::Middle);
+                painter.rect_stroke(
+                    r,
+                    2.0,
+                    egui::Stroke::new(2.0, cyan),
+                    egui::StrokeKind::Middle,
+                );
                 if !obj.name.is_empty() {
                     painter.text(
                         egui::pos2(r.center().x, r.top() - 4.0),
@@ -242,7 +284,6 @@ pub(super) fn draw_scenery_and_decks(
             }
         }
     }
-
 }
 
 fn deck_world_xy(pos: [f32; 3], yaw_deg: f32, lx: f32, ly: f32) -> [f32; 2] {
@@ -361,7 +402,11 @@ fn draw_stage_decks_2d(
             } else {
                 fill_col
             };
-            painter.add(egui::Shape::convex_polygon(c_scr.clone(), prim_fill, stroke));
+            painter.add(egui::Shape::convex_polygon(
+                c_scr.clone(),
+                prim_fill,
+                stroke,
+            ));
 
             match obj.primitive.as_str() {
                 "stage_deck" => {
@@ -398,10 +443,8 @@ fn draw_stage_decks_2d(
                     }
 
                     if camera.pixels_per_meter >= 16.0 {
-                        let center = camera.world_to_screen(
-                            [obj.position[0], obj.position[1]],
-                            rect,
-                        );
+                        let center =
+                            camera.world_to_screen([obj.position[0], obj.position[1]], rect);
                         let lbl = format!("{w:.1}×{d:.1}m\nH=+{:.2}m", obj.position[2] + h);
                         painter.text(
                             center,
@@ -421,15 +464,25 @@ fn draw_stage_decks_2d(
                     let tread_stroke = egui::Stroke::new(1.0, base_col.gamma_multiply(0.70));
                     for s in 1..n_steps {
                         let ly = -hy + d * (s as f32 / n_steps as f32);
-                        let a = camera.world_to_screen(deck_world_xy(obj.position, yaw, -hx, ly), rect);
-                        let b = camera.world_to_screen(deck_world_xy(obj.position, yaw, hx, ly), rect);
+                        let a =
+                            camera.world_to_screen(deck_world_xy(obj.position, yaw, -hx, ly), rect);
+                        let b =
+                            camera.world_to_screen(deck_world_xy(obj.position, yaw, hx, ly), rect);
                         painter.line_segment([a, b], tread_stroke);
                     }
                     // Upward arrow from -hy to +hy
-                    let p_lo = camera.world_to_screen(deck_world_xy(obj.position, yaw, 0.0, -hy * 0.65), rect);
-                    let p_hi = camera.world_to_screen(deck_world_xy(obj.position, yaw, 0.0, hy * 0.65), rect);
-                    let p_al = camera.world_to_screen(deck_world_xy(obj.position, yaw, -hx * 0.22, hy * 0.38), rect);
-                    let p_ar = camera.world_to_screen(deck_world_xy(obj.position, yaw, hx * 0.22, hy * 0.38), rect);
+                    let p_lo = camera
+                        .world_to_screen(deck_world_xy(obj.position, yaw, 0.0, -hy * 0.65), rect);
+                    let p_hi = camera
+                        .world_to_screen(deck_world_xy(obj.position, yaw, 0.0, hy * 0.65), rect);
+                    let p_al = camera.world_to_screen(
+                        deck_world_xy(obj.position, yaw, -hx * 0.22, hy * 0.38),
+                        rect,
+                    );
+                    let p_ar = camera.world_to_screen(
+                        deck_world_xy(obj.position, yaw, hx * 0.22, hy * 0.38),
+                        rect,
+                    );
                     let arr_stroke = egui::Stroke::new(1.4, base_col);
                     painter.line_segment([p_lo, p_hi], arr_stroke);
                     painter.line_segment([p_hi, p_al], arr_stroke);
@@ -444,7 +497,8 @@ fn draw_stage_decks_2d(
                         painter.line_segment([c_scr[1], c_scr[2]], rail_stroke);
                     }
                     if camera.pixels_per_meter >= 18.0 {
-                        let center = camera.world_to_screen([obj.position[0], obj.position[1]], rect);
+                        let center =
+                            camera.world_to_screen([obj.position[0], obj.position[1]], rect);
                         painter.text(
                             center + egui::vec2(0.0, 12.0),
                             egui::Align2::CENTER_TOP,
@@ -455,10 +509,18 @@ fn draw_stage_decks_2d(
                     }
                 }
                 "ramp" => {
-                    let p_lo = camera.world_to_screen(deck_world_xy(obj.position, yaw, 0.0, -hy * 0.65), rect);
-                    let p_hi = camera.world_to_screen(deck_world_xy(obj.position, yaw, 0.0, hy * 0.65), rect);
-                    let p_al = camera.world_to_screen(deck_world_xy(obj.position, yaw, -hx * 0.22, hy * 0.38), rect);
-                    let p_ar = camera.world_to_screen(deck_world_xy(obj.position, yaw, hx * 0.22, hy * 0.38), rect);
+                    let p_lo = camera
+                        .world_to_screen(deck_world_xy(obj.position, yaw, 0.0, -hy * 0.65), rect);
+                    let p_hi = camera
+                        .world_to_screen(deck_world_xy(obj.position, yaw, 0.0, hy * 0.65), rect);
+                    let p_al = camera.world_to_screen(
+                        deck_world_xy(obj.position, yaw, -hx * 0.22, hy * 0.38),
+                        rect,
+                    );
+                    let p_ar = camera.world_to_screen(
+                        deck_world_xy(obj.position, yaw, hx * 0.22, hy * 0.38),
+                        rect,
+                    );
                     let arr_stroke = egui::Stroke::new(1.4, base_col);
                     painter.line_segment([p_lo, p_hi], arr_stroke);
                     painter.line_segment([p_hi, p_al], arr_stroke);
@@ -473,7 +535,8 @@ fn draw_stage_decks_2d(
                     }
                     if camera.pixels_per_meter >= 16.0 {
                         let slope_pct = (h / d.max(0.05)) * 100.0;
-                        let center = camera.world_to_screen([obj.position[0], obj.position[1]], rect);
+                        let center =
+                            camera.world_to_screen([obj.position[0], obj.position[1]], rect);
                         painter.text(
                             center,
                             egui::Align2::CENTER_CENTER,
@@ -485,14 +548,22 @@ fn draw_stage_decks_2d(
                 }
                 "led_wall" | "video_screen" => {
                     // Front-facing chevron on -Y face + label
-                    let p_f0 = camera.world_to_screen(deck_world_xy(obj.position, yaw, -hx * 0.15, -hy), rect);
-                    let p_f1 = camera.world_to_screen(deck_world_xy(obj.position, yaw, hx * 0.15, -hy), rect);
-                    let p_tip = camera.world_to_screen(deck_world_xy(obj.position, yaw, 0.0, -hy - 0.25), rect);
+                    let p_f0 = camera
+                        .world_to_screen(deck_world_xy(obj.position, yaw, -hx * 0.15, -hy), rect);
+                    let p_f1 = camera
+                        .world_to_screen(deck_world_xy(obj.position, yaw, hx * 0.15, -hy), rect);
+                    let p_tip = camera
+                        .world_to_screen(deck_world_xy(obj.position, yaw, 0.0, -hy - 0.25), rect);
                     painter.line_segment([p_f0, p_tip], stroke);
                     painter.line_segment([p_f1, p_tip], stroke);
                     if camera.pixels_per_meter >= 14.0 {
-                        let center = camera.world_to_screen([obj.position[0], obj.position[1]], rect);
-                        let tag = if obj.primitive == "led_wall" { "LED" } else { "SCR" };
+                        let center =
+                            camera.world_to_screen([obj.position[0], obj.position[1]], rect);
+                        let tag = if obj.primitive == "led_wall" {
+                            "LED"
+                        } else {
+                            "SCR"
+                        };
                         painter.text(
                             center + egui::vec2(0.0, -10.0),
                             egui::Align2::CENTER_BOTTOM,
@@ -505,8 +576,10 @@ fn draw_stage_decks_2d(
                 "line_array" | "speaker" | "monitor" => {
                     // Mark front baffle (-Y) + directional coverage arrow
                     painter.line_segment([c_scr[0], c_scr[1]], egui::Stroke::new(2.4, base_col));
-                    let p_mid = camera.world_to_screen(deck_world_xy(obj.position, yaw, 0.0, -hy), rect);
-                    let p_tip = camera.world_to_screen(deck_world_xy(obj.position, yaw, 0.0, -hy - 0.45), rect);
+                    let p_mid =
+                        camera.world_to_screen(deck_world_xy(obj.position, yaw, 0.0, -hy), rect);
+                    let p_tip = camera
+                        .world_to_screen(deck_world_xy(obj.position, yaw, 0.0, -hy - 0.45), rect);
                     painter.line_segment([p_mid, p_tip], stroke);
                     if obj.primitive == "line_array" && camera.pixels_per_meter >= 14.0 {
                         let boxes = if obj.step_count > 0 {
@@ -514,7 +587,8 @@ fn draw_stage_decks_2d(
                         } else {
                             ((h / 0.35).round() as u32).clamp(3, 12)
                         };
-                        let center = camera.world_to_screen([obj.position[0], obj.position[1]], rect);
+                        let center =
+                            camera.world_to_screen([obj.position[0], obj.position[1]], rect);
                         painter.text(
                             center + egui::vec2(0.0, 10.0),
                             egui::Align2::CENTER_TOP,
@@ -567,7 +641,10 @@ fn draw_stage_decks_2d(
                 if obj.primitive == "stage_deck" && !obj.skirt && h > 0.12 {
                     let deck_bot = camera.world_to_screen([umin, (zmax - 0.10).max(zmin)], rect);
                     painter.line_segment(
-                        [egui::pos2(elev_rect.left(), deck_bot.y), egui::pos2(elev_rect.right(), deck_bot.y)],
+                        [
+                            egui::pos2(elev_rect.left(), deck_bot.y),
+                            egui::pos2(elev_rect.right(), deck_bot.y),
+                        ],
                         stroke,
                     );
                 } else if obj.primitive == "led_wall" {
@@ -576,11 +653,23 @@ fn draw_stage_decks_2d(
                     let grid_s = egui::Stroke::new(0.6, base_col.gamma_multiply(0.45));
                     for c_i in 1..cols {
                         let x = elev_rect.left() + elev_rect.width() * (c_i as f32 / cols as f32);
-                        painter.line_segment([egui::pos2(x, elev_rect.top()), egui::pos2(x, elev_rect.bottom())], grid_s);
+                        painter.line_segment(
+                            [
+                                egui::pos2(x, elev_rect.top()),
+                                egui::pos2(x, elev_rect.bottom()),
+                            ],
+                            grid_s,
+                        );
                     }
                     for r_i in 1..rows {
                         let y = elev_rect.top() + elev_rect.height() * (r_i as f32 / rows as f32);
-                        painter.line_segment([egui::pos2(elev_rect.left(), y), egui::pos2(elev_rect.right(), y)], grid_s);
+                        painter.line_segment(
+                            [
+                                egui::pos2(elev_rect.left(), y),
+                                egui::pos2(elev_rect.right(), y),
+                            ],
+                            grid_s,
+                        );
                     }
                 } else if obj.primitive == "line_array" {
                     let boxes = if obj.step_count > 0 {
@@ -591,7 +680,13 @@ fn draw_stage_decks_2d(
                     let box_s = egui::Stroke::new(0.8, base_col.gamma_multiply(0.65));
                     for b_i in 1..boxes {
                         let y = elev_rect.top() + elev_rect.height() * (b_i as f32 / boxes as f32);
-                        painter.line_segment([egui::pos2(elev_rect.left(), y), egui::pos2(elev_rect.right(), y)], box_s);
+                        painter.line_segment(
+                            [
+                                egui::pos2(elev_rect.left(), y),
+                                egui::pos2(elev_rect.right(), y),
+                            ],
+                            box_s,
+                        );
                     }
                 }
             }

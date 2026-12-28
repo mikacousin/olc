@@ -86,8 +86,17 @@ impl VizApp {
                     let y1 = r.bottom() - 4.0;
                     p.line_segment([egui::pos2(r.left(), y0), egui::pos2(r.right(), y0)], s);
                     p.line_segment([egui::pos2(r.left(), y1), egui::pos2(r.right(), y1)], s);
-                    p.line_segment([egui::pos2(r.left() + 2.0, y0), egui::pos2(r.center().x, y1)], s);
-                    p.line_segment([egui::pos2(r.center().x, y1), egui::pos2(r.right() - 2.0, y0)], s);
+                    p.line_segment(
+                        [egui::pos2(r.left() + 2.0, y0), egui::pos2(r.center().x, y1)],
+                        s,
+                    );
+                    p.line_segment(
+                        [
+                            egui::pos2(r.center().x, y1),
+                            egui::pos2(r.right() - 2.0, y0),
+                        ],
+                        s,
+                    );
                 },
             ) {
                 self.nav.tab = NavTab::Pipes;
@@ -100,9 +109,26 @@ impl VizApp {
                 &format!("Drapery ({})", patch.draperies.len()),
                 &|p, r, c| {
                     let s = egui::Stroke::new(1.4, c);
-                    p.rect_stroke(r.shrink2(egui::vec2(1.0, 1.5)), 1.0, s, egui::StrokeKind::Inside);
-                    p.line_segment([egui::pos2(r.center().x - 2.5, r.top() + 1.5), egui::pos2(r.center().x - 2.5, r.bottom() - 1.5)], s);
-                    p.line_segment([egui::pos2(r.center().x + 2.5, r.top() + 1.5), egui::pos2(r.center().x + 2.5, r.bottom() - 1.5)], s);
+                    p.rect_stroke(
+                        r.shrink2(egui::vec2(1.0, 1.5)),
+                        1.0,
+                        s,
+                        egui::StrokeKind::Inside,
+                    );
+                    p.line_segment(
+                        [
+                            egui::pos2(r.center().x - 2.5, r.top() + 1.5),
+                            egui::pos2(r.center().x - 2.5, r.bottom() - 1.5),
+                        ],
+                        s,
+                    );
+                    p.line_segment(
+                        [
+                            egui::pos2(r.center().x + 2.5, r.top() + 1.5),
+                            egui::pos2(r.center().x + 2.5, r.bottom() - 1.5),
+                        ],
+                        s,
+                    );
                 },
             ) {
                 self.nav.tab = NavTab::Drapery;
@@ -143,8 +169,20 @@ impl VizApp {
                 &|p, r, c| {
                     let s = egui::Stroke::new(1.4, c);
                     p.circle_stroke(r.center(), r.width().min(r.height()) * 0.36, s);
-                    p.line_segment([egui::pos2(r.center().x, r.top()), egui::pos2(r.center().x, r.bottom())], s);
-                    p.line_segment([egui::pos2(r.left(), r.center().y), egui::pos2(r.right(), r.center().y)], s);
+                    p.line_segment(
+                        [
+                            egui::pos2(r.center().x, r.top()),
+                            egui::pos2(r.center().x, r.bottom()),
+                        ],
+                        s,
+                    );
+                    p.line_segment(
+                        [
+                            egui::pos2(r.left(), r.center().y),
+                            egui::pos2(r.right(), r.center().y),
+                        ],
+                        s,
+                    );
                 },
             ) {
                 self.nav.tab = NavTab::FocusPoints;
@@ -242,8 +280,7 @@ impl VizApp {
                     ui.add_space(2.0);
                 }
                 let q = self.nav.filter.trim().to_ascii_lowercase();
-                let (shift_held, cmd_held) =
-                    ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+                let (shift_held, cmd_held) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
                 egui::ScrollArea::vertical()
                     .id_salt("nav_fixtures_scroll")
                     .show(ui, |ui| {
@@ -280,7 +317,8 @@ impl VizApp {
                                 self.selection.pipe_uid = None;
                                 if shift_held {
                                     let anchor_idx = self
-                                        .selection.fixtures
+                                        .selection
+                                        .fixtures
                                         .last()
                                         .and_then(|last_id| {
                                             patch.fixtures.iter().position(|x| &x.id == last_id)
@@ -453,7 +491,9 @@ impl VizApp {
                     }
                     if ui
                         .small_button("Black Box…")
-                        .on_hover_text(crate::tr("Generate symmetric legs, borders & backdrop/cyc kit"))
+                        .on_hover_text(crate::tr(
+                            "Generate symmetric legs, borders & backdrop/cyc kit",
+                        ))
                         .clicked()
                     {
                         self.black_box.open = true;
@@ -469,9 +509,11 @@ impl VizApp {
                         viz_core::DraperyKind::Cyc => 3,
                         viz_core::DraperyKind::Scrim => 4,
                     };
-                    rank(a.kind)
-                        .cmp(&rank(b.kind))
-                        .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+                    rank(a.kind).cmp(&rank(b.kind)).then_with(|| {
+                        a.name
+                            .to_ascii_lowercase()
+                            .cmp(&b.name.to_ascii_lowercase())
+                    })
                 });
                 let mut delete_uid: Option<String> = None;
                 egui::ScrollArea::vertical()
@@ -640,9 +682,11 @@ impl VizApp {
                 };
                 if patch.scene_objects.is_empty() {
                     ui.label(
-                        egui::RichText::new(crate::tr("No scene objects. Use Stage tools (B / K) or Import 3D."))
-                            .small()
-                            .weak(),
+                        egui::RichText::new(crate::tr(
+                            "No scene objects. Use Stage tools (B / K) or Import 3D.",
+                        ))
+                        .small()
+                        .weak(),
                     );
                 } else {
                     let filtered: Vec<&viz_core::SceneObject> = patch
@@ -688,12 +732,13 @@ impl VizApp {
                                             u.locked = !u.locked;
                                             toggle_lock = Some(u);
                                         }
-                                        let tag_src = if !obj.primitive.is_empty() {
-                                            obj.primitive.as_str()
-                                        } else {
+                                        let tag_src = if obj.primitive.is_empty() {
                                             obj.kind.as_str()
+                                        } else {
+                                            obj.primitive.as_str()
                                         };
-                                        let badge = format!("[{}]", &tag_src[..tag_src.len().min(4)]);
+                                        let badge =
+                                            format!("[{}]", &tag_src[..tag_src.len().min(4)]);
                                         let label = format!("{} {}", badge, obj.name);
                                         if ui.selectable_label(is_sel, label).clicked() {
                                             sel_so = Some(obj.uid.clone());
@@ -736,9 +781,8 @@ impl VizApp {
                         }
                         if let Some(uid) = del_uid {
                             self.source.apply_scene_object_delete_local(&uid);
-                            self.source.send_command(VizCommand::DeleteSceneObject {
-                                uid: uid.clone(),
-                            });
+                            self.source
+                                .send_command(VizCommand::DeleteSceneObject { uid: uid.clone() });
                             if self.selection.scene_object_uid.as_deref() == Some(uid.as_str()) {
                                 self.selection.scene_object_uid = None;
                                 self.oip.scene_obj_synced_uid = None;
@@ -751,7 +795,9 @@ impl VizApp {
                 ui.horizontal(|ui| {
                     if ui
                         .small_button("+ Add Focus Point")
-                        .on_hover_text(crate::tr("Activate Focus tool in + New Focus Point placement mode"))
+                        .on_hover_text(crate::tr(
+                            "Activate Focus tool in + New Focus Point placement mode",
+                        ))
                         .clicked()
                     {
                         self.view_mode = ViewMode::Plan2D;
@@ -794,10 +840,8 @@ impl VizApp {
                                     egui::Sense::hover(),
                                 );
                                 ui.painter().circle_filled(sr.center(), 4.5, swatch);
-                                let lbl = format!(
-                                    "{}  (Z={:.1}m · {} fix)",
-                                    fp.name, fp.z, linked_cnt
-                                );
+                                let lbl =
+                                    format!("{}  (Z={:.1}m · {} fix)", fp.name, fp.z, linked_cnt);
                                 let avail = (ui.available_width() - 22.0).max(80.0);
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(avail, 18.0),
@@ -825,7 +869,9 @@ impl VizApp {
                                 );
                                 if ui
                                     .small_button("×")
-                                    .on_hover_text(crate::tr("Delete focus point (detaches linked fixtures)"))
+                                    .on_hover_text(crate::tr(
+                                        "Delete focus point (detaches linked fixtures)",
+                                    ))
                                     .clicked()
                                 {
                                     delete_uid = Some(fp.uid.clone());
@@ -888,7 +934,7 @@ impl VizApp {
                                     .on_hover_text(crate::tr("Set as Active Layer"))
                                     .clicked()
                                 {
-                                    self.plan_settings.active_layer = l.id.clone();
+                                    self.plan_settings.active_layer.clone_from(&l.id);
                                     if let Some(dz) = l.default_z {
                                         self.plan_state.insert_height_z = dz;
                                     }
@@ -955,7 +1001,7 @@ impl VizApp {
                                     layer_to_upsert = Some(updated);
                                 }
                                 if ui.selectable_label(is_selected, &l.name).clicked() {
-                                    self.nav.selected_layer_id = l.id.clone();
+                                    self.nav.selected_layer_id.clone_from(&l.id);
                                     self.nav.layer_synced_id = None;
                                 }
                             });
@@ -963,11 +1009,14 @@ impl VizApp {
                     });
 
                 // Selected layer properties editor
-                if let Some(sel_idx) = layers.iter().position(|l| l.id == self.nav.selected_layer_id) {
+                if let Some(sel_idx) = layers
+                    .iter()
+                    .position(|l| l.id == self.nav.selected_layer_id)
+                {
                     let sel = layers[sel_idx].clone();
                     if self.nav.layer_synced_id.as_deref() != Some(sel.id.as_str()) {
                         self.nav.layer_synced_id = Some(sel.id.clone());
-                        self.nav.layer_name_buf = sel.name.clone();
+                        self.nav.layer_name_buf.clone_from(&sel.name);
                     }
                     ui.separator();
                     ui.horizontal(|ui| {
@@ -976,7 +1025,9 @@ impl VizApp {
                             if !sel.builtin
                                 && ui
                                     .small_button("Del")
-                                    .on_hover_text(crate::tr("Delete user layer (reassigns objects)"))
+                                    .on_hover_text(crate::tr(
+                                        "Delete user layer (reassigns objects)",
+                                    ))
                                     .clicked()
                             {
                                 self.delete_layer(&sel.id);
@@ -999,7 +1050,9 @@ impl VizApp {
                             if sel_idx + 1 < layers.len()
                                 && ui
                                     .small_button("↑")
-                                    .on_hover_text(crate::tr("Bring layer higher in stacking order"))
+                                    .on_hover_text(crate::tr(
+                                        "Bring layer higher in stacking order",
+                                    ))
                                     .clicked()
                             {
                                 let mut a = sel.clone();
@@ -1129,11 +1182,16 @@ impl VizApp {
                             }
                         });
                         if self.underlay.rt.is_loading() {
-                            ui.label(egui::RichText::new(crate::tr("Loading floorplan…")).small().weak());
+                            ui.label(
+                                egui::RichText::new(crate::tr("Loading floorplan…"))
+                                    .small()
+                                    .weak(),
+                            );
                         }
                         if !patch.underlays.is_empty() {
                             let active_uid = self
-                                .underlay.selected_uid
+                                .underlay
+                                .selected_uid
                                 .clone()
                                 .filter(|id| patch.underlays.iter().any(|u| u.uid == *id))
                                 .unwrap_or_else(|| patch.underlays[0].uid.clone());
@@ -1218,7 +1276,8 @@ impl VizApp {
                         }
 
                         if let Some(mut ul) = self
-                            .underlay.selected_uid
+                            .underlay
+                            .selected_uid
                             .as_deref()
                             .and_then(|id| patch.underlays.iter().find(|u| u.uid == id))
                             .or_else(|| patch.underlays.first())
@@ -1319,7 +1378,9 @@ impl VizApp {
                                     }
                                     ui.label(crate::tr("DPI:"));
                                     for d in [150u32, 200, 300] {
-                                        if ui.selectable_label(ul.dpi == d, format!("{d}")).clicked()
+                                        if ui
+                                            .selectable_label(ul.dpi == d, format!("{d}"))
+                                            .clicked()
                                             && ul.dpi != d
                                         {
                                             ul.dpi = d;
@@ -1766,7 +1827,10 @@ impl VizApp {
                             .desired_width((ui.available_width() - 34.0).max(80.0)),
                     );
                     let create = (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                        || ui.small_button("+").on_hover_text(crate::tr("Create user layer")).clicked();
+                        || ui
+                            .small_button("+")
+                            .on_hover_text(crate::tr("Create user layer"))
+                            .clicked();
                     if create {
                         let clean = self.nav.new_layer_name_buf.trim().to_string();
                         if !clean.is_empty() {
@@ -1800,7 +1864,7 @@ impl VizApp {
                                 builtin: false,
                             };
                             self.upsert_layer(new_layer);
-                            self.plan_settings.active_layer = slug.clone();
+                            self.plan_settings.active_layer.clone_from(&slug);
                             self.nav.selected_layer_id = slug;
                             self.nav.layer_synced_id = None;
                             self.nav.new_layer_name_buf.clear();

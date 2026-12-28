@@ -100,12 +100,8 @@ impl SymbolPickerState {
             || self.cached_filter_key.0 != self.category
             || self.cached_filter_key.1 != self.filter
         {
-            self.cached_filtered = filter_catalog_entries(
-                catalog,
-                self.category,
-                &self.filter,
-                &self.cached_in_plan,
-            );
+            self.cached_filtered =
+                filter_catalog_entries(catalog, self.category, &self.filter, &self.cached_in_plan);
             self.cached_filter_key = (self.category, self.filter.clone());
         }
     }
@@ -115,10 +111,10 @@ impl SymbolPickerState {
 pub fn count_models_in_plan(fixtures: &[Fixture]) -> HashMap<String, usize> {
     let mut counts: HashMap<String, usize> = HashMap::new();
     for f in fixtures {
-        let key = if !f.model.trim().is_empty() {
-            f.model.trim().to_ascii_lowercase()
-        } else {
+        let key = if f.model.trim().is_empty() {
             f.name.trim().to_ascii_lowercase()
+        } else {
+            f.model.trim().to_ascii_lowercase()
         };
         if !key.is_empty() {
             *counts.entry(key).or_insert(0) += 1;
@@ -132,9 +128,10 @@ pub fn classify_catalog_entry(entry: &CatalogEntry) -> SymbolCategory {
     let preview = entry.preview_fixture();
     let shape = preview.shape();
     match shape {
-        FixtureShape::Fogger | FixtureShape::Hazer | FixtureShape::Blinder4 | FixtureShape::Strobe => {
-            SymbolCategory::Effects
-        }
+        FixtureShape::Fogger
+        | FixtureShape::Hazer
+        | FixtureShape::Blinder4
+        | FixtureShape::Strobe => SymbolCategory::Effects,
         FixtureShape::MovingHead | FixtureShape::Laser => SymbolCategory::MovingHead,
         FixtureShape::LedPar | FixtureShape::LedBar => SymbolCategory::LedWash,
         _ => match entry.fixture_type {
@@ -261,9 +258,10 @@ pub fn show_active_symbol_button(
         );
     }
 
-    let label = entry
-        .map(CatalogEntry::display_name)
-        .unwrap_or_else(|| "PAR 64 CP62 (MFL)".to_string());
+    let label = entry.map_or_else(
+        || "PAR 64 CP62 (MFL)".to_string(),
+        CatalogEntry::display_name,
+    );
     let text_rect = egui::Rect::from_min_max(
         egui::pos2(thumb_rect.right() + 6.0, rect.top()),
         egui::pos2(rect.right() - 18.0, rect.bottom()),
@@ -559,109 +557,109 @@ fn show_entries_body(
                 .auto_shrink([false, false])
                 .show_rows(ui, card_h, num_rows, |ui, row_range| {
                     for row in row_range {
-                    let start = row * cols;
-                    let end = (start + cols).min(indices.len());
-                    let chunk = &indices[start..end];
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = spacing;
-                        for &idx in chunk {
-                            let entry = &catalog[idx];
-                            let is_sel = idx == selected_idx;
-                            let used = in_plan
-                                .get(&entry.model.trim().to_ascii_lowercase())
-                                .copied()
-                                .unwrap_or(0);
-                            let (rect, resp) = ui.allocate_exact_size(
-                                egui::vec2(card_w, card_h),
-                                egui::Sense::click(),
-                            );
-                            let bg = if is_sel {
-                                egui::Color32::from_rgba_unmultiplied(50, 145, 165, 38)
-                            } else if resp.hovered() {
-                                ui.visuals().widgets.hovered.bg_fill
-                            } else {
-                                ui.visuals().extreme_bg_color.gamma_multiply(0.85)
-                            };
-                            let border = if is_sel {
-                                egui::Stroke::new(1.8, cyan)
-                            } else if resp.hovered() {
-                                egui::Stroke::new(1.1, cyan.gamma_multiply(0.8))
-                            } else {
-                                ui.visuals().widgets.noninteractive.bg_stroke
-                            };
-                            let painter = ui.painter();
-                            painter.rect(rect, 5.0, bg, border, egui::StrokeKind::Inside);
-
-                            // Top-left GDTF badge
-                            if !entry.gdtf.is_empty() {
-                                painter.text(
-                                    rect.left_top() + egui::vec2(5.0, 4.0),
-                                    egui::Align2::LEFT_TOP,
-                                    "GDTF",
-                                    egui::FontId::monospace(8.5),
-                                    cyan,
+                        let start = row * cols;
+                        let end = (start + cols).min(indices.len());
+                        let chunk = &indices[start..end];
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = spacing;
+                            for &idx in chunk {
+                                let entry = &catalog[idx];
+                                let is_sel = idx == selected_idx;
+                                let used = in_plan
+                                    .get(&entry.model.trim().to_ascii_lowercase())
+                                    .copied()
+                                    .unwrap_or(0);
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(card_w, card_h),
+                                    egui::Sense::click(),
                                 );
-                            }
-                            // Top-right in-plan count badge
-                            if used > 0 {
-                                painter.text(
-                                    rect.right_top() + egui::vec2(-5.0, 4.0),
-                                    egui::Align2::RIGHT_TOP,
-                                    format!("×{used}"),
+                                let bg = if is_sel {
+                                    egui::Color32::from_rgba_unmultiplied(50, 145, 165, 38)
+                                } else if resp.hovered() {
+                                    ui.visuals().widgets.hovered.bg_fill
+                                } else {
+                                    ui.visuals().extreme_bg_color.gamma_multiply(0.85)
+                                };
+                                let border = if is_sel {
+                                    egui::Stroke::new(1.8, cyan)
+                                } else if resp.hovered() {
+                                    egui::Stroke::new(1.1, cyan.gamma_multiply(0.8))
+                                } else {
+                                    ui.visuals().widgets.noninteractive.bg_stroke
+                                };
+                                let painter = ui.painter();
+                                painter.rect(rect, 5.0, bg, border, egui::StrokeKind::Inside);
+
+                                // Top-left GDTF badge
+                                if !entry.gdtf.is_empty() {
+                                    painter.text(
+                                        rect.left_top() + egui::vec2(5.0, 4.0),
+                                        egui::Align2::LEFT_TOP,
+                                        "GDTF",
+                                        egui::FontId::monospace(8.5),
+                                        cyan,
+                                    );
+                                }
+                                // Top-right in-plan count badge
+                                if used > 0 {
+                                    painter.text(
+                                        rect.right_top() + egui::vec2(-5.0, 4.0),
+                                        egui::Align2::RIGHT_TOP,
+                                        format!("×{used}"),
+                                        egui::FontId::monospace(9.0),
+                                        egui::Color32::from_rgb(235, 185, 75),
+                                    );
+                                }
+
+                                // 2D vector symbol area
+                                let sym_rect = egui::Rect::from_min_max(
+                                    rect.min + egui::vec2(8.0, 14.0),
+                                    egui::pos2(rect.max.x - 8.0, rect.max.y - 30.0),
+                                );
+                                draw_fixture_thumbnail(
+                                    painter,
+                                    sym_rect,
+                                    entry,
+                                    footprint_cache,
+                                    fixture_models,
+                                    model_quality,
+                                    use_gdtf_symbols,
+                                    sym_fill,
+                                    sym_stroke,
+                                );
+
+                                // Footer: model name + compact specs
+                                let name_rect = egui::Rect::from_min_max(
+                                    egui::pos2(rect.left() + 4.0, rect.bottom() - 28.0),
+                                    egui::pos2(rect.right() - 4.0, rect.bottom() - 14.0),
+                                );
+                                painter.with_clip_rect(name_rect).text(
+                                    name_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    entry.display_name(),
+                                    egui::FontId::proportional(11.0),
+                                    ui.visuals().text_color(),
+                                );
+                                let specs_rect = egui::Rect::from_min_max(
+                                    egui::pos2(rect.left() + 4.0, rect.bottom() - 15.0),
+                                    egui::pos2(rect.right() - 4.0, rect.bottom() - 3.0),
+                                );
+                                painter.with_clip_rect(specs_rect).text(
+                                    specs_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    format_entry_specs(entry),
                                     egui::FontId::monospace(9.0),
-                                    egui::Color32::from_rgb(235, 185, 75),
+                                    ui.visuals().weak_text_color(),
                                 );
+
+                                let resp = attach_entry_tooltip(resp, entry, used);
+                                if resp.clicked() {
+                                    chosen = Some(idx);
+                                }
                             }
-
-                            // 2D vector symbol area
-                            let sym_rect = egui::Rect::from_min_max(
-                                rect.min + egui::vec2(8.0, 14.0),
-                                egui::pos2(rect.max.x - 8.0, rect.max.y - 30.0),
-                            );
-                            draw_fixture_thumbnail(
-                                painter,
-                                sym_rect,
-                                entry,
-                                footprint_cache,
-                                fixture_models,
-                                model_quality,
-                                use_gdtf_symbols,
-                                sym_fill,
-                                sym_stroke,
-                            );
-
-                            // Footer: model name + compact specs
-                            let name_rect = egui::Rect::from_min_max(
-                                egui::pos2(rect.left() + 4.0, rect.bottom() - 28.0),
-                                egui::pos2(rect.right() - 4.0, rect.bottom() - 14.0),
-                            );
-                            painter.with_clip_rect(name_rect).text(
-                                name_rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                entry.display_name(),
-                                egui::FontId::proportional(11.0),
-                                ui.visuals().text_color(),
-                            );
-                            let specs_rect = egui::Rect::from_min_max(
-                                egui::pos2(rect.left() + 4.0, rect.bottom() - 15.0),
-                                egui::pos2(rect.right() - 4.0, rect.bottom() - 3.0),
-                            );
-                            painter.with_clip_rect(specs_rect).text(
-                                specs_rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                format_entry_specs(entry),
-                                egui::FontId::monospace(9.0),
-                                ui.visuals().weak_text_color(),
-                            );
-
-                            let resp = attach_entry_tooltip(resp, entry, used);
-                            if resp.clicked() {
-                                chosen = Some(idx);
-                            }
-                        }
-                    });
-                }
-            });
+                        });
+                    }
+                });
         });
     }
 
@@ -769,10 +767,16 @@ mod tests {
             ),
         ];
 
-        assert_eq!(classify_catalog_entry(&catalog[0]), SymbolCategory::Conventional);
+        assert_eq!(
+            classify_catalog_entry(&catalog[0]),
+            SymbolCategory::Conventional
+        );
         assert_eq!(classify_catalog_entry(&catalog[1]), SymbolCategory::Effects);
         assert_eq!(classify_catalog_entry(&catalog[2]), SymbolCategory::LedWash);
-        assert_eq!(classify_catalog_entry(&catalog[3]), SymbolCategory::MovingHead);
+        assert_eq!(
+            classify_catalog_entry(&catalog[3]),
+            SymbolCategory::MovingHead
+        );
 
         let mut in_plan = HashMap::new();
         in_plan.insert("pc 1kw".to_string(), 4);

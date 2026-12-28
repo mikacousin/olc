@@ -198,9 +198,7 @@ pub enum VizCommand {
         commit: bool,
     },
     /// Delete an explicit lighting pipe (keeps fixtures in place).
-    PipeDelete {
-        uid: String,
-    },
+    PipeDelete { uid: String },
     /// Add a parametric drapery / soft good to the show.
     DraperyAdd {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -262,9 +260,7 @@ pub enum VizCommand {
         commit: bool,
     },
     /// Delete a parametric drapery from the show.
-    DraperyDelete {
-        uid: String,
-    },
+    DraperyDelete { uid: String },
     /// Add a named 3D focus point to the show.
     FocusPointAdd {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -299,9 +295,7 @@ pub enum VizCommand {
         commit: bool,
     },
     /// Delete a named focus point (detaches linked fixtures while keeping their coordinates).
-    FocusPointDelete {
-        uid: String,
-    },
+    FocusPointDelete { uid: String },
     /// Add a persistent 2D dimension, stage axis, reference marker, callout, or note.
     AnnotationAdd {
         kind: viz_core::AnnotationKind,
@@ -340,25 +334,15 @@ pub enum VizCommand {
         commit: bool,
     },
     /// Delete a persistent 2D annotation by UID.
-    AnnotationDelete {
-        uid: String,
-    },
+    AnnotationDelete { uid: String },
     /// Create or update a plan layer in the show.
-    LayerUpsert {
-        layer: viz_core::PlanLayer,
-    },
+    LayerUpsert { layer: viz_core::PlanLayer },
     /// Delete a user plan layer (built-in layers cannot be deleted).
-    LayerDelete {
-        id: String,
-    },
+    LayerDelete { id: String },
     /// Create or update a calibrated 2D/3D background underlay.
-    UnderlayUpsert {
-        underlay: viz_core::PlanUnderlay,
-    },
+    UnderlayUpsert { underlay: viz_core::PlanUnderlay },
     /// Delete a background underlay by uid.
-    UnderlayDelete {
-        uid: String,
-    },
+    UnderlayDelete { uid: String },
     /// Update properties of a plot-only fixture without touching OLC's patch.
     PlotUpdate {
         uid: String,
@@ -479,15 +463,9 @@ pub enum VizCommand {
     /// Delete a SceneObject by UID.
     DeleteSceneObject { uid: String },
     /// Duplicate a SceneObject by UID.
-    DuplicateSceneObject {
-        uid: String,
-        offset: [f32; 3],
-    },
+    DuplicateSceneObject { uid: String, offset: [f32; 3] },
     /// Import a 3D model (.glb / .obj / .3ds) into OLC as a SceneAsset + SceneObject.
-    ImportSceneModel {
-        path: String,
-        position: [f32; 3],
-    },
+    ImportSceneModel { path: String, position: [f32; 3] },
     /// Execute a sequence of mutating commands inside a single atomic Undo step.
     Batch {
         label: String,
@@ -497,4 +475,3 @@ pub enum VizCommand {
     #[serde(skip)]
     FetchGdtfModels { quality: FixtureModelQuality },
 }
-

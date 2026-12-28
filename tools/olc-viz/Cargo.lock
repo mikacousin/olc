@@ -3920,6 +3920,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "image",
+ "naga",
  "viz-core",
  "wgpu",
 ]

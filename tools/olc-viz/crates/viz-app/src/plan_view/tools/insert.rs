@@ -1,7 +1,7 @@
 //! Insert and Numbering tool handlers (fixtures, pipes, drapery, decks, scenery, AV).
 
-use super::{snap_deck_edge_2d, ToolDispatchCtx};
 use super::super::*;
+use super::{ToolDispatchCtx, snap_deck_edge_2d};
 
 pub(super) fn handle_insert_tools(ctx: ToolDispatchCtx<'_>) -> Option<PlanAction> {
     let mut action: Option<PlanAction> = None;
@@ -39,11 +39,32 @@ pub(super) fn handle_insert_tools(ctx: ToolDispatchCtx<'_>) -> Option<PlanAction
         snap_plan_object,
     } = ctx;
     let _ = (
-        ui, response, rect, settings, patch, insert_entry, preview_fix, proj, proj_str,
-        alt_held, shift_held, rigging_st, ann_st, scenery_st, interactive_fixtures,
-        snappable_fixtures, interactive_pipes, snappable_pipes, interactive_draperies,
-        interactive_focus_points, interactive_annotations, interactive_scene_objects,
-        detected_pipes, get_layer_state, resolve_point, snap_plan_object,
+        ui,
+        response,
+        rect,
+        settings,
+        patch,
+        insert_entry,
+        preview_fix,
+        proj,
+        proj_str,
+        alt_held,
+        shift_held,
+        rigging_st,
+        ann_st,
+        scenery_st,
+        interactive_fixtures,
+        snappable_fixtures,
+        interactive_pipes,
+        snappable_pipes,
+        interactive_draperies,
+        interactive_focus_points,
+        interactive_annotations,
+        interactive_scene_objects,
+        detected_pipes,
+        get_layer_state,
+        resolve_point,
+        snap_plan_object,
     );
     match settings.tool {
         PlanTool::Insert => {
@@ -90,9 +111,8 @@ pub(super) fn handle_insert_tools(ctx: ToolDispatchCtx<'_>) -> Option<PlanAction
                                     f.fixture_type == viz_core::FixtureType::MovingHead
                                         || f.is_atmospheric()
                                 }) {
-                                    let yaw_deg = (dy.atan2(dx)
-                                        - std::f32::consts::FRAC_PI_2)
-                                        .to_degrees();
+                                    let yaw_deg =
+                                        (dy.atan2(dx) - std::f32::consts::FRAC_PI_2).to_degrees();
                                     (None, Some([yaw_deg, 0.0, 0.0]))
                                 } else {
                                     (
@@ -112,8 +132,7 @@ pub(super) fn handle_insert_tools(ctx: ToolDispatchCtx<'_>) -> Option<PlanAction
                         InsertMode::Line => {
                             if let Some(anchor) = state.insert_anchor.take() {
                                 let count = state.insert_line_count.clamp(2, 32);
-                                let positions =
-                                    distribute_line_positions(anchor, world_pos, count);
+                                let positions = distribute_line_positions(anchor, world_pos, count);
                                 action = Some(PlanAction::InsertFixturesBatch { positions });
                             } else {
                                 state.insert_anchor = Some(world_pos);
@@ -287,7 +306,10 @@ pub(super) fn handle_insert_tools(ctx: ToolDispatchCtx<'_>) -> Option<PlanAction
                     }
                     let world_pos = proj.unproject(pt, [0.0, 0.0, 0.0]);
                     let (nx, ny) = if state.deck_kind == StageDeckInsertKind::Deck {
-                        (state.deck_grid_nx.clamp(1, 8), state.deck_grid_ny.clamp(1, 8))
+                        (
+                            state.deck_grid_nx.clamp(1, 8),
+                            state.deck_grid_ny.clamp(1, 8),
+                        )
                     } else {
                         (1, 1)
                     };
@@ -338,13 +360,25 @@ pub(super) fn handle_insert_tools(ctx: ToolDispatchCtx<'_>) -> Option<PlanAction
                                     let len = dx.hypot(dy).max(0.2);
                                     let yaw = dy.atan2(dx).to_degrees();
                                     (
-                                        [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), state.scenery_z],
+                                        [
+                                            0.5 * (p0[0] + p1[0]),
+                                            0.5 * (p0[1] + p1[1]),
+                                            state.scenery_z,
+                                        ],
                                         [0.0, 0.0, yaw],
-                                        [len, state.scenery_size[1].max(0.05), state.scenery_size[2].max(0.2)],
+                                        [
+                                            len,
+                                            state.scenery_size[1].max(0.05),
+                                            state.scenery_size[2].max(0.2),
+                                        ],
                                     )
                                 }
                                 SceneryInsertKind::Box | SceneryInsertKind::Plane => (
-                                    [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), state.scenery_z],
+                                    [
+                                        0.5 * (p0[0] + p1[0]),
+                                        0.5 * (p0[1] + p1[1]),
+                                        state.scenery_z,
+                                    ],
                                     [0.0, 0.0, 0.0],
                                     [
                                         dx.abs().max(0.1),
@@ -408,9 +442,7 @@ pub(super) fn handle_insert_tools(ctx: ToolDispatchCtx<'_>) -> Option<PlanAction
                 if let Some(pos) = response.interact_pointer_pos() {
                     let pt = resolve_point(camera, pos);
                     let kind = state.av_kind;
-                    if state.av_mode == SceneryInsertMode::TwoPoint
-                        && kind.supports_two_point()
-                    {
+                    if state.av_mode == SceneryInsertMode::TwoPoint && kind.supports_two_point() {
                         if let Some(p0) = state.av_anchor.take() {
                             let mut p1 = pt;
                             let shift_held = ui.input(|i| i.modifiers.shift);
@@ -432,7 +464,11 @@ pub(super) fn handle_insert_tools(ctx: ToolDispatchCtx<'_>) -> Option<PlanAction
                                 name: kind.label().to_string(),
                                 kind: kind.kind_str().to_string(),
                                 primitive: kind.primitive_str().to_string(),
-                                position: [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), state.av_z],
+                                position: [
+                                    0.5 * (p0[0] + p1[0]),
+                                    0.5 * (p0[1] + p1[1]),
+                                    state.av_z,
+                                ],
                                 rotation: [0.0, 0.0, yaw],
                                 size: [len, state.av_size[1].max(0.06), state.av_size[2].max(0.5)],
                                 color: kind.default_color(),

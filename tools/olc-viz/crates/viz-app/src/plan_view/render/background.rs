@@ -1,12 +1,9 @@
 //! Stage background, metric grid, underlays, and export page boundary.
 
-use super::PlanRenderCtx;
 use super::super::*;
+use super::PlanRenderCtx;
 
-pub(super) fn draw_stage_and_underlays(
-    ctx: &PlanRenderCtx<'_>,
-    state: &mut PlanInteractionState,
-) {
+pub(super) fn draw_stage_and_underlays(ctx: &PlanRenderCtx<'_>, state: &mut PlanInteractionState) {
     let PlanRenderCtx {
         painter,
         rect,
@@ -55,14 +52,51 @@ pub(super) fn draw_stage_and_underlays(
         snap_plan_object,
     } = *ctx;
     let _ = (
-        painter, rect, camera, settings, patch, pal, proj, proj_str, p_idx, proj_slot_offset,
-        resolved, scenery, scene_assets, fixture_models, model_quality, selected_pipe,
-        selected_drapery, selected_focus_point, selected_annotation, selected_scene_object,
-        selected_underlay_uid, underlay_draws, dwg_preview, dwg_pipes_preview,
-        dwg_draperies_preview, dwg_section_overlay, selected_fixtures, alt_held, shift_held,
-        canvas_hovered, canvas_hover_pos, layer_order, underlay_st, stage_st, scenery_st,
-        rigging_st, ann_st, snappable_pipes, detected_pipes, preview_fix, get_layer_state,
-        resolve_point, sym_size, hover_pos, snap_plan_object,
+        painter,
+        rect,
+        camera,
+        settings,
+        patch,
+        pal,
+        proj,
+        proj_str,
+        p_idx,
+        proj_slot_offset,
+        resolved,
+        scenery,
+        scene_assets,
+        fixture_models,
+        model_quality,
+        selected_pipe,
+        selected_drapery,
+        selected_focus_point,
+        selected_annotation,
+        selected_scene_object,
+        selected_underlay_uid,
+        underlay_draws,
+        dwg_preview,
+        dwg_pipes_preview,
+        dwg_draperies_preview,
+        dwg_section_overlay,
+        selected_fixtures,
+        alt_held,
+        shift_held,
+        canvas_hovered,
+        canvas_hover_pos,
+        layer_order,
+        underlay_st,
+        stage_st,
+        scenery_st,
+        rigging_st,
+        ann_st,
+        snappable_pipes,
+        detected_pipes,
+        preview_fix,
+        get_layer_state,
+        resolve_point,
+        sym_size,
+        hover_pos,
+        snap_plan_object,
     );
     // 1. Stage fill & metric grid (drawn beneath underlay so opaque stage_fill never hides DWG/PDF)
     let mut deferred_stage_border: Option<(egui::Rect, f32, f32, f32)> = None;
@@ -192,11 +226,17 @@ pub(super) fn draw_stage_and_underlays(
                 let st = egui::Stroke::new(1.5, col);
                 painter.circle_stroke(orig_sp, 6.5, st);
                 painter.line_segment(
-                    [orig_sp + egui::vec2(-10.0, 0.0), orig_sp + egui::vec2(10.0, 0.0)],
+                    [
+                        orig_sp + egui::vec2(-10.0, 0.0),
+                        orig_sp + egui::vec2(10.0, 0.0),
+                    ],
                     st,
                 );
                 painter.line_segment(
-                    [orig_sp + egui::vec2(0.0, -10.0), orig_sp + egui::vec2(0.0, 10.0)],
+                    [
+                        orig_sp + egui::vec2(0.0, -10.0),
+                        orig_sp + egui::vec2(0.0, 10.0),
+                    ],
                     st,
                 );
                 painter.text(
@@ -254,7 +294,9 @@ pub(super) fn draw_stage_and_underlays(
                     painter.add(viz_render::plan_lines_paint_callback(
                         rect,
                         viz_render::PlanLinesScene {
-                            slot: viz_render::SLOT_DXF_UNDERLAY_BASE + idx as u32 + proj_slot_offset,
+                            slot: viz_render::SLOT_DXF_UNDERLAY_BASE
+                                + idx as u32
+                                + proj_slot_offset,
                             cache_key,
                             vertices: Arc::clone(verts),
                             origin: ul.origin,
@@ -290,7 +332,6 @@ pub(super) fn draw_stage_and_underlays(
             );
         }
     }
-
 }
 
 pub(super) fn draw_page_boundary(ctx: &PlanRenderCtx<'_>) {
@@ -342,14 +383,51 @@ pub(super) fn draw_page_boundary(ctx: &PlanRenderCtx<'_>) {
         snap_plan_object,
     } = *ctx;
     let _ = (
-        painter, rect, camera, settings, patch, pal, proj, proj_str, p_idx, proj_slot_offset,
-        resolved, scenery, scene_assets, fixture_models, model_quality, selected_pipe,
-        selected_drapery, selected_focus_point, selected_annotation, selected_scene_object,
-        selected_underlay_uid, underlay_draws, dwg_preview, dwg_pipes_preview,
-        dwg_draperies_preview, dwg_section_overlay, selected_fixtures, alt_held, shift_held,
-        canvas_hovered, canvas_hover_pos, layer_order, underlay_st, stage_st, scenery_st,
-        rigging_st, ann_st, snappable_pipes, detected_pipes, preview_fix, get_layer_state,
-        resolve_point, sym_size, hover_pos, snap_plan_object,
+        painter,
+        rect,
+        camera,
+        settings,
+        patch,
+        pal,
+        proj,
+        proj_str,
+        p_idx,
+        proj_slot_offset,
+        resolved,
+        scenery,
+        scene_assets,
+        fixture_models,
+        model_quality,
+        selected_pipe,
+        selected_drapery,
+        selected_focus_point,
+        selected_annotation,
+        selected_scene_object,
+        selected_underlay_uid,
+        underlay_draws,
+        dwg_preview,
+        dwg_pipes_preview,
+        dwg_draperies_preview,
+        dwg_section_overlay,
+        selected_fixtures,
+        alt_held,
+        shift_held,
+        canvas_hovered,
+        canvas_hover_pos,
+        layer_order,
+        underlay_st,
+        stage_st,
+        scenery_st,
+        rigging_st,
+        ann_st,
+        snappable_pipes,
+        detected_pipes,
+        preview_fix,
+        get_layer_state,
+        resolve_point,
+        sym_size,
+        hover_pos,
+        snap_plan_object,
     );
     // 2a. Export Page Boundary (dashed drafting sheet outline)
     if settings.show_page_frame && ann_st.visible {
@@ -365,10 +443,38 @@ pub(super) fn draw_page_boundary(ctx: &PlanRenderCtx<'_>) {
         let sheet_rect = egui::Rect::from_two_pos(tl, br);
         let frame_col = pal.stage_border.gamma_multiply(0.55);
         let f_stroke = egui::Stroke::new(1.1, frame_col);
-        draw_dashed_line(painter, sheet_rect.left_top(), sheet_rect.right_top(), f_stroke, 8.0, 5.0);
-        draw_dashed_line(painter, sheet_rect.right_top(), sheet_rect.right_bottom(), f_stroke, 8.0, 5.0);
-        draw_dashed_line(painter, sheet_rect.right_bottom(), sheet_rect.left_bottom(), f_stroke, 8.0, 5.0);
-        draw_dashed_line(painter, sheet_rect.left_bottom(), sheet_rect.left_top(), f_stroke, 8.0, 5.0);
+        draw_dashed_line(
+            painter,
+            sheet_rect.left_top(),
+            sheet_rect.right_top(),
+            f_stroke,
+            8.0,
+            5.0,
+        );
+        draw_dashed_line(
+            painter,
+            sheet_rect.right_top(),
+            sheet_rect.right_bottom(),
+            f_stroke,
+            8.0,
+            5.0,
+        );
+        draw_dashed_line(
+            painter,
+            sheet_rect.right_bottom(),
+            sheet_rect.left_bottom(),
+            f_stroke,
+            8.0,
+            5.0,
+        );
+        draw_dashed_line(
+            painter,
+            sheet_rect.left_bottom(),
+            sheet_rect.left_top(),
+            f_stroke,
+            8.0,
+            5.0,
+        );
         // Subtle printable inner margin
         let margin_px = 0.012 * denom as f32 * camera.pixels_per_meter;
         if sheet_rect.width() > margin_px * 3.0 && sheet_rect.height() > margin_px * 4.0 {
@@ -394,5 +500,4 @@ pub(super) fn draw_page_boundary(ctx: &PlanRenderCtx<'_>) {
             frame_col,
         );
     }
-
 }

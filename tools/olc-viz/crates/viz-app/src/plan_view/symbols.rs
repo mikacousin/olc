@@ -149,7 +149,16 @@ pub(super) fn draw_fixture_symbol(
     let bold = egui::Stroke::new(stroke.width + 0.8, stroke.color);
     match shape {
         FixtureShape::Par64 => {
-            draw_par64_symbol(painter, center, angle, size, beam_ratio, beam_rot_deg, fill, stroke);
+            draw_par64_symbol(
+                painter,
+                center,
+                angle,
+                size,
+                beam_ratio,
+                beam_rot_deg,
+                fill,
+                stroke,
+            );
         }
         FixtureShape::Pinspot => {
             // Compact F1 (PAR 36 Pinspot): small rounded can (~0.62× PAR 64) + rear 6V transformer block
@@ -490,13 +499,22 @@ pub(super) fn draw_fixture_symbol(
             let tip = rot_pt(center, [0.0, 1.15], angle, size);
             let l = rot_pt(center, [-0.30, 0.62], angle, size);
             let r = rot_pt(center, [0.30, 0.62], angle, size);
-            painter.add(egui::Shape::convex_polygon(vec![l, tip, r], stroke.color, stroke));
+            painter.add(egui::Shape::convex_polygon(
+                vec![l, tip, r],
+                stroke.color,
+                stroke,
+            ));
         }
         FixtureShape::LedPar => {
             let mut pts = Vec::with_capacity(8);
             for i in 0..8 {
                 let a = (i as f32 + 0.5) * std::f32::consts::TAU / 8.0;
-                pts.push(rot_pt(center, [a.cos() * 0.85, a.sin() * 0.85], angle, size));
+                pts.push(rot_pt(
+                    center,
+                    [a.cos() * 0.85, a.sin() * 0.85],
+                    angle,
+                    size,
+                ));
             }
             painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
             let p0 = rot_pt(center, [-0.55, 0.65], angle, size);
@@ -727,7 +745,24 @@ pub(super) fn draw_gdtf_footprint_2d_with_mode(
 ) {
     let to_screen = |uv: [f32; 2]| -> egui::Pos2 { rot_pt(center, uv, angle, ppm) };
     let outer: Vec<egui::Pos2> = fp.outline.iter().copied().map(to_screen).collect();
-    if !fp.svg_strokes.is_empty() {
+    if fp.svg_strokes.is_empty() {
+        if outer.len() >= 3 {
+            painter.add(egui::Shape::convex_polygon(outer, fill, stroke));
+        }
+        if fp.head_outline.len() >= 3 && svg_mode != GdtfSvgStrokeMode::LodOutlineOnly {
+            let inner: Vec<egui::Pos2> = fp.head_outline.iter().copied().map(to_screen).collect();
+            let inner_stroke = egui::Stroke::new((stroke.width * 0.75).max(0.8), stroke.color);
+            painter.add(egui::Shape::convex_polygon(
+                inner,
+                egui::Color32::TRANSPARENT,
+                inner_stroke,
+            ));
+        }
+        let front_r = fp.max_v.max(0.10);
+        let p0 = rot_pt(center, [0.0, front_r * 0.75], angle, ppm);
+        let p1 = rot_pt(center, [0.0, front_r * 1.15], angle, ppm);
+        painter.line_segment([p0, p1], stroke);
+    } else {
         // Niveau 1: DMX/gel fill on outer hull + official GDTF 2D SVG polylines.
         if outer.len() >= 3 {
             let hull_stroke = if svg_mode == GdtfSvgStrokeMode::LodOutlineOnly {
@@ -760,23 +795,6 @@ pub(super) fn draw_gdtf_footprint_2d_with_mode(
                 }
             }
         }
-    } else {
-        if outer.len() >= 3 {
-            painter.add(egui::Shape::convex_polygon(outer, fill, stroke));
-        }
-        if fp.head_outline.len() >= 3 && svg_mode != GdtfSvgStrokeMode::LodOutlineOnly {
-            let inner: Vec<egui::Pos2> = fp.head_outline.iter().copied().map(to_screen).collect();
-            let inner_stroke = egui::Stroke::new((stroke.width * 0.75).max(0.8), stroke.color);
-            painter.add(egui::Shape::convex_polygon(
-                inner,
-                egui::Color32::TRANSPARENT,
-                inner_stroke,
-            ));
-        }
-        let front_r = fp.max_v.max(0.10);
-        let p0 = rot_pt(center, [0.0, front_r * 0.75], angle, ppm);
-        let p1 = rot_pt(center, [0.0, front_r * 1.15], angle, ppm);
-        painter.line_segment([p0, p1], stroke);
     }
 }
 
@@ -841,7 +859,10 @@ pub(super) fn build_fixture_svg_strokes_gpu(
         let angle = fixture_plan_angle(f, proj);
         let (s, c) = angle.sin_cos();
         let to_world = |local: [f32; 2]| -> [f32; 2] {
-            [fu + local[0] * c - local[1] * s, fv + local[0] * s + local[1] * c]
+            [
+                fu + local[0] * c - local[1] * s,
+                fv + local[0] * s + local[1] * c,
+            ]
         };
         for poly in &fp.svg_strokes {
             for seg in poly.points.windows(2) {
@@ -980,12 +1001,17 @@ pub(super) fn draw_ghost_fixture(
         painter.circle_stroke(center, sym_size * 0.85, stroke);
     }
     painter.line_segment(
-        [center + egui::vec2(-5.0, 0.0), center + egui::vec2(5.0, 0.0)],
+        [
+            center + egui::vec2(-5.0, 0.0),
+            center + egui::vec2(5.0, 0.0),
+        ],
         stroke,
     );
     painter.line_segment(
-        [center + egui::vec2(0.0, -5.0), center + egui::vec2(0.0, 5.0)],
+        [
+            center + egui::vec2(0.0, -5.0),
+            center + egui::vec2(0.0, 5.0),
+        ],
         stroke,
     );
 }
-

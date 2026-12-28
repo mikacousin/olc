@@ -10,14 +10,8 @@ use serde::Deserialize;
 const GELS_JSON: &str = include_str!("../../../../../src/devices/color_pick/gels_data.json");
 
 /// Standard display order for gel manufacturers in UI pickers.
-pub const GEL_MANUFACTURERS: &[&str] = &[
-    "Lee",
-    "Rosco",
-    "E-Colour+",
-    "GAM",
-    "Apollo",
-    "Permacolor",
-];
+pub const GEL_MANUFACTURERS: &[&str] =
+    &["Lee", "Rosco", "E-Colour+", "GAM", "Apollo", "Permacolor"];
 
 /// Optical properties of a diffusion / frost / silk gel filter.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -306,13 +300,14 @@ pub fn parse_gel_stack_entries(gel_expr: &str) -> Vec<(String, Option<&'static G
         return vec![(exact.code.clone(), Some(exact))];
     }
     let mut out = Vec::new();
-    for raw_tok in trimmed.split(|c: char| c.is_whitespace() || matches!(c, '+' | '/' | ',' | ';')) {
+    for raw_tok in trimmed.split(|c: char| c.is_whitespace() || matches!(c, '+' | '/' | ',' | ';'))
+    {
         let tok = raw_tok.trim();
         if tok.is_empty() {
             continue;
         }
         let entry = resolve_single_gel_token(tok);
-        let label = entry.map(|e| e.code.clone()).unwrap_or_else(|| tok.to_string());
+        let label = entry.map_or_else(|| tok.to_string(), |e| e.code.clone());
         out.push((label, entry));
     }
     out
@@ -523,7 +518,10 @@ mod tests {
         // Personal free-text annotations ("dents228", "dents#228") must NOT be interpreted as L228
         let s_note_hash = resolve_gel_stack("712 #114 dents#228");
         let d_nh = s_note_hash.diffusion.expect("only R114 frost");
-        assert!(d_nh.anisotropic < 1.5, "dents#228 must not trigger L228 silk");
+        assert!(
+            d_nh.anisotropic < 1.5,
+            "dents#228 must not trigger L228 silk"
+        );
 
         // Double CTB ("L201 + L201"): subtractive saturation + multiplicative transmission
         let l201 = lookup_gel("L201").expect("L201");
@@ -546,11 +544,11 @@ mod tests {
         // Two color gels + personal note ("154 269 dents228"): note is ignored optically
         let s3 = resolve_gel_stack("154 269 dents228");
         assert!(s3.color_rgb.is_some());
+        assert!(s3.color_transmission_y.unwrap() < lookup_gel("L154").unwrap().transmission_y);
         assert!(
-            s3.color_transmission_y.unwrap()
-                < lookup_gel("L154").unwrap().transmission_y
+            s3.diffusion.is_none(),
+            "dents228 must not trigger L228 diffusion"
         );
-        assert!(s3.diffusion.is_none(), "dents228 must not trigger L228 diffusion");
 
         // Stack edit helpers (append / remove / split preserving raw note tokens for UI)
         assert_eq!(append_gel_code("", "L201"), "L201");
@@ -581,7 +579,10 @@ mod tests {
         assert!(find("R119").is_diffusion);
         assert_eq!(find("L154").count, 1);
         assert_eq!(find("L269").count, 1);
-        assert!(cut.iter().all(|r| r.code != "L228" && r.code != "dents228" && r.code != "dents#228"));
+        assert!(
+            cut.iter()
+                .all(|r| r.code != "L228" && r.code != "dents228" && r.code != "dents#228")
+        );
 
         // Per-fixture breakdown for frame sizing
         let by_fix = build_gel_cut_list_by_fixture([
@@ -640,7 +641,11 @@ mod tests {
     #[test]
     fn embedded_gel_library_loads_and_filters_all_brands() {
         let lib = gel_library();
-        assert!(lib.len() >= 1000, "expected full gel catalog, got {}", lib.len());
+        assert!(
+            lib.len() >= 1000,
+            "expected full gel catalog, got {}",
+            lib.len()
+        );
         let l201 = lookup_gel("L201").expect("L201 present");
         assert_eq!(l201.manufacturer, "Lee");
         assert!(l201.rgb[2] > l201.rgb[0], "L201 CTB should be blue-tinted");

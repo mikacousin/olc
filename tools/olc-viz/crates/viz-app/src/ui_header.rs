@@ -11,7 +11,10 @@ impl VizApp {
             if !patch.underlays.is_empty() {
                 ui.checkbox(&mut self.underlay.show_3d, crate::tr("DWG / Plans 3D"));
             }
-            if ui.checkbox(&mut self.render3d.local_stage_enabled, crate::tr("Stage")).changed() {
+            if ui
+                .checkbox(&mut self.render3d.local_stage_enabled, crate::tr("Stage"))
+                .changed()
+            {
                 self.send_throttled(
                     VizCommand::SetStage {
                         enabled: Some(self.render3d.local_stage_enabled),
@@ -30,7 +33,9 @@ impl VizApp {
             ui.horizontal(|ui| {
                 ui.label(crate::tr("Nav:"));
                 ui.selectable_value(&mut self.nav_mode, NavMode::Mouse, crate::tr("Mouse"))
-                    .on_hover_text(crate::tr("Wheel: zoom · Drag: orbit · Right/Shift+Drag: pan"));
+                    .on_hover_text(crate::tr(
+                        "Wheel: zoom · Drag: orbit · Right/Shift+Drag: pan",
+                    ));
                 ui.selectable_value(&mut self.nav_mode, NavMode::Touchpad, crate::tr("Pad"))
                     .on_hover_text(
                         "2-finger: orbit · Shift+2-finger: pan · Pinch/Ctrl+2-finger: zoom",
@@ -43,21 +48,42 @@ impl VizApp {
             }
             ui.horizontal(|ui| {
                 ui.label(crate::tr("Symbols:"));
-                ui.selectable_value(&mut self.plan_settings.use_gdtf_symbols, false, crate::tr("Schem"))
-                    .on_hover_text(crate::tr("Normalized schematic symbols"));
+                ui.selectable_value(
+                    &mut self.plan_settings.use_gdtf_symbols,
+                    false,
+                    crate::tr("Schem"),
+                )
+                .on_hover_text(crate::tr("Normalized schematic symbols"));
                 ui.selectable_value(&mut self.plan_settings.use_gdtf_symbols, true, "GDTF")
-                    .on_hover_text(crate::tr("Real-scale 2D footprints projected from GDTF 3D models"));
+                    .on_hover_text(crate::tr(
+                        "Real-scale 2D footprints projected from GDTF 3D models",
+                    ));
             });
             ui.separator();
             ui.strong(crate::tr("Labels"));
-            ui.checkbox(&mut self.plan_settings.show_channel, crate::tr("Channel (#id)"));
-            ui.checkbox(&mut self.plan_settings.show_address, crate::tr("DMX Address"));
+            ui.checkbox(
+                &mut self.plan_settings.show_channel,
+                crate::tr("Channel (#id)"),
+            );
+            ui.checkbox(
+                &mut self.plan_settings.show_address,
+                crate::tr("DMX Address"),
+            );
             ui.checkbox(&mut self.plan_settings.show_gel, crate::tr("Gel / Color"));
-            ui.checkbox(&mut self.plan_settings.show_z_height, crate::tr("Trim Height (Z)"));
-            ui.checkbox(&mut self.plan_settings.show_angles, crate::tr("Rigging Tilt Angle"));
+            ui.checkbox(
+                &mut self.plan_settings.show_z_height,
+                crate::tr("Trim Height (Z)"),
+            );
+            ui.checkbox(
+                &mut self.plan_settings.show_angles,
+                crate::tr("Rigging Tilt Angle"),
+            );
             ui.separator();
             ui.strong(crate::tr("Overlays"));
-            ui.checkbox(&mut self.plan_settings.show_focus_lines, crate::tr("Focus Vectors"));
+            ui.checkbox(
+                &mut self.plan_settings.show_focus_lines,
+                crate::tr("Focus Vectors"),
+            );
             ui.checkbox(
                 &mut self.plan_settings.show_beam_footprints,
                 "Beam Footprints",
@@ -65,12 +91,27 @@ impl VizApp {
             .on_hover_text(
                 "Project real 3D beam footprints onto stage (always active for selection in Focus mode)",
             );
-            ui.checkbox(&mut self.plan_settings.show_pipes, crate::tr("Lighting Pipes"));
+            ui.checkbox(
+                &mut self.plan_settings.show_pipes,
+                crate::tr("Lighting Pipes"),
+            );
             ui.checkbox(&mut self.plan_settings.show_drapery, crate::tr("Drapery"));
-            ui.checkbox(&mut self.plan_settings.show_live_fill, crate::tr("Live DMX Fill"));
-            ui.checkbox(&mut self.plan_settings.show_scenery, crate::tr("Scenery Wireframe"));
-            ui.checkbox(&mut self.plan_settings.show_summary, crate::tr("Instrument Summary"));
-            ui.checkbox(&mut self.plan_settings.show_page_frame, crate::tr("Page Boundary"));
+            ui.checkbox(
+                &mut self.plan_settings.show_live_fill,
+                crate::tr("Live DMX Fill"),
+            );
+            ui.checkbox(
+                &mut self.plan_settings.show_scenery,
+                crate::tr("Scenery Wireframe"),
+            );
+            ui.checkbox(
+                &mut self.plan_settings.show_summary,
+                crate::tr("Instrument Summary"),
+            );
+            ui.checkbox(
+                &mut self.plan_settings.show_page_frame,
+                crate::tr("Page Boundary"),
+            );
         }
     }
 
@@ -78,9 +119,21 @@ impl VizApp {
         ui.horizontal(|ui| {
             ui.label(crate::tr("Models:"));
             let prev_q = self.render3d.model_quality;
-            ui.selectable_value(&mut self.render3d.model_quality, FixtureModelQuality::Procedural, crate::tr("Proc"));
-            ui.selectable_value(&mut self.render3d.model_quality, FixtureModelQuality::Standard, "GDTF");
-            ui.selectable_value(&mut self.render3d.model_quality, FixtureModelQuality::High, crate::tr("High"));
+            ui.selectable_value(
+                &mut self.render3d.model_quality,
+                FixtureModelQuality::Procedural,
+                crate::tr("Proc"),
+            );
+            ui.selectable_value(
+                &mut self.render3d.model_quality,
+                FixtureModelQuality::Standard,
+                "GDTF",
+            );
+            ui.selectable_value(
+                &mut self.render3d.model_quality,
+                FixtureModelQuality::High,
+                crate::tr("High"),
+            );
             if self.render3d.model_quality != prev_q {
                 self.source.set_model_quality(self.render3d.model_quality);
             }
@@ -128,7 +181,9 @@ impl VizApp {
         ui.separator();
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.render3d.bloom_enabled, crate::tr("Bloom"))
-                .on_hover_text(crate::tr("Toggle HDR Kawase bloom halo on bright lenses and beams"));
+                .on_hover_text(crate::tr(
+                    "Toggle HDR Kawase bloom halo on bright lenses and beams",
+                ));
             let exp_resp = ui
                 .add(
                     egui::DragValue::new(&mut self.render3d.hdr_exposure)
@@ -137,7 +192,9 @@ impl VizApp {
                         .fixed_decimals(2)
                         .prefix("Exp "),
                 )
-                .on_hover_text(crate::tr("HDR ACES Filmic exposure (double-click to reset to 1.00)"));
+                .on_hover_text(crate::tr(
+                    "HDR ACES Filmic exposure (double-click to reset to 1.00)",
+                ));
             if exp_resp.double_clicked() {
                 self.render3d.hdr_exposure = 1.0;
             }
@@ -222,11 +279,27 @@ impl VizApp {
             });
 
             ui.menu_button(crate::tr("View"), |ui| {
-                ui.selectable_value(&mut self.view_mode, ViewMode::Stage3D, crate::tr("Stage 3D"));
+                ui.selectable_value(
+                    &mut self.view_mode,
+                    ViewMode::Stage3D,
+                    crate::tr("Stage 3D"),
+                );
                 ui.selectable_value(&mut self.view_mode, ViewMode::Plan2D, crate::tr("Plan 2D"));
-                ui.selectable_value(&mut self.view_mode, ViewMode::Split, crate::tr("Split 2D | 3D"));
-                ui.selectable_value(&mut self.view_mode, ViewMode::Quad, crate::tr("Quad (4 Views)"));
-                ui.selectable_value(&mut self.view_mode, ViewMode::DmxGrid, crate::tr("DMX Grid"));
+                ui.selectable_value(
+                    &mut self.view_mode,
+                    ViewMode::Split,
+                    crate::tr("Split 2D | 3D"),
+                );
+                ui.selectable_value(
+                    &mut self.view_mode,
+                    ViewMode::Quad,
+                    crate::tr("Quad (4 Views)"),
+                );
+                ui.selectable_value(
+                    &mut self.view_mode,
+                    ViewMode::DmxGrid,
+                    crate::tr("DMX Grid"),
+                );
                 ui.separator();
                 if self.view_mode.is_2d() {
                     if ui.button(crate::tr("Fit View")).clicked() {
@@ -237,7 +310,10 @@ impl VizApp {
                         }
                         ui.close();
                     }
-                    ui.checkbox(&mut self.plan_settings.paper_theme, crate::tr("Paper Theme"));
+                    ui.checkbox(
+                        &mut self.plan_settings.paper_theme,
+                        crate::tr("Paper Theme"),
+                    );
                     ui.separator();
                 }
                 ui.checkbox(&mut self.show_nav_panel, tr("Navigation Panel"));
@@ -254,7 +330,9 @@ impl VizApp {
                 });
                 if self.view_mode.is_2d() || self.view_mode.is_3d() {
                     ui.separator();
-                    ui.menu_button(crate::tr("Display"), |ui| self.display_menu_contents(ui, &patch));
+                    ui.menu_button(crate::tr("Display"), |ui| {
+                        self.display_menu_contents(ui, &patch)
+                    });
                 }
                 if self.view_mode.is_3d() {
                     ui.menu_button(crate::tr("Render"), |ui| self.render_menu_contents(ui));
@@ -305,7 +383,10 @@ impl VizApp {
                     ui.close();
                 }
                 ui.separator();
-                if ui.button(crate::tr("Black Box Masking Generator…")).clicked() {
+                if ui
+                    .button(crate::tr("Black Box Masking Generator…"))
+                    .clicked()
+                {
                     self.black_box.open = true;
                     ui.close();
                 }
@@ -380,18 +461,23 @@ impl VizApp {
                 }
                 self.active_layer_bar(ui, &patch);
                 ui.separator();
-                ui.menu_button(crate::tr("Display ▾"), |ui| self.display_menu_contents(ui, &patch));
+                ui.menu_button(crate::tr("Display ▾"), |ui| {
+                    self.display_menu_contents(ui, &patch)
+                });
                 if matches!(self.view_mode, ViewMode::Split | ViewMode::Quad) {
                     ui.menu_button(crate::tr("Render ▾"), |ui| self.render_menu_contents(ui));
                 }
             } else if self.view_mode == ViewMode::Stage3D {
                 self.active_layer_bar(ui, &patch);
                 ui.separator();
-                ui.menu_button(crate::tr("Display ▾"), |ui| self.display_menu_contents(ui, &patch));
+                ui.menu_button(crate::tr("Display ▾"), |ui| {
+                    self.display_menu_contents(ui, &patch)
+                });
                 ui.menu_button(crate::tr("Render ▾"), |ui| self.render_menu_contents(ui));
                 ui.separator();
                 ui.label(crate::tr("Fog:"));
-                let fog_resp = ui_widgets::thin_slider(ui, &mut self.render3d.local_fog, 0.0..=1.0, 68.0);
+                let fog_resp =
+                    ui_widgets::thin_slider(ui, &mut self.render3d.local_fog, 0.0..=1.0, 68.0);
                 if fog_resp.changed() {
                     self.send_throttled(
                         VizCommand::SetStage {
@@ -1237,7 +1323,7 @@ impl VizApp {
                         .selectable_label(is_act, format!("{icon}{}", l.name))
                         .clicked()
                     {
-                        self.plan_settings.active_layer = l.id.clone();
+                        self.plan_settings.active_layer.clone_from(&l.id);
                     }
                 }
                 ui.separator();
@@ -1271,11 +1357,7 @@ impl VizApp {
                     viz_core::LayerOptions::GraySnapOthers,
                     viz_core::LayerOptions::ActiveOnly,
                 ] {
-                    ui.selectable_value(
-                        &mut self.plan_settings.layer_options,
-                        opt,
-                        opt.label(),
-                    );
+                    ui.selectable_value(&mut self.plan_settings.layer_options, opt, opt.label());
                 }
             });
     }
@@ -1284,85 +1366,207 @@ impl VizApp {
         ui.menu_button(crate::tr("+ Add Scene ▾"), |ui| {
             ui.label(egui::RichText::new(crate::tr("Stage")).small().weak());
             if ui.button(crate::tr("Stage Deck (2×1×0.4 m)")).clicked() {
-                self.send_scene_object_create("Stage Deck", "riser", "stage_deck", [2.0, 1.0, 0.40], [0.45, 0.45, 0.48]);
+                self.send_scene_object_create(
+                    "Stage Deck",
+                    "riser",
+                    "stage_deck",
+                    [2.0, 1.0, 0.40],
+                    [0.45, 0.45, 0.48],
+                );
                 ui.close();
             }
             ui.separator();
             ui.label(egui::RichText::new(crate::tr("Primitives")).small().weak());
             if ui.button(crate::tr("Box (2×2×1 m)")).clicked() {
-                self.send_scene_object_create("Box", "primitive", "box", [2.0, 2.0, 1.0], [0.68, 0.68, 0.70]);
+                self.send_scene_object_create(
+                    "Box",
+                    "primitive",
+                    "box",
+                    [2.0, 2.0, 1.0],
+                    [0.68, 0.68, 0.70],
+                );
                 ui.close();
             }
             if ui.button(crate::tr("Wall (4×0.15×3.5 m)")).clicked() {
-                self.send_scene_object_create("Wall", "architecture", "wall", [4.0, 0.15, 3.5], [0.78, 0.77, 0.74]);
+                self.send_scene_object_create(
+                    "Wall",
+                    "architecture",
+                    "wall",
+                    [4.0, 0.15, 3.5],
+                    [0.78, 0.77, 0.74],
+                );
                 ui.close();
             }
             if ui.button(crate::tr("Cylinder (Ø1×2 m)")).clicked() {
-                self.send_scene_object_create("Cylinder", "primitive", "cylinder", [1.0, 1.0, 2.0], [0.68, 0.68, 0.70]);
+                self.send_scene_object_create(
+                    "Cylinder",
+                    "primitive",
+                    "cylinder",
+                    [1.0, 1.0, 2.0],
+                    [0.68, 0.68, 0.70],
+                );
                 ui.close();
             }
             if ui.button(crate::tr("Cone (Ø1.2×2 m)")).clicked() {
-                self.send_scene_object_create("Cone", "primitive", "cone", [1.2, 1.2, 2.0], [0.68, 0.68, 0.70]);
+                self.send_scene_object_create(
+                    "Cone",
+                    "primitive",
+                    "cone",
+                    [1.2, 1.2, 2.0],
+                    [0.68, 0.68, 0.70],
+                );
                 ui.close();
             }
             if ui.button(crate::tr("Sphere (Ø1 m)")).clicked() {
-                self.send_scene_object_create("Sphere", "primitive", "sphere", [1.0, 1.0, 1.0], [0.68, 0.68, 0.70]);
+                self.send_scene_object_create(
+                    "Sphere",
+                    "primitive",
+                    "sphere",
+                    [1.0, 1.0, 1.0],
+                    [0.68, 0.68, 0.70],
+                );
                 ui.close();
             }
             if ui.button(crate::tr("Plane (4×4 m)")).clicked() {
-                self.send_scene_object_create("Plane", "primitive", "plane", [4.0, 4.0, 0.05], [0.55, 0.55, 0.58]);
+                self.send_scene_object_create(
+                    "Plane",
+                    "primitive",
+                    "plane",
+                    [4.0, 4.0, 0.05],
+                    [0.55, 0.55, 0.58],
+                );
                 ui.close();
             }
             if ui.button(crate::tr("Stairs (1.5×2×1 m)")).clicked() {
-                self.send_scene_object_create("Stairs", "architecture", "stairs", [1.5, 2.0, 1.0], [0.62, 0.60, 0.58]);
+                self.send_scene_object_create(
+                    "Stairs",
+                    "architecture",
+                    "stairs",
+                    [1.5, 2.0, 1.0],
+                    [0.62, 0.60, 0.58],
+                );
                 ui.close();
             }
             if ui.button(crate::tr("Ramp (2×3×1 m)")).clicked() {
-                self.send_scene_object_create("Ramp", "architecture", "ramp", [2.0, 3.0, 1.0], [0.62, 0.60, 0.58]);
+                self.send_scene_object_create(
+                    "Ramp",
+                    "architecture",
+                    "ramp",
+                    [2.0, 3.0, 1.0],
+                    [0.62, 0.60, 0.58],
+                );
                 ui.close();
             }
             ui.separator();
-            ui.label(egui::RichText::new(crate::tr("Audio / Video")).small().weak());
+            ui.label(
+                egui::RichText::new(crate::tr("Audio / Video"))
+                    .small()
+                    .weak(),
+            );
             if ui.button(crate::tr("LED Wall (6×3.5 m)")).clicked() {
-                self.send_scene_object_create("LED Wall", "video", "led_wall", [6.0, 0.15, 3.5], [0.12, 0.13, 0.16]);
+                self.send_scene_object_create(
+                    "LED Wall",
+                    "video",
+                    "led_wall",
+                    [6.0, 0.15, 3.5],
+                    [0.12, 0.13, 0.16],
+                );
                 ui.close();
             }
             if ui.button(crate::tr("Video Screen (4×2.25 m)")).clicked() {
-                self.send_scene_object_create("Video Screen", "video", "video_screen", [4.0, 0.12, 2.25], [0.82, 0.84, 0.86]);
+                self.send_scene_object_create(
+                    "Video Screen",
+                    "video",
+                    "video_screen",
+                    [4.0, 0.12, 2.25],
+                    [0.82, 0.84, 0.86],
+                );
                 ui.close();
             }
             if ui.button(crate::tr("Line Array (1.1×2.8 m)")).clicked() {
-                self.send_scene_object_create("Line Array", "audio", "line_array", [1.1, 0.65, 2.8], [0.14, 0.15, 0.17]);
+                self.send_scene_object_create(
+                    "Line Array",
+                    "audio",
+                    "line_array",
+                    [1.1, 0.65, 2.8],
+                    [0.14, 0.15, 0.17],
+                );
                 ui.close();
             }
             if ui.button(crate::tr("Speaker (0.6×0.55×0.9 m)")).clicked() {
-                self.send_scene_object_create("Speaker", "audio", "speaker", [0.6, 0.55, 0.9], [0.14, 0.15, 0.17]);
+                self.send_scene_object_create(
+                    "Speaker",
+                    "audio",
+                    "speaker",
+                    [0.6, 0.55, 0.9],
+                    [0.14, 0.15, 0.17],
+                );
                 ui.close();
             }
-            if ui.button(crate::tr("Stage Wedge (0.55×0.45×0.35 m)")).clicked() {
-                self.send_scene_object_create("Stage Wedge", "audio", "monitor", [0.55, 0.45, 0.35], [0.14, 0.15, 0.17]);
+            if ui
+                .button(crate::tr("Stage Wedge (0.55×0.45×0.35 m)"))
+                .clicked()
+            {
+                self.send_scene_object_create(
+                    "Stage Wedge",
+                    "audio",
+                    "monitor",
+                    [0.55, 0.45, 0.35],
+                    [0.14, 0.15, 0.17],
+                );
                 ui.close();
             }
             ui.separator();
-            ui.label(egui::RichText::new(crate::tr("People & Furniture")).small().weak());
+            ui.label(
+                egui::RichText::new(crate::tr("People & Furniture"))
+                    .small()
+                    .weak(),
+            );
             if ui.button(crate::tr("Standing Person")).clicked() {
-                self.send_scene_object_create("Person", "person", "person_standing", [0.5, 0.35, 1.75], [0.76, 0.70, 0.65]);
+                self.send_scene_object_create(
+                    "Person",
+                    "person",
+                    "person_standing",
+                    [0.5, 0.35, 1.75],
+                    [0.76, 0.70, 0.65],
+                );
                 ui.close();
             }
             if ui.button(crate::tr("Seated Person")).clicked() {
-                self.send_scene_object_create("Seated Person", "person", "person_seated", [0.5, 0.6, 1.25], [0.76, 0.70, 0.65]);
+                self.send_scene_object_create(
+                    "Seated Person",
+                    "person",
+                    "person_seated",
+                    [0.5, 0.6, 1.25],
+                    [0.76, 0.70, 0.65],
+                );
                 ui.close();
             }
             if ui.button(crate::tr("Chair")).clicked() {
-                self.send_scene_object_create("Chair", "prop", "chair", [0.5, 0.5, 0.9], [0.48, 0.38, 0.30]);
+                self.send_scene_object_create(
+                    "Chair",
+                    "prop",
+                    "chair",
+                    [0.5, 0.5, 0.9],
+                    [0.48, 0.38, 0.30],
+                );
                 ui.close();
             }
             if ui.button(crate::tr("Table")).clicked() {
-                self.send_scene_object_create("Table", "prop", "table", [1.6, 0.8, 0.75], [0.52, 0.42, 0.32]);
+                self.send_scene_object_create(
+                    "Table",
+                    "prop",
+                    "table",
+                    [1.6, 0.8, 0.75],
+                    [0.52, 0.42, 0.32],
+                );
                 ui.close();
             }
             ui.separator();
-            if ui.button(crate::tr("Import 3D Model (.glb/.obj/.3ds)…")).clicked() {
+            if ui
+                .button(crate::tr("Import 3D Model (.glb/.obj/.3ds)…"))
+                .clicked()
+            {
                 self.open_scene_model_picker();
                 ui.close();
             }

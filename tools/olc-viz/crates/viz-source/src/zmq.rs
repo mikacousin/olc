@@ -313,11 +313,7 @@ pub fn parse_patch(bytes: &[u8]) -> Option<Patch> {
                 }),
                 footprint: (d.footprint > 0).then_some(d.footprint),
                 position: Vec3::new(d.position[0], d.position[1], d.position[2]),
-                focus_point: Vec3::new(
-                    d.focus_point[0],
-                    d.focus_point[1],
-                    d.focus_point[2],
-                ),
+                focus_point: Vec3::new(d.focus_point[0], d.focus_point[1], d.focus_point[2]),
                 focus_point_uid: d.focus_point_uid,
                 orientation: Orientation {
                     yaw: d.orientation[0],
@@ -348,7 +344,9 @@ pub fn parse_patch(bytes: &[u8]) -> Option<Patch> {
         .collect();
     for pf in wire.plot_fixtures {
         let name = if pf.label.is_empty() {
-            format!("{} {}", pf.manufacturer, pf.model).trim().to_string()
+            format!("{} {}", pf.manufacturer, pf.model)
+                .trim()
+                .to_string()
         } else {
             pf.label
         };
@@ -364,11 +362,7 @@ pub fn parse_patch(bytes: &[u8]) -> Option<Patch> {
             address: None,
             footprint: None,
             position: Vec3::new(pf.position[0], pf.position[1], pf.position[2]),
-            focus_point: Vec3::new(
-                pf.focus_point[0],
-                pf.focus_point[1],
-                pf.focus_point[2],
-            ),
+            focus_point: Vec3::new(pf.focus_point[0], pf.focus_point[1], pf.focus_point[2]),
             focus_point_uid: pf.focus_point_uid,
             orientation: Orientation {
                 yaw: pf.orientation[0],
@@ -853,7 +847,7 @@ fn schedule_gdtf_retry(
     base_delay: Duration,
 ) {
     let key = (gdtf_id, quality);
-    let next_attempt = retries.get(&key).map(|&(a, _)| a + 1).unwrap_or(1);
+    let next_attempt = retries.get(&key).map_or(1, |&(a, _)| a + 1);
     if next_attempt <= GDTF_MAX_RETRIES {
         let factor = 1u32 << (next_attempt - 1).min(4);
         let due = Instant::now() + base_delay * factor;
@@ -930,8 +924,7 @@ async fn send_viz_command(
 ) -> Result<CmdReply, String> {
     use ::zeromq::{ReqSocket, Socket, SocketRecv, SocketSend, ZmqMessage};
 
-    let json = serde_json::to_string(cmd)
-        .map_err(|_| "Failed to serialize command".to_string())?;
+    let json = serde_json::to_string(cmd).map_err(|_| "Failed to serialize command".to_string())?;
     let attempt = async {
         let mut req = ReqSocket::new();
         req.connect(endpoint)
@@ -966,8 +959,7 @@ async fn req_worker(
 ) {
     let mut patch_seen: Option<u64> = None;
     let mut last_patch_try: Option<Instant> = None;
-    let mut gdtf_retries: HashMap<(String, FixtureModelQuality), (u32, Instant)> =
-        HashMap::new();
+    let mut gdtf_retries: HashMap<(String, FixtureModelQuality), (u32, Instant)> = HashMap::new();
 
     loop {
         let wanted = *patch_ver_rx.borrow();
@@ -1205,11 +1197,11 @@ async fn dmx_session(
                 }
                 if let Some(version) = meta.patch_version {
                     patch_ver_tx.send_if_modified(|cur| {
-                        if *cur != Some(version) {
+                        if *cur == Some(version) {
+                            false
+                        } else {
                             *cur = Some(version);
                             true
-                        } else {
-                            false
                         }
                     });
                 }
@@ -1262,8 +1254,7 @@ mod tests {
     #[test]
     fn parse_frame_without_patch_version() {
         let data = [0u8; DMX_CHANNELS];
-        let Some(Message::Frame { meta, .. }) = parse(b"universe:1", &meta_json(""), &data)
-        else {
+        let Some(Message::Frame { meta, .. }) = parse(b"universe:1", &meta_json(""), &data) else {
             panic!("trame attendue");
         };
         assert_eq!(meta.patch_version, None);
@@ -1299,8 +1290,11 @@ mod tests {
     fn parse_viz_virtual_universe_and_patch() {
         let data = [42u8; DMX_CHANNELS];
         let meta = meta_json(r#", "active_universes": [1], "virtual_universes": [60001]"#);
-        let Some(Message::Frame { universe, frame, meta }) =
-            parse(b"viz_universe:60001", &meta, &data)
+        let Some(Message::Frame {
+            universe,
+            frame,
+            meta,
+        }) = parse(b"viz_universe:60001", &meta, &data)
         else {
             panic!("trame virtuelle attendue");
         };
@@ -1547,10 +1541,8 @@ mod tests {
         assert!(ul.contains("\"page\":2"));
         assert!(ul.contains("\"COTES\""));
 
-        let ul_del = serde_json::to_string(&VizCommand::UnderlayDelete {
-            uid: "ul_1".into(),
-        })
-        .expect("serialize UnderlayDelete");
+        let ul_del = serde_json::to_string(&VizCommand::UnderlayDelete { uid: "ul_1".into() })
+            .expect("serialize UnderlayDelete");
         assert!(ul_del.contains("\"cmd\":\"underlay_delete\""));
     }
 
@@ -1610,7 +1602,10 @@ mod tests {
         assert_eq!(patch.draperies.len(), 1);
         assert_eq!(patch.draperies[0].uid, "dr1");
         assert_eq!(patch.draperies[0].kind, viz_core::DraperyKind::Border);
-        assert_eq!(patch.draperies[0].effective_layer(), viz_core::LAYER_DRAPERY);
+        assert_eq!(
+            patch.draperies[0].effective_layer(),
+            viz_core::LAYER_DRAPERY
+        );
 
         let add = serde_json::to_string(&VizCommand::DraperyAdd {
             name: Some("Cyclo".into()),
@@ -1632,10 +1627,8 @@ mod tests {
         assert!(add.contains("\"cmd\":\"drapery_add\""));
         assert!(add.contains("\"kind\":\"cyc\""));
 
-        let del = serde_json::to_string(&VizCommand::DraperyDelete {
-            uid: "dr1".into(),
-        })
-        .expect("serialize DraperyDelete");
+        let del = serde_json::to_string(&VizCommand::DraperyDelete { uid: "dr1".into() })
+            .expect("serialize DraperyDelete");
         assert!(del.contains("\"cmd\":\"drapery_delete\""));
     }
 
@@ -1695,14 +1688,24 @@ mod tests {
         let q = FixtureModelQuality::Standard;
         for attempt in 1..=GDTF_MAX_RETRIES {
             let before = Instant::now();
-            schedule_gdtf_retry(&mut retries, "Robe@Slow".into(), q, Duration::from_millis(10));
+            schedule_gdtf_retry(
+                &mut retries,
+                "Robe@Slow".into(),
+                q,
+                Duration::from_millis(10),
+            );
             let &(count, due) = retries.get(&("Robe@Slow".into(), q)).unwrap();
             assert_eq!(count, attempt);
             let expected_min = Duration::from_millis(10 * (1u64 << (attempt - 1)));
             assert!(due >= before + expected_min);
         }
         // One more failure beyond GDTF_MAX_RETRIES stops retrying without banning permanently
-        schedule_gdtf_retry(&mut retries, "Robe@Slow".into(), q, Duration::from_millis(10));
+        schedule_gdtf_retry(
+            &mut retries,
+            "Robe@Slow".into(),
+            q,
+            Duration::from_millis(10),
+        );
         assert!(!retries.contains_key(&("Robe@Slow".into(), q)));
 
         // Reconnect clears unavailable models

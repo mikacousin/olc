@@ -12,16 +12,11 @@ impl VizApp {
                 .cloned()
             {
                 if self.oip.fp_synced_uid.as_deref() != Some(fp.uid.as_str()) {
-                    self.oip.fp_name_buf = fp.name.clone();
-                    self.oip.fp_color_buf = fp.color.clone();
+                    self.oip.fp_name_buf.clone_from(&fp.name);
+                    self.oip.fp_color_buf.clone_from(&fp.color);
                     self.oip.fp_synced_uid = Some(fp.uid.clone());
                 }
-                ui_widgets::oip_header_card(
-                    ui,
-                    &fp.name,
-                    Some("Focus Point"),
-                    None,
-                );
+                ui_widgets::oip_header_card(ui, &fp.name, Some("Focus Point"), None);
                 let mut x = fp.x;
                 let mut y = fp.y;
                 let mut z = fp.z;
@@ -35,124 +30,125 @@ impl VizApp {
                     crate::tr("Properties"),
                     true,
                     |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(crate::tr("Name:"));
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut self.oip.fp_name_buf)
-                            .desired_width(140.0),
-                    );
-                    if r.lost_focus()
-                        && (ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            || self.oip.fp_name_buf.trim() != fp.name)
-                    {
-                        changed = true;
-                        commit = true;
-                    }
-                });
-                ui.horizontal(|ui| {
-                    let [ox, oy] = patch.stage.user_origin;
-                    let mut ux = x - ox;
-                    let mut uy = y - oy;
-                    ui.label("X:");
-                    let rx = ui.add(
-                        egui::DragValue::new(&mut ux)
-                            .speed(0.05)
-                            .fixed_decimals(2)
-                            .suffix(" m"),
-                    );
-                    ui.label("Y:");
-                    let ry = ui.add(
-                        egui::DragValue::new(&mut uy)
-                            .speed(0.05)
-                            .fixed_decimals(2)
-                            .suffix(" m"),
-                    );
-                    if rx.changed() || ry.changed() {
-                        x = ux + ox;
-                        y = uy + oy;
-                        changed = true;
-                    }
-                    if rx.drag_stopped() || ry.drag_stopped() || rx.lost_focus() || ry.lost_focus() {
-                        commit = true;
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Z:");
-                    let rz = ui.add(
-                        egui::DragValue::new(&mut z)
-                            .speed(0.05)
-                            .range(0.0..=12.0)
-                            .fixed_decimals(2)
-                            .suffix(" m"),
-                    );
-                    if rz.changed() {
-                        changed = true;
-                    }
-                    if rz.drag_stopped() || rz.lost_focus() {
-                        commit = true;
-                    }
-                    if ui.small_button(crate::tr("Floor")).clicked() {
-                        z = 0.0;
-                        changed = true;
-                        commit = true;
-                    }
-                    if ui.small_button(crate::tr("Face")).clicked() {
-                        z = 1.6;
-                        changed = true;
-                        commit = true;
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label(crate::tr("Radius:"));
-                    let rr = ui.add(
-                        egui::DragValue::new(&mut radius)
-                            .speed(0.02)
-                            .range(0.15..=3.0)
-                            .fixed_decimals(2)
-                            .suffix(" m"),
-                    );
-                    if rr.changed() {
-                        changed = true;
-                    }
-                    if rr.drag_stopped() || rr.lost_focus() {
-                        commit = true;
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label(crate::tr("Color:"));
-                    let rc = ui.add(
-                        egui::TextEdit::singleline(&mut self.oip.fp_color_buf)
-                            .desired_width(82.0),
-                    );
-                    if rc.lost_focus() && self.oip.fp_color_buf.trim() != fp.color {
-                        changed = true;
-                        commit = true;
-                    }
-                });
-                let layers = patch.effective_layers();
-                let cur_layer = fp.effective_layer();
-                let cur_layer_name = layers
-                    .iter()
-                    .find(|l| l.id == cur_layer)
-                    .map(|l| l.name.as_str())
-                    .unwrap_or(cur_layer);
-                ui.horizontal(|ui| {
-                    ui.label(crate::tr("Layer:"));
-                    egui::ComboBox::from_id_salt("oip_fp_layer")
-                        .selected_text(cur_layer_name)
-                        .width(145.0)
-                        .show_ui(ui, |ui| {
-                            for l in &layers {
-                                if ui
-                                    .selectable_label(cur_layer == l.id, &l.name)
-                                    .clicked()
-                                {
-                                    next_layer = Some(l.id.clone());
-                                }
+                        ui.horizontal(|ui| {
+                            ui.label(crate::tr("Name:"));
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut self.oip.fp_name_buf)
+                                    .desired_width(140.0),
+                            );
+                            if r.lost_focus()
+                                && (ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                    || self.oip.fp_name_buf.trim() != fp.name)
+                            {
+                                changed = true;
+                                commit = true;
                             }
                         });
-                });
-                },
+                        ui.horizontal(|ui| {
+                            let [ox, oy] = patch.stage.user_origin;
+                            let mut ux = x - ox;
+                            let mut uy = y - oy;
+                            ui.label("X:");
+                            let rx = ui.add(
+                                egui::DragValue::new(&mut ux)
+                                    .speed(0.05)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                            ui.label("Y:");
+                            let ry = ui.add(
+                                egui::DragValue::new(&mut uy)
+                                    .speed(0.05)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                            if rx.changed() || ry.changed() {
+                                x = ux + ox;
+                                y = uy + oy;
+                                changed = true;
+                            }
+                            if rx.drag_stopped()
+                                || ry.drag_stopped()
+                                || rx.lost_focus()
+                                || ry.lost_focus()
+                            {
+                                commit = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Z:");
+                            let rz = ui.add(
+                                egui::DragValue::new(&mut z)
+                                    .speed(0.05)
+                                    .range(0.0..=12.0)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                            if rz.changed() {
+                                changed = true;
+                            }
+                            if rz.drag_stopped() || rz.lost_focus() {
+                                commit = true;
+                            }
+                            if ui.small_button(crate::tr("Floor")).clicked() {
+                                z = 0.0;
+                                changed = true;
+                                commit = true;
+                            }
+                            if ui.small_button(crate::tr("Face")).clicked() {
+                                z = 1.6;
+                                changed = true;
+                                commit = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(crate::tr("Radius:"));
+                            let rr = ui.add(
+                                egui::DragValue::new(&mut radius)
+                                    .speed(0.02)
+                                    .range(0.15..=3.0)
+                                    .fixed_decimals(2)
+                                    .suffix(" m"),
+                            );
+                            if rr.changed() {
+                                changed = true;
+                            }
+                            if rr.drag_stopped() || rr.lost_focus() {
+                                commit = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(crate::tr("Color:"));
+                            let rc = ui.add(
+                                egui::TextEdit::singleline(&mut self.oip.fp_color_buf)
+                                    .desired_width(82.0),
+                            );
+                            if rc.lost_focus() && self.oip.fp_color_buf.trim() != fp.color {
+                                changed = true;
+                                commit = true;
+                            }
+                        });
+                        let layers = patch.effective_layers();
+                        let cur_layer = fp.effective_layer();
+                        let cur_layer_name = layers
+                            .iter()
+                            .find(|l| l.id == cur_layer)
+                            .map_or(cur_layer, |l| l.name.as_str());
+                        ui.horizontal(|ui| {
+                            ui.label(crate::tr("Layer:"));
+                            egui::ComboBox::from_id_salt("oip_fp_layer")
+                                .selected_text(cur_layer_name)
+                                .width(145.0)
+                                .show_ui(ui, |ui| {
+                                    for l in &layers {
+                                        if ui.selectable_label(cur_layer == l.id, &l.name).clicked()
+                                        {
+                                            next_layer = Some(l.id.clone());
+                                        }
+                                    }
+                                });
+                        });
+                    },
                 );
                 if next_layer.is_some() {
                     changed = true;
@@ -163,17 +159,17 @@ impl VizApp {
                     let new_color = self.oip.fp_color_buf.trim().to_string();
                     let mut updated = fp.clone();
                     if !new_name.is_empty() {
-                        updated.name = new_name.clone();
+                        updated.name.clone_from(&new_name);
                     }
                     updated.x = x;
                     updated.y = y;
                     updated.z = z.max(0.0);
                     updated.radius = radius.clamp(0.15, 3.0);
                     if !new_color.is_empty() {
-                        updated.color = new_color.clone();
+                        updated.color.clone_from(&new_color);
                     }
                     if let Some(ref lid) = next_layer {
-                        updated.layer = lid.clone();
+                        updated.layer.clone_from(lid);
                     }
                     self.source.apply_focus_point_local(updated);
                     self.send_throttled(

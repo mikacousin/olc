@@ -28,8 +28,10 @@ pub fn thin_slider(
     let mut response = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let (rect, mut resp) =
-                ui.allocate_exact_size(Vec2::new(track_width.max(40.0), 18.0), Sense::click_and_drag());
+            let (rect, mut resp) = ui.allocate_exact_size(
+                Vec2::new(track_width.max(40.0), 18.0),
+                Sense::click_and_drag(),
+            );
 
             if resp.dragged() || resp.clicked() {
                 if let Some(pos) = resp.interact_pointer_pos() {
@@ -60,7 +62,11 @@ pub fn thin_slider(
                     Stroke::new(2.0, DARK.accent),
                 );
             }
-            let thumb_r = if resp.hovered() || resp.dragged() { 5.0 } else { 4.2 };
+            let thumb_r = if resp.hovered() || resp.dragged() {
+                5.0
+            } else {
+                4.2
+            };
             let thumb_stroke = if resp.hovered() || resp.dragged() {
                 Stroke::new(1.6, Color32::WHITE)
             } else {
@@ -130,11 +136,7 @@ pub fn segmented_value<T: PartialEq>(
 
 /// Two-column aligned property row (fixed label column on the left, controls on the right).
 #[allow(dead_code)]
-pub fn property_row(
-    ui: &mut egui::Ui,
-    label: &str,
-    add_contents: impl FnOnce(&mut egui::Ui),
-) {
+pub fn property_row(ui: &mut egui::Ui, label: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
             Vec2::new(82.0, 18.0),
@@ -147,7 +149,10 @@ pub fn property_row(
                 );
             },
         );
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), add_contents);
+        ui.with_layout(
+            egui::Layout::left_to_right(egui::Align::Center),
+            add_contents,
+        );
     });
 }
 

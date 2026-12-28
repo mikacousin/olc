@@ -747,7 +747,8 @@ impl VizApp {
 
     pub(crate) fn upsert_underlay(&self, underlay: viz_core::PlanUnderlay) {
         self.source.apply_underlay_upsert_local(underlay.clone());
-        self.source.send_command(VizCommand::UnderlayUpsert { underlay });
+        self.source
+            .send_command(VizCommand::UnderlayUpsert { underlay });
     }
 
     pub(crate) fn delete_underlay(&self, uid: &str) {
@@ -1000,14 +1001,14 @@ impl VizApp {
         patch: &viz_core::Patch,
         target_ids: &[String],
     ) {
-        let mut targets: Vec<&viz_core::Fixture> = if !target_ids.is_empty() {
+        let mut targets: Vec<&viz_core::Fixture> = if target_ids.is_empty() {
+            Vec::new()
+        } else {
             patch
                 .fixtures
                 .iter()
                 .filter(|f| !f.placed && f.channel.is_some() && target_ids.contains(&f.id))
                 .collect()
-        } else {
-            Vec::new()
         };
         if targets.is_empty() {
             targets = patch
@@ -1021,7 +1022,8 @@ impl VizApp {
         }
 
         let sel_pipe = self
-            .selection.pipe_uid
+            .selection
+            .pipe_uid
             .as_deref()
             .and_then(|uid| patch.pipes.iter().find(|p| p.uid == uid));
         let count = targets.len();
@@ -1093,8 +1095,7 @@ impl VizApp {
                 .catalog
                 .iter()
                 .find(|c| c.model == f.model)
-                .map(|c| c.manufacturer.clone())
-                .unwrap_or_else(|| "Generic".to_string())
+                .map_or_else(|| "Generic".to_string(), |c| c.manufacturer.clone())
         };
         let model = if f.model.is_empty() {
             "Dimmer".to_string()
@@ -1128,8 +1129,7 @@ impl VizApp {
                 .catalog
                 .iter()
                 .find(|c| c.model == f.model)
-                .map(|c| c.manufacturer.clone())
-                .unwrap_or_else(|| "Generic".to_string())
+                .map_or_else(|| "Generic".to_string(), |c| c.manufacturer.clone())
         };
         let model = if f.model.is_empty() {
             "Dimmer".to_string()

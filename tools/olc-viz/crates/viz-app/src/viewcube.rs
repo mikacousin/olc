@@ -534,7 +534,10 @@ mod tests {
         let prev_yaw = cam.yaw;
         tr.step(&mut cam, 0.016);
         let delta = wrap_angle_pi(cam.yaw - prev_yaw);
-        assert!(delta > 0.0, "expected shortest path across ±PI, got delta={delta}");
+        assert!(
+            delta > 0.0,
+            "expected shortest path across ±PI, got delta={delta}"
+        );
 
         // Converges cleanly to target
         for _ in 0..80 {

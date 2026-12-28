@@ -26,12 +26,38 @@ pub fn resolve_builtin_index(label_or_id: &str, slot_index: usize) -> u32 {
     }
     for (idx, kw_list) in [
         (0, &["open", "clear", "no gobo", "empty"][..]),
-        (1, &["star field", "starfield", "stardust", "stars", "dot", "circle", "bubble", "shower"][..]),
-        (2, &["break", "leaf", "leaves", "foliage", "forest", "tree", "cloud"][..]),
-        (3, &["bar", "line", "stripe", "blind", "slit", "venetian"][..]),
-        (4, &["rad", "sun", "burst", "ray", "spoke", "cone", "fan"][..]),
+        (
+            1,
+            &[
+                "star field",
+                "starfield",
+                "stardust",
+                "stars",
+                "dot",
+                "circle",
+                "bubble",
+                "shower",
+            ][..],
+        ),
+        (
+            2,
+            &[
+                "break", "leaf", "leaves", "foliage", "forest", "tree", "cloud",
+            ][..],
+        ),
+        (
+            3,
+            &["bar", "line", "stripe", "blind", "slit", "venetian"][..],
+        ),
+        (
+            4,
+            &["rad", "sun", "burst", "ray", "spoke", "cone", "fan"][..],
+        ),
         (5, &["ring", "iris", "donut", "halo", "target"][..]),
-        (6, &["grid", "window", "square", "check", "brick", "matrix"][..]),
+        (
+            6,
+            &["grid", "window", "square", "check", "brick", "matrix"][..],
+        ),
         (7, &["tri", "delta", "pyramid"][..]),
         (8, &["cross", "plus", "x-ray"][..]),
         (9, &["spiral", "vortex", "swirl", "tunnel"][..]),
@@ -180,11 +206,7 @@ pub fn generate_builtin_layer(index: u32) -> Vec<u8> {
 pub fn decode_png_to_gobo_layer(png_bytes: &[u8]) -> Option<Vec<u8>> {
     let img = image::load_from_memory(png_bytes).ok()?;
     let gray = img
-        .resize_exact(
-            GOBO_SIZE,
-            GOBO_SIZE,
-            image::imageops::FilterType::Triangle,
-        )
+        .resize_exact(GOBO_SIZE, GOBO_SIZE, image::imageops::FilterType::Triangle)
         .to_luma8();
     let n = GOBO_SIZE as usize;
     let half = (GOBO_SIZE as f32) * 0.5;
@@ -218,9 +240,7 @@ pub fn generate_mipmaps(base: &[u8]) -> Vec<(u32, Vec<u8>)> {
             for x in 0..next_size {
                 let sx = x * 2;
                 let sy = y * 2;
-                let idx = |px: u32, py: u32| -> u32 {
-                    cur[(py * cur_size + px) as usize] as u32
-                };
+                let idx = |px: u32, py: u32| -> u32 { cur[(py * cur_size + px) as usize] as u32 };
                 let sum = idx(sx, sy) + idx(sx + 1, sy) + idx(sx, sy + 1) + idx(sx + 1, sy + 1);
                 next[(y * next_size + x) as usize] = (sum / 4) as u8;
             }

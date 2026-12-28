@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use quick_xml::events::Event;
 use quick_xml::Reader;
+use quick_xml::events::Event;
 use serde_json::Value;
 use viz_core::{FixtureModel3D, FixturePartMesh, PartRole};
 
@@ -54,10 +54,7 @@ pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
             _ => None,
         }
     }
-    let clean: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if clean.len() % 4 != 0 {
         return None;
     }
@@ -89,10 +86,8 @@ fn mat4_mul(a: Mat4, b: Mat4) -> Mat4 {
     let mut out = [[0.0f32; 4]; 4];
     for c in 0..4 {
         for r in 0..4 {
-            out[c][r] = a[0][r] * b[c][0]
-                + a[1][r] * b[c][1]
-                + a[2][r] * b[c][2]
-                + a[3][r] * b[c][3];
+            out[c][r] =
+                a[0][r] * b[c][0] + a[1][r] * b[c][1] + a[2][r] * b[c][2] + a[3][r] * b[c][3];
         }
     }
     out
@@ -158,39 +153,36 @@ fn node_local_matrix(node: &Value) -> Mat4 {
         .get("translation")
         .and_then(Value::as_array)
         .filter(|a| a.len() == 3)
-        .map(|a| {
+        .map_or([0.0, 0.0, 0.0], |a| {
             [
                 a[0].as_f64().unwrap_or(0.0) as f32,
                 a[1].as_f64().unwrap_or(0.0) as f32,
                 a[2].as_f64().unwrap_or(0.0) as f32,
             ]
-        })
-        .unwrap_or([0.0, 0.0, 0.0]);
+        });
     let r = node
         .get("rotation")
         .and_then(Value::as_array)
         .filter(|a| a.len() == 4)
-        .map(|a| {
+        .map_or([0.0, 0.0, 0.0, 1.0], |a| {
             [
                 a[0].as_f64().unwrap_or(0.0) as f32,
                 a[1].as_f64().unwrap_or(0.0) as f32,
                 a[2].as_f64().unwrap_or(0.0) as f32,
                 a[3].as_f64().unwrap_or(1.0) as f32,
             ]
-        })
-        .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+        });
     let s = node
         .get("scale")
         .and_then(Value::as_array)
         .filter(|a| a.len() == 3)
-        .map(|a| {
+        .map_or([1.0, 1.0, 1.0], |a| {
             [
                 a[0].as_f64().unwrap_or(1.0) as f32,
                 a[1].as_f64().unwrap_or(1.0) as f32,
                 a[2].as_f64().unwrap_or(1.0) as f32,
             ]
-        })
-        .unwrap_or([1.0, 1.0, 1.0]);
+        });
 
     let tm = [
         [1.0, 0.0, 0.0, 0.0],
@@ -235,10 +227,10 @@ fn read_accessor_vec3(
         .get("accessors")
         .and_then(|a| a.get(accessor_idx))
         .ok_or_else(|| GdtfMeshError::Glb(format!("Missing accessor {accessor_idx}")))?;
-    let count = acc
-        .get("count")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| GdtfMeshError::Glb("Accessor missing count".into()))? as usize;
+    let count =
+        acc.get("count")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| GdtfMeshError::Glb("Accessor missing count".into()))? as usize;
     let bv_idx = acc
         .get("bufferView")
         .and_then(Value::as_u64)
@@ -283,7 +275,10 @@ fn read_accessor_indices(
         .and_then(Value::as_u64)
         .ok_or_else(|| GdtfMeshError::Glb("Index accessor missing count".into()))?
         as usize;
-    let comp_type = acc.get("componentType").and_then(Value::as_u64).unwrap_or(5123);
+    let comp_type = acc
+        .get("componentType")
+        .and_then(Value::as_u64)
+        .unwrap_or(5123);
     let bv_idx = acc
         .get("bufferView")
         .and_then(Value::as_u64)
@@ -301,7 +296,7 @@ fn read_accessor_indices(
         other => {
             return Err(GdtfMeshError::Glb(format!(
                 "Unsupported index componentType {other}"
-            )))
+            )));
         }
     };
     let bv_offset = bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -376,7 +371,9 @@ pub fn decode_glb(bytes: &[u8]) -> Result<RawMesh, GdtfMeshError> {
     let version =
         read_u32_le(bytes, 4).ok_or_else(|| GdtfMeshError::Glb("Invalid GLB header".into()))?;
     if version != 2 {
-        return Err(GdtfMeshError::Glb(format!("Unsupported GLB version {version}")));
+        return Err(GdtfMeshError::Glb(format!(
+            "Unsupported GLB version {version}"
+        )));
     }
 
     let mut offset = 12usize;
@@ -516,15 +513,18 @@ pub fn decode_3ds(bytes: &[u8]) -> Result<RawMesh, GdtfMeshError> {
 
     let mut out = RawMesh::default();
 
-    fn parse_chunks(data: &[u8], mut pos: usize, end: usize, out: &mut RawMesh, obj_base: &mut u32) {
+    fn parse_chunks(
+        data: &[u8],
+        mut pos: usize,
+        end: usize,
+        out: &mut RawMesh,
+        obj_base: &mut u32,
+    ) {
         while pos + 6 <= end && pos + 6 <= data.len() {
             let id = u16::from_le_bytes([data[pos], data[pos + 1]]);
-            let len = u32::from_le_bytes([
-                data[pos + 2],
-                data[pos + 3],
-                data[pos + 4],
-                data[pos + 5],
-            ]) as usize;
+            let len =
+                u32::from_le_bytes([data[pos + 2], data[pos + 3], data[pos + 4], data[pos + 5]])
+                    as usize;
             if len < 6 || pos + len > end || pos + len > data.len() {
                 break;
             }
@@ -721,7 +721,8 @@ fn build_primitive_conventional(length: f32, width: f32, height: f32) -> RawMesh
     let off = out.vertices.len() as u32;
     out.vertices.extend(rear.vertices);
     out.normals.extend(rear.normals);
-    out.indices.extend(rear.indices.into_iter().map(|i| i + off));
+    out.indices
+        .extend(rear.indices.into_iter().map(|i| i + off));
     out
 }
 
@@ -738,7 +739,12 @@ fn build_primitive_box(length: f32, width: f32, height: f32) -> RawMesh {
             [0.0, 0.0, 1.0],
         ),
         (
-            [[-hx, hy, -hz], [hx, hy, -hz], [hx, -hy, -hz], [-hx, -hy, -hz]],
+            [
+                [-hx, hy, -hz],
+                [hx, hy, -hz],
+                [hx, -hy, -hz],
+                [-hx, -hy, -hz],
+            ],
             [0.0, 0.0, -1.0],
         ),
         (
@@ -746,7 +752,12 @@ fn build_primitive_box(length: f32, width: f32, height: f32) -> RawMesh {
             [1.0, 0.0, 0.0],
         ),
         (
-            [[-hx, hy, -hz], [-hx, -hy, -hz], [-hx, -hy, hz], [-hx, hy, hz]],
+            [
+                [-hx, hy, -hz],
+                [-hx, -hy, -hz],
+                [-hx, -hy, hz],
+                [-hx, hy, hz],
+            ],
             [-1.0, 0.0, 0.0],
         ),
         (
@@ -754,7 +765,12 @@ fn build_primitive_box(length: f32, width: f32, height: f32) -> RawMesh {
             [0.0, 1.0, 0.0],
         ),
         (
-            [[-hx, -hy, -hz], [hx, -hy, -hz], [hx, -hy, hz], [-hx, -hy, hz]],
+            [
+                [-hx, -hy, -hz],
+                [hx, -hy, -hz],
+                [hx, -hy, hz],
+                [-hx, -hy, hz],
+            ],
             [0.0, -1.0, 0.0],
         ),
     ];
@@ -954,10 +970,7 @@ pub fn parse_gdtf_model_with_svg(
                     name.clone(),
                     GdtfModelDef {
                         file: attrs_raw.get("File").cloned().unwrap_or_default(),
-                        primitive_type: attrs_raw
-                            .get("PrimitiveType")
-                            .cloned()
-                            .unwrap_or_default(),
+                        primitive_type: attrs_raw.get("PrimitiveType").cloned().unwrap_or_default(),
                         length: attrs_raw
                             .get("Length")
                             .and_then(|s| s.parse().ok())
@@ -1006,8 +1019,7 @@ pub fn parse_gdtf_model_with_svg(
         } else if in_geometries {
             let local_m = attrs_raw
                 .get("Position")
-                .map(|s| parse_gdtf_matrix(s))
-                .unwrap_or(MAT4_IDENTITY);
+                .map_or(MAT4_IDENTITY, |s| parse_gdtf_matrix(s));
             let (parent_role, parent_m) = stack
                 .last()
                 .copied()
@@ -1150,19 +1162,26 @@ pub fn parse_gdtf_model_with_svg(
         if let Some(svg) = models_svg.get(&mdef.file) {
             out.svg_symbols
                 .top
-                .extend(crate::gdtf_svg::parse_svg_symbol(svg, Some(mdef.svg_offset)));
+                .extend(crate::gdtf_svg::parse_svg_symbol(
+                    svg,
+                    Some(mdef.svg_offset),
+                ));
         }
         if let Some(svg) = models_svg.get(&format!("{}_front", mdef.file)) {
-            out.svg_symbols.front.extend(crate::gdtf_svg::parse_svg_symbol(
-                svg,
-                Some(mdef.svg_front_offset),
-            ));
+            out.svg_symbols
+                .front
+                .extend(crate::gdtf_svg::parse_svg_symbol(
+                    svg,
+                    Some(mdef.svg_front_offset),
+                ));
         }
         if let Some(svg) = models_svg.get(&format!("{}_side", mdef.file)) {
-            out.svg_symbols.side.extend(crate::gdtf_svg::parse_svg_symbol(
-                svg,
-                Some(mdef.svg_side_offset),
-            ));
+            out.svg_symbols
+                .side
+                .extend(crate::gdtf_svg::parse_svg_symbol(
+                    svg,
+                    Some(mdef.svg_side_offset),
+                ));
         }
     }
     if out.svg_symbols.top.is_empty() {
@@ -1294,7 +1313,10 @@ mod tests {
 
     #[test]
     fn base64_roundtrip() {
-        assert_eq!(decode_base64("SGVsbG8=").as_deref(), Some(b"Hello".as_slice()));
+        assert_eq!(
+            decode_base64("SGVsbG8=").as_deref(),
+            Some(b"Hello".as_slice())
+        );
         assert_eq!(decode_base64("YWJj").as_deref(), Some(b"abc".as_slice()));
     }
 
@@ -1384,10 +1406,28 @@ mod tests {
         </FixtureType></GDTF>"#;
         let model = parse_gdtf_model(xml, &HashMap::new()).expect("parse conventional");
         assert!(model.primitive_only);
-        let body = model.parts.iter().find(|p| p.role == PartRole::Base).expect("body");
-        let z_min = body.vertices.iter().map(|v| v[2]).fold(f32::INFINITY, f32::min);
-        let z_max = body.vertices.iter().map(|v| v[2]).fold(f32::NEG_INFINITY, f32::max);
-        assert!((z_max - 0.0).abs() < 1e-4, "expected rear z_max=0, got {z_max}");
-        assert!((z_min - (-0.384)).abs() < 1e-4, "expected front z_min=-0.384, got {z_min}");
+        let body = model
+            .parts
+            .iter()
+            .find(|p| p.role == PartRole::Base)
+            .expect("body");
+        let z_min = body
+            .vertices
+            .iter()
+            .map(|v| v[2])
+            .fold(f32::INFINITY, f32::min);
+        let z_max = body
+            .vertices
+            .iter()
+            .map(|v| v[2])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            (z_max - 0.0).abs() < 1e-4,
+            "expected rear z_max=0, got {z_max}"
+        );
+        assert!(
+            (z_min - (-0.384)).abs() < 1e-4,
+            "expected front z_min=-0.384, got {z_min}"
+        );
     }
 }

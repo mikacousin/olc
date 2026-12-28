@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 
 use viz_core::{Fixture, FixtureShape, LightingPipe, Patch, Shutters};
 
-use crate::pdf::{build_pdf_document, FontKind, PdfPageCanvas, TextAlign};
+use crate::pdf::{FontKind, PdfPageCanvas, TextAlign, build_pdf_document};
 
 /// Grouping / sorting criterion for Focus Notes exports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -202,26 +202,24 @@ pub fn collect_focus_notes(patch: &Patch, opts: &FocusNotesOptions) -> Vec<Focus
         }
         let pos = [f.position.x, f.position.y, f.position.z];
         let fp = [f.focus_point.x, f.focus_point.y, f.focus_point.z];
-        let throw_m = ((fp[0] - pos[0]).powi(2)
-            + (fp[1] - pos[1]).powi(2)
-            + (fp[2] - pos[2]).powi(2))
-        .sqrt();
+        let throw_m =
+            ((fp[0] - pos[0]).powi(2) + (fp[1] - pos[1]).powi(2) + (fp[2] - pos[2]).powi(2)).sqrt();
         let angle = f.beam_angle.clamp(1.0, 170.0);
         let beam_diam_m = 2.0 * throw_m * (angle.to_radians() * 0.5).tan();
-        let focus_name = if !f.focus_point_uid.is_empty() {
+        let focus_name = if f.focus_point_uid.is_empty() {
+            String::new()
+        } else {
             fp_names
                 .get(f.focus_point_uid.as_str())
                 .copied()
                 .unwrap_or("")
                 .to_string()
-        } else {
-            String::new()
         };
         let pipe_name = match_fixture_pipe(pos, &patch.pipes);
-        let model = if !f.model.is_empty() {
-            f.model.clone()
-        } else {
+        let model = if f.model.is_empty() {
             f.name.clone()
+        } else {
+            f.model.clone()
         };
         rows.push(FocusNoteRow {
             fixture_id: f.id.clone(),
@@ -472,10 +470,10 @@ fn draw_shutter_diagram(
     shutters: &Shutters,
     gel_color: &str,
 ) {
-    let gate_fill = if !gel_color.is_empty() {
-        gel_color
-    } else {
+    let gate_fill = if gel_color.is_empty() {
         "#fff7df"
+    } else {
+        gel_color
     };
     // Build 28-gon circle in sheet mm
     const SEG: usize = 28;
@@ -488,24 +486,8 @@ fn draw_shutter_diagram(
     if !shutters.is_active() {
         page.circle(cx, cy, r, Some(gate_fill), Some(("#555b66", 0.22)), false);
         // Subtle open-gate crosshair
-        page.line(
-            cx - r * 0.55,
-            cy,
-            cx + r * 0.55,
-            cy,
-            "#b8bec8",
-            0.12,
-            false,
-        );
-        page.line(
-            cx,
-            cy - r * 0.55,
-            cx,
-            cy + r * 0.55,
-            "#b8bec8",
-            0.12,
-            false,
-        );
+        page.line(cx - r * 0.55, cy, cx + r * 0.55, cy, "#b8bec8", 0.12, false);
+        page.line(cx, cy - r * 0.55, cx, cy + r * 0.55, "#b8bec8", 0.12, false);
         return;
     }
 
@@ -647,7 +629,7 @@ pub fn render_focus_notes_table_pdf(patch: &Patch, opts: &FocusNotesOptions) -> 
             y = table_top + header_h;
         }
         if need_group {
-            current_group = grp.clone();
+            current_group.clone_from(&grp);
             pages_items.last_mut().unwrap().push(TableItem::Group(grp));
             y += group_h;
         }
@@ -761,14 +743,7 @@ pub fn render_focus_notes_table_pdf(patch: &Patch, opts: &FocusNotesOptions) -> 
                     let r = &rows[*idx];
                     let bg = if zebra { Some("#f7f8fb") } else { None };
                     zebra = !zebra;
-                    page.rect(
-                        margin,
-                        cy,
-                        usable_w,
-                        row_h,
-                        bg,
-                        Some(("#dce0e8", 0.14)),
-                    );
+                    page.rect(margin, cy, usable_w, row_h, bg, Some(("#dce0e8", 0.14)));
 
                     // 0. Checkbox
                     let cb_s = 3.4;
@@ -810,11 +785,7 @@ pub fn render_focus_notes_table_pdf(patch: &Patch, opts: &FocusNotesOptions) -> 
                             truncate_chars(&r.name, 14)
                         )
                     } else {
-                        format!(
-                            "{:.0}°  {}",
-                            r.beam_angle_deg,
-                            truncate_chars(&r.name, 20)
-                        )
+                        format!("{:.0}°  {}", r.beam_angle_deg, truncate_chars(&r.name, 20))
                     };
                     page.text(
                         col_x[2] + 1.5,
@@ -830,10 +801,10 @@ pub fn render_focus_notes_table_pdf(patch: &Patch, opts: &FocusNotesOptions) -> 
                     let [ox, oy] = patch.stage.user_origin;
                     let ux = r.position[0] - ox;
                     let uy = r.position[1] - oy;
-                    let pos_top = if !r.pipe_name.is_empty() {
-                        truncate_chars(&r.pipe_name, 20)
-                    } else {
+                    let pos_top = if r.pipe_name.is_empty() {
                         format!("X:{ux:.1} Y:{uy:.1}")
+                    } else {
+                        truncate_chars(&r.pipe_name, 20)
                     };
                     let pos_sub = format!("({ux:.1}, {uy:.1}, Z:{:.1}m)", r.position[2]);
                     page.text(
@@ -856,11 +827,21 @@ pub fn render_focus_notes_table_pdf(patch: &Patch, opts: &FocusNotesOptions) -> 
                     );
 
                     // 4. Gel swatch + code
-                    if !r.gel.is_empty() {
-                        let sw_fill = if !r.gel_color.is_empty() {
-                            r.gel_color.as_str()
-                        } else {
+                    if r.gel.is_empty() {
+                        page.text(
+                            col_x[4] + 2.0,
+                            cy + 5.8,
+                            "O/W",
+                            FontKind::Sans,
+                            2.2,
+                            TextAlign::Start,
+                            "#8c929e",
+                        );
+                    } else {
+                        let sw_fill = if r.gel_color.is_empty() {
                             "#d0d4dc"
+                        } else {
+                            r.gel_color.as_str()
                         };
                         page.rect(
                             col_x[4] + 1.5,
@@ -879,30 +860,10 @@ pub fn render_focus_notes_table_pdf(patch: &Patch, opts: &FocusNotesOptions) -> 
                             TextAlign::Start,
                             "#1a1e26",
                         );
-                    } else {
-                        page.text(
-                            col_x[4] + 2.0,
-                            cy + 5.8,
-                            "O/W",
-                            FontKind::Sans,
-                            2.2,
-                            TextAlign::Start,
-                            "#8c929e",
-                        );
                     }
 
                     // 5. Gobo
-                    if !r.static_gobo.is_empty() {
-                        page.text(
-                            col_x[5] + 1.5,
-                            cy + 5.8,
-                            &truncate_chars(&r.static_gobo, 14),
-                            FontKind::Sans,
-                            2.3,
-                            TextAlign::Start,
-                            "#1a1e26",
-                        );
-                    } else {
+                    if r.static_gobo.is_empty() {
                         page.text(
                             col_x[5] + 2.0,
                             cy + 5.8,
@@ -912,18 +873,28 @@ pub fn render_focus_notes_table_pdf(patch: &Patch, opts: &FocusNotesOptions) -> 
                             TextAlign::Start,
                             "#9aa0ac",
                         );
+                    } else {
+                        page.text(
+                            col_x[5] + 1.5,
+                            cy + 5.8,
+                            &truncate_chars(&r.static_gobo, 14),
+                            FontKind::Sans,
+                            2.3,
+                            TextAlign::Start,
+                            "#1a1e26",
+                        );
                     }
 
                     // 6. Focus Point + Throw / Beam diameter
-                    let fp_top = if !r.focus_name.is_empty() {
-                        truncate_chars(&r.focus_name, 22)
-                    } else {
+                    let fp_top = if r.focus_name.is_empty() {
                         format!(
                             "({:.1}, {:.1}, {:.1})",
                             r.focus_point[0] - ox,
                             r.focus_point[1] - oy,
                             r.focus_point[2]
                         )
+                    } else {
+                        truncate_chars(&r.focus_name, 22)
                     };
                     let fp_sub = format!("Throw {:.1}m  |  Diam {:.1}m", r.throw_m, r.beam_diam_m);
                     page.text(
@@ -1166,14 +1137,12 @@ fn draw_card_mini_plan(
     let (fx, fy) = to_pt(row.position[0], row.position[1]);
     let (tx, ty) = to_pt(row.focus_point[0], row.focus_point[1]);
     if footprint_xy.len() >= 3 {
-        let beam_poly: Vec<(f32, f32)> = footprint_xy
-            .iter()
-            .map(|&[wx, wy]| to_pt(wx, wy))
-            .collect();
-        let beam_fill = if !row.gel_color.is_empty() {
-            row.gel_color.as_str()
-        } else {
+        let beam_poly: Vec<(f32, f32)> =
+            footprint_xy.iter().map(|&[wx, wy]| to_pt(wx, wy)).collect();
+        let beam_fill = if row.gel_color.is_empty() {
             "#ffe8a3"
+        } else {
+            row.gel_color.as_str()
         };
         page.polygon(&beam_poly, Some(beam_fill), Some(("#c07a1c", 0.22)), false);
     }
@@ -1241,8 +1210,8 @@ pub fn render_focus_notes_cards_pdf(patch: &Patch, opts: &FocusNotesOptions) -> 
     let gap_x = 5.0_f32;
     let gap_y = 5.0_f32;
     let card_w = (page_w - 2.0 * margin - gap_x) / cols_per_page as f32; // 92.5 mm
-    let card_h = (page_h - top_y - margin - gap_y * (rows_per_page as f32 - 1.0))
-        / rows_per_page as f32; // ~84 mm
+    let card_h =
+        (page_h - top_y - margin - gap_y * (rows_per_page as f32 - 1.0)) / rows_per_page as f32; // ~84 mm
 
     let total_pages = rows.len().div_ceil(per_page).max(1);
     let mut pages: Vec<PdfPageCanvas> = Vec::with_capacity(total_pages);
@@ -1327,13 +1296,13 @@ pub fn render_focus_notes_cards_pdf(patch: &Patch, opts: &FocusNotesOptions) -> 
                 TextAlign::Start,
                 "#f0f3f8",
             );
-            let pipe_txt = if !row.pipe_name.is_empty() {
-                format!("{}  (Z:{:.1}m)", row.pipe_name, row.position[2])
-            } else {
+            let pipe_txt = if row.pipe_name.is_empty() {
                 format!(
                     "Pos ({:.1}, {:.1}, {:.1}m)",
                     row.position[0], row.position[1], row.position[2]
                 )
+            } else {
+                format!("{}  (Z:{:.1}m)", row.pipe_name, row.position[2])
             };
             page.text(
                 cx + 15.5,
@@ -1376,13 +1345,13 @@ pub fn render_focus_notes_cards_pdf(patch: &Patch, opts: &FocusNotesOptions) -> 
 
             let mut sy = plan_y + sh_r * 2.0 + 5.5;
             // Focus point name
-            let fp_lbl = if !row.focus_name.is_empty() {
-                format!("FP: {}", truncate_chars(&row.focus_name, 16))
-            } else {
+            let fp_lbl = if row.focus_name.is_empty() {
                 format!(
                     "FP: {:.1},{:.1},{:.1}",
                     row.focus_point[0], row.focus_point[1], row.focus_point[2]
                 )
+            } else {
+                format!("FP: {}", truncate_chars(&row.focus_name, 16))
             };
             page.text(
                 info_x,
@@ -1416,23 +1385,7 @@ pub fn render_focus_notes_cards_pdf(patch: &Patch, opts: &FocusNotesOptions) -> 
             sy += 4.2;
 
             // Gel swatch + Gobo
-            if !row.gel.is_empty() {
-                let sw = if !row.gel_color.is_empty() {
-                    row.gel_color.as_str()
-                } else {
-                    "#d0d4dc"
-                };
-                page.rect(info_x, sy - 2.7, 3.2, 3.2, Some(sw), Some(("#333842", 0.18)));
-                page.text(
-                    info_x + 4.3,
-                    sy,
-                    &truncate_chars(&row.gel, 14),
-                    FontKind::SansBold,
-                    2.2,
-                    TextAlign::Start,
-                    "#1a1e26",
-                );
-            } else {
+            if row.gel.is_empty() {
                 page.text(
                     info_x,
                     sy,
@@ -1441,6 +1394,29 @@ pub fn render_focus_notes_cards_pdf(patch: &Patch, opts: &FocusNotesOptions) -> 
                     2.1,
                     TextAlign::Start,
                     "#7a818f",
+                );
+            } else {
+                let sw = if row.gel_color.is_empty() {
+                    "#d0d4dc"
+                } else {
+                    row.gel_color.as_str()
+                };
+                page.rect(
+                    info_x,
+                    sy - 2.7,
+                    3.2,
+                    3.2,
+                    Some(sw),
+                    Some(("#333842", 0.18)),
+                );
+                page.text(
+                    info_x + 4.3,
+                    sy,
+                    &truncate_chars(&row.gel, 14),
+                    FontKind::SansBold,
+                    2.2,
+                    TextAlign::Start,
+                    "#1a1e26",
                 );
             }
             if !row.static_gobo.is_empty() {
@@ -1731,8 +1707,8 @@ mod tests {
 
     #[test]
     fn project_beam_footprint_reflects_oblique_angle_shutters_and_cyc() {
-        let base_row = |pos: [f32; 3], fp: [f32; 3], shape: FixtureShape, shutters: Shutters| {
-            FocusNoteRow {
+        let base_row =
+            |pos: [f32; 3], fp: [f32; 3], shape: FixtureShape, shutters: Shutters| FocusNoteRow {
                 fixture_id: "dev:1".into(),
                 channel: Some(1),
                 name: "Test".into(),
@@ -1755,8 +1731,7 @@ mod tests {
                 accessories: Vec::new(),
                 shutters,
                 notes: String::new(),
-            }
-        };
+            };
 
         // 1. Oblique 45° front throw from (0, -5, 5) to (0, 0, 0) -> elongated along Y & shifted +Y
         let oblique = base_row(
@@ -1783,7 +1758,10 @@ mod tests {
         let cut_row = base_row([0.0, -5.0, 5.0], [0.0, 0.0, 0.0], FixtureShape::Profile, sh);
         let cut_poly = project_beam_footprint_xy(&cut_row, 0.0, 30.0);
         assert!(cut_poly.len() >= 3);
-        let cut_max_y = cut_poly.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+        let cut_max_y = cut_poly
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::NEG_INFINITY, f32::max);
         assert!(
             cut_max_y < 0.05,
             "50% top shutter should clip +Y half at floor, got max_y={cut_max_y}"

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use serde_json::json;
 use viz_core::FixtureType;
-use viz_source::{zmq, DmxSource, SharedState, VizCommand};
+use viz_source::{DmxSource, SharedState, VizCommand, zmq};
 use zeromq::{PubSocket, RepSocket, Socket, SocketRecv, SocketSend, ZmqMessage};
 
 const PUB_ENDPOINT: &str = "tcp://127.0.0.1:55571";

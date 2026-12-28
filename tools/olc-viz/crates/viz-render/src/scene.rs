@@ -6,10 +6,10 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use viz_core::{FixtureModel3D, FixtureModelQuality, Stage};
 
+use crate::BLOOM_MIP_COUNT;
 use crate::camera::OrbitCamera;
 use crate::dmx_eval::ResolvedFixture;
 use crate::plan_lines::PlanLineVertex;
-use crate::BLOOM_MIP_COUNT;
 
 /// Shadow map quality for real-time 3D light occlusion against opaque scenery & drapery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -173,13 +173,13 @@ pub(crate) struct SceneUniform {
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
 pub(crate) struct SpotLightGpu {
-    pub(crate) pos_intensity: [f32; 4],    // x, y, z, intensity
-    pub(crate) dir_cos_outer: [f32; 4],    // dx, dy, dz, cos(outer_half)
-    pub(crate) color_cos_inner: [f32; 4],  // r, g, b, cos(inner_half)
-    pub(crate) right_gobo: [f32; 4],       // rx, ry, rz, gobo1_layer
-    pub(crate) rot_blur: [f32; 4],         // cos(rot1), sin(rot1), blur_lod, beam_ratio
-    pub(crate) gobo2_rot_layer: [f32; 4],  // cos(rot2), sin(rot2), gobo2_layer, cyc_flag
-    pub(crate) shadow_meta: [f32; 4],      // shadow_layer (<0 if unshadowed), 0, 0, 0
+    pub(crate) pos_intensity: [f32; 4],   // x, y, z, intensity
+    pub(crate) dir_cos_outer: [f32; 4],   // dx, dy, dz, cos(outer_half)
+    pub(crate) color_cos_inner: [f32; 4], // r, g, b, cos(inner_half)
+    pub(crate) right_gobo: [f32; 4],      // rx, ry, rz, gobo1_layer
+    pub(crate) rot_blur: [f32; 4],        // cos(rot1), sin(rot1), blur_lod, beam_ratio
+    pub(crate) gobo2_rot_layer: [f32; 4], // cos(rot2), sin(rot2), gobo2_layer, cyc_flag
+    pub(crate) shadow_meta: [f32; 4],     // shadow_layer (<0 if unshadowed), 0, 0, 0
 }
 
 #[repr(C)]

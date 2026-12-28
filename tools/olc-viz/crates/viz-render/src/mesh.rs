@@ -4,12 +4,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use viz_core::{FixtureModel3D, FixtureModelQuality, FixtureShape, FixtureType, Orientation, PartRole};
+use viz_core::{
+    FixtureModel3D, FixtureModelQuality, FixtureShape, FixtureType, Orientation, PartRole,
+};
 
 use crate::dmx_eval::{GoboWheelState, ResolvedFixture};
 use crate::math::{
-    cross3, dot3, mat4_mul, mat4_mul_vec4, mat4_rot_x, mat4_rot_z, mat4_translation, normalize3,
-    orientation_matrix, sub3, Mat4,
+    Mat4, cross3, dot3, mat4_mul, mat4_mul_vec4, mat4_rot_x, mat4_rot_z, mat4_translation,
+    normalize3, orientation_matrix, sub3,
 };
 
 #[repr(C)]
@@ -86,9 +88,24 @@ fn push_tri(
     let tb = xform_point(m, b);
     let tc = xform_point(m, c);
     let n = normalize3(cross3(sub3(tb, ta), sub3(tc, ta)));
-    out.push(FixtureVertex { pos: ta, normal: n, color, emissive });
-    out.push(FixtureVertex { pos: tb, normal: n, color, emissive });
-    out.push(FixtureVertex { pos: tc, normal: n, color, emissive });
+    out.push(FixtureVertex {
+        pos: ta,
+        normal: n,
+        color,
+        emissive,
+    });
+    out.push(FixtureVertex {
+        pos: tb,
+        normal: n,
+        color,
+        emissive,
+    });
+    out.push(FixtureVertex {
+        pos: tc,
+        normal: n,
+        color,
+        emissive,
+    });
 }
 
 fn push_quad(
@@ -120,12 +137,78 @@ fn push_box(
     let (cx, cy, cz) = (center[0], center[1], center[2]);
     let p = |sx: f32, sy: f32, sz: f32| [cx + sx * hx, cy + sy * hy, cz + sz * hz];
     // +Z, -Z, +X, -X, +Y, -Y
-    push_quad(out, m, [p(-1., -1., 1.), p(1., -1., 1.), p(1., 1., 1.), p(-1., 1., 1.)], color, emissive);
-    push_quad(out, m, [p(-1., 1., -1.), p(1., 1., -1.), p(1., -1., -1.), p(-1., -1., -1.)], color, emissive);
-    push_quad(out, m, [p(1., -1., -1.), p(1., 1., -1.), p(1., 1., 1.), p(1., -1., 1.)], color, emissive);
-    push_quad(out, m, [p(-1., 1., -1.), p(-1., -1., -1.), p(-1., -1., 1.), p(-1., 1., 1.)], color, emissive);
-    push_quad(out, m, [p(1., 1., -1.), p(-1., 1., -1.), p(-1., 1., 1.), p(1., 1., 1.)], color, emissive);
-    push_quad(out, m, [p(-1., -1., -1.), p(1., -1., -1.), p(1., -1., 1.), p(-1., -1., 1.)], color, emissive);
+    push_quad(
+        out,
+        m,
+        [
+            p(-1., -1., 1.),
+            p(1., -1., 1.),
+            p(1., 1., 1.),
+            p(-1., 1., 1.),
+        ],
+        color,
+        emissive,
+    );
+    push_quad(
+        out,
+        m,
+        [
+            p(-1., 1., -1.),
+            p(1., 1., -1.),
+            p(1., -1., -1.),
+            p(-1., -1., -1.),
+        ],
+        color,
+        emissive,
+    );
+    push_quad(
+        out,
+        m,
+        [
+            p(1., -1., -1.),
+            p(1., 1., -1.),
+            p(1., 1., 1.),
+            p(1., -1., 1.),
+        ],
+        color,
+        emissive,
+    );
+    push_quad(
+        out,
+        m,
+        [
+            p(-1., 1., -1.),
+            p(-1., -1., -1.),
+            p(-1., -1., 1.),
+            p(-1., 1., 1.),
+        ],
+        color,
+        emissive,
+    );
+    push_quad(
+        out,
+        m,
+        [
+            p(1., 1., -1.),
+            p(-1., 1., -1.),
+            p(-1., 1., 1.),
+            p(1., 1., 1.),
+        ],
+        color,
+        emissive,
+    );
+    push_quad(
+        out,
+        m,
+        [
+            p(-1., -1., -1.),
+            p(1., -1., -1.),
+            p(1., -1., 1.),
+            p(-1., -1., 1.),
+        ],
+        color,
+        emissive,
+    );
 }
 
 /// Cylinder along local Z axis, from `z0` to `z1` (emissive lens at `z0`).
@@ -262,7 +345,10 @@ pub fn compute_part_world_matrix(
 ) -> Mat4 {
     let pivot = match f.fixture_type {
         FixtureType::MovingHead => {
-            let base_m = mat4_mul(mat4_translation(f.position), orientation_matrix(f.orientation));
+            let base_m = mat4_mul(
+                mat4_translation(f.position),
+                orientation_matrix(f.orientation),
+            );
             match role {
                 PartRole::Base => base_m,
                 PartRole::Yoke => mat4_mul(
@@ -405,7 +491,13 @@ pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::Lighti
         };
         for i in 0..SIDES {
             let j = (i + 1) % SIDES;
-            push_quad(out, ident, [ring(c0, i), ring(c1, i), ring(c1, j), ring(c0, j)], body_color, 0.0);
+            push_quad(
+                out,
+                ident,
+                [ring(c0, i), ring(c1, i), ring(c1, j), ring(c0, j)],
+                body_color,
+                0.0,
+            );
         }
         for i in 0..SIDES {
             let j = (i + 1) % SIDES;
@@ -417,8 +509,16 @@ pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::Lighti
     for pipe in pipes {
         let is_black = pipe.color.eq_ignore_ascii_case("#1c1d22")
             || pipe.color.to_ascii_lowercase().contains("black");
-        let body_color = if is_black { [0.11, 0.12, 0.14] } else { [0.60, 0.63, 0.68] };
-        let cap_color = if is_black { [0.07, 0.07, 0.09] } else { [0.34, 0.36, 0.40] };
+        let body_color = if is_black {
+            [0.11, 0.12, 0.14]
+        } else {
+            [0.60, 0.63, 0.68]
+        };
+        let cap_color = if is_black {
+            [0.07, 0.07, 0.09]
+        } else {
+            [0.34, 0.36, 0.40]
+        };
         let main_r = (pipe.diameter * 0.5).clamp(0.015, 0.05);
         let brace_r = (main_r * 0.55).max(0.010);
         let tw = pipe.truss_width.clamp(0.08, 2.0);
@@ -429,7 +529,9 @@ pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::Lighti
             viz_core::PipeKind::Pipe => {
                 let mut c0 = pipe.p0();
                 let mut c1 = pipe.p1();
-                let len = ((c1[0] - c0[0]).powi(2) + (c1[1] - c0[1]).powi(2) + (c1[2] - c0[2]).powi(2)).sqrt();
+                let len =
+                    ((c1[0] - c0[0]).powi(2) + (c1[1] - c0[1]).powi(2) + (c1[2] - c0[2]).powi(2))
+                        .sqrt();
                 if len < 0.05 {
                     continue;
                 }
@@ -437,9 +539,18 @@ pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::Lighti
                     c0[2] += 0.08;
                     c1[2] += 0.08;
                 }
-                push_tube(out, c0, c1, (pipe.diameter * 0.5).clamp(0.015, 0.20), body_color, cap_color);
+                push_tube(
+                    out,
+                    c0,
+                    c1,
+                    (pipe.diameter * 0.5).clamp(0.015, 0.20),
+                    body_color,
+                    cap_color,
+                );
             }
-            viz_core::PipeKind::TrussBox | viz_core::PipeKind::TrussTri | viz_core::PipeKind::TrussFlat => {
+            viz_core::PipeKind::TrussBox
+            | viz_core::PipeKind::TrussTri
+            | viz_core::PipeKind::TrussFlat => {
                 let mut c0 = pipe.p0();
                 let mut c1 = pipe.p1();
                 let dir = [c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]];
@@ -452,7 +563,11 @@ pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::Lighti
                     c0[2] += 0.08;
                     c1[2] += 0.08;
                 }
-                let up_ref = if d[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+                let up_ref = if d[2].abs() < 0.9 {
+                    [0.0, 0.0, 1.0]
+                } else {
+                    [1.0, 0.0, 0.0]
+                };
                 let ux = d[1] * up_ref[2] - d[2] * up_ref[1];
                 let uy = d[2] * up_ref[0] - d[0] * up_ref[2];
                 let uz = d[0] * up_ref[1] - d[1] * up_ref[0];
@@ -466,7 +581,9 @@ pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::Lighti
                 let hw = tw * 0.5;
                 let hh = th * 0.5;
                 let offsets: Vec<[f32; 2]> = match pipe.kind {
-                    viz_core::PipeKind::TrussBox => vec![[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]],
+                    viz_core::PipeKind::TrussBox => {
+                        vec![[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]]
+                    }
                     viz_core::PipeKind::TrussTri => vec![[-hw, -hh], [hw, -hh], [0.0, hh]],
                     _ => vec![[-hw, 0.0], [hw, 0.0]],
                 };
@@ -483,7 +600,14 @@ pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::Lighti
                     ]
                 };
                 for &off in &offsets {
-                    push_tube(out, pt_at(0.0, off), pt_at(1.0, off), main_r, body_color, cap_color);
+                    push_tube(
+                        out,
+                        pt_at(0.0, off),
+                        pt_at(1.0, off),
+                        main_r,
+                        body_color,
+                        cap_color,
+                    );
                 }
                 let n_bays = ((len / bay).round() as usize).clamp(1, 40);
                 for b in 0..=n_bays {
@@ -493,7 +617,14 @@ pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::Lighti
                         if offsets.len() == 2 && ci == 1 {
                             continue;
                         }
-                        push_tube(out, pt_at(t, offsets[ci]), pt_at(t, offsets[cj]), brace_r, body_color, cap_color);
+                        push_tube(
+                            out,
+                            pt_at(t, offsets[ci]),
+                            pt_at(t, offsets[cj]),
+                            brace_r,
+                            body_color,
+                            cap_color,
+                        );
                     }
                     if b < n_bays {
                         let t_next = (b + 1) as f32 / n_bays as f32;
@@ -503,7 +634,14 @@ pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::Lighti
                                 continue;
                             }
                             let (a, b_t) = if b % 2 == 0 { (t, t_next) } else { (t_next, t) };
-                            push_tube(out, pt_at(a, offsets[ci]), pt_at(b_t, offsets[cj]), brace_r, body_color, cap_color);
+                            push_tube(
+                                out,
+                                pt_at(a, offsets[ci]),
+                                pt_at(b_t, offsets[cj]),
+                                brace_r,
+                                body_color,
+                                cap_color,
+                            );
                         }
                     }
                 }
@@ -546,10 +684,26 @@ pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::Lighti
                     }
                 }
                 for i in 0..=segs {
-                    let ib = [inner_pts[i][0], inner_pts[i][1], inner_pts[i][2] + 0.08 - hh];
-                    let ob = [outer_pts[i][0], outer_pts[i][1], outer_pts[i][2] + 0.08 - hh];
-                    let ot = [outer_pts[i][0], outer_pts[i][1], outer_pts[i][2] + 0.08 + hh];
-                    let it = [inner_pts[i][0], inner_pts[i][1], inner_pts[i][2] + 0.08 + hh];
+                    let ib = [
+                        inner_pts[i][0],
+                        inner_pts[i][1],
+                        inner_pts[i][2] + 0.08 - hh,
+                    ];
+                    let ob = [
+                        outer_pts[i][0],
+                        outer_pts[i][1],
+                        outer_pts[i][2] + 0.08 - hh,
+                    ];
+                    let ot = [
+                        outer_pts[i][0],
+                        outer_pts[i][1],
+                        outer_pts[i][2] + 0.08 + hh,
+                    ];
+                    let it = [
+                        inner_pts[i][0],
+                        inner_pts[i][1],
+                        inner_pts[i][2] + 0.08 + hh,
+                    ];
                     push_tube(out, ib, ob, brace_r, body_color, cap_color);
                     push_tube(out, ob, ot, brace_r, body_color, cap_color);
                     push_tube(out, ot, it, brace_r, body_color, cap_color);
@@ -562,7 +716,11 @@ pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::Lighti
                 let dx = p1[0] - p0[0];
                 let dy = p1[1] - p0[1];
                 let len = dx.hypot(dy);
-                let (ux, uy) = if len > 0.05 { (dx / len, dy / len) } else { (1.0, 0.0) };
+                let (ux, uy) = if len > 0.05 {
+                    (dx / len, dy / len)
+                } else {
+                    (1.0, 0.0)
+                };
                 let hw = (tw * 0.5).max(0.20);
                 let cx = 0.5 * (p0[0] + p1[0]);
                 let cy = 0.5 * (p0[1] + p1[1]);
@@ -570,10 +728,31 @@ pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::Lighti
                 let z_bot = (pipe.z - pipe.ladder_height).max(0.0);
                 let l0 = [cx - ux * hw, cy - uy * hw];
                 let l1 = [cx + ux * hw, cy + uy * hw];
-                push_tube(out, [l0[0], l0[1], z_bot], [l0[0], l0[1], z_top], main_r, body_color, cap_color);
-                push_tube(out, [l1[0], l1[1], z_bot], [l1[0], l1[1], z_top], main_r, body_color, cap_color);
+                push_tube(
+                    out,
+                    [l0[0], l0[1], z_bot],
+                    [l0[0], l0[1], z_top],
+                    main_r,
+                    body_color,
+                    cap_color,
+                );
+                push_tube(
+                    out,
+                    [l1[0], l1[1], z_bot],
+                    [l1[0], l1[1], z_top],
+                    main_r,
+                    body_color,
+                    cap_color,
+                );
                 for rz in pipe.ladder_rung_z_levels() {
-                    push_tube(out, [l0[0], l0[1], rz], [l1[0], l1[1], rz], brace_r, body_color, cap_color);
+                    push_tube(
+                        out,
+                        [l0[0], l0[1], rz],
+                        [l1[0], l1[1], rz],
+                        brace_r,
+                        body_color,
+                        cap_color,
+                    );
                 }
             }
             viz_core::PipeKind::Boom => {
@@ -581,13 +760,41 @@ pub fn append_pipes_mesh(out: &mut Vec<FixtureVertex>, pipes: &[viz_core::Lighti
                 let cy = pipe.y;
                 let h = pipe.ladder_height.clamp(0.3, 12.0);
                 // Heavy base cross/plate at Z=0..0.04
-                push_tube(out, [cx - 0.30, cy, 0.02], [cx + 0.30, cy, 0.02], 0.025, cap_color, cap_color);
-                push_tube(out, [cx, cy - 0.30, 0.02], [cx, cy + 0.30, 0.02], 0.025, cap_color, cap_color);
+                push_tube(
+                    out,
+                    [cx - 0.30, cy, 0.02],
+                    [cx + 0.30, cy, 0.02],
+                    0.025,
+                    cap_color,
+                    cap_color,
+                );
+                push_tube(
+                    out,
+                    [cx, cy - 0.30, 0.02],
+                    [cx, cy + 0.30, 0.02],
+                    0.025,
+                    cap_color,
+                    cap_color,
+                );
                 // Vertical mast
-                push_tube(out, [cx, cy, 0.02], [cx, cy, h], main_r * 1.15, body_color, cap_color);
+                push_tube(
+                    out,
+                    [cx, cy, 0.02],
+                    [cx, cy, h],
+                    main_r * 1.15,
+                    body_color,
+                    cap_color,
+                );
                 let hw = (tw * 0.5).max(0.25);
                 for rz in pipe.ladder_rung_z_levels() {
-                    push_tube(out, [cx - hw, cy, rz], [cx + hw, cy, rz], brace_r, body_color, cap_color);
+                    push_tube(
+                        out,
+                        [cx - hw, cy, rz],
+                        [cx + hw, cy, rz],
+                        brace_r,
+                        body_color,
+                        cap_color,
+                    );
                 }
             }
         }
@@ -609,18 +816,63 @@ pub fn build_fixtures_mesh_subset(
         match f.shape {
             FixtureShape::MovingHead => {
                 // Fixed base + FRONT indicator strip (+Y) + rear LCD panel (-Y) + yoke (Pan) + head (Tilt)
-                let base_m = mat4_mul(mat4_translation(f.position), orientation_matrix(f.orientation));
-                push_box(&mut verts, base_m, [0.16, 0.14, 0.06], [0.0, 0.0, 0.22], body_color, 0.0);
+                let base_m = mat4_mul(
+                    mat4_translation(f.position),
+                    orientation_matrix(f.orientation),
+                );
+                push_box(
+                    &mut verts,
+                    base_m,
+                    [0.16, 0.14, 0.06],
+                    [0.0, 0.0, 0.22],
+                    body_color,
+                    0.0,
+                );
                 // Subtle FRONT orientation indicator bar on +Y face (+Tilt side)
-                push_box(&mut verts, base_m, [0.09, 0.008, 0.014], [0.0, 0.144, 0.22], [0.85, 0.55, 0.15], 0.35);
+                push_box(
+                    &mut verts,
+                    base_m,
+                    [0.09, 0.008, 0.014],
+                    [0.0, 0.144, 0.22],
+                    [0.85, 0.55, 0.15],
+                    0.35,
+                );
                 // Rear LCD / DMX connector panel on -Y face
-                push_box(&mut verts, base_m, [0.055, 0.006, 0.022], [0.0, -0.143, 0.22], [0.22, 0.45, 0.65], 0.25);
+                push_box(
+                    &mut verts,
+                    base_m,
+                    [0.055, 0.006, 0.022],
+                    [0.0, -0.143, 0.22],
+                    [0.22, 0.45, 0.65],
+                    0.25,
+                );
 
                 // Yoke rotating in Pan (-pan_deg around Z to match atan2(lx, ly))
                 let yoke_m = mat4_mul(base_m, mat4_rot_z(-f.pan_deg.to_radians()));
-                push_box(&mut verts, yoke_m, [0.025, 0.035, 0.14], [0.14, 0.0, 0.08], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.025, 0.035, 0.14], [-0.14, 0.0, 0.08], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.16, 0.04, 0.025], [0.0, 0.0, 0.17], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.025, 0.035, 0.14],
+                    [0.14, 0.0, 0.08],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.025, 0.035, 0.14],
+                    [-0.14, 0.0, 0.08],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.16, 0.04, 0.025],
+                    [0.0, 0.0, 0.17],
+                    body_color,
+                    0.0,
+                );
 
                 // Head tilting around X
                 let head_m = mat4_mul(yoke_m, mat4_rot_x(f.tilt_deg.to_radians()));
@@ -654,27 +906,67 @@ pub fn build_fixtures_mesh_subset(
                     lens_emissive,
                 );
                 push_cylinder_z(
-                    &mut verts,
-                    m,
-                    0.17,
-                    0.25,
-                    0.11,
-                    0.072,
-                    14,
-                    body_color,
-                    body_color,
-                    0.0,
+                    &mut verts, m, 0.17, 0.25, 0.11, 0.072, 14, body_color, body_color, 0.0,
                 );
                 let frame_r = 0.123;
                 let bar_t = 0.012;
                 let frame_z = -0.174;
-                push_box(&mut verts, m, [frame_r, bar_t, 0.008], [0.0, frame_r - bar_t, frame_z], body_color, 0.0);
-                push_box(&mut verts, m, [frame_r, bar_t, 0.008], [0.0, -(frame_r - bar_t), frame_z], body_color, 0.0);
-                push_box(&mut verts, m, [bar_t, frame_r, 0.008], [frame_r - bar_t, 0.0, frame_z], body_color, 0.0);
-                push_box(&mut verts, m, [bar_t, frame_r, 0.008], [-(frame_r - bar_t), 0.0, frame_z], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.010, 0.018, 0.135], [0.126, 0.0, 0.13], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.010, 0.018, 0.135], [-0.126, 0.0, 0.13], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.136, 0.018, 0.012], [0.0, 0.0, 0.27], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [frame_r, bar_t, 0.008],
+                    [0.0, frame_r - bar_t, frame_z],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [frame_r, bar_t, 0.008],
+                    [0.0, -(frame_r - bar_t), frame_z],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [bar_t, frame_r, 0.008],
+                    [frame_r - bar_t, 0.0, frame_z],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [bar_t, frame_r, 0.008],
+                    [-(frame_r - bar_t), 0.0, frame_z],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.010, 0.018, 0.135],
+                    [0.126, 0.0, 0.13],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.010, 0.018, 0.135],
+                    [-0.126, 0.0, 0.13],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.136, 0.018, 0.012],
+                    [0.0, 0.0, 0.27],
+                    body_color,
+                    0.0,
+                );
             }
             FixtureShape::Pinspot => {
                 // F1 (PAR 36 Pinspot, Ø110mm × L170mm) + rear 6V transformer block + vertical U-yoke
@@ -693,11 +985,39 @@ pub fn build_fixtures_mesh_subset(
                     lens_emissive,
                 );
                 // Rear 6V transformer housing
-                push_box(&mut verts, m, [0.044, 0.044, 0.038], [0.0, 0.0, 0.105], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.044, 0.044, 0.038],
+                    [0.0, 0.0, 0.105],
+                    body_color,
+                    0.0,
+                );
                 // Fine vertical U-yoke
-                push_box(&mut verts, yoke_m, [0.007, 0.012, 0.085], [0.066, 0.0, 0.08], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.007, 0.012, 0.085], [-0.066, 0.0, 0.08], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.073, 0.012, 0.008], [0.0, 0.0, 0.165], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.007, 0.012, 0.085],
+                    [0.066, 0.0, 0.08],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.007, 0.012, 0.085],
+                    [-0.066, 0.0, 0.08],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.073, 0.012, 0.008],
+                    [0.0, 0.0, 0.165],
+                    body_color,
+                    0.0,
+                );
             }
             FixtureShape::Beamlight => {
                 // Vectorworks-style BT 250W (24V/250W parabolic beamlight):
@@ -720,45 +1040,87 @@ pub fn build_fixtures_mesh_subset(
                 );
                 // Rear parabolic taper (mid Ø205mm at z=0.015 -> back Ø116mm at z=0.080)
                 push_cylinder_z(
-                    &mut verts,
-                    m,
-                    0.015,
-                    0.080,
-                    0.102,
-                    0.058,
-                    16,
-                    body_color,
-                    body_color,
-                    0.0,
+                    &mut verts, m, 0.015, 0.080, 0.102, 0.058, 16, body_color, body_color, 0.0,
                 );
                 // Central lamp-shield cap in front of the emissive face (dark cup that causes the center dark spot)
-                let cap_color = [body_color[0] * 0.65, body_color[1] * 0.65, body_color[2] * 0.65];
+                let cap_color = [
+                    body_color[0] * 0.65,
+                    body_color[1] * 0.65,
+                    body_color[2] * 0.65,
+                ];
                 push_cylinder_z(
-                    &mut verts,
-                    m,
-                    -0.108,
-                    -0.090,
-                    0.030,
-                    0.034,
-                    12,
-                    cap_color,
-                    cap_color,
-                    0.0,
+                    &mut verts, m, -0.108, -0.090, 0.030, 0.034, 12, cap_color, cap_color, 0.0,
                 );
                 // Rear 24V transformer housing
-                push_box(&mut verts, m, [0.068, 0.064, 0.048], [0.0, 0.0, 0.120], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.068, 0.064, 0.048],
+                    [0.0, 0.0, 0.120],
+                    body_color,
+                    0.0,
+                );
                 // Front square gel-frame holder (270mm × 270mm)
                 let fr = 0.138;
                 let bt = 0.012;
                 let fz = -0.100;
-                push_box(&mut verts, m, [fr, bt, 0.008], [0.0, fr - bt, fz], body_color, 0.0);
-                push_box(&mut verts, m, [fr, bt, 0.008], [0.0, -(fr - bt), fz], body_color, 0.0);
-                push_box(&mut verts, m, [bt, fr, 0.008], [fr - bt, 0.0, fz], body_color, 0.0);
-                push_box(&mut verts, m, [bt, fr, 0.008], [-(fr - bt), 0.0, fz], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [fr, bt, 0.008],
+                    [0.0, fr - bt, fz],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [fr, bt, 0.008],
+                    [0.0, -(fr - bt), fz],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [bt, fr, 0.008],
+                    [fr - bt, 0.0, fz],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [bt, fr, 0.008],
+                    [-(fr - bt), 0.0, fz],
+                    body_color,
+                    0.0,
+                );
                 // Wide vertical U-yoke
-                push_box(&mut verts, yoke_m, [0.010, 0.018, 0.145], [0.146, 0.0, 0.125], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.010, 0.018, 0.145], [-0.146, 0.0, 0.125], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.156, 0.018, 0.012], [0.0, 0.0, 0.275], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.010, 0.018, 0.145],
+                    [0.146, 0.0, 0.125],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.010, 0.018, 0.145],
+                    [-0.146, 0.0, 0.125],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.156, 0.018, 0.012],
+                    [0.0, 0.0, 0.275],
+                    body_color,
+                    0.0,
+                );
             }
             FixtureShape::Pc => {
                 // Pro 3D PC theatrical box (scaled for 500W / 1kW / 2kW) + top vent hood + vertical yoke + gel frame + convex lens
@@ -768,19 +1130,100 @@ pub fn build_fixtures_mesh_subset(
                 let s_m = mat4_scale(bs, bs, bs);
                 let yoke_m = mat4_mul(yoke_raw, s_m);
                 let m = mat4_mul(head_raw, s_m);
-                push_box(&mut verts, m, [0.115, 0.115, 0.16], [0.0, 0.0, 0.02], body_color, 0.0);
-                push_box(&mut verts, m, [0.095, 0.022, 0.12], [0.0, 0.13, 0.04], body_color, 0.0);
-                push_box(&mut verts, m, [0.06, 0.014, 0.025], [0.0, -0.02, 0.195], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.115, 0.115, 0.16],
+                    [0.0, 0.0, 0.02],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.095, 0.022, 0.12],
+                    [0.0, 0.13, 0.04],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.06, 0.014, 0.025],
+                    [0.0, -0.02, 0.195],
+                    body_color,
+                    0.0,
+                );
                 let fr = 0.115;
                 let bt = 0.011;
-                push_box(&mut verts, m, [fr, bt, 0.008], [0.0, fr - bt, -0.15], body_color, 0.0);
-                push_box(&mut verts, m, [fr, bt, 0.008], [0.0, -(fr - bt), -0.15], body_color, 0.0);
-                push_box(&mut verts, m, [bt, fr, 0.008], [fr - bt, 0.0, -0.15], body_color, 0.0);
-                push_box(&mut verts, m, [bt, fr, 0.008], [-(fr - bt), 0.0, -0.15], body_color, 0.0);
-                push_cylinder_z(&mut verts, m, -0.152, -0.125, 0.082, 0.092, 14, body_color, lens_color, lens_emissive);
-                push_box(&mut verts, yoke_m, [0.010, 0.016, 0.13], [0.132, 0.0, 0.09], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.010, 0.016, 0.13], [-0.132, 0.0, 0.09], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.142, 0.016, 0.012], [0.0, 0.0, 0.225], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [fr, bt, 0.008],
+                    [0.0, fr - bt, -0.15],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [fr, bt, 0.008],
+                    [0.0, -(fr - bt), -0.15],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [bt, fr, 0.008],
+                    [fr - bt, 0.0, -0.15],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [bt, fr, 0.008],
+                    [-(fr - bt), 0.0, -0.15],
+                    body_color,
+                    0.0,
+                );
+                push_cylinder_z(
+                    &mut verts,
+                    m,
+                    -0.152,
+                    -0.125,
+                    0.082,
+                    0.092,
+                    14,
+                    body_color,
+                    lens_color,
+                    lens_emissive,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.010, 0.016, 0.13],
+                    [0.132, 0.0, 0.09],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.010, 0.016, 0.13],
+                    [-0.132, 0.0, 0.09],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.142, 0.016, 0.012],
+                    [0.0, 0.0, 0.225],
+                    body_color,
+                    0.0,
+                );
             }
             FixtureShape::Fresnel => {
                 // Pro 3D Fresnel (scaled for 1kW / 5kW) + chimney + stepped concentric Fresnel lens + vertical yoke
@@ -790,19 +1233,104 @@ pub fn build_fixtures_mesh_subset(
                 let s_m = mat4_scale(bs, bs, bs);
                 let yoke_m = mat4_mul(yoke_raw, s_m);
                 let m = mat4_mul(head_raw, s_m);
-                push_box(&mut verts, m, [0.128, 0.128, 0.14], [0.0, 0.0, 0.01], body_color, 0.0);
-                push_box(&mut verts, m, [0.105, 0.026, 0.105], [0.0, 0.145, 0.02], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.128, 0.128, 0.14],
+                    [0.0, 0.0, 0.01],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.105, 0.026, 0.105],
+                    [0.0, 0.145, 0.02],
+                    body_color,
+                    0.0,
+                );
                 let fr = 0.128;
                 let bt = 0.012;
-                push_box(&mut verts, m, [fr, bt, 0.009], [0.0, fr - bt, -0.14], body_color, 0.0);
-                push_box(&mut verts, m, [fr, bt, 0.009], [0.0, -(fr - bt), -0.14], body_color, 0.0);
-                push_box(&mut verts, m, [bt, fr, 0.009], [fr - bt, 0.0, -0.14], body_color, 0.0);
-                push_box(&mut verts, m, [bt, fr, 0.009], [-(fr - bt), 0.0, -0.14], body_color, 0.0);
-                push_cylinder_z(&mut verts, m, -0.142, -0.125, 0.098, 0.102, 16, body_color, lens_color, lens_emissive);
-                push_cylinder_z(&mut verts, m, -0.150, -0.138, 0.058, 0.064, 14, body_color, lens_color, lens_emissive);
-                push_box(&mut verts, yoke_m, [0.010, 0.016, 0.125], [0.144, 0.0, 0.08], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.010, 0.016, 0.125], [-0.144, 0.0, 0.08], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.154, 0.016, 0.012], [0.0, 0.0, 0.21], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [fr, bt, 0.009],
+                    [0.0, fr - bt, -0.14],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [fr, bt, 0.009],
+                    [0.0, -(fr - bt), -0.14],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [bt, fr, 0.009],
+                    [fr - bt, 0.0, -0.14],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [bt, fr, 0.009],
+                    [-(fr - bt), 0.0, -0.14],
+                    body_color,
+                    0.0,
+                );
+                push_cylinder_z(
+                    &mut verts,
+                    m,
+                    -0.142,
+                    -0.125,
+                    0.098,
+                    0.102,
+                    16,
+                    body_color,
+                    lens_color,
+                    lens_emissive,
+                );
+                push_cylinder_z(
+                    &mut verts,
+                    m,
+                    -0.150,
+                    -0.138,
+                    0.058,
+                    0.064,
+                    14,
+                    body_color,
+                    lens_color,
+                    lens_emissive,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.010, 0.016, 0.125],
+                    [0.144, 0.0, 0.08],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.010, 0.016, 0.125],
+                    [-0.144, 0.0, 0.08],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.154, 0.016, 0.012],
+                    [0.0, 0.0, 0.21],
+                    body_color,
+                    0.0,
+                );
             }
             FixtureShape::Profile => {
                 // Pro 3D Profile / Découpe (613SX/614SX 1kW vs 713SX/714SX 2kW; short vs long barrel) + vertical yoke
@@ -814,89 +1342,360 @@ pub fn build_fixtures_mesh_subset(
                 let m = mat4_mul(head_raw, s_m);
                 let barrel_len = 0.28 * br;
                 let front_z = -0.02 - barrel_len;
-                push_cylinder_z(&mut verts, m, 0.06, 0.26, 0.092, 0.072, 14, body_color, body_color, 0.0);
-                push_box(&mut verts, m, [0.055, 0.014, 0.025], [0.0, 0.0, 0.28], body_color, 0.0);
-                push_box(&mut verts, m, [0.105, 0.105, 0.05], [0.0, 0.0, 0.02], body_color, 0.0);
-                push_box(&mut verts, m, [0.045, 0.012, 0.008], [0.135, 0.0, 0.02], body_color, 0.0);
-                push_box(&mut verts, m, [0.045, 0.012, 0.008], [-0.135, 0.0, 0.02], body_color, 0.0);
-                push_box(&mut verts, m, [0.012, 0.045, 0.008], [0.0, 0.135, 0.02], body_color, 0.0);
-                push_box(&mut verts, m, [0.012, 0.045, 0.008], [0.0, -0.135, 0.02], body_color, 0.0);
-                push_cylinder_z(&mut verts, m, front_z, -0.02, 0.068, 0.082, 14, body_color, lens_color, lens_emissive);
+                push_cylinder_z(
+                    &mut verts, m, 0.06, 0.26, 0.092, 0.072, 14, body_color, body_color, 0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.055, 0.014, 0.025],
+                    [0.0, 0.0, 0.28],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.105, 0.105, 0.05],
+                    [0.0, 0.0, 0.02],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.045, 0.012, 0.008],
+                    [0.135, 0.0, 0.02],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.045, 0.012, 0.008],
+                    [-0.135, 0.0, 0.02],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.012, 0.045, 0.008],
+                    [0.0, 0.135, 0.02],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.012, 0.045, 0.008],
+                    [0.0, -0.135, 0.02],
+                    body_color,
+                    0.0,
+                );
+                push_cylinder_z(
+                    &mut verts,
+                    m,
+                    front_z,
+                    -0.02,
+                    0.068,
+                    0.082,
+                    14,
+                    body_color,
+                    lens_color,
+                    lens_emissive,
+                );
                 let fr = 0.095;
                 let bt = 0.010;
-                push_box(&mut verts, m, [fr, bt, 0.008], [0.0, fr - bt, front_z - 0.005], body_color, 0.0);
-                push_box(&mut verts, m, [fr, bt, 0.008], [0.0, -(fr - bt), front_z - 0.005], body_color, 0.0);
-                push_box(&mut verts, m, [bt, fr, 0.008], [fr - bt, 0.0, front_z - 0.005], body_color, 0.0);
-                push_box(&mut verts, m, [bt, fr, 0.008], [-(fr - bt), 0.0, front_z - 0.005], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.010, 0.018, 0.14], [0.125, 0.0, 0.10], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.010, 0.018, 0.14], [-0.125, 0.0, 0.10], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.135, 0.018, 0.012], [0.0, 0.0, 0.245], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [fr, bt, 0.008],
+                    [0.0, fr - bt, front_z - 0.005],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [fr, bt, 0.008],
+                    [0.0, -(fr - bt), front_z - 0.005],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [bt, fr, 0.008],
+                    [fr - bt, 0.0, front_z - 0.005],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [bt, fr, 0.008],
+                    [-(fr - bt), 0.0, front_z - 0.005],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.010, 0.018, 0.14],
+                    [0.125, 0.0, 0.10],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.010, 0.018, 0.14],
+                    [-0.125, 0.0, 0.10],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.135, 0.018, 0.012],
+                    [0.0, 0.0, 0.245],
+                    body_color,
+                    0.0,
+                );
             }
             FixtureShape::Cyc => {
                 // Pro 3D Asymmetric Cycliode (ADB ACP 1001 style: 0.44×0.30×0.24 m) + wide reflector + vertical yoke
                 let (yoke_m, m) =
                     conventional_yoke_and_head_matrices(f.position, f.direction, f.orientation);
                 // Main wide trough body
-                push_box(&mut verts, m, [0.22, 0.14, 0.085], [0.0, 0.0, 0.03], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.22, 0.14, 0.085],
+                    [0.0, 0.0, 0.03],
+                    body_color,
+                    0.0,
+                );
                 // Asymmetric offset rear reflector hump (+Y side)
-                push_box(&mut verts, m, [0.21, 0.085, 0.065], [0.0, 0.055, 0.115], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.21, 0.085, 0.065],
+                    [0.0, 0.055, 0.115],
+                    body_color,
+                    0.0,
+                );
                 // Wide glowing asymmetric reflector aperture
-                push_box(&mut verts, m, [0.195, 0.115, 0.010], [0.0, 0.0, -0.056], lens_color, lens_emissive);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.195, 0.115, 0.010],
+                    [0.0, 0.0, -0.056],
+                    lens_color,
+                    lens_emissive,
+                );
                 // Front safety grille bars & gel frame rails
-                push_box(&mut verts, m, [0.225, 0.010, 0.010], [0.0, 0.135, -0.062], body_color, 0.0);
-                push_box(&mut verts, m, [0.225, 0.010, 0.010], [0.0, -0.135, -0.062], body_color, 0.0);
-                push_box(&mut verts, m, [0.20, 0.004, 0.004], [0.0, 0.0, -0.065], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.225, 0.010, 0.010],
+                    [0.0, 0.135, -0.062],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.225, 0.010, 0.010],
+                    [0.0, -0.135, -0.062],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.20, 0.004, 0.004],
+                    [0.0, 0.0, -0.065],
+                    body_color,
+                    0.0,
+                );
                 // Vertical U-yoke
-                push_box(&mut verts, yoke_m, [0.012, 0.020, 0.14], [0.238, 0.0, 0.10], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.012, 0.020, 0.14], [-0.238, 0.0, 0.10], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.250, 0.020, 0.014], [0.0, 0.0, 0.24], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.012, 0.020, 0.14],
+                    [0.238, 0.0, 0.10],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.012, 0.020, 0.14],
+                    [-0.238, 0.0, 0.10],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.250, 0.020, 0.014],
+                    [0.0, 0.0, 0.24],
+                    body_color,
+                    0.0,
+                );
             }
             FixtureShape::Fogger => {
                 // Pro 3D Smoke / Fog machine (0.46×0.28×0.24 m, floor-oriented by yaw, no light beam)
-                let m = mat4_mul(mat4_translation(f.position), orientation_matrix(f.orientation));
+                let m = mat4_mul(
+                    mat4_translation(f.position),
+                    orientation_matrix(f.orientation),
+                );
                 // Main metal body
-                push_box(&mut verts, m, [0.14, 0.23, 0.11], [0.0, 0.0, 0.11], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.14, 0.23, 0.11],
+                    [0.0, 0.0, 0.11],
+                    body_color,
+                    0.0,
+                );
                 // Translucent blue-gray fluid tank recessed at rear (-Y)
-                push_box(&mut verts, m, [0.10, 0.065, 0.095], [0.0, -0.145, 0.13], [0.28, 0.48, 0.68], 0.12);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.10, 0.065, 0.095],
+                    [0.0, -0.145, 0.13],
+                    [0.28, 0.48, 0.68],
+                    0.12,
+                );
                 // Top carry handle
-                push_box(&mut verts, m, [0.014, 0.11, 0.014], [0.0, 0.02, 0.245], body_color, 0.0);
-                push_box(&mut verts, m, [0.014, 0.014, 0.025], [0.0, -0.08, 0.23], body_color, 0.0);
-                push_box(&mut verts, m, [0.014, 0.014, 0.025], [0.0, 0.12, 0.23], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.014, 0.11, 0.014],
+                    [0.0, 0.02, 0.245],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.014, 0.014, 0.025],
+                    [0.0, -0.08, 0.23],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.014, 0.014, 0.025],
+                    [0.0, 0.12, 0.23],
+                    body_color,
+                    0.0,
+                );
                 // Front metallic output nozzle (+Y)
-                push_box(&mut verts, m, [0.032, 0.045, 0.032], [0.0, 0.26, 0.12], [0.45, 0.47, 0.50], 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.032, 0.045, 0.032],
+                    [0.0, 0.26, 0.12],
+                    [0.45, 0.47, 0.50],
+                    0.0,
+                );
                 // Status LED (amber when firing fog, subtle green when ready)
                 let (led_c, led_e) = if f.fog_output > 0.05 {
                     ([0.95, 0.65, 0.15], 0.8 + f.fog_output * 0.6)
                 } else {
                     ([0.20, 0.75, 0.35], 0.4)
                 };
-                push_box(&mut verts, m, [0.014, 0.008, 0.014], [0.09, 0.232, 0.17], led_c, led_e);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.014, 0.008, 0.014],
+                    [0.09, 0.232, 0.17],
+                    led_c,
+                    led_e,
+                );
             }
             FixtureShape::Hazer => {
                 // Pro 3D Tour Hazer flight-case (0.48×0.36×0.32 m, floor-oriented by yaw, no light beam)
-                let m = mat4_mul(mat4_translation(f.position), orientation_matrix(f.orientation));
+                let m = mat4_mul(
+                    mat4_translation(f.position),
+                    orientation_matrix(f.orientation),
+                );
                 // Flight-case body
-                push_box(&mut verts, m, [0.24, 0.18, 0.16], [0.0, 0.0, 0.16], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.24, 0.18, 0.16],
+                    [0.0, 0.0, 0.16],
+                    body_color,
+                    0.0,
+                );
                 // Metallic silver/gray corner rails
                 let rail = [0.42, 0.44, 0.48];
-                push_box(&mut verts, m, [0.245, 0.012, 0.012], [0.0, 0.18, 0.315], rail, 0.0);
-                push_box(&mut verts, m, [0.245, 0.012, 0.012], [0.0, -0.18, 0.315], rail, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.245, 0.012, 0.012],
+                    [0.0, 0.18, 0.315],
+                    rail,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.245, 0.012, 0.012],
+                    [0.0, -0.18, 0.315],
+                    rail,
+                    0.0,
+                );
                 // Front air deflector / vent grille (+Y)
-                push_box(&mut verts, m, [0.16, 0.018, 0.09], [0.0, 0.185, 0.20], [0.10, 0.11, 0.13], 0.0);
-                push_box(&mut verts, m, [0.16, 0.04, 0.008], [0.0, 0.205, 0.26], rail, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.16, 0.018, 0.09],
+                    [0.0, 0.185, 0.20],
+                    [0.10, 0.11, 0.13],
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.16, 0.04, 0.008],
+                    [0.0, 0.205, 0.26],
+                    rail,
+                    0.0,
+                );
                 // Status LED (cyan when hazing, subtle green when ready)
                 let (led_c, led_e) = if f.fog_output > 0.05 {
                     ([0.25, 0.85, 0.95], 0.8 + f.fog_output * 0.6)
                 } else {
                     ([0.20, 0.75, 0.35], 0.4)
                 };
-                push_box(&mut verts, m, [0.016, 0.008, 0.016], [-0.18, 0.182, 0.26], led_c, led_e);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.016, 0.008, 0.016],
+                    [-0.18, 0.182, 0.26],
+                    led_c,
+                    led_e,
+                );
             }
             FixtureShape::Blinder4 => {
                 // Pro 3D 4-Lite DWE Blinder (0.44×0.44×0.14 m) with 2×2 glowing PAR 36 pods + heavy vertical yoke
                 let (yoke_m, m) =
                     conventional_yoke_and_head_matrices(f.position, f.direction, f.orientation);
-                push_box(&mut verts, m, [0.22, 0.22, 0.055], [0.0, 0.0, 0.03], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.22, 0.22, 0.055],
+                    [0.0, 0.0, 0.03],
+                    body_color,
+                    0.0,
+                );
                 // 2×2 PAR 36 lamp pods
                 for sx in [-0.105f32, 0.105] {
                     for sy in [-0.105f32, 0.105] {
@@ -916,16 +1715,44 @@ pub fn build_fixtures_mesh_subset(
                     }
                 }
                 // Heavy U-yoke (stays vertical on pipe)
-                push_box(&mut verts, yoke_m, [0.014, 0.022, 0.14], [0.242, 0.0, 0.10], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.014, 0.022, 0.14], [-0.242, 0.0, 0.10], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.256, 0.022, 0.014], [0.0, 0.0, 0.24], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.014, 0.022, 0.14],
+                    [0.242, 0.0, 0.10],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.014, 0.022, 0.14],
+                    [-0.242, 0.0, 0.10],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.256, 0.022, 0.014],
+                    [0.0, 0.0, 0.24],
+                    body_color,
+                    0.0,
+                );
             }
             FixtureShape::LedBar => {
                 // Pro 3D 1.00 m Linear RGBW LED Bar + 8 distinct LED emitter lenses + vertical end trunnions
                 let (yoke_m, m) =
                     conventional_yoke_and_head_matrices(f.position, f.direction, f.orientation);
                 // Main 1 m aluminum extrusion
-                push_box(&mut verts, m, [0.50, 0.045, 0.052], [0.0, 0.0, 0.02], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.50, 0.045, 0.052],
+                    [0.0, 0.0, 0.02],
+                    body_color,
+                    0.0,
+                );
                 // 8 circular LED emitter optics along X
                 for i in 0..8 {
                     let x = -0.42 + (i as f32) * (0.84 / 7.0);
@@ -944,22 +1771,78 @@ pub fn build_fixtures_mesh_subset(
                     );
                 }
                 // Dual end-trunnion brackets (stay vertical on pipe/floor)
-                push_box(&mut verts, yoke_m, [0.012, 0.022, 0.085], [0.515, 0.0, 0.07], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.012, 0.022, 0.085], [-0.515, 0.0, 0.07], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.012, 0.022, 0.085],
+                    [0.515, 0.0, 0.07],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.012, 0.022, 0.085],
+                    [-0.515, 0.0, 0.07],
+                    body_color,
+                    0.0,
+                );
             }
             FixtureShape::Strobe => {
                 // Pro 3D Strobe (0.44×0.24×0.18 m) + heatsink + vertical yoke + central linear flash tube
                 let (yoke_m, m) =
                     conventional_yoke_and_head_matrices(f.position, f.direction, f.orientation);
-                push_box(&mut verts, m, [0.22, 0.11, 0.075], [0.0, 0.0, 0.055], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.22, 0.11, 0.075],
+                    [0.0, 0.0, 0.055],
+                    body_color,
+                    0.0,
+                );
                 // Recessed reflector surround
-                push_box(&mut verts, m, [0.205, 0.095, 0.012], [0.0, 0.0, -0.022], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.205, 0.095, 0.012],
+                    [0.0, 0.0, -0.022],
+                    body_color,
+                    0.0,
+                );
                 // Bright central linear flash tube
-                push_box(&mut verts, m, [0.185, 0.032, 0.012], [0.0, 0.0, -0.035], lens_color, lens_emissive);
+                push_box(
+                    &mut verts,
+                    m,
+                    [0.185, 0.032, 0.012],
+                    [0.0, 0.0, -0.035],
+                    lens_color,
+                    lens_emissive,
+                );
                 // U-yoke (stays vertical on pipe)
-                push_box(&mut verts, yoke_m, [0.012, 0.020, 0.11], [0.238, 0.0, 0.10], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.012, 0.020, 0.11], [-0.238, 0.0, 0.10], body_color, 0.0);
-                push_box(&mut verts, yoke_m, [0.250, 0.020, 0.012], [0.0, 0.0, 0.21], body_color, 0.0);
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.012, 0.020, 0.11],
+                    [0.238, 0.0, 0.10],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.012, 0.020, 0.11],
+                    [-0.238, 0.0, 0.10],
+                    body_color,
+                    0.0,
+                );
+                push_box(
+                    &mut verts,
+                    yoke_m,
+                    [0.250, 0.020, 0.012],
+                    [0.0, 0.0, 0.21],
+                    body_color,
+                    0.0,
+                );
             }
             FixtureShape::LedPar | FixtureShape::Laser | FixtureShape::Generic => {
                 // Conventional Dimmer / LED PAR: tapered cylindrical body aimed at focus_point
@@ -1089,8 +1972,7 @@ pub fn build_beams_mesh(
         if dir == [0.0, 0.0, 0.0] {
             continue;
         }
-        let (beam_origin, start_offset, r0) =
-            resolve_beam_origin_and_radius(f, models, quality);
+        let (beam_origin, start_offset, r0) = resolve_beam_origin_and_radius(f, models, quality);
         // Beam length to floor (z = 0) or 14 m if aimed upward
         let raw_len = if dir[2] < -0.05 && beam_origin[2] > 0.05 {
             (beam_origin[2] / -dir[2]).clamp(0.5, 22.0)
@@ -1103,7 +1985,9 @@ pub fn build_beams_mesh(
         let cone_len = raw_len - start_offset;
         let ratio = f.beam_ratio.clamp(1.0, 4.0);
         let half_x = (f.beam_angle_deg * 0.5).clamp(1.0, 65.0).to_radians();
-        let half_y = (f.beam_angle_deg * ratio * 0.5).clamp(1.0, 75.0).to_radians();
+        let half_y = (f.beam_angle_deg * ratio * 0.5)
+            .clamp(1.0, 75.0)
+            .to_radians();
         let rx1 = r0 + cone_len * half_x.tan();
         let ry1 = r0 + cone_len * half_y.tan();
 
@@ -1158,10 +2042,42 @@ pub fn build_beams_mesh(
                     };
                     let uv0 = [0.0, 0.0, 0.0];
                     let lidx = light_slot_fn(fi, c_idx / 2) as f32;
-                    let v00 = BeamVertex { pos: p00, normal: n0, color: f.color, alpha: cell_alpha0, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
-                    let v10 = BeamVertex { pos: p10, normal: n1, color: f.color, alpha: cell_alpha0, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
-                    let v01 = BeamVertex { pos: p01, normal: n0, color: f.color, alpha: a01, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
-                    let v11 = BeamVertex { pos: p11, normal: n1, color: f.color, alpha: a11, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
+                    let v00 = BeamVertex {
+                        pos: p00,
+                        normal: n0,
+                        color: f.color,
+                        alpha: cell_alpha0,
+                        gobo_uv: uv0,
+                        gobo2_uv: uv0,
+                        light_idx: lidx,
+                    };
+                    let v10 = BeamVertex {
+                        pos: p10,
+                        normal: n1,
+                        color: f.color,
+                        alpha: cell_alpha0,
+                        gobo_uv: uv0,
+                        gobo2_uv: uv0,
+                        light_idx: lidx,
+                    };
+                    let v01 = BeamVertex {
+                        pos: p01,
+                        normal: n0,
+                        color: f.color,
+                        alpha: a01,
+                        gobo_uv: uv0,
+                        gobo2_uv: uv0,
+                        light_idx: lidx,
+                    };
+                    let v11 = BeamVertex {
+                        pos: p11,
+                        normal: n1,
+                        color: f.color,
+                        alpha: a11,
+                        gobo_uv: uv0,
+                        gobo2_uv: uv0,
+                        light_idx: lidx,
+                    };
                     verts.push(v00);
                     verts.push(v01);
                     verts.push(v11);
@@ -1175,8 +2091,7 @@ pub fn build_beams_mesh(
 
         // Asymmetric Cycliode (ADB ACP 1001): truncated rectangular pyramid with sharp (+Y) and soft (-Y) edges
         if f.shape == FixtureShape::Cyc {
-            let (_, cyc_aim) =
-                conventional_yoke_and_head_matrices(beam_origin, dir, f.orientation);
+            let (_, cyc_aim) = conventional_yoke_and_head_matrices(beam_origin, dir, f.orientation);
             let cm = if f.beam_rotation_deg.abs() > 0.01 {
                 mat4_mul(cyc_aim, mat4_rot_z(f.beam_rotation_deg.to_radians()))
             } else {
@@ -1187,7 +2102,9 @@ pub fn build_beams_mesh(
             let cz1 = -(0.056 + clen);
             // Horizontal wide spread (rx) and asymmetric vertical spread (sharp +Y, soft -Y)
             let hy_half = half_x;
-            let hx_half = (hy_half.tan() * f.beam_ratio.clamp(1.0, 3.0)).atan().min(1.38);
+            let hx_half = (hy_half.tan() * f.beam_ratio.clamp(1.0, 3.0))
+                .atan()
+                .min(1.38);
             let hx0 = 0.195f32;
             let hy0 = 0.115f32;
             let hx1 = hx0 + clen * hx_half.tan();
@@ -1231,10 +2148,42 @@ pub fn build_beams_mesh(
                 };
                 let n = normalize3(cross3(sub3(raw_p01, p00), sub3(p10, p00)));
                 let lidx = light_slot_fn(fi, 0) as f32;
-                let v00 = BeamVertex { pos: p00, normal: n, color: f.color, alpha: edge_alpha[i], gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
-                let v10 = BeamVertex { pos: p10, normal: n, color: f.color, alpha: edge_alpha[j], gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
-                let v01 = BeamVertex { pos: p01, normal: n, color: f.color, alpha: a01, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
-                let v11 = BeamVertex { pos: p11, normal: n, color: f.color, alpha: a11, gobo_uv: uv0, gobo2_uv: uv0, light_idx: lidx };
+                let v00 = BeamVertex {
+                    pos: p00,
+                    normal: n,
+                    color: f.color,
+                    alpha: edge_alpha[i],
+                    gobo_uv: uv0,
+                    gobo2_uv: uv0,
+                    light_idx: lidx,
+                };
+                let v10 = BeamVertex {
+                    pos: p10,
+                    normal: n,
+                    color: f.color,
+                    alpha: edge_alpha[j],
+                    gobo_uv: uv0,
+                    gobo2_uv: uv0,
+                    light_idx: lidx,
+                };
+                let v01 = BeamVertex {
+                    pos: p01,
+                    normal: n,
+                    color: f.color,
+                    alpha: a01,
+                    gobo_uv: uv0,
+                    gobo2_uv: uv0,
+                    light_idx: lidx,
+                };
+                let v11 = BeamVertex {
+                    pos: p11,
+                    normal: n,
+                    color: f.color,
+                    alpha: a11,
+                    gobo_uv: uv0,
+                    gobo2_uv: uv0,
+                    light_idx: lidx,
+                };
                 verts.push(v00);
                 verts.push(v01);
                 verts.push(v11);
@@ -1300,15 +2249,63 @@ pub fn build_beams_mesh(
                 None => (raw_p11, alpha1),
             };
 
-            let uv0 = [c0 * rot1_c - s0 * rot1_s, c0 * rot1_s + s0 * rot1_c, gobo_layer1];
-            let uv1 = [c1 * rot1_c - s1 * rot1_s, c1 * rot1_s + s1 * rot1_c, gobo_layer1];
-            let uv2_0 = [c0 * rot2_c - s0 * rot2_s, c0 * rot2_s + s0 * rot2_c, gobo_layer2];
-            let uv2_1 = [c1 * rot2_c - s1 * rot2_s, c1 * rot2_s + s1 * rot2_c, gobo_layer2];
+            let uv0 = [
+                c0 * rot1_c - s0 * rot1_s,
+                c0 * rot1_s + s0 * rot1_c,
+                gobo_layer1,
+            ];
+            let uv1 = [
+                c1 * rot1_c - s1 * rot1_s,
+                c1 * rot1_s + s1 * rot1_c,
+                gobo_layer1,
+            ];
+            let uv2_0 = [
+                c0 * rot2_c - s0 * rot2_s,
+                c0 * rot2_s + s0 * rot2_c,
+                gobo_layer2,
+            ];
+            let uv2_1 = [
+                c1 * rot2_c - s1 * rot2_s,
+                c1 * rot2_s + s1 * rot2_c,
+                gobo_layer2,
+            ];
             let lidx = light_slot_fn(fi, 0) as f32;
-            let v00 = BeamVertex { pos: p00, normal: n0, color: f.color, alpha: alpha0, gobo_uv: uv0, gobo2_uv: uv2_0, light_idx: lidx };
-            let v10 = BeamVertex { pos: p10, normal: n1, color: f.color, alpha: alpha0, gobo_uv: uv1, gobo2_uv: uv2_1, light_idx: lidx };
-            let v01 = BeamVertex { pos: p01, normal: n0, color: f.color, alpha: a01, gobo_uv: uv0, gobo2_uv: uv2_0, light_idx: lidx };
-            let v11 = BeamVertex { pos: p11, normal: n1, color: f.color, alpha: a11, gobo_uv: uv1, gobo2_uv: uv2_1, light_idx: lidx };
+            let v00 = BeamVertex {
+                pos: p00,
+                normal: n0,
+                color: f.color,
+                alpha: alpha0,
+                gobo_uv: uv0,
+                gobo2_uv: uv2_0,
+                light_idx: lidx,
+            };
+            let v10 = BeamVertex {
+                pos: p10,
+                normal: n1,
+                color: f.color,
+                alpha: alpha0,
+                gobo_uv: uv1,
+                gobo2_uv: uv2_1,
+                light_idx: lidx,
+            };
+            let v01 = BeamVertex {
+                pos: p01,
+                normal: n0,
+                color: f.color,
+                alpha: a01,
+                gobo_uv: uv0,
+                gobo2_uv: uv2_0,
+                light_idx: lidx,
+            };
+            let v11 = BeamVertex {
+                pos: p11,
+                normal: n1,
+                color: f.color,
+                alpha: a11,
+                gobo_uv: uv1,
+                gobo2_uv: uv2_1,
+                light_idx: lidx,
+            };
 
             verts.push(v00);
             verts.push(v01);
@@ -1486,12 +2483,8 @@ mod tests {
             Arc::new(dummy_model()),
         );
 
-        let (proc_idx, batches) = build_fixture_instances(
-            &fixtures,
-            &models,
-            FixtureModelQuality::Standard,
-            Some(1),
-        );
+        let (proc_idx, batches) =
+            build_fixture_instances(&fixtures, &models, FixtureModelQuality::Standard, Some(1));
         assert_eq!(proc_idx, vec![2]);
         assert_eq!(batches.len(), 4);
         let key = ("gdtf-1".to_string(), FixtureModelQuality::Standard);
@@ -1508,21 +2501,14 @@ mod tests {
         assert!((yoke_inst.model_c3[2] - 4.85).abs() < 1e-5);
 
         // Procedural quality forces all fixtures onto procedural fallback
-        let (proc_all, batches_empty) = build_fixture_instances(
-            &fixtures,
-            &models,
-            FixtureModelQuality::Procedural,
-            None,
-        );
+        let (proc_all, batches_empty) =
+            build_fixture_instances(&fixtures, &models, FixtureModelQuality::Procedural, None);
         assert_eq!(proc_all, vec![0, 1, 2]);
         assert!(batches_empty.is_empty());
 
         // Beam origin for straight-down GDTF fixture sits at z = 5.0 - 0.15 - 0.25 - 0.10 = 4.50
-        let (orig_down, start_off, r0) = resolve_beam_origin_and_radius(
-            &fixtures[1],
-            &models,
-            FixtureModelQuality::Standard,
-        );
+        let (orig_down, start_off, r0) =
+            resolve_beam_origin_and_radius(&fixtures[1], &models, FixtureModelQuality::Standard);
         assert!((orig_down[0] - 1.0).abs() < 1e-5);
         assert!((orig_down[1] - 2.0).abs() < 1e-5);
         assert!((orig_down[2] - 4.5).abs() < 1e-5);
@@ -1530,11 +2516,8 @@ mod tests {
         assert!((r0 - 0.065).abs() < 1e-5);
 
         // Beam origin for procedural fallback stays at fixture position with 0.16 offset
-        let (orig_proc, off_proc, r_proc) = resolve_beam_origin_and_radius(
-            &fixtures[1],
-            &models,
-            FixtureModelQuality::Procedural,
-        );
+        let (orig_proc, off_proc, r_proc) =
+            resolve_beam_origin_and_radius(&fixtures[1], &models, FixtureModelQuality::Procedural);
         assert_eq!(orig_proc, [1.0, 2.0, 5.0]);
         assert_eq!(off_proc, 0.16);
         assert_eq!(r_proc, 0.09);
@@ -1672,15 +2655,40 @@ mod tests {
             rotation: 0.0,
         };
         assert!(prof.shutters.is_active());
-        let half = build_beams_mesh(&[prof.clone()], 0.5, None, &models, FixtureModelQuality::Procedural, |_| 0, |_, _| 0);
+        let half = build_beams_mesh(
+            &[prof.clone()],
+            0.5,
+            None,
+            &models,
+            FixtureModelQuality::Procedural,
+            |_| 0,
+            |_, _| 0,
+        );
         assert!(!half.is_empty());
-        let max_y = half.iter().map(|v| v.pos[1]).fold(f32::NEG_INFINITY, f32::max);
-        assert!(max_y < 0.02, "50% top shutter should clip +Y half of beam, got max_y={max_y}");
+        let max_y = half
+            .iter()
+            .map(|v| v.pos[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max_y < 0.02,
+            "50% top shutter should clip +Y half of beam, got max_y={max_y}"
+        );
 
         // Top blade inserted 100% -> beam completely blocked
         prof.shutters.blades[0][0] = 1.0;
-        let blocked = build_beams_mesh(&[prof], 0.5, None, &models, FixtureModelQuality::Procedural, |_| 0, |_, _| 0);
-        assert!(blocked.is_empty(), "100% shutter should eliminate volumetric beam");
+        let blocked = build_beams_mesh(
+            &[prof],
+            0.5,
+            None,
+            &models,
+            FixtureModelQuality::Procedural,
+            |_| 0,
+            |_, _| 0,
+        );
+        assert!(
+            blocked.is_empty(),
+            "100% shutter should eliminate volumetric beam"
+        );
     }
 
     #[test]
@@ -1694,7 +2702,15 @@ mod tests {
         bar.beam_angle_deg = 25.0;
 
         let models = HashMap::new();
-        let verts = build_beams_mesh(&[bar], 0.5, None, &models, FixtureModelQuality::Procedural, |_| 0, |_, sub| sub as i32);
+        let verts = build_beams_mesh(
+            &[bar],
+            0.5,
+            None,
+            &models,
+            FixtureModelQuality::Procedural,
+            |_| 0,
+            |_, sub| sub as i32,
+        );
         assert_eq!(std::mem::size_of::<BeamVertex>(), 68);
         assert!(verts.iter().any(|v| (v.light_idx - 3.0).abs() < 1e-4));
         // 8 cells × 12 sides × 6 verts = 576 vertices
@@ -1705,7 +2721,10 @@ mod tests {
             .filter(|v| v.pos[2] > 4.5)
             .map(|v| v.pos[0].abs())
             .fold(0.0f32, f32::max);
-        assert!(near_max_x > 0.42, "LED bar emitters should span ±0.42 m, got {near_max_x}");
+        assert!(
+            near_max_x > 0.42,
+            "LED bar emitters should span ±0.42 m, got {near_max_x}"
+        );
     }
 
     #[test]
@@ -1726,7 +2745,11 @@ mod tests {
 
         // 2. Floor-mounted (roll=180°), aiming 45° upward (+Y, +Z)
         let dir_up = normalize3([0.0, 1.0, 1.0]);
-        let floor_ori = Orientation { yaw: 0.0, pitch: 0.0, roll: 180.0 };
+        let floor_ori = Orientation {
+            yaw: 0.0,
+            pitch: 0.0,
+            roll: 180.0,
+        };
         let (yoke_fl, head_fl) =
             conventional_yoke_and_head_matrices([0.0, -4.0, 0.2], dir_up, floor_ori);
         assert!((yoke_fl[2][2] + 1.0).abs() < 1e-5);
@@ -1747,13 +2770,29 @@ mod tests {
         cyc.beam_ratio = 1.5;
 
         let models = HashMap::new();
-        let verts = build_beams_mesh(&[cyc], 0.5, None, &models, FixtureModelQuality::Procedural, |_| 0, |_, _| 2);
+        let verts = build_beams_mesh(
+            &[cyc],
+            0.5,
+            None,
+            &models,
+            FixtureModelQuality::Procedural,
+            |_| 0,
+            |_, _| 2,
+        );
         assert!(verts.iter().all(|v| (v.light_idx - 2.0).abs() < 1e-4));
         // 4 rectangular pyramid faces × 6 verts = 24 vertices
         assert_eq!(verts.len(), 24);
         // Far plane (z near 0) is asymmetric along Y: |min_y| (soft edge) > max_y (sharp edge)
-        let far_max_y = verts.iter().filter(|v| v.pos[2] < 1.0).map(|v| v.pos[1]).fold(f32::NEG_INFINITY, f32::max);
-        let far_min_y = verts.iter().filter(|v| v.pos[2] < 1.0).map(|v| v.pos[1]).fold(f32::INFINITY, f32::min);
+        let far_max_y = verts
+            .iter()
+            .filter(|v| v.pos[2] < 1.0)
+            .map(|v| v.pos[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let far_min_y = verts
+            .iter()
+            .filter(|v| v.pos[2] < 1.0)
+            .map(|v| v.pos[1])
+            .fold(f32::INFINITY, f32::min);
         assert!(
             far_min_y.abs() > far_max_y * 1.4,
             "cyc beam should be asymmetric (soft -Y={far_min_y}, sharp +Y={far_max_y})"
@@ -1785,8 +2824,16 @@ mod tests {
         assert_eq!(mesh.vertices.len(), mesh.normals.len());
         assert_eq!(mesh.indices.len() % 3, 0);
         // Bounds match [z_bottom = 0.5, z_top = 7.5]
-        let z_min = mesh.vertices.iter().map(|v| v[2]).fold(f32::INFINITY, f32::min);
-        let z_max = mesh.vertices.iter().map(|v| v[2]).fold(f32::NEG_INFINITY, f32::max);
+        let z_min = mesh
+            .vertices
+            .iter()
+            .map(|v| v[2])
+            .fold(f32::INFINITY, f32::min);
+        let z_max = mesh
+            .vertices
+            .iter()
+            .map(|v| v[2])
+            .fold(f32::NEG_INFINITY, f32::max);
         assert!((z_min - 0.5).abs() < 1e-4);
         assert!((z_max - 7.5).abs() < 1e-4);
         // Normals are unit length
@@ -1809,7 +2856,8 @@ mod tests {
     #[test]
     fn tilted_beam_clips_cleanly_at_stage_floor_and_passes_offstage() {
         // Segment hitting inside 12x10 m stage stops at z = 0
-        let hit = clip_segment_to_stage_floor([0.0, -4.0, 4.0], [0.0, 4.0, -4.0], Some([12.0, 10.0]));
+        let hit =
+            clip_segment_to_stage_floor([0.0, -4.0, 4.0], [0.0, 4.0, -4.0], Some([12.0, 10.0]));
         let (pt, t) = hit.expect("segment crossing stage center must clip");
         assert!((t - 0.5).abs() < 1e-5);
         assert!(pt[2].abs() < 1e-5);
@@ -1841,7 +2889,10 @@ mod tests {
             |_| 0,
             |_, _| -1,
         );
-        let min_z_unclipped = unclipped.iter().map(|v| v.pos[2]).fold(f32::INFINITY, f32::min);
+        let min_z_unclipped = unclipped
+            .iter()
+            .map(|v| v.pos[2])
+            .fold(f32::INFINITY, f32::min);
         assert!(
             min_z_unclipped < -0.5,
             "tilted cone without stage bounds should sink below z=0, got {min_z_unclipped}"
@@ -1856,7 +2907,10 @@ mod tests {
             |_| 0,
             |_, _| -1,
         );
-        let min_z_clipped = clipped.iter().map(|v| v.pos[2]).fold(f32::INFINITY, f32::min);
+        let min_z_clipped = clipped
+            .iter()
+            .map(|v| v.pos[2])
+            .fold(f32::INFINITY, f32::min);
         assert!(
             min_z_clipped >= -1e-4,
             "tilted cone over stage must not pierce z=0, got {min_z_clipped}"

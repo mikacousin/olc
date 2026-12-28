@@ -15,3 +15,6 @@ egui-wgpu = "0.37.0"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 viz-core.workspace = true
 wgpu = "30.0.2"
+
+[dev-dependencies]
+naga = { version = "30.0.2", features = ["wgsl-in"] }

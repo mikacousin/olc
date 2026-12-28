@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 use viz_core::PlanUnderlay;
 
-use crate::dxf_loader::{world_to_dxf_point, LoadedDxfPlan};
+use crate::dxf_loader::{LoadedDxfPlan, world_to_dxf_point};
 use crate::plan_view::PlanCamera;
 use crate::theme::DARK;
 
@@ -107,68 +107,69 @@ pub fn find_dxf_osnap(
         ]
     };
 
-    let test_segment = |a_local: [f32; 2], b_local: [f32; 2], best: &mut Option<(u8, f32, OsnapHit)>| {
-        for (sa_loc, sb_loc) in crate::underlay::filter_segment_crops(
-            a_local,
-            b_local,
-            underlay.crop,
-            &underlay.exclude_crops,
-        ) {
-            let wa = to_world(sa_loc);
-            let wb = to_world(sb_loc);
-            let sa = camera.world_to_screen(wa, rect);
-            let sb = camera.world_to_screen(wb, rect);
+    let test_segment =
+        |a_local: [f32; 2], b_local: [f32; 2], best: &mut Option<(u8, f32, OsnapHit)>| {
+            for (sa_loc, sb_loc) in crate::underlay::filter_segment_crops(
+                a_local,
+                b_local,
+                underlay.crop,
+                &underlay.exclude_crops,
+            ) {
+                let wa = to_world(sa_loc);
+                let wb = to_world(sb_loc);
+                let sa = camera.world_to_screen(wa, rect);
+                let sb = camera.world_to_screen(wb, rect);
 
-            // Fast screen-space AABB reject
-            let min_x = sa.x.min(sb.x) - radius_px;
-            let max_x = sa.x.max(sb.x) + radius_px;
-            if cursor_screen.x < min_x || cursor_screen.x > max_x {
-                continue;
-            }
-            let min_y = sa.y.min(sb.y) - radius_px;
-            let max_y = sa.y.max(sb.y) + radius_px;
-            if cursor_screen.y < min_y || cursor_screen.y > max_y {
-                continue;
-            }
-
-            let mut consider = |kind: OsnapKind, world: [f32; 2], screen: Pos2| {
-                let d2 = (screen - cursor_screen).length_sq();
-                if d2 > max_d2 {
-                    return;
+                // Fast screen-space AABB reject
+                let min_x = sa.x.min(sb.x) - radius_px;
+                let max_x = sa.x.max(sb.x) + radius_px;
+                if cursor_screen.x < min_x || cursor_screen.x > max_x {
+                    continue;
                 }
-                let rank = kind.priority_rank();
-                let replace = match *best {
-                    None => true,
-                    Some((best_rank, best_d2, _)) => {
-                        rank < best_rank || (rank == best_rank && d2 < best_d2)
+                let min_y = sa.y.min(sb.y) - radius_px;
+                let max_y = sa.y.max(sb.y) + radius_px;
+                if cursor_screen.y < min_y || cursor_screen.y > max_y {
+                    continue;
+                }
+
+                let mut consider = |kind: OsnapKind, world: [f32; 2], screen: Pos2| {
+                    let d2 = (screen - cursor_screen).length_sq();
+                    if d2 > max_d2 {
+                        return;
+                    }
+                    let rank = kind.priority_rank();
+                    let replace = match *best {
+                        None => true,
+                        Some((best_rank, best_d2, _)) => {
+                            rank < best_rank || (rank == best_rank && d2 < best_d2)
+                        }
+                    };
+                    if replace {
+                        *best = Some((rank, d2, OsnapHit { world, kind }));
                     }
                 };
-                if replace {
-                    *best = Some((rank, d2, OsnapHit { world, kind }));
-                }
-            };
 
-            if cfg.endpoint {
-                consider(OsnapKind::Endpoint, wa, sa);
-                consider(OsnapKind::Endpoint, wb, sb);
-            }
-            if cfg.midpoint {
-                let wm = [(wa[0] + wb[0]) * 0.5, (wa[1] + wb[1]) * 0.5];
-                let sm = Pos2::new((sa.x + sb.x) * 0.5, (sa.y + sb.y) * 0.5);
-                consider(OsnapKind::Midpoint, wm, sm);
-            }
-            if cfg.nearest {
-                let ab = sb - sa;
-                let len2 = ab.length_sq();
-                if len2 > 1e-6 {
-                    let t = ((cursor_screen - sa).dot(ab) / len2).clamp(0.0, 1.0);
-                    let wn = [wa[0] + (wb[0] - wa[0]) * t, wa[1] + (wb[1] - wa[1]) * t];
-                    let sn = sa + ab * t;
-                    consider(OsnapKind::Nearest, wn, sn);
+                if cfg.endpoint {
+                    consider(OsnapKind::Endpoint, wa, sa);
+                    consider(OsnapKind::Endpoint, wb, sb);
+                }
+                if cfg.midpoint {
+                    let wm = [(wa[0] + wb[0]) * 0.5, (wa[1] + wb[1]) * 0.5];
+                    let sm = Pos2::new((sa.x + sb.x) * 0.5, (sa.y + sb.y) * 0.5);
+                    consider(OsnapKind::Midpoint, wm, sm);
+                }
+                if cfg.nearest {
+                    let ab = sb - sa;
+                    let len2 = ab.length_sq();
+                    if len2 > 1e-6 {
+                        let t = ((cursor_screen - sa).dot(ab) / len2).clamp(0.0, 1.0);
+                        let wn = [wa[0] + (wb[0] - wa[0]) * t, wa[1] + (wb[1] - wa[1]) * t];
+                        let sn = sa + ab * t;
+                        consider(OsnapKind::Nearest, wn, sn);
+                    }
                 }
             }
-        }
-    };
+        };
 
     let hidden_mask: Vec<bool> = plan
         .layers
@@ -296,22 +297,27 @@ pub fn draw_osnap_marker(
 
     // Compact badge next to the snap glyph
     let tag_pos = screen_pos + Vec2::new(8.0, -14.0);
-    let galley = painter.layout_no_wrap(
-        kind.short_label().to_string(),
-        FontId::monospace(9.5),
-        col,
+    let galley =
+        painter.layout_no_wrap(kind.short_label().to_string(), FontId::monospace(9.5), col);
+    let bg_rect = Rect::from_min_size(
+        tag_pos - Vec2::new(3.0, 1.0),
+        galley.size() + Vec2::new(6.0, 2.0),
     );
-    let bg_rect = Rect::from_min_size(tag_pos - Vec2::new(3.0, 1.0), galley.size() + Vec2::new(6.0, 2.0));
     painter.rect_filled(bg_rect, 2.0, halo);
-    painter.rect_stroke(bg_rect, 2.0, Stroke::new(0.8, col), egui::StrokeKind::Inside);
+    painter.rect_stroke(
+        bg_rect,
+        2.0,
+        Stroke::new(0.8, col),
+        egui::StrokeKind::Inside,
+    );
     painter.galley(tag_pos, galley, col);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dxf_loader::{DxfLayerGroup, DxfSpatialGrid, dxf_point_to_world};
     use std::sync::Arc;
-    use crate::dxf_loader::{dxf_point_to_world, DxfLayerGroup, DxfSpatialGrid};
 
     fn sample_plan() -> LoadedDxfPlan {
         let layers = vec![

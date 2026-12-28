@@ -1,7 +1,7 @@
 //! Interactive tool overlays, calibration, DWG preview, ruler, and OSnap HUD.
 
-use super::PlanRenderCtx;
 use super::super::*;
+use super::PlanRenderCtx;
 
 pub(super) fn draw_overlays(
     ctx: &PlanRenderCtx<'_>,
@@ -57,14 +57,51 @@ pub(super) fn draw_overlays(
         snap_plan_object,
     } = *ctx;
     let _ = (
-        painter, rect, camera, settings, patch, pal, proj, proj_str, p_idx, proj_slot_offset,
-        resolved, scenery, scene_assets, fixture_models, model_quality, selected_pipe,
-        selected_drapery, selected_focus_point, selected_annotation, selected_scene_object,
-        selected_underlay_uid, underlay_draws, dwg_preview, dwg_pipes_preview,
-        dwg_draperies_preview, dwg_section_overlay, selected_fixtures, alt_held, shift_held,
-        canvas_hovered, canvas_hover_pos, layer_order, underlay_st, stage_st, scenery_st,
-        rigging_st, ann_st, snappable_pipes, detected_pipes, preview_fix, get_layer_state,
-        resolve_point, sym_size, hover_pos, snap_plan_object,
+        painter,
+        rect,
+        camera,
+        settings,
+        patch,
+        pal,
+        proj,
+        proj_str,
+        p_idx,
+        proj_slot_offset,
+        resolved,
+        scenery,
+        scene_assets,
+        fixture_models,
+        model_quality,
+        selected_pipe,
+        selected_drapery,
+        selected_focus_point,
+        selected_annotation,
+        selected_scene_object,
+        selected_underlay_uid,
+        underlay_draws,
+        dwg_preview,
+        dwg_pipes_preview,
+        dwg_draperies_preview,
+        dwg_section_overlay,
+        selected_fixtures,
+        alt_held,
+        shift_held,
+        canvas_hovered,
+        canvas_hover_pos,
+        layer_order,
+        underlay_st,
+        stage_st,
+        scenery_st,
+        rigging_st,
+        ann_st,
+        snappable_pipes,
+        detected_pipes,
+        preview_fix,
+        get_layer_state,
+        resolve_point,
+        sym_size,
+        hover_pos,
+        snap_plan_object,
     );
     // 6. Live drag / marquee / focus / insert / numbering overlay
     if let Some((a, b)) = state.marquee {
@@ -155,27 +192,30 @@ pub(super) fn draw_overlays(
                 .and_then(|g| {
                     let cache_key = (g.to_string(), proj_cache_idx(proj));
                     if !state.footprint_cache.contains_key(&cache_key) {
-                        let model = fixture_models
-                            .get(&(g.to_string(), model_quality))
-                            .or_else(|| {
-                                fixture_models
-                                    .get(&(g.to_string(), FixtureModelQuality::Standard))
-                            });
+                        let model =
+                            fixture_models
+                                .get(&(g.to_string(), model_quality))
+                                .or_else(|| {
+                                    fixture_models
+                                        .get(&(g.to_string(), FixtureModelQuality::Standard))
+                                });
                         if let Some(m) = model {
                             state
                                 .footprint_cache
                                 .insert(cache_key.clone(), compute_model_footprint(m, proj));
                         }
                     }
-                    state.footprint_cache.get(&cache_key).and_then(|opt| opt.as_ref())
+                    state
+                        .footprint_cache
+                        .get(&cache_key)
+                        .and_then(|opt| opt.as_ref())
                 })
         } else {
             None
         };
         let default_angle = preview_fix
             .as_ref()
-            .map(|pf| fixture_plan_angle(pf, proj))
-            .unwrap_or(std::f32::consts::PI);
+            .map_or(std::f32::consts::PI, |pf| fixture_plan_angle(pf, proj));
         let cyan = egui::Color32::from_rgb(50, 145, 165);
 
         if let Some(hp) = hover_pos {
@@ -319,9 +359,7 @@ pub(super) fn draw_overlays(
                     draw_cursor_hud(
                         painter,
                         sp + egui::vec2(12.0, -12.0),
-                        format!(
-                            "{count}× · L={total_len:.2}m (Δ={spacing:.2}m){pipe_tag}  [Esc]"
-                        ),
+                        format!("{count}× · L={total_len:.2}m (Δ={spacing:.2}m){pipe_tag}  [Esc]"),
                         cyan,
                         pal,
                     );
@@ -434,10 +472,9 @@ pub(super) fn draw_overlays(
                 );
                 draw_ghost_pipe(p0, p1);
                 painter.circle_filled(sp, 3.0, cyan);
-                let len = ((p1[0] - p0[0]).powi(2)
-                    + (p1[1] - p0[1]).powi(2)
-                    + (p1[2] - p0[2]).powi(2))
-                .sqrt();
+                let len =
+                    ((p1[0] - p0[0]).powi(2) + (p1[1] - p0[1]).powi(2) + (p1[2] - p0[2]).powi(2))
+                        .sqrt();
                 draw_cursor_hud(
                     painter,
                     sp + egui::vec2(12.0, -14.0),
@@ -449,11 +486,8 @@ pub(super) fn draw_overlays(
                     pal,
                 );
             } else if let Some(anchor) = state.pipe_insert_anchor {
-                let (p0, p1) = compute_pipe_span(
-                    anchor,
-                    world_pos,
-                    shift_held && proj == PlanProjection::Top,
-                );
+                let (p0, p1) =
+                    compute_pipe_span(anchor, world_pos, shift_held && proj == PlanProjection::Top);
                 draw_ghost_pipe(p0, p1);
                 let dx = p1[0] - p0[0];
                 let dy = p1[1] - p0[1];
@@ -472,14 +506,8 @@ pub(super) fn draw_overlays(
                 );
             } else {
                 let cap = egui::Stroke::new(2.0, cyan);
-                painter.line_segment(
-                    [sp + egui::vec2(0.0, -7.0), sp + egui::vec2(0.0, 7.0)],
-                    cap,
-                );
-                painter.line_segment(
-                    [sp + egui::vec2(-7.0, 0.0), sp + egui::vec2(7.0, 0.0)],
-                    cap,
-                );
+                painter.line_segment([sp + egui::vec2(0.0, -7.0), sp + egui::vec2(0.0, 7.0)], cap);
+                painter.line_segment([sp + egui::vec2(-7.0, 0.0), sp + egui::vec2(7.0, 0.0)], cap);
                 draw_cursor_hud(
                     painter,
                     sp + egui::vec2(12.0, -14.0),
@@ -601,7 +629,10 @@ pub(super) fn draw_overlays(
                 );
             }
             let (nx, ny) = if state.deck_kind == StageDeckInsertKind::Deck {
-                (state.deck_grid_nx.clamp(1, 8), state.deck_grid_ny.clamp(1, 8))
+                (
+                    state.deck_grid_nx.clamp(1, 8),
+                    state.deck_grid_ny.clamp(1, 8),
+                )
             } else {
                 (1, 1)
             };
@@ -626,10 +657,7 @@ pub(super) fn draw_overlays(
                     ]
                     .iter()
                     .map(|&[lx, ly]| {
-                        camera.world_to_screen(
-                            [cx + lx * c - ly * s, cy + lx * s + ly * c],
-                            rect,
-                        )
+                        camera.world_to_screen([cx + lx * c - ly * s, cy + lx * s + ly * c], rect)
                     })
                     .collect();
                     painter.add(egui::Shape::convex_polygon(
@@ -666,47 +694,55 @@ pub(super) fn draw_overlays(
             let ghost_stroke = egui::Stroke::new(1.5, ghost_col.gamma_multiply(0.9));
             let ghost_fill = ghost_col.gamma_multiply(0.12);
 
-            let (center, w, d, h, yaw_deg) = if state.scenery_mode == SceneryInsertMode::TwoPoint
-                && kind.supports_two_point()
-            {
-                if let Some(p0) = state.scenery_anchor {
-                    let mut p1 = pt;
-                    if shift_held && kind == SceneryInsertKind::Wall {
+            let (center, w, d, h, yaw_deg) =
+                if state.scenery_mode == SceneryInsertMode::TwoPoint && kind.supports_two_point() {
+                    if let Some(p0) = state.scenery_anchor {
+                        let mut p1 = pt;
+                        if shift_held && kind == SceneryInsertKind::Wall {
+                            let dx = p1[0] - p0[0];
+                            let dy = p1[1] - p0[1];
+                            let len = dx.hypot(dy);
+                            if len > 1e-4 {
+                                let ang = (dy.atan2(dx).to_degrees() / 15.0).round() * 15.0;
+                                let r = ang.to_radians();
+                                p1 = [p0[0] + len * r.cos(), p0[1] + len * r.sin()];
+                            }
+                        }
                         let dx = p1[0] - p0[0];
                         let dy = p1[1] - p0[1];
-                        let len = dx.hypot(dy);
-                        if len > 1e-4 {
-                            let ang = (dy.atan2(dx).to_degrees() / 15.0).round() * 15.0;
-                            let r = ang.to_radians();
-                            p1 = [p0[0] + len * r.cos(), p0[1] + len * r.sin()];
+                        match kind {
+                            SceneryInsertKind::Wall => (
+                                [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])],
+                                dx.hypot(dy).max(0.2),
+                                state.scenery_size[1].max(0.05),
+                                state.scenery_size[2].max(0.2),
+                                dy.atan2(dx).to_degrees(),
+                            ),
+                            SceneryInsertKind::Box | SceneryInsertKind::Plane => (
+                                [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])],
+                                dx.abs().max(0.1),
+                                dy.abs().max(0.1),
+                                state.scenery_size[2].max(0.02),
+                                0.0,
+                            ),
+                            _ => {
+                                let diam = (2.0 * dx.hypot(dy)).max(0.2);
+                                let h = if kind == SceneryInsertKind::Sphere {
+                                    diam
+                                } else {
+                                    state.scenery_size[2].max(0.1)
+                                };
+                                (p0, diam, diam, h, 0.0)
+                            }
                         }
-                    }
-                    let dx = p1[0] - p0[0];
-                    let dy = p1[1] - p0[1];
-                    match kind {
-                        SceneryInsertKind::Wall => (
-                            [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])],
-                            dx.hypot(dy).max(0.2),
-                            state.scenery_size[1].max(0.05),
-                            state.scenery_size[2].max(0.2),
-                            dy.atan2(dx).to_degrees(),
-                        ),
-                        SceneryInsertKind::Box | SceneryInsertKind::Plane => (
-                            [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])],
-                            dx.abs().max(0.1),
-                            dy.abs().max(0.1),
-                            state.scenery_size[2].max(0.02),
-                            0.0,
-                        ),
-                        _ => {
-                            let diam = (2.0 * dx.hypot(dy)).max(0.2);
-                            let h = if kind == SceneryInsertKind::Sphere {
-                                diam
-                            } else {
-                                state.scenery_size[2].max(0.1)
-                            };
-                            (p0, diam, diam, h, 0.0)
-                        }
+                    } else {
+                        (
+                            pt,
+                            state.scenery_size[0],
+                            state.scenery_size[1],
+                            state.scenery_size[2],
+                            state.scenery_yaw_deg,
+                        )
                     }
                 } else {
                     (
@@ -716,16 +752,7 @@ pub(super) fn draw_overlays(
                         state.scenery_size[2],
                         state.scenery_yaw_deg,
                     )
-                }
-            } else {
-                (
-                    pt,
-                    state.scenery_size[0],
-                    state.scenery_size[1],
-                    state.scenery_size[2],
-                    state.scenery_yaw_deg,
-                )
-            };
+                };
 
             let sp = camera.world_to_screen(center, rect);
             if kind.is_round() {
@@ -784,36 +811,47 @@ pub(super) fn draw_overlays(
             let ghost_stroke = egui::Stroke::new(1.5, ghost_col.gamma_multiply(0.9));
             let ghost_fill = ghost_col.gamma_multiply(0.14);
 
-            let (center, w, d, h, yaw_deg) = if state.av_mode == SceneryInsertMode::TwoPoint
-                && kind.supports_two_point()
-            {
-                if let Some(p0) = state.av_anchor {
-                    let mut p1 = pt;
-                    if shift_held {
+            let (center, w, d, h, yaw_deg) =
+                if state.av_mode == SceneryInsertMode::TwoPoint && kind.supports_two_point() {
+                    if let Some(p0) = state.av_anchor {
+                        let mut p1 = pt;
+                        if shift_held {
+                            let dx = p1[0] - p0[0];
+                            let dy = p1[1] - p0[1];
+                            let len = dx.hypot(dy);
+                            if len > 1e-4 {
+                                let ang = (dy.atan2(dx).to_degrees() / 15.0).round() * 15.0;
+                                let r = ang.to_radians();
+                                p1 = [p0[0] + len * r.cos(), p0[1] + len * r.sin()];
+                            }
+                        }
                         let dx = p1[0] - p0[0];
                         let dy = p1[1] - p0[1];
-                        let len = dx.hypot(dy);
-                        if len > 1e-4 {
-                            let ang = (dy.atan2(dx).to_degrees() / 15.0).round() * 15.0;
-                            let r = ang.to_radians();
-                            p1 = [p0[0] + len * r.cos(), p0[1] + len * r.sin()];
-                        }
+                        (
+                            [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])],
+                            dx.hypot(dy).max(0.5),
+                            state.av_size[1].max(0.06),
+                            state.av_size[2].max(0.5),
+                            dy.atan2(dx).to_degrees(),
+                        )
+                    } else {
+                        (
+                            pt,
+                            state.av_size[0],
+                            state.av_size[1],
+                            state.av_size[2],
+                            state.av_yaw_deg,
+                        )
                     }
-                    let dx = p1[0] - p0[0];
-                    let dy = p1[1] - p0[1];
-                    (
-                        [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])],
-                        dx.hypot(dy).max(0.5),
-                        state.av_size[1].max(0.06),
-                        state.av_size[2].max(0.5),
-                        dy.atan2(dx).to_degrees(),
-                    )
                 } else {
-                    (pt, state.av_size[0], state.av_size[1], state.av_size[2], state.av_yaw_deg)
-                }
-            } else {
-                (pt, state.av_size[0], state.av_size[1], state.av_size[2], state.av_yaw_deg)
-            };
+                    (
+                        pt,
+                        state.av_size[0],
+                        state.av_size[1],
+                        state.av_size[2],
+                        state.av_yaw_deg,
+                    )
+                };
 
             let draw_ghost_box = |c_xy: [f32; 2], y_deg: f32| {
                 let (s, c) = y_deg.to_radians().sin_cos();
@@ -831,7 +869,11 @@ pub(super) fn draw_overlays(
                     )
                 })
                 .collect();
-                painter.add(egui::Shape::convex_polygon(corners, ghost_fill, ghost_stroke));
+                painter.add(egui::Shape::convex_polygon(
+                    corners,
+                    ghost_fill,
+                    ghost_stroke,
+                ));
             };
             draw_ghost_box(center, yaw_deg);
             if state.av_mirror_pair && kind.supports_mirror() && center[0].abs() > 0.2 {
@@ -882,10 +924,7 @@ pub(super) fn draw_overlays(
                 draw_cursor_hud(
                     painter,
                     sp + egui::vec2(10.0, -10.0),
-                    format!(
-                        "Spread {}× (click 1/2: start)",
-                        selected_fixtures.len()
-                    ),
+                    format!("Spread {}× (click 1/2: start)", selected_fixtures.len()),
                     pal.focus_line,
                     pal,
                 );
@@ -1058,8 +1097,7 @@ pub(super) fn draw_overlays(
                         let cur_orig = selected_underlay_uid
                             .and_then(|uid| patch.underlays.iter().find(|u| u.uid == uid))
                             .or_else(|| patch.underlays.first())
-                            .map(|u| u.origin)
-                            .unwrap_or(start_origin);
+                            .map_or(start_origin, |u| u.origin);
                         let dx = cur_orig[0] - start_origin[0];
                         let dy = cur_orig[1] - start_origin[1];
                         let mut snap_tags = Vec::new();
@@ -1107,8 +1145,9 @@ pub(super) fn draw_overlays(
                     egui::Color32::from_rgb(245, 200, 65)
                 }
                 crate::dwg_detect::ZSource::Floor => egui::Color32::from_rgb(80, 165, 250),
-                crate::dwg_detect::ZSource::ExistingPipe
-                | crate::dwg_detect::ZSource::DefaultZ => egui::Color32::from_rgb(80, 215, 235),
+                crate::dwg_detect::ZSource::ExistingPipe | crate::dwg_detect::ZSource::DefaultZ => {
+                    egui::Color32::from_rgb(80, 215, 235)
+                }
             };
             painter.circle_stroke(sp, 6.5, egui::Stroke::new(2.0, col));
             painter.circle_filled(sp, 2.5, col);
@@ -1251,8 +1290,7 @@ pub(super) fn draw_overlays(
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
             let cx_pos = state
                 .last_osnap
-                .map(|h| camera.world_to_screen(h.world, rect))
-                .unwrap_or(hp);
+                .map_or(hp, |h| camera.world_to_screen(h.world, rect));
             let line_col = if settings.paper_theme {
                 egui::Color32::from_rgba_unmultiplied(30, 35, 45, 75)
             } else {
@@ -1325,5 +1363,4 @@ pub(super) fn draw_overlays(
             crate::osnap::draw_osnap_marker(painter, sp, hit.kind, settings.paper_theme);
         }
     }
-
 }

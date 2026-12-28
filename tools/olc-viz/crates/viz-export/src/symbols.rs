@@ -246,8 +246,22 @@ pub(crate) fn draw_symbol<C: VectorCanvas>(
                 Some(fill),
                 Some(("#1c1e24", 0.35)),
             );
-            canvas.local_line(-bs * 0.84, -bs * 0.02, -bs * 0.58, -bs * 0.02, "#1c1e24", 0.30);
-            canvas.local_line(bs * 0.58, -bs * 0.02, bs * 0.84, -bs * 0.02, "#1c1e24", 0.30);
+            canvas.local_line(
+                -bs * 0.84,
+                -bs * 0.02,
+                -bs * 0.58,
+                -bs * 0.02,
+                "#1c1e24",
+                0.30,
+            );
+            canvas.local_line(
+                bs * 0.58,
+                -bs * 0.02,
+                bs * 0.84,
+                -bs * 0.02,
+                "#1c1e24",
+                0.30,
+            );
             canvas.polygon(
                 &[
                     (-bs * 0.38, bs * 0.14),
@@ -381,7 +395,14 @@ pub(crate) fn draw_symbol<C: VectorCanvas>(
             );
             for i in 0..6 {
                 let lx = -1.25 + (i as f32) * 0.50;
-                canvas.circle(r * lx, r * 0.02, r * 0.14, None, Some(("#1c1e24", 0.22)), true);
+                canvas.circle(
+                    r * lx,
+                    r * 0.02,
+                    r * 0.14,
+                    None,
+                    Some(("#1c1e24", 0.22)),
+                    true,
+                );
             }
             canvas.local_line(-r * 1.55, r * 0.26, r * 1.55, r * 0.26, "#1c1e24", 0.45);
         }
@@ -401,7 +422,14 @@ pub(crate) fn draw_symbol<C: VectorCanvas>(
         }
         FixtureShape::MovingHead => {
             let s = r * 0.85;
-            canvas.local_rect(-s, -s, s * 2.0, s * 2.0, Some(fill), Some(("#1c1e24", 0.35)));
+            canvas.local_rect(
+                -s,
+                -s,
+                s * 2.0,
+                s * 2.0,
+                Some(fill),
+                Some(("#1c1e24", 0.35)),
+            );
             // Rear LCD / connector bar (-local Y)
             canvas.local_rect(
                 -r * 0.40,
@@ -421,7 +449,14 @@ pub(crate) fn draw_symbol<C: VectorCanvas>(
             );
         }
         FixtureShape::LedPar => {
-            canvas.circle(0.0, 0.0, r * 0.85, Some(fill), Some(("#1c1e24", 0.35)), true);
+            canvas.circle(
+                0.0,
+                0.0,
+                r * 0.85,
+                Some(fill),
+                Some(("#1c1e24", 0.35)),
+                true,
+            );
             canvas.local_line(-r * 0.55, r * 0.45, r * 0.55, r * 0.45, "#1c1e24", 0.30);
         }
         FixtureShape::Laser => {
@@ -530,7 +565,20 @@ pub(crate) fn draw_footprint_symbol<C: VectorCanvas>(
         .iter()
         .map(|&[u, v]| (u * mm_per_m, v * mm_per_m))
         .collect();
-    if !fp.svg_strokes.is_empty() {
+    if fp.svg_strokes.is_empty() {
+        // Niveau 2: 3D-projected outer & head convex hulls + front-edge tick
+        canvas.polygon(&outer, Some(fill), Some(("#1c1e24", 0.35)), true);
+        if fp.head_outline.len() >= 3 {
+            let inner: Vec<(f32, f32)> = fp
+                .head_outline
+                .iter()
+                .map(|&[u, v]| (u * mm_per_m, v * mm_per_m))
+                .collect();
+            canvas.polygon(&inner, None, Some(("#1c1e24", 0.25)), true);
+        }
+        let front_r = fp.max_v.max(0.10) * mm_per_m;
+        canvas.local_line(0.0, front_r * 0.75, 0.0, front_r * 1.15, "#1c1e24", 0.30);
+    } else {
         // Niveau 1: soft fill on outer hull + individual SVG segments (no miter spikes)
         canvas.polygon(&outer, Some(fill), None, true);
         for poly in &fp.svg_strokes {
@@ -547,20 +595,6 @@ pub(crate) fn draw_footprint_symbol<C: VectorCanvas>(
                 canvas.local_line(last.0, last.1, pts[0].0, pts[0].1, "#1c1e24", 0.25);
             }
         }
-    } else {
-        // Niveau 2: 3D-projected outer & head convex hulls + front-edge tick
-        canvas.polygon(&outer, Some(fill), Some(("#1c1e24", 0.35)), true);
-        if fp.head_outline.len() >= 3 {
-            let inner: Vec<(f32, f32)> = fp
-                .head_outline
-                .iter()
-                .map(|&[u, v]| (u * mm_per_m, v * mm_per_m))
-                .collect();
-            canvas.polygon(&inner, None, Some(("#1c1e24", 0.25)), true);
-        }
-        let front_r = fp.max_v.max(0.10) * mm_per_m;
-        canvas.local_line(0.0, front_r * 0.75, 0.0, front_r * 1.15, "#1c1e24", 0.30);
     }
     canvas.pop_local();
 }
-

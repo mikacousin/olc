@@ -77,20 +77,41 @@ impl DwgRules {
                 }
             }
         }
-        extend_unique(&mut self.drapery_keywords.layer_keywords, other.drapery_keywords.layer_keywords);
+        extend_unique(
+            &mut self.drapery_keywords.layer_keywords,
+            other.drapery_keywords.layer_keywords,
+        );
         extend_unique(&mut self.drapery_keywords.leg, other.drapery_keywords.leg);
-        extend_unique(&mut self.drapery_keywords.border, other.drapery_keywords.border);
+        extend_unique(
+            &mut self.drapery_keywords.border,
+            other.drapery_keywords.border,
+        );
         extend_unique(&mut self.drapery_keywords.cyc, other.drapery_keywords.cyc);
-        extend_unique(&mut self.drapery_keywords.scrim, other.drapery_keywords.scrim);
-        extend_unique(&mut self.drapery_keywords.curtain, other.drapery_keywords.curtain);
-        extend_unique(&mut self.ignored_layer_keywords, other.ignored_layer_keywords);
+        extend_unique(
+            &mut self.drapery_keywords.scrim,
+            other.drapery_keywords.scrim,
+        );
+        extend_unique(
+            &mut self.drapery_keywords.curtain,
+            other.drapery_keywords.curtain,
+        );
+        extend_unique(
+            &mut self.ignored_layer_keywords,
+            other.ignored_layer_keywords,
+        );
         extend_unique(
             &mut self.non_fixture_block_keywords,
             other.non_fixture_block_keywords,
         );
         extend_unique(&mut self.rigging_keywords, other.rigging_keywords);
-        extend_unique(&mut self.attr_aliases.type_keys, other.attr_aliases.type_keys);
-        extend_unique(&mut self.attr_aliases.lamp_keys, other.attr_aliases.lamp_keys);
+        extend_unique(
+            &mut self.attr_aliases.type_keys,
+            other.attr_aliases.type_keys,
+        );
+        extend_unique(
+            &mut self.attr_aliases.lamp_keys,
+            other.attr_aliases.lamp_keys,
+        );
         extend_unique(
             &mut self.attr_aliases.circuit_keys,
             other.attr_aliases.circuit_keys,
@@ -100,7 +121,10 @@ impl DwgRules {
             &mut self.attr_aliases.address_keys,
             other.attr_aliases.address_keys,
         );
-        extend_unique(&mut self.attr_aliases.floor_keys, other.attr_aliases.floor_keys);
+        extend_unique(
+            &mut self.attr_aliases.floor_keys,
+            other.attr_aliases.floor_keys,
+        );
         extend_unique(
             &mut self.attr_aliases.floor_values,
             other.attr_aliases.floor_values,
@@ -154,7 +178,9 @@ pub fn fold_unicode_lower(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => out.push('a'),
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => {
+                out.push('a')
+            }
             'æ' | 'Æ' => out.push_str("ae"),
             'ç' | 'ć' | 'č' | 'Ç' | 'Ć' | 'Č' => out.push('c'),
             'ď' | 'đ' | 'Ď' | 'Đ' => out.push('d'),
@@ -162,7 +188,9 @@ pub fn fold_unicode_lower(s: &str) -> String {
             'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => out.push('i'),
             'ł' | 'Ł' => out.push('l'),
             'ñ' | 'ń' | 'ň' | 'Ñ' | 'Ń' | 'Ň' => out.push('n'),
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => out.push('o'),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => {
+                out.push('o')
+            }
             'œ' | 'Œ' => out.push_str("oe"),
             'ř' | 'Ř' => out.push('r'),
             'ś' | 'š' | 'Ś' | 'Š' => out.push('s'),
@@ -231,7 +259,11 @@ pub fn size_qualified_key(base_name: &str, size_m: [f32; 2]) -> String {
 fn normalize_mapping_key(key: &str) -> String {
     let trimmed = key.trim();
     if let Some((base, suffix)) = trimmed.split_once('@') {
-        format!("{}@{}", canonical_name_key(base), suffix.trim().to_lowercase())
+        format!(
+            "{}@{}",
+            canonical_name_key(base),
+            suffix.trim().to_lowercase()
+        )
     } else {
         canonical_name_key(trimmed)
     }
@@ -554,7 +586,10 @@ mod tests {
         maps.record_name("MY_CUSTOM_SYM", "Generic", "PC 2000W");
         let sig = ShapeSignature::from_group(
             [0.28, 0.65],
-            &[([-0.14, -0.32], [0.14, -0.32]), ([0.14, -0.32], [0.14, 0.32])],
+            &[
+                ([-0.14, -0.32], [0.14, -0.32]),
+                ([0.14, -0.32], [0.14, 0.32]),
+            ],
         );
         maps.record_shape(sig.clone(), "Generic", "Profile 714SX");
         maps.save_to_path(&path).expect("save mappings");
@@ -605,7 +640,10 @@ mod tests {
         );
         let near_sig = ShapeSignature::from_group(
             [0.29, 0.64],
-            &[([-0.14, -0.32], [0.14, -0.32]), ([0.14, -0.32], [0.14, 0.32])],
+            &[
+                ([-0.14, -0.32], [0.14, -0.32]),
+                ([0.14, -0.32], [0.14, 0.32]),
+            ],
         );
         assert_eq!(
             loaded.find_in_catalog(&["*U42".into()], Some(&near_sig), &cat),

@@ -1,8 +1,8 @@
 //! Z-up orbital camera for the 3D visualizer.
 
 use crate::math::{
-    add3, cross3, look_at_rh, mat4_invert, mat4_mul, mat4_mul_vec4, normalize3, perspective_rh,
-    scale3, sub3, Mat4,
+    Mat4, add3, cross3, look_at_rh, mat4_invert, mat4_mul, mat4_mul_vec4, normalize3,
+    perspective_rh, scale3, sub3,
 };
 
 #[derive(Debug, Clone)]

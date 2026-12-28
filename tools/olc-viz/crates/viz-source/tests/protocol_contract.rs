@@ -6,10 +6,10 @@
 
 use serde_json::Value;
 use viz_core::{
-    AnnotationKind, DraperyKind, FixtureType, LayerVisibility, PlanLayer, PlanUnderlay,
-    DMX_CHANNELS,
+    AnnotationKind, DMX_CHANNELS, DraperyKind, FixtureType, LayerVisibility, PlanLayer,
+    PlanUnderlay,
 };
-use viz_source::{zmq, VizCommand};
+use viz_source::{VizCommand, zmq};
 
 const GOLDEN_PATCH: &str = include_str!("../../../../../doc/protocol/golden/patch_snapshot.json");
 const GOLDEN_COMMANDS: &str = include_str!("../../../../../doc/protocol/golden/viz_commands.json");
@@ -415,9 +415,7 @@ fn golden_viz_commands_match_rust_serialization_exactly() {
                 opacity_3d: 0.55,
             },
         },
-        VizCommand::UnderlayDelete {
-            uid: "ul_1".into(),
-        },
+        VizCommand::UnderlayDelete { uid: "ul_1".into() },
         VizCommand::Undo,
         VizCommand::Redo,
     ];

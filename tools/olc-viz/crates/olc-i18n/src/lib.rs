@@ -1,8 +1,8 @@
 //! Lightweight, zero-FFI, multi-OS internationalization crate for OLC & `olc-viz`.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Supported UI languages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +56,10 @@ pub fn detect_system_lang() -> Lang {
     for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(val) = std::env::var(var) {
             let trimmed = val.trim();
-            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("c") && !trimmed.eq_ignore_ascii_case("posix") {
+            if !trimmed.is_empty()
+                && !trimmed.eq_ignore_ascii_case("c")
+                && !trimmed.eq_ignore_ascii_case("posix")
+            {
                 return Lang::from_locale_str(trimmed);
             }
         }
@@ -94,7 +97,7 @@ pub fn current_lang() -> Lang {
 pub fn tr_for(lang: Lang, key: &str) -> &str {
     match lang {
         Lang::En => key,
-        Lang::Fr => fr_catalog().get(key).map(|s| s.as_str()).unwrap_or(key),
+        Lang::Fr => fr_catalog().get(key).map_or(key, |s| s.as_str()),
     }
 }
 

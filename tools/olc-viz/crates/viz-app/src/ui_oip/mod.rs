@@ -32,7 +32,8 @@ impl VizApp {
         ui.separator();
 
         let selected_list: Vec<viz_core::Fixture> = self
-            .selection.fixtures
+            .selection
+            .fixtures
             .iter()
             .filter_map(|sel| patch.fixtures.iter().find(|f| f.id == *sel).cloned())
             .collect();

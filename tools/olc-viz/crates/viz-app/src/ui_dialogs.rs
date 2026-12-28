@@ -17,11 +17,17 @@ fn draw_symbol_preview(
     if show_grid {
         let gcol = egui::Color32::from_gray(48);
         painter.line_segment(
-            [egui::pos2(rect.left(), tc.y), egui::pos2(rect.right(), tc.y)],
+            [
+                egui::pos2(rect.left(), tc.y),
+                egui::pos2(rect.right(), tc.y),
+            ],
             egui::Stroke::new(0.8, gcol),
         );
         painter.line_segment(
-            [egui::pos2(tc.x, rect.top()), egui::pos2(tc.x, rect.bottom())],
+            [
+                egui::pos2(tc.x, rect.top()),
+                egui::pos2(tc.x, rect.bottom()),
+            ],
             egui::Stroke::new(0.8, gcol),
         );
     }
@@ -166,7 +172,10 @@ impl VizApp {
                             .suffix(" m"),
                     );
                 });
-                ui.checkbox(&mut dlg.hide_from_source, crate::tr("Hide extracted area from source plan"));
+                ui.checkbox(
+                    &mut dlg.hide_from_source,
+                    crate::tr("Hide extracted area from source plan"),
+                );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.button(crate::tr("Create & Place Origin")).clicked() {
@@ -211,8 +220,7 @@ impl VizApp {
                     "ul_{}",
                     std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis() % 10_000_000)
-                        .unwrap_or(1)
+                        .map_or(1, |d| d.as_millis() % 10_000_000)
                 );
                 let mut new_ul = viz_core::PlanUnderlay {
                     uid: new_uid.clone(),
@@ -241,10 +249,7 @@ impl VizApp {
                     opacity_3d: src.opacity_3d,
                 };
                 // Center cropped region roughly at (0, 2) in target section view before 1-click SetOrigin
-                let center_world = [
-                    0.5 * (dlg.p1[0] + dlg.p2[0]),
-                    0.5 * (dlg.p1[1] + dlg.p2[1]),
-                ];
+                let center_world = [0.5 * (dlg.p1[0] + dlg.p2[0]), 0.5 * (dlg.p1[1] + dlg.p2[1])];
                 let center_local = crate::dxf_loader::world_to_dxf_point(center_world, &src);
                 let (s, c) = new_ul.rotation_deg.to_radians().sin_cos();
                 let flip = if new_ul.flip_x { -1.0 } else { 1.0 };
@@ -264,9 +269,7 @@ impl VizApp {
                                 VizCommand::UnderlayUpsert {
                                     underlay: updated_src,
                                 },
-                                VizCommand::UnderlayUpsert {
-                                    underlay: new_ul,
-                                },
+                                VizCommand::UnderlayUpsert { underlay: new_ul },
                             ],
                         });
                     } else {
@@ -393,8 +396,7 @@ impl VizApp {
                         if let Some(ul) = &top_ul {
                             let dxf_info = self
                                 .underlay.rt
-                                .dxf_plan_for(&ul.path)
-                                .map(|d| {
+                                .dxf_plan_for(&ul.path).map_or_else(|| ul.name.clone(), |d| {
                                     format!(
                                         "{} · units: {} · span ≈ {:.1} × {:.1} m",
                                         ul.name,
@@ -402,8 +404,7 @@ impl VizApp {
                                         d.span_native[0] * ul.scale_x,
                                         d.span_native[1] * ul.scale_y
                                     )
-                                })
-                                .unwrap_or_else(|| ul.name.clone());
+                                });
                             ui.colored_label(
                                 egui::Color32::from_rgb(90, 200, 120),
                                 format!("✓ Plan loaded: {dxf_info}"),
@@ -1002,7 +1003,18 @@ impl VizApp {
                                                 if let Some(entry) = patch.catalog.get(grp.catalog_idx) {
                                                     let mut maps =
                                                         crate::dwg_rules::UserCatalogMappings::load_default();
-                                                    if !crate::dwg_detect::is_anonymous_block(&grp.block_name) {
+                                                    if crate::dwg_detect::is_anonymous_block(&grp.block_name) {
+                                                        let sig = crate::dwg_rules::ShapeSignature::from_group(
+                                                            grp.size_m,
+                                                            &grp.preview_segments,
+                                                        );
+                                                        maps.record_shape_with_offset(
+                                                            sig,
+                                                            &entry.manufacturer,
+                                                            &entry.model,
+                                                            grp.yaw_offset_deg,
+                                                        );
+                                                    } else {
                                                         let key = if grp.size_split {
                                                             crate::dwg_rules::size_qualified_key(&grp.block_name, grp.size_m)
                                                         } else {
@@ -1010,17 +1022,6 @@ impl VizApp {
                                                         };
                                                         maps.record_name_with_offset(
                                                             &key,
-                                                            &entry.manufacturer,
-                                                            &entry.model,
-                                                            grp.yaw_offset_deg,
-                                                        );
-                                                    } else {
-                                                        let sig = crate::dwg_rules::ShapeSignature::from_group(
-                                                            grp.size_m,
-                                                            &grp.preview_segments,
-                                                        );
-                                                        maps.record_shape_with_offset(
-                                                            sig,
                                                             &entry.manufacturer,
                                                             &entry.model,
                                                             grp.yaw_offset_deg,
@@ -1060,11 +1061,9 @@ impl VizApp {
                                         if !patch.catalog.is_empty() {
                                             let cur_lbl = patch
                                                 .catalog
-                                                .get(grp.catalog_idx)
-                                                .map(|c| {
+                                                .get(grp.catalog_idx).map_or_else(|| "Select model…".into(), |c| {
                                                     format!("{} {}", c.manufacturer, c.model)
-                                                })
-                                                .unwrap_or_else(|| "Select model…".into());
+                                                });
                                             let prev_idx = grp.catalog_idx;
                                             egui::ComboBox::from_id_salt(("dwg_cat", g_idx))
                                                 .width(190.0)
@@ -1091,9 +1090,21 @@ impl VizApp {
                                                     {
                                                         let mut maps =
                                                             crate::dwg_rules::UserCatalogMappings::load_default();
-                                                        if !crate::dwg_detect::is_anonymous_block(
+                                                        if crate::dwg_detect::is_anonymous_block(
                                                             &grp.block_name,
                                                         ) {
+                                                            let sig =
+                                                                crate::dwg_rules::ShapeSignature::from_group(
+                                                                    grp.size_m,
+                                                                    &grp.preview_segments,
+                                                                );
+                                                            maps.record_shape_with_offset(
+                                                                sig,
+                                                                &entry.manufacturer,
+                                                                &entry.model,
+                                                                grp.yaw_offset_deg,
+                                                            );
+                                                        } else {
                                                             let key = if grp.size_split {
                                                                 crate::dwg_rules::size_qualified_key(
                                                                     &grp.block_name,
@@ -1104,18 +1115,6 @@ impl VizApp {
                                                             };
                                                             maps.record_name_with_offset(
                                                                 &key,
-                                                                &entry.manufacturer,
-                                                                &entry.model,
-                                                                grp.yaw_offset_deg,
-                                                            );
-                                                        } else {
-                                                            let sig =
-                                                                crate::dwg_rules::ShapeSignature::from_group(
-                                                                    grp.size_m,
-                                                                    &grp.preview_segments,
-                                                                );
-                                                            maps.record_shape_with_offset(
-                                                                sig,
                                                                 &entry.manufacturer,
                                                                 &entry.model,
                                                                 grp.yaw_offset_deg,
@@ -1563,7 +1562,8 @@ impl VizApp {
             dlg.pipes = pipes;
             dlg.draperies = draperies;
             dlg.inspected_group_idx = None;
-            dlg.status_msg = format!("Found {count} fixture(s), {p_count} pipe(s), {d_count} drapery item(s)");
+            dlg.status_msg =
+                format!("Found {count} fixture(s), {p_count} pipe(s), {d_count} drapery item(s)");
         }
 
         if let Some((g_idx, target_xy)) = locate_target {
@@ -1664,8 +1664,7 @@ impl VizApp {
                         None
                     };
                     let gel = if dlg.import_gel { fx.gel.clone() } else { None };
-                    let is_floor =
-                        fx.z_source == crate::dwg_detect::ZSource::Floor || z < 0.35;
+                    let is_floor = fx.z_source == crate::dwg_detect::ZSource::Floor || z < 0.35;
                     let roll_deg = if is_floor { 180.0 } else { 0.0 };
                     let focus_point = if is_floor {
                         let rad = fx.yaw_deg.to_radians();
@@ -1676,8 +1675,7 @@ impl VizApp {
                             45.0
                         };
                         let target_z = 2.5f32;
-                        let horiz =
-                            (target_z * tilt_from_up.to_radians().tan()).clamp(0.5, 8.0);
+                        let horiz = (target_z * tilt_from_up.to_radians().tan()).clamp(0.5, 8.0);
                         Some([
                             fx.pos[0] + dir[0] * horiz,
                             fx.pos[1] + dir[1] * horiz,
@@ -1765,11 +1763,10 @@ impl VizApp {
                                 .desired_width(160.0)
                                 .hint_text(crate::tr("Add block / type name…")),
                         );
-                        let new_lbl = patch
-                            .catalog
-                            .get(dlg.new_catalog_idx)
-                            .map(|c| format!("{} {}", c.manufacturer, c.model))
-                            .unwrap_or_else(|| "Select model…".into());
+                        let new_lbl = patch.catalog.get(dlg.new_catalog_idx).map_or_else(
+                            || "Select model…".into(),
+                            |c| format!("{} {}", c.manufacturer, c.model),
+                        );
                         egui::ComboBox::from_id_salt("dwg_map_new_cat")
                             .width(190.0)
                             .selected_text(new_lbl)
@@ -1783,7 +1780,10 @@ impl VizApp {
                                 }
                             });
                         let can_add = !dlg.new_key_buf.trim().is_empty();
-                        if ui.add_enabled(can_add, egui::Button::new("+ Add")).clicked() {
+                        if ui
+                            .add_enabled(can_add, egui::Button::new("+ Add"))
+                            .clicked()
+                        {
                             if let Some(entry) = patch.catalog.get(dlg.new_catalog_idx) {
                                 dlg.mappings.record_name(
                                     &dlg.new_key_buf,
@@ -2018,17 +2018,7 @@ impl VizApp {
                             }
                         }
                     }
-                    if !dlg.confirm_clear {
-                        if ui
-                            .add_enabled(
-                                !dlg.mappings.by_name.is_empty() || !dlg.mappings.by_shape.is_empty(),
-                                egui::Button::new("Clear all"),
-                            )
-                            .clicked()
-                        {
-                            dlg.confirm_clear = true;
-                        }
-                    } else {
+                    if dlg.confirm_clear {
                         if ui
                             .button(
                                 egui::RichText::new(crate::tr("Confirm clear"))
@@ -2043,6 +2033,17 @@ impl VizApp {
                         }
                         if ui.button(crate::tr("Cancel")).clicked() {
                             dlg.confirm_clear = false;
+                        }
+                    } else {
+                        if ui
+                            .add_enabled(
+                                !dlg.mappings.by_name.is_empty()
+                                    || !dlg.mappings.by_shape.is_empty(),
+                                egui::Button::new("Clear all"),
+                            )
+                            .clicked()
+                        {
+                            dlg.confirm_clear = true;
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2101,7 +2102,11 @@ impl VizApp {
             .default_width(380.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.export.kind, ExportKind::Plot, crate::tr("Lighting Plot"));
+                    ui.selectable_value(
+                        &mut self.export.kind,
+                        ExportKind::Plot,
+                        crate::tr("Lighting Plot"),
+                    );
                     ui.selectable_value(
                         &mut self.export.kind,
                         ExportKind::FocusNotes,
@@ -2258,7 +2263,9 @@ impl VizApp {
                                     FocusNotesFormat::TablePdf | FocusNotesFormat::CardsPdf => {
                                         dialog.add_filter("PDF document", &["pdf"])
                                     }
-                                    FocusNotesFormat::Csv => dialog.add_filter("CSV table", &["csv"]),
+                                    FocusNotesFormat::Csv => {
+                                        dialog.add_filter("CSV table", &["csv"])
+                                    }
                                 };
                                 let result = match dialog.save_file() {
                                     Some(mut path) => {
@@ -2296,8 +2303,16 @@ impl VizApp {
                     .show(ui, |ui| {
                         ui.label(crate::tr("Format:"));
                         ui.horizontal(|ui| {
-                            ui.selectable_value(&mut self.export.format, ExportFormat::Pdf, crate::tr("PDF"));
-                            ui.selectable_value(&mut self.export.format, ExportFormat::Svg, crate::tr("SVG"));
+                            ui.selectable_value(
+                                &mut self.export.format,
+                                ExportFormat::Pdf,
+                                crate::tr("PDF"),
+                            );
+                            ui.selectable_value(
+                                &mut self.export.format,
+                                ExportFormat::Svg,
+                                crate::tr("SVG"),
+                            );
                         });
                         ui.end_row();
 
@@ -2425,10 +2440,7 @@ impl VizApp {
                                         if let Some(m) = all
                                             .get(&(g.clone(), self.render3d.model_quality))
                                             .or_else(|| {
-                                                all.get(&(
-                                                    g.clone(),
-                                                    FixtureModelQuality::Standard,
-                                                ))
+                                                all.get(&(g.clone(), FixtureModelQuality::Standard))
                                             })
                                         {
                                             map.insert(g.clone(), m.clone());
@@ -2516,13 +2528,16 @@ impl VizApp {
                                     render_plan_pdf(&patch, &scenery, &opts)
                                 }
                             }
-                            ExportFormat::Svg => render_plan_svg(&patch, &scenery, &opts).into_bytes(),
+                            ExportFormat::Svg => {
+                                render_plan_svg(&patch, &scenery, &opts).into_bytes()
+                            }
                         };
                         let ext = match fmt {
                             ExportFormat::Pdf => "pdf",
                             ExportFormat::Svg => "svg",
                         };
-                        let suggested = default_export_filename(&self.export.title_block.title, ext);
+                        let suggested =
+                            default_export_filename(&self.export.title_block.title, ext);
                         let last_dir = self.export.last_dir.clone();
                         let (tx, rx) = mpsc::channel();
                         self.export.save_rx = Some(rx);
@@ -2633,8 +2648,14 @@ impl VizApp {
                         ui.end_row();
                     });
                 ui.add_space(4.0);
-                ui.checkbox(&mut self.black_box.backdrop, crate::tr("Include Black Backdrop"));
-                ui.checkbox(&mut self.black_box.cyc, crate::tr("Include Cyclorama (white)"));
+                ui.checkbox(
+                    &mut self.black_box.backdrop,
+                    crate::tr("Include Black Backdrop"),
+                );
+                ui.checkbox(
+                    &mut self.black_box.cyc,
+                    crate::tr("Include Cyclorama (white)"),
+                );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button(crate::tr("Generate")).clicked() {
@@ -2769,7 +2790,8 @@ impl VizApp {
         let shared_gel: Option<String> = {
             let patch = self.source.patch();
             let mut gels = self
-                .selection.fixtures
+                .selection
+                .fixtures
                 .iter()
                 .filter_map(|id| patch.fixtures.iter().find(|f| &f.id == id))
                 .map(|f| f.gel.as_str());
@@ -2819,7 +2841,11 @@ impl VizApp {
                 }
 
                 ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut self.gel_picker.mfg, "All".to_string(), crate::tr("All"));
+                    ui.selectable_value(
+                        &mut self.gel_picker.mfg,
+                        "All".to_string(),
+                        crate::tr("All"),
+                    );
                     for &mfg in GEL_MANUFACTURERS {
                         ui.selectable_value(&mut self.gel_picker.mfg, mfg.to_string(), mfg);
                     }
@@ -2885,7 +2911,8 @@ impl VizApp {
         if chosen_gel.is_some() || append_gel.is_some() || remove_idx.is_some() {
             let patch = self.source.patch();
             let targets: Vec<viz_core::Fixture> = self
-                .selection.fixtures
+                .selection
+                .fixtures
                 .iter()
                 .filter_map(|id| patch.fixtures.iter().find(|f| &f.id == id).cloned())
                 .collect();
@@ -2895,7 +2922,7 @@ impl VizApp {
                     .filter_map(|f| self.build_fixture_gel_cmd(f, code.clone()))
                     .collect();
                 self.send_batch("Set Gel", cmds);
-                self.oip.gel_buf = code.clone();
+                self.oip.gel_buf.clone_from(&code);
                 self.oip.batch_gel_buf = code;
             } else if let Some(code) = append_gel {
                 let mut last_expr = String::new();
@@ -2909,7 +2936,7 @@ impl VizApp {
                 }
                 self.send_batch("Append Gel", cmds);
                 if targets.len() == 1 || shared_gel.is_some() {
-                    self.oip.gel_buf = last_expr.clone();
+                    self.oip.gel_buf.clone_from(&last_expr);
                     self.oip.batch_gel_buf = last_expr;
                 }
             } else if let Some(idx) = remove_idx {
@@ -2923,7 +2950,7 @@ impl VizApp {
                     last_expr = next;
                 }
                 self.send_batch("Remove Gel", cmds);
-                self.oip.gel_buf = last_expr.clone();
+                self.oip.gel_buf.clone_from(&last_expr);
                 self.oip.batch_gel_buf = last_expr;
             }
         }
@@ -2940,7 +2967,10 @@ impl VizApp {
             self.plan_state.cached_instrument_summary =
                 plan_view::build_instrument_summary(&patch.fixtures);
             self.plan_state.cached_gel_cut_list = viz_core::gels::build_gel_cut_list_by_fixture(
-                patch.fixtures.iter().map(|f| (f.name.trim(), f.gel.as_str())),
+                patch
+                    .fixtures
+                    .iter()
+                    .map(|f| (f.name.trim(), f.gel.as_str())),
             );
             self.plan_state.summary_cache_version = Some(patch.version);
         }
@@ -2962,12 +2992,13 @@ impl VizApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .button("Copy CSV")
-                            .on_hover_text(crate::tr("Copy complete Gel Cut List as CSV to clipboard"))
+                            .on_hover_text(crate::tr(
+                                "Copy complete Gel Cut List as CSV to clipboard",
+                            ))
                             .clicked()
                         {
-                            let mut csv = String::from(
-                                "Code,Name,Brand,Type,Transmission%,Qty,Fixtures\n",
-                            );
+                            let mut csv =
+                                String::from("Code,Name,Brand,Type,Transmission%,Qty,Fixtures\n");
                             for r in rows {
                                 let kind = if r.is_diffusion { "Diffusion" } else { "Color" };
                                 let brand = if r.manufacturer.is_empty() {
@@ -3034,10 +3065,9 @@ impl VizApp {
                                         egui::vec2(14.0, 12.0),
                                         egui::Sense::hover(),
                                     );
-                                    let fill = r
-                                        .rgb
-                                        .map(|rgb| egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]))
-                                        .unwrap_or(egui::Color32::from_gray(80));
+                                    let fill = r.rgb.map_or(egui::Color32::from_gray(80), |rgb| {
+                                        egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+                                    });
                                     ui.painter().rect_filled(sw, 2.0, fill);
                                     ui.painter().rect_stroke(
                                         sw,
@@ -3058,9 +3088,10 @@ impl VizApp {
                                         &r.manufacturer
                                     });
                                     ui.monospace(
-                                        r.transmission_y
-                                            .map(|v| format!("{v:.0}%"))
-                                            .unwrap_or_else(|| "—".to_string()),
+                                        r.transmission_y.map_or_else(
+                                            || "—".to_string(),
+                                            |v| format!("{v:.0}%"),
+                                        ),
                                     );
                                     ui.monospace(format!("×{}", r.count));
                                     let fix_str = r

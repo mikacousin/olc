@@ -120,8 +120,7 @@ impl VizApp {
             Some('b') => self.activate_insert_scenery_tool(),
             Some('a') => self.activate_insert_av_tool(),
             Some('r') if self.plan_settings.tool == PlanTool::InsertAV => {
-                self.plan_state.av_yaw_deg =
-                    (self.plan_state.av_yaw_deg + 90.0).rem_euclid(360.0);
+                self.plan_state.av_yaw_deg = (self.plan_state.av_yaw_deg + 90.0).rem_euclid(360.0);
                 if self.plan_state.av_yaw_deg > 180.0 {
                     self.plan_state.av_yaw_deg -= 360.0;
                 }
@@ -644,11 +643,11 @@ impl VizApp {
                         .color(theme::DARK.text_secondary),
                 );
                 ui.separator();
-                let sel_txt = if !self.selection.fixtures.is_empty() {
-                    format!("{} fixture(s) selected", self.selection.fixtures.len())
-                } else {
+                let sel_txt = if self.selection.fixtures.is_empty() {
                     "Click fixture to select · Orbit: drag · Pan: Shift/Right-drag · Zoom: wheel"
                         .to_string()
+                } else {
+                    format!("{} fixture(s) selected", self.selection.fixtures.len())
                 };
                 ui.label(egui::RichText::new(sel_txt).small().weak());
             }
@@ -659,36 +658,28 @@ impl VizApp {
                 } else {
                     theme::DARK.danger
                 };
-                let conn_word = if status.connected {
-                    "OLC"
-                } else {
-                    "Offline"
-                };
+                let conn_word = if status.connected { "OLC" } else { "Offline" };
                 let hz_txt = if status.hz > 0.0 {
                     format!(" · {:.0} Hz", status.hz)
                 } else {
                     String::new()
                 };
-                let summary = format!(
-                    "● {}{} · {} fix",
-                    conn_word,
-                    hz_txt,
-                    patch.fixtures.len()
-                );
-                ui.label(
-                    egui::RichText::new(summary)
-                        .monospace()
-                        .size(11.0)
-                        .color(if status.connected {
-                            theme::DARK.text_secondary
-                        } else {
-                            dot_color
-                        }),
-                )
+                let summary = format!("● {}{} · {} fix", conn_word, hz_txt, patch.fixtures.len());
+                ui.label(egui::RichText::new(summary).monospace().size(11.0).color(
+                    if status.connected {
+                        theme::DARK.text_secondary
+                    } else {
+                        dot_color
+                    },
+                ))
                 .on_hover_text(format!(
                     "Endpoint: {}\nStatus: {}\nFrames: {}\nPatch: v{} ({} fixtures)",
                     self.endpoint,
-                    if status.connected { "connected" } else { "disconnected" },
+                    if status.connected {
+                        "connected"
+                    } else {
+                        "disconnected"
+                    },
                     status.frames,
                     patch.version,
                     patch.fixtures.len()
@@ -741,7 +732,9 @@ impl VizApp {
                     let active = self.plan_state.setting_user_origin;
                     if ui
                         .selectable_label(active, "Set Origin (0,0) by click")
-                        .on_hover_text(crate::tr("Click any point on the Plan (OSnap active) to set (0, 0)"))
+                        .on_hover_text(crate::tr(
+                            "Click any point on the Plan (OSnap active) to set (0, 0)",
+                        ))
                         .clicked()
                     {
                         self.plan_settings.projection = PlanProjection::Top;
@@ -843,15 +836,26 @@ impl VizApp {
             };
             if ui
                 .selectable_label(osnap_on, egui::RichText::new(osnap_lbl).small())
-                .on_hover_text(crate::tr("Object snaps on DXF/DWG underlay (END/MID/NEAR) · Hold Alt to bypass"))
+                .on_hover_text(crate::tr(
+                    "Object snaps on DXF/DWG underlay (END/MID/NEAR) · Hold Alt to bypass",
+                ))
                 .clicked()
             {
                 self.plan_settings.osnap.enabled = !self.plan_settings.osnap.enabled;
             }
             ui.menu_button(egui::RichText::new("▾").small(), |ui| {
-                ui.checkbox(&mut self.plan_settings.osnap.endpoint, crate::tr("Endpoint (END)"));
-                ui.checkbox(&mut self.plan_settings.osnap.midpoint, crate::tr("Midpoint (MID)"));
-                ui.checkbox(&mut self.plan_settings.osnap.nearest, crate::tr("Nearest (NEAR)"));
+                ui.checkbox(
+                    &mut self.plan_settings.osnap.endpoint,
+                    crate::tr("Endpoint (END)"),
+                );
+                ui.checkbox(
+                    &mut self.plan_settings.osnap.midpoint,
+                    crate::tr("Midpoint (MID)"),
+                );
+                ui.checkbox(
+                    &mut self.plan_settings.osnap.nearest,
+                    crate::tr("Nearest (NEAR)"),
+                );
             });
 
             // Full-canvas crosshair toggle
@@ -871,18 +875,14 @@ impl VizApp {
             let sel_txt = if !self.selection.fixtures.is_empty() {
                 format!("{} fixture(s) selected", self.selection.fixtures.len())
             } else if let Some(puid) = &self.selection.pipe_uid {
-                patch
-                    .pipes
-                    .iter()
-                    .find(|p| &p.uid == puid)
-                    .map(|p| format!("Pipe: {} (Z={:.2}m)", p.name, p.z))
-                    .unwrap_or_else(|| "Ready".to_string())
+                patch.pipes.iter().find(|p| &p.uid == puid).map_or_else(
+                    || "Ready".to_string(),
+                    |p| format!("Pipe: {} (Z={:.2}m)", p.name, p.z),
+                )
             } else if let Some(duid) = &self.selection.drapery_uid {
-                patch
-                    .draperies
-                    .iter()
-                    .find(|d| &d.uid == duid)
-                    .map(|d| {
+                patch.draperies.iter().find(|d| &d.uid == duid).map_or_else(
+                    || "Ready".to_string(),
+                    |d| {
                         format!(
                             "Drapery: {} ({}, {:.1}×{:.1}m)",
                             d.name,
@@ -890,15 +890,17 @@ impl VizApp {
                             d.length(),
                             d.height
                         )
-                    })
-                    .unwrap_or_else(|| "Ready".to_string())
+                    },
+                )
             } else if let Some(suid) = &self.selection.scene_object_uid {
                 patch
                     .scene_objects
                     .iter()
                     .find(|o| &o.uid == suid)
-                    .map(|o| format!("Scene: {} ({})", o.name, o.kind))
-                    .unwrap_or_else(|| "Ready".to_string())
+                    .map_or_else(
+                        || "Ready".to_string(),
+                        |o| format!("Scene: {} ({})", o.name, o.kind),
+                    )
             } else {
                 "Ready".to_string()
             };
@@ -913,9 +915,7 @@ impl VizApp {
                 PlanTool::Insert => {
                     "U: mode · O: Symbol Selector · Alt: free · Esc/R-click: cancel"
                 }
-                PlanTool::InsertPipe => {
-                    "U: Fixed/Span · Alt: free · Esc/R-click: cancel"
-                }
+                PlanTool::InsertPipe => "U: Fixed/Span · Alt: free · Esc/R-click: cancel",
                 PlanTool::InsertDrapery => {
                     "U: type · O: Fixed/Span · Alt: free · Esc/R-click: cancel"
                 }

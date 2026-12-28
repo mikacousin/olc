@@ -52,7 +52,6 @@ pub(super) fn project_scenery_edges_2d(
     sverts
 }
 
-
 /// Compute `(p0, p1)` for a fixed-length horizontal pipe centered on `world_pos` at `angle_deg`.
 /// `0°` = left-to-right (X+), `90°` = front-to-back (Y+).
 pub fn compute_pipe_fixed(
@@ -285,7 +284,10 @@ pub fn pick_fixtures_in_rect(
 ) -> Vec<String> {
     let mut out = Vec::new();
     for f in fixtures {
-        let sp = camera.world_to_screen(proj.project([f.position.x, f.position.y, f.position.z]), canvas_rect);
+        let sp = camera.world_to_screen(
+            proj.project([f.position.x, f.position.y, f.position.z]),
+            canvas_rect,
+        );
         if marquee_rect.contains(sp) {
             out.push(f.id.clone());
         }
@@ -460,7 +462,6 @@ pub fn all_3d_pipes(patch: &Patch) -> Vec<viz_core::LightingPipe> {
     out
 }
 
-
 /// Snap a 2D Top-view point `[x, y]` onto the nearest explicit lighting pipe within `tol_m`.
 /// Returns `(pipe_idx, snapped_xy, z_at_t)`.
 pub fn snap_to_explicit_pipe(
@@ -508,7 +509,11 @@ pub fn snap_to_explicit_pipe(
                 let rad = clamped_deg.to_radians();
                 let radii: Vec<f32> = if pipe.kind == viz_core::PipeKind::CurvedTruss {
                     let hw = pipe.truss_width * 0.5;
-                    vec![pipe.arc_radius, (pipe.arc_radius - hw).max(0.1), pipe.arc_radius + hw]
+                    vec![
+                        pipe.arc_radius,
+                        (pipe.arc_radius - hw).max(0.1),
+                        pipe.arc_radius + hw,
+                    ]
                 } else {
                     vec![pipe.arc_radius]
                 };
@@ -527,7 +532,11 @@ pub fn snap_to_explicit_pipe(
                     [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])]
                 };
                 let dist = (pt[0] - c[0]).hypot(pt[1] - c[1]);
-                let z = pipe.ladder_rung_z_levels().last().copied().unwrap_or(pipe.z);
+                let z = pipe
+                    .ladder_rung_z_levels()
+                    .last()
+                    .copied()
+                    .unwrap_or(pipe.z);
                 consider(idx, c, z, dist);
             }
             viz_core::PipeKind::TrussBox
@@ -622,7 +631,10 @@ pub fn compute_multi_focus_targets(
         return Vec::new();
     }
     match mode {
-        FocusMode::Point => selected.iter().map(|(id, _)| (id.clone(), target_a)).collect(),
+        FocusMode::Point => selected
+            .iter()
+            .map(|(id, _)| (id.clone(), target_a))
+            .collect(),
         FocusMode::Parallel => {
             let n = selected.len() as f32;
             let cx = selected.iter().map(|(_, p)| p[0]).sum::<f32>() / n;
@@ -679,10 +691,10 @@ pub fn build_instrument_summary(fixtures: &[Fixture]) -> Vec<InstrumentSummaryRo
     }
     let mut grouped: BTreeMap<(String, u16), Acc> = BTreeMap::new();
     for f in fixtures {
-        let label = if !f.name.trim().is_empty() {
-            f.name.trim().to_string()
-        } else {
+        let label = if f.name.trim().is_empty() {
             format!("{:?}", f.fixture_type)
+        } else {
+            f.name.trim().to_string()
         };
         let fp_key = f.footprint.unwrap_or(0);
         let entry = grouped.entry((label, fp_key)).or_insert(Acc {
@@ -692,7 +704,7 @@ pub fn build_instrument_summary(fixtures: &[Fixture]) -> Vec<InstrumentSummaryRo
             count: 0,
         });
         if entry.gdtf.is_none() && f.gdtf.is_some() {
-            entry.gdtf = f.gdtf.clone();
+            entry.gdtf.clone_from(&f.gdtf);
         }
         entry.count += 1;
     }

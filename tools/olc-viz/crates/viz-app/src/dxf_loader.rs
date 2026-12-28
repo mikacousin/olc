@@ -105,7 +105,7 @@ impl DxfSpatialGrid {
 
     #[inline]
     pub fn cell_items(&self, cx: i32, cy: i32) -> &[(u32, u32)] {
-        self.cells.get(&(cx, cy)).map(Vec::as_slice).unwrap_or(&[])
+        self.cells.get(&(cx, cy)).map_or(&[], Vec::as_slice)
     }
 
     #[inline]
@@ -226,14 +226,13 @@ fn read_cad_document(path: &Path) -> Result<CadDocument, String> {
         .unwrap_or_default();
 
     if ext == "dwg" {
-        let mut reader = DwgReader::from_file(path)
-            .map_err(|e| format!("Failed to open DWG: {e}"))?;
+        let mut reader =
+            DwgReader::from_file(path).map_err(|e| format!("Failed to open DWG: {e}"))?;
         reader
             .read()
             .map_err(|e| format!("Failed to decode DWG: {e}"))
     } else {
-        let reader = DxfReader::from_file(path)
-            .map_err(|e| format!("Failed to open DXF: {e}"))?;
+        let reader = DxfReader::from_file(path).map_err(|e| format!("Failed to open DXF: {e}"))?;
         reader
             .read()
             .map_err(|e| format!("Failed to decode DXF: {e}"))
@@ -346,10 +345,7 @@ fn extract_raw_from_document(
         if !blk.xref_path.trim().is_empty() {
             xref_blocks.insert(
                 blk.name.clone(),
-                (
-                    blk.xref_path.clone(),
-                    [blk.base_point.x, blk.base_point.y],
-                ),
+                (blk.xref_path.clone(), [blk.base_point.x, blk.base_point.y]),
             );
         }
     }
@@ -364,7 +360,11 @@ fn extract_raw_from_document(
     for ent in doc.model_space_entities() {
         match ent {
             EntityType::Circle(c) => {
-                if c.center.x.is_finite() && c.center.y.is_finite() && c.radius.is_finite() && c.radius > 0.0 {
+                if c.center.x.is_finite()
+                    && c.center.y.is_finite()
+                    && c.radius.is_finite()
+                    && c.radius > 0.0
+                {
                     circles.push(DxfCircle {
                         center_native: [c.center.x as f32, c.center.y as f32],
                         radius_native: c.radius as f32,
@@ -374,7 +374,10 @@ fn extract_raw_from_document(
             }
             EntityType::Text(t) => {
                 let cleaned = t.value.trim().to_string();
-                if !cleaned.is_empty() && t.insertion_point.x.is_finite() && t.insertion_point.y.is_finite() {
+                if !cleaned.is_empty()
+                    && t.insertion_point.x.is_finite()
+                    && t.insertion_point.y.is_finite()
+                {
                     texts.push(DxfTextLabel {
                         pos_native: [t.insertion_point.x as f32, t.insertion_point.y as f32],
                         layer: resolve_layer(&t.common.layer, None).to_string(),
@@ -384,7 +387,10 @@ fn extract_raw_from_document(
             }
             EntityType::MText(t) => {
                 let cleaned = clean_mtext(&t.value);
-                if !cleaned.is_empty() && t.insertion_point.x.is_finite() && t.insertion_point.y.is_finite() {
+                if !cleaned.is_empty()
+                    && t.insertion_point.x.is_finite()
+                    && t.insertion_point.y.is_finite()
+                {
                     texts.push(DxfTextLabel {
                         pos_native: [t.insertion_point.x as f32, t.insertion_point.y as f32],
                         layer: resolve_layer(&t.common.layer, None).to_string(),
@@ -424,8 +430,12 @@ fn extract_raw_from_document(
     }
 
     // Determine parent's own units before merging external XREFs.
-    let (mut p_min_x, mut p_max_x, mut p_min_y, mut p_max_y) =
-        (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+    let (mut p_min_x, mut p_max_x, mut p_min_y, mut p_max_y) = (
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    );
     for segs in by_layer.values() {
         for &(a, b) in segs {
             if a[0].is_finite() && a[1].is_finite() && b[0].is_finite() && b[1].is_finite() {
@@ -487,13 +497,16 @@ fn extract_raw_from_document(
                 let parent_ins_hidden = layer_flags
                     .get(&ins.common.layer)
                     .copied()
-                    .map(|(h, _)| h)
-                    .unwrap_or(false);
+                    .is_some_and(|(h, _)| h);
 
                 for (x_lname, segs) in xref_raw.by_layer {
                     let prefixed = format!("[XREF] {}|{x_lname}", ins.block_name);
                     let col = xref_raw.layer_colors.get(&x_lname).copied().flatten();
-                    let (xh, xl) = xref_raw.layer_flags.get(&x_lname).copied().unwrap_or((false, false));
+                    let (xh, xl) = xref_raw
+                        .layer_flags
+                        .get(&x_lname)
+                        .copied()
+                        .unwrap_or((false, false));
                     layer_colors.entry(prefixed.clone()).or_insert(col);
                     layer_flags
                         .entry(prefixed.clone())
@@ -561,15 +574,25 @@ fn finalize_raw_plan(raw: RawCadData, path_label: &str) -> Result<LoadedDxfPlan,
 
     // Compute bounding box over finite segments (prefer visible layers so distant frozen
     // site/construction layers do not skew centering or unit heuristics).
-    let mut vis_bb = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
-    let mut all_bb = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+    let mut vis_bb = (
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    );
+    let mut all_bb = (
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    );
     let mut total_segments = 0usize;
     let mut visible_segments = 0usize;
     for (lname, segs) in by_layer.iter_mut() {
         segs.retain(|(a, b)| {
             a[0].is_finite() && a[1].is_finite() && b[0].is_finite() && b[1].is_finite()
         });
-        let is_hidden = layer_flags.get(lname).copied().map(|(h, _)| h).unwrap_or(false);
+        let is_hidden = layer_flags.get(lname).copied().is_some_and(|(h, _)| h);
         for &(a, b) in segs.iter() {
             all_bb.0 = all_bb.0.min(a[0]).min(b[0]);
             all_bb.1 = all_bb.1.max(a[0]).max(b[0]);
@@ -606,7 +629,8 @@ fn finalize_raw_plan(raw: RawCadData, path_label: &str) -> Result<LoadedDxfPlan,
                 b[1] -= cy;
             }
             let color_rgb = layer_colors.get(&name).copied().flatten();
-            let (initially_hidden, locked) = layer_flags.get(&name).copied().unwrap_or((false, false));
+            let (initially_hidden, locked) =
+                layer_flags.get(&name).copied().unwrap_or((false, false));
             DxfLayerGroup {
                 name,
                 color_rgb,
@@ -754,11 +778,16 @@ fn collect_root_insert(
                 );
             }
             let mut block_segs: Vec<Seg2D> = Vec::new();
-            let (mut bx0, mut bx1, mut by0, mut by1) =
-                (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+            let (mut bx0, mut bx1, mut by0, mut by1) = (
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            );
             for (lname, segs) in local_by_layer {
                 for &(a, b) in &segs {
-                    if a[0].is_finite() && a[1].is_finite() && b[0].is_finite() && b[1].is_finite() {
+                    if a[0].is_finite() && a[1].is_finite() && b[0].is_finite() && b[1].is_finite()
+                    {
                         bx0 = bx0.min(a[0]).min(b[0]);
                         bx1 = bx1.max(a[0]).max(b[0]);
                         by0 = by0.min(a[1]).min(b[1]);
@@ -798,7 +827,10 @@ fn collect_root_insert(
                     pos_native: [px as f32, py as f32],
                     geom_center_native,
                     rotation_deg: ins.rotation.to_degrees() as f32,
-                    scale_sign: [if sx < 0.0 { -1.0 } else { 1.0 }, if sy < 0.0 { -1.0 } else { 1.0 }],
+                    scale_sign: [
+                        if sx < 0.0 { -1.0 } else { 1.0 },
+                        if sy < 0.0 { -1.0 } else { 1.0 },
+                    ],
                     native_front_deg,
                     principal_axis_deg,
                     size_native,
@@ -877,8 +909,16 @@ fn detect_local_front_deg(segs: &[Seg2D]) -> f32 {
             }
         }
     }
-    let v_span_pos = if vp_max > vp_min { vp_max - vp_min } else { minor };
-    let v_span_neg = if vn_max > vn_min { vn_max - vn_min } else { minor };
+    let v_span_pos = if vp_max > vp_min {
+        vp_max - vp_min
+    } else {
+        minor
+    };
+    let v_span_neg = if vn_max > vn_min {
+        vn_max - vn_min
+    } else {
+        minor
+    };
 
     // Front lens/snoot is typically narrower than the rear lamp house; if symmetric,
     // fall back to the end farther from the hanging base_point (0, 0).
@@ -1132,7 +1172,11 @@ fn emit_entity(
                         let p0 = xform([c.center.x, c.center.y]);
                         let p1 = xform([c.center.x + c.radius, c.center.y]);
                         let r_world = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
-                        if p0[0].is_finite() && p0[1].is_finite() && r_world.is_finite() && r_world > 1e-6 {
+                        if p0[0].is_finite()
+                            && p0[1].is_finite()
+                            && r_world.is_finite()
+                            && r_world > 1e-6
+                        {
                             circs.push(DxfCircle {
                                 center_native: [p0[0] as f32, p0[1] as f32],
                                 radius_native: r_world as f32,
@@ -1196,7 +1240,10 @@ fn emit_entity(
                 let steps = ((sweep.to_degrees() / 10.0).ceil() as usize).clamp(8, 48);
                 let eval = |t: f64| {
                     let (st, ct) = t.sin_cos();
-                    [e.center.x + mx * ct + nx * st, e.center.y + my * ct + ny * st]
+                    [
+                        e.center.x + mx * ct + nx * st,
+                        e.center.y + my * ct + ny * st,
+                    ]
                 };
                 let mut prev = eval(e.start_parameter);
                 for s in 1..=steps {
@@ -1349,7 +1396,16 @@ fn emit_bulge_arc(
 
     let start_ang = (a[1] - cy).atan2(a[0] - cx);
     let steps = ((theta.abs().to_degrees() / 12.0).ceil() as usize).clamp(3, 32);
-    emit_arc(layer, [cx, cy], radius, start_ang, start_ang + theta, steps, xform, out);
+    emit_arc(
+        layer,
+        [cx, cy],
+        radius,
+        start_ang,
+        start_ang + theta,
+        steps,
+        xform,
+        out,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1370,7 +1426,10 @@ fn emit_arc(
     for s in 1..=steps {
         let t = s as f64 / steps as f64;
         let ang = start_rad + (end_rad - start_rad) * t;
-        let next = [center[0] + radius * ang.cos(), center[1] + radius * ang.sin()];
+        let next = [
+            center[0] + radius * ang.cos(),
+            center[1] + radius * ang.sin(),
+        ];
         push_seg(layer, prev, next, xform, out);
         prev = next;
     }
@@ -1414,12 +1473,7 @@ fn emit_spline(
     }
 }
 
-fn eval_bspline_2d(
-    ctrl: &[acadrust::Vector3],
-    knots: &[f64],
-    degree: usize,
-    t: f64,
-) -> [f64; 2] {
+fn eval_bspline_2d(ctrl: &[acadrust::Vector3], knots: &[f64], degree: usize, t: f64) -> [f64; 2] {
     let n = ctrl.len();
     // Find knot span k such that knots[k] <= t < knots[k + 1]
     let mut k = degree;
@@ -1461,8 +1515,7 @@ mod tests {
     use super::*;
     use acadrust::entities::LwVertex;
     use acadrust::{
-        Circle, DwgWriter, DxfReader, DxfWriter, Ellipse, Layer, Line, LwPolyline, Vector2,
-        Vector3,
+        Circle, DwgWriter, DxfReader, DxfWriter, Ellipse, Layer, Line, LwPolyline, Vector2, Vector3,
     };
 
     fn build_sample_theatre_doc() -> CadDocument {
@@ -1514,10 +1567,9 @@ mod tests {
     #[test]
     fn dxf_roundtrip_extracts_units_layers_bulges_ellipses_and_blocks() {
         let doc = build_sample_theatre_doc();
-        let tmp = std::env::temp_dir().join(format!("olc_acadrust_test_{}.dxf", std::process::id()));
-        DxfWriter::new(&doc)
-            .write_to_file(&tmp)
-            .expect("write DXF");
+        let tmp =
+            std::env::temp_dir().join(format!("olc_acadrust_test_{}.dxf", std::process::id()));
+        DxfWriter::new(&doc).write_to_file(&tmp).expect("write DXF");
 
         let plan = load_dxf_or_dwg(&tmp).expect("load DXF via acadrust");
         let _ = std::fs::remove_file(&tmp);
@@ -1581,7 +1633,8 @@ mod tests {
         l2.common.layer = "STAGE".to_string();
         doc.add_entity(EntityType::Line(l2)).expect("l2");
 
-        let tmp = std::env::temp_dir().join(format!("olc_acadrust_test_{}.dwg", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("olc_acadrust_test_{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&tmp, &doc).expect("write native DWG");
 
         let plan = load_dxf_or_dwg(&tmp).expect("load native DWG via acadrust");
@@ -1722,10 +1775,10 @@ mod tests {
 
     #[test]
     fn external_xref_merges_layers_and_respects_insert_scale() {
+        use acadrust::DxfWriter;
         use acadrust::entities::Insert;
         use acadrust::tables::BlockRecord;
         use acadrust::types::Vector3;
-        use acadrust::DxfWriter;
 
         let tmp = std::env::temp_dir().join(format!("olc_xref_test_{}", std::process::id()));
         let sub = tmp.join("sub");
@@ -1737,12 +1790,16 @@ mod tests {
         let _ = child.layers.add(Layer::new("PIPE"));
         let mut cline = Line::from_coords(0.0, 0.0, 0.0, 100.0, 0.0, 0.0);
         cline.common.layer = "PIPE".into();
-        child.add_entity(EntityType::Line(cline)).expect("child line");
+        child
+            .add_entity(EntityType::Line(cline))
+            .expect("child line");
         let mut ccirc = Circle::new();
         ccirc.center = Vector3::new(50.0, 0.0, 0.0);
         ccirc.radius = 10.0;
         ccirc.common.layer = "PIPE".into();
-        child.add_entity(EntityType::Circle(ccirc)).expect("child circle");
+        child
+            .add_entity(EntityType::Circle(ccirc))
+            .expect("child circle");
 
         let child_path = sub.join("child.dxf");
         DxfWriter::new(&child)
@@ -1755,16 +1812,20 @@ mod tests {
         let _ = parent.layers.add(Layer::new("STAGE"));
         let mut pline = Line::from_coords(0.0, 0.0, 0.0, 10.0, 0.0, 0.0);
         pline.common.layer = "STAGE".into();
-        parent.add_entity(EntityType::Line(pline)).expect("parent line");
+        parent
+            .add_entity(EntityType::Line(pline))
+            .expect("parent line");
 
         let mut xblk = BlockRecord::new("CHILD_XREF");
         xblk.xref_path = ".\\sub\\child.dxf".into();
         let _ = parent.block_records.add(xblk);
 
-        let mut xins = Insert::new("CHILD_XREF", Vector3::new(0.0, 0.0, 0.0))
-            .with_uniform_scale(0.1);
+        let mut xins =
+            Insert::new("CHILD_XREF", Vector3::new(0.0, 0.0, 0.0)).with_uniform_scale(0.1);
         xins.common.layer = "STAGE".into();
-        parent.add_entity(EntityType::Insert(xins)).expect("xref insert");
+        parent
+            .add_entity(EntityType::Insert(xins))
+            .expect("xref insert");
 
         let parent_path = tmp.join("parent.dxf");
         DxfWriter::new(&parent)
@@ -1785,7 +1846,11 @@ mod tests {
             max_x = max_x.max(a[0]).max(b[0]);
         }
         // 100 * 0.1 = 10.0 (not 1.0 from double scaling)
-        assert!(((max_x - min_x) - 10.0).abs() < 1e-2, "span was {}", max_x - min_x);
+        assert!(
+            ((max_x - min_x) - 10.0).abs() < 1e-2,
+            "span was {}",
+            max_x - min_x
+        );
         assert_eq!(loaded.circles.len(), 1);
         assert!((loaded.circles[0].radius_native - 1.0).abs() < 1e-3);
     }

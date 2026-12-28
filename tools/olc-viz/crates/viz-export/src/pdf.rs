@@ -136,7 +136,10 @@ impl PdfPageCanvas {
         let y0 = self.py(y + h);
         let wp = w * MM_TO_PT;
         let hp = h * MM_TO_PT;
-        let _ = writeln!(self.stream_fmt(), "q {x0:.2} {y0:.2} {wp:.2} {hp:.2} re W n");
+        let _ = writeln!(
+            self.stream_fmt(),
+            "q {x0:.2} {y0:.2} {wp:.2} {hp:.2} re W n"
+        );
     }
 
     pub fn pop_state(&mut self) {
@@ -283,7 +286,11 @@ impl PdfPageCanvas {
         };
         let _ = write!(self.stream_fmt(), "{x0:.2} {y0:.2} m ");
         for &(x, y) in &pts[1..] {
-            let (xp, yp) = if local { (x, y) } else { (self.px(x), self.py(y)) };
+            let (xp, yp) = if local {
+                (x, y)
+            } else {
+                (self.px(x), self.py(y))
+            };
             let _ = write!(self.stream_fmt(), "{xp:.2} {yp:.2} l ");
         }
         let op = match (fill.is_some(), stroke.is_some()) {
@@ -327,11 +334,32 @@ impl PdfPageCanvas {
         let _ = writeln!(
             self.stream_fmt(),
             "{:.2} {:.2} m {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {op}",
-            cxp + rp, cyp,
-            cxp + rp, cyp + k, cxp + k, cyp + rp, cxp, cyp + rp,
-            cxp - k, cyp + rp, cxp - rp, cyp + k, cxp - rp, cyp,
-            cxp - rp, cyp - k, cxp - k, cyp - rp, cxp, cyp - rp,
-            cxp + k, cyp - rp, cxp + rp, cyp - k, cxp + rp, cyp,
+            cxp + rp,
+            cyp,
+            cxp + rp,
+            cyp + k,
+            cxp + k,
+            cyp + rp,
+            cxp,
+            cyp + rp,
+            cxp - k,
+            cyp + rp,
+            cxp - rp,
+            cyp + k,
+            cxp - rp,
+            cyp,
+            cxp - rp,
+            cyp - k,
+            cxp - k,
+            cyp - rp,
+            cxp,
+            cyp - rp,
+            cxp + k,
+            cyp - rp,
+            cxp + rp,
+            cyp - k,
+            cxp + rp,
+            cyp,
         );
     }
 
@@ -406,17 +434,19 @@ pub fn build_pdf_document(pages: Vec<PdfPageCanvas>) -> Vec<u8> {
     // For each page i in 0..N:
     //   6 + 2*i     : Page object
     //   6 + 2*i + 1 : Content stream object
-    push_obj(&mut pdf, &mut offsets, 1, b"<< /Type /Catalog /Pages 2 0 R >>");
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        1,
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+    );
 
     let mut kids = String::new();
     for i in 0..pages.len() {
         let page_id = 6 + 2 * i;
         let _ = write!(kids, "{page_id} 0 R ");
     }
-    let pages_dict = format!(
-        "<< /Type /Pages /Kids [ {kids}] /Count {} >>",
-        pages.len()
-    );
+    let pages_dict = format!("<< /Type /Pages /Kids [ {kids}] /Count {} >>", pages.len());
     push_obj(&mut pdf, &mut offsets, 2, pages_dict.as_bytes());
 
     push_obj(
@@ -467,9 +497,8 @@ pub fn build_pdf_document(pages: Vec<PdfPageCanvas>) -> Vec<u8> {
         let entry = format!("{off:010} 00000 n \n");
         pdf.extend_from_slice(entry.as_bytes());
     }
-    let trailer = format!(
-        "trailer\n<< /Size {total_objs} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n"
-    );
+    let trailer =
+        format!("trailer\n<< /Size {total_objs} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n");
     pdf.extend_from_slice(trailer.as_bytes());
     pdf
 }

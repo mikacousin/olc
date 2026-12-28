@@ -17,9 +17,8 @@ impl VizApp {
                 FixtureShape::Par64 | FixtureShape::LedBar | FixtureShape::Blinder4
             ) || f.beam_ratio > 1.01
         };
-        let is_conventional = |f: &viz_core::Fixture| {
-            f.shape() != FixtureShape::MovingHead && !f.is_atmospheric()
-        };
+        let is_conventional =
+            |f: &viz_core::Fixture| f.shape() != FixtureShape::MovingHead && !f.is_atmospheric();
 
         if self.selection.fixtures != self.oip.batch_synced_key {
             let conv = self.plan_settings.tilt_convention;
@@ -141,8 +140,7 @@ impl VizApp {
                         });
                     let cur_lbl = common_uid
                         .and_then(|u| patch.focus_points.iter().find(|fp| fp.uid == u))
-                        .map(|fp| fp.name.as_str())
-                        .unwrap_or("None (Free)");
+                        .map_or("None (Free)", |fp| fp.name.as_str());
                     ui.horizontal(|ui| {
                         ui.label(crate::tr("Focus Pt:"));
                         egui::ComboBox::from_id_salt("batch_oip_focus_pt")
@@ -400,8 +398,7 @@ impl VizApp {
                             Some(id) => eff_layers
                                 .iter()
                                 .find(|l| l.id == id)
-                                .map(|l| l.name.as_str())
-                                .unwrap_or(id),
+                                .map_or(id, |l| l.name.as_str()),
                             None => "Mixed",
                         };
                         ui.label(crate::tr("Layer:"));
@@ -479,7 +476,9 @@ impl VizApp {
                             .iter()
                             .filter_map(|f| {
                                 let (lo, hi, fixed) = beam_angle_bounds(f);
-                                if !fixed {
+                                if fixed {
+                                    None
+                                } else {
                                     let clamped = self.oip.batch_zoom.clamp(lo, hi);
                                     self.build_fixture_update_cmd(
                                         f,
@@ -492,8 +491,6 @@ impl VizApp {
                                         None,
                                         zoom_commit,
                                     )
-                                } else {
-                                    None
                                 }
                             })
                             .collect();

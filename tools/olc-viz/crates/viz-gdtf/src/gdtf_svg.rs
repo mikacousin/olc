@@ -6,8 +6,8 @@
 
 use std::collections::HashMap;
 
-use quick_xml::events::Event;
 use quick_xml::Reader;
+use quick_xml::events::Event;
 use viz_core::SvgPolyline2D;
 
 const MAX_SEGMENTS_PER_SYMBOL: usize = 2500;
@@ -66,9 +66,7 @@ fn parse_numbers(s: &str) -> Vec<f32> {
     let bytes = s.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        while i < bytes.len()
-            && (bytes[i].is_ascii_whitespace() || bytes[i] == b',')
-        {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
             i += 1;
         }
         if i >= bytes.len() {
@@ -458,10 +456,8 @@ fn emit_shape(
         "polyline" | "polygon" => {
             if let Some(pts_attr) = attrs.get("points") {
                 let nums = parse_numbers(pts_attr);
-                let pts: Vec<[f32; 2]> = nums
-                    .chunks_exact(2)
-                    .map(|c| tf.apply(c[0], c[1]))
-                    .collect();
+                let pts: Vec<[f32; 2]> =
+                    nums.chunks_exact(2).map(|c| tf.apply(c[0], c[1])).collect();
                 if pts.len() >= 2 {
                     out.push((pts, tag == "polygon"));
                 }
@@ -697,7 +693,8 @@ mod tests {
         assert!(polys[0].closed);
         assert!(polys[0].points.len() >= 5);
 
-        let raster = r#"<svg width="100mm" height="100mm"><image href="data:image/png;base64,AAA"/></svg>"#;
+        let raster =
+            r#"<svg width="100mm" height="100mm"><image href="data:image/png;base64,AAA"/></svg>"#;
         assert!(parse_svg_symbol(raster, None).is_empty());
     }
 }

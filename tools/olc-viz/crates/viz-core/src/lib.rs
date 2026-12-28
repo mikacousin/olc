@@ -22,7 +22,11 @@ pub struct Vec3 {
 }
 
 impl Vec3 {
-    pub const ZERO: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+    pub const ZERO: Vec3 = Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
 
     pub const fn new(x: f32, y: f32, z: f32) -> Self {
         Self { x, y, z }
@@ -433,13 +437,25 @@ mod tests {
 
         // Mid focus (16°): moderate dark spot
         let [r_mid, d_mid] = bt.parabolic_center_hole(16.0);
-        assert!(r_mid > 0.15 && r_mid < 0.30, "unexpected mid hole radius: {r_mid}");
-        assert!(d_mid > 0.35 && d_mid < 0.70, "unexpected mid hole depth: {d_mid}");
+        assert!(
+            r_mid > 0.15 && r_mid < 0.30,
+            "unexpected mid hole radius: {r_mid}"
+        );
+        assert!(
+            d_mid > 0.35 && d_mid < 0.70,
+            "unexpected mid hole depth: {d_mid}"
+        );
 
         // Wide flood (26°): pronounced dark spot
         let [r_wide, d_wide] = bt.parabolic_center_hole(26.0);
-        assert!((r_wide - 0.38).abs() < 1e-4, "unexpected wide hole radius: {r_wide}");
-        assert!((d_wide - 0.85).abs() < 1e-4, "unexpected wide hole depth: {d_wide}");
+        assert!(
+            (r_wide - 0.38).abs() < 1e-4,
+            "unexpected wide hole radius: {r_wide}"
+        );
+        assert!(
+            (d_wide - 0.85).abs() < 1e-4,
+            "unexpected wide hole depth: {d_wide}"
+        );
 
         // Non-parabolic fixture: never has a central dark spot
         let pc: Fixture = serde_json::from_str(
@@ -483,10 +499,18 @@ mod tests {
             let local = obj.build_primitive_mesh().expect("primitive mesh");
             assert!(!local.vertices.is_empty());
             assert!(!local.indices.is_empty());
-            let min_z = local.vertices.iter().map(|v| v[2]).fold(f32::INFINITY, f32::min);
+            let min_z = local
+                .vertices
+                .iter()
+                .map(|v| v[2])
+                .fold(f32::INFINITY, f32::min);
             assert!(min_z.abs() < 1e-4, "{prim} base not at Z=0: {min_z}");
             let world = obj.materialize_world_mesh(None).expect("world mesh");
-            let w_min_z = world.vertices.iter().map(|v| v[2]).fold(f32::INFINITY, f32::min);
+            let w_min_z = world
+                .vertices
+                .iter()
+                .map(|v| v[2])
+                .fold(f32::INFINITY, f32::min);
             assert!((w_min_z - 0.5).abs() < 1e-4);
         }
 

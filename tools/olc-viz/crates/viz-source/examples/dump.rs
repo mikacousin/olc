@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use viz_source::{zmq, DmxSource, SharedState};
+use viz_source::{DmxSource, SharedState, zmq};
 
 fn main() {
     let mut args = std::env::args().skip(1);

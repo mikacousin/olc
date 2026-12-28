@@ -37,11 +37,7 @@ pub(super) struct RulerView<'a> {
     pub hover_world: Option<[f32; 2]>,
 }
 
-pub(super) fn draw_plan_rulers(
-    painter: &egui::Painter,
-    view: &RulerView<'_>,
-    pal: &PlanPalette,
-) {
+pub(super) fn draw_plan_rulers(painter: &egui::Painter, view: &RulerView<'_>, pal: &PlanPalette) {
     let RulerView {
         outer_rect,
         canvas_rect,
@@ -120,7 +116,10 @@ pub(super) fn draw_plan_rulers(
     if let Some(hw) = hover_world {
         let sx = camera.world_to_screen([hw[0], 0.0], canvas_rect).x;
         top_p.line_segment(
-            [egui::pos2(sx, top_rect.top()), egui::pos2(sx, top_rect.bottom())],
+            [
+                egui::pos2(sx, top_rect.top()),
+                egui::pos2(sx, top_rect.bottom()),
+            ],
             egui::Stroke::new(1.5, cyan),
         );
     }
@@ -168,7 +167,10 @@ pub(super) fn draw_plan_rulers(
     if let Some(hw) = hover_world {
         let sy = camera.world_to_screen([0.0, hw[1]], canvas_rect).y;
         left_p.line_segment(
-            [egui::pos2(left_rect.left(), sy), egui::pos2(left_rect.right(), sy)],
+            [
+                egui::pos2(left_rect.left(), sy),
+                egui::pos2(left_rect.right(), sy),
+            ],
             egui::Stroke::new(1.5, cyan),
         );
     }
@@ -274,10 +276,7 @@ pub(super) fn draw_cursor_hud(
     let galley = painter.layout_no_wrap(text, egui::FontId::monospace(10.0), accent);
     let pad = egui::vec2(6.0, 3.0);
     let size = galley.size() + pad * 2.0;
-    let rect = egui::Rect::from_min_size(
-        egui::pos2(anchor.x, anchor.y - size.y),
-        size,
-    );
+    let rect = egui::Rect::from_min_size(egui::pos2(anchor.x, anchor.y - size.y), size);
     painter.rect_filled(rect, 3.0, pal.badge_bg.gamma_multiply(0.95));
     painter.rect_stroke(
         rect,
@@ -287,4 +286,3 @@ pub(super) fn draw_cursor_hud(
     );
     painter.galley(rect.min + pad, galley, accent);
 }
-

@@ -8,31 +8,31 @@ pub mod mesh;
 pub mod plan_lines;
 
 pub use plan_lines::{
-    plan_lines_paint_callback, PlanLineVertex, PlanLinesScene, SLOT_DXF_UNDERLAY,
-    SLOT_DXF_UNDERLAY_BASE, SLOT_FIXTURE_STROKES, SLOT_MVR_SCENERY, SLOT_STAGE_GRID,
+    PlanLineVertex, PlanLinesScene, SLOT_DXF_UNDERLAY, SLOT_DXF_UNDERLAY_BASE,
+    SLOT_FIXTURE_STROKES, SLOT_MVR_SCENERY, SLOT_STAGE_GRID, plan_lines_paint_callback,
 };
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bytemuck::{Pod, Zeroable};
-use viz_core::FixtureModelQuality;
 use crate::dmx_eval::{GoboWheelState, ResolvedFixture};
 use crate::gobo::{
-    decode_png_to_gobo_layer, generate_builtin_layer, generate_mipmaps, resolve_builtin_index,
-    BUILTIN_COUNT, GOBO_MIP_LEVELS, GOBO_SIZE, MAX_GOBO_LAYERS,
+    BUILTIN_COUNT, GOBO_MIP_LEVELS, GOBO_SIZE, MAX_GOBO_LAYERS, decode_png_to_gobo_layer,
+    generate_builtin_layer, generate_mipmaps, resolve_builtin_index,
 };
 use crate::math::{cross3, dot3, mat4_invert, normalize3, parse_hex_color, spot_light_view_proj};
 use crate::mesh::{
-    append_pipes_mesh, build_beams_mesh, build_fixture_instances, build_fixtures_mesh_subset,
-    resolve_beam_origin_and_radius, BeamVertex, FixtureInstance, FixtureVertex, StaticMeshVertex,
+    BeamVertex, FixtureInstance, FixtureVertex, StaticMeshVertex, append_pipes_mesh,
+    build_beams_mesh, build_fixture_instances, build_fixtures_mesh_subset,
+    resolve_beam_origin_and_radius,
 };
+use bytemuck::{Pod, Zeroable};
+use viz_core::FixtureModelQuality;
 
 pub const MAX_LIGHTS: usize = 128;
 pub const MAX_SHADOW_LIGHTS: usize = 64;
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const BLOOM_MIP_COUNT: usize = 4;
-
 
 mod scene;
 mod shaders;
@@ -45,7 +45,6 @@ use shaders::*;
 struct ShutterGpu {
     planes: [[f32; 4]; 4],
 }
-
 
 struct GpuPartBuffer {
     vbuf: wgpu::Buffer,
@@ -492,38 +491,39 @@ impl GpuResources {
             bind_group_layouts: &[Some(&planar_lines_bgl)],
             immediate_size: 0,
         });
-        let planar_lines_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("viz_planar_lines_3d_pipeline"),
-            layout: Some(&planar_lines_layout),
-            vertex: wgpu::VertexState {
-                module: &planar_lines_shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<PlanLineVertex>() as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4],
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &planar_lines_shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::LineList,
-                ..Default::default()
-            },
-            depth_stencil: planar_depth_state.clone(),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let planar_lines_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("viz_planar_lines_3d_pipeline"),
+                layout: Some(&planar_lines_layout),
+                vertex: wgpu::VertexState {
+                    module: &planar_lines_shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<PlanLineVertex>() as wgpu::BufferAddress,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4],
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &planar_lines_shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::LineList,
+                    ..Default::default()
+                },
+                depth_stencil: planar_depth_state.clone(),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
 
         let planar_quad_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("viz_planar_quad_sampler"),
@@ -1091,8 +1091,11 @@ impl GpuResources {
                 cache: None,
             })
         };
-        let bloom_prefilter_pipeline =
-            mk_bloom_pipe("viz_bloom_prefilter", "fs_prefilter", wgpu::BlendState::REPLACE);
+        let bloom_prefilter_pipeline = mk_bloom_pipe(
+            "viz_bloom_prefilter",
+            "fs_prefilter",
+            wgpu::BlendState::REPLACE,
+        );
         let bloom_down_pipeline =
             mk_bloom_pipe("viz_bloom_down", "fs_down", wgpu::BlendState::REPLACE);
         let bloom_up_pipeline = mk_bloom_pipe("viz_bloom_up", "fs_up", additive_blend);
@@ -1682,7 +1685,11 @@ impl GpuResources {
             });
             let bview = btex.create_view(&wgpu::TextureViewDescriptor::default());
             let bbg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(if lvl == 0 { "viz_bloom_mip0_bg" } else { "viz_bloom_mip_bg" }),
+                label: Some(if lvl == 0 {
+                    "viz_bloom_mip0_bg"
+                } else {
+                    "viz_bloom_mip_bg"
+                }),
                 layout: &self.bloom_bgl,
                 entries: &[
                     wgpu::BindGroupEntry {
@@ -1934,7 +1941,10 @@ impl egui_wgpu::CallbackTrait for StageCallback {
         res.planar_quad_slots
             .retain(|k, _| self.scene.planar_quads.iter().any(|p| p.slot_id == *k));
         for pq in &self.scene.planar_quads {
-            if pq.width == 0 || pq.height == 0 || pq.rgba.len() != (pq.width as usize * pq.height as usize * 4) {
+            if pq.width == 0
+                || pq.height == 0
+                || pq.rgba.len() != (pq.width as usize * pq.height as usize * 4)
+            {
                 continue;
             }
             let needs_rebuild = res
@@ -2020,12 +2030,30 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                 let p = &pq.quad_local;
                 let uv = &pq.quad_uv;
                 let qverts = [
-                    PlanarQuadVertex3D { pos: p[0], uv: uv[0] },
-                    PlanarQuadVertex3D { pos: p[1], uv: uv[1] },
-                    PlanarQuadVertex3D { pos: p[2], uv: uv[2] },
-                    PlanarQuadVertex3D { pos: p[0], uv: uv[0] },
-                    PlanarQuadVertex3D { pos: p[2], uv: uv[2] },
-                    PlanarQuadVertex3D { pos: p[3], uv: uv[3] },
+                    PlanarQuadVertex3D {
+                        pos: p[0],
+                        uv: uv[0],
+                    },
+                    PlanarQuadVertex3D {
+                        pos: p[1],
+                        uv: uv[1],
+                    },
+                    PlanarQuadVertex3D {
+                        pos: p[2],
+                        uv: uv[2],
+                    },
+                    PlanarQuadVertex3D {
+                        pos: p[0],
+                        uv: uv[0],
+                    },
+                    PlanarQuadVertex3D {
+                        pos: p[2],
+                        uv: uv[2],
+                    },
+                    PlanarQuadVertex3D {
+                        pos: p[3],
+                        uv: uv[3],
+                    },
                 ];
                 queue.write_buffer(&slot.vbuf, 0, bytemuck::cast_slice(&qverts));
                 let u = PlanarUniform3D {
@@ -2050,7 +2078,8 @@ impl egui_wgpu::CallbackTrait for StageCallback {
         let selected_lights = select_active_light_fixtures(&self.scene.fixtures, MAX_LIGHTS);
         let shadow_allocs =
             select_shadow_allocations(&self.scene.fixtures, &selected_lights, MAX_SHADOW_LIGHTS);
-        for (&(fi, alloc_slots), &shadow_alloc) in selected_lights.iter().zip(shadow_allocs.iter()) {
+        for (&(fi, alloc_slots), &shadow_alloc) in selected_lights.iter().zip(shadow_allocs.iter())
+        {
             let f = &self.scene.fixtures[fi];
             let dir = normalize3(f.direction);
             let back = [-dir[0], -dir[1], -dir[2]];
@@ -2188,7 +2217,11 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                 } else {
                     -1.0
                 };
-                let cyc_flag = if f.shape == viz_core::FixtureShape::Cyc { 1.0 } else { 0.0 };
+                let cyc_flag = if f.shape == viz_core::FixtureShape::Cyc {
+                    1.0
+                } else {
+                    0.0
+                };
                 for sub_dir in sub_dirs {
                     // Re-orthogonalise the gobo "right" axis against the facet direction.
                     let proj = dot3(right, sub_dir);
@@ -2202,7 +2235,8 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                             beam_origin[0],
                             beam_origin[1],
                             beam_origin[2],
-                            f.intensity * f.strobe_boost.max(1.0) * f.photometric_gain / n_sub as f32,
+                            f.intensity * f.strobe_boost.max(1.0) * f.photometric_gain
+                                / n_sub as f32,
                         ],
                         dir_cos_outer: [sub_dir[0], sub_dir[1], sub_dir[2], outer],
                         color_cos_inner: [f.color[0], f.color[1], f.color[2], inner],
@@ -2268,8 +2302,7 @@ impl egui_wgpu::CallbackTrait for StageCallback {
             res.scenery_mat_bg = None;
             let max_buf = device.limits().max_buffer_size;
             let mut materials: Vec<SceneryMaterialGpu> = Vec::new();
-            let mut ordered: Vec<&viz_core::SceneryMesh> =
-                self.scene.scenery.iter().collect();
+            let mut ordered: Vec<&viz_core::SceneryMesh> = self.scene.scenery.iter().collect();
             ordered.sort_by_key(|m| {
                 m.material
                     .as_ref()
@@ -2358,10 +2391,8 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                         3,
                     );
                     for idx_chunk in valid_indices.chunks(chunk_verts) {
-                        let sub_verts: Vec<SceneryVertex> = idx_chunk
-                            .iter()
-                            .map(|&idx| verts[idx as usize])
-                            .collect();
+                        let sub_verts: Vec<SceneryVertex> =
+                            idx_chunk.iter().map(|&idx| verts[idx as usize]).collect();
                         let sub_indices: Vec<u32> = (0..sub_verts.len() as u32).collect();
                         let svb = bytemuck::cast_slice(&sub_verts);
                         let sib = bytemuck::cast_slice(&sub_indices);
@@ -2410,11 +2441,7 @@ impl egui_wgpu::CallbackTrait for StageCallback {
         }
 
         let stage_casts_shadow = self.scene.stage.enabled && stage_w > 0.0 && stage_d > 0.0;
-        let stage_shadow_key = (
-            stage_casts_shadow,
-            stage_w.to_bits(),
-            stage_d.to_bits(),
-        );
+        let stage_shadow_key = (stage_casts_shadow, stage_w.to_bits(), stage_d.to_bits());
         if res.shadow_stage_key != stage_shadow_key {
             res.shadow_stage_key = stage_shadow_key;
             res.shadow_hashes = [0; MAX_SHADOW_LIGHTS];
@@ -2425,10 +2452,22 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                 let z = -0.01;
                 let n = [0.0, 0.0, 1.0];
                 let quad = [
-                    SceneryVertex { pos: [-hw, -hd, z], normal: n },
-                    SceneryVertex { pos: [hw, -hd, z], normal: n },
-                    SceneryVertex { pos: [hw, hd, z], normal: n },
-                    SceneryVertex { pos: [-hw, hd, z], normal: n },
+                    SceneryVertex {
+                        pos: [-hw, -hd, z],
+                        normal: n,
+                    },
+                    SceneryVertex {
+                        pos: [hw, -hd, z],
+                        normal: n,
+                    },
+                    SceneryVertex {
+                        pos: [hw, hd, z],
+                        normal: n,
+                    },
+                    SceneryVertex {
+                        pos: [-hw, hd, z],
+                        normal: n,
+                    },
                 ];
                 queue.write_buffer(&res.stage_shadow_vbuf, 0, bytemuck::cast_slice(&quad));
             }
@@ -2437,8 +2476,9 @@ impl egui_wgpu::CallbackTrait for StageCallback {
         let has_opaque_scenery =
             self.scene.show_scenery && res.scenery_batches.iter().any(|b| b.opaque);
         let target_shadow_res = self.scene.shadow_quality.resolution();
-        let shadows_active =
-            target_shadow_res > 0 && (has_opaque_scenery || stage_casts_shadow) && !shadow_vps.is_empty();
+        let shadows_active = target_shadow_res > 0
+            && (has_opaque_scenery || stage_casts_shadow)
+            && !shadow_vps.is_empty();
         if shadows_active {
             res.ensure_shadow_res(device, target_shadow_res);
             if res.shadow_scenery_key != scenery_key {
@@ -2477,7 +2517,10 @@ impl egui_wgpu::CallbackTrait for StageCallback {
                 let inst = i as u32;
                 if stage_casts_shadow {
                     spass.set_vertex_buffer(0, res.stage_shadow_vbuf.slice(..));
-                    spass.set_index_buffer(res.stage_shadow_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    spass.set_index_buffer(
+                        res.stage_shadow_ibuf.slice(..),
+                        wgpu::IndexFormat::Uint32,
+                    );
                     spass.draw_indexed(0..6, 0, inst..inst + 1);
                 }
                 if self.scene.show_scenery {
@@ -2881,7 +2924,11 @@ impl egui_wgpu::CallbackTrait for StageCallback {
             exposure: self.scene.exposure.clamp(0.1, 4.0),
             bloom_intensity,
             bloom_threshold: 1.25,
-            encode_srgb: if res.target_format.is_srgb() { 0.0 } else { 1.0 },
+            encode_srgb: if res.target_format.is_srgb() {
+                0.0
+            } else {
+                1.0
+            },
         };
         queue.write_buffer(&res.post_buf, 0, bytemuck::bytes_of(&post_uni));
 
@@ -3162,7 +3209,11 @@ mod tests {
         use crate::dmx_eval::PrismState;
         let dir = [0.0, 0.0, -1.0];
         let (right, up) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-        let pr = PrismState { facets: 4, radius_deg: 10.0, rot_rad: 0.0 };
+        let pr = PrismState {
+            facets: 4,
+            radius_deg: 10.0,
+            rot_rad: 0.0,
+        };
         let d = prism_facet_dirs(dir, right, up, pr, 4);
         assert_eq!(d.len(), 4);
         let mut sum = [0.0f32; 3];
@@ -3251,7 +3302,11 @@ mod tests {
         let mut crowded: Vec<ResolvedFixture> = (0..140)
             .map(|i| {
                 // Make indices 0..12 dim (0.1), indices 12..140 bright (0.5..1.0)
-                let inten = if i < 12 { 0.1 } else { 0.5 + (i as f32) * 0.003 };
+                let inten = if i < 12 {
+                    0.1
+                } else {
+                    0.5 + (i as f32) * 0.003
+                };
                 mk(i, inten, viz_core::FixtureShape::Profile)
             })
             .collect();
@@ -3275,7 +3330,11 @@ mod tests {
         // Case 4: 100 lit fixtures -> all 100 illuminate, top 64 get shadow maps (LedBar capped at 2)
         let mut mixed: Vec<ResolvedFixture> = (0..96)
             .map(|i| {
-                let inten = if i < 36 { 0.2 } else { 0.8 + (i as f32) * 0.001 };
+                let inten = if i < 36 {
+                    0.2
+                } else {
+                    0.8 + (i as f32) * 0.001
+                };
                 mk(i, inten, viz_core::FixtureShape::Profile)
             })
             .collect();

@@ -50,17 +50,17 @@ pub fn build_accessories_summary(fixtures: &[&Fixture]) -> Vec<(String, usize)> 
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use pdf::{build_pdf_document, FontKind, PdfPageCanvas, TextAlign};
+use pdf::{FontKind, PdfPageCanvas, TextAlign, build_pdf_document};
 use viz_core::{
     Fixture, FixtureModel3D, FixtureShape, Paper, Patch, SceneryMesh, TiltConvention, View,
 };
 
 pub use focus_notes::{
-    collect_focus_notes, project_beam_footprint_xy, render_focus_notes_cards_pdf,
-    render_focus_notes_csv, render_focus_notes_table_pdf, CardPlanScale, FocusNoteRow,
-    FocusNotesGroupBy, FocusNotesOptions,
+    CardPlanScale, FocusNoteRow, FocusNotesGroupBy, FocusNotesOptions, collect_focus_notes,
+    project_beam_footprint_xy, render_focus_notes_cards_pdf, render_focus_notes_csv,
+    render_focus_notes_table_pdf,
 };
-pub use footprint::{compute_model_footprint, convex_hull_2d, ModelFootprint2D};
+pub use footprint::{ModelFootprint2D, compute_model_footprint, convex_hull_2d};
 pub use pdf::MM_TO_PT;
 
 /// Drawing area size in paper millimeters for a view.
@@ -374,7 +374,11 @@ impl VectorCanvas for SvgCanvas {
 
     fn push_local(&mut self, cx: f32, cy: f32, angle_deg: f32) {
         // World-aligned local frame (+X right, +Y up/front, +angle CCW matching 3D mat4_rot_z)
-        let rot = if angle_deg.abs() < 1e-4 { 0.0 } else { -angle_deg };
+        let rot = if angle_deg.abs() < 1e-4 {
+            0.0
+        } else {
+            -angle_deg
+        };
         let _ = writeln!(
             self.out,
             "    <g transform=\"translate({cx:.2},{cy:.2}) rotate({rot:.1}) scale(1,-1)\">"
@@ -604,7 +608,6 @@ impl VectorCanvas for PdfPageCanvas {
     }
 }
 
-
 /// Render a Vectorworks-style 2D lighting plan as a millimeter-exact SVG document.
 pub fn render_plan_svg(patch: &Patch, scenery: &[SceneryMesh], opts: &ExportOptions) -> String {
     let (pw, ph) = opts.paper.size_mm();
@@ -660,7 +663,6 @@ pub fn render_plan_pdf_pages(
     build_pdf_document(pages)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -691,7 +693,10 @@ mod tests {
                     fixture_type: FixtureType::MovingHead,
                     gdtf: None,
                     mode: None,
-                    address: Some(DmxAddress { universe: 1, channel: 1 }),
+                    address: Some(DmxAddress {
+                        universe: 1,
+                        channel: 1,
+                    }),
                     footprint: Some(49),
                     position: Vec3::new(-2.0, 2.0, 6.0),
                     focus_point: Vec3::new(0.0, 0.0, 0.0),
@@ -726,7 +731,10 @@ mod tests {
                     fixture_type: FixtureType::MovingHead,
                     gdtf: None,
                     mode: None,
-                    address: Some(DmxAddress { universe: 1, channel: 50 }),
+                    address: Some(DmxAddress {
+                        universe: 1,
+                        channel: 50,
+                    }),
                     footprint: Some(49),
                     position: Vec3::new(2.0, 2.0, 6.0),
                     focus_point: Vec3::new(0.0, 0.0, 0.0),
@@ -771,13 +779,20 @@ mod tests {
     fn auto_scale_picks_standard_denominator() {
         assert_eq!(ExportScale::Auto.resolve(12.0, 10.0, 392.0, 269.0), 50);
         assert_eq!(ExportScale::Auto.resolve(24.0, 18.0, 392.0, 269.0), 75);
-        assert_eq!(ExportScale::Fixed(100).resolve(12.0, 10.0, 392.0, 269.0), 100);
+        assert_eq!(
+            ExportScale::Fixed(100).resolve(12.0, 10.0, 392.0, 269.0),
+            100
+        );
     }
 
     #[test]
     fn projection_roundtrips_all_planes() {
         let p = [1.5, -2.5, 5.5];
-        for proj in [PlanProjection::Top, PlanProjection::Front, PlanProjection::Side] {
+        for proj in [
+            PlanProjection::Top,
+            PlanProjection::Front,
+            PlanProjection::Side,
+        ] {
             let uv = proj.project(p);
             let back = proj.unproject(uv, p);
             assert_eq!(back, p);
@@ -853,7 +868,11 @@ mod tests {
             &patch,
             &[],
             &opts,
-            &[PlanProjection::Top, PlanProjection::Front, PlanProjection::Side],
+            &[
+                PlanProjection::Top,
+                PlanProjection::Front,
+                PlanProjection::Side,
+            ],
         );
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("/Count 3"));
@@ -954,7 +973,11 @@ mod tests {
             ("Profile 714SX", FixtureType::Dimmer, FixtureShape::Profile),
             ("F1 (PAR 36)", FixtureType::Dimmer, FixtureShape::Pinspot),
             ("BT 250W", FixtureType::Dimmer, FixtureShape::Beamlight),
-            ("Blinder 4-Lite", FixtureType::Dimmer, FixtureShape::Blinder4),
+            (
+                "Blinder 4-Lite",
+                FixtureType::Dimmer,
+                FixtureShape::Blinder4,
+            ),
             ("LED Bar RGBW", FixtureType::LedPar, FixtureShape::LedBar),
             ("Strobe", FixtureType::Strobe, FixtureShape::Strobe),
             ("Fog Machine", FixtureType::Generic, FixtureShape::Fogger),
@@ -1063,9 +1086,9 @@ mod tests {
         patch.fixtures.clear();
         // 30 distinct Lee gel codes (will overflow a single A4 plot sheet column)
         let codes = [
-            "L101", "L102", "L103", "L104", "L105", "L106", "L107", "L108", "L109", "L110",
-            "L111", "L113", "L115", "L116", "L117", "L118", "L119", "L120", "L121", "L122",
-            "L124", "L126", "L128", "L130", "L131", "L132", "L134", "L135", "L136", "L137",
+            "L101", "L102", "L103", "L104", "L105", "L106", "L107", "L108", "L109", "L110", "L111",
+            "L113", "L115", "L116", "L117", "L118", "L119", "L120", "L121", "L122", "L124", "L126",
+            "L128", "L130", "L131", "L132", "L134", "L135", "L136", "L137",
         ];
         for (i, code) in codes.iter().enumerate() {
             let mut f = base.clone();
@@ -1098,7 +1121,10 @@ mod tests {
         assert!(pdf_str.contains("see dedicated page"));
         assert!(!pdf_str.contains("more..."));
         for code in &codes {
-            assert!(pdf_str.contains(code), "missing gel {code} in PDF dedicated page");
+            assert!(
+                pdf_str.contains(code),
+                "missing gel {code} in PDF dedicated page"
+            );
         }
 
         // SVG: single-page multi-column displays all 30 codes with zero truncation
@@ -1174,7 +1200,12 @@ mod tests {
 
         // Visible decor layer produces 4 boundary lines in layer-scenery
         let svg_visible = render_plan_svg(&patch, &[make_quad("decor")], &opts);
-        assert_eq!(extract_scenery_group(&svg_visible).matches("<line ").count(), 4);
+        assert_eq!(
+            extract_scenery_group(&svg_visible)
+                .matches("<line ")
+                .count(),
+            4
+        );
     }
 
     #[test]

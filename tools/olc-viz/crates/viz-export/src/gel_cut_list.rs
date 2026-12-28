@@ -9,10 +9,10 @@ pub(crate) fn draw_gel_cut_row_compact<C: VectorCanvas>(
     ry: f32,
     row: &viz_core::gels::GelCutListRow,
 ) {
-    let hex_fill = row
-        .rgb
-        .map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"))
-        .unwrap_or_else(|| "#e8ebf0".to_string());
+    let hex_fill = row.rgb.map_or_else(
+        || "#e8ebf0".to_string(),
+        |[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"),
+    );
     canvas.rect(
         col_x + 2.6,
         ry - 2.2,
@@ -62,8 +62,7 @@ pub(crate) fn draw_gel_cut_list_pages(patch: &Patch, opts: &ExportOptions) -> Ve
             .iter()
             .find(|l| l.id == id)
             .or_else(|| eff_layers.iter().find(|l| l.id == viz_core::LAYER_LIGHTING))
-            .map(|l| l.printable && l.visibility != viz_core::LayerVisibility::Hidden)
-            .unwrap_or(true)
+            .is_none_or(|l| l.printable && l.visibility != viz_core::LayerVisibility::Hidden)
     };
     let printable_fixtures: Vec<&Fixture> = patch
         .fixtures
@@ -190,10 +189,10 @@ pub(crate) fn draw_gel_cut_list_pages(patch: &Patch, opts: &ExportOptions) -> Ve
                     None,
                 );
             }
-            let hex_fill = row
-                .rgb
-                .map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"))
-                .unwrap_or_else(|| "#e8ebf0".to_string());
+            let hex_fill = row.rgb.map_or_else(
+                || "#e8ebf0".to_string(),
+                |[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"),
+            );
             c.rect(
                 col_sw,
                 ry - 2.6,
@@ -202,13 +201,33 @@ pub(crate) fn draw_gel_cut_list_pages(patch: &Patch, opts: &ExportOptions) -> Ve
                 Some(&hex_fill),
                 Some(("#5a5f69", 0.25)),
             );
-            c.text(col_code, ry, &row.code, FontKind::Mono, 2.5, TextAlign::Start, "#16181e");
+            c.text(
+                col_code,
+                ry,
+                &row.code,
+                FontKind::Mono,
+                2.5,
+                TextAlign::Start,
+                "#16181e",
+            );
             let name_clip: String = row.name.chars().take(28).collect();
-            c.text(col_name, ry, &name_clip, FontKind::Sans, 2.4, TextAlign::Start, "#16181e");
+            c.text(
+                col_name,
+                ry,
+                &name_clip,
+                FontKind::Sans,
+                2.4,
+                TextAlign::Start,
+                "#16181e",
+            );
             c.text(
                 col_brand,
                 ry,
-                if row.manufacturer.is_empty() { "Custom" } else { &row.manufacturer },
+                if row.manufacturer.is_empty() {
+                    "Custom"
+                } else {
+                    &row.manufacturer
+                },
                 FontKind::Sans,
                 2.3,
                 TextAlign::Start,
@@ -225,9 +244,16 @@ pub(crate) fn draw_gel_cut_list_pages(patch: &Patch, opts: &ExportOptions) -> Ve
             );
             let y_str = row
                 .transmission_y
-                .map(|y| format!("{y:.0}%"))
-                .unwrap_or_else(|| "—".to_string());
-            c.text(col_y, ry, &y_str, FontKind::Mono, 2.3, TextAlign::End, "#404652");
+                .map_or_else(|| "—".to_string(), |y| format!("{y:.0}%"));
+            c.text(
+                col_y,
+                ry,
+                &y_str,
+                FontKind::Mono,
+                2.3,
+                TextAlign::End,
+                "#404652",
+            );
             c.text(
                 col_qty,
                 ry,
@@ -244,7 +270,15 @@ pub(crate) fn draw_gel_cut_list_pages(patch: &Patch, opts: &ExportOptions) -> Ve
                 .collect::<Vec<_>>()
                 .join(", ");
             let fix_clip: String = fix_str.chars().take(52).collect();
-            c.text(col_fix, ry, &fix_clip, FontKind::Sans, 2.2, TextAlign::Start, "#303540");
+            c.text(
+                col_fix,
+                ry,
+                &fix_clip,
+                FontKind::Sans,
+                2.2,
+                TextAlign::Start,
+                "#303540",
+            );
         }
 
         c.text(
@@ -260,4 +294,3 @@ pub(crate) fn draw_gel_cut_list_pages(patch: &Patch, opts: &ExportOptions) -> Ve
     }
     pages
 }
-

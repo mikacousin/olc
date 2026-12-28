@@ -10,9 +10,7 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
-use viz_core::{
-    DmxFrame, FixtureModel3D, FixtureModelQuality, Patch, SceneryMesh, DMX_CHANNELS,
-};
+use viz_core::{DMX_CHANNELS, DmxFrame, FixtureModel3D, FixtureModelQuality, Patch, SceneryMesh};
 
 mod commands;
 pub mod zmq;
@@ -187,7 +185,7 @@ impl PendingFixtureOverlay {
             if now.duration_since(ts) > OPTIMISTIC_GRACE || f.gel == *g {
                 self.gel = None;
             } else {
-                f.gel = g.clone();
+                f.gel.clone_from(g);
                 if g.is_empty() {
                     f.gel_color.clear();
                 }
@@ -197,14 +195,14 @@ impl PendingFixtureOverlay {
             if now.duration_since(ts) > OPTIMISTIC_GRACE || f.notes == *n {
                 self.notes = None;
             } else {
-                f.notes = n.clone();
+                f.notes.clone_from(n);
             }
         }
         if let Some((ref sg, ts)) = self.static_gobo {
             if now.duration_since(ts) > OPTIMISTIC_GRACE || f.static_gobo == *sg {
                 self.static_gobo = None;
             } else {
-                f.static_gobo = sg.clone();
+                f.static_gobo.clone_from(sg);
             }
         }
         if let Some((rot, ts)) = self.static_gobo_rotation {
@@ -224,8 +222,7 @@ impl PendingFixtureOverlay {
             }
         }
         if let Some((soft, ts)) = self.beam_softness {
-            if now.duration_since(ts) > OPTIMISTIC_GRACE || (f.beam_softness - soft).abs() < 1e-2
-            {
+            if now.duration_since(ts) > OPTIMISTIC_GRACE || (f.beam_softness - soft).abs() < 1e-2 {
                 self.beam_softness = None;
             } else {
                 f.beam_softness = soft;
@@ -235,7 +232,7 @@ impl PendingFixtureOverlay {
             if now.duration_since(ts) > OPTIMISTIC_GRACE || f.accessories == *accs {
                 self.accessories = None;
             } else {
-                f.accessories = accs.clone();
+                f.accessories.clone_from(accs);
             }
         }
         if let Some((pl, ts)) = self.placed {
@@ -305,7 +302,10 @@ impl SharedState {
     }
 
     pub fn last_command_error(&self) -> Option<String> {
-        self.0.read().ok().and_then(|s| s.last_command_error.clone())
+        self.0
+            .read()
+            .ok()
+            .and_then(|s| s.last_command_error.clone())
     }
 
     pub fn set_pending_select_id(&self, id: Option<String>) {
@@ -315,7 +315,10 @@ impl SharedState {
     }
 
     pub fn take_pending_select_id(&self) -> Option<String> {
-        self.0.write().ok().and_then(|mut s| s.pending_select_id.take())
+        self.0
+            .write()
+            .ok()
+            .and_then(|mut s| s.pending_select_id.take())
     }
 
     pub fn set_patch(&self, mut patch: Patch) {
@@ -373,7 +376,10 @@ impl SharedState {
             let now = Instant::now();
             let mut next = (*s.patch).clone();
             if let Some(f) = next.fixtures.iter_mut().find(|f| f.id == fixture_id) {
-                let ov = s.optimistic_edits.entry(fixture_id.to_string()).or_default();
+                let ov = s
+                    .optimistic_edits
+                    .entry(fixture_id.to_string())
+                    .or_default();
                 if let Some(pos) = edit.position {
                     f.position = viz_core::Vec3::new(pos[0], pos[1], pos[2]);
                     ov.position = Some((pos, now));
@@ -421,15 +427,15 @@ impl SharedState {
                     if gel.is_empty() {
                         f.gel_color.clear();
                     }
-                    f.gel = gel.clone();
+                    f.gel.clone_from(&gel);
                     ov.gel = Some((gel, now));
                 }
                 if let Some(notes) = edit.notes {
-                    f.notes = notes.clone();
+                    f.notes.clone_from(&notes);
                     ov.notes = Some((notes, now));
                 }
                 if let Some(sg) = edit.static_gobo {
-                    f.static_gobo = sg.clone();
+                    f.static_gobo.clone_from(&sg);
                     ov.static_gobo = Some((sg, now));
                 }
                 if let Some(rot) = edit.static_gobo_rotation {
@@ -445,7 +451,7 @@ impl SharedState {
                     ov.beam_softness = Some((soft, now));
                 }
                 if let Some(accs) = edit.accessories {
-                    f.accessories = accs.clone();
+                    f.accessories.clone_from(&accs);
                     ov.accessories = Some((accs, now));
                 }
                 s.patch = Arc::new(next);
@@ -608,7 +614,11 @@ impl SharedState {
     pub fn apply_focus_point_local(&self, updated: viz_core::FocusPoint) {
         if let Ok(mut s) = self.0.write() {
             let mut next = (*s.patch).clone();
-            if let Some(fp) = next.focus_points.iter_mut().find(|fp| fp.uid == updated.uid) {
+            if let Some(fp) = next
+                .focus_points
+                .iter_mut()
+                .find(|fp| fp.uid == updated.uid)
+            {
                 let new_pos = viz_core::Vec3::new(updated.x, updated.y, updated.z);
                 let uid = updated.uid.clone();
                 *fp = updated;
@@ -683,13 +693,7 @@ impl SharedState {
 
     /// Optimistically update an explicit lighting pipe (and optionally rigged fixtures)
     /// in the local cached `Patch` so 2D/3D UI never snaps back while waiting for ZMQ.
-    pub fn apply_pipe_local(
-        &self,
-        uid: &str,
-        p0: [f32; 3],
-        p1: [f32; 3],
-        move_fixtures: bool,
-    ) {
+    pub fn apply_pipe_local(&self, uid: &str, p0: [f32; 3], p1: [f32; 3], move_fixtures: bool) {
         if let Ok(mut s) = self.0.write() {
             let mut next = (*s.patch).clone();
             let Some(pipe) = next.pipes.iter_mut().find(|p| p.uid == uid) else {
@@ -720,7 +724,8 @@ impl SharedState {
             };
             if move_fixtures && (dx.abs() > 1e-5 || dy.abs() > 1e-5 || dz.abs() > 1e-5) {
                 for f in &mut next.fixtures {
-                    let (_, cz, dist_xy, _) = old_pipe.project_point_2d([f.position.x, f.position.y]);
+                    let (_, cz, dist_xy, _) =
+                        old_pipe.project_point_2d([f.position.x, f.position.y]);
                     if dist_xy <= 0.40 && (f.position.z - cz).abs() <= 0.45 {
                         f.position.x += dx;
                         f.position.y += dy;
@@ -767,10 +772,7 @@ impl SharedState {
     }
 
     pub fn scenery(&self) -> Arc<Vec<SceneryMesh>> {
-        self.0
-            .read()
-            .map(|s| s.scenery.clone())
-            .unwrap_or_default()
+        self.0.read().map(|s| s.scenery.clone()).unwrap_or_default()
     }
 
     pub fn scene_assets(&self) -> Arc<HashMap<String, viz_core::SceneAsset>> {
@@ -803,8 +805,7 @@ impl SharedState {
     pub fn has_gobo_image(&self, gobo_id: &str) -> bool {
         self.0
             .read()
-            .map(|s| s.gobo_images.contains_key(gobo_id))
-            .unwrap_or(false)
+            .is_ok_and(|s| s.gobo_images.contains_key(gobo_id))
     }
 
     pub fn insert_gobo_image(&self, gobo_id: String, bytes: Vec<u8>) {
@@ -824,18 +825,11 @@ impl SharedState {
             .unwrap_or_default()
     }
 
-    pub fn has_or_failed_fixture_model(
-        &self,
-        gdtf_id: &str,
-        quality: FixtureModelQuality,
-    ) -> bool {
-        self.0
-            .read()
-            .map(|s| {
-                let key = (gdtf_id.to_string(), quality);
-                s.fixture_models.contains_key(&key) || s.unavailable_models.contains(&key)
-            })
-            .unwrap_or(false)
+    pub fn has_or_failed_fixture_model(&self, gdtf_id: &str, quality: FixtureModelQuality) -> bool {
+        self.0.read().is_ok_and(|s| {
+            let key = (gdtf_id.to_string(), quality);
+            s.fixture_models.contains_key(&key) || s.unavailable_models.contains(&key)
+        })
     }
 
     pub fn insert_fixture_model(
@@ -853,11 +847,7 @@ impl SharedState {
         }
     }
 
-    pub fn mark_fixture_model_unavailable(
-        &self,
-        gdtf_id: String,
-        quality: FixtureModelQuality,
-    ) {
+    pub fn mark_fixture_model_unavailable(&self, gdtf_id: String, quality: FixtureModelQuality) {
         if let Ok(mut s) = self.0.write() {
             s.unavailable_models.insert((gdtf_id, quality));
         }
@@ -870,10 +860,7 @@ impl SharedState {
     }
 
     pub fn model_quality(&self) -> FixtureModelQuality {
-        self.0
-            .read()
-            .map(|s| s.model_quality)
-            .unwrap_or_default()
+        self.0.read().map(|s| s.model_quality).unwrap_or_default()
     }
 
     pub fn set_model_quality(&self, quality: FixtureModelQuality) {
@@ -914,7 +901,10 @@ impl SharedState {
                     fixture_type: FixtureType::MovingHead,
                     gdtf: None,
                     mode: None,
-                    address: Some(DmxAddress { universe: 1, channel: 1 }),
+                    address: Some(DmxAddress {
+                        universe: 1,
+                        channel: 1,
+                    }),
                     footprint: Some(6),
                     position: Vec3::new(-3.5, 2.0, 5.0),
                     focus_point: Vec3::new(-1.0, 0.0, 0.0),
@@ -928,27 +918,97 @@ impl SharedState {
                     beam_rotation: 0.0,
                     shutters: Default::default(),
                     channels: vec![
-                        DmxChannel { channel_type: "intensity".into(), universe: 1, address: 1, ..Default::default() },
-                        DmxChannel { channel_type: "red".into(), universe: 1, address: 2, ..Default::default() },
-                        DmxChannel { channel_type: "green".into(), universe: 1, address: 3, ..Default::default() },
-                        DmxChannel { channel_type: "blue".into(), universe: 1, address: 4, ..Default::default() },
-                        DmxChannel { channel_type: "pan".into(), universe: 1, address: 5, physical_min: Some(-90.0), physical_max: Some(90.0), ..Default::default() },
-                        DmxChannel { channel_type: "tilt".into(), universe: 1, address: 6, physical_min: Some(0.0), physical_max: Some(75.0), ..Default::default() },
+                        DmxChannel {
+                            channel_type: "intensity".into(),
+                            universe: 1,
+                            address: 1,
+                            ..Default::default()
+                        },
+                        DmxChannel {
+                            channel_type: "red".into(),
+                            universe: 1,
+                            address: 2,
+                            ..Default::default()
+                        },
+                        DmxChannel {
+                            channel_type: "green".into(),
+                            universe: 1,
+                            address: 3,
+                            ..Default::default()
+                        },
+                        DmxChannel {
+                            channel_type: "blue".into(),
+                            universe: 1,
+                            address: 4,
+                            ..Default::default()
+                        },
+                        DmxChannel {
+                            channel_type: "pan".into(),
+                            universe: 1,
+                            address: 5,
+                            physical_min: Some(-90.0),
+                            physical_max: Some(90.0),
+                            ..Default::default()
+                        },
+                        DmxChannel {
+                            channel_type: "tilt".into(),
+                            universe: 1,
+                            address: 6,
+                            physical_min: Some(0.0),
+                            physical_max: Some(75.0),
+                            ..Default::default()
+                        },
                         DmxChannel {
                             channel_type: "gobo_wheel".into(),
                             label: "Gobo_Select".into(),
                             universe: 1,
                             address: 18,
                             ranges: vec![
-                                viz_core::ChannelRange { label: "Stars".into(), min: 0, max: 63, gobo_id: "builtin:stars".into(), ..Default::default() },
-                                viz_core::ChannelRange { label: "Radial".into(), min: 64, max: 127, gobo_id: "builtin:radial".into(), ..Default::default() },
-                                viz_core::ChannelRange { label: "Grid".into(), min: 128, max: 191, gobo_id: "builtin:grid".into(), ..Default::default() },
-                                viz_core::ChannelRange { label: "Breakup".into(), min: 192, max: 255, gobo_id: "builtin:breakup".into(), ..Default::default() },
+                                viz_core::ChannelRange {
+                                    label: "Stars".into(),
+                                    min: 0,
+                                    max: 63,
+                                    gobo_id: "builtin:stars".into(),
+                                    ..Default::default()
+                                },
+                                viz_core::ChannelRange {
+                                    label: "Radial".into(),
+                                    min: 64,
+                                    max: 127,
+                                    gobo_id: "builtin:radial".into(),
+                                    ..Default::default()
+                                },
+                                viz_core::ChannelRange {
+                                    label: "Grid".into(),
+                                    min: 128,
+                                    max: 191,
+                                    gobo_id: "builtin:grid".into(),
+                                    ..Default::default()
+                                },
+                                viz_core::ChannelRange {
+                                    label: "Breakup".into(),
+                                    min: 192,
+                                    max: 255,
+                                    gobo_id: "builtin:breakup".into(),
+                                    ..Default::default()
+                                },
                             ],
                             ..Default::default()
                         },
-                        DmxChannel { channel_type: "generic".into(), label: "gobo_index/speed".into(), universe: 1, address: 19, ..Default::default() },
-                        DmxChannel { channel_type: "frost".into(), label: "Frost".into(), universe: 1, address: 20, ..Default::default() },
+                        DmxChannel {
+                            channel_type: "generic".into(),
+                            label: "gobo_index/speed".into(),
+                            universe: 1,
+                            address: 19,
+                            ..Default::default()
+                        },
+                        DmxChannel {
+                            channel_type: "frost".into(),
+                            label: "Frost".into(),
+                            universe: 1,
+                            address: 20,
+                            ..Default::default()
+                        },
                     ],
                     static_gobo: String::new(),
                     static_gobo_rotation: 0.0,
@@ -971,7 +1031,10 @@ impl SharedState {
                     fixture_type: FixtureType::MovingHead,
                     gdtf: None,
                     mode: None,
-                    address: Some(DmxAddress { universe: 1, channel: 7 }),
+                    address: Some(DmxAddress {
+                        universe: 1,
+                        channel: 7,
+                    }),
                     footprint: Some(6),
                     position: Vec3::new(3.5, 2.0, 5.0),
                     focus_point: Vec3::new(1.0, 0.0, 0.0),
@@ -992,12 +1055,46 @@ impl SharedState {
                     gel: String::new(),
                     gel_color: String::new(),
                     channels: vec![
-                        DmxChannel { channel_type: "intensity".into(), universe: 1, address: 7, ..Default::default() },
-                        DmxChannel { channel_type: "red".into(), universe: 1, address: 8, ..Default::default() },
-                        DmxChannel { channel_type: "green".into(), universe: 1, address: 9, ..Default::default() },
-                        DmxChannel { channel_type: "blue".into(), universe: 1, address: 10, ..Default::default() },
-                        DmxChannel { channel_type: "pan".into(), universe: 1, address: 11, physical_min: Some(-90.0), physical_max: Some(90.0), ..Default::default() },
-                        DmxChannel { channel_type: "tilt".into(), universe: 1, address: 12, physical_min: Some(0.0), physical_max: Some(75.0), ..Default::default() },
+                        DmxChannel {
+                            channel_type: "intensity".into(),
+                            universe: 1,
+                            address: 7,
+                            ..Default::default()
+                        },
+                        DmxChannel {
+                            channel_type: "red".into(),
+                            universe: 1,
+                            address: 8,
+                            ..Default::default()
+                        },
+                        DmxChannel {
+                            channel_type: "green".into(),
+                            universe: 1,
+                            address: 9,
+                            ..Default::default()
+                        },
+                        DmxChannel {
+                            channel_type: "blue".into(),
+                            universe: 1,
+                            address: 10,
+                            ..Default::default()
+                        },
+                        DmxChannel {
+                            channel_type: "pan".into(),
+                            universe: 1,
+                            address: 11,
+                            physical_min: Some(-90.0),
+                            physical_max: Some(90.0),
+                            ..Default::default()
+                        },
+                        DmxChannel {
+                            channel_type: "tilt".into(),
+                            universe: 1,
+                            address: 12,
+                            physical_min: Some(0.0),
+                            physical_max: Some(75.0),
+                            ..Default::default()
+                        },
                     ],
                     virtual_patch: false,
                     placed: true,
@@ -1013,7 +1110,10 @@ impl SharedState {
                     fixture_type: FixtureType::LedPar,
                     gdtf: None,
                     mode: None,
-                    address: Some(DmxAddress { universe: 1, channel: 13 }),
+                    address: Some(DmxAddress {
+                        universe: 1,
+                        channel: 13,
+                    }),
                     footprint: Some(4),
                     position: Vec3::new(0.0, -4.0, 4.5),
                     focus_point: Vec3::new(0.0, 0.0, 0.0),
@@ -1034,10 +1134,30 @@ impl SharedState {
                     gel: String::new(),
                     gel_color: String::new(),
                     channels: vec![
-                        DmxChannel { channel_type: "intensity".into(), universe: 1, address: 13, ..Default::default() },
-                        DmxChannel { channel_type: "red".into(), universe: 1, address: 14, ..Default::default() },
-                        DmxChannel { channel_type: "green".into(), universe: 1, address: 15, ..Default::default() },
-                        DmxChannel { channel_type: "blue".into(), universe: 1, address: 16, ..Default::default() },
+                        DmxChannel {
+                            channel_type: "intensity".into(),
+                            universe: 1,
+                            address: 13,
+                            ..Default::default()
+                        },
+                        DmxChannel {
+                            channel_type: "red".into(),
+                            universe: 1,
+                            address: 14,
+                            ..Default::default()
+                        },
+                        DmxChannel {
+                            channel_type: "green".into(),
+                            universe: 1,
+                            address: 15,
+                            ..Default::default()
+                        },
+                        DmxChannel {
+                            channel_type: "blue".into(),
+                            universe: 1,
+                            address: 16,
+                            ..Default::default()
+                        },
                     ],
                     virtual_patch: false,
                     placed: true,
@@ -1053,7 +1173,10 @@ impl SharedState {
                     fixture_type: FixtureType::Dimmer,
                     gdtf: None,
                     mode: None,
-                    address: Some(DmxAddress { universe: 1, channel: 17 }),
+                    address: Some(DmxAddress {
+                        universe: 1,
+                        channel: 17,
+                    }),
                     footprint: Some(1),
                     position: Vec3::new(-2.5, 0.0, 5.5),
                     focus_point: Vec3::new(-2.5, 0.0, 0.0),
@@ -1073,7 +1196,12 @@ impl SharedState {
                     accessories: Vec::new(),
                     gel: String::new(),
                     gel_color: String::new(),
-                    channels: vec![DmxChannel { channel_type: "intensity".into(), universe: 1, address: 17, ..Default::default() }],
+                    channels: vec![DmxChannel {
+                        channel_type: "intensity".into(),
+                        universe: 1,
+                        address: 17,
+                        ..Default::default()
+                    }],
                     virtual_patch: false,
                     placed: true,
                     layer: String::new(),
@@ -1144,11 +1272,10 @@ impl DmxSource for SharedState {
     }
 
     fn patch_version(&self) -> u64 {
-        self.0.read().map(|s| s.patch.version).unwrap_or(0)
+        self.0.read().map_or(0, |s| s.patch.version)
     }
 
     fn status(&self) -> SourceStatus {
         self.0.read().map(|s| s.status).unwrap_or_default()
     }
 }
-

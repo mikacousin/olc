@@ -32,7 +32,9 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
         if !f.placed {
             continue;
         }
-        let uv = opts.projection.project([f.position.x, f.position.y, f.position.z]);
+        let uv = opts
+            .projection
+            .project([f.position.x, f.position.y, f.position.z]);
         min_u = min_u.min(uv[0] - 0.8);
         max_u = max_u.max(uv[0] + 0.8);
         min_v = min_v.min(uv[1] - 0.8);
@@ -41,7 +43,9 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
 
     let scene_w = (max_u - min_u).max(2.0);
     let scene_h = (max_v - min_v).max(2.0);
-    let scale = opts.scale.resolve(scene_w + 1.5, scene_h + 1.5, draw_w, draw_h);
+    let scale = opts
+        .scale
+        .resolve(scene_w + 1.5, scene_h + 1.5, draw_w, draw_h);
     let mm_per_m = 1000.0 / scale as f32;
     let center_u = (min_u + max_u) * 0.5;
     let center_v = (min_v + max_v) * 0.5;
@@ -61,15 +65,13 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
             .iter()
             .find(|l| l.id == id)
             .or_else(|| eff_layers.iter().find(|l| l.id == viz_core::LAYER_LIGHTING))
-            .map(|l| l.printable && l.visibility != viz_core::LayerVisibility::Hidden)
-            .unwrap_or(true)
+            .is_none_or(|l| l.printable && l.visibility != viz_core::LayerVisibility::Hidden)
     };
     let layer_order_of = |id: &str| -> i32 {
         eff_layers
             .iter()
             .find(|l| l.id == id)
-            .map(|l| l.order)
-            .unwrap_or(40)
+            .map_or(40, |l| l.order)
     };
     let mut printable_fixtures: Vec<&Fixture> = patch
         .fixtures
@@ -109,7 +111,11 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
             let u = u_orig + iu as f32 * spacing;
             let (x, y_top) = to_mm([u, max_v]);
             let (_, y_bot) = to_mm([u, min_v]);
-            let (stroke, sw) = if iu == 0 { ("#37914b", 0.35) } else { ("#dcdee2", 0.2) };
+            let (stroke, sw) = if iu == 0 {
+                ("#37914b", 0.35)
+            } else {
+                ("#dcdee2", 0.2)
+            };
             canvas.line(x, y_top, x, y_bot, stroke, sw, false);
         }
         let v0 = ((min_v - v_orig) / spacing).floor() as i32;
@@ -118,7 +124,11 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
             let v = v_orig + iv as f32 * spacing;
             let (x_l, y) = to_mm([min_u, v]);
             let (x_r, _) = to_mm([max_u, v]);
-            let (stroke, sw) = if iv == 0 { ("#be4141", 0.35) } else { ("#dcdee2", 0.2) };
+            let (stroke, sw) = if iv == 0 {
+                ("#be4141", 0.35)
+            } else {
+                ("#dcdee2", 0.2)
+            };
             canvas.line(x_l, y, x_r, y, stroke, sw, false);
         }
     }
@@ -245,7 +255,11 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
                 .iter()
                 .map(|&p| to_mm(p))
                 .collect();
-                let fill_hex = if obj.primitive == "wall" { "#cbd5e1" } else { "#f1f5f9" };
+                let fill_hex = if obj.primitive == "wall" {
+                    "#cbd5e1"
+                } else {
+                    "#f1f5f9"
+                };
                 canvas.polygon(&pts_mm, Some(fill_hex), Some(("#334155", 0.35)), false);
                 match obj.primitive.as_str() {
                     "stage_deck" => {
@@ -262,12 +276,36 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
                             .collect();
                             canvas.polygon(&in_mm, None, Some(("#64748b", 0.2)), false);
                         }
-                        canvas.line(pts_mm[0].0, pts_mm[0].1, pts_mm[2].0, pts_mm[2].1, "#94a3b8", 0.18, false);
-                        canvas.line(pts_mm[1].0, pts_mm[1].1, pts_mm[3].0, pts_mm[3].1, "#94a3b8", 0.18, false);
+                        canvas.line(
+                            pts_mm[0].0,
+                            pts_mm[0].1,
+                            pts_mm[2].0,
+                            pts_mm[2].1,
+                            "#94a3b8",
+                            0.18,
+                            false,
+                        );
+                        canvas.line(
+                            pts_mm[1].0,
+                            pts_mm[1].1,
+                            pts_mm[3].0,
+                            pts_mm[3].1,
+                            "#94a3b8",
+                            0.18,
+                            false,
+                        );
                         let flags = obj.railings.to_ascii_uppercase();
                         for (ch, ia, ib) in [('S', 0, 1), ('E', 1, 2), ('N', 2, 3), ('W', 3, 0)] {
                             if flags.contains(ch) {
-                                canvas.line(pts_mm[ia].0, pts_mm[ia].1, pts_mm[ib].0, pts_mm[ib].1, "#0f172a", 0.65, false);
+                                canvas.line(
+                                    pts_mm[ia].0,
+                                    pts_mm[ia].1,
+                                    pts_mm[ib].0,
+                                    pts_mm[ib].1,
+                                    "#0f172a",
+                                    0.65,
+                                    false,
+                                );
                             }
                         }
                         let (cx, cy) = to_mm([obj.position[0], obj.position[1]]);
@@ -318,7 +356,11 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
                     }
                     _ => {
                         if matches!(obj.primitive.as_str(), "led_wall" | "video_screen") {
-                            let tag = if obj.primitive == "led_wall" { "LED" } else { "SCR" };
+                            let tag = if obj.primitive == "led_wall" {
+                                "LED"
+                            } else {
+                                "SCR"
+                            };
                             let (cx, cy) = to_mm([obj.position[0], obj.position[1]]);
                             canvas.text(
                                 cx,
@@ -364,14 +406,27 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
                     }
                 }
             } else {
-                let p0 = to_mm(opts.projection.project([obj.position[0] - hx, obj.position[1] - hy, obj.position[2]]));
-                let p1 = to_mm(opts.projection.project([obj.position[0] + hx, obj.position[1] + hy, obj.position[2] + h]));
+                let p0 = to_mm(opts.projection.project([
+                    obj.position[0] - hx,
+                    obj.position[1] - hy,
+                    obj.position[2],
+                ]));
+                let p1 = to_mm(opts.projection.project([
+                    obj.position[0] + hx,
+                    obj.position[1] + hy,
+                    obj.position[2] + h,
+                ]));
                 let x_min = p0.0.min(p1.0);
                 let x_max = p0.0.max(p1.0);
                 let y_min = p0.1.min(p1.1);
                 let y_max = p0.1.max(p1.1);
                 canvas.polygon(
-                    &[(x_min, y_min), (x_max, y_min), (x_max, y_max), (x_min, y_max)],
+                    &[
+                        (x_min, y_min),
+                        (x_max, y_min),
+                        (x_max, y_max),
+                        (x_min, y_max),
+                    ],
                     Some("#f1f5f9"),
                     Some(("#334155", 0.35)),
                     false,
@@ -441,8 +496,24 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
             fp.color.as_str()
         };
         canvas.circle(cx, cy, r_mm, None, Some((fp_col, 0.35)), false);
-        canvas.line(cx - r_mm * 1.3, cy, cx + r_mm * 1.3, cy, fp_col, 0.30, false);
-        canvas.line(cx, cy - r_mm * 1.3, cx, cy + r_mm * 1.3, fp_col, 0.30, false);
+        canvas.line(
+            cx - r_mm * 1.3,
+            cy,
+            cx + r_mm * 1.3,
+            cy,
+            fp_col,
+            0.30,
+            false,
+        );
+        canvas.line(
+            cx,
+            cy - r_mm * 1.3,
+            cx,
+            cy + r_mm * 1.3,
+            fp_col,
+            0.30,
+            false,
+        );
         if !fp.name.is_empty() {
             let lbl = if opts.projection == PlanProjection::Top {
                 fp.name.clone()
@@ -524,13 +595,48 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
                             })
                             .collect();
                         for i in 0..pts.len().saturating_sub(1) {
-                            canvas.line(inner[i].0, inner[i].1, inner[i + 1].0, inner[i + 1].1, stroke_col, 0.42, false);
-                            canvas.line(outer[i].0, outer[i].1, outer[i + 1].0, outer[i + 1].1, stroke_col, 0.42, false);
-                            canvas.line(inner[i].0, inner[i].1, outer[i].0, outer[i].1, stroke_col, 0.22, false);
+                            canvas.line(
+                                inner[i].0,
+                                inner[i].1,
+                                inner[i + 1].0,
+                                inner[i + 1].1,
+                                stroke_col,
+                                0.42,
+                                false,
+                            );
+                            canvas.line(
+                                outer[i].0,
+                                outer[i].1,
+                                outer[i + 1].0,
+                                outer[i + 1].1,
+                                stroke_col,
+                                0.42,
+                                false,
+                            );
+                            canvas.line(
+                                inner[i].0, inner[i].1, outer[i].0, outer[i].1, stroke_col, 0.22,
+                                false,
+                            );
                             if i % 2 == 0 {
-                                canvas.line(inner[i].0, inner[i].1, outer[i + 1].0, outer[i + 1].1, stroke_col, 0.22, false);
+                                canvas.line(
+                                    inner[i].0,
+                                    inner[i].1,
+                                    outer[i + 1].0,
+                                    outer[i + 1].1,
+                                    stroke_col,
+                                    0.22,
+                                    false,
+                                );
                             } else {
-                                canvas.line(outer[i].0, outer[i].1, inner[i + 1].0, inner[i + 1].1, stroke_col, 0.22, false);
+                                canvas.line(
+                                    outer[i].0,
+                                    outer[i].1,
+                                    inner[i + 1].0,
+                                    inner[i + 1].1,
+                                    stroke_col,
+                                    0.22,
+                                    false,
+                                );
                             }
                         }
                         if let (Some(il), Some(ol)) = (inner.last(), outer.last()) {
@@ -553,8 +659,24 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
                             if l > 0.05 {
                                 let nx = -dy / l * off;
                                 let ny = dx / l * off;
-                                canvas.line(pair[0].0 + nx, pair[0].1 + ny, pair[1].0 + nx, pair[1].1 + ny, stroke_col, 0.4, false);
-                                canvas.line(pair[0].0 - nx, pair[0].1 - ny, pair[1].0 - nx, pair[1].1 - ny, stroke_col, 0.4, false);
+                                canvas.line(
+                                    pair[0].0 + nx,
+                                    pair[0].1 + ny,
+                                    pair[1].0 + nx,
+                                    pair[1].1 + ny,
+                                    stroke_col,
+                                    0.4,
+                                    false,
+                                );
+                                canvas.line(
+                                    pair[0].0 - nx,
+                                    pair[0].1 - ny,
+                                    pair[1].0 - nx,
+                                    pair[1].1 - ny,
+                                    stroke_col,
+                                    0.4,
+                                    false,
+                                );
                             }
                         }
                     }
@@ -576,7 +698,15 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
                             ep.arc_sweep_deg.abs(),
                             ep.z
                         );
-                        canvas.text(lx + 1.5, ly + 0.8, &lbl, FontKind::Mono, 2.3, TextAlign::Start, "#5a5f69");
+                        canvas.text(
+                            lx + 1.5,
+                            ly + 0.8,
+                            &lbl,
+                            FontKind::Mono,
+                            2.3,
+                            TextAlign::Start,
+                            "#5a5f69",
+                        );
                     }
                 }
                 viz_core::PipeKind::Ladder | viz_core::PipeKind::Boom => {
@@ -587,7 +717,15 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
                     if opts.projection == PlanProjection::Top {
                         let (px, py) = to_mm([ep.x_min, ep.y]);
                         canvas.circle(px, py, 1.1, None, Some((stroke_col, 0.45)), false);
-                        canvas.line(px - half_w_mm, py, px + half_w_mm, py, stroke_col, 0.4, false);
+                        canvas.line(
+                            px - half_w_mm,
+                            py,
+                            px + half_w_mm,
+                            py,
+                            stroke_col,
+                            0.4,
+                            false,
+                        );
                         if is_boom {
                             canvas.polygon(
                                 &[
@@ -606,7 +744,15 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
                         } else {
                             format!("{} · H={:.1}m", ep.name, ep.ladder_height)
                         };
-                        canvas.text(px + half_w_mm + 1.2, py + 0.8, &lbl, FontKind::Mono, 2.3, TextAlign::Start, "#5a5f69");
+                        canvas.text(
+                            px + half_w_mm + 1.2,
+                            py + 0.8,
+                            &lbl,
+                            FontKind::Mono,
+                            2.3,
+                            TextAlign::Start,
+                            "#5a5f69",
+                        );
                     } else {
                         let h = ep.ladder_height.clamp(0.3, 12.0);
                         let (z_bot, z_top) = if is_boom {
@@ -618,21 +764,61 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
                         let (tx, ty) = to_mm(opts.projection.project([ep.x_min, ep.y, z_top]));
                         if is_boom {
                             canvas.line(bx, by, tx, ty, stroke_col, 0.65, false);
-                            canvas.line(bx - half_w_mm, by, bx + half_w_mm, by, stroke_col, 0.55, false);
+                            canvas.line(
+                                bx - half_w_mm,
+                                by,
+                                bx + half_w_mm,
+                                by,
+                                stroke_col,
+                                0.55,
+                                false,
+                            );
                         } else {
-                            canvas.line(bx - half_w_mm, by, tx - half_w_mm, ty, stroke_col, 0.45, false);
-                            canvas.line(bx + half_w_mm, by, tx + half_w_mm, ty, stroke_col, 0.45, false);
+                            canvas.line(
+                                bx - half_w_mm,
+                                by,
+                                tx - half_w_mm,
+                                ty,
+                                stroke_col,
+                                0.45,
+                                false,
+                            );
+                            canvas.line(
+                                bx + half_w_mm,
+                                by,
+                                tx + half_w_mm,
+                                ty,
+                                stroke_col,
+                                0.45,
+                                false,
+                            );
                         }
                         for rz in &rung_zs {
                             let (rx, ry) = to_mm(opts.projection.project([ep.x_min, ep.y, *rz]));
-                            canvas.line(rx - half_w_mm, ry, rx + half_w_mm, ry, stroke_col, 0.35, false);
+                            canvas.line(
+                                rx - half_w_mm,
+                                ry,
+                                rx + half_w_mm,
+                                ry,
+                                stroke_col,
+                                0.35,
+                                false,
+                            );
                         }
                         let lbl = if ep.name.is_empty() {
                             format!("{} H={:.1}m", ep.kind.short_badge(), h)
                         } else {
                             format!("{} · H={:.1}m", ep.name, h)
                         };
-                        canvas.text(tx + half_w_mm + 1.2, ty + 0.8, &lbl, FontKind::Mono, 2.3, TextAlign::Start, "#5a5f69");
+                        canvas.text(
+                            tx + half_w_mm + 1.2,
+                            ty + 0.8,
+                            &lbl,
+                            FontKind::Mono,
+                            2.3,
+                            TextAlign::Start,
+                            "#5a5f69",
+                        );
                     }
                 }
                 viz_core::PipeKind::TrussBox
@@ -675,7 +861,8 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
                             + (p1[1] - p0[1]).powi(2)
                             + (p1[2] - p0[2]).powi(2))
                         .sqrt();
-                        let bays = ((world_len / ep.bay_length.max(0.15)).round() as usize).clamp(2, 60);
+                        let bays =
+                            ((world_len / ep.bay_length.max(0.15)).round() as usize).clamp(2, 60);
                         for i in 0..bays {
                             let t0 = i as f32 / bays as f32;
                             let t1 = (i + 1) as f32 / bays as f32;
@@ -683,11 +870,35 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
                             let ay = y0 + dy * t0;
                             let bx = x0 + dx * t1;
                             let by = y0 + dy * t1;
-                            canvas.line(ax + nx, ay + ny, ax - nx, ay - ny, stroke_col, 0.22, false);
+                            canvas.line(
+                                ax + nx,
+                                ay + ny,
+                                ax - nx,
+                                ay - ny,
+                                stroke_col,
+                                0.22,
+                                false,
+                            );
                             if i % 2 == 0 {
-                                canvas.line(ax + nx, ay + ny, bx - nx, by - ny, stroke_col, 0.22, false);
+                                canvas.line(
+                                    ax + nx,
+                                    ay + ny,
+                                    bx - nx,
+                                    by - ny,
+                                    stroke_col,
+                                    0.22,
+                                    false,
+                                );
                             } else {
-                                canvas.line(ax - nx, ay - ny, bx + nx, by + ny, stroke_col, 0.22, false);
+                                canvas.line(
+                                    ax - nx,
+                                    ay - ny,
+                                    bx + nx,
+                                    by + ny,
+                                    stroke_col,
+                                    0.22,
+                                    false,
+                                );
                             }
                         }
                         canvas.line(x1 + nx, y1 + ny, x1 - nx, y1 - ny, stroke_col, 0.22, false);
@@ -696,7 +907,15 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
                         } else {
                             format!("{} · Z={:.1}m", ep.name, ep.z)
                         };
-                        canvas.text(x1 + 1.5, y1 + 0.8, &lbl, FontKind::Mono, 2.4, TextAlign::Start, "#5a5f69");
+                        canvas.text(
+                            x1 + 1.5,
+                            y1 + 0.8,
+                            &lbl,
+                            FontKind::Mono,
+                            2.4,
+                            TextAlign::Start,
+                            "#5a5f69",
+                        );
                     }
                 }
                 viz_core::PipeKind::Pipe => {
@@ -777,12 +996,15 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
     if opts.show_focus_lines && layer_is_printable(viz_core::LAYER_ANNOTATIONS) {
         for f in &printable_fixtures {
             let (x0, y0) =
-                to_mm(opts.projection.project([f.position.x, f.position.y, f.position.z]));
-            let (x1, y1) = to_mm(opts.projection.project([
-                f.focus_point.x,
-                f.focus_point.y,
-                f.focus_point.z,
-            ]));
+                to_mm(
+                    opts.projection
+                        .project([f.position.x, f.position.y, f.position.z]),
+                );
+            let (x1, y1) =
+                to_mm(
+                    opts.projection
+                        .project([f.focus_point.x, f.focus_point.y, f.focus_point.z]),
+                );
             if (x1 - x0).hypot(y1 - y0) > 1.5 {
                 canvas.line(x0, y0, x1, y1, "#c87814", 0.25, true);
             }
@@ -794,15 +1016,16 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
     let footprints: HashMap<&str, ModelFootprint2D> = opts
         .gdtf_models
         .iter()
-        .filter_map(|(k, m)| {
-            compute_model_footprint(m, opts.projection).map(|fp| (k.as_str(), fp))
-        })
+        .filter_map(|(k, m)| compute_model_footprint(m, opts.projection).map(|fp| (k.as_str(), fp)))
         .collect();
 
     let sym_r = (0.24 * mm_per_m).clamp(2.2, 6.0);
     canvas.begin_layer("layer-fixtures");
     for f in &printable_fixtures {
-        let (cx, cy) = to_mm(opts.projection.project([f.position.x, f.position.y, f.position.z]));
+        let (cx, cy) = to_mm(
+            opts.projection
+                .project([f.position.x, f.position.y, f.position.z]),
+        );
         let fill = if !f.gel_color.is_empty() && f.gel_color.starts_with('#') {
             f.gel_color.as_str()
         } else {
@@ -847,17 +1070,59 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
                 .gdtf
                 .as_deref()
                 .and_then(|g| footprints.get(g))
-                .map(|fp| (fp.max_extent_m() * mm_per_m).max(sym_r))
-                .unwrap_or_else(|| sym_r * f.physical_scale().0.max(1.0));
+                .map_or_else(
+                    || sym_r * f.physical_scale().0.max(1.0),
+                    |fp| (fp.max_extent_m() * mm_per_m).max(sym_r),
+                );
             canvas.push_local(cx, cy, angle);
             if f.has_accessory("barndoor") {
-                canvas.line(-ext * 0.42, ext * 0.86, -ext * 0.74, ext * 1.24, "#1c1e24", 0.35, false);
-                canvas.line(ext * 0.42, ext * 0.86, ext * 0.74, ext * 1.24, "#1c1e24", 0.35, false);
+                canvas.line(
+                    -ext * 0.42,
+                    ext * 0.86,
+                    -ext * 0.74,
+                    ext * 1.24,
+                    "#1c1e24",
+                    0.35,
+                    false,
+                );
+                canvas.line(
+                    ext * 0.42,
+                    ext * 0.86,
+                    ext * 0.74,
+                    ext * 1.24,
+                    "#1c1e24",
+                    0.35,
+                    false,
+                );
             }
             if f.has_accessory("top_hat") || f.has_accessory("half_hat") {
-                canvas.line(-ext * 0.42, ext * 0.88, -ext * 0.42, ext * 1.18, "#1c1e24", 0.35, false);
-                canvas.line(-ext * 0.42, ext * 1.18, ext * 0.42, ext * 1.18, "#1c1e24", 0.35, false);
-                canvas.line(ext * 0.42, ext * 1.18, ext * 0.42, ext * 0.88, "#1c1e24", 0.35, false);
+                canvas.line(
+                    -ext * 0.42,
+                    ext * 0.88,
+                    -ext * 0.42,
+                    ext * 1.18,
+                    "#1c1e24",
+                    0.35,
+                    false,
+                );
+                canvas.line(
+                    -ext * 0.42,
+                    ext * 1.18,
+                    ext * 0.42,
+                    ext * 1.18,
+                    "#1c1e24",
+                    0.35,
+                    false,
+                );
+                canvas.line(
+                    ext * 0.42,
+                    ext * 1.18,
+                    ext * 0.42,
+                    ext * 0.88,
+                    "#1c1e24",
+                    0.35,
+                    false,
+                );
             }
             canvas.pop_local();
         }
@@ -866,13 +1131,15 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
 
     canvas.begin_layer("layer-labels");
     for f in &printable_fixtures {
-        let (cx, cy) = to_mm(opts.projection.project([f.position.x, f.position.y, f.position.z]));
+        let (cx, cy) = to_mm(
+            opts.projection
+                .project([f.position.x, f.position.y, f.position.z]),
+        );
         let clearance = f
             .gdtf
             .as_deref()
             .and_then(|g| footprints.get(g))
-            .map(|fp| (fp.max_extent_m() * mm_per_m).max(sym_r))
-            .unwrap_or(sym_r);
+            .map_or(sym_r, |fp| (fp.max_extent_m() * mm_per_m).max(sym_r));
         let rad = fixture_angle_deg(f, opts.projection).to_radians();
         let (s, c) = rad.sin_cos();
         // Sheet space (Y-down): +Y local = FRONT (lens), -Y local = REAR (cap)
@@ -893,7 +1160,14 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
                     cy + back.1 * (rear_cursor + badge_r + 0.5),
                 );
                 rear_cursor += badge_r * 2.0 + 1.0;
-                canvas.circle(bx, by, badge_r, Some("#ffffff"), Some(("#1c1e24", 0.25)), false);
+                canvas.circle(
+                    bx,
+                    by,
+                    badge_r,
+                    Some("#ffffff"),
+                    Some(("#1c1e24", 0.25)),
+                    false,
+                );
                 canvas.text(
                     bx,
                     by + 0.75,
@@ -936,9 +1210,7 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
                 }
             }
         }
-        if f.fixture_type == viz_core::FixtureType::MovingHead
-            && f.orientation.roll.abs() > 90.0
-        {
+        if f.fixture_type == viz_core::FixtureType::MovingHead && f.orientation.roll.abs() > 90.0 {
             let (fx, fy) = place_mm((-side.0, -side.1), clearance, 0.8, 1.5, 1.0);
             canvas.text(
                 fx,
@@ -1008,7 +1280,15 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
             Some(("#1c1e24", 0.25)),
         );
     }
-    canvas.text(bx, by - 1.2, "0", FontKind::Mono, 2.4, TextAlign::Start, "#1c1e24");
+    canvas.text(
+        bx,
+        by - 1.2,
+        "0",
+        FontKind::Mono,
+        2.4,
+        TextAlign::Start,
+        "#1c1e24",
+    );
     canvas.text(
         bx + bar_w,
         by - 1.2,
@@ -1032,19 +1312,21 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
         }
         let mut grouped: BTreeMap<(String, u16), SummaryAcc> = BTreeMap::new();
         for f in &printable_fixtures {
-            let label = if !f.name.trim().is_empty() {
-                f.name.trim().to_string()
-            } else {
+            let label = if f.name.trim().is_empty() {
                 format!("{:?}", f.fixture_type)
+            } else {
+                f.name.trim().to_string()
             };
-            let entry = grouped.entry((label, f.footprint.unwrap_or(0))).or_insert(SummaryAcc {
-                shape: f.shape(),
-                fp: f.footprint,
-                gdtf: f.gdtf.clone(),
-                count: 0,
-            });
+            let entry = grouped
+                .entry((label, f.footprint.unwrap_or(0)))
+                .or_insert(SummaryAcc {
+                    shape: f.shape(),
+                    fp: f.footprint,
+                    gdtf: f.gdtf.clone(),
+                    count: 0,
+                });
             if entry.gdtf.is_none() && f.gdtf.is_some() {
-                entry.gdtf = f.gdtf.clone();
+                entry.gdtf.clone_from(&f.gdtf);
             }
             entry.count += 1;
         }
@@ -1301,8 +1583,24 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
         Some("#ffffff"),
         Some(("#1c1e24", 0.55)),
     );
-    canvas.line(tb_x, tb_y + 10.0, tb_x + tb_w, tb_y + 10.0, "#1c1e24", 0.35, false);
-    canvas.line(tb_x, tb_y + 23.0, tb_x + tb_w, tb_y + 23.0, "#1c1e24", 0.30, false);
+    canvas.line(
+        tb_x,
+        tb_y + 10.0,
+        tb_x + tb_w,
+        tb_y + 10.0,
+        "#1c1e24",
+        0.35,
+        false,
+    );
+    canvas.line(
+        tb_x,
+        tb_y + 23.0,
+        tb_x + tb_w,
+        tb_y + 23.0,
+        "#1c1e24",
+        0.30,
+        false,
+    );
 
     let title = if opts.title_block.title.trim().is_empty() {
         "Lighting Plot"
@@ -1362,7 +1660,6 @@ pub(crate) fn draw_plan_sheet<C: VectorCanvas>(
     canvas.end_layer();
     needs_dedicated_gel_page
 }
-
 
 pub(crate) fn draw_dim_segment_export<C: VectorCanvas + ?Sized>(
     canvas: &mut C,
@@ -1440,7 +1737,15 @@ pub(crate) fn draw_annotation_export<C: VectorCanvas + ?Sized, F: Fn([f32; 2]) -
             } else {
                 ann.text.clone()
             };
-            draw_dim_segment_export(canvas, to_mm(p0), to_mm(p1), to_mm(d0), to_mm(d1), &lbl, col);
+            draw_dim_segment_export(
+                canvas,
+                to_mm(p0),
+                to_mm(p1),
+                to_mm(d0),
+                to_mm(d1),
+                &lbl,
+                col,
+            );
         }
         AnnotationKind::DimAligned if ann.points.len() >= 2 => {
             let p0 = ann.points[0];
@@ -1457,7 +1762,15 @@ pub(crate) fn draw_annotation_export<C: VectorCanvas + ?Sized, F: Fn([f32; 2]) -
             } else {
                 ann.text.clone()
             };
-            draw_dim_segment_export(canvas, to_mm(p0), to_mm(p1), to_mm(d0), to_mm(d1), &lbl, col);
+            draw_dim_segment_export(
+                canvas,
+                to_mm(p0),
+                to_mm(p1),
+                to_mm(d0),
+                to_mm(d1),
+                &lbl,
+                col,
+            );
         }
         AnnotationKind::DimChain if ann.points.len() >= 2 => {
             let first = ann.points[0];
@@ -1465,21 +1778,45 @@ pub(crate) fn draw_annotation_export<C: VectorCanvas + ?Sized, F: Fn([f32; 2]) -
             let horiz = (last[0] - first[0]).abs() >= (last[1] - first[1]).abs();
             let ref_coord = if horiz {
                 if ann.offset >= 0.0 {
-                    ann.points.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max) + ann.offset
+                    ann.points
+                        .iter()
+                        .map(|p| p[1])
+                        .fold(f32::NEG_INFINITY, f32::max)
+                        + ann.offset
                 } else {
-                    ann.points.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min) + ann.offset
+                    ann.points
+                        .iter()
+                        .map(|p| p[1])
+                        .fold(f32::INFINITY, f32::min)
+                        + ann.offset
                 }
             } else if ann.offset >= 0.0 {
-                ann.points.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max) + ann.offset
+                ann.points
+                    .iter()
+                    .map(|p| p[0])
+                    .fold(f32::NEG_INFINITY, f32::max)
+                    + ann.offset
             } else {
-                ann.points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min) + ann.offset
+                ann.points
+                    .iter()
+                    .map(|p| p[0])
+                    .fold(f32::INFINITY, f32::min)
+                    + ann.offset
             };
             for seg in ann.points.windows(2) {
                 let (p0, p1) = (seg[0], seg[1]);
                 let (d0, d1, dist) = if horiz {
-                    ([p0[0], ref_coord], [p1[0], ref_coord], (p1[0] - p0[0]).abs())
+                    (
+                        [p0[0], ref_coord],
+                        [p1[0], ref_coord],
+                        (p1[0] - p0[0]).abs(),
+                    )
                 } else {
-                    ([ref_coord, p0[1]], [ref_coord, p1[1]], (p1[1] - p0[1]).abs())
+                    (
+                        [ref_coord, p0[1]],
+                        [ref_coord, p1[1]],
+                        (p1[1] - p0[1]).abs(),
+                    )
                 };
                 draw_dim_segment_export(
                     canvas,
@@ -1548,13 +1885,24 @@ pub(crate) fn draw_annotation_export<C: VectorCanvas + ?Sized, F: Fn([f32; 2]) -
                 canvas.line(p0m.0, p0m.1, p1m.0, p1m.1, col, 0.28, false);
             }
             let mid_a = a1 + sweep * 0.5;
-            let lm = to_mm([v[0] + mid_a.cos() * (r * 1.28), v[1] + mid_a.sin() * (r * 1.28)]);
+            let lm = to_mm([
+                v[0] + mid_a.cos() * (r * 1.28),
+                v[1] + mid_a.sin() * (r * 1.28),
+            ]);
             let lbl = if ann.text.is_empty() {
                 format!("{:.1}°", sweep.abs().to_degrees())
             } else {
                 ann.text.clone()
             };
-            canvas.text(lm.0, lm.1, &lbl, FontKind::Mono, 2.3, TextAlign::Center, col);
+            canvas.text(
+                lm.0,
+                lm.1,
+                &lbl,
+                FontKind::Mono,
+                2.3,
+                TextAlign::Center,
+                col,
+            );
         }
         AnnotationKind::DimRadial if ann.points.len() >= 2 => {
             let c = ann.points[0];
@@ -1578,7 +1926,15 @@ pub(crate) fn draw_annotation_export<C: VectorCanvas + ?Sized, F: Fn([f32; 2]) -
             } else {
                 ann.text.clone()
             };
-            canvas.text(rm.0 + 1.8, rm.1 - 1.2, &lbl, FontKind::Mono, 2.3, TextAlign::Start, col);
+            canvas.text(
+                rm.0 + 1.8,
+                rm.1 - 1.2,
+                &lbl,
+                FontKind::Mono,
+                2.3,
+                TextAlign::Start,
+                col,
+            );
         }
         AnnotationKind::DimElevation if !ann.points.is_empty() => {
             let p = ann.points[0];
@@ -1601,7 +1957,15 @@ pub(crate) fn draw_annotation_export<C: VectorCanvas + ?Sized, F: Fn([f32; 2]) -
             } else {
                 ann.text.clone()
             };
-            canvas.text(pm.0 + r * 1.5, pm.1 - 1.0, &lbl, FontKind::Mono, 2.3, TextAlign::Start, col);
+            canvas.text(
+                pm.0 + r * 1.5,
+                pm.1 - 1.0,
+                &lbl,
+                FontKind::Mono,
+                2.3,
+                TextAlign::Start,
+                col,
+            );
         }
         AnnotationKind::CenterLine | AnnotationKind::PlasterLine if ann.points.len() >= 2 => {
             let p0 = to_mm(ann.points[0]);
@@ -1616,7 +1980,15 @@ pub(crate) fn draw_annotation_export<C: VectorCanvas + ?Sized, F: Fn([f32; 2]) -
             };
             for end in [p0, p1] {
                 canvas.circle(end.0, end.1, 2.5, Some("#ffffff"), Some((col, 0.3)), false);
-                canvas.text(end.0, end.1 + 0.8, tag, FontKind::Sans, 2.2, TextAlign::Center, col);
+                canvas.text(
+                    end.0,
+                    end.1 + 0.8,
+                    tag,
+                    FontKind::Sans,
+                    2.2,
+                    TextAlign::Center,
+                    col,
+                );
             }
         }
         AnnotationKind::RefMarker if ann.points.len() >= 2 => {
@@ -1624,23 +1996,50 @@ pub(crate) fn draw_annotation_export<C: VectorCanvas + ?Sized, F: Fn([f32; 2]) -
             let p1 = to_mm(ann.points[1]);
             canvas.line(p0.0, p0.1, p1.0, p1.1, col, 0.32, false);
             canvas.circle(p0.0, p0.1, 2.8, Some("#ffffff"), Some((col, 0.35)), false);
-            let tag = if ann.text.is_empty() { "A-A" } else { ann.text.as_str() };
-            canvas.text(p0.0, p0.1 + 0.9, tag, FontKind::Sans, 2.3, TextAlign::Center, col);
+            let tag = if ann.text.is_empty() {
+                "A-A"
+            } else {
+                ann.text.as_str()
+            };
+            canvas.text(
+                p0.0,
+                p0.1 + 0.9,
+                tag,
+                FontKind::Sans,
+                2.3,
+                TextAlign::Center,
+                col,
+            );
         }
         AnnotationKind::Callout if ann.points.len() >= 2 => {
             let p0 = to_mm(ann.points[0]);
             let p1 = to_mm(ann.points[1]);
             canvas.line(p0.0, p0.1, p1.0, p1.1, col, 0.25, false);
             canvas.circle(p0.0, p0.1, 0.8, Some(col), None, false);
-            let lbl = if ann.text.is_empty() { "Note" } else { ann.text.as_str() };
-            canvas.text(p1.0 + 1.2, p1.1 - 0.6, lbl, FontKind::Sans, 2.5, TextAlign::Start, col);
+            let lbl = if ann.text.is_empty() {
+                "Note"
+            } else {
+                ann.text.as_str()
+            };
+            canvas.text(
+                p1.0 + 1.2,
+                p1.1 - 0.6,
+                lbl,
+                FontKind::Sans,
+                2.5,
+                TextAlign::Start,
+                col,
+            );
         }
         AnnotationKind::Note if !ann.points.is_empty() => {
             let p0 = to_mm(ann.points[0]);
-            let lbl = if ann.text.is_empty() { "Note" } else { ann.text.as_str() };
+            let lbl = if ann.text.is_empty() {
+                "Note"
+            } else {
+                ann.text.as_str()
+            };
             canvas.text(p0.0, p0.1, lbl, FontKind::Sans, 2.6, TextAlign::Start, col);
         }
         _ => {}
     }
 }
-

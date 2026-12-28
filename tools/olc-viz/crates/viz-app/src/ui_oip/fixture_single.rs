@@ -12,9 +12,9 @@ impl VizApp {
     ) {
         if self.oip.synced_id.as_deref() != Some(f.id.as_str()) {
             self.oip.synced_id = Some(f.id.clone());
-            self.oip.label_buf = f.name.clone();
-            self.oip.gel_buf = f.gel.clone();
-            self.oip.notes_buf = f.notes.clone();
+            self.oip.label_buf.clone_from(&f.name);
+            self.oip.gel_buf.clone_from(&f.gel);
+            self.oip.notes_buf.clone_from(&f.notes);
             self.oip.channel_buf.clear();
             self.source.set_command_error(None);
         }
@@ -28,10 +28,10 @@ impl VizApp {
             || "Unpatched".to_string(),
             |addr| format!("U{}.{:03}", addr.universe, addr.channel),
         );
-        let subtitle = if !f.model.is_empty() {
-            f.model.clone()
-        } else {
+        let subtitle = if f.model.is_empty() {
             format!("{:?}", f.fixture_type)
+        } else {
+            f.model.clone()
         };
         ui_widgets::oip_header_card(
             ui,
@@ -42,10 +42,7 @@ impl VizApp {
         if f.channel.is_some() {
             if !f.placed {
                 ui.horizontal(|ui| {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(245, 190, 80),
-                        "Not placed in 3D",
-                    );
+                    ui.colored_label(egui::Color32::from_rgb(245, 190, 80), "Not placed in 3D");
                     if ui.small_button(crate::tr("Place in Scene")).clicked() {
                         self.send_fixture_placed(&f, true, Some([0.0, 0.0, 5.0]));
                     }
@@ -91,243 +88,244 @@ impl VizApp {
                     true,
                     |ui| {
                         egui::Grid::new("plan_oip_grid")
-                    .num_columns(2)
-                    .spacing([8.0, 4.0])
-                    .show(ui, |ui| {
-                        if f.channel.is_none() {
-                            if let Some(uid) = f.plot_uid() {
-                                if !patch.catalog.is_empty() {
-                                    ui.label(crate::tr("Model:"));
-                                    let cur_model = if f.model.is_empty() {
-                                        "Dimmer"
-                                    } else {
-                                        f.model.as_str()
-                                    };
-                                    let mut chosen_cat: Option<usize> = None;
-                                    egui::ComboBox::from_id_salt("oip_model_combo")
-                                        .selected_text(cur_model)
-                                        .width(125.0)
-                                        .show_ui(ui, |ui| {
-                                            for (i, entry) in
-                                                patch.catalog.iter().enumerate()
-                                            {
-                                                let selected = entry.model == f.model;
-                                                if ui
-                                                    .selectable_label(
-                                                        selected,
-                                                        entry.display_name(),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    chosen_cat = Some(i);
-                                                }
+                            .num_columns(2)
+                            .spacing([8.0, 4.0])
+                            .show(ui, |ui| {
+                                if f.channel.is_none() {
+                                    if let Some(uid) = f.plot_uid() {
+                                        if !patch.catalog.is_empty() {
+                                            ui.label(crate::tr("Model:"));
+                                            let cur_model = if f.model.is_empty() {
+                                                "Dimmer"
+                                            } else {
+                                                f.model.as_str()
+                                            };
+                                            let mut chosen_cat: Option<usize> = None;
+                                            egui::ComboBox::from_id_salt("oip_model_combo")
+                                                .selected_text(cur_model)
+                                                .width(125.0)
+                                                .show_ui(ui, |ui| {
+                                                    for (i, entry) in
+                                                        patch.catalog.iter().enumerate()
+                                                    {
+                                                        let selected = entry.model == f.model;
+                                                        if ui
+                                                            .selectable_label(
+                                                                selected,
+                                                                entry.display_name(),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            chosen_cat = Some(i);
+                                                        }
+                                                    }
+                                                });
+                                            if let Some(ci) = chosen_cat {
+                                                let entry = &patch.catalog[ci];
+                                                self.source.send_command(VizCommand::PlotUpdate {
+                                                    uid: uid.to_string(),
+                                                    position: None,
+                                                    focus_point: None,
+                                                    focus_point_uid: None,
+                                                    orientation: None,
+                                                    beam_angle: None,
+                                                    beam_ratio: None,
+                                                    beam_rotation: None,
+                                                    shutters: None,
+                                                    label: None,
+                                                    gel: None,
+                                                    manufacturer: Some(entry.manufacturer.clone()),
+                                                    model: Some(entry.model.clone()),
+                                                    mode: (!entry.mode.is_empty())
+                                                        .then(|| entry.mode.clone()),
+                                                    layer: None,
+                                                    notes: None,
+                                                    static_gobo: None,
+                                                    static_gobo_rotation: None,
+                                                    static_iris: None,
+                                                    beam_softness: None,
+                                                    accessories: None,
+                                                    commit: true,
+                                                });
+                                                self.oip.synced_id = None;
                                             }
-                                        });
-                                    if let Some(ci) = chosen_cat {
-                                        let entry = &patch.catalog[ci];
-                                        self.source.send_command(VizCommand::PlotUpdate {
-                                            uid: uid.to_string(),
-                                            position: None,
-                                            focus_point: None,
-                                            focus_point_uid: None,
-                                            orientation: None,
-                                            beam_angle: None,
-                                            beam_ratio: None,
-                                            beam_rotation: None,
-                                            shutters: None,
-                                            label: None,
-                                            gel: None,
-                                            manufacturer: Some(entry.manufacturer.clone()),
-                                            model: Some(entry.model.clone()),
-                                            mode: (!entry.mode.is_empty())
-                                                .then(|| entry.mode.clone()),
-                                            layer: None,
-                                            notes: None,
-                                            static_gobo: None,
-                                            static_gobo_rotation: None,
-                                            static_iris: None,
-                                            beam_softness: None,
-                                            accessories: None,
-                                            commit: true,
-                                        });
-                                        self.oip.synced_id = None;
+                                            ui.end_row();
+                                        }
+                                    }
+                                    ui.label(crate::tr("Label:"));
+                                    let r = ui.add(
+                                        egui::TextEdit::singleline(&mut self.oip.label_buf)
+                                            .desired_width(125.0),
+                                    );
+                                    if r.lost_focus() && self.oip.label_buf != f.name {
+                                        label_commit = true;
                                     }
                                     ui.end_row();
                                 }
-                            }
-                            ui.label(crate::tr("Label:"));
-                            let r = ui.add(
-                                egui::TextEdit::singleline(&mut self.oip.label_buf)
-                                    .desired_width(125.0),
-                            );
-                            if r.lost_focus() && self.oip.label_buf != f.name {
-                                label_commit = true;
-                            }
-                            ui.end_row();
-                        }
 
-                        // Solo fixture Layer selector
-                        {
-                            let eff_layers = patch.effective_layers();
-                            let cur_id = f.effective_layer();
-                            let cur_name = eff_layers
-                                .iter()
-                                .find(|l| l.id == cur_id)
-                                .map(|l| l.name.as_str())
-                                .unwrap_or(cur_id);
-                            ui.label(crate::tr("Layer:"));
-                            let mut chosen_l: Option<String> = None;
-                            egui::ComboBox::from_id_salt("solo_oip_layer")
-                                .selected_text(cur_name)
-                                .width(125.0)
-                                .show_ui(ui, |ui| {
-                                    for l in &eff_layers {
-                                        if (l.id == viz_core::LAYER_LIGHTING || !l.builtin)
-                                            && ui
-                                                .selectable_label(l.id == cur_id, &l.name)
-                                                .clicked()
-                                            && l.id != cur_id
-                                        {
-                                            chosen_l = Some(l.id.clone());
-                                        }
+                                // Solo fixture Layer selector
+                                {
+                                    let eff_layers = patch.effective_layers();
+                                    let cur_id = f.effective_layer();
+                                    let cur_name = eff_layers
+                                        .iter()
+                                        .find(|l| l.id == cur_id)
+                                        .map_or(cur_id, |l| l.name.as_str());
+                                    ui.label(crate::tr("Layer:"));
+                                    let mut chosen_l: Option<String> = None;
+                                    egui::ComboBox::from_id_salt("solo_oip_layer")
+                                        .selected_text(cur_name)
+                                        .width(125.0)
+                                        .show_ui(ui, |ui| {
+                                            for l in &eff_layers {
+                                                if (l.id == viz_core::LAYER_LIGHTING || !l.builtin)
+                                                    && ui
+                                                        .selectable_label(l.id == cur_id, &l.name)
+                                                        .clicked()
+                                                    && l.id != cur_id
+                                                {
+                                                    chosen_l = Some(l.id.clone());
+                                                }
+                                            }
+                                        });
+                                    if let Some(nl) = chosen_l {
+                                        let stored = if nl == viz_core::LAYER_LIGHTING {
+                                            String::new()
+                                        } else {
+                                            nl
+                                        };
+                                        self.send_fixture_layer(&f, stored);
+                                    }
+                                    ui.end_row();
+                                }
+
+                                ui.label(crate::tr("Gel:"));
+                                ui.horizontal(|ui| {
+                                    let stack_preview =
+                                        viz_core::gels::resolve_gel_stack(&self.oip.gel_buf);
+                                    let swatch_col = stack_preview
+                                        .color_rgb
+                                        .map(|rgb| egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]))
+                                        .or_else(|| {
+                                            lookup_gel(&self.oip.gel_buf).map(|g| {
+                                                egui::Color32::from_rgb(
+                                                    g.rgb[0], g.rgb[1], g.rgb[2],
+                                                )
+                                            })
+                                        })
+                                        .or_else(|| {
+                                            (!f.gel_color.is_empty()).then(|| {
+                                                let rgb =
+                                                    viz_render::math::parse_hex_color(&f.gel_color);
+                                                egui::Color32::from_rgb(
+                                                    (rgb[0] * 255.0) as u8,
+                                                    (rgb[1] * 255.0) as u8,
+                                                    (rgb[2] * 255.0) as u8,
+                                                )
+                                            })
+                                        });
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(16.0, 16.0),
+                                        egui::Sense::click(),
+                                    );
+                                    let fill =
+                                        swatch_col.unwrap_or(egui::Color32::from_rgb(40, 42, 48));
+                                    ui.painter().rect_filled(rect, 2.0, fill);
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        2.0,
+                                        egui::Stroke::new(1.0, egui::Color32::from_gray(120)),
+                                        egui::StrokeKind::Middle,
+                                    );
+                                    let opt_tip = format_gel_optical_summary(&self.oip.gel_buf);
+                                    let swatch_tip = if opt_tip.is_empty() {
+                                        "Click to open Gel Swatchbook".to_string()
+                                    } else {
+                                        format!("{opt_tip}\nClick to open Gel Swatchbook")
+                                    };
+                                    if resp.on_hover_text(swatch_tip).clicked() {
+                                        self.gel_picker.open = true;
+                                    }
+
+                                    let r = ui.add(
+                                        egui::TextEdit::singleline(&mut self.oip.gel_buf)
+                                            .hint_text(crate::tr("L201 + R119…"))
+                                            .desired_width(96.0),
+                                    );
+                                    if (r.lost_focus()
+                                        || (r.has_focus()
+                                            && ui.input(|i| i.key_pressed(egui::Key::Enter))))
+                                        && self.oip.gel_buf != f.gel
+                                    {
+                                        gel_commit = true;
+                                    }
+                                    if ui
+                                        .small_button("Pick")
+                                        .on_hover_text(crate::tr(
+                                            "Open Gel Swatchbook (1,301 filters)",
+                                        ))
+                                        .clicked()
+                                    {
+                                        self.gel_picker.open = true;
+                                    }
+                                    if !self.oip.gel_buf.is_empty()
+                                        && ui
+                                            .small_button("×")
+                                            .on_hover_text(crate::tr("Clear gel (Open white)"))
+                                            .clicked()
+                                    {
+                                        self.oip.gel_buf.clear();
+                                        gel_commit = true;
                                     }
                                 });
-                            if let Some(nl) = chosen_l {
-                                let stored = if nl == viz_core::LAYER_LIGHTING {
-                                    String::new()
-                                } else {
-                                    nl
-                                };
-                                self.send_fixture_layer(&f, stored);
-                            }
-                            ui.end_row();
-                        }
+                                ui.end_row();
+                                if !f.gel.is_empty() {
+                                    ui.label("");
+                                    if let Some(rm_idx) = draw_gel_stack_chips(ui, &f.gel) {
+                                        self.oip.gel_buf =
+                                            viz_core::gels::remove_gel_at(&f.gel, rm_idx);
+                                        gel_commit = true;
+                                    }
+                                    ui.end_row();
+                                }
 
-                        ui.label(crate::tr("Gel:"));
-                        ui.horizontal(|ui| {
-                            let stack_preview =
-                                viz_core::gels::resolve_gel_stack(&self.oip.gel_buf);
-                            let swatch_col = stack_preview
-                                .color_rgb
-                                .map(|rgb| egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]))
-                                .or_else(|| {
-                                    lookup_gel(&self.oip.gel_buf).map(|g| {
-                                        egui::Color32::from_rgb(
-                                            g.rgb[0], g.rgb[1], g.rgb[2],
-                                        )
-                                    })
-                                })
-                                .or_else(|| {
-                                    (!f.gel_color.is_empty()).then(|| {
-                                        let rgb =
-                                            viz_render::math::parse_hex_color(&f.gel_color);
-                                        egui::Color32::from_rgb(
-                                            (rgb[0] * 255.0) as u8,
-                                            (rgb[1] * 255.0) as u8,
-                                            (rgb[2] * 255.0) as u8,
-                                        )
-                                    })
-                                });
-                            let (rect, resp) = ui.allocate_exact_size(
-                                egui::vec2(16.0, 16.0),
-                                egui::Sense::click(),
-                            );
-                            let fill = swatch_col
-                                .unwrap_or(egui::Color32::from_rgb(40, 42, 48));
-                            ui.painter().rect_filled(rect, 2.0, fill);
-                            ui.painter().rect_stroke(
-                                rect,
-                                2.0,
-                                egui::Stroke::new(1.0, egui::Color32::from_gray(120)),
-                                egui::StrokeKind::Middle,
-                            );
-                            let opt_tip = format_gel_optical_summary(&self.oip.gel_buf);
-                            let swatch_tip = if opt_tip.is_empty() {
-                                "Click to open Gel Swatchbook".to_string()
-                            } else {
-                                format!("{opt_tip}\nClick to open Gel Swatchbook")
-                            };
-                            if resp.on_hover_text(swatch_tip).clicked() {
-                                self.gel_picker.open = true;
-                            }
-
-                            let r = ui.add(
-                                egui::TextEdit::singleline(&mut self.oip.gel_buf)
-                                    .hint_text(crate::tr("L201 + R119…"))
-                                    .desired_width(96.0),
-                            );
-                            if (r.lost_focus()
-                                || (r.has_focus()
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))))
-                                && self.oip.gel_buf != f.gel
-                            {
-                                gel_commit = true;
-                            }
-                            if ui
-                                .small_button("Pick")
-                                .on_hover_text(crate::tr("Open Gel Swatchbook (1,301 filters)"))
-                                .clicked()
-                            {
-                                self.gel_picker.open = true;
-                            }
-                            if !self.oip.gel_buf.is_empty()
-                                && ui
-                                    .small_button("×")
-                                    .on_hover_text(crate::tr("Clear gel (Open white)"))
-                                    .clicked()
-                            {
-                                self.oip.gel_buf.clear();
-                                gel_commit = true;
-                            }
-                        });
-                        ui.end_row();
-                        if !f.gel.is_empty() {
-                            ui.label("");
-                            if let Some(rm_idx) = draw_gel_stack_chips(ui, &f.gel) {
-                                self.oip.gel_buf =
-                                    viz_core::gels::remove_gel_at(&f.gel, rm_idx);
-                                gel_commit = true;
-                            }
-                            ui.end_row();
-                        }
-
-                        let [ox, oy] = patch.stage.user_origin;
-                        for (label, idx, off) in
-                            [("X:", 0usize, ox), ("Y:", 1, oy), ("Z:", 2, 0.0)]
-                        {
-                            ui.label(label);
-                            let mut disp = pos[idx] - off;
-                            let resp = ui.add(
-                                egui::DragValue::new(&mut disp)
-                                    .speed(0.05)
-                                    .fixed_decimals(2)
-                                    .suffix(" m"),
-                            );
-                            if resp.changed() {
-                                pos[idx] = disp + off;
-                                pos_changed = true;
-                            }
-                            if resp.drag_stopped() || resp.lost_focus() {
-                                pos_commit = true;
-                            }
-                            ui.end_row();
-                        }
-                        ui.label(crate::tr("Yaw:"));
-                        let resp = ui.add(
-                            egui::DragValue::new(&mut yaw)
-                                .speed(1.0)
-                                .range(-180.0..=180.0)
-                                .fixed_decimals(1)
-                                .suffix("°"),
-                        );
-                        if resp.changed() {
-                            yaw_changed = true;
-                        }
-                        if resp.drag_stopped() || resp.lost_focus() {
-                            yaw_commit = true;
-                        }
-                        ui.end_row();
-                    });
+                                let [ox, oy] = patch.stage.user_origin;
+                                for (label, idx, off) in
+                                    [("X:", 0usize, ox), ("Y:", 1, oy), ("Z:", 2, 0.0)]
+                                {
+                                    ui.label(label);
+                                    let mut disp = pos[idx] - off;
+                                    let resp = ui.add(
+                                        egui::DragValue::new(&mut disp)
+                                            .speed(0.05)
+                                            .fixed_decimals(2)
+                                            .suffix(" m"),
+                                    );
+                                    if resp.changed() {
+                                        pos[idx] = disp + off;
+                                        pos_changed = true;
+                                    }
+                                    if resp.drag_stopped() || resp.lost_focus() {
+                                        pos_commit = true;
+                                    }
+                                    ui.end_row();
+                                }
+                                ui.label(crate::tr("Yaw:"));
+                                let resp = ui.add(
+                                    egui::DragValue::new(&mut yaw)
+                                        .speed(1.0)
+                                        .range(-180.0..=180.0)
+                                        .fixed_decimals(1)
+                                        .suffix("°"),
+                                );
+                                if resp.changed() {
+                                    yaw_changed = true;
+                                }
+                                if resp.drag_stopped() || resp.lost_focus() {
+                                    yaw_commit = true;
+                                }
+                                ui.end_row();
+                            });
                     },
                 );
 
@@ -349,7 +347,8 @@ impl VizApp {
                                 true,
                             );
                         }
-                        if ui.selectable_label(is_floor, crate::tr("Floor")).clicked() && !is_floor {
+                        if ui.selectable_label(is_floor, crate::tr("Floor")).clicked() && !is_floor
+                        {
                             self.send_fixture_transform(
                                 &f,
                                 None,
@@ -400,10 +399,9 @@ impl VizApp {
                             })
                             .width(78.0)
                             .show_ui(ui, |ui| {
-                                for c in [
-                                    TiltConvention::FromHorizontal,
-                                    TiltConvention::FromVertical,
-                                ] {
+                                for c in
+                                    [TiltConvention::FromHorizontal, TiltConvention::FromVertical]
+                                {
                                     ui.selectable_value(
                                         &mut self.plan_settings.tilt_convention,
                                         c,
@@ -473,8 +471,7 @@ impl VizApp {
                             .focus_points
                             .iter()
                             .find(|fp| fp.uid == f.focus_point_uid)
-                            .map(|fp| fp.name.as_str())
-                            .unwrap_or("None (Free)");
+                            .map_or("None (Free)", |fp| fp.name.as_str());
                         ui.horizontal(|ui| {
                             ui.label(crate::tr("Focus Pt:"));
                             egui::ComboBox::from_id_salt("single_oip_focus_pt")
@@ -488,11 +485,7 @@ impl VizApp {
                                         )
                                         .clicked()
                                     {
-                                        self.send_fixture_focus_link(
-                                            &f,
-                                            String::new(),
-                                            None,
-                                        );
+                                        self.send_fixture_focus_link(&f, String::new(), None);
                                     }
                                     for fp in &patch.focus_points {
                                         if ui
@@ -578,10 +571,9 @@ impl VizApp {
                     let dz = f.focus_point.z - f.position.z;
                     let dist = (dx * dx + dy * dy + dz * dz).sqrt().max(0.5);
                     let gel_stack = viz_core::gels::resolve_gel_stack(&f.gel);
-                    let eff_beam = gel_stack
-                        .diffusion
-                        .map(|d| (beam_angle + d.spread_deg).clamp(2.0, 120.0))
-                        .unwrap_or(beam_angle);
+                    let eff_beam = gel_stack.diffusion.map_or(beam_angle, |d| {
+                        (beam_angle + d.spread_deg).clamp(2.0, 120.0)
+                    });
                     let diam = 2.0 * dist * (eff_beam * 0.5).to_radians().tan();
                     let flux_lm = f.effective_luminous_flux();
                     let gel_t = gel_stack.combined_transmission_y();
@@ -605,10 +597,8 @@ impl VizApp {
                             for code in ["CP60", "CP61", "CP62", "CP95"] {
                                 let active = f.model.contains(code);
                                 if ui.selectable_label(active, code).clicked() && !active {
-                                    if let Some(entry) = patch
-                                        .catalog
-                                        .iter()
-                                        .find(|c| c.model.contains(code))
+                                    if let Some(entry) =
+                                        patch.catalog.iter().find(|c| c.model.contains(code))
                                     {
                                         self.source.send_command(VizCommand::PlotUpdate {
                                             uid: uid.to_string(),
@@ -642,8 +632,7 @@ impl VizApp {
                         });
                     }
                     ui.horizontal(|ui| {
-                        let (dc, dcom) =
-                            show_par_rotation_dial(ui, &mut beam_rot, beam_ratio);
+                        let (dc, dcom) = show_par_rotation_dial(ui, &mut beam_rot, beam_ratio);
                         if dc {
                             rot_changed = true;
                         }
@@ -737,8 +726,7 @@ impl VizApp {
                     let mut acc_changed = false;
                     ui.horizontal_wrapped(|ui| {
                         for &(key, lbl) in &ACC_ITEMS {
-                            let mut has =
-                                acc_list.iter().any(|a| a.eq_ignore_ascii_case(key));
+                            let mut has = acc_list.iter().any(|a| a.eq_ignore_ascii_case(key));
                             if !compat_accs.contains(&key) && !has {
                                 continue;
                             }
@@ -755,8 +743,7 @@ impl VizApp {
                         }
                     });
                     if acc_changed {
-                        let has_iris =
-                            acc_list.iter().any(|a| a.eq_ignore_ascii_case("iris"));
+                        let has_iris = acc_list.iter().any(|a| a.eq_ignore_ascii_case("iris"));
                         let has_gh = acc_list
                             .iter()
                             .any(|a| a.eq_ignore_ascii_case("gobo_holder"));
@@ -770,12 +757,11 @@ impl VizApp {
                         } else {
                             None
                         };
-                        let reset_grot =
-                            if !has_gh && f.static_gobo_rotation.abs() > 1e-3 {
-                                Some(0.0)
-                            } else {
-                                None
-                            };
+                        let reset_grot = if !has_gh && f.static_gobo_rotation.abs() > 1e-3 {
+                            Some(0.0)
+                        } else {
+                            None
+                        };
                         self.send_fixture_optics_accessories(
                             &f,
                             reset_gobo,
@@ -886,14 +872,16 @@ impl VizApp {
                         let cur_lbl = GOBOS
                             .iter()
                             .find(|(id, _)| *id == f.static_gobo)
-                            .map(|(_, l)| *l)
-                            .unwrap_or_else(|| {
-                                if f.static_gobo.is_empty() {
-                                    "Open"
-                                } else {
-                                    f.static_gobo.as_str()
-                                }
-                            });
+                            .map_or_else(
+                                || {
+                                    if f.static_gobo.is_empty() {
+                                        "Open"
+                                    } else {
+                                        f.static_gobo.as_str()
+                                    }
+                                },
+                                |(_, l)| *l,
+                            );
                         let mut next_gobo: Option<String> = None;
                         ui.horizontal(|ui| {
                             ui.label(crate::tr("Gobo:"));
@@ -902,9 +890,7 @@ impl VizApp {
                                 .width(110.0)
                                 .show_ui(ui, |ui| {
                                     for &(gid, glbl) in &GOBOS {
-                                        if ui
-                                            .selectable_label(f.static_gobo == gid, glbl)
-                                            .clicked()
+                                        if ui.selectable_label(f.static_gobo == gid, glbl).clicked()
                                         {
                                             next_gobo = Some(gid.to_string());
                                         }
@@ -955,20 +941,16 @@ impl VizApp {
                             shutters_changed = true;
                             shutters_commit = true;
                         }
-                        ui.selectable_value(
-                            &mut self.oip.shutter_physical_handles,
-                            false,
-                            "Beam",
-                        )
-                        .on_hover_text(crate::tr("Edit projected beam edges directly (WYSIWYG)"));
+                        ui.selectable_value(&mut self.oip.shutter_physical_handles, false, "Beam")
+                            .on_hover_text(crate::tr(
+                                "Edit projected beam edges directly (WYSIWYG)",
+                            ));
                         ui.selectable_value(
                             &mut self.oip.shutter_physical_handles,
                             true,
                             "Handles",
                         )
-                        .on_hover_text(
-                            "Edit physical shutter handles (inverted 180° by lens)",
-                        );
+                        .on_hover_text("Edit physical shutter handles (inverted 180° by lens)");
                     });
                     let (sc, scom) = show_shutter_pad(
                         ui,
@@ -1091,19 +1073,15 @@ impl VizApp {
                             && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                             || ui
                                 .button("→ OLC")
-                                .on_hover_text(
-                                    "Assign console channel and add to OLC patch",
-                                )
+                                .on_hover_text("Assign console channel and add to OLC patch")
                                 .clicked();
                         if submit {
                             if let Ok(ch) = self.oip.channel_buf.trim().parse::<u32>() {
                                 if ch > 0 {
-                                    self.source.send_command(
-                                        VizCommand::PlotAssignChannel {
-                                            uid: uid.to_string(),
-                                            channel: ch,
-                                        },
-                                    );
+                                    self.source.send_command(VizCommand::PlotAssignChannel {
+                                        uid: uid.to_string(),
+                                        channel: ch,
+                                    });
                                     self.oip.channel_buf.clear();
                                 }
                             }
@@ -1136,40 +1114,19 @@ impl VizApp {
                             )
                             .clicked()
                         {
-                            self.source.send_command(VizCommand::DeviceDelete {
-                                channels: vec![ch],
-                            });
+                            self.source
+                                .send_command(VizCommand::DeviceDelete { channels: vec![ch] });
                             self.selection.fixtures.clear();
                         }
                     });
                 }
             });
 
-        if pos_changed
-            || (pos_commit && (pos != [f.position.x, f.position.y, f.position.z]))
-        {
-            self.send_fixture_transform(
-                &f,
-                Some(pos),
-                None,
-                None,
-                None,
-                None,
-                None,
-                pos_commit,
-            );
+        if pos_changed || (pos_commit && (pos != [f.position.x, f.position.y, f.position.z])) {
+            self.send_fixture_transform(&f, Some(pos), None, None, None, None, None, pos_commit);
         }
         if let Some((fp, commit)) = focus_update {
-            self.send_fixture_transform(
-                &f,
-                None,
-                Some(fp),
-                None,
-                None,
-                None,
-                None,
-                commit,
-            );
+            self.send_fixture_transform(&f, None, Some(fp), None, None, None, None, commit);
         }
         if yaw_changed || (yaw_commit && (yaw - f.orientation.yaw).abs() > 1e-3) {
             self.send_fixture_transform(

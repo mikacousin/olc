@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{default_true, LAYER_AV, LAYER_SCENERY};
+use crate::{LAYER_AV, LAYER_SCENERY, default_true};
 
 fn default_scenery_color() -> [f32; 3] {
     [0.45, 0.45, 0.48]
@@ -195,7 +195,6 @@ fn default_scale_one() -> [f32; 3] {
     [1.0, 1.0, 1.0]
 }
 
-
 /// Editable 3D stage object (parametric primitive or instanced `SceneAsset`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SceneObject {
@@ -355,12 +354,30 @@ impl SceneObject {
             let y1 = cy + hy;
             let z1 = z0 + bh;
             let faces: [([[f32; 3]; 4], [f32; 3]); 6] = [
-                ([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [0.0, 0.0, 1.0]),
-                ([[x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]], [0.0, 0.0, -1.0]),
-                ([[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]], [1.0, 0.0, 0.0]),
-                ([[x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]], [-1.0, 0.0, 0.0]),
-                ([[x1, y1, z0], [x0, y1, z0], [x0, y1, z1], [x1, y1, z1]], [0.0, 1.0, 0.0]),
-                ([[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], [0.0, -1.0, 0.0]),
+                (
+                    [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+                    [0.0, 0.0, 1.0],
+                ),
+                (
+                    [[x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]],
+                    [0.0, 0.0, -1.0],
+                ),
+                (
+                    [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
+                    [1.0, 0.0, 0.0],
+                ),
+                (
+                    [[x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]],
+                    [-1.0, 0.0, 0.0],
+                ),
+                (
+                    [[x1, y1, z0], [x0, y1, z0], [x0, y1, z1], [x1, y1, z1]],
+                    [0.0, 1.0, 0.0],
+                ),
+                (
+                    [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+                    [0.0, -1.0, 0.0],
+                ),
             ];
             for (q, n) in faces {
                 let b = verts.len() as u32;
@@ -391,7 +408,11 @@ impl SceneObject {
             }
             for i in 0..segs {
                 let n = (i + 1) % segs;
-                idx.extend_from_slice(&[top_center, top_center + 1 + i as u32, top_center + 1 + n as u32]);
+                idx.extend_from_slice(&[
+                    top_center,
+                    top_center + 1 + i as u32,
+                    top_center + 1 + n as u32,
+                ]);
             }
             let bot_center = verts.len() as u32;
             verts.push([cx, cy, z0]);
@@ -403,7 +424,11 @@ impl SceneObject {
             }
             for i in 0..segs {
                 let n = (i + 1) % segs;
-                idx.extend_from_slice(&[bot_center, bot_center + 1 + n as u32, bot_center + 1 + i as u32]);
+                idx.extend_from_slice(&[
+                    bot_center,
+                    bot_center + 1 + n as u32,
+                    bot_center + 1 + i as u32,
+                ]);
             }
             let side_base = verts.len() as u32;
             for i in 0..=segs {
@@ -470,27 +495,87 @@ impl SceneObject {
             "led_wall" => {
                 // Solid cabinet + front bezel strips so it masks beams cleanly
                 let back_d = (d * 0.80).max(0.03);
-                push_box(&mut verts, &mut norms, &mut idx, [0.0, 0.04 * d, 0.0], [w, back_d, h]);
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, 0.04 * d, 0.0],
+                    [w, back_d, h],
+                );
                 let rim = 0.04_f32.min(w * 0.08).min(h * 0.08);
                 let front_y = -0.45 * d;
                 let rim_d = (d * 0.12).max(0.02);
-                push_box(&mut verts, &mut norms, &mut idx, [0.0, front_y, h - rim], [w, rim_d, rim]);
-                push_box(&mut verts, &mut norms, &mut idx, [0.0, front_y, 0.0], [w, rim_d, rim]);
-                push_box(&mut verts, &mut norms, &mut idx, [-w * 0.5 + rim * 0.5, front_y, 0.0], [rim, rim_d, h]);
-                push_box(&mut verts, &mut norms, &mut idx, [w * 0.5 - rim * 0.5, front_y, 0.0], [rim, rim_d, h]);
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, front_y, h - rim],
+                    [w, rim_d, rim],
+                );
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, front_y, 0.0],
+                    [w, rim_d, rim],
+                );
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [-w * 0.5 + rim * 0.5, front_y, 0.0],
+                    [rim, rim_d, h],
+                );
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [w * 0.5 - rim * 0.5, front_y, 0.0],
+                    [rim, rim_d, h],
+                );
             }
             "video_screen" => {
                 let rim = 0.08_f32.min(w * 0.1).min(h * 0.1);
                 let frame_d = d.max(0.05);
                 // Outer frame
-                push_box(&mut verts, &mut norms, &mut idx, [0.0, 0.0, h - rim], [w, frame_d, rim]);
-                push_box(&mut verts, &mut norms, &mut idx, [0.0, 0.0, 0.0], [w, frame_d, rim]);
-                push_box(&mut verts, &mut norms, &mut idx, [-w * 0.5 + rim * 0.5, 0.0, 0.0], [rim, frame_d, h]);
-                push_box(&mut verts, &mut norms, &mut idx, [w * 0.5 - rim * 0.5, 0.0, 0.0], [rim, frame_d, h]);
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, 0.0, h - rim],
+                    [w, frame_d, rim],
+                );
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, 0.0, 0.0],
+                    [w, frame_d, rim],
+                );
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [-w * 0.5 + rim * 0.5, 0.0, 0.0],
+                    [rim, frame_d, h],
+                );
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [w * 0.5 - rim * 0.5, 0.0, 0.0],
+                    [rim, frame_d, h],
+                );
                 // Inner screen surface
                 let iw = (w - 2.0 * rim).max(0.05);
                 let ih = (h - 2.0 * rim).max(0.05);
-                push_box(&mut verts, &mut norms, &mut idx, [0.0, 0.01, rim], [iw, (frame_d * 0.35).max(0.02), ih]);
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, 0.01, rim],
+                    [iw, (frame_d * 0.35).max(0.02), ih],
+                );
             }
             "line_array" => {
                 let n = if self.step_count > 0 {
@@ -500,7 +585,13 @@ impl SceneObject {
                 };
                 // Top bumper frame
                 let bumper_h = (h * 0.06).clamp(0.05, 0.14);
-                push_box(&mut verts, &mut norms, &mut idx, [0.0, 0.0, h - bumper_h], [w, d, bumper_h]);
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, 0.0, h - bumper_h],
+                    [w, d, bumper_h],
+                );
                 let body_h = (h - bumper_h).max(0.2);
                 let box_pitch = body_h / (n as f32);
                 let box_h = (box_pitch * 0.88).max(0.08);
@@ -511,18 +602,48 @@ impl SceneObject {
                     let bw = w * (1.0 - 0.06 * t);
                     let bd = d * (1.0 - 0.10 * t);
                     let bz = (h - bumper_h) - (i as f32 + 1.0) * box_pitch;
-                    push_box(&mut verts, &mut norms, &mut idx, [0.0, y_off, bz.max(0.0)], [bw, bd, box_h]);
+                    push_box(
+                        &mut verts,
+                        &mut norms,
+                        &mut idx,
+                        [0.0, y_off, bz.max(0.0)],
+                        [bw, bd, box_h],
+                    );
                 }
             }
             "speaker" => {
                 // Main trapezoidal-look stepped enclosure (base at Z = 0)
-                push_box(&mut verts, &mut norms, &mut idx, [0.0, 0.05 * d, 0.0], [w * 0.78, d * 0.65, h]);
-                push_box(&mut verts, &mut norms, &mut idx, [0.0, -0.18 * d, 0.0], [w, d * 0.45, h]);
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, 0.05 * d, 0.0],
+                    [w * 0.78, d * 0.65, h],
+                );
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, -0.18 * d, 0.0],
+                    [w, d * 0.45, h],
+                );
             }
             "monitor" => {
                 // Low-profile angled stage wedge (base at Z = 0)
-                push_box(&mut verts, &mut norms, &mut idx, [0.0, 0.0, 0.0], [w, d, h * 0.45]);
-                push_box(&mut verts, &mut norms, &mut idx, [0.0, -0.12 * d, h * 0.42], [w * 0.96, d * 0.72, h * 0.58]);
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, 0.0, 0.0],
+                    [w, d, h * 0.45],
+                );
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, -0.12 * d, h * 0.42],
+                    [w * 0.96, d * 0.72, h * 0.58],
+                );
             }
             "stage_deck" => {
                 let deck_t = h.min(0.10);
@@ -530,13 +651,25 @@ impl SceneObject {
                 if self.skirt {
                     push_box(&mut verts, &mut norms, &mut idx, [0.0, 0.0, 0.0], [w, d, h]);
                 } else {
-                    push_box(&mut verts, &mut norms, &mut idx, [0.0, 0.0, deck_z0], [w, d, deck_t]);
+                    push_box(
+                        &mut verts,
+                        &mut norms,
+                        &mut idx,
+                        [0.0, 0.0, deck_z0],
+                        [w, d, deck_t],
+                    );
                     if deck_z0 > 0.01 {
                         let leg_w = 0.05_f32.min(w * 0.2).min(d * 0.2);
                         let ox = (w * 0.5 - 0.06).max(0.0);
                         let oy = (d * 0.5 - 0.06).max(0.0);
                         for (lx, ly) in [(-ox, -oy), (ox, -oy), (ox, oy), (-ox, oy)] {
-                            push_box(&mut verts, &mut norms, &mut idx, [lx, ly, 0.0], [leg_w, leg_w, deck_z0]);
+                            push_box(
+                                &mut verts,
+                                &mut norms,
+                                &mut idx,
+                                [lx, ly, 0.0],
+                                [leg_w, leg_w, deck_z0],
+                            );
                         }
                     }
                 }
@@ -559,7 +692,13 @@ impl SceneObject {
                             'E' => (w * 0.5 - inset, t * (d - post_w)),
                             _ => (-w * 0.5 + inset, t * (d - post_w)),
                         };
-                        push_box(&mut verts, &mut norms, &mut idx, [px, py, h], [post_w, post_w, rh]);
+                        push_box(
+                            &mut verts,
+                            &mut norms,
+                            &mut idx,
+                            [px, py, h],
+                            [post_w, post_w, rh],
+                        );
                     }
                     for rz in [h + rh - 0.03, h + 0.55] {
                         let (cx, cy, bw, bd) = match side {
@@ -568,12 +707,25 @@ impl SceneObject {
                             'E' => (w * 0.5 - inset, 0.0, post_w, d),
                             _ => (-w * 0.5 + inset, 0.0, post_w, d),
                         };
-                        push_box(&mut verts, &mut norms, &mut idx, [cx, cy, rz], [bw, bd, 0.035]);
+                        push_box(
+                            &mut verts,
+                            &mut norms,
+                            &mut idx,
+                            [cx, cy, rz],
+                            [bw, bd, 0.035],
+                        );
                     }
                 }
             }
             "cylinder" => {
-                push_cylinder(&mut verts, &mut norms, &mut idx, [0.0, 0.0, 0.0], [w * 0.5, d * 0.5, h], 24);
+                push_cylinder(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, 0.0, 0.0],
+                    [w * 0.5, d * 0.5, h],
+                    24,
+                );
             }
             "cone" => {
                 let segs = 24usize;
@@ -637,7 +789,10 @@ impl SceneObject {
                         let ny = cp * st;
                         let nz = sp;
                         verts.push([rx * nx, ry * ny, cz + rz * nz]);
-                        let nl = (nx / rx.max(0.01)).hypot(ny / ry.max(0.01)).hypot(nz / rz.max(0.01)).max(1e-5);
+                        let nl = (nx / rx.max(0.01))
+                            .hypot(ny / ry.max(0.01))
+                            .hypot(nz / rz.max(0.01))
+                            .max(1e-5);
                         norms.push([
                             (nx / rx.max(0.01)) / nl,
                             (ny / ry.max(0.01)) / nl,
@@ -663,9 +818,23 @@ impl SceneObject {
                 let slope_n_mag = d.hypot(h).max(1e-5);
                 let slope_n = [0.0, -h / slope_n_mag, d / slope_n_mag];
                 let quads: [([[f32; 3]; 4], [f32; 3]); 3] = [
-                    ([[-hx, -hy, 0.0], [hx, -hy, 0.0], [hx, hy, h], [-hx, hy, h]], slope_n),
-                    ([[-hx, hy, 0.0], [hx, hy, 0.0], [hx, -hy, 0.0], [-hx, -hy, 0.0]], [0.0, 0.0, -1.0]),
-                    ([[hx, hy, 0.0], [-hx, hy, 0.0], [-hx, hy, h], [hx, hy, h]], [0.0, 1.0, 0.0]),
+                    (
+                        [[-hx, -hy, 0.0], [hx, -hy, 0.0], [hx, hy, h], [-hx, hy, h]],
+                        slope_n,
+                    ),
+                    (
+                        [
+                            [-hx, hy, 0.0],
+                            [hx, hy, 0.0],
+                            [hx, -hy, 0.0],
+                            [-hx, -hy, 0.0],
+                        ],
+                        [0.0, 0.0, -1.0],
+                    ),
+                    (
+                        [[hx, hy, 0.0], [-hx, hy, 0.0], [-hx, hy, h], [hx, hy, h]],
+                        [0.0, 1.0, 0.0],
+                    ),
                 ];
                 for (q, n) in quads {
                     let b = verts.len() as u32;
@@ -674,8 +843,14 @@ impl SceneObject {
                     idx.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
                 }
                 let tris: [([[f32; 3]; 3], [f32; 3]); 2] = [
-                    ([[-hx, -hy, 0.0], [-hx, hy, h], [-hx, hy, 0.0]], [-1.0, 0.0, 0.0]),
-                    ([[hx, -hy, 0.0], [hx, hy, 0.0], [hx, hy, h]], [1.0, 0.0, 0.0]),
+                    (
+                        [[-hx, -hy, 0.0], [-hx, hy, h], [-hx, hy, 0.0]],
+                        [-1.0, 0.0, 0.0],
+                    ),
+                    (
+                        [[hx, -hy, 0.0], [hx, hy, 0.0], [hx, hy, h]],
+                        [1.0, 0.0, 0.0],
+                    ),
                 ];
                 for (t, n) in tris {
                     let b = verts.len() as u32;
@@ -686,9 +861,29 @@ impl SceneObject {
                 let rail_flags = self.railings.to_ascii_uppercase();
                 for (flag, rx) in [('L', -hx + 0.03), ('R', hx - 0.03)] {
                     if rail_flags.contains(flag) {
-                        push_box(&mut verts, &mut norms, &mut idx, [rx, -hy + 0.03, 0.0], [0.04, 0.04, 0.95]);
-                        push_box(&mut verts, &mut norms, &mut idx, [rx, hy - 0.03, h], [0.04, 0.04, 0.95]);
-                        push_sloped_rail(&mut verts, &mut norms, &mut idx, rx, [-hy + 0.03, 0.95], [hy - 0.03, h + 0.95], 0.04);
+                        push_box(
+                            &mut verts,
+                            &mut norms,
+                            &mut idx,
+                            [rx, -hy + 0.03, 0.0],
+                            [0.04, 0.04, 0.95],
+                        );
+                        push_box(
+                            &mut verts,
+                            &mut norms,
+                            &mut idx,
+                            [rx, hy - 0.03, h],
+                            [0.04, 0.04, 0.95],
+                        );
+                        push_sloped_rail(
+                            &mut verts,
+                            &mut norms,
+                            &mut idx,
+                            rx,
+                            [-hy + 0.03, 0.95],
+                            [hy - 0.03, h + 0.95],
+                            0.04,
+                        );
                     }
                 }
             }
@@ -703,36 +898,130 @@ impl SceneObject {
                 for s in 0..n_steps {
                     let cy = -d * 0.5 + step_d * (s as f32 + 0.5);
                     let bh = step_h * ((s + 1) as f32);
-                    push_box(&mut verts, &mut norms, &mut idx, [0.0, cy, 0.0], [w, step_d, bh]);
+                    push_box(
+                        &mut verts,
+                        &mut norms,
+                        &mut idx,
+                        [0.0, cy, 0.0],
+                        [w, step_d, bh],
+                    );
                 }
                 let rail_flags = self.railings.to_ascii_uppercase();
                 for (flag, rx) in [('L', -w * 0.5 + 0.03), ('R', w * 0.5 - 0.03)] {
                     if rail_flags.contains(flag) {
                         let y0 = -d * 0.5 + 0.03;
                         let y1 = d * 0.5 - 0.03;
-                        push_box(&mut verts, &mut norms, &mut idx, [rx, y0, step_h], [0.04, 0.04, 0.95]);
-                        push_box(&mut verts, &mut norms, &mut idx, [rx, y1, h], [0.04, 0.04, 0.95]);
-                        push_sloped_rail(&mut verts, &mut norms, &mut idx, rx, [y0, step_h + 0.95], [y1, h + 0.95], 0.04);
+                        push_box(
+                            &mut verts,
+                            &mut norms,
+                            &mut idx,
+                            [rx, y0, step_h],
+                            [0.04, 0.04, 0.95],
+                        );
+                        push_box(
+                            &mut verts,
+                            &mut norms,
+                            &mut idx,
+                            [rx, y1, h],
+                            [0.04, 0.04, 0.95],
+                        );
+                        push_sloped_rail(
+                            &mut verts,
+                            &mut norms,
+                            &mut idx,
+                            rx,
+                            [y0, step_h + 0.95],
+                            [y1, h + 0.95],
+                            0.04,
+                        );
                     }
                 }
             }
             "person_standing" => {
                 let s = h / 1.75;
                 // Left & right legs, torso, shoulders/arms, neck, head
-                push_box(&mut verts, &mut norms, &mut idx, [-0.10 * s, 0.0, 0.0], [0.13 * s, 0.14 * s, 0.85 * s]);
-                push_box(&mut verts, &mut norms, &mut idx, [0.10 * s, 0.0, 0.0], [0.13 * s, 0.14 * s, 0.85 * s]);
-                push_box(&mut verts, &mut norms, &mut idx, [0.0, 0.0, 0.85 * s], [0.36 * s, 0.22 * s, 0.58 * s]);
-                push_box(&mut verts, &mut norms, &mut idx, [-0.24 * s, 0.0, 0.86 * s], [0.10 * s, 0.12 * s, 0.54 * s]);
-                push_box(&mut verts, &mut norms, &mut idx, [0.24 * s, 0.0, 0.86 * s], [0.10 * s, 0.12 * s, 0.54 * s]);
-                push_cylinder(&mut verts, &mut norms, &mut idx, [0.0, 0.0, 1.43 * s], [0.11 * s, 0.12 * s, 0.32 * s], 12);
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [-0.10 * s, 0.0, 0.0],
+                    [0.13 * s, 0.14 * s, 0.85 * s],
+                );
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.10 * s, 0.0, 0.0],
+                    [0.13 * s, 0.14 * s, 0.85 * s],
+                );
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, 0.0, 0.85 * s],
+                    [0.36 * s, 0.22 * s, 0.58 * s],
+                );
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [-0.24 * s, 0.0, 0.86 * s],
+                    [0.10 * s, 0.12 * s, 0.54 * s],
+                );
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.24 * s, 0.0, 0.86 * s],
+                    [0.10 * s, 0.12 * s, 0.54 * s],
+                );
+                push_cylinder(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, 0.0, 1.43 * s],
+                    [0.11 * s, 0.12 * s, 0.32 * s],
+                    12,
+                );
             }
             "person_seated" => {
                 let s = h / 1.25;
-                push_box(&mut verts, &mut norms, &mut idx, [-0.10 * s, 0.18 * s, 0.0], [0.13 * s, 0.14 * s, 0.45 * s]);
-                push_box(&mut verts, &mut norms, &mut idx, [0.10 * s, 0.18 * s, 0.0], [0.13 * s, 0.14 * s, 0.45 * s]);
-                push_box(&mut verts, &mut norms, &mut idx, [0.0, 0.0, 0.38 * s], [0.36 * s, 0.42 * s, 0.16 * s]);
-                push_box(&mut verts, &mut norms, &mut idx, [0.0, -0.06 * s, 0.54 * s], [0.36 * s, 0.22 * s, 0.44 * s]);
-                push_cylinder(&mut verts, &mut norms, &mut idx, [0.0, -0.06 * s, 0.98 * s], [0.11 * s, 0.12 * s, 0.27 * s], 12);
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [-0.10 * s, 0.18 * s, 0.0],
+                    [0.13 * s, 0.14 * s, 0.45 * s],
+                );
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.10 * s, 0.18 * s, 0.0],
+                    [0.13 * s, 0.14 * s, 0.45 * s],
+                );
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, 0.0, 0.38 * s],
+                    [0.36 * s, 0.42 * s, 0.16 * s],
+                );
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, -0.06 * s, 0.54 * s],
+                    [0.36 * s, 0.22 * s, 0.44 * s],
+                );
+                push_cylinder(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, -0.06 * s, 0.98 * s],
+                    [0.11 * s, 0.12 * s, 0.27 * s],
+                    12,
+                );
             }
             "chair" => {
                 let seat_h = h * 0.52;
@@ -740,10 +1029,28 @@ impl SceneObject {
                 let lx = (w * 0.5 - leg * 0.5).max(0.05);
                 let ly = (d * 0.5 - leg * 0.5).max(0.05);
                 for (sx_sign, sy_sign) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                    push_box(&mut verts, &mut norms, &mut idx, [sx_sign * lx, sy_sign * ly, 0.0], [leg, leg, seat_h]);
+                    push_box(
+                        &mut verts,
+                        &mut norms,
+                        &mut idx,
+                        [sx_sign * lx, sy_sign * ly, 0.0],
+                        [leg, leg, seat_h],
+                    );
                 }
-                push_box(&mut verts, &mut norms, &mut idx, [0.0, 0.0, seat_h], [w, d, 0.04]);
-                push_box(&mut verts, &mut norms, &mut idx, [0.0, -d * 0.5 + 0.02, seat_h + 0.04], [w, 0.04, (h - seat_h - 0.04).max(0.1)]);
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, 0.0, seat_h],
+                    [w, d, 0.04],
+                );
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, -d * 0.5 + 0.02, seat_h + 0.04],
+                    [w, 0.04, (h - seat_h - 0.04).max(0.1)],
+                );
             }
             "table" => {
                 let top_t = 0.04;
@@ -752,9 +1059,21 @@ impl SceneObject {
                 let lx = (w * 0.5 - leg).max(0.05);
                 let ly = (d * 0.5 - leg).max(0.05);
                 for (sx_sign, sy_sign) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                    push_box(&mut verts, &mut norms, &mut idx, [sx_sign * lx, sy_sign * ly, 0.0], [leg, leg, leg_h]);
+                    push_box(
+                        &mut verts,
+                        &mut norms,
+                        &mut idx,
+                        [sx_sign * lx, sy_sign * ly, 0.0],
+                        [leg, leg, leg_h],
+                    );
                 }
-                push_box(&mut verts, &mut norms, &mut idx, [0.0, 0.0, leg_h], [w, d, top_t]);
+                push_box(
+                    &mut verts,
+                    &mut norms,
+                    &mut idx,
+                    [0.0, 0.0, leg_h],
+                    [w, d, top_t],
+                );
             }
             _ => return None,
         }
@@ -815,4 +1134,3 @@ impl SceneObject {
         })
     }
 }
-

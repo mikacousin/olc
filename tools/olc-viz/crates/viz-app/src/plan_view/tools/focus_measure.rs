@@ -1,7 +1,7 @@
 //! Focus, Ruler, and Annotate tool handlers.
 
-use super::ToolDispatchCtx;
 use super::super::*;
+use super::ToolDispatchCtx;
 
 pub(super) fn handle_focus_measure_tools(ctx: ToolDispatchCtx<'_>) -> Option<PlanAction> {
     let mut action: Option<PlanAction> = None;
@@ -39,11 +39,32 @@ pub(super) fn handle_focus_measure_tools(ctx: ToolDispatchCtx<'_>) -> Option<Pla
         snap_plan_object,
     } = ctx;
     let _ = (
-        ui, response, rect, settings, patch, insert_entry, proj, proj_str, alt_held,
-        shift_held, multi_mod, rigging_st, ann_st, scenery_st, interactive_fixtures,
-        snappable_fixtures, interactive_pipes, snappable_pipes, interactive_draperies,
-        interactive_focus_points, interactive_annotations, interactive_scene_objects,
-        detected_pipes, get_layer_state, resolve_point, snap_plan_object,
+        ui,
+        response,
+        rect,
+        settings,
+        patch,
+        insert_entry,
+        proj,
+        proj_str,
+        alt_held,
+        shift_held,
+        multi_mod,
+        rigging_st,
+        ann_st,
+        scenery_st,
+        interactive_fixtures,
+        snappable_fixtures,
+        interactive_pipes,
+        snappable_pipes,
+        interactive_draperies,
+        interactive_focus_points,
+        interactive_annotations,
+        interactive_scene_objects,
+        detected_pipes,
+        get_layer_state,
+        resolve_point,
+        snap_plan_object,
     );
     match settings.tool {
         PlanTool::Focus => {
@@ -61,8 +82,9 @@ pub(super) fn handle_focus_measure_tools(ctx: ToolDispatchCtx<'_>) -> Option<Pla
                 let base = selected_items
                     .last()
                     .and_then(|(id, _)| patch.fixtures.iter().find(|f| &f.id == id))
-                    .map(|f| [f.focus_point.x, f.focus_point.y, state.focus_height_z])
-                    .unwrap_or([0.0, 0.0, state.focus_height_z]);
+                    .map_or([0.0, 0.0, state.focus_height_z], |f| {
+                        [f.focus_point.x, f.focus_point.y, state.focus_height_z]
+                    });
                 proj.unproject(pt, base)
             };
             if response.clicked_by(egui::PointerButton::Secondary) {
@@ -84,9 +106,7 @@ pub(super) fn handle_focus_measure_tools(ctx: ToolDispatchCtx<'_>) -> Option<Pla
             {
                 if let Some(pos) = response.interact_pointer_pos() {
                     let raw = camera.screen_to_world(pos, rect);
-                    if let Some((pidx, _, _)) =
-                        snap_to_detected_pipe(raw, detected_pipes, 0.30)
-                    {
+                    if let Some((pidx, _, _)) = snap_to_detected_pipe(raw, detected_pipes, 0.30) {
                         let pipe = &detected_pipes[pidx];
                         if !multi_mod {
                             selected_fixtures.clear();
@@ -117,9 +137,8 @@ pub(super) fn handle_focus_measure_tools(ctx: ToolDispatchCtx<'_>) -> Option<Pla
                                         proj,
                                         18.0,
                                     ) {
-                                        if let Some(i) = selected_fixtures
-                                            .iter()
-                                            .position(|s| s == &picked)
+                                        if let Some(i) =
+                                            selected_fixtures.iter().position(|s| s == &picked)
                                         {
                                             selected_fixtures.remove(i);
                                         } else {
@@ -161,7 +180,7 @@ pub(super) fn handle_focus_measure_tools(ctx: ToolDispatchCtx<'_>) -> Option<Pla
                             target,
                             None,
                         );
-                        state.focus_preview = updates.clone();
+                        state.focus_preview.clone_from(&updates);
                         action = Some(PlanAction::SetFocus {
                             updates,
                             commit: false,
@@ -178,16 +197,10 @@ pub(super) fn handle_focus_measure_tools(ctx: ToolDispatchCtx<'_>) -> Option<Pla
                 } else if response.clicked_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
                         if multi_mod {
-                            if let Some((picked, _)) = pick_fixture_at(
-                                pos,
-                                camera,
-                                rect,
-                                interactive_fixtures,
-                                proj,
-                                18.0,
-                            ) {
-                                if let Some(i) =
-                                    selected_fixtures.iter().position(|s| s == &picked)
+                            if let Some((picked, _)) =
+                                pick_fixture_at(pos, camera, rect, interactive_fixtures, proj, 18.0)
+                            {
+                                if let Some(i) = selected_fixtures.iter().position(|s| s == &picked)
                                 {
                                     selected_fixtures.remove(i);
                                 } else {
@@ -246,13 +259,8 @@ pub(super) fn handle_focus_measure_tools(ctx: ToolDispatchCtx<'_>) -> Option<Pla
                 } else if response.drag_stopped_by(egui::PointerButton::Primary) {
                     if let Some((a, b)) = state.marquee.take() {
                         let mrect = egui::Rect::from_two_pos(a, b);
-                        let picked = pick_fixtures_in_rect(
-                            mrect,
-                            camera,
-                            rect,
-                            interactive_fixtures,
-                            proj,
-                        );
+                        let picked =
+                            pick_fixtures_in_rect(mrect, camera, rect, interactive_fixtures, proj);
                         for id in picked {
                             if !selected_fixtures.contains(&id) {
                                 selected_fixtures.push(id);
@@ -261,14 +269,9 @@ pub(super) fn handle_focus_measure_tools(ctx: ToolDispatchCtx<'_>) -> Option<Pla
                     }
                 } else if response.clicked_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
-                        if let Some((fid, _)) = pick_fixture_at(
-                            pos,
-                            camera,
-                            rect,
-                            interactive_fixtures,
-                            proj,
-                            22.0,
-                        ) {
+                        if let Some((fid, _)) =
+                            pick_fixture_at(pos, camera, rect, interactive_fixtures, proj, 22.0)
+                        {
                             selected_fixtures.clear();
                             selected_fixtures.push(fid);
                         }
@@ -305,7 +308,8 @@ pub(super) fn handle_focus_measure_tools(ctx: ToolDispatchCtx<'_>) -> Option<Pla
         PlanTool::Annotate => {
             let kind = state.annotate_kind;
             let finish_multi = response.clicked_by(egui::PointerButton::Secondary)
-                || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape));
+                || ui
+                    .input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape));
             if finish_multi {
                 if kind.is_multi_point() && state.annotate_points.len() >= 2 {
                     let pts = std::mem::take(&mut state.annotate_points);

@@ -1387,3 +1387,37 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_wgsl_shaders_parse_and_validate() {
+        let shaders = [
+            ("SHADOW_SHADER", SHADOW_SHADER),
+            ("FLOOR_SHADER", FLOOR_SHADER),
+            ("SCENERY_SHADER", SCENERY_SHADER),
+            ("FIXTURE_SHADER", FIXTURE_SHADER),
+            ("INSTANCED_FIXTURE_SHADER", INSTANCED_FIXTURE_SHADER),
+            ("BEAM_SHADER", BEAM_SHADER),
+            ("VOL_SHADER", VOL_SHADER),
+            ("VOL_UPSAMPLE_SHADER", VOL_UPSAMPLE_SHADER),
+            ("BLOOM_SHADER", BLOOM_SHADER),
+            ("BLIT_SHADER", BLIT_SHADER),
+            ("PLANAR_LINES_3D_SHADER", PLANAR_LINES_3D_SHADER),
+            ("PLANAR_QUAD_3D_SHADER", PLANAR_QUAD_3D_SHADER),
+        ];
+        let mut validator = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        );
+        for (name, src) in shaders {
+            let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| {
+                panic!("WGSL parse failed in {name}:\n{}", e.emit_to_string(src))
+            });
+            validator
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("WGSL validation failed in {name}: {e:?}"));
+        }
+    }
+}

@@ -1,8 +1,8 @@
 //! Real-time evaluation of fixture optical parameters from DMX frames.
 
 use viz_core::{
-    gels::resolve_gel_stack, photometric_gain, DmxChannel, DmxFrame, Fixture, FixtureShape,
-    FixtureType, Orientation, Patch, Shutters,
+    DmxChannel, DmxFrame, Fixture, FixtureShape, FixtureType, Orientation, Patch, Shutters,
+    gels::resolve_gel_stack, photometric_gain,
 };
 
 use crate::math::{forward_pan_tilt, normalize3, sub3};
@@ -215,10 +215,8 @@ fn is_gobo_rot_channel(ch: &DmxChannel) -> bool {
         return true;
     }
     let low = ch.label.to_ascii_lowercase();
-    let has_rot_kw = low.contains("index")
-        || low.contains("spin")
-        || low.contains("rot")
-        || low.contains("pos");
+    let has_rot_kw =
+        low.contains("index") || low.contains("spin") || low.contains("rot") || low.contains("pos");
     if ch.channel_type == "gobo_wheel" {
         return has_rot_kw;
     }
@@ -369,18 +367,20 @@ fn effective_strobe_duty(
     (visual_strobe_duty(freq_hz), false)
 }
 
-fn eval_strobe_sample(t: f32, freq_hz: f32, duty: f32, phase_offset: f32, with_afterglow: bool) -> f32 {
+fn eval_strobe_sample(
+    t: f32,
+    freq_hz: f32,
+    duty: f32,
+    phase_offset: f32,
+    with_afterglow: bool,
+) -> f32 {
     let phase = (t.max(0.0) * freq_hz + phase_offset).fract();
     if phase < duty {
         1.0
     } else if with_afterglow {
         let age_sec = (phase - duty) / freq_hz.max(0.1);
         let decay = (-age_sec / 0.012).exp();
-        if decay < 0.04 {
-            0.0
-        } else {
-            decay
-        }
+        if decay < 0.04 { 0.0 } else { decay }
     } else {
         0.0
     }
@@ -489,7 +489,11 @@ fn eval_shutter_strobe(
     let fixture_seed = ((f.channel.unwrap_or(0) as u64) << 16) ^ (ch.address as u64);
 
     if !ch.ranges.is_empty() {
-        if let Some(r) = ch.ranges.iter().find(|r| dmx_val >= r.min && dmx_val <= r.max) {
+        if let Some(r) = ch
+            .ranges
+            .iter()
+            .find(|r| dmx_val >= r.min && dmx_val <= r.max)
+        {
             let low = r.label.to_ascii_lowercase();
             let t = if r.max > r.min {
                 (dmx_val - r.min) as f32 / (r.max - r.min) as f32
@@ -972,10 +976,10 @@ fn evaluate_one(
                     .enumerate()
                     .find(|(_, r)| dmx_val >= r.min && dmx_val <= r.max)
                 {
-                    let gid = if !range.gobo_id.is_empty() {
-                        range.gobo_id.clone()
-                    } else {
+                    let gid = if range.gobo_id.is_empty() {
                         range.label.clone()
+                    } else {
+                        range.gobo_id.clone()
                     };
                     if !is_slot_open(&gid, slot_idx) && engaged_count < 2 {
                         let rot_rad = resolve_wheel_angle(
@@ -1010,12 +1014,10 @@ fn evaluate_one(
     }
 
     // 6. Flou optique (Frost + Focus defocus) -> niveau mipmap [0.0..4.0]
-    let frost_blur = read_channel_norm(by_type(f, "frost"), get_universe)
-        .map(|(n, _)| n * 3.5)
-        .unwrap_or(0.0);
+    let frost_blur =
+        read_channel_norm(by_type(f, "frost"), get_universe).map_or(0.0, |(n, _)| n * 3.5);
     let focus_blur = read_channel_norm(by_type(f, "focus"), get_universe)
-        .map(|(n, _)| (n - 0.5).abs() * 2.0 * 1.8)
-        .unwrap_or(0.0);
+        .map_or(0.0, |(n, _)| (n - 0.5).abs() * 2.0 * 1.8);
     let shape = f.shape();
     let profile_soft = if shape == FixtureShape::Profile {
         f.beam_softness.clamp(0.0, 1.0)
@@ -1120,7 +1122,7 @@ fn evaluate_one(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use viz_core::{DmxAddress, Stage, Vec3, DMX_CHANNELS};
+    use viz_core::{DMX_CHANNELS, DmxAddress, Stage, Vec3};
 
     #[test]
     fn evaluates_moving_head_rgb_and_zoom() {
@@ -1154,12 +1156,12 @@ mod tests {
                 footprint: Some(7),
                 position: Vec3::new(0.0, 0.0, 4.0),
                 focus_point: Vec3::ZERO,
-            focus_point_uid: String::new(),
+                focus_point_uid: String::new(),
                 orientation: Orientation::default(),
                 beam_angle: 25.0,
                 beam_angle_min: None,
                 beam_angle_max: None,
-            luminous_flux: None,
+                luminous_flux: None,
                 beam_ratio: 1.0,
                 beam_rotation: 0.0,
                 shutters: Default::default(),
@@ -1248,7 +1250,12 @@ mod tests {
         assert!((res[0].gobo_blur_lod - 3.5).abs() < 1e-3);
     }
 
-    fn ch_simple(kind: &str, label: &str, addr: u16, ranges: Vec<viz_core::ChannelRange>) -> DmxChannel {
+    fn ch_simple(
+        kind: &str,
+        label: &str,
+        addr: u16,
+        ranges: Vec<viz_core::ChannelRange>,
+    ) -> DmxChannel {
         DmxChannel {
             channel_type: kind.into(),
             label: label.into(),
@@ -1297,7 +1304,10 @@ mod tests {
             fixture_type: FixtureType::MovingHead,
             gdtf: None,
             mode: None,
-            address: Some(DmxAddress { universe: 1, channel: 1 }),
+            address: Some(DmxAddress {
+                universe: 1,
+                channel: 1,
+            }),
             footprint: Some(4),
             position: Vec3::new(0.0, 0.0, 4.0),
             focus_point: Vec3::ZERO,
@@ -1342,7 +1352,11 @@ mod tests {
         // Half aperture => tan(half) halves.
         let half = eval_optics(&patch, [255, 0, 128, 0]);
         let expect = 2.0 * ((5.0f32.to_radians().tan() * (128.0 / 255.0)).atan()).to_degrees();
-        assert!((half.beam_angle_deg - expect).abs() < 1e-2, "{}", half.beam_angle_deg);
+        assert!(
+            (half.beam_angle_deg - expect).abs() < 1e-2,
+            "{}",
+            half.beam_angle_deg
+        );
         // Peak intensity per solid angle is unchanged by the iris.
         assert!((half.photometric_gain - open.photometric_gain).abs() < 1e-3);
         // Fully closed is clamped, never zero.
@@ -1354,8 +1368,18 @@ mod tests {
     fn iris_scale_is_inverted_when_zero_is_labelled_open() {
         use viz_core::ChannelRange;
         let ranges = vec![
-            ChannelRange { label: "Open".into(), min: 0, max: 0, ..Default::default() },
-            ChannelRange { label: "Iris 100% to 5%".into(), min: 1, max: 255, ..Default::default() },
+            ChannelRange {
+                label: "Open".into(),
+                min: 0,
+                max: 0,
+                ..Default::default()
+            },
+            ChannelRange {
+                label: "Iris 100% to 5%".into(),
+                min: 1,
+                max: 255,
+                ..Default::default()
+            },
         ];
         let patch = optics_fixture(vec![ch_simple("iris", "Iris", 3, ranges)]);
         let open = eval_optics(&patch, [255, 0, 0, 0]);
@@ -1376,14 +1400,35 @@ mod tests {
     fn prism_engaged_from_named_ranges_with_facet_count() {
         use viz_core::ChannelRange;
         let ranges = vec![
-            ChannelRange { label: "Open".into(), min: 0, max: 9, ..Default::default() },
-            ChannelRange { label: "3-facet prism".into(), min: 10, max: 99, ..Default::default() },
-            ChannelRange { label: "Prism 5".into(), min: 100, max: 255, ..Default::default() },
+            ChannelRange {
+                label: "Open".into(),
+                min: 0,
+                max: 9,
+                ..Default::default()
+            },
+            ChannelRange {
+                label: "3-facet prism".into(),
+                min: 10,
+                max: 99,
+                ..Default::default()
+            },
+            ChannelRange {
+                label: "Prism 5".into(),
+                min: 100,
+                max: 255,
+                ..Default::default()
+            },
         ];
         let patch = optics_fixture(vec![ch_simple("prism", "Prism1", 4, ranges)]);
         assert!(eval_optics(&patch, [255, 0, 0, 0]).prism.is_none());
-        assert_eq!(eval_optics(&patch, [255, 0, 0, 50]).prism.unwrap().facets, 3);
-        assert_eq!(eval_optics(&patch, [255, 0, 0, 200]).prism.unwrap().facets, 5);
+        assert_eq!(
+            eval_optics(&patch, [255, 0, 0, 50]).prism.unwrap().facets,
+            3
+        );
+        assert_eq!(
+            eval_optics(&patch, [255, 0, 0, 200]).prism.unwrap().facets,
+            5
+        );
     }
 
     #[test]
@@ -1400,12 +1445,36 @@ mod tests {
         use viz_core::ChannelRange;
 
         let w1_ranges = vec![
-            ChannelRange { label: "Open".into(), min: 0, max: 127, gobo_id: "builtin:open".into(), ..Default::default() },
-            ChannelRange { label: "Stars".into(), min: 128, max: 255, gobo_id: "builtin:stars".into(), ..Default::default() },
+            ChannelRange {
+                label: "Open".into(),
+                min: 0,
+                max: 127,
+                gobo_id: "builtin:open".into(),
+                ..Default::default()
+            },
+            ChannelRange {
+                label: "Stars".into(),
+                min: 128,
+                max: 255,
+                gobo_id: "builtin:stars".into(),
+                ..Default::default()
+            },
         ];
         let w2_ranges = vec![
-            ChannelRange { label: "Open".into(), min: 0, max: 127, gobo_id: "builtin:open".into(), ..Default::default() },
-            ChannelRange { label: "Bars".into(), min: 128, max: 255, gobo_id: "builtin:bars".into(), ..Default::default() },
+            ChannelRange {
+                label: "Open".into(),
+                min: 0,
+                max: 127,
+                gobo_id: "builtin:open".into(),
+                ..Default::default()
+            },
+            ChannelRange {
+                label: "Bars".into(),
+                min: 128,
+                max: 255,
+                gobo_id: "builtin:bars".into(),
+                ..Default::default()
+            },
         ];
         let patch = Patch {
             version: 1,
@@ -1430,16 +1499,19 @@ mod tests {
                 fixture_type: FixtureType::MovingHead,
                 gdtf: None,
                 mode: None,
-                address: Some(DmxAddress { universe: 1, channel: 1 }),
+                address: Some(DmxAddress {
+                    universe: 1,
+                    channel: 1,
+                }),
                 footprint: Some(5),
                 position: Vec3::new(0.0, 0.0, 4.0),
                 focus_point: Vec3::ZERO,
-            focus_point_uid: String::new(),
+                focus_point_uid: String::new(),
                 orientation: Orientation::default(),
                 beam_angle: 25.0,
                 beam_angle_min: None,
                 beam_angle_max: None,
-            luminous_flux: None,
+                luminous_flux: None,
                 beam_ratio: 1.0,
                 beam_rotation: 0.0,
                 shutters: Default::default(),
@@ -1467,10 +1539,10 @@ mod tests {
         // Case A: wheel 1 Open (0), wheel 2 Bars (200) -> gobos[0] gets wheel 2 + wheel 2 rot
         let mut frame = [0u8; DMX_CHANNELS];
         frame[0] = 255;
-        frame[1] = 0;   // W1 Open
+        frame[1] = 0; // W1 Open
         frame[2] = 220; // W1 rot (unused since W1 open)
         frame[3] = 200; // W2 Bars
-        frame[4] = 64;  // W2 index (~0.25 * 2pi)
+        frame[4] = 64; // W2 index (~0.25 * 2pi)
         let res_a = evaluate_fixtures(&patch, 2.0, |u| (u == 1).then_some(frame));
         assert_eq!(res_a[0].gobos[0].gobo_id, "builtin:bars");
         let expected_w2_rot = (64.0 / 255.0) * 2.0 * std::f32::consts::TAU;
@@ -1491,12 +1563,36 @@ mod tests {
         use viz_core::ChannelRange;
 
         let w1_ranges = vec![
-            ChannelRange { label: "Open".into(), min: 0, max: 127, gobo_id: "builtin:open".into(), ..Default::default() },
-            ChannelRange { label: "Grid".into(), min: 128, max: 255, gobo_id: "builtin:grid".into(), ..Default::default() },
+            ChannelRange {
+                label: "Open".into(),
+                min: 0,
+                max: 127,
+                gobo_id: "builtin:open".into(),
+                ..Default::default()
+            },
+            ChannelRange {
+                label: "Grid".into(),
+                min: 128,
+                max: 255,
+                gobo_id: "builtin:grid".into(),
+                ..Default::default()
+            },
         ];
         let w2_ranges = vec![
-            ChannelRange { label: "Open".into(), min: 0, max: 127, gobo_id: "builtin:open".into(), ..Default::default() },
-            ChannelRange { label: "Ring".into(), min: 128, max: 255, gobo_id: "builtin:ring".into(), ..Default::default() },
+            ChannelRange {
+                label: "Open".into(),
+                min: 0,
+                max: 127,
+                gobo_id: "builtin:open".into(),
+                ..Default::default()
+            },
+            ChannelRange {
+                label: "Ring".into(),
+                min: 128,
+                max: 255,
+                gobo_id: "builtin:ring".into(),
+                ..Default::default()
+            },
         ];
         let patch = Patch {
             version: 1,
@@ -1521,16 +1617,19 @@ mod tests {
                 fixture_type: FixtureType::MovingHead,
                 gdtf: None,
                 mode: None,
-                address: Some(DmxAddress { universe: 1, channel: 1 }),
+                address: Some(DmxAddress {
+                    universe: 1,
+                    channel: 1,
+                }),
                 footprint: Some(6),
                 position: Vec3::new(0.0, 0.0, 4.0),
                 focus_point: Vec3::ZERO,
-            focus_point_uid: String::new(),
+                focus_point_uid: String::new(),
                 orientation: Orientation::default(),
                 beam_angle: 25.0,
                 beam_angle_min: None,
                 beam_angle_max: None,
-            luminous_flux: None,
+                luminous_flux: None,
                 beam_ratio: 1.0,
                 beam_rotation: 0.0,
                 shutters: Default::default(),
@@ -1558,10 +1657,10 @@ mod tests {
 
         let mut frame = [0u8; DMX_CHANNELS];
         frame[0] = 255;
-        frame[1] = 0;   // W1 Open
+        frame[1] = 0; // W1 Open
         frame[2] = 0;
         frame[3] = 200; // W2 Ring (generic gobo_select_2)
-        frame[4] = 0;   // W2 rot = 0
+        frame[4] = 0; // W2 rot = 0
         frame[5] = 240; // Prism rotation must NOT bleed into gobo rotation!
 
         let res = evaluate_fixtures(&patch, 3.0, |u| (u == 1).then_some(frame));
@@ -1580,7 +1679,10 @@ mod tests {
             fixture_type: FixtureType::Dimmer,
             gdtf: None,
             mode: None,
-            address: Some(DmxAddress { universe: 1, channel: ch as u16 }),
+            address: Some(DmxAddress {
+                universe: 1,
+                channel: ch as u16,
+            }),
             footprint: Some(1),
             position: Vec3::new(0.0, 0.0, 4.0),
             focus_point: Vec3::ZERO,
@@ -1620,10 +1722,7 @@ mod tests {
             annotations: Vec::new(),
             layers: Vec::new(),
             underlays: Vec::new(),
-            fixtures: vec![
-                mk_dimmer("gelled", 1, "#ff6600"),
-                mk_dimmer("open", 2, ""),
-            ],
+            fixtures: vec![mk_dimmer("gelled", 1, "#ff6600"), mk_dimmer("open", 2, "")],
         };
         let mut frame = [0u8; DMX_CHANNELS];
         frame[0] = 255;
@@ -1727,12 +1826,34 @@ mod tests {
         use viz_core::ChannelRange;
 
         let gobo_ranges = vec![
-            ChannelRange { label: "Open".into(), min: 0, max: 9, gobo_id: "builtin:open".into(), ..Default::default() },
-            ChannelRange { label: "Stardust".into(), min: 20, max: 29, gobo_id: "builtin:stars".into(), ..Default::default() },
+            ChannelRange {
+                label: "Open".into(),
+                min: 0,
+                max: 9,
+                gobo_id: "builtin:open".into(),
+                ..Default::default()
+            },
+            ChannelRange {
+                label: "Stardust".into(),
+                min: 20,
+                max: 29,
+                gobo_id: "builtin:stars".into(),
+                ..Default::default()
+            },
         ];
         let pos_ranges = vec![
-            ChannelRange { label: "Gobo1Index".into(), min: 0, max: 127, ..Default::default() },
-            ChannelRange { label: "Gobo1Rotation".into(), min: 128, max: 255, ..Default::default() },
+            ChannelRange {
+                label: "Gobo1Index".into(),
+                min: 0,
+                max: 127,
+                ..Default::default()
+            },
+            ChannelRange {
+                label: "Gobo1Rotation".into(),
+                min: 128,
+                max: 255,
+                ..Default::default()
+            },
         ];
         let pos_fine = DmxChannel {
             channel_type: "generic".into(),
@@ -1765,16 +1886,19 @@ mod tests {
                 fixture_type: FixtureType::MovingHead,
                 gdtf: None,
                 mode: None,
-                address: Some(DmxAddress { universe: 1, channel: 1 }),
+                address: Some(DmxAddress {
+                    universe: 1,
+                    channel: 1,
+                }),
                 footprint: Some(4),
                 position: Vec3::new(0.0, 0.0, 4.0),
                 focus_point: Vec3::ZERO,
-            focus_point_uid: String::new(),
+                focus_point_uid: String::new(),
                 orientation: Orientation::default(),
                 beam_angle: 25.0,
                 beam_angle_min: None,
                 beam_angle_max: None,
-            luminous_flux: None,
+                luminous_flux: None,
                 beam_ratio: 1.0,
                 beam_rotation: 0.0,
                 shutters: Default::default(),
@@ -1809,20 +1933,25 @@ mod tests {
 
         // 1. Index (26760 -> norm ~0.408): constant angle regardless of time_sec
         set_u16(&mut frame, 26760);
-        let idx_t0 = evaluate_fixtures(&patch, 0.0, |u| (u == 1).then_some(frame))[0].gobos[0].rot_rad;
-        let idx_t5 = evaluate_fixtures(&patch, 5.0, |u| (u == 1).then_some(frame))[0].gobos[0].rot_rad;
+        let idx_t0 =
+            evaluate_fixtures(&patch, 0.0, |u| (u == 1).then_some(frame))[0].gobos[0].rot_rad;
+        let idx_t5 =
+            evaluate_fixtures(&patch, 5.0, |u| (u == 1).then_some(frame))[0].gobos[0].rot_rad;
         assert!((idx_t0 - idx_t5).abs() < 1e-5);
 
         // 2. Stop (49152 -> norm 0.75): zero rotation even at t = 5.0
         set_u16(&mut frame, 49152);
-        let stop_rot = evaluate_fixtures(&patch, 5.0, |u| (u == 1).then_some(frame))[0].gobos[0].rot_rad;
+        let stop_rot =
+            evaluate_fixtures(&patch, 5.0, |u| (u == 1).then_some(frame))[0].gobos[0].rot_rad;
         assert!(stop_rot.abs() < 1e-5);
 
         // 3. Cue 114 symmetric values: Ch4=50899 (CCW > 0) and Ch5=47378 (CW < 0)
         set_u16(&mut frame, 50899);
-        let ccw_rot = evaluate_fixtures(&patch, 2.0, |u| (u == 1).then_some(frame))[0].gobos[0].rot_rad;
+        let ccw_rot =
+            evaluate_fixtures(&patch, 2.0, |u| (u == 1).then_some(frame))[0].gobos[0].rot_rad;
         set_u16(&mut frame, 47378);
-        let cw_rot = evaluate_fixtures(&patch, 2.0, |u| (u == 1).then_some(frame))[0].gobos[0].rot_rad;
+        let cw_rot =
+            evaluate_fixtures(&patch, 2.0, |u| (u == 1).then_some(frame))[0].gobos[0].rot_rad;
         assert!(ccw_rot > 0.5);
         assert!(cw_rot < -0.5);
         assert!((ccw_rot + cw_rot).abs() < 0.5);
@@ -1861,8 +1990,18 @@ mod tests {
         use viz_core::ChannelRange;
 
         let strobe_ranges = vec![
-            ChannelRange { label: "Shutter Closed".into(), min: 0, max: 19, ..Default::default() },
-            ChannelRange { label: "Open".into(), min: 20, max: 39, ..Default::default() },
+            ChannelRange {
+                label: "Shutter Closed".into(),
+                min: 0,
+                max: 19,
+                ..Default::default()
+            },
+            ChannelRange {
+                label: "Open".into(),
+                min: 20,
+                max: 39,
+                ..Default::default()
+            },
             ChannelRange {
                 label: "Strobe".into(),
                 min: 40,
@@ -1898,7 +2037,10 @@ mod tests {
             fixture_type: FixtureType::MovingHead,
             gdtf: None,
             mode: None,
-            address: Some(DmxAddress { universe: 1, channel: 1 }),
+            address: Some(DmxAddress {
+                universe: 1,
+                channel: 1,
+            }),
             footprint: Some(2),
             position: Vec3::new(0.0, 0.0, 4.0),
             focus_point: Vec3::ZERO,
@@ -2018,16 +2160,19 @@ mod tests {
                 fixture_type: FixtureType::Strobe,
                 gdtf: None,
                 mode: None,
-                address: Some(DmxAddress { universe: 1, channel: 1 }),
+                address: Some(DmxAddress {
+                    universe: 1,
+                    channel: 1,
+                }),
                 footprint: Some(2),
                 position: Vec3::new(0.0, 0.0, 4.0),
                 focus_point: Vec3::ZERO,
-            focus_point_uid: String::new(),
+                focus_point_uid: String::new(),
                 orientation: Orientation::default(),
                 beam_angle: 25.0,
                 beam_angle_min: None,
                 beam_angle_max: None,
-            luminous_flux: None,
+                luminous_flux: None,
                 beam_ratio: 1.0,
                 beam_rotation: 0.0,
                 shutters: Default::default(),
@@ -2101,16 +2246,19 @@ mod tests {
                     fixture_type: FixtureType::MovingHead,
                     gdtf: None,
                     mode: None,
-                    address: Some(DmxAddress { universe: 1, channel: 1 }),
+                    address: Some(DmxAddress {
+                        universe: 1,
+                        channel: 1,
+                    }),
                     footprint: Some(2),
                     position: Vec3::new(0.0, 0.0, 4.0),
                     focus_point: Vec3::ZERO,
-            focus_point_uid: String::new(),
+                    focus_point_uid: String::new(),
                     orientation: Orientation::default(),
                     beam_angle: 25.0,
                     beam_angle_min: None,
                     beam_angle_max: None,
-            luminous_flux: None,
+                    luminous_flux: None,
                     beam_ratio: 1.0,
                     beam_rotation: 0.0,
                     shutters: Default::default(),
@@ -2134,8 +2282,8 @@ mod tests {
                     ],
                     virtual_patch: false,
                     placed: true,
-                layer: String::new(),
-                notes: String::new(),
+                    layer: String::new(),
+                    notes: String::new(),
                 },
                 Fixture {
                     id: "olc:21".into(),
@@ -2146,16 +2294,19 @@ mod tests {
                     fixture_type: FixtureType::MovingHead,
                     gdtf: None,
                     mode: None,
-                    address: Some(DmxAddress { universe: 1, channel: 3 }),
+                    address: Some(DmxAddress {
+                        universe: 1,
+                        channel: 3,
+                    }),
                     footprint: Some(2),
                     position: Vec3::new(0.0, 0.0, 4.0),
                     focus_point: Vec3::ZERO,
-            focus_point_uid: String::new(),
+                    focus_point_uid: String::new(),
                     orientation: Orientation::default(),
                     beam_angle: 25.0,
                     beam_angle_min: None,
                     beam_angle_max: None,
-            luminous_flux: None,
+                    luminous_flux: None,
                     beam_ratio: 1.0,
                     beam_rotation: 0.0,
                     shutters: Default::default(),
@@ -2186,8 +2337,8 @@ mod tests {
                     ],
                     virtual_patch: false,
                     placed: true,
-                layer: String::new(),
-                notes: String::new(),
+                    layer: String::new(),
+                    notes: String::new(),
                 },
             ],
         };
@@ -2251,10 +2402,21 @@ mod tests {
                 fixture_type: FixtureType::Strobe,
                 gdtf: None,
                 mode: None,
-                address: Some(DmxAddress { universe: 1, channel: 1 }),
+                address: Some(DmxAddress {
+                    universe: 1,
+                    channel: 1,
+                }),
                 footprint: Some(3),
-                position: Vec3 { x: 0.0, y: 0.0, z: 5.0 },
-                focus_point: Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+                position: Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 5.0,
+                },
+                focus_point: Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
                 focus_point_uid: String::new(),
                 orientation: Default::default(),
                 beam_angle: 30.0,
@@ -2324,8 +2486,14 @@ mod tests {
                 saw_boost = true;
             }
         }
-        assert!(lit_frames >= 12, "expected vibrant 22 Hz scintillation, got {lit_frames} lit frames");
-        assert!(saw_boost, "expected HDR strobe_boost > 1.2 on sharp flashes");
+        assert!(
+            lit_frames >= 12,
+            "expected vibrant 22 Hz scintillation, got {lit_frames} lit frames"
+        );
+        assert!(
+            saw_boost,
+            "expected HDR strobe_boost > 1.2 on sharp flashes"
+        );
 
         // Max StrobeDuration (255) -> continuous blinder
         frame[2] = 255;
@@ -2356,7 +2524,10 @@ mod tests {
                     fixture_type: FixtureType::LedPar,
                     gdtf: None,
                     mode: None,
-                    address: Some(DmxAddress { universe: 1, channel: 1 }),
+                    address: Some(DmxAddress {
+                        universe: 1,
+                        channel: 1,
+                    }),
                     footprint: Some(4),
                     position: Vec3::ZERO,
                     focus_point: Vec3::ZERO,
@@ -2394,7 +2565,10 @@ mod tests {
                     fixture_type: FixtureType::Dimmer,
                     gdtf: None,
                     mode: None,
-                    address: Some(DmxAddress { universe: 1, channel: 5 }),
+                    address: Some(DmxAddress {
+                        universe: 1,
+                        channel: 5,
+                    }),
                     footprint: Some(1),
                     position: Vec3::ZERO,
                     focus_point: Vec3::ZERO,
@@ -2442,9 +2616,18 @@ mod tests {
         let res_on = evaluate_fixtures_with_state(&patch, 1.0 / 60.0, Some(&mut tracker), |u| {
             (u == 1).then_some(frame)
         });
-        assert!(res_on[0].strobe_boost > 1.3, "LED pulse should trigger transient HDR boost");
-        assert!((res_on[1].strobe_boost - 1.0).abs() < 1e-5, "Halogen has no HDR LED spike");
-        assert!(res_on[1].intensity < 0.75, "Halogen filament ramps gradually");
+        assert!(
+            res_on[0].strobe_boost > 1.3,
+            "LED pulse should trigger transient HDR boost"
+        );
+        assert!(
+            (res_on[1].strobe_boost - 1.0).abs() < 1e-5,
+            "Halogen has no HDR LED spike"
+        );
+        assert!(
+            res_on[1].intensity < 0.75,
+            "Halogen filament ramps gradually"
+        );
 
         // Frame 2 (33.3ms): DMX drops back to 0 -> Halogen retains warm filament afterglow
         frame[0] = 0;
@@ -2453,7 +2636,10 @@ mod tests {
             (u == 1).then_some(frame)
         });
         assert!(res_off[1].intensity > res_off[0].intensity);
-        assert!(res_off[1].color[2] < 0.85, "Halogen dims with warm red-shift");
+        assert!(
+            res_off[1].color[2] < 0.85,
+            "Halogen dims with warm red-shift"
+        );
     }
 
     #[test]

@@ -7,8 +7,8 @@ pub mod gdtf_mesh;
 pub mod gdtf_svg;
 
 pub use gdtf_mesh::{
-    decode_base64, decode_glb, parse_gdtf_model, parse_gdtf_model_with_limit,
-    parse_gdtf_model_with_svg, GdtfMeshError, MAX_TRIANGLES_PER_FIXTURE,
+    GdtfMeshError, MAX_TRIANGLES_PER_FIXTURE, decode_base64, decode_glb, parse_gdtf_model,
+    parse_gdtf_model_with_limit, parse_gdtf_model_with_svg,
 };
 pub use gdtf_svg::parse_svg_symbol;
 

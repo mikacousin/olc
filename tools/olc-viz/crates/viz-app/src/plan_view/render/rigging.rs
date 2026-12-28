@@ -1,7 +1,7 @@
 //! Drapery, lighting pipes, alignment guides, and focus points.
 
-use super::PlanRenderCtx;
 use super::super::*;
+use super::PlanRenderCtx;
 
 pub(super) fn draw_rigging(ctx: &PlanRenderCtx<'_>, state: &mut PlanInteractionState) {
     let PlanRenderCtx {
@@ -52,14 +52,51 @@ pub(super) fn draw_rigging(ctx: &PlanRenderCtx<'_>, state: &mut PlanInteractionS
         snap_plan_object,
     } = *ctx;
     let _ = (
-        painter, rect, camera, settings, patch, pal, proj, proj_str, p_idx, proj_slot_offset,
-        resolved, scenery, scene_assets, fixture_models, model_quality, selected_pipe,
-        selected_drapery, selected_focus_point, selected_annotation, selected_scene_object,
-        selected_underlay_uid, underlay_draws, dwg_preview, dwg_pipes_preview,
-        dwg_draperies_preview, dwg_section_overlay, selected_fixtures, alt_held, shift_held,
-        canvas_hovered, canvas_hover_pos, layer_order, underlay_st, stage_st, scenery_st,
-        rigging_st, ann_st, snappable_pipes, detected_pipes, preview_fix, get_layer_state,
-        resolve_point, sym_size, hover_pos, snap_plan_object,
+        painter,
+        rect,
+        camera,
+        settings,
+        patch,
+        pal,
+        proj,
+        proj_str,
+        p_idx,
+        proj_slot_offset,
+        resolved,
+        scenery,
+        scene_assets,
+        fixture_models,
+        model_quality,
+        selected_pipe,
+        selected_drapery,
+        selected_focus_point,
+        selected_annotation,
+        selected_scene_object,
+        selected_underlay_uid,
+        underlay_draws,
+        dwg_preview,
+        dwg_pipes_preview,
+        dwg_draperies_preview,
+        dwg_section_overlay,
+        selected_fixtures,
+        alt_held,
+        shift_held,
+        canvas_hovered,
+        canvas_hover_pos,
+        layer_order,
+        underlay_st,
+        stage_st,
+        scenery_st,
+        rigging_st,
+        ann_st,
+        snappable_pipes,
+        detected_pipes,
+        preview_fix,
+        get_layer_state,
+        resolve_point,
+        sym_size,
+        hover_pos,
+        snap_plan_object,
     );
     // 2a. Parametric drapery (legs, borders, curtains, cycs, scrims)
     if settings.show_drapery && !patch.draperies.is_empty() {
@@ -152,10 +189,38 @@ pub(super) fn draw_rigging(ctx: &PlanRenderCtx<'_>, state: &mut PlanInteractionS
                         let r = egui::Rect::from_two_pos(s0, s1);
                         painter.rect_filled(r, 0.0, fill_col);
                         if dashed {
-                            draw_dashed_line(painter, r.left_top(), r.right_top(), stroke, 6.0, 4.0);
-                            draw_dashed_line(painter, r.right_top(), r.right_bottom(), stroke, 6.0, 4.0);
-                            draw_dashed_line(painter, r.right_bottom(), r.left_bottom(), stroke, 6.0, 4.0);
-                            draw_dashed_line(painter, r.left_bottom(), r.left_top(), stroke, 6.0, 4.0);
+                            draw_dashed_line(
+                                painter,
+                                r.left_top(),
+                                r.right_top(),
+                                stroke,
+                                6.0,
+                                4.0,
+                            );
+                            draw_dashed_line(
+                                painter,
+                                r.right_top(),
+                                r.right_bottom(),
+                                stroke,
+                                6.0,
+                                4.0,
+                            );
+                            draw_dashed_line(
+                                painter,
+                                r.right_bottom(),
+                                r.left_bottom(),
+                                stroke,
+                                6.0,
+                                4.0,
+                            );
+                            draw_dashed_line(
+                                painter,
+                                r.left_bottom(),
+                                r.left_top(),
+                                stroke,
+                                6.0,
+                                4.0,
+                            );
                         } else {
                             painter.rect_stroke(r, 0.0, stroke, egui::StrokeKind::Middle);
                         }
@@ -218,12 +283,22 @@ pub(super) fn draw_rigging(ctx: &PlanRenderCtx<'_>, state: &mut PlanInteractionS
                     painter.add(egui::Shape::line(pts, bar_stroke));
                 }
                 let c_sp = camera.world_to_screen(proj.project(ep.arc_center()), rect);
-                painter.line_segment([c_sp - egui::vec2(5.0, 0.0), c_sp + egui::vec2(5.0, 0.0)], cap_stroke);
-                painter.line_segment([c_sp - egui::vec2(0.0, 5.0), c_sp + egui::vec2(0.0, 5.0)], cap_stroke);
+                painter.line_segment(
+                    [c_sp - egui::vec2(5.0, 0.0), c_sp + egui::vec2(5.0, 0.0)],
+                    cap_stroke,
+                );
+                painter.line_segment(
+                    [c_sp - egui::vec2(0.0, 5.0), c_sp + egui::vec2(0.0, 5.0)],
+                    cap_stroke,
+                );
                 if camera.pixels_per_meter >= 14.0 {
                     let lbl = format!(
                         "{} · Ø{:.1}m {:.0}° Z={:.2}m",
-                        if ep.name.is_empty() { ep.kind.short_badge() } else { ep.name.as_str() },
+                        if ep.name.is_empty() {
+                            ep.kind.short_badge()
+                        } else {
+                            ep.name.as_str()
+                        },
                         ep.arc_radius * 2.0,
                         ep.arc_sweep_deg.abs(),
                         ep.z
@@ -233,14 +308,22 @@ pub(super) fn draw_rigging(ctx: &PlanRenderCtx<'_>, state: &mut PlanInteractionS
                         egui::Align2::CENTER_TOP,
                         lbl,
                         egui::FontId::monospace(9.0),
-                        if is_sel_pipe { cyan } else { pal.text_muted.gamma_multiply(p_st.alpha) },
+                        if is_sel_pipe {
+                            cyan
+                        } else {
+                            pal.text_muted.gamma_multiply(p_st.alpha)
+                        },
                     );
                 }
                 continue;
             }
             if ep.is_vertical_rig() {
                 if proj == PlanProjection::Top {
-                    let cx = if ep.kind == viz_core::PipeKind::Boom { ep.x_min } else { 0.5 * (ep0[0] + ep1[0]) };
+                    let cx = if ep.kind == viz_core::PipeKind::Boom {
+                        ep.x_min
+                    } else {
+                        0.5 * (ep0[0] + ep1[0])
+                    };
                     let cy = ep0[1];
                     let sp = camera.world_to_screen([cx, cy], rect);
                     if ep.kind == viz_core::PipeKind::Boom {
@@ -258,7 +341,11 @@ pub(super) fn draw_rigging(ctx: &PlanRenderCtx<'_>, state: &mut PlanInteractionS
                     if camera.pixels_per_meter >= 14.0 {
                         let lbl = format!(
                             "{} · H={:.1}m ({}r)",
-                            if ep.name.is_empty() { ep.kind.short_badge() } else { ep.name.as_str() },
+                            if ep.name.is_empty() {
+                                ep.kind.short_badge()
+                            } else {
+                                ep.name.as_str()
+                            },
                             ep.ladder_height,
                             ep.rung_count
                         );
@@ -267,11 +354,19 @@ pub(super) fn draw_rigging(ctx: &PlanRenderCtx<'_>, state: &mut PlanInteractionS
                             egui::Align2::LEFT_CENTER,
                             lbl,
                             egui::FontId::monospace(9.0),
-                            if is_sel_pipe { cyan } else { pal.text_muted.gamma_multiply(p_st.alpha) },
+                            if is_sel_pipe {
+                                cyan
+                            } else {
+                                pal.text_muted.gamma_multiply(p_st.alpha)
+                            },
                         );
                     }
                 } else {
-                    let cx = if ep.kind == viz_core::PipeKind::Boom { ep.x_min } else { 0.5 * (ep0[0] + ep1[0]) };
+                    let cx = if ep.kind == viz_core::PipeKind::Boom {
+                        ep.x_min
+                    } else {
+                        0.5 * (ep0[0] + ep1[0])
+                    };
                     let (zb, zt) = if ep.kind == viz_core::PipeKind::Boom {
                         (0.0, ep.ladder_height)
                     } else {
@@ -304,7 +399,9 @@ pub(super) fn draw_rigging(ctx: &PlanRenderCtx<'_>, state: &mut PlanInteractionS
                 }
             } else if ep.is_truss() {
                 let d3 = [ep1[0] - ep0[0], ep1[1] - ep0[1], ep1[2] - ep0[2]];
-                let len3 = (d3[0] * d3[0] + d3[1] * d3[1] + d3[2] * d3[2]).sqrt().max(0.05);
+                let len3 = (d3[0] * d3[0] + d3[1] * d3[1] + d3[2] * d3[2])
+                    .sqrt()
+                    .max(0.05);
                 let perp_px = egui::vec2(-seg.y / seg_len, seg.x / seg_len);
                 let half_px = (ep.truss_width * 0.5 * camera.pixels_per_meter).max(3.5);
                 let a0 = p0 - perp_px * half_px;
@@ -352,10 +449,10 @@ pub(super) fn draw_rigging(ctx: &PlanRenderCtx<'_>, state: &mut PlanInteractionS
                 } else {
                     format!("Z={:.2}m", ep0[2])
                 };
-                let lbl = if !ep.name.is_empty() {
-                    format!("{} · {z_lbl}", ep.name)
-                } else {
+                let lbl = if ep.name.is_empty() {
                     z_lbl
+                } else {
+                    format!("{} · {z_lbl}", ep.name)
                 };
                 painter.text(
                     p1 + egui::vec2(6.0, 0.0),
@@ -451,8 +548,7 @@ pub(super) fn draw_rigging(ctx: &PlanRenderCtx<'_>, state: &mut PlanInteractionS
                 .dragging_focus_point
                 .as_ref()
                 .filter(|d| d.uid == fp.uid)
-                .map(|d| d.cur_pos)
-                .unwrap_or_else(|| fp.pos());
+                .map_or_else(|| fp.pos(), |d| d.cur_pos);
             let sp = camera.world_to_screen(proj.project(eff_pos), rect);
             let is_sel = selected_focus_point == Some(fp.uid.as_str());
             let base_col = if is_sel {
@@ -468,7 +564,11 @@ pub(super) fn draw_rigging(ctx: &PlanRenderCtx<'_>, state: &mut PlanInteractionS
             };
             let r_px = (fp.radius * camera.pixels_per_meter).clamp(7.0, 22.0);
             let stroke = egui::Stroke::new(if is_sel { 2.2 } else { 1.4 }, base_col);
-            painter.circle_filled(sp, r_px, base_col.gamma_multiply(if is_sel { 0.22 } else { 0.10 }));
+            painter.circle_filled(
+                sp,
+                r_px,
+                base_col.gamma_multiply(if is_sel { 0.22 } else { 0.10 }),
+            );
             painter.circle_stroke(sp, r_px, stroke);
             let arm = r_px * 1.35;
             painter.line_segment(
@@ -505,8 +605,14 @@ pub(super) fn draw_rigging(ctx: &PlanRenderCtx<'_>, state: &mut PlanInteractionS
             let ghost_col = egui::Color32::from_rgb(240, 160, 48).gamma_multiply(0.8);
             let gs = egui::Stroke::new(1.4, ghost_col);
             painter.circle_stroke(sp, 11.0, gs);
-            painter.line_segment([sp + egui::vec2(-15.0, 0.0), sp + egui::vec2(15.0, 0.0)], gs);
-            painter.line_segment([sp + egui::vec2(0.0, -15.0), sp + egui::vec2(0.0, 15.0)], gs);
+            painter.line_segment(
+                [sp + egui::vec2(-15.0, 0.0), sp + egui::vec2(15.0, 0.0)],
+                gs,
+            );
+            painter.line_segment(
+                [sp + egui::vec2(0.0, -15.0), sp + egui::vec2(0.0, 15.0)],
+                gs,
+            );
             painter.text(
                 sp + egui::vec2(0.0, -16.0),
                 egui::Align2::CENTER_BOTTOM,
@@ -516,5 +622,4 @@ pub(super) fn draw_rigging(ctx: &PlanRenderCtx<'_>, state: &mut PlanInteractionS
             );
         }
     }
-
 }

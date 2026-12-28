@@ -1,7 +1,7 @@
 //! Fixture symbols, label legends, annotations, hover tooltip, and summary.
 
-use super::PlanRenderCtx;
 use super::super::*;
+use super::PlanRenderCtx;
 
 pub(super) fn draw_fixtures_and_annotations<'a>(
     ctx: &PlanRenderCtx<'a>,
@@ -57,43 +57,79 @@ pub(super) fn draw_fixtures_and_annotations<'a>(
         snap_plan_object,
     } = *ctx;
     let _ = (
-        painter, rect, camera, settings, patch, pal, proj, proj_str, p_idx, proj_slot_offset,
-        resolved, scenery, scene_assets, fixture_models, model_quality, selected_pipe,
-        selected_drapery, selected_focus_point, selected_annotation, selected_scene_object,
-        selected_underlay_uid, underlay_draws, dwg_preview, dwg_pipes_preview,
-        dwg_draperies_preview, dwg_section_overlay, selected_fixtures, alt_held, shift_held,
-        canvas_hovered, canvas_hover_pos, layer_order, underlay_st, stage_st, scenery_st,
-        rigging_st, ann_st, snappable_pipes, detected_pipes, preview_fix, get_layer_state,
-        resolve_point, sym_size, hover_pos, snap_plan_object,
+        painter,
+        rect,
+        camera,
+        settings,
+        patch,
+        pal,
+        proj,
+        proj_str,
+        p_idx,
+        proj_slot_offset,
+        resolved,
+        scenery,
+        scene_assets,
+        fixture_models,
+        model_quality,
+        selected_pipe,
+        selected_drapery,
+        selected_focus_point,
+        selected_annotation,
+        selected_scene_object,
+        selected_underlay_uid,
+        underlay_draws,
+        dwg_preview,
+        dwg_pipes_preview,
+        dwg_draperies_preview,
+        dwg_section_overlay,
+        selected_fixtures,
+        alt_held,
+        shift_held,
+        canvas_hovered,
+        canvas_hover_pos,
+        layer_order,
+        underlay_st,
+        stage_st,
+        scenery_st,
+        rigging_st,
+        ann_st,
+        snappable_pipes,
+        detected_pipes,
+        preview_fix,
+        get_layer_state,
+        resolve_point,
+        sym_size,
+        hover_pos,
+        snap_plan_object,
     );
     // 3. Fixtures: focus lines, 2D symbols, and Vectorworks Label Legend
     let mut hovered_fixture: Option<&Fixture> = None;
 
     // Live Spread-focus preview while moving mouse between click 1 and click 2
-    let spread_live_preview: Vec<(String, [f32; 3])> = if settings.tool == PlanTool::Focus
-        && state.focus_mode == FocusMode::Spread
-    {
-        if let (Some(anchor), Some(hp)) = (state.focus_spread_anchor, hover_pos) {
-            let selected_items: Vec<(String, [f32; 3])> = selected_fixtures
-                .iter()
-                .filter_map(|id| {
-                    patch
-                        .fixtures
-                        .iter()
-                        .find(|f| &f.id == id)
-                        .map(|f| (f.id.clone(), [f.position.x, f.position.y, f.position.z]))
-                })
-                .collect();
-            let raw = camera.screen_to_world(hp, rect);
-            let pt = snap_world_point(raw, settings.snap, alt_held);
-            let end = proj.unproject(pt, [0.0, 0.0, state.focus_height_z]);
-            compute_multi_focus_targets(&selected_items, FocusMode::Spread, anchor, Some(end))
+    let spread_live_preview: Vec<(String, [f32; 3])> =
+        if settings.tool == PlanTool::Focus && state.focus_mode == FocusMode::Spread {
+            if let (Some(anchor), Some(hp)) = (state.focus_spread_anchor, hover_pos) {
+                let selected_items: Vec<(String, [f32; 3])> = selected_fixtures
+                    .iter()
+                    .filter_map(|id| {
+                        patch
+                            .fixtures
+                            .iter()
+                            .find(|f| &f.id == id)
+                            .map(|f| (f.id.clone(), [f.position.x, f.position.y, f.position.z]))
+                    })
+                    .collect();
+                let raw = camera.screen_to_world(hp, rect);
+                let pt = snap_world_point(raw, settings.snap, alt_held);
+                let end = proj.unproject(pt, [0.0, 0.0, state.focus_height_z]);
+                compute_multi_focus_targets(&selected_items, FocusMode::Spread, anchor, Some(end))
+            } else {
+                Vec::new()
+            }
         } else {
             Vec::new()
-        }
-    } else {
-        Vec::new()
-    };
+        };
 
     // Pre-shape fixture label galleys once per (patch.version, theme, label toggles)
     if should_draw_primary_labels(camera.pixels_per_meter) && !patch.fixtures.is_empty() {
@@ -204,8 +240,10 @@ pub(super) fn draw_fixtures_and_annotations<'a>(
                 .iter()
                 .chain(state.focus_preview.iter())
                 .find(|(id, _)| *id == f.id)
-                .map(|(_, t)| *t)
-                .unwrap_or([f.focus_point.x, f.focus_point.y, f.focus_point.z]);
+                .map_or(
+                    [f.focus_point.x, f.focus_point.y, f.focus_point.z],
+                    |(_, t)| *t,
+                );
             let plane_z = if eff_pos[2] > 0.25 { 0.0 } else { eff_focus[2] };
             let eff_angle = if f.static_iris < 99.9 {
                 (f.beam_angle * (f.static_iris.clamp(5.0, 100.0) / 100.0)).max(2.0)
@@ -276,9 +314,10 @@ pub(super) fn draw_fixtures_and_annotations<'a>(
                     let [hole_r, hole_d] = f.parabolic_center_hole(f.beam_angle);
                     if hole_r > 0.08 && hole_d > 0.05 {
                         let inv_n = 1.0 / (screen_pts.len() as f32);
-                        let center = screen_pts.iter().fold(egui::Vec2::ZERO, |acc, p| {
-                            acc + egui::vec2(p.x, p.y)
-                        }) * inv_n;
+                        let center = screen_pts
+                            .iter()
+                            .fold(egui::Vec2::ZERO, |acc, p| acc + egui::vec2(p.x, p.y))
+                            * inv_n;
                         let hole_pts: Vec<egui::Pos2> = screen_pts
                             .iter()
                             .map(|p| {
@@ -288,7 +327,9 @@ pub(super) fn draw_fixtures_and_annotations<'a>(
                                 )
                             })
                             .collect();
-                        let hole_fill_a = (hole_d * (if is_sel { 0.34 } else { 0.22 }) * fix_st.alpha * 255.0) as u8;
+                        let hole_fill_a =
+                            (hole_d * (if is_sel { 0.34 } else { 0.22 }) * fix_st.alpha * 255.0)
+                                as u8;
                         let hole_fill = if settings.paper_theme {
                             egui::Color32::from_rgba_unmultiplied(40, 42, 48, hole_fill_a)
                         } else {
@@ -396,8 +437,10 @@ pub(super) fn draw_fixtures_and_annotations<'a>(
             .iter()
             .chain(state.focus_preview.iter())
             .find(|(id, _)| *id == f.id)
-            .map(|(_, t)| *t)
-            .unwrap_or([f.focus_point.x, f.focus_point.y, f.focus_point.z]);
+            .map_or(
+                [f.focus_point.x, f.focus_point.y, f.focus_point.z],
+                |(_, t)| *t,
+            );
         let pos = camera.world_to_screen(proj.project(eff_pos), rect);
         if !rect.expand(40.0).contains(pos) {
             continue;
@@ -482,7 +525,10 @@ pub(super) fn draw_fixtures_and_annotations<'a>(
                             .insert(cache_key.clone(), compute_model_footprint(m, proj));
                     }
                 }
-                state.footprint_cache.get(&cache_key).and_then(|opt| opt.as_ref())
+                state
+                    .footprint_cache
+                    .get(&cache_key)
+                    .and_then(|opt| opt.as_ref())
             })
         } else {
             None
@@ -517,7 +563,11 @@ pub(super) fn draw_fixtures_and_annotations<'a>(
                 let tip = rot_pt(pos, [0.0, 1.22], angle, arrow_r);
                 let l = rot_pt(pos, [-0.20, 0.92], angle, arrow_r);
                 let r = rot_pt(pos, [0.20, 0.92], angle, arrow_r);
-                painter.add(egui::Shape::convex_polygon(vec![l, tip, r], stroke.color, stroke));
+                painter.add(egui::Shape::convex_polygon(
+                    vec![l, tip, r],
+                    stroke.color,
+                    stroke,
+                ));
             }
         } else {
             let pscale = f.physical_scale();
@@ -749,7 +799,7 @@ pub(super) fn draw_fixtures_and_annotations<'a>(
                 .as_ref()
                 .filter(|da| da.uid == ann.uid)
             {
-                eff.points = da.cur_points.clone();
+                eff.points.clone_from(&da.cur_points);
             }
             let is_sel = selected_annotation == Some(ann.uid.as_str());
             draw_annotation_2d(painter, camera, rect, &eff, proj, is_sel, pal, a_st.alpha);
@@ -800,10 +850,7 @@ pub(super) fn draw_fixtures_and_annotations<'a>(
     // 4. Hover tooltip with full fixture details
     if let Some(f) = hovered_fixture {
         response.on_hover_ui_at_pointer(|ui| {
-            let ch_str = f
-                .channel
-                .map(|c| format!("#{c} "))
-                .unwrap_or_default();
+            let ch_str = f.channel.map(|c| format!("#{c} ")).unwrap_or_default();
             ui.strong(format!("{ch_str}{}", f.name));
             if let Some(addr) = format_dmx_address(f) {
                 ui.label(format!("DMX: {addr}"));
@@ -833,7 +880,10 @@ pub(super) fn draw_fixtures_and_annotations<'a>(
         if state.summary_cache_version != Some(patch.version) {
             state.cached_instrument_summary = build_instrument_summary(&patch.fixtures);
             state.cached_gel_cut_list = viz_core::gels::build_gel_cut_list_by_fixture(
-                patch.fixtures.iter().map(|f| (f.name.trim(), f.gel.as_str())),
+                patch
+                    .fixtures
+                    .iter()
+                    .map(|f| (f.name.trim(), f.gel.as_str())),
             );
             state.summary_cache_version = Some(patch.version);
         }
@@ -933,8 +983,10 @@ pub(super) fn draw_fixtures_and_annotations<'a>(
                 } else {
                     (desired_body_h + 30.0).min(avail_h)
                 };
-                let top_left =
-                    egui::pos2(summary_rect.left(), (summary_rect.top() - card_h - 6.0).max(rect.top() + 8.0));
+                let top_left = egui::pos2(
+                    summary_rect.left(),
+                    (summary_rect.top() - card_h - 6.0).max(rect.top() + 8.0),
+                );
                 egui::Area::new(ui.make_persistent_id("plan_gel_cut_list_overlay"))
                     .order(egui::Order::Background)
                     .fixed_pos(top_left)
@@ -1000,12 +1052,11 @@ pub(super) fn draw_fixtures_and_annotations<'a>(
                                                     );
                                                     let fill = row
                                                         .rgb
-                                                        .map(|rgb| {
+                                                        .map_or(pal.symbol_fill, |rgb| {
                                                             egui::Color32::from_rgb(
                                                                 rgb[0], rgb[1], rgb[2],
                                                             )
-                                                        })
-                                                        .unwrap_or(pal.symbol_fill);
+                                                        });
                                                     ui.painter().rect_filled(sw_rect, 2.0, fill);
                                                     ui.painter().rect_stroke(
                                                         sw_rect,

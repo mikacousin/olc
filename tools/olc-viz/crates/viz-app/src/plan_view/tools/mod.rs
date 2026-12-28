@@ -122,38 +122,39 @@ pub fn show_plan_2d(
     let mut action: Option<PlanAction> = None;
 
     // Resolve DXF/DWG vector object snap across all visible underlays in current projection (bypassed while Alt is held)
-    let query_osnap = |cam: &PlanCamera, screen_pos: egui::Pos2| -> Option<crate::osnap::OsnapHit> {
-        if alt_held {
-            return None;
-        }
-        let mut best_hit: Option<(f32, crate::osnap::OsnapHit)> = None;
-        let mut consider = |hit: crate::osnap::OsnapHit| {
-            let d2 = (cam.world_to_screen(hit.world, rect) - screen_pos).length_sq();
-            if best_hit.as_ref().is_none_or(|(bd2, _)| d2 < *bd2) {
-                best_hit = Some((d2, hit));
+    let query_osnap =
+        |cam: &PlanCamera, screen_pos: egui::Pos2| -> Option<crate::osnap::OsnapHit> {
+            if alt_held {
+                return None;
             }
-        };
-        for ul in &patch.underlays {
-            if !ul.visible || !plane_matches_proj(ul.plane, proj) {
-                continue;
-            }
-            let Some(dxf) = underlay_rt.dxf_plan_for(&ul.path) else {
-                continue;
+            let mut best_hit: Option<(f32, crate::osnap::OsnapHit)> = None;
+            let mut consider = |hit: crate::osnap::OsnapHit| {
+                let d2 = (cam.world_to_screen(hit.world, rect) - screen_pos).length_sq();
+                if best_hit.as_ref().is_none_or(|(bd2, _)| d2 < *bd2) {
+                    best_hit = Some((d2, hit));
+                }
             };
-            if let Some(hit) = crate::osnap::find_dxf_osnap(
-                screen_pos,
-                dxf,
-                ul,
-                cam,
-                rect,
-                settings.osnap,
-                crate::osnap::DEFAULT_OSNAP_RADIUS_PX,
-            ) {
-                consider(hit);
+            for ul in &patch.underlays {
+                if !ul.visible || !plane_matches_proj(ul.plane, proj) {
+                    continue;
+                }
+                let Some(dxf) = underlay_rt.dxf_plan_for(&ul.path) else {
+                    continue;
+                };
+                if let Some(hit) = crate::osnap::find_dxf_osnap(
+                    screen_pos,
+                    dxf,
+                    ul,
+                    cam,
+                    rect,
+                    settings.osnap,
+                    crate::osnap::DEFAULT_OSNAP_RADIUS_PX,
+                ) {
+                    consider(hit);
+                }
             }
-        }
-        best_hit.map(|(_, hit)| hit)
-    };
+            best_hit.map(|(_, hit)| hit)
+        };
     let grid_origin = proj_user_origin(proj, patch.stage.user_origin);
     let resolve_point = |cam: &PlanCamera, screen_pos: egui::Pos2| -> [f32; 2] {
         if let Some(hit) = query_osnap(cam, screen_pos) {
@@ -189,10 +190,8 @@ pub fn show_plan_2d(
             )
         })
         .collect();
-    let layer_order: HashMap<String, i32> = eff_layers
-        .iter()
-        .map(|l| (l.id.clone(), l.order))
-        .collect();
+    let layer_order: HashMap<String, i32> =
+        eff_layers.iter().map(|l| (l.id.clone(), l.order)).collect();
     let default_layer_st = viz_core::EffectiveLayerState {
         visible: true,
         gray: false,
@@ -265,11 +264,7 @@ pub fn show_plan_2d(
     let interactive_scene_objects: Vec<&viz_core::SceneObject> = patch
         .scene_objects
         .iter()
-        .filter(|o| {
-            o.visible
-                && !o.locked
-                && get_layer_state(o.effective_layer()).interactive
-        })
+        .filter(|o| o.visible && !o.locked && get_layer_state(o.effective_layer()).interactive)
         .collect();
 
     let detected_pipes = if (!patch.fixtures.is_empty() || !patch.pipes.is_empty())
@@ -277,8 +272,7 @@ pub fn show_plan_2d(
             || matches!(
                 settings.tool,
                 PlanTool::Insert | PlanTool::SelectMove | PlanTool::Focus | PlanTool::Annotate
-            ))
-    {
+            )) {
         let mut combined: Vec<DetectedPipe> = patch
             .pipes
             .iter()
@@ -324,34 +318,76 @@ pub fn show_plan_2d(
         None
     };
 
-    let snap_plan_object =
-        |cam: &PlanCamera, screen_pos: egui::Pos2| -> ([f32; 2], Option<f32>, Option<&'static str>) {
-            if !alt_held {
-                // 1. Fixtures (exact center + real Z)
-                if let Some((_, pos3)) =
-                    pick_fixture_at(screen_pos, cam, rect, &snappable_fixtures, proj, 16.0)
-                {
-                    return (proj.project(pos3), Some(pos3[2]), Some("Fixture"));
+    let snap_plan_object = |cam: &PlanCamera,
+                            screen_pos: egui::Pos2|
+     -> ([f32; 2], Option<f32>, Option<&'static str>) {
+        if !alt_held {
+            // 1. Fixtures (exact center + real Z)
+            if let Some((_, pos3)) =
+                pick_fixture_at(screen_pos, cam, rect, &snappable_fixtures, proj, 16.0)
+            {
+                return (proj.project(pos3), Some(pos3[2]), Some("Fixture"));
+            }
+            // 2. Named Focus Points (exact center + Z)
+            if let Some(fp_idx) =
+                pick_focus_point_at(screen_pos, cam, rect, &interactive_focus_points, proj, 14.0)
+            {
+                let fp = &interactive_focus_points[fp_idx];
+                return (proj.project(fp.pos()), Some(fp.z), Some("Focus Pt"));
+            }
+            // 3. Explicit lighting pipes (endpoints, midpoint, or closest point + interpolated Z)
+            let mut best_pipe: Option<([f32; 2], f32, f32)> = None;
+            for p in &snappable_pipes {
+                let p0 = p.p0();
+                let p1 = p.p1();
+                let s0 = cam.world_to_screen(proj.project(p0), rect);
+                let s1 = cam.world_to_screen(proj.project(p1), rect);
+                let ab = s1 - s0;
+                let len_sq = ab.length_sq();
+                let t = if len_sq < 1e-4 {
+                    0.0
+                } else {
+                    ((screen_pos - s0).dot(ab) / len_sq).clamp(0.0, 1.0)
+                };
+                // Snap cleanly to endpoints or midpoint when close
+                let t_snap = if t < 0.08 {
+                    0.0
+                } else if t > 0.92 {
+                    1.0
+                } else if (t - 0.5).abs() < 0.06 {
+                    0.5
+                } else {
+                    t
+                };
+                let w3 = [
+                    p0[0] + (p1[0] - p0[0]) * t_snap,
+                    p0[1] + (p1[1] - p0[1]) * t_snap,
+                    p0[2] + (p1[2] - p0[2]) * t_snap,
+                ];
+                let sp = cam.world_to_screen(proj.project(w3), rect);
+                let d = (sp - screen_pos).length();
+                if d <= 14.0 && best_pipe.is_none_or(|(_, _, bd)| d < bd) {
+                    best_pipe = Some((proj.project(w3), w3[2], d));
                 }
-                // 2. Named Focus Points (exact center + Z)
-                if let Some(fp_idx) = pick_focus_point_at(
-                    screen_pos,
-                    cam,
-                    rect,
-                    &interactive_focus_points,
-                    proj,
-                    14.0,
-                ) {
-                    let fp = &interactive_focus_points[fp_idx];
-                    return (proj.project(fp.pos()), Some(fp.z), Some("Focus Pt"));
+            }
+            if let Some((uv, z, _)) = best_pipe {
+                return (uv, Some(z), Some("Pipe"));
+            }
+            // 4. Auto-detected horizontal pipes (Top view)
+            if proj == PlanProjection::Top {
+                let raw = cam.screen_to_world(screen_pos, rect);
+                if let Some((_, py, pz)) = snap_to_detected_pipe(raw, &detected_pipes, 0.25) {
+                    return ([raw[0], py], Some(pz), Some("Pipe"));
                 }
-                // 3. Explicit lighting pipes (endpoints, midpoint, or closest point + interpolated Z)
-                let mut best_pipe: Option<([f32; 2], f32, f32)> = None;
-                for p in &snappable_pipes {
-                    let p0 = p.p0();
-                    let p1 = p.p1();
-                    let s0 = cam.world_to_screen(proj.project(p0), rect);
-                    let s1 = cam.world_to_screen(proj.project(p1), rect);
+            }
+            // 5. Parametric draperies (endpoints or segment + trim Z)
+            if proj == PlanProjection::Top {
+                let mut best_drap: Option<([f32; 2], f32, f32)> = None;
+                for d in &interactive_draperies {
+                    let p0 = [d.x1, d.y1];
+                    let p1 = [d.x2, d.y2];
+                    let s0 = cam.world_to_screen(p0, rect);
+                    let s1 = cam.world_to_screen(p1, rect);
                     let ab = s1 - s0;
                     let len_sq = ab.length_sq();
                     let t = if len_sq < 1e-4 {
@@ -359,96 +395,50 @@ pub fn show_plan_2d(
                     } else {
                         ((screen_pos - s0).dot(ab) / len_sq).clamp(0.0, 1.0)
                     };
-                    // Snap cleanly to endpoints or midpoint when close
                     let t_snap = if t < 0.08 {
                         0.0
                     } else if t > 0.92 {
                         1.0
-                    } else if (t - 0.5).abs() < 0.06 {
-                        0.5
                     } else {
                         t
                     };
-                    let w3 = [
+                    let uv = [
                         p0[0] + (p1[0] - p0[0]) * t_snap,
                         p0[1] + (p1[1] - p0[1]) * t_snap,
-                        p0[2] + (p1[2] - p0[2]) * t_snap,
                     ];
-                    let sp = cam.world_to_screen(proj.project(w3), rect);
-                    let d = (sp - screen_pos).length();
-                    if d <= 14.0 && best_pipe.is_none_or(|(_, _, bd)| d < bd) {
-                        best_pipe = Some((proj.project(w3), w3[2], d));
+                    let sp = cam.world_to_screen(uv, rect);
+                    let dist = (sp - screen_pos).length();
+                    if dist <= 13.0 && best_drap.is_none_or(|(_, _, bd)| dist < bd) {
+                        best_drap = Some((uv, d.z_top, dist));
                     }
                 }
-                if let Some((uv, z, _)) = best_pipe {
-                    return (uv, Some(z), Some("Pipe"));
+                if let Some((uv, z, _)) = best_drap {
+                    return (uv, Some(z), Some("Drapery"));
                 }
-                // 4. Auto-detected horizontal pipes (Top view)
-                if proj == PlanProjection::Top {
-                    let raw = cam.screen_to_world(screen_pos, rect);
-                    if let Some((_, py, pz)) = snap_to_detected_pipe(raw, &detected_pipes, 0.25) {
-                        return ([raw[0], py], Some(pz), Some("Pipe"));
-                    }
-                }
-                // 5. Parametric draperies (endpoints or segment + trim Z)
-                if proj == PlanProjection::Top {
-                    let mut best_drap: Option<([f32; 2], f32, f32)> = None;
-                    for d in &interactive_draperies {
-                        let p0 = [d.x1, d.y1];
-                        let p1 = [d.x2, d.y2];
-                        let s0 = cam.world_to_screen(p0, rect);
-                        let s1 = cam.world_to_screen(p1, rect);
-                        let ab = s1 - s0;
-                        let len_sq = ab.length_sq();
-                        let t = if len_sq < 1e-4 {
-                            0.0
-                        } else {
-                            ((screen_pos - s0).dot(ab) / len_sq).clamp(0.0, 1.0)
-                        };
-                        let t_snap = if t < 0.08 {
-                            0.0
-                        } else if t > 0.92 {
-                            1.0
-                        } else {
-                            t
-                        };
-                        let uv = [
-                            p0[0] + (p1[0] - p0[0]) * t_snap,
-                            p0[1] + (p1[1] - p0[1]) * t_snap,
-                        ];
-                        let sp = cam.world_to_screen(uv, rect);
-                        let dist = (sp - screen_pos).length();
-                        if dist <= 13.0 && best_drap.is_none_or(|(_, _, bd)| dist < bd) {
-                            best_drap = Some((uv, d.z_top, dist));
-                        }
-                    }
-                    if let Some((uv, z, _)) = best_drap {
-                        return (uv, Some(z), Some("Drapery"));
-                    }
-                }
-                // 6. Stage corners, center (0, 0), and User Origin in Top view
-                if proj == PlanProjection::Top && patch.stage.enabled {
-                    let hw = patch.stage.width * 0.5;
-                    let hd = patch.stage.depth * 0.5;
-                    for corner in [
-                        [-hw, -hd],
-                        [hw, -hd],
-                        [hw, hd],
-                        [-hw, hd],
-                        [0.0, -hd],
-                        [0.0, hd],
-                        [0.0, 0.0],
-                        patch.stage.user_origin,
-                    ] {
-                        let sp = cam.world_to_screen(corner, rect);
-                        if (sp - screen_pos).length() <= 12.0 {
-                            return (corner, Some(0.0), Some("Stage"));
-                        }
+            }
+            // 6. Stage corners, center (0, 0), and User Origin in Top view
+            if proj == PlanProjection::Top && patch.stage.enabled {
+                let hw = patch.stage.width * 0.5;
+                let hd = patch.stage.depth * 0.5;
+                for corner in [
+                    [-hw, -hd],
+                    [hw, -hd],
+                    [hw, hd],
+                    [-hw, hd],
+                    [0.0, -hd],
+                    [0.0, hd],
+                    [0.0, 0.0],
+                    patch.stage.user_origin,
+                ] {
+                    let sp = cam.world_to_screen(corner, rect);
+                    if (sp - screen_pos).length() <= 12.0 {
+                        return (corner, Some(0.0), Some("Stage"));
                     }
                 }
             }
-            (resolve_point(cam, screen_pos), None, None)
-        };
+        }
+        (resolve_point(cam, screen_pos), None, None)
+    };
 
     // Keyboard shortcuts when not editing a text input (Esc clear, Ctrl+A select all, Ctrl+D duplicate, Del remove plot-only)
     if !ui.ctx().egui_wants_keyboard_input() {
@@ -514,7 +504,11 @@ pub fn show_plan_2d(
                     uid: ann_uid.to_string(),
                 });
             } else if let Some(so_uid) = selected_scene_object {
-                if patch.scene_objects.iter().any(|o| o.uid == so_uid && !o.locked) {
+                if patch
+                    .scene_objects
+                    .iter()
+                    .any(|o| o.uid == so_uid && !o.locked)
+                {
                     action = Some(PlanAction::DeleteSceneObject {
                         uid: so_uid.to_string(),
                     });
@@ -560,9 +554,8 @@ pub fn show_plan_2d(
             if response.drag_started_by(egui::PointerButton::Primary) {
                 if let Some(pos) = response.interact_pointer_pos() {
                     let grab = query_osnap(camera, pos)
-                        .map(|h| h.world)
-                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
-                    let orig = active_ul.map(|u| u.origin).unwrap_or([0.0, 0.0]);
+                        .map_or_else(|| camera.screen_to_world(pos, rect), |h| h.world);
+                    let orig = active_ul.map_or([0.0, 0.0], |u| u.origin);
                     state.underlay_calib = Some(UnderlayCalibMode::Move {
                         grab_world: Some(grab),
                         start_origin: orig,
@@ -620,16 +613,14 @@ pub fn show_plan_2d(
             if response.drag_started_by(egui::PointerButton::Primary) {
                 if let Some(pos) = response.interact_pointer_pos() {
                     let pt = query_osnap(camera, pos)
-                        .map(|h| h.world)
-                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                        .map_or_else(|| camera.screen_to_world(pos, rect), |h| h.world);
                     state.underlay_calib =
                         Some(UnderlayCalibMode::ExtractSectionCrop { p1: Some(pt) });
                 }
             } else if response.drag_stopped_by(egui::PointerButton::Primary) {
                 if let (Some(a), Some(pos)) = (p1, response.interact_pointer_pos()) {
                     let b = query_osnap(camera, pos)
-                        .map(|h| h.world)
-                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                        .map_or_else(|| camera.screen_to_world(pos, rect), |h| h.world);
                     state.underlay_calib = None;
                     if (b[0] - a[0]).abs() > 0.05 && (b[1] - a[1]).abs() > 0.05 {
                         action = Some(PlanAction::UnderlayExtractCrop { p1: a, p2: b });
@@ -638,8 +629,7 @@ pub fn show_plan_2d(
             } else if response.clicked_by(egui::PointerButton::Primary) {
                 if let Some(pos) = response.interact_pointer_pos() {
                     let pt = query_osnap(camera, pos)
-                        .map(|h| h.world)
-                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                        .map_or_else(|| camera.screen_to_world(pos, rect), |h| h.world);
                     match p1 {
                         None => {
                             state.underlay_calib =
@@ -658,15 +648,13 @@ pub fn show_plan_2d(
             if response.drag_started_by(egui::PointerButton::Primary) {
                 if let Some(pos) = response.interact_pointer_pos() {
                     let pt = query_osnap(camera, pos)
-                        .map(|h| h.world)
-                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                        .map_or_else(|| camera.screen_to_world(pos, rect), |h| h.world);
                     state.underlay_calib = Some(UnderlayCalibMode::ExcludeArea { p1: Some(pt) });
                 }
             } else if response.drag_stopped_by(egui::PointerButton::Primary) {
                 if let (Some(a), Some(pos)) = (p1, response.interact_pointer_pos()) {
                     let b = query_osnap(camera, pos)
-                        .map(|h| h.world)
-                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                        .map_or_else(|| camera.screen_to_world(pos, rect), |h| h.world);
                     state.underlay_calib = None;
                     if (b[0] - a[0]).abs() > 0.05 && (b[1] - a[1]).abs() > 0.05 {
                         action = Some(PlanAction::UnderlayExcludeArea { p1: a, p2: b });
@@ -675,8 +663,7 @@ pub fn show_plan_2d(
             } else if response.clicked_by(egui::PointerButton::Primary) {
                 if let Some(pos) = response.interact_pointer_pos() {
                     let pt = query_osnap(camera, pos)
-                        .map(|h| h.world)
-                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                        .map_or_else(|| camera.screen_to_world(pos, rect), |h| h.world);
                     match p1 {
                         None => {
                             state.underlay_calib =
@@ -695,16 +682,14 @@ pub fn show_plan_2d(
             if response.drag_started_by(egui::PointerButton::Primary) {
                 if let Some(pos) = response.interact_pointer_pos() {
                     let pt = query_osnap(camera, pos)
-                        .map(|h| h.world)
-                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                        .map_or_else(|| camera.screen_to_world(pos, rect), |h| h.world);
                     state.underlay_calib =
                         Some(UnderlayCalibMode::SelectFixtureExample { p1: Some(pt) });
                 }
             } else if response.drag_stopped_by(egui::PointerButton::Primary) {
                 if let (Some(a), Some(pos)) = (p1, response.interact_pointer_pos()) {
                     let b = query_osnap(camera, pos)
-                        .map(|h| h.world)
-                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                        .map_or_else(|| camera.screen_to_world(pos, rect), |h| h.world);
                     state.underlay_calib = None;
                     if (b[0] - a[0]).abs() > 0.05 && (b[1] - a[1]).abs() > 0.05 {
                         action = Some(PlanAction::UnderlayDetectShapeExample { p1: a, p2: b });
@@ -713,8 +698,7 @@ pub fn show_plan_2d(
             } else if response.clicked_by(egui::PointerButton::Primary) {
                 if let Some(pos) = response.interact_pointer_pos() {
                     let pt = query_osnap(camera, pos)
-                        .map(|h| h.world)
-                        .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                        .map_or_else(|| camera.screen_to_world(pos, rect), |h| h.world);
                     match p1 {
                         None => {
                             state.underlay_calib =
@@ -733,8 +717,7 @@ pub fn show_plan_2d(
         } else if response.clicked_by(egui::PointerButton::Primary) {
             if let Some(pos) = response.interact_pointer_pos() {
                 let pt = query_osnap(camera, pos)
-                    .map(|h| h.world)
-                    .unwrap_or_else(|| camera.screen_to_world(pos, rect));
+                    .map_or_else(|| camera.screen_to_world(pos, rect), |h| h.world);
                 match calib {
                     UnderlayCalibMode::SetOrigin => {
                         state.underlay_calib = None;

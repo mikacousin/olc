@@ -47,8 +47,18 @@ pub(super) fn pick_annotation_at(
                 };
                 let (a, b, da, db) = (to_sc(p0), to_sc(p1), to_sc(d0), to_sc(d1));
                 consider(idx, None, dist_point_to_seg_px(cursor, da, db), max_px);
-                consider(idx, None, dist_point_to_seg_px(cursor, a, da), max_px * 0.85);
-                consider(idx, None, dist_point_to_seg_px(cursor, b, db), max_px * 0.85);
+                consider(
+                    idx,
+                    None,
+                    dist_point_to_seg_px(cursor, a, da),
+                    max_px * 0.85,
+                );
+                consider(
+                    idx,
+                    None,
+                    dist_point_to_seg_px(cursor, b, db),
+                    max_px * 0.85,
+                );
             }
             AnnotationKind::DimAligned if ann.points.len() >= 2 => {
                 let (p0, p1) = (ann.points[0], ann.points[1]);
@@ -60,8 +70,18 @@ pub(super) fn pick_annotation_at(
                 let (d0, d1) = ([p0[0] + nx, p0[1] + ny], [p1[0] + nx, p1[1] + ny]);
                 let (a, b, da, db) = (to_sc(p0), to_sc(p1), to_sc(d0), to_sc(d1));
                 consider(idx, None, dist_point_to_seg_px(cursor, da, db), max_px);
-                consider(idx, None, dist_point_to_seg_px(cursor, a, da), max_px * 0.85);
-                consider(idx, None, dist_point_to_seg_px(cursor, b, db), max_px * 0.85);
+                consider(
+                    idx,
+                    None,
+                    dist_point_to_seg_px(cursor, a, da),
+                    max_px * 0.85,
+                );
+                consider(
+                    idx,
+                    None,
+                    dist_point_to_seg_px(cursor, b, db),
+                    max_px * 0.85,
+                );
             }
             AnnotationKind::DimChain if ann.points.len() >= 2 => {
                 let first = ann.points[0];
@@ -69,14 +89,30 @@ pub(super) fn pick_annotation_at(
                 let horiz = (last[0] - first[0]).abs() >= (last[1] - first[1]).abs();
                 let ref_c = if horiz {
                     if ann.offset >= 0.0 {
-                        ann.points.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max) + ann.offset
+                        ann.points
+                            .iter()
+                            .map(|p| p[1])
+                            .fold(f32::NEG_INFINITY, f32::max)
+                            + ann.offset
                     } else {
-                        ann.points.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min) + ann.offset
+                        ann.points
+                            .iter()
+                            .map(|p| p[1])
+                            .fold(f32::INFINITY, f32::min)
+                            + ann.offset
                     }
                 } else if ann.offset >= 0.0 {
-                    ann.points.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max) + ann.offset
+                    ann.points
+                        .iter()
+                        .map(|p| p[0])
+                        .fold(f32::NEG_INFINITY, f32::max)
+                        + ann.offset
                 } else {
-                    ann.points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min) + ann.offset
+                    ann.points
+                        .iter()
+                        .map(|p| p[0])
+                        .fold(f32::INFINITY, f32::min)
+                        + ann.offset
                 };
                 for seg in ann.points.windows(2) {
                     let (p0, p1) = (seg[0], seg[1]);
@@ -87,8 +123,18 @@ pub(super) fn pick_annotation_at(
                     };
                     let (a, b, da, db) = (to_sc(p0), to_sc(p1), to_sc(d0), to_sc(d1));
                     consider(idx, None, dist_point_to_seg_px(cursor, da, db), max_px);
-                    consider(idx, None, dist_point_to_seg_px(cursor, a, da), max_px * 0.85);
-                    consider(idx, None, dist_point_to_seg_px(cursor, b, db), max_px * 0.85);
+                    consider(
+                        idx,
+                        None,
+                        dist_point_to_seg_px(cursor, a, da),
+                        max_px * 0.85,
+                    );
+                    consider(
+                        idx,
+                        None,
+                        dist_point_to_seg_px(cursor, b, db),
+                        max_px * 0.85,
+                    );
                 }
             }
             AnnotationKind::DimBaseline if ann.points.len() >= 2 => {
@@ -106,8 +152,18 @@ pub(super) fn pick_annotation_at(
                     };
                     let (a, b, da, db) = (to_sc(p0), to_sc(pi), to_sc(d0), to_sc(d1));
                     consider(idx, None, dist_point_to_seg_px(cursor, da, db), max_px);
-                    consider(idx, None, dist_point_to_seg_px(cursor, a, da), max_px * 0.85);
-                    consider(idx, None, dist_point_to_seg_px(cursor, b, db), max_px * 0.85);
+                    consider(
+                        idx,
+                        None,
+                        dist_point_to_seg_px(cursor, a, da),
+                        max_px * 0.85,
+                    );
+                    consider(
+                        idx,
+                        None,
+                        dist_point_to_seg_px(cursor, b, db),
+                        max_px * 0.85,
+                    );
                 }
             }
             AnnotationKind::DimAngular if ann.points.len() >= 3 => {
@@ -136,7 +192,12 @@ pub(super) fn pick_annotation_at(
                     })
                     .collect();
                 for pair in arc_pts.windows(2) {
-                    consider(idx, None, dist_point_to_seg_px(cursor, pair[0], pair[1]), max_px);
+                    consider(
+                        idx,
+                        None,
+                        dist_point_to_seg_px(cursor, pair[0], pair[1]),
+                        max_px,
+                    );
                 }
             }
             AnnotationKind::DimRadial if ann.points.len() >= 2 => {
@@ -146,7 +207,12 @@ pub(super) fn pick_annotation_at(
                 } else {
                     to_sc(c)
                 };
-                consider(idx, None, dist_point_to_seg_px(cursor, p_start, to_sc(rim)), max_px);
+                consider(
+                    idx,
+                    None,
+                    dist_point_to_seg_px(cursor, p_start, to_sc(rim)),
+                    max_px,
+                );
             }
             AnnotationKind::DimElevation | AnnotationKind::Note if !spts.is_empty() => {
                 let p0 = spts[0];
@@ -158,7 +224,12 @@ pub(super) fn pick_annotation_at(
                 );
             }
             AnnotationKind::Callout if spts.len() >= 2 => {
-                consider(idx, None, dist_point_to_seg_px(cursor, spts[0], spts[1]), max_px);
+                consider(
+                    idx,
+                    None,
+                    dist_point_to_seg_px(cursor, spts[0], spts[1]),
+                    max_px,
+                );
                 consider(
                     idx,
                     None,
@@ -168,7 +239,12 @@ pub(super) fn pick_annotation_at(
             }
             _ => {
                 for pair in spts.windows(2) {
-                    consider(idx, None, dist_point_to_seg_px(cursor, pair[0], pair[1]), max_px);
+                    consider(
+                        idx,
+                        None,
+                        dist_point_to_seg_px(cursor, pair[0], pair[1]),
+                        max_px,
+                    );
                 }
             }
         }
@@ -287,7 +363,16 @@ pub(super) fn draw_annotation_2d(
             } else {
                 ann.text.clone()
             };
-            draw_dim_seg_2d(painter, to_sc(p0), to_sc(p1), to_sc(d0), to_sc(d1), &lbl, base_col, w);
+            draw_dim_seg_2d(
+                painter,
+                to_sc(p0),
+                to_sc(p1),
+                to_sc(d0),
+                to_sc(d1),
+                &lbl,
+                base_col,
+                w,
+            );
         }
         AnnotationKind::DimAligned if ann.points.len() >= 2 => {
             let p0 = ann.points[0];
@@ -304,7 +389,16 @@ pub(super) fn draw_annotation_2d(
             } else {
                 ann.text.clone()
             };
-            draw_dim_seg_2d(painter, to_sc(p0), to_sc(p1), to_sc(d0), to_sc(d1), &lbl, base_col, w);
+            draw_dim_seg_2d(
+                painter,
+                to_sc(p0),
+                to_sc(p1),
+                to_sc(d0),
+                to_sc(d1),
+                &lbl,
+                base_col,
+                w,
+            );
         }
         AnnotationKind::DimChain if ann.points.len() >= 2 => {
             let first = ann.points[0];
@@ -312,14 +406,30 @@ pub(super) fn draw_annotation_2d(
             let horiz = (last[0] - first[0]).abs() >= (last[1] - first[1]).abs();
             let ref_c = if horiz {
                 if ann.offset >= 0.0 {
-                    ann.points.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max) + ann.offset
+                    ann.points
+                        .iter()
+                        .map(|p| p[1])
+                        .fold(f32::NEG_INFINITY, f32::max)
+                        + ann.offset
                 } else {
-                    ann.points.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min) + ann.offset
+                    ann.points
+                        .iter()
+                        .map(|p| p[1])
+                        .fold(f32::INFINITY, f32::min)
+                        + ann.offset
                 }
             } else if ann.offset >= 0.0 {
-                ann.points.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max) + ann.offset
+                ann.points
+                    .iter()
+                    .map(|p| p[0])
+                    .fold(f32::NEG_INFINITY, f32::max)
+                    + ann.offset
             } else {
-                ann.points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min) + ann.offset
+                ann.points
+                    .iter()
+                    .map(|p| p[0])
+                    .fold(f32::INFINITY, f32::min)
+                    + ann.offset
             };
             for seg in ann.points.windows(2) {
                 let (p0, p1) = (seg[0], seg[1]);
@@ -433,13 +543,22 @@ pub(super) fn draw_annotation_2d(
                 .collect();
             painter.add(egui::Shape::line(arc_pts, st));
             let mid_a = a1 + sweep * 0.5;
-            let lp = to_sc([v[0] + mid_a.cos() * (r * 1.28), v[1] + mid_a.sin() * (r * 1.28)]);
+            let lp = to_sc([
+                v[0] + mid_a.cos() * (r * 1.28),
+                v[1] + mid_a.sin() * (r * 1.28),
+            ]);
             let lbl = if ann.text.is_empty() {
                 format!("{:.1}°", sweep.abs().to_degrees())
             } else {
                 ann.text.clone()
             };
-            painter.text(lp, egui::Align2::CENTER_CENTER, lbl, egui::FontId::monospace(10.0), base_col);
+            painter.text(
+                lp,
+                egui::Align2::CENTER_CENTER,
+                lbl,
+                egui::FontId::monospace(10.0),
+                base_col,
+            );
         }
         AnnotationKind::DimRadial if ann.points.len() >= 2 => {
             let c = ann.points[0];
@@ -478,8 +597,20 @@ pub(super) fn draw_annotation_2d(
             let r = 8.0;
             let st = egui::Stroke::new(w, base_col);
             painter.circle_stroke(ps, r, st);
-            painter.line_segment([ps + egui::vec2(-r * 1.4, 0.0), ps + egui::vec2(r * 3.0, 0.0)], st);
-            painter.line_segment([ps + egui::vec2(0.0, -r * 1.4), ps + egui::vec2(0.0, r * 1.4)], st);
+            painter.line_segment(
+                [
+                    ps + egui::vec2(-r * 1.4, 0.0),
+                    ps + egui::vec2(r * 3.0, 0.0),
+                ],
+                st,
+            );
+            painter.line_segment(
+                [
+                    ps + egui::vec2(0.0, -r * 1.4),
+                    ps + egui::vec2(0.0, r * 1.4),
+                ],
+                st,
+            );
             // Filled opposite quadrants for classic architectural elevation benchmark
             painter.rect_filled(
                 egui::Rect::from_min_max(ps + egui::vec2(-r * 0.65, -r * 0.65), ps),
@@ -505,8 +636,7 @@ pub(super) fn draw_annotation_2d(
             } else {
                 ann.text.clone()
             };
-            let galley =
-                painter.layout_no_wrap(lbl, egui::FontId::monospace(10.0), base_col);
+            let galley = painter.layout_no_wrap(lbl, egui::FontId::monospace(10.0), base_col);
             let box_rect = egui::Rect::from_min_size(
                 ps + egui::vec2(r * 1.3, -galley.size().y - 4.0),
                 galley.size() + egui::vec2(6.0, 3.0),
@@ -518,7 +648,11 @@ pub(super) fn draw_annotation_2d(
             let p0 = to_sc(ann.points[0]);
             let p1 = to_sc(ann.points[1]);
             let st = egui::Stroke::new(w, base_col);
-            let dash = if ann.kind == AnnotationKind::CenterLine { 14.0 } else { 10.0 };
+            let dash = if ann.kind == AnnotationKind::CenterLine {
+                14.0
+            } else {
+                10.0
+            };
             draw_dashed_line(painter, p0, p1, st, dash, 5.0);
             let tag = if !ann.text.is_empty() {
                 ann.text.as_str()
@@ -530,7 +664,13 @@ pub(super) fn draw_annotation_2d(
             for end in [p0, p1] {
                 painter.circle_filled(end, 10.0, pal.bg);
                 painter.circle_stroke(end, 10.0, st);
-                painter.text(end, egui::Align2::CENTER_CENTER, tag, egui::FontId::proportional(9.5), base_col);
+                painter.text(
+                    end,
+                    egui::Align2::CENTER_CENTER,
+                    tag,
+                    egui::FontId::proportional(9.5),
+                    base_col,
+                );
             }
         }
         AnnotationKind::RefMarker if ann.points.len() >= 2 => {
@@ -551,8 +691,18 @@ pub(super) fn draw_annotation_2d(
             }
             painter.circle_filled(p0, 11.0, pal.bg);
             painter.circle_stroke(p0, 11.0, st);
-            let tag = if ann.text.is_empty() { "A-A" } else { ann.text.as_str() };
-            painter.text(p0, egui::Align2::CENTER_CENTER, tag, egui::FontId::proportional(9.5), base_col);
+            let tag = if ann.text.is_empty() {
+                "A-A"
+            } else {
+                ann.text.as_str()
+            };
+            painter.text(
+                p0,
+                egui::Align2::CENTER_CENTER,
+                tag,
+                egui::FontId::proportional(9.5),
+                base_col,
+            );
         }
         AnnotationKind::Callout if ann.points.len() >= 2 => {
             let p0 = to_sc(ann.points[0]);
@@ -569,8 +719,13 @@ pub(super) fn draw_annotation_2d(
                     egui::Stroke::NONE,
                 ));
             }
-            let lbl = if ann.text.is_empty() { "Note" } else { ann.text.as_str() };
-            let galley = painter.layout_no_wrap(lbl.to_string(), egui::FontId::proportional(11.0), base_col);
+            let lbl = if ann.text.is_empty() {
+                "Note"
+            } else {
+                ann.text.as_str()
+            };
+            let galley =
+                painter.layout_no_wrap(lbl.to_string(), egui::FontId::proportional(11.0), base_col);
             let box_rect = egui::Rect::from_min_size(
                 p1 + egui::vec2(2.0, -galley.size().y * 0.5 - 3.0),
                 galley.size() + egui::vec2(8.0, 6.0),
@@ -581,12 +736,13 @@ pub(super) fn draw_annotation_2d(
         }
         AnnotationKind::Note if !ann.points.is_empty() => {
             let p0 = to_sc(ann.points[0]);
-            let lbl = if ann.text.is_empty() { "Note" } else { ann.text.as_str() };
-            let galley = painter.layout_no_wrap(
-                lbl.to_string(),
-                egui::FontId::proportional(11.5),
-                base_col,
-            );
+            let lbl = if ann.text.is_empty() {
+                "Note"
+            } else {
+                ann.text.as_str()
+            };
+            let galley =
+                painter.layout_no_wrap(lbl.to_string(), egui::FontId::proportional(11.5), base_col);
             let box_rect = egui::Rect::from_min_size(
                 p0 + egui::vec2(-3.0, -galley.size().y * 0.5 - 2.0),
                 galley.size() + egui::vec2(6.0, 4.0),

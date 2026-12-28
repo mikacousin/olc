@@ -7,11 +7,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use viz_core::{CatalogEntry, LightingPipe, Patch, PlanUnderlay, UnderlayPlane};
 
 use crate::dwg_rules::{
-    canonical_name_key, dwg_rules, fold_unicode_lower, size_qualified_key, ShapeSignature,
-    UserCatalogMappings,
+    ShapeSignature, UserCatalogMappings, canonical_name_key, dwg_rules, fold_unicode_lower,
+    size_qualified_key,
 };
-use crate::dxf_loader::{dxf_point_to_world, world_to_dxf_point, DxfBlockInstance, LoadedDxfPlan, Seg2D};
-use crate::underlay::{is_cad_vector_path, wrap_deg_180, UnderlayRuntime};
+use crate::dxf_loader::{
+    DxfBlockInstance, LoadedDxfPlan, Seg2D, dxf_point_to_world, world_to_dxf_point,
+};
+use crate::underlay::{UnderlayRuntime, is_cad_vector_path, wrap_deg_180};
 
 /// Origin of the reconstructed Z coordinate for a discovered fixture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,7 +229,10 @@ fn is_non_fixture_block(block_name: &str) -> bool {
 }
 
 pub(crate) fn is_anonymous_block(name: &str) -> bool {
-    name.starts_with("*U") || name.starts_with("*u") || name.starts_with("A$C") || name.starts_with("a$c")
+    name.starts_with("*U")
+        || name.starts_with("*u")
+        || name.starts_with("A$C")
+        || name.starts_with("a$c")
 }
 
 fn point_in_crop(pt: [f32; 2], crop: Option<[f32; 4]>) -> bool {
@@ -578,10 +583,7 @@ fn add_hint(weights: &mut HashMap<String, i32>, tok: &str, w: i32) {
 }
 
 /// Prudent geometric fallback when text/attributes yielded no match.
-fn geometric_catalog_fallback(
-    shape: &ShapeSignature,
-    catalog: &[CatalogEntry],
-) -> Option<usize> {
+fn geometric_catalog_fallback(shape: &ShapeSignature, catalog: &[CatalogEntry]) -> Option<usize> {
     if shape.seg_count < 3 {
         return None;
     }
@@ -713,14 +715,10 @@ pub fn best_catalog_match_with_offset(
         // Intra-family size tie-breaking when the family is known but variant/power is omitted.
         if let Some(sig) = shape {
             let has_any = |keys: &[&str]| keys.iter().any(|k| all_tokens.contains(*k));
-            let rel_ratio = size_rank
-                .map(|r| r.max_major_m / r.min_major_m.max(0.01))
-                .unwrap_or(1.0);
+            let rel_ratio = size_rank.map_or(1.0, |r| r.max_major_m / r.min_major_m.max(0.01));
 
             // PAR without explicit size/lamp variant (36/56/64/f1/par36/par64)
-            if has_any(&["par"])
-                && !has_any(&["36", "56", "64", "f1", "par36", "par64"])
-            {
+            if has_any(&["par"]) && !has_any(&["36", "56", "64", "f1", "par36", "par64"]) {
                 let small_par = sig.major_m < 0.22
                     || sig.minor_m < 0.16
                     || size_rank.is_some_and(|r| r.count >= 2 && r.index == 0 && rel_ratio >= 1.55);
@@ -991,7 +989,9 @@ pub fn discover_top_inserts(
         if !point_allowed(ins.pos_native, top_ul.crop, &top_ul.exclude_crops) {
             continue;
         }
-        if !include_all_layers && (is_ignored_layer(&ins.layer) || is_non_fixture_block(&ins.block_name)) {
+        if !include_all_layers
+            && (is_ignored_layer(&ins.layer) || is_non_fixture_block(&ins.block_name))
+        {
             continue;
         }
         let max_dim_m = ins.size_native[0].max(ins.size_native[1]) * scale;
@@ -1035,7 +1035,12 @@ pub fn discover_top_inserts(
         {
             wrap_deg_180(ins.principal_axis_deg * ul_flip_sign + top_ul.rotation_deg)
         } else {
-            compute_insert_yaw_deg(ins.scale_sign, ins.rotation_deg, ins.native_front_deg, top_ul)
+            compute_insert_yaw_deg(
+                ins.scale_sign,
+                ins.rotation_deg,
+                ins.native_front_deg,
+                top_ul,
+            )
         };
 
         let mut sample_attrs: Vec<(String, String)> = ins
@@ -1073,9 +1078,7 @@ pub fn parse_elevation_text(text: &str) -> Option<f32> {
     // 1. Imperial feet/inches patterns: `24'-6"`, `24' 6"`, `24'`, `22ft`, `18.5ft`
     let mut i = 0usize;
     while i < bytes.len() {
-        if bytes[i].is_ascii_digit()
-            && (i == 0 || !bytes[i - 1].is_ascii_alphabetic())
-        {
+        if bytes[i].is_ascii_digit() && (i == 0 || !bytes[i - 1].is_ascii_alphabetic()) {
             let f_start = i;
             let mut j = i;
             while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == b'.') {
@@ -1091,8 +1094,7 @@ pub fn parse_elevation_text(text: &str) -> Option<f32> {
                         let mut inches = 0.0f32;
                         if k < bytes.len() && bytes[k].is_ascii_digit() {
                             let in_start = k;
-                            while k < bytes.len()
-                                && (bytes[k].is_ascii_digit() || bytes[k] == b'.')
+                            while k < bytes.len() && (bytes[k].is_ascii_digit() || bytes[k] == b'.')
                             {
                                 k += 1;
                             }
@@ -1441,7 +1443,10 @@ fn score_section_match(top: &TopCandidate, sec: &SectionCandidate) -> i32 {
     }
     let tl = top.layer.to_ascii_lowercase();
     let sl = sec.layer.to_ascii_lowercase();
-    if tl.split(['_', '-', ' ']).any(|w| w.len() >= 3 && sl.contains(w)) {
+    if tl
+        .split(['_', '-', ' '])
+        .any(|w| w.len() >= 3 && sl.contains(w))
+    {
         score += 2;
     }
     score
@@ -1504,7 +1509,8 @@ fn reconstruct_3d_with_sections(
     default_z: f32,
 ) -> Vec<DetectedFixtureGroup> {
     let user_mappings = UserCatalogMappings::load_default();
-    let mut flat_items: Vec<(TopCandidate, DetectedFixture3D)> = Vec::with_capacity(top_candidates.len());
+    let mut flat_items: Vec<(TopCandidate, DetectedFixture3D)> =
+        Vec::with_capacity(top_candidates.len());
 
     for top in top_candidates {
         let [x, y] = top.world_xy;
@@ -1516,10 +1522,9 @@ fn reconstruct_3d_with_sections(
             for sc in side_cands {
                 if (y - sc.shared_coord).abs() <= tol_m {
                     let mut s = score_section_match(&top, sc);
-                    if front_cands
-                        .iter()
-                        .any(|fc| (x - fc.shared_coord).abs() <= tol_m && (fc.z - sc.z).abs() <= 0.25)
-                    {
+                    if front_cands.iter().any(|fc| {
+                        (x - fc.shared_coord).abs() <= tol_m && (fc.z - sc.z).abs() <= 0.25
+                    }) {
                         s += 6;
                     }
                     scored.push((sc.z, s, sc.tilt_deg));
@@ -1564,7 +1569,7 @@ fn reconstruct_3d_with_sections(
                 if let Some(t) = clusters[0].2 {
                     pitch_deg = t;
                 }
-                if alts.len() == 1 || tied == 1 && best_score > clusters.get(1).map(|c| c.1).unwrap_or(0) {
+                if alts.len() == 1 || tied == 1 && best_score > clusters.get(1).map_or(0, |c| c.1) {
                     (alts[0], ZSource::SectionExact, alts)
                 } else {
                     (alts[0], ZSource::SectionAmbiguous, alts)
@@ -1580,7 +1585,11 @@ fn reconstruct_3d_with_sections(
                         .min_by(|a, b| (x - a.0).abs().total_cmp(&(x - b.0).abs()))
                 })
             {
-                ((*pz * 100.0).round() / 100.0, ZSource::SectionPipe, vec![(*pz * 100.0).round() / 100.0])
+                (
+                    (*pz * 100.0).round() / 100.0,
+                    ZSource::SectionPipe,
+                    vec![(*pz * 100.0).round() / 100.0],
+                )
             } else if let Some((_, _, bz)) = front_bars
                 .iter()
                 .filter(|(x0, x1, _)| x >= *x0 - tol_m && x <= *x1 + tol_m)
@@ -1714,8 +1723,8 @@ fn reconstruct_3d_with_sections(
             let sum: f32 = cl.iter().map(|(t, _)| t.size_m[0].max(t.size_m[1])).sum();
             (sum / cl.len().max(1) as f32).max(0.01)
         };
-        let min_major_m = clusters.first().map(|c| cluster_mean_major(c)).unwrap_or(0.3);
-        let max_major_m = clusters.last().map(|c| cluster_mean_major(c)).unwrap_or(0.3);
+        let min_major_m = clusters.first().map_or(0.3, |c| cluster_mean_major(c));
+        let max_major_m = clusters.last().map_or(0.3, |c| cluster_mean_major(c));
         let size_split = count > 1;
 
         for (c_idx, cl) in clusters.into_iter().enumerate() {
@@ -1809,7 +1818,8 @@ pub fn discover_pipes_3d(
 
         // 1. Long horizontal rigging segments (>= 3.0 m) on rigging layers
         for grp in &dxf.layers {
-            if ul.hidden_dxf_layers.iter().any(|h| h == &grp.name) || !is_rigging_keyword(&grp.name) {
+            if ul.hidden_dxf_layers.iter().any(|h| h == &grp.name) || !is_rigging_keyword(&grp.name)
+            {
                 continue;
             }
             for &(a, b) in &grp.segments {
@@ -1849,7 +1859,10 @@ pub fn discover_pipes_3d(
                 .get("NUMERO")
                 .or_else(|| ins.attributes.get("N°"))
                 .cloned();
-            if num.is_none() && !is_rigging_keyword(&ins.block_name) && !is_rigging_keyword(&ins.layer) {
+            if num.is_none()
+                && !is_rigging_keyword(&ins.block_name)
+                && !is_rigging_keyword(&ins.layer)
+            {
                 continue;
             }
             let w = dxf_point_to_world(ins.pos_native, ul);
@@ -1879,9 +1892,7 @@ pub fn discover_pipes_3d(
         } else {
             (default_z, false)
         };
-        let name = name_opt
-            .map(|n| format!("LX {n}"))
-            .unwrap_or_else(|| format!("LX {}", idx + 1));
+        let name = name_opt.map_or_else(|| format!("LX {}", idx + 1), |n| format!("LX {n}"));
         out.push(DetectedPipe3D {
             name,
             x_min,
@@ -1900,10 +1911,7 @@ pub fn discover_pipes_3d(
 fn classify_drapery_kind(text: &str, chord_m: f32, mid_x: f32) -> Option<viz_core::DraperyKind> {
     let low = fold_unicode_lower(text);
     let dk = &dwg_rules().drapery_keywords;
-    let matches_any = |list: &[String]| {
-        list.iter()
-            .any(|kw| low.contains(&fold_unicode_lower(kw)))
-    };
+    let matches_any = |list: &[String]| list.iter().any(|kw| low.contains(&fold_unicode_lower(kw)));
     if matches_any(&dk.cyc) {
         return Some(viz_core::DraperyKind::Cyc);
     }
@@ -1989,54 +1997,52 @@ pub fn discover_draperies_from_top_dxf(
         viz_core::DraperyKind::Scrim => 4,
     };
 
-    let mut push_drapery = |kind: viz_core::DraperyKind,
-                            p1: [f32; 2],
-                            p2: [f32; 2],
-                            pleated: bool| {
-        let chord = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
-        if !(0.6..=25.0).contains(&chord) {
-            return;
-        }
-        let mx = 0.5 * (p1[0] + p2[0]);
-        let my = 0.5 * (p1[1] + p2[1]);
-        if out.iter().any(|d| {
-            let dmx = 0.5 * (d.x1 + d.x2);
-            let dmy = 0.5 * (d.y1 + d.y2);
-            let dlen = (d.x2 - d.x1).hypot(d.y2 - d.y1);
-            (dmx - mx).hypot(dmy - my) <= 0.25 && (dlen - chord).abs() <= 0.25
-        }) {
-            return;
-        }
-        let (z_top, z_from_section) = if let Some((_, pz)) = side_pipes
-            .iter()
-            .filter(|(py, _)| (my - *py).abs() <= tol_m)
-            .min_by(|a, b| (my - a.0).abs().total_cmp(&(my - b.0).abs()))
-        {
-            (((*pz * 100.0).round() / 100.0).max(1.0), true)
-        } else {
-            (default_z.max(1.0), false)
+    let mut push_drapery =
+        |kind: viz_core::DraperyKind, p1: [f32; 2], p2: [f32; 2], pleated: bool| {
+            let chord = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
+            if !(0.6..=25.0).contains(&chord) {
+                return;
+            }
+            let mx = 0.5 * (p1[0] + p2[0]);
+            let my = 0.5 * (p1[1] + p2[1]);
+            if out.iter().any(|d| {
+                let dmx = 0.5 * (d.x1 + d.x2);
+                let dmy = 0.5 * (d.y1 + d.y2);
+                let dlen = (d.x2 - d.x1).hypot(d.y2 - d.y1);
+                (dmx - mx).hypot(dmy - my) <= 0.25 && (dlen - chord).abs() <= 0.25
+            }) {
+                return;
+            }
+            let (z_top, z_from_section) = if let Some((_, pz)) = side_pipes
+                .iter()
+                .filter(|(py, _)| (my - *py).abs() <= tol_m)
+                .min_by(|a, b| (my - a.0).abs().total_cmp(&(my - b.0).abs()))
+            {
+                (((*pz * 100.0).round() / 100.0).max(1.0), true)
+            } else {
+                (default_z.max(1.0), false)
+            };
+            let height = if kind == viz_core::DraperyKind::Border {
+                1.5
+            } else {
+                z_top
+            };
+            let ki = kind_idx(kind);
+            counts[ki] += 1;
+            out.push(DetectedDrapery3D {
+                name: format!("{} {}", kind.label(), counts[ki]),
+                kind,
+                x1: p1[0],
+                y1: p1[1],
+                x2: p2[0],
+                y2: p2[1],
+                z_top,
+                height,
+                pleated,
+                z_from_section,
+                enabled: true,
+            });
         };
-        let height = if kind == viz_core::DraperyKind::Border {
-            1.5
-        } else {
-            z_top
-        };
-        let ki = kind_idx(kind);
-        counts[ki] += 1;
-        out.push(DetectedDrapery3D {
-            name: format!("{} {}", kind.label(), counts[ki]),
-            kind,
-            x1: p1[0],
-            y1: p1[1],
-            x2: p2[0],
-            y2: p2[1],
-            z_top,
-            height,
-            pleated,
-            z_from_section,
-            enabled: true,
-        });
-    };
 
     // Source A: INSERT blocks whose block_name or layer identifies a drapery
     for ins in &dxf.inserts {
@@ -2063,7 +2069,12 @@ pub fn discover_draperies_from_top_dxf(
             kind,
             viz_core::DraperyKind::Cyc | viz_core::DraperyKind::Scrim
         );
-        push_drapery(kind, [w[0] - dx, w[1] - dy], [w[0] + dx, w[1] + dy], pleated);
+        push_drapery(
+            kind,
+            [w[0] - dx, w[1] - dy],
+            [w[0] + dx, w[1] + dy],
+            pleated,
+        );
     }
 
     // Source B: connected segment components on drapery layers
@@ -2218,7 +2229,10 @@ pub fn discover_all_top_and_reconstruct(
     let pipes = discover_pipes_3d(patch, rt, tol_m, default_z);
     let draperies = discover_draperies_3d(patch, rt, tol_m, default_z);
     let summary = if sec_names.is_empty() {
-        format!("Top: {} · No Side/Front section loaded", top_names.join(", "))
+        format!(
+            "Top: {} · No Side/Front section loaded",
+            top_names.join(", ")
+        )
     } else {
         format!(
             "Top: {} · 3D Z ref: {}",
@@ -2268,16 +2282,22 @@ pub fn analyze_section_alignment(
                 UnderlayPlane::Front => tc.world_xy[0],
                 UnderlayPlane::Top => continue,
             };
-            let hit = cands.iter().any(|sc| (coord - sc.shared_coord).abs() <= tol_m)
+            let hit = cands
+                .iter()
+                .any(|sc| (coord - sc.shared_coord).abs() <= tol_m)
                 || pipes.iter().any(|(pc, _)| (coord - *pc).abs() <= tol_m)
                 || (test_ul.plane == UnderlayPlane::Front
-                    && bars.iter().any(|(x0, x1, _)| coord >= *x0 - tol_m && coord <= *x1 + tol_m));
+                    && bars
+                        .iter()
+                        .any(|(x0, x1, _)| coord >= *x0 - tol_m && coord <= *x1 + tol_m));
             if hit {
                 matched += 1;
             }
         }
-        let mut anchors: Vec<([f32; 2], bool)> =
-            cands.iter().map(|c| ([c.shared_coord, c.z], true)).collect();
+        let mut anchors: Vec<([f32; 2], bool)> = cands
+            .iter()
+            .map(|c| ([c.shared_coord, c.z], true))
+            .collect();
         for (pc, pz) in pipes {
             anchors.push(([pc, pz], false));
         }
@@ -2395,8 +2415,14 @@ fn build_shape_descriptor(segs: &[Seg2D]) -> Option<(ShapeDescriptor, [f32; 2], 
         .take(64)
         .map(|&(a, b)| {
             (
-                [((a[0] as f64 - mx) / half) as f32, ((a[1] as f64 - my) / half) as f32],
-                [((b[0] as f64 - mx) / half) as f32, ((b[1] as f64 - my) / half) as f32],
+                [
+                    ((a[0] as f64 - mx) / half) as f32,
+                    ((a[1] as f64 - my) / half) as f32,
+                ],
+                [
+                    ((b[0] as f64 - mx) / half) as f32,
+                    ((b[1] as f64 - my) / half) as f32,
+                ],
             )
         })
         .collect();
@@ -2546,8 +2572,8 @@ pub fn detect_by_shape_example(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use crate::dxf_loader::{DxfLayerGroup, DxfSpatialGrid};
+    use std::sync::Arc;
 
     fn make_ins(
         block_name: &str,
@@ -2594,8 +2620,22 @@ mod tests {
             skipped_entities: Vec::new(),
             spatial_grid: Arc::new(DxfSpatialGrid::empty()),
             inserts: vec![
-                make_ins("*U218", "0.01-projots FACE", [-2.0, -4.0], 0.0, 35.0, &[("TYPE", "ADB DS104"), ("CIRCUIT", "12")]),
-                make_ins("*U219", "0.01-projots FACE", [2.0, -4.0], 0.0, -35.0, &[("TYPE", "ADB DS104"), ("CIRCUIT", "13")]),
+                make_ins(
+                    "*U218",
+                    "0.01-projots FACE",
+                    [-2.0, -4.0],
+                    0.0,
+                    35.0,
+                    &[("TYPE", "ADB DS104"), ("CIRCUIT", "12")],
+                ),
+                make_ins(
+                    "*U219",
+                    "0.01-projots FACE",
+                    [2.0, -4.0],
+                    0.0,
+                    -35.0,
+                    &[("TYPE", "ADB DS104"), ("CIRCUIT", "13")],
+                ),
             ],
             texts: Vec::new(),
             circles: Vec::new(),
@@ -2677,7 +2717,8 @@ mod tests {
                 tilt_deg: None,
             },
         ];
-        let groups = reconstruct_3d_with_sections(top, &side, &[], &[], &[], &[], &[], &[], 0.40, 6.5);
+        let groups =
+            reconstruct_3d_with_sections(top, &side, &[], &[], &[], &[], &[], &[], 0.40, 6.5);
         let f_711 = groups.iter().find(|g| g.display_name == "711sx").unwrap();
         assert_eq!(f_711.fixtures[0].z_source, ZSource::SectionExact);
         assert!((f_711.fixtures[0].pos[2] - 4.5).abs() < 1e-3);
@@ -2822,33 +2863,72 @@ mod tests {
             format!("{} {}", cat[idx].manufacturer, cat[idx].model)
         };
 
-        assert_eq!(match_model("DEC613", "DEC613", "0"), "Generic Profile 613SX");
-        assert_eq!(match_model("DEC714", "DEC714", "0"), "Generic Profile 714SX");
+        assert_eq!(
+            match_model("DEC613", "DEC613", "0"),
+            "Generic Profile 613SX"
+        );
+        assert_eq!(
+            match_model("DEC714", "DEC714", "0"),
+            "Generic Profile 714SX"
+        );
         assert_eq!(match_model("711sx", "711sx", "LX"), "Generic Profile 713SX");
-        assert_eq!(match_model("ADB DS104", "ADB DS104", "LX"), "Generic Profile 714SX");
-        assert_eq!(match_model("RJ L_7XXSX", "RJ L_7XXSX", "LX"), "Generic Profile 714SX");
-        assert_eq!(match_model("PAR64", "PAR64", "0"), "Generic PAR 64 CP62 (MFL)");
-        assert_eq!(match_model("PAR", "PAR", "01_Par_C2"), "Generic PAR 64 CP62 (MFL)");
+        assert_eq!(
+            match_model("ADB DS104", "ADB DS104", "LX"),
+            "Generic Profile 714SX"
+        );
+        assert_eq!(
+            match_model("RJ L_7XXSX", "RJ L_7XXSX", "LX"),
+            "Generic Profile 714SX"
+        );
+        assert_eq!(
+            match_model("PAR64", "PAR64", "0"),
+            "Generic PAR 64 CP62 (MFL)"
+        );
+        assert_eq!(
+            match_model("PAR", "PAR", "01_Par_C2"),
+            "Generic PAR 64 CP62 (MFL)"
+        );
         assert_eq!(match_model("PC_2KW", "PC_2KW", "0"), "Generic PC 2000W");
         assert_eq!(match_model("PC1000", "PC1000", "0"), "Generic PC 1000W");
         assert_eq!(match_model("PC", "PC", "01_PC1kw"), "Generic PC 1000W");
-        assert_eq!(match_model("ADB C_A30", "ADB C_A30", "0"), "Generic PC 1000W");
-        assert_eq!(match_model("Fresnel 5 KW alogène", "Fresnel 5 KW alogène", "0"), "Generic Fresnel 5000W");
+        assert_eq!(
+            match_model("ADB C_A30", "ADB C_A30", "0"),
+            "Generic PC 1000W"
+        );
+        assert_eq!(
+            match_model("Fresnel 5 KW alogène", "Fresnel 5 KW alogène", "0"),
+            "Generic Fresnel 5000W"
+        );
         assert_eq!(match_model("BT 250", "BT 250", "0"), "Generic BT 250W");
-        assert_eq!(match_model("Cycliode", "Cyclio", "01_Cycliodes"), "Generic Cycliode ACP 1001");
-        assert_eq!(match_model("Smoke", "Smoke", "01_Smoke_machine"), "Generic Fog Machine");
-        assert_eq!(match_model("Diablo", "Diablo_coupe", "03_Diablo_F_LT"), "Generic Moving Head Spot");
+        assert_eq!(
+            match_model("Cycliode", "Cyclio", "01_Cycliodes"),
+            "Generic Cycliode ACP 1001"
+        );
+        assert_eq!(
+            match_model("Smoke", "Smoke", "01_Smoke_machine"),
+            "Generic Fog Machine"
+        );
+        assert_eq!(
+            match_model("Diablo", "Diablo_coupe", "03_Diablo_F_LT"),
+            "Generic Moving Head Spot"
+        );
 
         let cat_ayrton = sample_catalog(true);
         let (idx_ayrton, ok_ayrton) =
             best_catalog_match("Diablo", "Diablo_coupe", "03_Diablo_F_LT", &[], &cat_ayrton);
         assert!(ok_ayrton);
         assert_eq!(
-            format!("{} {}", cat_ayrton[idx_ayrton].manufacturer, cat_ayrton[idx_ayrton].model),
+            format!(
+                "{} {}",
+                cat_ayrton[idx_ayrton].manufacturer, cat_ayrton[idx_ayrton].model
+            ),
             "Ayrton Diablo"
         );
 
-        assert_eq!(best_catalog_match("XYZ_UNKNOWN_99", "XYZ_UNKNOWN_99", "0", &[], &cat), (0, false));
+        assert_eq!(
+            best_catalog_match("XYZ_UNKNOWN_99", "XYZ_UNKNOWN_99", "0", &[], &cat),
+            (0, false)
+        );
     }
 
     #[test]
@@ -2863,13 +2943,28 @@ mod tests {
             assert!(ok, "expected match for {disp} / {blk} / {layer}");
             format!("{} {}", cat[idx].manufacturer, cat[idx].model)
         };
-        assert_eq!(match_model("Stufenlinse 2KW", "Stufenlinse", "0"), "Generic Fresnel 1000W");
-        assert_eq!(match_model("Profilscheinwerfer", "Profil", "0"), "Generic Profile 613SX");
-        assert_eq!(match_model("Recorte", "Recorte", "Vara 2"), "Generic Profile 613SX");
+        assert_eq!(
+            match_model("Stufenlinse 2KW", "Stufenlinse", "0"),
+            "Generic Fresnel 1000W"
+        );
+        assert_eq!(
+            match_model("Profilscheinwerfer", "Profil", "0"),
+            "Generic Profile 613SX"
+        );
+        assert_eq!(
+            match_model("Recorte", "Recorte", "Vara 2"),
+            "Generic Profile 613SX"
+        );
         assert_eq!(match_model("Humo", "Humo", "0"), "Generic Fog Machine");
-        assert_eq!(match_model("Sagomatore", "Sagomatore", "Americana"), "Generic Profile 613SX");
+        assert_eq!(
+            match_model("Sagomatore", "Sagomatore", "Americana"),
+            "Generic Profile 613SX"
+        );
         assert_eq!(match_model("Fumo", "Fumo", "0"), "Generic Fog Machine");
-        assert_eq!(match_model("Светильник", "Светильник", "0"), "CustomRu Светильник");
+        assert_eq!(
+            match_model("Светильник", "Светильник", "0"),
+            "CustomRu Светильник"
+        );
 
         // Multilingual rigging & attributes
         assert!(is_rigging_keyword("Zug 1"));
@@ -2902,7 +2997,11 @@ mod tests {
 
         let anon_sig = ShapeSignature::from_group(
             [0.30, 0.70],
-            &[([-0.15, -0.35], [0.15, -0.35]), ([0.15, -0.35], [0.15, 0.35]), ([0.15, 0.35], [-0.15, 0.35])],
+            &[
+                ([-0.15, -0.35], [0.15, -0.35]),
+                ([0.15, -0.35], [0.15, 0.35]),
+                ([0.15, 0.35], [-0.15, 0.35]),
+            ],
         );
         maps.record_shape(anon_sig.clone(), "Ayrton", "Diablo");
         let (idx_anon, conf_anon) = best_catalog_match_with_mappings(
@@ -2923,7 +3022,11 @@ mod tests {
         // Geometric fallback: untexted LED bar vs untexted profile vs ambiguous square
         let bar_sig = ShapeSignature::from_group(
             [1.00, 0.12],
-            &[([-0.5, -0.06], [0.5, -0.06]), ([0.5, -0.06], [0.5, 0.06]), ([0.5, 0.06], [-0.5, 0.06])],
+            &[
+                ([-0.5, -0.06], [0.5, -0.06]),
+                ([0.5, -0.06], [0.5, 0.06]),
+                ([0.5, 0.06], [-0.5, 0.06]),
+            ],
         );
         let (idx_bar, conf_bar) = best_catalog_match_with_mappings(
             &CatalogMatchQuery {
@@ -2942,7 +3045,11 @@ mod tests {
 
         let prof_sig = ShapeSignature::from_group(
             [0.28, 0.65],
-            &[([-0.14, -0.32], [0.14, -0.32]), ([0.14, -0.32], [0.14, 0.32]), ([0.14, 0.32], [-0.14, 0.32])],
+            &[
+                ([-0.14, -0.32], [0.14, -0.32]),
+                ([0.14, -0.32], [0.14, 0.32]),
+                ([0.14, 0.32], [-0.14, 0.32]),
+            ],
         );
         let (idx_prof, conf_prof) = best_catalog_match_with_mappings(
             &CatalogMatchQuery {
@@ -2961,7 +3068,11 @@ mod tests {
 
         let sq_sig = ShapeSignature::from_group(
             [0.40, 0.40],
-            &[([-0.2, -0.2], [0.2, -0.2]), ([0.2, -0.2], [0.2, 0.2]), ([0.2, 0.2], [-0.2, 0.2])],
+            &[
+                ([-0.2, -0.2], [0.2, -0.2]),
+                ([0.2, -0.2], [0.2, 0.2]),
+                ([0.2, 0.2], [-0.2, 0.2]),
+            ],
         );
         let (idx_sq, conf_sq) = best_catalog_match_with_mappings(
             &CatalogMatchQuery {
@@ -3035,9 +3146,15 @@ mod tests {
         );
         assert_eq!(groups_par.len(), 2);
         assert!(groups_par.iter().all(|g| g.size_split));
-        let models_par: Vec<&str> = groups_par.iter().map(|g| cat[g.catalog_idx].model.as_str()).collect();
+        let models_par: Vec<&str> = groups_par
+            .iter()
+            .map(|g| cat[g.catalog_idx].model.as_str())
+            .collect();
         assert!(models_par.contains(&"F1 (PAR 36)"), "got {models_par:?}");
-        assert!(models_par.contains(&"PAR 64 CP62 (MFL)"), "got {models_par:?}");
+        assert!(
+            models_par.contains(&"PAR 64 CP62 (MFL)"),
+            "got {models_par:?}"
+        );
 
         // 3. Same block "PC" scaled x1.3 (0.44x0.36 m and 0.62x0.49 m) -> PC 1000W & PC 2000W
         let groups_pc = reconstruct_3d_with_sections(
@@ -3053,7 +3170,10 @@ mod tests {
             6.5,
         );
         assert_eq!(groups_pc.len(), 2);
-        let models_pc: Vec<&str> = groups_pc.iter().map(|g| cat[g.catalog_idx].model.as_str()).collect();
+        let models_pc: Vec<&str> = groups_pc
+            .iter()
+            .map(|g| cat[g.catalog_idx].model.as_str())
+            .collect();
         assert!(models_pc.contains(&"PC 1000W"), "got {models_pc:?}");
         assert!(models_pc.contains(&"PC 2000W"), "got {models_pc:?}");
 
@@ -3075,7 +3195,10 @@ mod tests {
             6.5,
         );
         assert_eq!(groups_fr.len(), 3);
-        let models_fr: Vec<&str> = groups_fr.iter().map(|g| cat[g.catalog_idx].model.as_str()).collect();
+        let models_fr: Vec<&str> = groups_fr
+            .iter()
+            .map(|g| cat[g.catalog_idx].model.as_str())
+            .collect();
         assert!(models_fr.contains(&"Fresnel 1000W"), "got {models_fr:?}");
         assert!(models_fr.contains(&"Fresnel 2000W"), "got {models_fr:?}");
         assert!(models_fr.contains(&"Fresnel 5000W"), "got {models_fr:?}");
@@ -3129,7 +3252,11 @@ mod tests {
         let cat = sample_catalog(true);
         let mut maps = UserCatalogMappings::default();
         maps.record_name("DEC613", "Generic", "Profile 714SX");
-        maps.record_name(&size_qualified_key("PC", [0.48, 0.38]), "Generic", "PC 1000W");
+        maps.record_name(
+            &size_qualified_key("PC", [0.48, 0.38]),
+            "Generic",
+            "PC 1000W",
+        );
         let anon_sig = ShapeSignature::from_group([0.40, 0.40], &[]);
         maps.record_shape(anon_sig, "Ayrton", "Diablo");
 
@@ -3245,8 +3372,16 @@ mod tests {
         let cands = discover_top_inserts(&ul, &dxf, false);
         assert_eq!(cands.len(), 3);
         assert!(cands[0].yaw_deg.abs() < 1e-3, "got {}", cands[0].yaw_deg);
-        assert!((cands[1].yaw_deg.abs() - 180.0).abs() < 1e-3, "got {}", cands[1].yaw_deg);
-        assert!((cands[2].yaw_deg - 35.0).abs() < 1e-3, "got {}", cands[2].yaw_deg);
+        assert!(
+            (cands[1].yaw_deg.abs() - 180.0).abs() < 1e-3,
+            "got {}",
+            cands[1].yaw_deg
+        );
+        assert!(
+            (cands[2].yaw_deg - 35.0).abs() < 1e-3,
+            "got {}",
+            cands[2].yaw_deg
+        );
         assert!((cands[2].mirror_parity - (-1.0)).abs() < 1e-3);
 
         let mut ul_flip = ul.clone();
@@ -3349,15 +3484,24 @@ mod tests {
         let found = discover_draperies_from_top_dxf(&ul, &dxf, &[(-1.0, 7.20)], 0.25, 6.5);
         assert_eq!(found.len(), 3);
 
-        let leg = found.iter().find(|d| d.kind == viz_core::DraperyKind::Leg).expect("leg");
+        let leg = found
+            .iter()
+            .find(|d| d.kind == viz_core::DraperyKind::Leg)
+            .expect("leg");
         assert!(leg.z_from_section);
         assert!((leg.z_top - 7.20).abs() < 1e-3);
 
-        let border = found.iter().find(|d| d.kind == viz_core::DraperyKind::Border).expect("border");
+        let border = found
+            .iter()
+            .find(|d| d.kind == viz_core::DraperyKind::Border)
+            .expect("border");
         assert!(border.pleated);
         assert!((border.height - 1.5).abs() < 1e-3);
 
-        let cyc = found.iter().find(|d| d.kind == viz_core::DraperyKind::Cyc).expect("cyc");
+        let cyc = found
+            .iter()
+            .find(|d| d.kind == viz_core::DraperyKind::Cyc)
+            .expect("cyc");
         assert!(!cyc.pleated);
         assert!((cyc.z_top - 6.5).abs() < 1e-3);
     }
@@ -3410,11 +3554,17 @@ mod tests {
             6.5,
         );
         let fixtures = &groups[0].fixtures;
-        let row_b = fixtures.iter().find(|f| (f.pos[0] - 2.0).abs() < 1e-3).unwrap();
+        let row_b = fixtures
+            .iter()
+            .find(|f| (f.pos[0] - 2.0).abs() < 1e-3)
+            .unwrap();
         assert_eq!(row_b.z_source, ZSource::SectionPipe);
         assert!((row_b.pos[2] - 7.5).abs() < 1e-3);
 
-        let amb = fixtures.iter().find(|f| (f.pos[1] - (-3.0)).abs() < 1e-3).unwrap();
+        let amb = fixtures
+            .iter()
+            .find(|f| (f.pos[1] - (-3.0)).abs() < 1e-3)
+            .unwrap();
         assert_eq!(amb.z_source, ZSource::SectionAmbiguous);
         assert!((amb.pos[2] - 6.8).abs() < 1e-3);
     }
@@ -3523,9 +3673,17 @@ mod tests {
         assert!((t28 - 28.0).abs() < 0.2, "got {t28}");
 
         // Floor layer detection without attributes
-        let meta_floor = extract_fixture_meta(&make_ins("PC", "Lumière_Foehn_Sol", [0.0, 0.0], 0.0, 0.0, &[]));
+        let meta_floor = extract_fixture_meta(&make_ins(
+            "PC",
+            "Lumière_Foehn_Sol",
+            [0.0, 0.0],
+            0.0,
+            0.0,
+            &[],
+        ));
         assert!(meta_floor.is_floor);
-        let meta_console = extract_fixture_meta(&make_ins("PC", "Console", [0.0, 0.0], 0.0, 0.0, &[]));
+        let meta_console =
+            extract_fixture_meta(&make_ins("PC", "Console", [0.0, 0.0], 0.0, 0.0, &[]));
         assert!(!meta_console.is_floor);
     }
 }

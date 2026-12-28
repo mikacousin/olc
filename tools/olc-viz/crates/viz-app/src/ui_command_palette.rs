@@ -324,9 +324,8 @@ pub(crate) fn filter_palette_entries(query: &str) -> Vec<&'static PaletteEntry> 
 
 impl VizApp {
     pub(crate) fn handle_command_palette_shortcut(&mut self, ctx: &egui::Context) {
-        let triggered = ctx.input(|i| {
-            i.modifiers.command && !i.modifiers.alt && i.key_pressed(egui::Key::K)
-        });
+        let triggered =
+            ctx.input(|i| i.modifiers.command && !i.modifiers.alt && i.key_pressed(egui::Key::K));
         if triggered {
             self.command_palette.open = !self.command_palette.open;
             if self.command_palette.open {
@@ -398,9 +397,7 @@ impl VizApp {
             .show(ctx, |ui| {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.command_palette.query)
-                        .hint_text(tr(
-                            "Type a command… (↑↓ navigate, Enter run, Esc close)",
-                        ))
+                        .hint_text(tr("Type a command… (↑↓ navigate, Enter run, Esc close)"))
                         .desired_width(f32::INFINITY),
                 );
                 if self.command_palette.focus_input {
@@ -445,15 +442,13 @@ impl VizApp {
                                                 .size(10.0)
                                                 .color(theme::DARK.accent),
                                         );
-                                        ui.label(
-                                            egui::RichText::new(tr(entry.title)).color(
-                                                if selected {
-                                                    egui::Color32::WHITE
-                                                } else {
-                                                    theme::DARK.text_primary
-                                                },
-                                            ),
-                                        );
+                                        ui.label(egui::RichText::new(tr(entry.title)).color(
+                                            if selected {
+                                                egui::Color32::WHITE
+                                            } else {
+                                                theme::DARK.text_primary
+                                            },
+                                        ));
                                         if !entry.shortcut.is_empty() {
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),

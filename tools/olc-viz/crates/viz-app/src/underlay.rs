@@ -6,13 +6,13 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 
 use eframe::egui;
 use viz_core::PlanUnderlay;
 use viz_render::PlanLineVertex;
 
-use crate::dxf_loader::{load_dxf_or_dwg, LoadedDxfPlan};
+use crate::dxf_loader::{LoadedDxfPlan, load_dxf_or_dwg};
 
 /// Maximum texture dimension on either side to stay within GPU limits across drivers.
 const MAX_TEXTURE_DIM: u32 = 4096;
@@ -146,8 +146,10 @@ impl UnderlayRuntime {
 
         // Prune caches for removed underlays
         let active_uids: HashSet<&str> = underlays.iter().map(|u| u.uid.as_str()).collect();
-        self.textures.retain(|uid, _| active_uids.contains(uid.as_str()));
-        self.dxf_meshes.retain(|uid, _| active_uids.contains(uid.as_str()));
+        self.textures
+            .retain(|uid, _| active_uids.contains(uid.as_str()));
+        self.dxf_meshes
+            .retain(|uid, _| active_uids.contains(uid.as_str()));
 
         // Trigger loads & rebuild per-underlay filtered raster textures
         for ul in underlays {
@@ -196,7 +198,8 @@ impl UnderlayRuntime {
                             color_img,
                             egui::TextureOptions::LINEAR,
                         );
-                        self.textures.insert(ul.uid.clone(), (want_key, want_flags, tex));
+                        self.textures
+                            .insert(ul.uid.clone(), (want_key, want_flags, tex));
                     }
                 }
             }
@@ -269,10 +272,7 @@ impl UnderlayRuntime {
         base_ink.to_array().hash(&mut h);
         let key = h.finish();
 
-        let needs_rebuild = self
-            .dxf_meshes
-            .get(&ul.uid)
-            .is_none_or(|(k, _)| *k != key);
+        let needs_rebuild = self.dxf_meshes.get(&ul.uid).is_none_or(|(k, _)| *k != key);
         if needs_rebuild {
             let mut verts = Vec::with_capacity(dxf.total_segments.min(131_072) * 2);
             for grp in &dxf.layers {
@@ -289,9 +289,7 @@ impl UnderlayRuntime {
                 let rgba = col.to_array();
                 if ul.crop.is_some() || !ul.exclude_crops.is_empty() {
                     for &(a, b) in &grp.segments {
-                        for (ca, cb) in
-                            filter_segment_crops(a, b, ul.crop, &ul.exclude_crops)
-                        {
+                        for (ca, cb) in filter_segment_crops(a, b, ul.crop, &ul.exclude_crops) {
                             verts.push(PlanLineVertex::from_rgba_u8(ca, rgba));
                             verts.push(PlanLineVertex::from_rgba_u8(cb, rgba));
                         }
@@ -303,7 +301,8 @@ impl UnderlayRuntime {
                     }
                 }
             }
-            self.dxf_meshes.insert(ul.uid.clone(), (key, Arc::new(verts)));
+            self.dxf_meshes
+                .insert(ul.uid.clone(), (key, Arc::new(verts)));
         }
 
         self.dxf_meshes
@@ -330,11 +329,7 @@ impl UnderlayRuntime {
 
 /// Clip a 2D line segment `(a, b)` against an axis-aligned rectangle `[min_x, min_y, max_x, max_y]`
 /// using the Liang-Barsky algorithm.
-pub fn clip_segment_aabb(
-    a: [f32; 2],
-    b: [f32; 2],
-    rect: [f32; 4],
-) -> Option<([f32; 2], [f32; 2])> {
+pub fn clip_segment_aabb(a: [f32; 2], b: [f32; 2], rect: [f32; 4]) -> Option<([f32; 2], [f32; 2])> {
     let (t0, t1) = liang_barsky_range(a, b, rect)?;
     Some((
         [a[0] + t0 * (b[0] - a[0]), a[1] + t0 * (b[1] - a[1])],
@@ -447,8 +442,8 @@ pub fn build_filtered_rgba_vec(
         for px in out.chunks_exact_mut(4) {
             let (mut r, mut g, mut b) = (px[0], px[1], px[2]);
             if grayscale {
-                let lum = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32)
-                    .clamp(0.0, 255.0) as u8;
+                let lum = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32).clamp(0.0, 255.0)
+                    as u8;
                 r = lum;
                 g = lum;
                 b = lum;
@@ -559,20 +554,12 @@ fn query_pdf_page_count(path: &Path) -> Option<u32> {
     None
 }
 
-fn rasterize_pdf_page(
-    path: &Path,
-    page: u32,
-    dpi: u32,
-) -> Result<image::DynamicImage, String> {
+fn rasterize_pdf_page(path: &Path, page: u32, dpi: u32) -> Result<image::DynamicImage, String> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_prefix: PathBuf = std::env::temp_dir().join(format!(
-        "olc_viz_underlay_{}_{}",
-        std::process::id(),
-        stamp
-    ));
+        .map_or(0, |d| d.as_nanos());
+    let tmp_prefix: PathBuf =
+        std::env::temp_dir().join(format!("olc_viz_underlay_{}_{}", std::process::id(), stamp));
     let status = Command::new("pdftoppm")
         .arg("-png")
         .arg("-r")
@@ -597,8 +584,8 @@ fn rasterize_pdf_page(
         let stderr = String::from_utf8_lossy(&status.stderr);
         return Err(format!("pdftoppm failed: {}", stderr.trim()));
     }
-    let bytes = std::fs::read(&out_png)
-        .map_err(|e| format!("Failed to read rasterized PDF PNG: {e}"))?;
+    let bytes =
+        std::fs::read(&out_png).map_err(|e| format!("Failed to read rasterized PDF PNG: {e}"))?;
     let _ = std::fs::remove_file(&out_png);
     image::load_from_memory(&bytes).map_err(|e| format!("Failed to decode rasterized PDF: {e}"))
 }
@@ -724,7 +711,10 @@ pub fn align_horizontal_from_two_points(u: &PlanUnderlay, p1: [f32; 2], p2: [f32
 
 /// Translate `u.origin` so `clicked_world` becomes `(0.0, 0.0)`.
 pub fn shift_origin_to_world_zero(u: &PlanUnderlay, clicked_world: [f32; 2]) -> [f32; 2] {
-    [u.origin[0] - clicked_world[0], u.origin[1] - clicked_world[1]]
+    [
+        u.origin[0] - clicked_world[0],
+        u.origin[1] - clicked_world[1],
+    ]
 }
 
 #[cfg(test)]
@@ -764,8 +754,13 @@ mod tests {
             ..Default::default()
         };
         // Measured 6.0 m on screen, real dimension is 12.0 m -> scale doubles to 0.02
-        let (sx, sy) =
-            calibrate_scale_from_two_points(&u, [0.0, 0.0], [6.0, 0.0], 12.0, CalibrateAxis::Uniform);
+        let (sx, sy) = calibrate_scale_from_two_points(
+            &u,
+            [0.0, 0.0],
+            [6.0, 0.0],
+            12.0,
+            CalibrateAxis::Uniform,
+        );
         assert!((sx - 0.02).abs() < 1e-5 && (sy - 0.02).abs() < 1e-5);
 
         // Y-only calibration leaves scale_x untouched
@@ -783,7 +778,8 @@ mod tests {
         };
         // Segment tilted +2.5° above horizontal -> rotation should become -2.5°
         let rad = 2.5f32.to_radians();
-        let rot = align_horizontal_from_two_points(&u, [0.0, 0.0], [10.0 * rad.cos(), 10.0 * rad.sin()]);
+        let rot =
+            align_horizontal_from_two_points(&u, [0.0, 0.0], [10.0 * rad.cos(), 10.0 * rad.sin()]);
         assert!((rot - (-2.5)).abs() < 1e-3);
 
         // Shift origin so clicked (1.5, -2.0) lands at (0, 0)

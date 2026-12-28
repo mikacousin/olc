@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{default_true, CatalogEntry, Fixture, SceneObject, Stage, Vec3};
+use crate::{CatalogEntry, Fixture, SceneObject, Stage, Vec3, default_true};
 
 pub const LAYER_UNDERLAY: &str = "underlay";
 pub const LAYER_STAGE: &str = "stage";
@@ -637,7 +637,11 @@ impl LightingPipe {
                 let top = h;
                 let bot = (h * 0.25).min(0.8);
                 for i in 0..n {
-                    let t = if n == 1 { 1.0 } else { i as f32 / (n - 1) as f32 };
+                    let t = if n == 1 {
+                        1.0
+                    } else {
+                        i as f32 / (n - 1) as f32
+                    };
                     zs.push(bot + (top - bot) * t);
                 }
             }
@@ -645,7 +649,11 @@ impl LightingPipe {
                 let top = self.z;
                 let bot = (self.z - h).max(0.0);
                 for i in 0..n {
-                    let t = if n == 1 { 0.5 } else { i as f32 / (n - 1) as f32 };
+                    let t = if n == 1 {
+                        0.5
+                    } else {
+                        i as f32 / (n - 1) as f32
+                    };
                     zs.push(bot + (top - bot) * t);
                 }
             }
@@ -690,8 +698,16 @@ impl LightingPipe {
             PipeKind::CurvedPipe | PipeKind::CurvedTruss => {
                 let c = self.arc_center();
                 let is_truss = self.kind == PipeKind::CurvedTruss;
-                let half_w = if is_truss { self.truss_width * 0.5 } else { 0.0 };
-                let half_h = if is_truss { self.truss_height * 0.5 } else { 0.0 };
+                let half_w = if is_truss {
+                    self.truss_width * 0.5
+                } else {
+                    0.0
+                };
+                let half_h = if is_truss {
+                    self.truss_height * 0.5
+                } else {
+                    0.0
+                };
                 if (pos[2] - c[2]).abs() > half_h + z_tol {
                     return false;
                 }
@@ -1381,4 +1397,3 @@ impl Default for FixtureModel3D {
         }
     }
 }
-

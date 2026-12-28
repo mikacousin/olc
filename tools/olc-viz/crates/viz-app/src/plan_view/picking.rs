@@ -43,7 +43,11 @@ pub(super) fn pick_explicit_pipe_at(
             let c = if pipe.kind == viz_core::PipeKind::Boom {
                 [pipe.x_min, pipe.y, pipe.ladder_height * 0.5]
             } else {
-                [0.5 * (pipe.x_min + pipe.x_max), pipe.y, pipe.z - pipe.ladder_height * 0.5]
+                [
+                    0.5 * (pipe.x_min + pipe.x_max),
+                    pipe.y,
+                    pipe.z - pipe.ladder_height * 0.5,
+                ]
             };
             let sp = camera.world_to_screen(proj.project(c), rect);
             if pos.distance(sp) <= 14.0 {
@@ -157,10 +161,8 @@ pub(super) fn pick_scene_object_at(
 ) -> Option<String> {
     let mut best: Option<(String, f32)> = None;
     for obj in objects {
-        let corners = crate::ui_views::scene_object_world_bbox_corners(
-            obj,
-            scene_assets.get(&obj.asset_id),
-        );
+        let corners =
+            crate::ui_views::scene_object_world_bbox_corners(obj, scene_assets.get(&obj.asset_id));
         let mut smin = egui::pos2(f32::INFINITY, f32::INFINITY);
         let mut smax = egui::pos2(f32::NEG_INFINITY, f32::NEG_INFINITY);
         for c in &corners {

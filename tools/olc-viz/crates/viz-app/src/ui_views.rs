@@ -21,10 +21,8 @@ impl VizApp {
             egui::pos2(left_rect.right(), avail.top()),
             egui::pos2(left_rect.right() + divider_w, avail.bottom()),
         );
-        let right_rect = egui::Rect::from_min_max(
-            egui::pos2(div_rect.right(), avail.top()),
-            avail.max,
-        );
+        let right_rect =
+            egui::Rect::from_min_max(egui::pos2(div_rect.right(), avail.top()), avail.max);
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
             ui.set_clip_rect(left_rect);
@@ -59,7 +57,14 @@ impl VizApp {
                 egui::pos2(sep_x, div_rect.top()),
                 egui::pos2(sep_x, div_rect.bottom()),
             ],
-            egui::Stroke::new(if div_resp.hovered() || div_resp.dragged() { 2.0 } else { 1.0 }, sep_color),
+            egui::Stroke::new(
+                if div_resp.hovered() || div_resp.dragged() {
+                    2.0
+                } else {
+                    1.0
+                },
+                sep_color,
+            ),
         );
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(right_rect), |ui| {
@@ -76,13 +81,13 @@ impl VizApp {
         let div = 5.0;
         let min_x = 180.0_f32.min(avail.width() * 0.35);
         let max_x = (avail.width() - div - min_x).max(min_x);
-        let left_w = (avail.width() * ui_widgets::clamp_split_ratio(self.split_ratio))
-            .clamp(min_x, max_x);
+        let left_w =
+            (avail.width() * ui_widgets::clamp_split_ratio(self.split_ratio)).clamp(min_x, max_x);
 
         let min_y = 140.0_f32.min(avail.height() * 0.35);
         let max_y = (avail.height() - div - min_y).max(min_y);
-        let top_h = (avail.height() * ui_widgets::clamp_split_ratio(self.quad_split_y))
-            .clamp(min_y, max_y);
+        let top_h =
+            (avail.height() * ui_widgets::clamp_split_ratio(self.quad_split_y)).clamp(min_y, max_y);
 
         let x_div = avail.left() + left_w;
         let y_div = avail.top() + top_h;
@@ -96,34 +101,39 @@ impl VizApp {
             egui::pos2(avail.left(), y_div + div),
             egui::pos2(x_div, avail.bottom()),
         );
-        let bot_right = egui::Rect::from_min_max(
-            egui::pos2(x_div + div, y_div + div),
-            avail.max,
-        );
+        let bot_right = egui::Rect::from_min_max(egui::pos2(x_div + div, y_div + div), avail.max);
 
         ui.scope_builder(
-            egui::UiBuilder::new().id_salt("quad_top").max_rect(top_left),
+            egui::UiBuilder::new()
+                .id_salt("quad_top")
+                .max_rect(top_left),
             |ui| {
                 ui.set_clip_rect(top_left);
                 self.plan_2d_with_projection(ui, PlanProjection::Top, true);
             },
         );
         ui.scope_builder(
-            egui::UiBuilder::new().id_salt("quad_3d").max_rect(top_right),
+            egui::UiBuilder::new()
+                .id_salt("quad_3d")
+                .max_rect(top_right),
             |ui| {
                 ui.set_clip_rect(top_right);
                 self.stage_3d(ui);
             },
         );
         ui.scope_builder(
-            egui::UiBuilder::new().id_salt("quad_front").max_rect(bot_left),
+            egui::UiBuilder::new()
+                .id_salt("quad_front")
+                .max_rect(bot_left),
             |ui| {
                 ui.set_clip_rect(bot_left);
                 self.plan_2d_with_projection(ui, PlanProjection::Front, true);
             },
         );
         ui.scope_builder(
-            egui::UiBuilder::new().id_salt("quad_side").max_rect(bot_right),
+            egui::UiBuilder::new()
+                .id_salt("quad_side")
+                .max_rect(bot_right),
             |ui| {
                 ui.set_clip_rect(bot_right);
                 self.plan_2d_with_projection(ui, PlanProjection::Side, true);
@@ -156,7 +166,11 @@ impl VizApp {
                 egui::pos2(v_div_rect.center().x, avail.bottom()),
             ],
             egui::Stroke::new(
-                if v_resp.hovered() || v_resp.dragged() { 2.0 } else { 1.0 },
+                if v_resp.hovered() || v_resp.dragged() {
+                    2.0
+                } else {
+                    1.0
+                },
                 if v_resp.hovered() || v_resp.dragged() {
                     theme::DARK.accent
                 } else {
@@ -191,7 +205,11 @@ impl VizApp {
                 egui::pos2(avail.right(), h_div_rect.center().y),
             ],
             egui::Stroke::new(
-                if h_resp.hovered() || h_resp.dragged() { 2.0 } else { 1.0 },
+                if h_resp.hovered() || h_resp.dragged() {
+                    2.0
+                } else {
+                    1.0
+                },
                 if h_resp.hovered() || h_resp.dragged() {
                     theme::DARK.accent
                 } else {
@@ -234,8 +252,10 @@ impl VizApp {
         let aspect = (rect.width() / rect.height().max(1.0)).max(0.1);
         let vp = self.camera.view_proj(aspect);
 
-        let hud_3d_bounds =
-            egui::Rect::from_min_size(rect.left_top() + egui::vec2(8.0, 8.0), egui::vec2(250.0, 32.0));
+        let hud_3d_bounds = egui::Rect::from_min_size(
+            rect.left_top() + egui::vec2(8.0, 8.0),
+            egui::vec2(250.0, 32.0),
+        );
         let on_viewcube = ui
             .input(|i| i.pointer.hover_pos().or(i.pointer.interact_pos()))
             .is_some_and(|p| {
@@ -268,7 +288,8 @@ impl VizApp {
 
         // 3D interactions: Focus 3D when active with selected fixture(s), otherwise camera / selection
         let focus_selected: Vec<(String, [f32; 3])> = if self.render3d.focus_mode {
-            self.selection.fixtures
+            self.selection
+                .fixtures
                 .iter()
                 .filter_map(|sel| {
                     patch
@@ -327,7 +348,11 @@ impl VizApp {
                     } else {
                         ((p.z - p.ladder_height).max(0.0), p.z)
                     };
-                    let cx = if p.kind == viz_core::PipeKind::Boom { p.x_min } else { 0.5 * (p.x_min + p.x_max) };
+                    let cx = if p.kind == viz_core::PipeKind::Boom {
+                        p.x_min
+                    } else {
+                        0.5 * (p.x_min + p.x_max)
+                    };
                     if let (Some(a), Some(b)) = (
                         project_world_to_screen(vp, [cx, p.y, z0], rect),
                         project_world_to_screen(vp, [cx, p.y, z1], rect),
@@ -428,7 +453,10 @@ impl VizApp {
                 if mesh.indices.len() >= 3 && mesh.indices.len() <= 60_000 {
                     for tri in mesh.indices.chunks_exact(3) {
                         let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-                        if i0 < mesh.vertices.len() && i1 < mesh.vertices.len() && i2 < mesh.vertices.len() {
+                        if i0 < mesh.vertices.len()
+                            && i1 < mesh.vertices.len()
+                            && i2 < mesh.vertices.len()
+                        {
                             if let Some(t) = ray_triangle_hit(
                                 orig,
                                 dir,
@@ -474,7 +502,7 @@ impl VizApp {
                         if let Some(hit) = ray_plane_z(orig, dir, self.render3d.focus_height_z) {
                             let updates =
                                 compute_multi_focus_targets(&focus_selected, mode_3d, hit, None);
-                            self.render3d.focus_preview = updates.clone();
+                            self.render3d.focus_preview.clone_from(&updates);
                             self.send_focus_batch(&patch, &updates, false);
                         }
                     }
@@ -487,7 +515,7 @@ impl VizApp {
                         if let Some(hit) = ray_plane_z(orig, dir, self.render3d.focus_height_z) {
                             let updates =
                                 compute_multi_focus_targets(&focus_selected, mode_3d, hit, None);
-                            self.render3d.focus_preview = updates.clone();
+                            self.render3d.focus_preview.clone_from(&updates);
                             self.send_focus_batch(&patch, &updates, true);
                         }
                     }
@@ -529,11 +557,12 @@ impl VizApp {
                         } else {
                             None
                         };
-                        let picked_scene = if picked.is_none() && picked_pipe.is_none() && picked_drap.is_none() {
-                            pick_3d_scene_object(pos)
-                        } else {
-                            None
-                        };
+                        let picked_scene =
+                            if picked.is_none() && picked_pipe.is_none() && picked_drap.is_none() {
+                                pick_3d_scene_object(pos)
+                            } else {
+                                None
+                            };
                         self.selection.fixtures.clear();
                         self.clear_object_selection();
                         if let Some(id) = picked {
@@ -549,12 +578,19 @@ impl VizApp {
                 }
             }
             if !ui.ctx().egui_wants_keyboard_input()
-                && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
+                && ui.input(|i| {
+                    i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)
+                })
             {
                 if let Some(suid) = self.selection.scene_object_uid.clone() {
-                    if patch.scene_objects.iter().any(|o| o.uid == suid && !o.locked) {
+                    if patch
+                        .scene_objects
+                        .iter()
+                        .any(|o| o.uid == suid && !o.locked)
+                    {
                         self.source.apply_scene_object_delete_local(&suid);
-                        self.source.send_command(VizCommand::DeleteSceneObject { uid: suid });
+                        self.source
+                            .send_command(VizCommand::DeleteSceneObject { uid: suid });
                         self.selection.scene_object_uid = None;
                         self.oip.scene_obj_synced_uid = None;
                     }
@@ -566,7 +602,12 @@ impl VizApp {
                     self.selection.scene_object_uid.clone(),
                     response.interact_pointer_pos(),
                 ) {
-                    if let Some(mut obj) = patch.scene_objects.iter().find(|o| o.uid == suid && !o.locked).cloned() {
+                    if let Some(mut obj) = patch
+                        .scene_objects
+                        .iter()
+                        .find(|o| o.uid == suid && !o.locked)
+                        .cloned()
+                    {
                         if let Some((orig, dir)) = self.camera.screen_ray(pos, rect) {
                             if let Some(hit) = ray_plane_z(orig, dir, obj.position[2]) {
                                 obj.position[0] = hit[0];
@@ -599,7 +640,11 @@ impl VizApp {
                 }
             } else if alt_held && response.drag_stopped_by(egui::PointerButton::Primary) {
                 if let Some(suid) = self.selection.scene_object_uid.clone() {
-                    if let Some(obj) = patch.scene_objects.iter().find(|o| o.uid == suid && !o.locked) {
+                    if let Some(obj) = patch
+                        .scene_objects
+                        .iter()
+                        .find(|o| o.uid == suid && !o.locked)
+                    {
                         self.send_throttled(
                             VizCommand::UpdateSceneObject {
                                 uid: obj.uid.clone(),
@@ -659,7 +704,12 @@ impl VizApp {
         // Apply live Focus 3D preview & worklight beams so the user can aim any selected
         // fixture (patched or plot-only) even when DMX dimmer/shutter/RGB is at zero.
         for rf in &mut resolved_vec {
-            if let Some((_, target)) = self.render3d.focus_preview.iter().find(|(id, _)| id == &rf.id) {
+            if let Some((_, target)) = self
+                .render3d
+                .focus_preview
+                .iter()
+                .find(|(id, _)| id == &rf.id)
+            {
                 rf.focus_point = *target;
                 let dx = target[0] - rf.position[0];
                 let dy = target[1] - rf.position[1];
@@ -688,7 +738,8 @@ impl VizApp {
         let resolved = Arc::new(resolved_vec);
 
         let selected_channel = self
-            .selection.fixtures
+            .selection
+            .fixtures
             .last()
             .and_then(|sel| patch.fixtures.iter().find(|f| f.id == *sel))
             .and_then(|f| f.channel);
@@ -734,7 +785,10 @@ impl VizApp {
         } else {
             Vec::new()
         };
-        let filtered_scenery = if !include_mvr && visible_draperies.is_empty() && visible_scene_objects.is_empty() {
+        let filtered_scenery = if !include_mvr
+            && visible_draperies.is_empty()
+            && visible_scene_objects.is_empty()
+        {
             let empty_key = 0u64;
             match &self.render3d.scenery_3d_cache {
                 Some((k, cached)) if *k == empty_key => Arc::clone(cached),
@@ -797,7 +851,14 @@ impl VizApp {
                 obj.skirt.hash(&mut h);
                 obj.railings.hash(&mut h);
                 obj.step_count.hash(&mut h);
-                for f in obj.position.iter().chain(obj.rotation.iter()).chain(obj.scale.iter()).chain(obj.size.iter()).chain(obj.color.iter()) {
+                for f in obj
+                    .position
+                    .iter()
+                    .chain(obj.rotation.iter())
+                    .chain(obj.scale.iter())
+                    .chain(obj.size.iter())
+                    .chain(obj.color.iter())
+                {
                     f.to_bits().hash(&mut h);
                 }
                 if let Some(ref mat) = obj.material {
@@ -837,7 +898,9 @@ impl VizApp {
                             kept.push(viz_render::mesh::build_drapery_mesh(d));
                         }
                         for obj in &visible_scene_objects {
-                            if let Some(mesh) = obj.materialize_world_mesh(scene_assets.get(&obj.asset_id)) {
+                            if let Some(mesh) =
+                                obj.materialize_world_mesh(scene_assets.get(&obj.asset_id))
+                            {
                                 kept.push(mesh);
                             }
                         }
@@ -947,7 +1010,11 @@ impl VizApp {
             shadow_quality: self.render3d.shadow_quality,
             volumetric_quality: self.render3d.volumetric_quality,
             exposure: self.render3d.hdr_exposure,
-            bloom_intensity: if self.render3d.bloom_enabled { 0.14 } else { 0.0 },
+            bloom_intensity: if self.render3d.bloom_enabled {
+                0.14
+            } else {
+                0.0
+            },
             planar_lines,
             planar_quads,
         };
@@ -969,9 +1036,21 @@ impl VizApp {
                         prev = cur;
                     }
                     let mid = pts[pts.len() / 2];
-                    if let Some(sp) = project_world_to_screen(vp, [mid[0], mid[1], mid[2] + 0.25], rect) {
-                        let lbl = if p.name.is_empty() { p.kind.label() } else { p.name.as_str() };
-                        painter.text(sp, egui::Align2::CENTER_BOTTOM, lbl, egui::FontId::proportional(11.5), sel_col);
+                    if let Some(sp) =
+                        project_world_to_screen(vp, [mid[0], mid[1], mid[2] + 0.25], rect)
+                    {
+                        let lbl = if p.name.is_empty() {
+                            p.kind.label()
+                        } else {
+                            p.name.as_str()
+                        };
+                        painter.text(
+                            sp,
+                            egui::Align2::CENTER_BOTTOM,
+                            lbl,
+                            egui::FontId::proportional(11.5),
+                            sel_col,
+                        );
                     }
                 } else {
                     let p0 = [p.x_min, p.y, p.z];
@@ -997,7 +1076,11 @@ impl VizApp {
                         0.5 * (p0[2] + p1[2]) + 0.25,
                     ];
                     if let Some(sp) = project_world_to_screen(vp, mid, rect) {
-                        let lbl = if p.name.is_empty() { p.kind.label() } else { p.name.as_str() };
+                        let lbl = if p.name.is_empty() {
+                            p.kind.label()
+                        } else {
+                            p.name.as_str()
+                        };
                         painter.text(
                             sp,
                             egui::Align2::CENTER_BOTTOM,
@@ -1061,9 +1144,18 @@ impl VizApp {
                     .map(|&c| project_world_to_screen(vp, c, rect))
                     .collect();
                 const EDGES: [(usize, usize); 12] = [
-                    (0, 1), (1, 2), (2, 3), (3, 0),
-                    (4, 5), (5, 6), (6, 7), (7, 4),
-                    (0, 4), (1, 5), (2, 6), (3, 7),
+                    (0, 1),
+                    (1, 2),
+                    (2, 3),
+                    (3, 0),
+                    (4, 5),
+                    (5, 6),
+                    (6, 7),
+                    (7, 4),
+                    (0, 4),
+                    (1, 5),
+                    (2, 6),
+                    (3, 7),
                 ];
                 let stroke = egui::Stroke::new(2.0, sel_col);
                 for (a, b) in EDGES {
@@ -1074,10 +1166,18 @@ impl VizApp {
                 let top_mid = [
                     0.25 * (corners[4][0] + corners[5][0] + corners[6][0] + corners[7][0]),
                     0.25 * (corners[4][1] + corners[5][1] + corners[6][1] + corners[7][1]),
-                    corners[4..=7].iter().map(|c| c[2]).fold(f32::NEG_INFINITY, f32::max) + 0.15,
+                    corners[4..=7]
+                        .iter()
+                        .map(|c| c[2])
+                        .fold(f32::NEG_INFINITY, f32::max)
+                        + 0.15,
                 ];
                 if let Some(sp) = project_world_to_screen(vp, top_mid, rect) {
-                    let lbl = if obj.name.is_empty() { obj.kind.as_str() } else { obj.name.as_str() };
+                    let lbl = if obj.name.is_empty() {
+                        obj.kind.as_str()
+                    } else {
+                        obj.name.as_str()
+                    };
                     painter.text(
                         sp,
                         egui::Align2::CENTER_BOTTOM,
@@ -1123,14 +1223,10 @@ impl VizApp {
                     );
                     let st = egui::Stroke::new(1.4, col);
                     painter.circle_stroke(sp, 6.0, st);
-                    painter.line_segment(
-                        [sp + egui::vec2(-8.0, 0.0), sp + egui::vec2(8.0, 0.0)],
-                        st,
-                    );
-                    painter.line_segment(
-                        [sp + egui::vec2(0.0, -8.0), sp + egui::vec2(0.0, 8.0)],
-                        st,
-                    );
+                    painter
+                        .line_segment([sp + egui::vec2(-8.0, 0.0), sp + egui::vec2(8.0, 0.0)], st);
+                    painter
+                        .line_segment([sp + egui::vec2(0.0, -8.0), sp + egui::vec2(0.0, 8.0)], st);
                     painter.text(
                         sp + egui::vec2(0.0, -9.0),
                         egui::Align2::CENTER_BOTTOM,
@@ -1169,9 +1265,7 @@ impl VizApp {
                         crate::dwg_detect::ZSource::SectionAmbiguous => {
                             egui::Color32::from_rgb(245, 200, 65)
                         }
-                        crate::dwg_detect::ZSource::Floor => {
-                            egui::Color32::from_rgb(80, 165, 250)
-                        }
+                        crate::dwg_detect::ZSource::Floor => egui::Color32::from_rgb(80, 165, 250),
                         crate::dwg_detect::ZSource::ExistingPipe
                         | crate::dwg_detect::ZSource::DefaultZ => {
                             egui::Color32::from_rgb(80, 215, 235)
@@ -1224,11 +1318,11 @@ impl VizApp {
         for sel_id in &self.selection.fixtures {
             if let Some(f) = resolved.iter().find(|f| f.id == *sel_id) {
                 let target = self
-                    .render3d.focus_preview
+                    .render3d
+                    .focus_preview
                     .iter()
                     .find(|(id, _)| id == sel_id)
-                    .map(|(_, p)| *p)
-                    .unwrap_or(f.focus_point);
+                    .map_or(f.focus_point, |(_, p)| *p);
                 if let (Some(p_src), Some(p_tgt)) = (
                     project_world_to_screen(vp, f.position, rect),
                     project_world_to_screen(vp, target, rect),
@@ -1280,17 +1374,16 @@ impl VizApp {
                             }
                             ui.separator();
                             ui.toggle_value(&mut self.render3d.focus_mode, crate::tr("Focus 3D"))
-                                .on_hover_text(crate::tr("Click/drag on stage to aim selected fixture(s)"));
+                                .on_hover_text(crate::tr(
+                                    "Click/drag on stage to aim selected fixture(s)",
+                                ));
                             if self.render3d.focus_mode {
                                 let cur_3d = match self.plan_state.focus_mode {
                                     FocusMode::Parallel => FocusMode::Parallel,
                                     _ => FocusMode::Point,
                                 };
                                 for mode in [FocusMode::Point, FocusMode::Parallel] {
-                                    if ui
-                                        .selectable_label(cur_3d == mode, mode.label())
-                                        .clicked()
-                                    {
+                                    if ui.selectable_label(cur_3d == mode, mode.label()).clicked() {
                                         self.plan_state.focus_mode = mode;
                                     }
                                 }
@@ -1323,7 +1416,11 @@ impl VizApp {
         if patch.fixtures.is_empty() || patch.fixtures.iter().any(|f| f.placed) {
             return;
         }
-        let count = patch.fixtures.iter().filter(|f| f.channel.is_some()).count();
+        let count = patch
+            .fixtures
+            .iter()
+            .filter(|f| f.channel.is_some())
+            .count();
         if count == 0 {
             return;
         }
@@ -1377,8 +1474,7 @@ impl VizApp {
                         "ul_{}",
                         std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_millis() % 10_000_000)
-                            .unwrap_or(1)
+                            .map_or(1, |d| d.as_millis() % 10_000_000)
                     );
                     let name = path
                         .file_stem()
@@ -1437,7 +1533,7 @@ impl VizApp {
                                 default_hidden_layers,
                                 path: _,
                             } => {
-                                ul.hidden_dxf_layers = default_hidden_layers.clone();
+                                ul.hidden_dxf_layers.clone_from(default_hidden_layers);
                                 *meters_per_unit
                             }
                         };
@@ -1467,15 +1563,18 @@ impl VizApp {
                     egui::Color32::from_rgb(150, 158, 175)
                 };
                 let dxf_gpu = if is_cad_vector_path(&ul.path) {
-                    self.underlay.rt
-                        .sync_dxf_display_list(ul, self.plan_settings.paper_theme, base_ink)
+                    self.underlay.rt.sync_dxf_display_list(
+                        ul,
+                        self.plan_settings.paper_theme,
+                        base_ink,
+                    )
                 } else {
                     None
                 };
-                let raster = if !is_cad_vector_path(&ul.path) {
-                    self.underlay.rt.texture_for(&ul.uid)
-                } else {
+                let raster = if is_cad_vector_path(&ul.path) {
                     None
+                } else {
+                    self.underlay.rt.texture_for(&ul.uid)
                 };
                 PlanUnderlayDrawItem {
                     uid: ul.uid.clone(),
@@ -1501,7 +1600,14 @@ impl VizApp {
                 obj.visible.hash(&mut h);
                 obj.primitive.hash(&mut h);
                 obj.asset_id.hash(&mut h);
-                for f in obj.position.iter().chain(obj.rotation.iter()).chain(obj.scale.iter()).chain(obj.size.iter()).chain(obj.color.iter()) {
+                for f in obj
+                    .position
+                    .iter()
+                    .chain(obj.rotation.iter())
+                    .chain(obj.scale.iter())
+                    .chain(obj.size.iter())
+                    .chain(obj.color.iter())
+                {
                     f.to_bits().hash(&mut h);
                 }
             }
@@ -1512,12 +1618,11 @@ impl VizApp {
                     let mut combined = (*raw_scenery).clone();
                     for obj in &patch.scene_objects {
                         if obj.visible
-                            && !matches!(
-                                obj.primitive.as_str(),
-                                "stage_deck" | "stairs" | "ramp"
-                            )
+                            && !matches!(obj.primitive.as_str(), "stage_deck" | "stairs" | "ramp")
                         {
-                            if let Some(mesh) = obj.materialize_world_mesh(scene_assets.get(&obj.asset_id)) {
+                            if let Some(mesh) =
+                                obj.materialize_world_mesh(scene_assets.get(&obj.asset_id))
+                            {
                                 combined.push(mesh);
                             }
                         }
@@ -1530,11 +1635,9 @@ impl VizApp {
         };
         let fixture_models = self.source.fixture_models();
         let resolved = if self.plan_settings.show_live_fill {
-            evaluate_fixtures(
-                &patch,
-                self.start_time.elapsed().as_secs_f32(),
-                |u| self.source.universe(u),
-            )
+            evaluate_fixtures(&patch, self.start_time.elapsed().as_secs_f32(), |u| {
+                self.source.universe(u)
+            })
         } else {
             Vec::new()
         };
@@ -1543,7 +1646,8 @@ impl VizApp {
             .get(self.insert_catalog_idx)
             .or_else(|| patch.catalog.first());
         let dwg_preview: Vec<crate::dwg_detect::DetectedFixture3D> = self
-            .underlay.dwg_discovery_dialog
+            .underlay
+            .dwg_discovery_dialog
             .as_ref()
             .filter(|dlg| {
                 matches!(
@@ -1556,13 +1660,16 @@ impl VizApp {
                 dlg.groups
                     .iter()
                     .enumerate()
-                    .filter(|(i, g)| g.enabled && dlg.inspected_group_idx.is_none_or(|idx| idx == *i))
+                    .filter(|(i, g)| {
+                        g.enabled && dlg.inspected_group_idx.is_none_or(|idx| idx == *i)
+                    })
                     .flat_map(|(_, g)| g.fixtures.iter().cloned())
                     .collect()
             })
             .unwrap_or_default();
         let dwg_pipes_preview: Vec<crate::dwg_detect::DetectedPipe3D> = self
-            .underlay.dwg_discovery_dialog
+            .underlay
+            .dwg_discovery_dialog
             .as_ref()
             .filter(|dlg| {
                 dlg.create_pipes
@@ -1575,7 +1682,8 @@ impl VizApp {
             .map(|dlg| dlg.pipes.clone())
             .unwrap_or_default();
         let dwg_draperies_preview: Vec<crate::dwg_detect::DetectedDrapery3D> = self
-            .underlay.dwg_discovery_dialog
+            .underlay
+            .dwg_discovery_dialog
             .as_ref()
             .filter(|dlg| {
                 dlg.create_draperies
@@ -1588,11 +1696,11 @@ impl VizApp {
             .map(|dlg| dlg.draperies.clone())
             .unwrap_or_default();
         let dwg_section_overlay = self
-            .underlay.dwg_discovery_dialog
+            .underlay
+            .dwg_discovery_dialog
             .as_ref()
             .filter(|dlg| {
-                dlg.use_section_view
-                    && dlg.step == crate::dwg_detect::DwgWizardStep::SectionHeight
+                dlg.use_section_view && dlg.step == crate::dwg_detect::DwgWizardStep::SectionHeight
             })
             .and_then(|dlg| dlg.section_alignment.as_ref());
         let mut settings_for_view = self.plan_settings.clone();
@@ -1632,28 +1740,27 @@ impl VizApp {
                 PlanAction::SetPositions { updates, commit } => {
                     self.source.apply_fixture_positions_local(&updates);
                     if self.batch_throttle_ok(commit) {
-                        let cmds: Vec<VizCommand> = updates
-                            .into_iter()
-                            .filter_map(|(fixture_id, position)| {
-                                patch
-                                    .fixtures
-                                    .iter()
-                                    .find(|f| f.id == fixture_id)
-                                    .and_then(|f| {
-                                        self.build_fixture_update_cmd(
-                                            f,
-                                            Some(position),
-                                            None,
-                                            None,
-                                            None,
-                                            None,
-                                            None,
-                                            None,
-                                            commit,
-                                        )
-                                    })
-                            })
-                            .collect();
+                        let cmds: Vec<VizCommand> =
+                            updates
+                                .into_iter()
+                                .filter_map(|(fixture_id, position)| {
+                                    patch.fixtures.iter().find(|f| f.id == fixture_id).and_then(
+                                        |f| {
+                                            self.build_fixture_update_cmd(
+                                                f,
+                                                Some(position),
+                                                None,
+                                                None,
+                                                None,
+                                                None,
+                                                None,
+                                                None,
+                                                commit,
+                                            )
+                                        },
+                                    )
+                                })
+                                .collect();
                         self.send_batch("Move Fixtures", cmds);
                     }
                 }
@@ -1793,9 +1900,7 @@ impl VizApp {
                             .effective_layers()
                             .iter()
                             .find(|l| {
-                                l.id == self.plan_settings.active_layer
-                                    && !l.locked
-                                    && !l.builtin
+                                l.id == self.plan_settings.active_layer && !l.locked && !l.builtin
                             })
                             .map(|l| l.id.clone())
                     };
@@ -1950,7 +2055,9 @@ impl VizApp {
                     commit,
                 } => {
                     self.selection.scene_object_uid = Some(uid.clone());
-                    if let Some(mut obj) = patch.scene_objects.iter().find(|o| o.uid == uid).cloned() {
+                    if let Some(mut obj) =
+                        patch.scene_objects.iter().find(|o| o.uid == uid).cloned()
+                    {
                         obj.position = position;
                         self.source.apply_scene_object_local(obj);
                     }
@@ -2081,10 +2188,8 @@ impl VizApp {
                         step_count,
                     }];
                     if do_mirror {
-                        let mirror_name = format!(
-                            "{name} {}",
-                            if position[0] < 0.0 { "SL" } else { "SR" }
-                        );
+                        let mirror_name =
+                            format!("{name} {}", if position[0] < 0.0 { "SL" } else { "SR" });
                         cmds.push(VizCommand::CreateSceneObject {
                             name: mirror_name,
                             kind,
@@ -2156,10 +2261,9 @@ impl VizApp {
                     self.selection.pipe_uid = None;
                     self.selection.drapery_uid = None;
                     self.selection.focus_point_uid = None;
-                    if let Some(mut cur) =
-                        patch.annotations.iter().find(|a| a.uid == uid).cloned()
+                    if let Some(mut cur) = patch.annotations.iter().find(|a| a.uid == uid).cloned()
                     {
-                        cur.points = points.clone();
+                        cur.points.clone_from(&points);
                         self.source.apply_annotation_local(cur);
                     }
                     self.send_throttled(
@@ -2234,7 +2338,8 @@ impl VizApp {
                         });
                     }
                     self.send_batch("Delete Fixtures", cmds);
-                    self.selection.fixtures
+                    self.selection
+                        .fixtures
                         .retain(|id| !fixture_ids.iter().any(|del| del == id));
                 }
                 PlanAction::SelectPipe { uid } => {
@@ -2279,7 +2384,8 @@ impl VizApp {
                 }
                 PlanAction::UnderlayCalibratePoints { p1, p2 } => {
                     let target_uid = self
-                        .underlay.selected_uid
+                        .underlay
+                        .selected_uid
                         .clone()
                         .or_else(|| patch.underlays.first().map(|u| u.uid.clone()));
                     if let Some(uid) = target_uid {
@@ -2293,7 +2399,8 @@ impl VizApp {
                 }
                 PlanAction::UnderlayAlignHorizontal { p1, p2 } => {
                     let target = self
-                        .underlay.selected_uid
+                        .underlay
+                        .selected_uid
                         .as_deref()
                         .and_then(|id| patch.underlays.iter().find(|u| u.uid == id))
                         .or_else(|| patch.underlays.first())
@@ -2305,7 +2412,8 @@ impl VizApp {
                 }
                 PlanAction::UnderlaySetOrigin { point } => {
                     let target = self
-                        .underlay.selected_uid
+                        .underlay
+                        .selected_uid
                         .as_deref()
                         .and_then(|id| patch.underlays.iter().find(|u| u.uid == id))
                         .or_else(|| patch.underlays.first())
@@ -2317,7 +2425,8 @@ impl VizApp {
                 }
                 PlanAction::UnderlayMove { origin, commit } => {
                     let target = self
-                        .underlay.selected_uid
+                        .underlay
+                        .selected_uid
                         .as_deref()
                         .and_then(|id| patch.underlays.iter().find(|u| u.uid == id))
                         .or_else(|| patch.underlays.first())
@@ -2333,7 +2442,8 @@ impl VizApp {
                 }
                 PlanAction::UnderlayExtractCrop { p1, p2 } => {
                     let source_uid = self
-                        .underlay.selected_uid
+                        .underlay
+                        .selected_uid
                         .clone()
                         .or_else(|| patch.underlays.first().map(|u| u.uid.clone()));
                     if let Some(src_uid) = source_uid {
@@ -2342,8 +2452,7 @@ impl VizApp {
                             .underlays
                             .iter()
                             .find(|u| u.uid == src_uid)
-                            .map(|u| u.origin)
-                            .unwrap_or([0.0, 0.0]);
+                            .map_or([0.0, 0.0], |u| u.origin);
                         let dx = mid[0] - ref_orig[0];
                         let dy = mid[1] - ref_orig[1];
                         let (target_plane, rotation_deg, flip_x) = if dy.abs() > dx.abs() {
@@ -2368,7 +2477,8 @@ impl VizApp {
                 }
                 PlanAction::UnderlayExcludeArea { p1, p2 } => {
                     let target = self
-                        .underlay.selected_uid
+                        .underlay
+                        .selected_uid
                         .as_deref()
                         .and_then(|id| patch.underlays.iter().find(|u| u.uid == id))
                         .or_else(|| patch.underlays.first())
@@ -2404,7 +2514,8 @@ impl VizApp {
                 }
                 PlanAction::UnderlayDetectShapeExample { p1, p2 } => {
                     let top_ul = self
-                        .underlay.selected_uid
+                        .underlay
+                        .selected_uid
                         .as_deref()
                         .and_then(|id| patch.underlays.iter().find(|u| u.uid == id))
                         .or_else(|| {
@@ -2416,9 +2527,8 @@ impl VizApp {
                         .cloned();
                     if let Some(ul) = top_ul {
                         if let Some(dxf) = self.underlay.rt.dxf_plan_for(&ul.path) {
-                            let cands = crate::dwg_detect::detect_by_shape_example(
-                                &ul, dxf, p1, p2,
-                            );
+                            let cands =
+                                crate::dwg_detect::detect_by_shape_example(&ul, dxf, p1, p2);
                             let tol_m = 0.25;
                             let default_z = 6.5;
                             let groups = crate::dwg_detect::reconstruct_3d_fixtures(
@@ -2449,9 +2559,7 @@ impl VizApp {
                                     groups,
                                     pipes: Vec::new(),
                                     draperies: Vec::new(),
-                                    status_msg: format!(
-                                        "Shape match found {count} candidate(s)"
-                                    ),
+                                    status_msg: format!("Shape match found {count} candidate(s)"),
                                     inspected_group_idx: None,
                                     inspector_zoom: 1.0,
                                     inspector_pan: [0.0, 0.0],
@@ -2535,7 +2643,8 @@ impl VizApp {
                                     PlanProjection::Side => viz_core::UnderlayPlane::Side,
                                 };
                                 let cur_matches = self
-                                    .underlay.selected_uid
+                                    .underlay
+                                    .selected_uid
                                     .as_deref()
                                     .and_then(|id| patch.underlays.iter().find(|u| u.uid == id))
                                     .is_some_and(|u| u.plane == target_plane);
@@ -2603,7 +2712,9 @@ impl VizApp {
                             ui.separator();
                             if ui
                                 .small_button("Focus (F)")
-                                .on_hover_text(crate::tr("Switch to Focus tool for selected fixtures"))
+                                .on_hover_text(crate::tr(
+                                    "Switch to Focus tool for selected fixtures",
+                                ))
                                 .clicked()
                             {
                                 self.select_plan_tool(PlanTool::Focus);
@@ -2864,25 +2975,29 @@ mod picking_3d_tests {
         assert!((hit.expect("should hit center") - 10.0).abs() < 1e-4);
 
         // Above curtain top -> miss
-        assert!(ray_vertical_panel_hit(
-            [0.0, -6.0, 7.0],
-            [0.0, 1.0, 0.0],
-            [-2.0, 4.0],
-            [2.0, 4.0],
-            0.0,
-            6.0,
-        )
-        .is_none());
+        assert!(
+            ray_vertical_panel_hit(
+                [0.0, -6.0, 7.0],
+                [0.0, 1.0, 0.0],
+                [-2.0, 4.0],
+                [2.0, 4.0],
+                0.0,
+                6.0,
+            )
+            .is_none()
+        );
 
         // Outside horizontal span -> miss
-        assert!(ray_vertical_panel_hit(
-            [5.0, -6.0, 3.0],
-            [0.0, 1.0, 0.0],
-            [-2.0, 4.0],
-            [2.0, 4.0],
-            0.0,
-            6.0,
-        )
-        .is_none());
+        assert!(
+            ray_vertical_panel_hit(
+                [5.0, -6.0, 3.0],
+                [0.0, 1.0, 0.0],
+                [-2.0, 4.0],
+                [2.0, 4.0],
+                0.0,
+                6.0,
+            )
+            .is_none()
+        );
     }
 }

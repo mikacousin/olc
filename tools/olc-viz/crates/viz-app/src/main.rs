@@ -1,13 +1,11 @@
 mod app_state;
-mod dxf_loader;
 mod dwg_detect;
 mod dwg_rules;
+mod dxf_loader;
 mod osnap;
 mod plan_view;
 mod symbol_picker;
 mod theme;
-mod underlay;
-mod viewcube;
 mod ui_command_palette;
 mod ui_dialogs;
 mod ui_header;
@@ -16,44 +14,47 @@ mod ui_oip;
 mod ui_tools;
 mod ui_views;
 mod ui_widgets;
+mod underlay;
+mod viewcube;
 mod viz_commands;
 
 use std::path::PathBuf;
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
 use app_state::*;
-pub(crate) use olc_i18n::{tr, Lang};
+use eframe::egui;
+pub(crate) use olc_i18n::{Lang, tr};
 use plan_view::{
-    align_positions, all_3d_pipes, approx_scale_denominator, compute_multi_focus_targets,
-    distribute_positions, mirror_x_transform, show_plan_2d, sort_for_numbering, AlignAxis,
-    AutoNumberOrder, DistributeAxis, FocusMode, InsertMode, PipeInsertMode, PlanAction, PlanCamera,
-    PlanInteractionState, PlanProjection, PlanSettings, PlanTool, SceneryInsertKind,
-    SceneryInsertMode, AvInsertKind, SnapStep, StageDeckInsertKind, UnderlayCalibMode,
+    AlignAxis, AutoNumberOrder, AvInsertKind, DistributeAxis, FocusMode, InsertMode,
+    PipeInsertMode, PlanAction, PlanCamera, PlanInteractionState, PlanProjection, PlanSettings,
+    PlanTool, SceneryInsertKind, SceneryInsertMode, SnapStep, StageDeckInsertKind,
+    UnderlayCalibMode, align_positions, all_3d_pipes, approx_scale_denominator,
+    compute_multi_focus_targets, distribute_positions, mirror_x_transform, show_plan_2d,
+    sort_for_numbering,
 };
-use symbol_picker::{show_active_symbol_button, show_symbol_picker_contents, SymbolPickerState};
+use symbol_picker::{SymbolPickerState, show_active_symbol_button, show_symbol_picker_contents};
 use underlay::{
-    align_horizontal_from_two_points, calibrate_scale_from_two_points, initial_scale_for_stage,
-    is_cad_vector_path, shift_origin_to_world_zero, wrap_deg_180, CalibrateAxis, UnderlayLoadInfo,
-    UnderlayRuntime,
+    CalibrateAxis, UnderlayLoadInfo, UnderlayRuntime, align_horizontal_from_two_points,
+    calibrate_scale_from_two_points, initial_scale_for_stage, is_cad_vector_path,
+    shift_origin_to_world_zero, wrap_deg_180,
 };
-use viz_core::gels::{filter_gels as filter_gel_catalog, lookup_gel, GEL_MANUFACTURERS};
+use viz_core::gels::{GEL_MANUFACTURERS, filter_gels as filter_gel_catalog, lookup_gel};
 use viz_core::{
-    focus_point_from_rigging_angles, FixtureModelQuality, FixtureShape, Paper, Shutters,
-    TiltConvention, DMX_CHANNELS,
+    DMX_CHANNELS, FixtureModelQuality, FixtureShape, Paper, Shutters, TiltConvention,
+    focus_point_from_rigging_angles,
 };
 use viz_export::{
-    render_focus_notes_cards_pdf, render_focus_notes_csv, render_focus_notes_table_pdf,
-    render_plan_pdf, render_plan_pdf_pages, render_plan_svg, CardPlanScale, ExportOptions,
-    ExportScale, FocusNotesGroupBy, FocusNotesOptions, GelCutListMode, TitleBlock,
+    CardPlanScale, ExportOptions, ExportScale, FocusNotesGroupBy, FocusNotesOptions,
+    GelCutListMode, TitleBlock, render_focus_notes_cards_pdf, render_focus_notes_csv,
+    render_focus_notes_table_pdf, render_plan_pdf, render_plan_pdf_pages, render_plan_svg,
 };
-use viz_render::camera::{ray_plane_z, OrbitCamera};
-use viz_render::dmx_eval::{evaluate_fixtures, evaluate_fixtures_with_state, GoboPhaseTracker};
+use viz_render::camera::{OrbitCamera, ray_plane_z};
+use viz_render::dmx_eval::{GoboPhaseTracker, evaluate_fixtures, evaluate_fixtures_with_state};
 use viz_render::math::project_world_to_screen;
 use viz_render::mesh::clip_polygon_half_plane;
-use viz_render::{paint_callback, RenderScene};
-use viz_source::{zmq, DmxSource, SharedState, VizCommand};
+use viz_render::{RenderScene, paint_callback};
+use viz_source::{DmxSource, SharedState, VizCommand, zmq};
 
 const COLUMNS: usize = 32;
 
@@ -128,7 +129,9 @@ impl ToolSet {
         match self {
             Self::Lighting => "Lighting Tool Set (Insert Fixture, Focus, Auto-Number)",
             Self::Rigging => "Rigging Tool Set (Lighting Pipes)",
-            Self::Stage => "Stage & Scenery Tool Set (Drapery, Stage Deck, 3D Volumes & Props, Black Box, Import 3D)",
+            Self::Stage => {
+                "Stage & Scenery Tool Set (Drapery, Stage Deck, 3D Volumes & Props, Black Box, Import 3D)"
+            }
         }
     }
 
@@ -427,7 +430,8 @@ impl VizApp {
             self.render3d.local_fog = patch.stage.fog_density;
             self.render3d.local_stage_enabled = patch.stage.enabled;
             self.render3d.focus_preview.clear();
-            self.selection.fixtures
+            self.selection
+                .fixtures
                 .retain(|sel| patch.fixtures.iter().any(|f| f.id == *sel));
         }
     }
@@ -601,7 +605,8 @@ impl eframe::App for VizApp {
             ViewMode::Plan2D => 33,
             ViewMode::Stage3D | ViewMode::Split | ViewMode::Quad | ViewMode::DmxGrid => 16,
         };
-        ui.ctx().request_repaint_after(Duration::from_millis(repaint_ms));
+        ui.ctx()
+            .request_repaint_after(Duration::from_millis(repaint_ms));
     }
 }
 
@@ -682,9 +687,15 @@ mod tests {
 
     #[test]
     fn default_export_filename_slugifies_title() {
-        assert_eq!(default_export_filename("Hamlet Acte I", "pdf"), "hamlet_acte_i.pdf");
+        assert_eq!(
+            default_export_filename("Hamlet Acte I", "pdf"),
+            "hamlet_acte_i.pdf"
+        );
         assert_eq!(default_export_filename("   ", "svg"), "lighting_plot.svg");
-        assert_eq!(default_export_filename("Plan / Scène 1", "pdf"), "plan_sc_ne_1.pdf");
+        assert_eq!(
+            default_export_filename("Plan / Scène 1", "pdf"),
+            "plan_sc_ne_1.pdf"
+        );
     }
 
     #[test]
@@ -694,8 +705,14 @@ mod tests {
         assert_eq!(ToolSet::for_tool(PlanTool::Insert), Some(ToolSet::Lighting));
         assert_eq!(ToolSet::for_tool(PlanTool::Focus), Some(ToolSet::Lighting));
         assert_eq!(ToolSet::for_tool(PlanTool::Number), Some(ToolSet::Lighting));
-        assert_eq!(ToolSet::for_tool(PlanTool::InsertPipe), Some(ToolSet::Rigging));
-        assert_eq!(ToolSet::for_tool(PlanTool::InsertDrapery), Some(ToolSet::Stage));
+        assert_eq!(
+            ToolSet::for_tool(PlanTool::InsertPipe),
+            Some(ToolSet::Rigging)
+        );
+        assert_eq!(
+            ToolSet::for_tool(PlanTool::InsertDrapery),
+            Some(ToolSet::Stage)
+        );
     }
 
     #[test]
@@ -712,9 +729,17 @@ mod tests {
         assert!(cycle_primary_tool_mode(PlanTool::Insert, &mut st));
         assert_eq!(st.insert_mode, InsertMode::Single);
 
-        assert!(cycle_secondary_tool_mode(PlanTool::Insert, &mut st, &mut picker_open));
+        assert!(cycle_secondary_tool_mode(
+            PlanTool::Insert,
+            &mut st,
+            &mut picker_open
+        ));
         assert!(picker_open);
-        assert!(cycle_secondary_tool_mode(PlanTool::Insert, &mut st, &mut picker_open));
+        assert!(cycle_secondary_tool_mode(
+            PlanTool::Insert,
+            &mut st,
+            &mut picker_open
+        ));
         assert!(!picker_open);
 
         // InsertPipe: U toggles Fixed <-> Span
@@ -737,7 +762,11 @@ mod tests {
             assert_eq!(st.drapery_insert_kind, expected);
         }
         let start_dm = st.drapery_insert_mode;
-        assert!(cycle_secondary_tool_mode(PlanTool::InsertDrapery, &mut st, &mut picker_open));
+        assert!(cycle_secondary_tool_mode(
+            PlanTool::InsertDrapery,
+            &mut st,
+            &mut picker_open
+        ));
         assert_ne!(st.drapery_insert_mode, start_dm);
 
         // Focus: U cycles Point -> Parallel -> Spread -> Point; O toggles Floor (0.0) <-> Face (1.6)
@@ -750,14 +779,26 @@ mod tests {
         assert_eq!(st.focus_mode, FocusMode::Point);
 
         st.focus_height_z = 1.6;
-        assert!(cycle_secondary_tool_mode(PlanTool::Focus, &mut st, &mut picker_open));
+        assert!(cycle_secondary_tool_mode(
+            PlanTool::Focus,
+            &mut st,
+            &mut picker_open
+        ));
         assert!((st.focus_height_z - 0.0).abs() < 1e-4);
-        assert!(cycle_secondary_tool_mode(PlanTool::Focus, &mut st, &mut picker_open));
+        assert!(cycle_secondary_tool_mode(
+            PlanTool::Focus,
+            &mut st,
+            &mut picker_open
+        ));
         assert!((st.focus_height_z - 1.6).abs() < 1e-4);
 
         // Non-modal tools return false
         assert!(!cycle_primary_tool_mode(PlanTool::SelectMove, &mut st));
-        assert!(!cycle_secondary_tool_mode(PlanTool::Ruler, &mut st, &mut picker_open));
+        assert!(!cycle_secondary_tool_mode(
+            PlanTool::Ruler,
+            &mut st,
+            &mut picker_open
+        ));
     }
 
     #[test]

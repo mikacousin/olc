@@ -1,8 +1,8 @@
 //! Vectorworks-style 2D orthographic lighting plan view.
 
-use std::collections::{hash_map::DefaultHasher, BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 
 type Edge3D = ([f32; 3], [f32; 3]);
 type LayeredSceneryEdges = Vec<(String, Vec<Edge3D>)>;
@@ -15,41 +15,39 @@ use viz_core::{
     SceneryMesh, Stage, TiltConvention,
 };
 pub use viz_export::PlanProjection;
-use viz_export::{compute_model_footprint, ModelFootprint2D};
+use viz_export::{ModelFootprint2D, compute_model_footprint};
 use viz_render::dmx_eval::ResolvedFixture;
 use viz_render::math::parse_hex_color;
 
 const MIN_PPM: f32 = 8.0;
 const MAX_PPM: f32 = 300.0;
 
-
 mod annotations;
-mod render;
-mod tools;
 mod chrome;
 mod geometry;
 mod picking;
+mod render;
 mod symbols;
+mod tools;
 
 use annotations::*;
-pub use tools::show_plan_2d;
-pub use chrome::{approx_scale_denominator, compute_page_frame_meters};
 #[cfg(test)]
 use chrome::ruler_step_meters;
-use chrome::{draw_cursor_hud, draw_plan_rulers, paper_label, RULER_LEFT_W, RULER_TOP_H};
+use chrome::{RULER_LEFT_W, RULER_TOP_H, draw_cursor_hud, draw_plan_rulers, paper_label};
+pub use chrome::{approx_scale_denominator, compute_page_frame_meters};
 pub use geometry::{
-    align_positions, all_3d_pipes, build_instrument_summary, compute_multi_focus_targets,
-    compute_pipe_fixed, compute_pipe_span, detect_lighting_pipes, distribute_line_positions,
-    distribute_positions, find_alignment_guides, fixtures_on_detected_pipe, mirror_x_transform,
-    pick_fixtures_in_rect, snap_angle_45, snap_coord, snap_to_detected_pipe,
-    proj_user_origin, snap_to_explicit_pipe, snap_underlay_anchor, snap_world_point,
-    snap_world_point_with_origin, sort_for_numbering,
-    uncovered_auto_pipes, DetectedPipe, InstrumentSummaryRow,
+    DetectedPipe, InstrumentSummaryRow, align_positions, all_3d_pipes, build_instrument_summary,
+    compute_multi_focus_targets, compute_pipe_fixed, compute_pipe_span, detect_lighting_pipes,
+    distribute_line_positions, distribute_positions, find_alignment_guides,
+    fixtures_on_detected_pipe, mirror_x_transform, pick_fixtures_in_rect, proj_user_origin,
+    snap_angle_45, snap_coord, snap_to_detected_pipe, snap_to_explicit_pipe, snap_underlay_anchor,
+    snap_world_point, snap_world_point_with_origin, sort_for_numbering, uncovered_auto_pipes,
 };
 use geometry::{extract_all_scenery_edges, project_scenery_edges_2d};
 use picking::*;
 pub use symbols::draw_fixture_thumbnail;
 use symbols::*;
+pub use tools::show_plan_2d;
 
 /// Orthographic 2D top-down camera (world +X right, +Y upstage/up).
 #[derive(Debug, Clone)]
@@ -532,7 +530,6 @@ impl PipeInsertMode {
     }
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FocusMode {
     /// All selected fixtures converge on a single target point.
@@ -607,12 +604,22 @@ pub fn plane_matches_proj(plane: viz_core::UnderlayPlane, proj: PlanProjection) 
 /// Interactive calibration workflow for the 2D background underlay.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UnderlayCalibMode {
-    CalibrateScale { p1: Option<[f32; 2]> },
-    AlignHorizontal { p1: Option<[f32; 2]> },
+    CalibrateScale {
+        p1: Option<[f32; 2]>,
+    },
+    AlignHorizontal {
+        p1: Option<[f32; 2]>,
+    },
     SetOrigin,
-    ExtractSectionCrop { p1: Option<[f32; 2]> },
-    ExcludeArea { p1: Option<[f32; 2]> },
-    SelectFixtureExample { p1: Option<[f32; 2]> },
+    ExtractSectionCrop {
+        p1: Option<[f32; 2]>,
+    },
+    ExcludeArea {
+        p1: Option<[f32; 2]>,
+    },
+    SelectFixtureExample {
+        p1: Option<[f32; 2]>,
+    },
     Move {
         grab_world: Option<[f32; 2]>,
         start_origin: [f32; 2],
@@ -1170,13 +1177,18 @@ impl Default for PlanSettings {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use viz_core::{FixtureType, Orientation, Vec3};
 
-    fn make_test_fixture(ch: u32, name: &str, ftype: FixtureType, fp: Option<u16>, pos: [f32; 3]) -> Fixture {
+    fn make_test_fixture(
+        ch: u32,
+        name: &str,
+        ftype: FixtureType,
+        fp: Option<u16>,
+        pos: [f32; 3],
+    ) -> Fixture {
         Fixture {
             id: format!("{name}-{ch}"),
             channel: Some(ch),
@@ -1262,9 +1274,7 @@ mod tests {
         assert_eq!(pick(&["PC-4"]).as_deref(), Some("PC-3"));
         // Out of range: nothing.
         let far = egui::pos2(cursor.x + 200.0, cursor.y);
-        assert!(
-            pick_fixture_at_preferring(far, &cam, rect, &fixtures, proj, 22.0, &[]).is_none()
-        );
+        assert!(pick_fixture_at_preferring(far, &cam, rect, &fixtures, proj, 22.0, &[]).is_none());
         // The plain picker follows the same top-most rule.
         assert_eq!(
             pick_fixture_at(cursor, &cam, rect, &fixtures, proj, 22.0).map(|(id, _)| id),
@@ -1303,8 +1313,20 @@ mod tests {
     #[test]
     fn instrument_summary_groups_by_name_and_footprint() {
         let fixtures = vec![
-            make_test_fixture(1, "Robin T1", FixtureType::MovingHead, Some(49), [0.0, 0.0, 5.0]),
-            make_test_fixture(2, "Robin T1", FixtureType::MovingHead, Some(49), [1.0, 0.0, 5.0]),
+            make_test_fixture(
+                1,
+                "Robin T1",
+                FixtureType::MovingHead,
+                Some(49),
+                [0.0, 0.0, 5.0],
+            ),
+            make_test_fixture(
+                2,
+                "Robin T1",
+                FixtureType::MovingHead,
+                Some(49),
+                [1.0, 0.0, 5.0],
+            ),
             make_test_fixture(3, "PAR LED", FixtureType::LedPar, Some(7), [2.0, 0.0, 5.0]),
         ];
         let summary = build_instrument_summary(&fixtures);
@@ -1320,7 +1342,10 @@ mod tests {
         assert!((snap_coord(1.13, SnapStep::Q25) - 1.25).abs() < 1e-5);
         assert!((snap_coord(1.13, SnapStep::Half) - 1.0).abs() < 1e-5);
         assert!((snap_coord(1.13, SnapStep::Off) - 1.13).abs() < 1e-5);
-        assert_eq!(snap_world_point([1.13, -0.37], SnapStep::Q25, true), [1.13, -0.37]);
+        assert_eq!(
+            snap_world_point([1.13, -0.37], SnapStep::Q25, true),
+            [1.13, -0.37]
+        );
 
         let fixtures = vec![
             make_test_fixture(1, "A", FixtureType::LedPar, None, [2.0, 3.0, 5.0]),
@@ -1388,10 +1413,7 @@ mod tests {
 
         // 1. Symmetric fixtures on a CurvedPipe (cerce) at same Y & Z
         let mut patch = Patch {
-            fixtures: vec![
-                make_fix(1, -2.5, 1.0, 7.0),
-                make_fix(2, 2.5, 1.0, 7.0),
-            ],
+            fixtures: vec![make_fix(1, -2.5, 1.0, 7.0), make_fix(2, 2.5, 1.0, 7.0)],
             pipes: vec![viz_core::LightingPipe {
                 uid: "cerce".into(),
                 kind: viz_core::PipeKind::CurvedPipe,
@@ -1409,10 +1431,7 @@ mod tests {
         assert!(uncovered_auto_pipes(&patch).is_empty());
 
         // 2. Fixtures on two Ladders at same Y & Z
-        patch.fixtures = vec![
-            make_fix(1, -4.0, 0.0, 4.5),
-            make_fix(2, 4.0, 0.0, 4.5),
-        ];
+        patch.fixtures = vec![make_fix(1, -4.0, 0.0, 4.5), make_fix(2, 4.0, 0.0, 4.5)];
         patch.pipes = vec![
             viz_core::LightingPipe {
                 uid: "lad1".into(),
@@ -1438,10 +1457,7 @@ mod tests {
         assert!(uncovered_auto_pipes(&patch).is_empty());
 
         // 3. Fixtures snapped to the front chord of a wide TrussBox
-        patch.fixtures = vec![
-            make_fix(1, -2.0, 2.2, 6.0),
-            make_fix(2, 2.0, 2.2, 6.0),
-        ];
+        patch.fixtures = vec![make_fix(1, -2.0, 2.2, 6.0), make_fix(2, 2.0, 2.2, 6.0)];
         patch.pipes = vec![viz_core::LightingPipe {
             uid: "tr1".into(),
             kind: viz_core::PipeKind::TrussBox,
@@ -1576,10 +1592,10 @@ mod tests {
         // Moving head: local +Y (FRONT arrow) must match 3D mat4_rot_z(yaw) * (0, 1, 0)
         // mapped to screen (+X right, +Y world -> -Y screen / up).
         let cases = [
-            (0.0f32, egui::pos2(100.0, 90.0)),   // +Y world = screen UP
-            (90.0, egui::pos2(90.0, 100.0)),     // -X world = screen LEFT
-            (180.0, egui::pos2(100.0, 110.0)),   // -Y world = screen DOWN
-            (-90.0, egui::pos2(110.0, 100.0)),   // +X world = screen RIGHT
+            (0.0f32, egui::pos2(100.0, 90.0)), // +Y world = screen UP
+            (90.0, egui::pos2(90.0, 100.0)),   // -X world = screen LEFT
+            (180.0, egui::pos2(100.0, 110.0)), // -Y world = screen DOWN
+            (-90.0, egui::pos2(110.0, 100.0)), // +X world = screen RIGHT
         ];
         for (yaw, expected) in cases {
             let mut mh = make_test_fixture(1, "MH", FixtureType::MovingHead, None, [0.0, 0.0, 5.0]);
@@ -1599,10 +1615,10 @@ mod tests {
 
         // Conventional fixture: local +Y (lens/gel) must point toward focus_point in screen space
         let focus_cases = [
-            ([0.0, 4.0, 0.0], egui::pos2(100.0, 90.0)),  // focus +Y = screen UP
+            ([0.0, 4.0, 0.0], egui::pos2(100.0, 90.0)), // focus +Y = screen UP
             ([0.0, -4.0, 0.0], egui::pos2(100.0, 110.0)), // focus -Y = screen DOWN
-            ([4.0, 0.0, 0.0], egui::pos2(110.0, 100.0)),  // focus +X = screen RIGHT
-            ([-4.0, 0.0, 0.0], egui::pos2(90.0, 100.0)),  // focus -X = screen LEFT
+            ([4.0, 0.0, 0.0], egui::pos2(110.0, 100.0)), // focus +X = screen RIGHT
+            ([-4.0, 0.0, 0.0], egui::pos2(90.0, 100.0)), // focus -X = screen LEFT
         ];
         for (focus, expected) in focus_cases {
             let mut par = make_test_fixture(2, "PAR", FixtureType::Dimmer, None, [0.0, 0.0, 5.0]);
@@ -1628,7 +1644,10 @@ mod tests {
         assert_eq!(pts[1], [-1.0, 2.0, 5.0]);
         assert_eq!(pts[2], [1.0, 2.0, 5.0]);
         assert_eq!(pts[3], [3.0, 2.0, 5.0]);
-        assert_eq!(distribute_line_positions([1.0, 2.0, 3.0], [4.0, 5.0, 6.0], 1), vec![[1.0, 2.0, 3.0]]);
+        assert_eq!(
+            distribute_line_positions([1.0, 2.0, 3.0], [4.0, 5.0, 6.0], 1),
+            vec![[1.0, 2.0, 3.0]]
+        );
         assert!(distribute_line_positions([0.0; 3], [1.0; 3], 0).is_empty());
 
         let pipes = vec![
@@ -1647,8 +1666,14 @@ mod tests {
                 count: 3,
             },
         ];
-        assert_eq!(snap_to_detected_pipe([0.5, 2.15], &pipes, 0.22), Some((0, 2.0, 6.2)));
-        assert_eq!(snap_to_detected_pipe([0.0, -1.4], &pipes, 0.22), Some((1, -1.5, 4.8)));
+        assert_eq!(
+            snap_to_detected_pipe([0.5, 2.15], &pipes, 0.22),
+            Some((0, 2.0, 6.2))
+        );
+        assert_eq!(
+            snap_to_detected_pipe([0.0, -1.4], &pipes, 0.22),
+            Some((1, -1.5, 4.8))
+        );
         assert_eq!(snap_to_detected_pipe([0.0, 0.0], &pipes, 0.22), None);
         assert_eq!(snap_to_detected_pipe([10.0, 2.0], &pipes, 0.22), None);
     }

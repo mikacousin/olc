@@ -2,10 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{default_static_iris, default_true, DmxAddress, Orientation, Vec3, LAYER_LIGHTING};
+use crate::{DmxAddress, LAYER_LIGHTING, Orientation, Vec3, default_static_iris, default_true};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-
 #[serde(rename_all = "snake_case")]
 pub enum FixtureType {
     Dimmer,
@@ -54,7 +53,6 @@ pub struct DmxChannel {
     #[serde(default)]
     pub ranges: Vec<ChannelRange>,
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Shutters {
@@ -409,7 +407,13 @@ impl Fixture {
         if has("fog") || has("smoke") || has("fumée") || has("fumee") {
             return FixtureShape::Fogger;
         }
-        if has("par 36") || has("par36") || has("pinspot") || m.starts_with("f1") || n.starts_with("f1") || has(" f1") {
+        if has("par 36")
+            || has("par36")
+            || has("pinspot")
+            || m.starts_with("f1")
+            || n.starts_with("f1")
+            || has(" f1")
+        {
             return FixtureShape::Pinspot;
         }
         if has("bt 250")
@@ -896,12 +900,8 @@ fn default_beam_ratio() -> f32 {
     1.0
 }
 
-
 impl Fixture {
     pub fn has_accessory(&self, key: &str) -> bool {
-        self.accessories
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case(key))
+        self.accessories.iter().any(|a| a.eq_ignore_ascii_case(key))
     }
 }
-

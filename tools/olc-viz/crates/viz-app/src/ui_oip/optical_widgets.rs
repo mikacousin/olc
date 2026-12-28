@@ -31,7 +31,8 @@ pub(crate) fn show_par_rotation_dial(
     beam_ratio: f32,
 ) -> (bool, bool) {
     let size = 62.0f32;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click_and_drag());
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click_and_drag());
     let center = rect.center();
     let r = size * 0.46;
 
@@ -56,7 +57,11 @@ pub(crate) fn show_par_rotation_dial(
 
     let painter = ui.painter_at(rect);
     painter.circle_filled(center, r, egui::Color32::from_rgb(24, 26, 32));
-    painter.circle_stroke(center, r, egui::Stroke::new(1.0, egui::Color32::from_gray(90)));
+    painter.circle_stroke(
+        center,
+        r,
+        egui::Stroke::new(1.0, egui::Color32::from_gray(90)),
+    );
 
     // Draw rotated beam ellipse inside the dial
     let ratio = beam_ratio.clamp(1.15, 3.0);
@@ -81,10 +86,7 @@ pub(crate) fn show_par_rotation_dial(
     // Major-axis handle dot
     let handle = egui::pos2(center.x + ry * s, center.y - ry * c);
     painter.line_segment(
-        [
-            egui::pos2(center.x - ry * s, center.y + ry * c),
-            handle,
-        ],
+        [egui::pos2(center.x - ry * s, center.y + ry * c), handle],
         egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 225, 135)),
     );
     painter.circle_filled(handle, 3.2, egui::Color32::from_rgb(255, 195, 60));
@@ -100,7 +102,8 @@ pub(crate) fn show_shutter_pad(
     physical_handles: bool,
 ) -> (bool, bool) {
     let size = 128.0f32;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click_and_drag());
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click_and_drag());
     let center = rect.center();
     let r = size * 0.44;
     let bi_raw = active_blade.min(3);
@@ -144,7 +147,11 @@ pub(crate) fn show_shutter_pad(
     );
     // Dark unlit beam disk outline
     painter.circle_filled(center, r, egui::Color32::from_rgb(36, 38, 46));
-    painter.circle_stroke(center, r, egui::Stroke::new(1.0, egui::Color32::from_gray(100)));
+    painter.circle_stroke(
+        center,
+        r,
+        egui::Stroke::new(1.0, egui::Color32::from_gray(100)),
+    );
 
     // Clip unit disk by all 4 shutter half-planes to draw the lit aperture
     let steps = 28usize;
@@ -185,7 +192,10 @@ pub(crate) fn show_shutter_pad(
         center.x + sign * (nx * d + tx * 1.05) * r,
         center.y - sign * (ny * d + ty * 1.05) * r,
     );
-    painter.line_segment([a, b], egui::Stroke::new(1.8, egui::Color32::from_rgb(90, 185, 255)));
+    painter.line_segment(
+        [a, b],
+        egui::Stroke::new(1.8, egui::Color32::from_rgb(90, 185, 255)),
+    );
 
     (changed, commit)
 }
@@ -198,7 +208,11 @@ pub(crate) fn format_gel_optical_summary(gel_expr: &str) -> String {
         parts.push(format!("T={t:.0}%"));
     }
     if let Some(d) = stack.diffusion {
-        let kind = if d.anisotropic >= 1.5 { "Silk" } else { "Frost" };
+        let kind = if d.anisotropic >= 1.5 {
+            "Silk"
+        } else {
+            "Frost"
+        };
         parts.push(format!("+{:.0}° {kind}", d.spread_deg));
     }
     parts.join(" · ")
