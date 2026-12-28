@@ -208,6 +208,24 @@ fn node_local_matrix(node: &Value) -> Mat4 {
     mat4_mul(mat4_mul(tm, rm), sm)
 }
 
+#[inline]
+fn read_u16_le(buf: &[u8], off: usize) -> Option<u16> {
+    let b = buf.get(off..off + 2)?;
+    Some(u16::from_le_bytes([b[0], b[1]]))
+}
+
+#[inline]
+fn read_u32_le(buf: &[u8], off: usize) -> Option<u32> {
+    let b = buf.get(off..off + 4)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+#[inline]
+fn read_f32_le(buf: &[u8], off: usize) -> Option<f32> {
+    let b = buf.get(off..off + 4)?;
+    Some(f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
 fn read_accessor_vec3(
     gltf: &Value,
     bin: &[u8],
@@ -239,12 +257,13 @@ fn read_accessor_vec3(
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let off = base + i * stride;
-        if off + 12 > bin.len() {
+        let (Some(x), Some(y), Some(z)) = (
+            read_f32_le(bin, off),
+            read_f32_le(bin, off + 4),
+            read_f32_le(bin, off + 8),
+        ) else {
             return Err(GdtfMeshError::Glb("Buffer overrun reading VEC3".into()));
-        }
-        let x = f32::from_le_bytes(bin[off..off + 4].try_into().unwrap());
-        let y = f32::from_le_bytes(bin[off + 4..off + 8].try_into().unwrap());
-        let z = f32::from_le_bytes(bin[off + 8..off + 12].try_into().unwrap());
+        };
         out.push([x, y, z]);
     }
     Ok(out)
@@ -301,8 +320,11 @@ fn read_accessor_indices(
         }
         let idx = match comp_type {
             5121 => bin[off] as u32,
-            5123 => u16::from_le_bytes(bin[off..off + 2].try_into().unwrap()) as u32,
-            5125 => u32::from_le_bytes(bin[off..off + 4].try_into().unwrap()),
+            5123 => read_u16_le(bin, off)
+                .ok_or_else(|| GdtfMeshError::Glb("Buffer overrun reading u16 index".into()))?
+                as u32,
+            5125 => read_u32_le(bin, off)
+                .ok_or_else(|| GdtfMeshError::Glb("Buffer overrun reading u32 index".into()))?,
             _ => unreachable!(),
         };
         out.push(idx);
@@ -351,7 +373,8 @@ pub fn decode_glb(bytes: &[u8]) -> Result<RawMesh, GdtfMeshError> {
     if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
         return Err(GdtfMeshError::Glb("Invalid GLB magic header".into()));
     }
-    let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+    let version =
+        read_u32_le(bytes, 4).ok_or_else(|| GdtfMeshError::Glb("Invalid GLB header".into()))?;
     if version != 2 {
         return Err(GdtfMeshError::Glb(format!("Unsupported GLB version {version}")));
     }
@@ -360,7 +383,9 @@ pub fn decode_glb(bytes: &[u8]) -> Result<RawMesh, GdtfMeshError> {
     let mut json_bytes: Option<&[u8]> = None;
     let mut bin_bytes: &[u8] = &[];
     while offset + 8 <= bytes.len() {
-        let chunk_len = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+        let Some(chunk_len) = read_u32_le(bytes, offset).map(|v| v as usize) else {
+            break;
+        };
         let chunk_type = &bytes[offset + 4..offset + 8];
         offset += 8;
         if offset + chunk_len > bytes.len() {
@@ -533,9 +558,13 @@ pub fn decode_3ds(bytes: &[u8]) -> Result<RawMesh, GdtfMeshError> {
                             if p + 12 > chunk_end {
                                 break;
                             }
-                            let x = f32::from_le_bytes(data[p..p + 4].try_into().unwrap());
-                            let y = f32::from_le_bytes(data[p + 4..p + 8].try_into().unwrap());
-                            let z = f32::from_le_bytes(data[p + 8..p + 12].try_into().unwrap());
+                            let (Some(x), Some(y), Some(z)) = (
+                                read_f32_le(data, p),
+                                read_f32_le(data, p + 4),
+                                read_f32_le(data, p + 8),
+                            ) else {
+                                break;
+                            };
                             out.vertices.push([x, y, z]);
                             p += 12;
                         }
