@@ -532,6 +532,10 @@ impl VizApp {
             });
         });
 
+        self.plan_tool_subbar(ui, &patch);
+    }
+
+    fn plan_tool_subbar(&mut self, ui: &mut egui::Ui, patch: &viz_core::Patch) {
         if self.view_mode.is_2d() {
             // Dedicated contextual sub-bar for Insert / InsertPipe / InsertDrapery / Number / Focus (never clipped)
             if matches!(
