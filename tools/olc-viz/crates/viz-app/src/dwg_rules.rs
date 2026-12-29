@@ -134,23 +134,62 @@ impl DwgRules {
     }
 }
 
-/// Return OLC's per-user configuration directory (`$XDG_CONFIG_HOME/olc` or `~/.config/olc`).
+fn non_empty_trimmed(val: Option<&str>) -> Option<&str> {
+    val.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn resolve_config_dir(
+    target_os: &str,
+    xdg_config_home: Option<&str>,
+    appdata: Option<&str>,
+    userprofile: Option<&str>,
+    home: Option<&str>,
+) -> Option<PathBuf> {
+    match target_os {
+        "windows" => {
+            if let Some(app) = non_empty_trimmed(appdata) {
+                return Some(PathBuf::from(app).join("olc"));
+            }
+            non_empty_trimmed(userprofile).map(|up| {
+                PathBuf::from(up)
+                    .join("AppData")
+                    .join("Roaming")
+                    .join("olc")
+            })
+        }
+        "macos" => {
+            if let Some(xdg) = non_empty_trimmed(xdg_config_home) {
+                return Some(PathBuf::from(xdg).join("olc"));
+            }
+            non_empty_trimmed(home).map(|h| {
+                PathBuf::from(h)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("olc")
+            })
+        }
+        _ => {
+            if let Some(xdg) = non_empty_trimmed(xdg_config_home) {
+                return Some(PathBuf::from(xdg).join("olc"));
+            }
+            non_empty_trimmed(home).map(|h| PathBuf::from(h).join(".config").join("olc"))
+        }
+    }
+}
+
+/// Return OLC's per-user configuration directory across Linux, macOS, and Windows.
 pub fn olc_config_dir() -> Option<PathBuf> {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        let trimmed = xdg.trim();
-        if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed).join("olc"));
-        }
-    }
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let trimmed = appdata.trim();
-        if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed).join("olc"));
-        }
-    }
-    std::env::var("HOME")
-        .ok()
-        .map(|h| PathBuf::from(h).join(".config").join("olc"))
+    let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+    let appdata = std::env::var("APPDATA").ok();
+    let userprofile = std::env::var("USERPROFILE").ok();
+    let home = std::env::var("HOME").ok();
+    resolve_config_dir(
+        std::env::consts::OS,
+        xdg.as_deref(),
+        appdata.as_deref(),
+        userprofile.as_deref(),
+        home.as_deref(),
+    )
 }
 
 static DWG_RULES_CACHE: OnceLock<DwgRules> = OnceLock::new();
@@ -679,5 +718,49 @@ mod tests {
         maps.clear();
         assert!(maps.by_name.is_empty());
         assert!(maps.by_shape.is_empty());
+    }
+
+    #[test]
+    fn olc_config_dir_resolves_per_platform() {
+        assert_eq!(
+            resolve_config_dir("linux", Some("/custom/xdg"), None, None, Some("/home/u")),
+            Some(PathBuf::from("/custom/xdg").join("olc"))
+        );
+        assert_eq!(
+            resolve_config_dir("linux", Some("   "), None, None, Some("/home/u")),
+            Some(PathBuf::from("/home/u").join(".config").join("olc"))
+        );
+        assert_eq!(
+            resolve_config_dir("macos", None, None, None, Some("/Users/u")),
+            Some(
+                PathBuf::from("/Users/u")
+                    .join("Library")
+                    .join("Application Support")
+                    .join("olc")
+            )
+        );
+        assert_eq!(
+            resolve_config_dir("macos", Some("/opt/cfg"), None, None, Some("/Users/u")),
+            Some(PathBuf::from("/opt/cfg").join("olc"))
+        );
+        assert_eq!(
+            resolve_config_dir(
+                "windows",
+                None,
+                Some("C:\\Users\\u\\AppData\\Roaming"),
+                Some("C:\\Users\\u"),
+                None
+            ),
+            Some(PathBuf::from("C:\\Users\\u\\AppData\\Roaming").join("olc"))
+        );
+        assert_eq!(
+            resolve_config_dir("windows", None, None, Some("C:\\Users\\u"), None),
+            Some(
+                PathBuf::from("C:\\Users\\u")
+                    .join("AppData")
+                    .join("Roaming")
+                    .join("olc")
+            )
+        );
     }
 }

@@ -136,54 +136,30 @@ pub fn build_visuals(t: &ThemeTokens) -> egui::Visuals {
     v
 }
 
-const SANS_FONT_CANDIDATES: &[&str] = &[
-    "/usr/share/fonts/TTF/Inter-Regular.ttf",
-    "/usr/share/fonts/inter/Inter-Regular.ttf",
-    "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-    "/usr/share/fonts/OTF/FiraSans-Regular.otf",
-    "/usr/share/fonts/TTF/DejaVuSans.ttf",
-];
+const EMBEDDED_SANS_FONT: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
+const EMBEDDED_MONO_FONT: &[u8] = include_bytes!("../assets/fonts/JetBrainsMonoNL-Regular.ttf");
 
-const MONO_FONT_CANDIDATES: &[&str] = &[
-    "/usr/share/fonts/TTF/JetBrainsMonoNL-Regular.ttf",
-    "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf",
-    "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-];
-
-fn load_first_available_font(candidates: &[&str]) -> Option<Vec<u8>> {
-    candidates.iter().find_map(|path| std::fs::read(path).ok())
-}
-
-/// Install crisp sans-serif UI and tabular monospace fonts if available on the host.
+/// Install embedded UI sans-serif and tabular monospace fonts into `ctx`.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let mut changed = false;
 
-    if let Some(bytes) = load_first_available_font(SANS_FONT_CANDIDATES) {
-        fonts.font_data.insert(
-            "olc_sans".to_owned(),
-            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-        );
-        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-            family.insert(0, "olc_sans".to_owned());
-        }
-        changed = true;
+    fonts.font_data.insert(
+        "olc_sans".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(EMBEDDED_SANS_FONT)),
+    );
+    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+        family.insert(0, "olc_sans".to_owned());
     }
 
-    if let Some(bytes) = load_first_available_font(MONO_FONT_CANDIDATES) {
-        fonts.font_data.insert(
-            "olc_mono".to_owned(),
-            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-        );
-        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
-            family.insert(0, "olc_mono".to_owned());
-        }
-        changed = true;
+    fonts.font_data.insert(
+        "olc_mono".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(EMBEDDED_MONO_FONT)),
+    );
+    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+        family.insert(0, "olc_mono".to_owned());
     }
 
-    if changed {
-        ctx.set_fonts(fonts);
-    }
+    ctx.set_fonts(fonts);
 }
 
 /// Apply the unified `olc-viz` dark theme and CAD-oriented spacing to `ctx`.
@@ -219,7 +195,14 @@ mod tests {
     }
 
     #[test]
-    fn missing_font_candidates_return_none_safely() {
-        assert!(load_first_available_font(&["/nonexistent/font-does-not-exist.ttf"]).is_none());
+    fn embedded_fonts_are_valid_truetype() {
+        for bytes in [EMBEDDED_SANS_FONT, EMBEDDED_MONO_FONT] {
+            assert!(bytes.len() > 10_000);
+            let sig = &bytes[..4];
+            assert!(
+                sig == [0x00, 0x01, 0x00, 0x00] || sig == b"OTTO",
+                "unexpected font header: {sig:?}"
+            );
+        }
     }
 }
