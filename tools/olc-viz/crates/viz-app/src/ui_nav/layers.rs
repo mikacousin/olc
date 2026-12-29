@@ -12,7 +12,7 @@ impl VizApp {
         ui.horizontal(|ui| {
             ui.label(crate::tr("Options:"));
             egui::ComboBox::from_id_salt("nav_layer_options")
-                .selected_text(self.plan_settings.layer_options.label())
+                .selected_text(crate::tr(self.plan_settings.layer_options.label()))
                 .width(128.0)
                 .show_ui(ui, |ui| {
                     for opt in [
@@ -24,7 +24,7 @@ impl VizApp {
                         ui.selectable_value(
                             &mut self.plan_settings.layer_options,
                             opt,
-                            opt.label(),
+                            crate::tr(opt.label()),
                         );
                     }
                 });

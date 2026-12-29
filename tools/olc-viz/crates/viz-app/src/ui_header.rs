@@ -330,6 +330,9 @@ impl VizApp {
                 });
                 if self.view_mode.is_2d() || self.view_mode.is_3d() {
                     ui.separator();
+                    ui.menu_button(crate::tr("Layer Options"), |ui| {
+                        self.layer_options_menu_contents(ui);
+                    });
                     ui.menu_button(crate::tr("Display"), |ui| {
                         self.display_menu_contents(ui, &patch)
                     });
@@ -1288,6 +1291,21 @@ impl VizApp {
         }
     }
 
+    fn layer_options_menu_contents(&mut self, ui: &mut egui::Ui) {
+        for opt in [
+            viz_core::LayerOptions::ShowSnapModifyOthers,
+            viz_core::LayerOptions::ShowSnapOthers,
+            viz_core::LayerOptions::GraySnapOthers,
+            viz_core::LayerOptions::ActiveOnly,
+        ] {
+            ui.selectable_value(
+                &mut self.plan_settings.layer_options,
+                opt,
+                crate::tr(opt.label()),
+            );
+        }
+    }
+
     fn active_layer_bar(&mut self, ui: &mut egui::Ui, patch: &viz_core::Patch) {
         let layers = patch.effective_layers();
         let active = layers
@@ -1309,59 +1327,102 @@ impl VizApp {
             self.plan_settings.active_layer.clone()
         };
 
-        ui.label(crate::tr("Layer:"));
-        egui::ComboBox::from_id_salt("header_active_layer")
-            .selected_text(active_label)
-            .width(115.0)
-            .show_ui(ui, |ui| {
-                for l in &layers {
+        let restrictive_badge = match self.plan_settings.layer_options {
+            viz_core::LayerOptions::ActiveOnly => Some("Active Only"),
+            viz_core::LayerOptions::GraySnapOthers => Some("Gray/Snap"),
+            viz_core::LayerOptions::ShowSnapOthers => Some("Show/Snap"),
+            viz_core::LayerOptions::ShowSnapModifyOthers => None,
+        };
+        let btn_text = if let Some(badge) = restrictive_badge {
+            egui::RichText::new(format!("{active_label} · {} ▾", crate::tr(badge)))
+                .color(egui::Color32::from_rgb(245, 180, 65))
+        } else {
+            egui::RichText::new(format!("{} {active_label} ▾", crate::tr("Layer:")))
+        };
+
+        egui::containers::menu::MenuButton::new(btn_text)
+            .config(
+                egui::containers::menu::MenuConfig::new()
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+            )
+            .ui(ui, |ui| {
+                ui.set_min_width(220.0);
+                let mut layer_to_upsert: Option<viz_core::PlanLayer> = None;
+                for l in layers.iter().rev() {
                     let is_act = self.plan_settings.active_layer == l.id;
-                    let icon = match (l.visibility, l.locked) {
-                        (viz_core::LayerVisibility::Hidden, _) => "· ",
-                        (viz_core::LayerVisibility::Gray, true) => "◐🔒 ",
-                        (viz_core::LayerVisibility::Gray, false) => "◐ ",
-                        (viz_core::LayerVisibility::Visible, true) => "🔒 ",
-                        (viz_core::LayerVisibility::Visible, false) => "👁 ",
-                    };
-                    if ui
-                        .selectable_label(is_act, format!("{icon}{}", l.name))
-                        .clicked()
-                    {
-                        self.plan_settings.active_layer.clone_from(&l.id);
-                    }
+                    let prefix = if is_act { "✓ " } else { "  " };
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(is_act, format!("{prefix}{}", l.name))
+                            .clicked()
+                        {
+                            self.plan_settings.active_layer.clone_from(&l.id);
+                            if let Some(dz) = l.default_z {
+                                self.plan_state.insert_height_z = dz;
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let lock_col = if l.locked {
+                                egui::Color32::from_rgb(235, 130, 80)
+                            } else {
+                                egui::Color32::from_gray(115)
+                            };
+                            if ui
+                                .small_button(egui::RichText::new("L").monospace().color(lock_col))
+                                .on_hover_text(crate::tr("Lock / Unlock layer"))
+                                .clicked()
+                            {
+                                let mut updated = l.clone();
+                                updated.locked = !updated.locked;
+                                layer_to_upsert = Some(updated);
+                            }
+
+                            let vis_col = match l.visibility {
+                                viz_core::LayerVisibility::Visible => {
+                                    egui::Color32::from_rgb(100, 210, 130)
+                                }
+                                viz_core::LayerVisibility::Gray => {
+                                    egui::Color32::from_rgb(235, 185, 80)
+                                }
+                                viz_core::LayerVisibility::Hidden => {
+                                    egui::Color32::from_rgb(150, 85, 85)
+                                }
+                            };
+                            if ui
+                                .small_button(
+                                    egui::RichText::new(l.visibility.short_label())
+                                        .monospace()
+                                        .color(vis_col),
+                                )
+                                .on_hover_text(crate::tr(
+                                    "Cycle visibility: Visible (V) → Gray (G) → Hidden (H)",
+                                ))
+                                .clicked()
+                            {
+                                let mut updated = l.clone();
+                                updated.visibility = updated.visibility.cycle();
+                                layer_to_upsert = Some(updated);
+                            }
+                        });
+                    });
                 }
+                if let Some(updated) = layer_to_upsert {
+                    self.upsert_layer(updated);
+                }
+
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(crate::tr("Other Layers"))
+                        .small()
+                        .weak(),
+                );
+                self.layer_options_menu_contents(ui);
+
                 ui.separator();
                 if ui.button(crate::tr("Manage Layers…")).clicked() {
                     self.show_nav_panel = true;
                     self.nav.tab = NavTab::Layers;
                     ui.close();
-                }
-            });
-
-        let opt_short = match self.plan_settings.layer_options {
-            viz_core::LayerOptions::ActiveOnly => "Active Only",
-            viz_core::LayerOptions::GraySnapOthers => "Gray/Snap",
-            viz_core::LayerOptions::ShowSnapOthers => "Show/Snap",
-            viz_core::LayerOptions::ShowSnapModifyOthers => "All",
-        };
-        let restrictive =
-            self.plan_settings.layer_options != viz_core::LayerOptions::ShowSnapModifyOthers;
-        let opt_text = if restrictive {
-            egui::RichText::new(opt_short).color(egui::Color32::from_rgb(245, 180, 65))
-        } else {
-            egui::RichText::new(opt_short)
-        };
-        egui::ComboBox::from_id_salt("header_layer_options")
-            .selected_text(opt_text)
-            .width(96.0)
-            .show_ui(ui, |ui| {
-                for opt in [
-                    viz_core::LayerOptions::ShowSnapModifyOthers,
-                    viz_core::LayerOptions::ShowSnapOthers,
-                    viz_core::LayerOptions::GraySnapOthers,
-                    viz_core::LayerOptions::ActiveOnly,
-                ] {
-                    ui.selectable_value(&mut self.plan_settings.layer_options, opt, opt.label());
                 }
             });
     }
