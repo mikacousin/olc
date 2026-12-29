@@ -7,6 +7,7 @@ pub mod dmx_loop;
 pub mod engine;
 pub mod enttec;
 pub mod mergers;
+pub mod outputs;
 pub mod sacn;
 pub mod transport_error;
 pub mod universe;
@@ -18,5 +19,6 @@ pub use config::{
 pub use dmx_loop::{DmxLoop, DmxLoopStats};
 pub use engine::{DmxEngine, DmxOutput};
 pub use mergers::{HtpMerger, LtpMerger, MergeMode};
+pub use outputs::{UdpArtNetOutput, UdpSacnOutput};
 pub use transport_error::TransportError;
 pub use universe::{DmxFrame, DmxUniverse, NUM_CHANNELS};

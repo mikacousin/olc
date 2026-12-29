@@ -17,11 +17,11 @@ pub enum TransportError {
     InvalidFrequency(f64),
 }
 
-/// Bind a non-blocking IPv4 UDP socket with `SO_REUSEADDR` enabled.
-pub(crate) fn bind_udp_reusable(
+/// Bind a blocking IPv4 UDP socket with `SO_REUSEADDR` (and optional `SO_BROADCAST`).
+pub(crate) fn bind_std_udp_reusable(
     addr: std::net::SocketAddr,
     broadcast: bool,
-) -> std::io::Result<tokio::net::UdpSocket> {
+) -> std::io::Result<std::net::UdpSocket> {
     let sock = socket2::Socket::new(
         socket2::Domain::IPV4,
         socket2::Type::DGRAM,
@@ -31,8 +31,16 @@ pub(crate) fn bind_udp_reusable(
     if broadcast {
         sock.set_broadcast(true)?;
     }
-    sock.set_nonblocking(true)?;
     sock.bind(&addr.into())?;
-    let std_sock: std::net::UdpSocket = sock.into();
+    Ok(sock.into())
+}
+
+/// Bind a non-blocking IPv4 UDP socket with `SO_REUSEADDR` enabled.
+pub(crate) fn bind_udp_reusable(
+    addr: std::net::SocketAddr,
+    broadcast: bool,
+) -> std::io::Result<tokio::net::UdpSocket> {
+    let std_sock = bind_std_udp_reusable(addr, broadcast)?;
+    std_sock.set_nonblocking(true)?;
     tokio::net::UdpSocket::from_std(std_sock)
 }
