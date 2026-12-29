@@ -1650,18 +1650,27 @@ mod tests {
         rt.block_on(async {
             use ::zeromq::{RepSocket, Socket, SocketRecv, SocketSend, ZmqMessage};
 
-            const TEST_REP: &str = "tcp://127.0.0.1:55579";
-            let mut rep = RepSocket::new();
-            rep.bind(TEST_REP).await.expect("bind rep");
+            let mut rep_slow = RepSocket::new();
+            let ep_slow = rep_slow
+                .bind("tcp://127.0.0.1:0")
+                .await
+                .expect("bind slow")
+                .to_string();
             tokio::spawn(async move {
-                // 1st request: stall 250 ms -> triggers 80 ms client timeout (TransientError)
-                if let Ok(_req) = rep.recv().await {
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                    let _ = rep.send(ZmqMessage::from(r#"{"ok":false}"#)).await;
+                if let Ok(_req) = rep_slow.recv().await {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
                 }
-                // 2nd request: immediate {"ok":false} -> permanent Unavailable
-                if let Ok(_req) = rep.recv().await {
-                    let _ = rep
+            });
+
+            let mut rep_missing = RepSocket::new();
+            let ep_missing = rep_missing
+                .bind("tcp://127.0.0.1:0")
+                .await
+                .expect("bind missing")
+                .to_string();
+            tokio::spawn(async move {
+                if let Ok(_req) = rep_missing.recv().await {
+                    let _ = rep_missing
                         .send(ZmqMessage::from(
                             r#"{"ok":false,"error":"No GDTF geometry"}"#,
                         ))
@@ -1670,7 +1679,7 @@ mod tests {
             });
 
             let res1 = fetch_gdtf_model(
-                TEST_REP,
+                &ep_slow,
                 "Robe@Slow",
                 FixtureModelQuality::Standard,
                 Duration::from_millis(80),
@@ -1678,14 +1687,11 @@ mod tests {
             .await;
             assert!(matches!(res1, GdtfFetchResult::TransientError));
 
-            // Wait for server to finish sending its late reply and move to 2nd recv
-            tokio::time::sleep(Duration::from_millis(220)).await;
-
             let res2 = fetch_gdtf_model(
-                TEST_REP,
+                &ep_missing,
                 "Robe@Missing",
                 FixtureModelQuality::Standard,
-                Duration::from_millis(500),
+                Duration::from_secs(3),
             )
             .await;
             assert!(matches!(res2, GdtfFetchResult::Unavailable));
@@ -1734,18 +1740,27 @@ mod tests {
         rt.block_on(async {
             use ::zeromq::{RepSocket, Socket, SocketRecv, SocketSend, ZmqMessage};
 
-            const TEST_CMD_REP: &str = "tcp://127.0.0.1:55581";
-            let mut rep = RepSocket::new();
-            rep.bind(TEST_CMD_REP).await.expect("bind rep");
+            let mut rep_slow = RepSocket::new();
+            let ep_slow = rep_slow
+                .bind("tcp://127.0.0.1:0")
+                .await
+                .expect("bind slow")
+                .to_string();
             tokio::spawn(async move {
-                // 1st request: stall 250 ms -> triggers 60 ms timeout
-                if let Ok(_req) = rep.recv().await {
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                    let _ = rep.send(ZmqMessage::from(r#"{"ok":true}"#)).await;
+                if let Ok(_req) = rep_slow.recv().await {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
                 }
-                // 2nd request: invalid JSON
-                if let Ok(_req) = rep.recv().await {
-                    let _ = rep.send(ZmqMessage::from("not-json")).await;
+            });
+
+            let mut rep_bad = RepSocket::new();
+            let ep_bad = rep_bad
+                .bind("tcp://127.0.0.1:0")
+                .await
+                .expect("bind bad")
+                .to_string();
+            tokio::spawn(async move {
+                if let Ok(_req) = rep_bad.recv().await {
+                    let _ = rep_bad.send(ZmqMessage::from("not-json")).await;
                 }
             });
 
@@ -1755,14 +1770,12 @@ mod tests {
                 target: [0.0, 0.0, 0.0],
                 commit: true,
             };
-            let err1 = send_viz_command(TEST_CMD_REP, &cmd, Duration::from_millis(60))
+            let err1 = send_viz_command(&ep_slow, &cmd, Duration::from_millis(80))
                 .await
                 .expect_err("timeout must return explicit Err");
             assert!(err1.contains("timed out"), "unexpected error: {err1}");
 
-            tokio::time::sleep(Duration::from_millis(230)).await;
-
-            let err2 = send_viz_command(TEST_CMD_REP, &cmd, Duration::from_millis(500))
+            let err2 = send_viz_command(&ep_bad, &cmd, Duration::from_secs(3))
                 .await
                 .expect_err("malformed JSON must return explicit Err");
             assert!(err2.contains("Invalid"), "unexpected error: {err2}");
