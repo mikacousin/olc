@@ -1095,7 +1095,8 @@ impl SceneObject {
     pub fn materialize_world_mesh(&self, asset: Option<&SceneAsset>) -> Option<SceneryMesh> {
         let local = if let Some(prim) = self.build_primitive_mesh() {
             prim
-        } else if let Some(a) = asset {
+        } else {
+            let a = asset?;
             let mut mat = self.material.clone().or_else(|| a.default_material.clone());
             if let Some(ref mut m) = mat {
                 m.base_color = self.color;
@@ -1109,8 +1110,6 @@ impl SceneObject {
                 normals: a.normals.clone(),
                 indices: a.indices.clone(),
             }
-        } else {
-            return None;
         };
         let m = self.world_matrix();
         let vertices = local
