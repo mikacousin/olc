@@ -2516,6 +2516,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "olc-files"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "olc-devices",
+ "olc-show",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "olc-i18n"
 version = "0.1.0"
 dependencies = [

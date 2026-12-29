@@ -5,6 +5,7 @@ members = [
     "crates/olc-dmx",
     "crates/olc-devices",
     "crates/olc-show",
+    "crates/olc-files",
     "crates/viz-core",
     "crates/viz-gdtf",
     "crates/viz-source",
@@ -31,6 +32,7 @@ if_not_else = "warn"
 [workspace.dependencies]
 olc-i18n = { path = "crates/olc-i18n" }
 olc-devices = { path = "crates/olc-devices" }
+olc-show = { path = "crates/olc-show" }
 viz-core = { path = "crates/viz-core" }
 viz-gdtf = { path = "crates/viz-gdtf" }
 viz-source = { path = "crates/viz-source" }
