@@ -11,11 +11,10 @@ use viz_core::{
 };
 use viz_source::{VizCommand, zmq};
 
-const GOLDEN_PATCH: &str = include_str!("../../../../../doc/protocol/golden/patch_snapshot.json");
-const GOLDEN_COMMANDS: &str = include_str!("../../../../../doc/protocol/golden/viz_commands.json");
-const GOLDEN_DMX_META: &str = include_str!("../../../../../doc/protocol/golden/dmx_meta.json");
-const GOLDEN_SCENERY_BIN: &[u8] =
-    include_bytes!("../../../../../doc/protocol/golden/scenery_v1.olcs");
+const GOLDEN_PATCH: &str = include_str!("../../../doc/protocol/golden/patch_snapshot.json");
+const GOLDEN_COMMANDS: &str = include_str!("../../../doc/protocol/golden/viz_commands.json");
+const GOLDEN_DMX_META: &str = include_str!("../../../doc/protocol/golden/dmx_meta.json");
+const GOLDEN_SCENERY_BIN: &[u8] = include_bytes!("../../../doc/protocol/golden/scenery_v1.olcs");
 
 #[test]
 fn golden_patch_snapshot_parses_all_families_without_silent_fallback() {

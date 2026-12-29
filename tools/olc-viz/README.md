@@ -71,7 +71,7 @@ sudo meson install -C build-release --no-rebuild
 
 ## ZeroMQ Protocol
 
-Canonical wire-format fixtures tested in both Python (`test/test_viz_protocol_contract.py`) and Rust (`crates/viz-source/tests/protocol_contract.rs`) live in `../../doc/protocol/golden/`:
+Canonical wire-format fixtures tested in both Python (`test/test_viz_protocol_contract.py`) and Rust (`crates/viz-source/tests/protocol_contract.rs`) live in `doc/protocol/golden/`:
 
 - **Levels** (PUB on `monitor_port`, e.g. `5555`): multipart `[topic, JSON metadata, 512 bytes]` for `universe:<id>`, `viz_universe:<id>` (unpatched virtual channels), and `system` (`status: "shutdown"`).
 - **Snapshots, Assets & Commands** (REQ/REP on `monitor_port + 1`, e.g. `5556`):

@@ -12,7 +12,7 @@ fn main() {
         .filter(|s| !s.is_empty());
 
     let version_from_file = std::env::var("CARGO_MANIFEST_DIR").ok().and_then(|dir| {
-        let version_path = Path::new(&dir).join("../../../../VERSION");
+        let version_path = Path::new(&dir).join("../../VERSION");
         println!("cargo:rerun-if-changed={}", version_path.display());
         std::fs::read_to_string(&version_path)
             .ok()

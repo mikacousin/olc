@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
-const GELS_JSON: &str = include_str!("../../../../../src/devices/color_pick/gels_data.json");
+const GELS_JSON: &str = include_str!("../../../src/devices/color_pick/gels_data.json");
 
 /// Standard display order for gel manufacturers in UI pickers.
 pub const GEL_MANUFACTURERS: &[&str] =

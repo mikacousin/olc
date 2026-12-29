@@ -31,7 +31,7 @@ if cargo.found() and not viz_opt.disabled()
       '-c',
       'if [ "$(id -u)" = "0" ] && [ -f "$5" ]; then exit 0; fi; OLC_VERSION="$6" cargo build --manifest-path "$1" --target-dir "$2" -p viz-app $3 && (cmp -s "$2/$4/olc-viz" "$5" || cp "$2/$4/olc-viz" "$5")',
       '_',
-      meson.current_source_dir() / 'Cargo.toml',
+      meson.project_source_root() / 'Cargo.toml',
       meson.current_build_dir() / 'target',
       cargo_profile_flag,
       profile_dir,

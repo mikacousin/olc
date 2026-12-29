@@ -818,8 +818,7 @@ mod tests {
     #[test]
     fn olc_version_matches_root_version_file() {
         assert!(!OLC_VERSION.is_empty());
-        let version_path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../VERSION");
+        let version_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../VERSION");
         let file_version = std::fs::read_to_string(&version_path).unwrap_or_default();
         assert_eq!(OLC_VERSION, file_version.trim());
     }

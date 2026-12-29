@@ -4,12 +4,22 @@ on:
   push:
     paths:
       - VERSION
-      - tools/olc-viz/**
+      - Cargo.toml
+      - Cargo.lock
+      - rustfmt.toml
+      - crates/**
+      - src/devices/color_pick/gels_data.json
+      - doc/protocol/golden/**
       - .github/workflows/rust-viz.yml
   pull_request:
     paths:
       - VERSION
-      - tools/olc-viz/**
+      - Cargo.toml
+      - Cargo.lock
+      - rustfmt.toml
+      - crates/**
+      - src/devices/color_pick/gels_data.json
+      - doc/protocol/golden/**
       - .github/workflows/rust-viz.yml
   workflow_dispatch:
 
@@ -45,23 +55,21 @@ jobs:
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: tools/olc-viz -> target
 
       - name: Check formatting
         if: runner.os == 'Linux'
-        run: cargo fmt --manifest-path tools/olc-viz/Cargo.toml --all -- --check
+        run: cargo fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --manifest-path tools/olc-viz/Cargo.toml --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run tests
-        run: cargo test --manifest-path tools/olc-viz/Cargo.toml
+        run: cargo test
 
       - name: Verify --version matches VERSION
         shell: bash
         run: |
           EXPECTED="olc-viz $(tr -d '\r\n' < VERSION)"
-          ACTUAL="$(cargo run --manifest-path tools/olc-viz/Cargo.toml -p viz-app -- --version | tr -d '\r\n')"
+          ACTUAL="$(cargo run -p viz-app -- --version | tr -d '\r\n')"
           echo "Expected: $EXPECTED / Actual: $ACTUAL"
           test "$ACTUAL" = "$EXPECTED"
