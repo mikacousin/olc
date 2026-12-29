@@ -57,6 +57,7 @@ use viz_render::{RenderScene, paint_callback};
 use viz_source::{DmxSource, SharedState, VizCommand, zmq};
 
 const COLUMNS: usize = 32;
+pub(crate) const OLC_VERSION: &str = env!("OLC_VERSION");
 
 #[derive(Debug, Clone)]
 pub(crate) struct SectionExtractDialogState {
@@ -612,6 +613,10 @@ impl eframe::App for VizApp {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("olc-viz {OLC_VERSION}");
+        return Ok(());
+    }
     let cli_lang = args
         .iter()
         .position(|a| a == "--lang")
@@ -808,5 +813,14 @@ mod tests {
         assert_eq!(VizApp::projection_idx(PlanProjection::Top), 0);
         assert_eq!(VizApp::projection_idx(PlanProjection::Front), 1);
         assert_eq!(VizApp::projection_idx(PlanProjection::Side), 2);
+    }
+
+    #[test]
+    fn olc_version_matches_root_version_file() {
+        assert!(!OLC_VERSION.is_empty());
+        let version_path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../VERSION");
+        let file_version = std::fs::read_to_string(&version_path).unwrap_or_default();
+        assert_eq!(OLC_VERSION, file_version.trim());
     }
 }

@@ -1,6 +1,6 @@
 project('olc',
-  version: '0.13.0.beta',
-  meson_version: '>= 0.50.0',
+  version: files('VERSION'),
+  meson_version: '>= 0.57.0',
   default_options: ['buildtype=debugoptimized'],
 )
 
