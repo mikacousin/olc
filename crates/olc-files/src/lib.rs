@@ -1,12 +1,20 @@
 //! Pure-Rust show file I/O: format detection, native `.olc` (gzip/JSON),
-//! and USITT ASCII Light Cue (`IDENT 3:0`) parsing and export.
+//! USITT ASCII Light Cue (`IDENT 3:0`), GDTF, MVR, and ETC Eos `showdat.dat`.
 
 pub mod ascii;
+pub mod eos_wire;
 pub mod error;
 pub mod file_type;
+pub mod gdtf;
+pub mod mvr;
 pub mod olc;
+pub mod zip_reader;
 
 pub use ascii::{parse_ascii, parse_ascii_level, write_ascii};
+pub use eos_wire::{EosValue, decode_showdat, encode_showdat};
 pub use error::FileError;
 pub use file_type::{FileType, detect_from_bytes, detect_from_path};
+pub use gdtf::{map_gdtf_attribute, parse_gdtf_bytes, parse_gdtf_xml};
+pub use mvr::{MvrFixture, MvrScene, import_mvr_into_show, parse_mvr_bytes, parse_mvr_xml};
 pub use olc::{OlcDocument, read_olc_bytes, read_olc_file, write_olc_bytes, write_olc_file};
+pub use zip_reader::ZipArchive;
