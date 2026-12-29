@@ -147,6 +147,9 @@ cargo run -p viz-app
 # Compilations optimisées
 cargo build --profile dev-opt -p viz-app
 cargo build --release -p viz-app
+
+# Lancer le benchmark du moteur DMX Rust
+cargo run --release -p olc-dmx --example olc_bench -- --max-universes 512
 ```
 
 ## Outils d'accompagnement
@@ -158,7 +161,7 @@ Open Lighting Console installe plusieurs utilitaires complémentaires et modèle
 - **`olcd`** (Démon OLC) : Version minimale sans interface graphique exécutant `CoreEngine` avec des rampes de test DMX et un serveur OSC (**utilisée uniquement pour les tests actuellement**).
 - **`olc-monitor`** (Moniteur OLC) : Tableau de bord temps réel en mode console (TUI) basé sur `textual` et `zmq` pour suivre en direct les canaux DMX et les statistiques de fréquence d'une instance `olc` ou `olcd`.
 - **`sacn-monitor`** (Moniteur sACN) : Utilitaire graphique GTK4 / Adwaita permettant de surveiller passivement les flux réseau sACN (émetteurs actifs, priorités et grille d'intensité des 512 canaux).
-- **`olc-bench`** (Banc de test OLC) : Outil de stress-test et de benchmark matériel simulant un nombre croissant d'univers DMX afin de déterminer la limite stable à 44 Hz.
+- **`olc-bench`** (Banc de test OLC) : Outil de stress-test et de benchmark matériel simulant un nombre croissant d'univers DMX afin de déterminer la limite stable à 44 Hz (un équivalent natif Rust pour `olc-dmx` est aussi disponible via `cargo run --release -p olc-dmx --example olc_bench`).
 - **Templates TouchOSC** : Layouts téléphone et tablette prêts à l'emploi (`OpenLightingConsole_Phone.tosc`, `OpenLightingConsole_Tablet.tosc`) dans `data/templates/touchosc/`, régénérables via `tools/generate_touchosc_templates.py`.
 
 ## Développement & Tests
