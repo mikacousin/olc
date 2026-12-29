@@ -1,0 +1,14 @@
+[package]
+name = "olc-dmx"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+thiserror = "2.0.21"
+uuid = { version = "1.29.3", features = ["v4"] }

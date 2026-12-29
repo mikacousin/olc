@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/olc-i18n",
+    "crates/olc-dmx",
     "crates/viz-core",
     "crates/viz-gdtf",
     "crates/viz-source",

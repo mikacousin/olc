@@ -2495,6 +2495,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "olc-dmx"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
 name = "olc-i18n"
 version = "0.1.0"
 dependencies = [

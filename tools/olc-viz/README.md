@@ -15,7 +15,12 @@
 
 ## Usage
 
+The Cargo workspace lives at the repository root (`Cargo.toml`, `crates/`), so run all `cargo` commands from the repository root:
+
 ```sh
+# Build the whole workspace (olc-viz + olc-dmx)
+cargo build
+
 # Fast dev build (default: opt-level = 0, dependencies at -O2)
 cargo run -p viz-app -- --demo
 
@@ -31,7 +36,9 @@ cargo run -p viz-app -- --endpoint tcp://127.0.0.1:5555
 # Headless diagnostic: print received DMX levels and patch
 cargo run -p viz-source --example dump -- tcp://127.0.0.1:5555 5
 
-# Run the full Rust test suite (including golden protocol contract tests)
+# Run formatting, Clippy, and the full Rust test suite (including golden protocol contract tests)
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 

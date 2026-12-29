@@ -128,6 +128,27 @@ Pour exécuter le logiciel :
 olc
 ```
 
+#### Compilation directe des crates Rust (Cargo)
+
+Le workspace Rust (`Cargo.toml` et `crates/` à la racine du dépôt) peut également être compilé et lancé directement via Cargo :
+
+```bash
+# Compiler tous les crates du workspace (olc-dmx, olc-viz, ...)
+cargo build
+
+# Compiler un crate spécifique
+cargo build -p viz-app
+cargo build -p olc-dmx
+
+# Lancer olc-viz directement (mode démo ou connecté à OLC)
+cargo run -p viz-app -- --demo
+cargo run -p viz-app
+
+# Compilations optimisées
+cargo build --profile dev-opt -p viz-app
+cargo build --release -p viz-app
+```
+
 ## Outils d'accompagnement
 
 Open Lighting Console installe plusieurs utilitaires complémentaires et modèles de contrôle à distance en même temps que l'application principale :
@@ -153,4 +174,9 @@ pytest -m "not gui"
 
 # Lancer la suite complète des tests GUI GTK3 (sous Xvfb)
 xvfb-run -a pytest --run-gui -m gui
+
+# Vérification du formatage, Clippy et tests du workspace Rust
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test
 ```

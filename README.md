@@ -128,6 +128,27 @@ Run the software:
 olc
 ```
 
+#### Building Rust crates directly (Cargo)
+
+The Rust workspace (`Cargo.toml` and `crates/` at the repository root) can also be built and run directly with Cargo:
+
+```bash
+# Build all workspace crates (olc-dmx, olc-viz, ...)
+cargo build
+
+# Build a specific crate
+cargo build -p viz-app
+cargo build -p olc-dmx
+
+# Run olc-viz directly (demo mode or connected to OLC)
+cargo run -p viz-app -- --demo
+cargo run -p viz-app
+
+# Optimized builds
+cargo build --profile dev-opt -p viz-app
+cargo build --release -p viz-app
+```
+
 ## Companion Tools
 
 Open Lighting Console installs helper utilities and remote-control templates alongside the main application:
@@ -153,4 +174,9 @@ pytest -m "not gui"
 
 # Run full GTK3 GUI behavioral test suite (under Xvfb)
 xvfb-run -a pytest --run-gui -m gui
+
+# Rust workspace formatting, Clippy, and tests
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test
 ```
