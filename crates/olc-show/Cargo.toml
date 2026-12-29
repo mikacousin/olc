@@ -1,0 +1,17 @@
+[package]
+name = "olc-show"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+olc-devices.workspace = true
+serde = { workspace = true, features = ["derive"] }
+thiserror = "2.0.21"
+
+[dev-dependencies]
+serde_json = "1.0.154"
