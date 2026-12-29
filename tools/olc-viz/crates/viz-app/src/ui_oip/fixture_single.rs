@@ -869,19 +869,15 @@ impl VizApp {
                             ("builtin:cross", "Cross"),
                             ("builtin:spiral", "Spiral"),
                         ];
+                        let fallback_lbl = if f.static_gobo.is_empty() {
+                            "Open"
+                        } else {
+                            f.static_gobo.as_str()
+                        };
                         let cur_lbl = GOBOS
                             .iter()
                             .find(|(id, _)| *id == f.static_gobo)
-                            .map_or_else(
-                                || {
-                                    if f.static_gobo.is_empty() {
-                                        "Open"
-                                    } else {
-                                        f.static_gobo.as_str()
-                                    }
-                                },
-                                |(_, l)| *l,
-                            );
+                            .map_or(fallback_lbl, |(_, l)| *l);
                         let mut next_gobo: Option<String> = None;
                         ui.horizontal(|ui| {
                             ui.label(crate::tr("Gobo:"));
