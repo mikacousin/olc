@@ -2498,8 +2498,11 @@ dependencies = [
 name = "olc-dmx"
 version = "0.1.0"
 dependencies = [
+ "parking_lot",
  "serde",
+ "socket2",
  "thiserror 2.0.21",
+ "tokio",
  "uuid",
 ]
 

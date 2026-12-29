@@ -9,6 +9,9 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+parking_lot = "0.12.5"
 serde = { workspace = true, features = ["derive"] }
+socket2 = "0.6.5"
 thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["macros", "net", "rt", "sync", "time"] }
 uuid = { version = "1.29.3", features = ["v4"] }

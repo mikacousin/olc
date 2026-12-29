@@ -1,10 +1,12 @@
-//! ANSI E1.31 (sACN) protocol encoding/decoding and priority/HTP/LTP merging.
+//! ANSI E1.31 (sACN) protocol encoding/decoding, merging, and UDP transport.
 
 pub mod merge;
 pub mod protocol;
+pub mod transport;
 
 pub use merge::{SOURCE_TIMEOUT, SacnMerger};
 pub use protocol::{
     DISCOVERY_UNIVERSE, PREAMBLE, SACN_PORT, SacnDataPacket, SacnDecodeError, SacnDiscoveryPacket,
     SacnSyncPacket, multicast_ipv4,
 };
+pub use transport::{SacnReceiver, SacnSender};
