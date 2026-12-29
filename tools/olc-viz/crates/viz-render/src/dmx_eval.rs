@@ -847,7 +847,7 @@ fn evaluate_one(
         }
     }
 
-    // 2. Couleur (RGB / White / Amber / CMY)
+    // 2. Color (RGB / White / Amber / CMY)
     let r = read_channel_norm(by_type(f, "red"), get_universe).map(|(v, _)| v);
     let g = read_channel_norm(by_type(f, "green"), get_universe).map(|(v, _)| v);
     let b = read_channel_norm(by_type(f, "blue"), get_universe).map(|(v, _)| v);
@@ -904,7 +904,7 @@ fn evaluate_one(
         }
     }
 
-    // 3. Pan / Tilt et direction
+    // 3. Pan / Tilt and direction
     let pos = [f.position.x, f.position.y, f.position.z];
     let focus = [f.focus_point.x, f.focus_point.y, f.focus_point.z];
 
@@ -1013,7 +1013,7 @@ fn evaluate_one(
         };
     }
 
-    // 6. Flou optique (Frost + Focus defocus) -> niveau mipmap [0.0..4.0]
+    // 6. Optical blur (Frost + Focus defocus) -> mipmap level [0.0..4.0]
     let frost_blur =
         read_channel_norm(by_type(f, "frost"), get_universe).map_or(0.0, |(n, _)| n * 3.5);
     let focus_blur = read_channel_norm(by_type(f, "focus"), get_universe)

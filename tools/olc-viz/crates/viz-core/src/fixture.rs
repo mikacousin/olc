@@ -621,7 +621,7 @@ impl Fixture {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TiltConvention {
-    /// Plongée from horizontal: 0° = horizontal, +45° = 45° down, +90° = straight down, <0° = up.
+    /// Tilt from horizontal: 0° = horizontal, +45° = 45° down, +90° = straight down, <0° = up.
     #[default]
     FromHorizontal,
     /// Inclination from vertical (nadir / inclinometer): 0° = straight down, 45° = 45°, 90° = horizontal.
@@ -631,8 +631,8 @@ pub enum TiltConvention {
 impl TiltConvention {
     pub fn short_label(self) -> &'static str {
         match self {
-            Self::FromHorizontal => "Plongée (0°→90°↓)",
-            Self::FromVertical => "Verticale (0°↓→90°)",
+            Self::FromHorizontal => "Horizontal (0°→90°↓)",
+            Self::FromVertical => "Vertical (0°↓→90°)",
         }
     }
 
@@ -654,7 +654,7 @@ impl TiltConvention {
 /// Physical rigging aim angles computed from a fixture's position and focus point.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RiggingAngles {
-    /// Plongée angle from horizontal in degrees (`+90°` = straight down, `0°` = horizontal, `<0°` = up).
+    /// Tilt angle from horizontal in degrees (`+90°` = straight down, `0°` = horizontal, `<0°` = up).
     pub tilt_from_horizontal_deg: f32,
     /// Inclination angle from vertical/nadir in degrees (`0°` = straight down, `90°` = horizontal).
     pub tilt_from_vertical_deg: f32,

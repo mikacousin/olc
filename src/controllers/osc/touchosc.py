@@ -973,7 +973,7 @@ def build_tablet_template() -> TOSCNode:
 
     # Individual RGB Faders
     t_color.add_child(
-        create_label("lbl_rgbw", 510, 15, 200, 25, "CANAUX COULEUR", size=15)
+        create_label("lbl_rgbw", 510, 15, 200, 25, "COLOR CHANNELS", size=15)
     )
     t_color.add_child(create_label("lbl_r", 510, 60, 40, 25, "R", size=16))
     t_color.add_child(

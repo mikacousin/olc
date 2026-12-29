@@ -1481,7 +1481,8 @@ pub fn reconstruct_3d_fixtures(
 ) -> Vec<DetectedFixtureGroup> {
     let (side_cands, front_cands) = collect_section_candidates(patch, rt);
     let (side_pipes, front_pipes, front_bars) = collect_section_pipe_heights(patch, rt);
-    reconstruct_3d_with_sections(
+    let user_mappings = UserCatalogMappings::load_default();
+    reconstruct_3d_with_sections_with_mappings(
         top_candidates,
         &side_cands,
         &front_cands,
@@ -1492,9 +1493,11 @@ pub fn reconstruct_3d_fixtures(
         &patch.catalog,
         tol_m,
         default_z,
+        &user_mappings,
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn reconstruct_3d_with_sections(
     top_candidates: Vec<TopCandidate>,
@@ -1508,7 +1511,35 @@ fn reconstruct_3d_with_sections(
     tol_m: f32,
     default_z: f32,
 ) -> Vec<DetectedFixtureGroup> {
-    let user_mappings = UserCatalogMappings::load_default();
+    reconstruct_3d_with_sections_with_mappings(
+        top_candidates,
+        side_cands,
+        front_cands,
+        side_pipe_yz,
+        front_pipe_xz,
+        front_bars,
+        pipes,
+        catalog,
+        tol_m,
+        default_z,
+        &UserCatalogMappings::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reconstruct_3d_with_sections_with_mappings(
+    top_candidates: Vec<TopCandidate>,
+    side_cands: &[SectionCandidate],
+    front_cands: &[SectionCandidate],
+    side_pipe_yz: &[(f32, f32)],
+    front_pipe_xz: &[(f32, f32)],
+    front_bars: &[(f32, f32, f32)],
+    pipes: &[LightingPipe],
+    catalog: &[CatalogEntry],
+    tol_m: f32,
+    default_z: f32,
+    user_mappings: &UserCatalogMappings,
+) -> Vec<DetectedFixtureGroup> {
     let mut flat_items: Vec<(TopCandidate, DetectedFixture3D)> =
         Vec::with_capacity(top_candidates.len());
 
@@ -1749,7 +1780,7 @@ fn reconstruct_3d_with_sections(
                     shape: Some(&shape),
                     size_rank: Some(rank),
                 },
-                Some(&user_mappings),
+                Some(user_mappings),
                 catalog,
             );
             let display_name = if size_split && !first_top.display_name.contains(" cm)") {

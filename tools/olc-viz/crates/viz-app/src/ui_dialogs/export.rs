@@ -307,7 +307,9 @@ impl VizApp {
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut self.plan_settings.show_angles, crate::tr("Show"));
                             egui::ComboBox::from_id_salt("export_tilt_conv")
-                                .selected_text(self.plan_settings.tilt_convention.short_label())
+                                .selected_text(crate::tr(
+                                    self.plan_settings.tilt_convention.short_label(),
+                                ))
                                 .width(140.0)
                                 .show_ui(ui, |ui| {
                                     for c in [
@@ -317,7 +319,7 @@ impl VizApp {
                                         ui.selectable_value(
                                             &mut self.plan_settings.tilt_convention,
                                             c,
-                                            c.short_label(),
+                                            crate::tr(c.short_label()),
                                         );
                                     }
                                 });

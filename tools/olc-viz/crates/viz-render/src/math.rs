@@ -308,7 +308,7 @@ mod tests {
 
     #[test]
     fn pan_tilt_matches_olc_inverse_kinematics() {
-        // Pour target = (0, 4, 0) depuis pos = (0, 0, 4), pan=0, tilt=45° -> dir=(0, 0.707, -0.707)
+        // For target = (0, 4, 0) from pos = (0, 0, 4), pan=0, tilt=45° -> dir=(0, 0.707, -0.707)
         let dir = forward_pan_tilt(Orientation::default(), 0.0, 45.0);
         assert!((dir[0]).abs() < 1e-5);
         assert!((dir[1] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);

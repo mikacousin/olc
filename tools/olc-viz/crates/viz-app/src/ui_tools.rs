@@ -751,7 +751,7 @@ impl VizApp {
                     }
                     if ui
                         .button(format!("Downstage Center (0, {:-.2})", -hd))
-                        .on_hover_text(crate::tr("Stage front edge center (nez de scène)"))
+                        .on_hover_text(crate::tr("Stage front edge center"))
                         .clicked()
                     {
                         self.plan_state.setting_user_origin = false;

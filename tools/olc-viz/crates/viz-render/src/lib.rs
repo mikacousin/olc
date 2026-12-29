@@ -153,7 +153,7 @@ pub(crate) struct GpuResources {
     pub(crate) target_format: wgpu::TextureFormat,
 }
 
-/// Enregistre le format de swapchain d'eframe dans les ressources wgpu du callback.
+/// Register eframe's swapchain texture format in the callback's wgpu resources.
 pub fn init_wgpu(render_state: &egui_wgpu::RenderState) {
     render_state
         .renderer

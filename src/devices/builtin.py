@@ -723,7 +723,7 @@ def create_fog_machine_definition() -> FixtureDefinition:
         model="Fog Machine",
         fixture_type=FixtureType.GENERIC,
         dmx_modes=[mode_1ch, mode_2ch],
-        notes="DMX Smoke / Fog Machine (Machine à fumée)",
+        notes="DMX Smoke / Fog Machine",
         is_builtin=True,
         default_beam_angle=0.0,
         default_beam_ratio=1.0,
@@ -731,7 +731,7 @@ def create_fog_machine_definition() -> FixtureDefinition:
 
 
 def create_hazer_definition() -> FixtureDefinition:
-    """Create a built-in DMX Hazer (Machine à brouillard) fixture definition."""
+    """Create a built-in DMX Hazer fixture definition."""
     mode_2ch = DmxModeDefinition(
         name="2-ch (Haze+Fan)",
         channel_defs=[
@@ -757,7 +757,7 @@ def create_hazer_definition() -> FixtureDefinition:
         model="Hazer",
         fixture_type=FixtureType.GENERIC,
         dmx_modes=[mode_2ch],
-        notes="DMX Tour Hazer (Machine à brouillard)",
+        notes="DMX Tour Hazer",
         is_builtin=True,
         default_beam_angle=0.0,
         default_beam_ratio=1.0,

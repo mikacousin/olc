@@ -306,7 +306,7 @@ class Dmx:
         unique_curves = np.unique(self.patch.map_dst_curves)
         for curve_numb in unique_curves:
             if curve_numb != 0:
-                curve = self.lightshow.curves.get_curve(curve_numb)
+                curve = self.lightshow.curves.get_curve(int(curve_numb))
                 if curve:
                     curve_mask = self.patch.map_dst_curves == curve_numb
                     try:

@@ -311,7 +311,7 @@ def test_limit_curve_point_and_spin_sync(app_gui: Application) -> None:
     curve = app_gui.core.lightshow.curves.get_curve(limit_nb)
     assert isinstance(curve, LimitCurve)
 
-    # 3. Check width consistency (ZÉRO décalage)
+    # 3. Check width consistency (zero offset)
     limit_hbox_children = edition.hbox.get_children()
     assert len(limit_hbox_children) == 1, "hbox must contain only fixed for LimitCurve"
     assert limit_hbox_children[0] is edition.fixed

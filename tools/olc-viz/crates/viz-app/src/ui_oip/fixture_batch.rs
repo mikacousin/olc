@@ -837,16 +837,16 @@ impl VizApp {
                     let prev_conv = self.plan_settings.tilt_convention;
                     ui.horizontal(|ui| {
                         let hdr = if conv_count == selected_list.len() {
-                            "Aim / Perche".to_string()
+                            crate::tr("Aim / Rigging").to_string()
                         } else {
-                            format!("Aim / Perche ({conv_count})")
+                            format!("{} ({conv_count})", crate::tr("Aim / Rigging"))
                         };
                         ui.strong(hdr);
                         egui::ComboBox::from_id_salt("batch_tilt_conv")
-                            .selected_text(match self.plan_settings.tilt_convention {
-                                TiltConvention::FromHorizontal => "Plongée",
-                                TiltConvention::FromVertical => "Verticale",
-                            })
+                            .selected_text(crate::tr(match self.plan_settings.tilt_convention {
+                                TiltConvention::FromHorizontal => "Horizontal",
+                                TiltConvention::FromVertical => "Vertical",
+                            }))
                             .width(78.0)
                             .show_ui(ui, |ui| {
                                 for c in [
@@ -856,7 +856,7 @@ impl VizApp {
                                     ui.selectable_value(
                                         &mut self.plan_settings.tilt_convention,
                                         c,
-                                        c.short_label(),
+                                        crate::tr(c.short_label()),
                                     );
                                 }
                             });

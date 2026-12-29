@@ -244,8 +244,8 @@ fn push_cylinder_z(
     }
 }
 
-/// Matrice qui aligne l'axe `-Z` local sur `dir`, en préservant le roulis / retournement
-/// (ex. projecteur posé au sol avec `ry=180°`) issu de `orient`.
+/// Matrix that aligns the local `-Z` axis with `dir`, preserving roll / flip
+/// (e.g., floor-mounted fixture with `ry=180°`) from `orient`.
 fn aim_matrix_oriented(pos: [f32; 3], dir: [f32; 3], orient: Orientation) -> Mat4 {
     let f = normalize3(dir);
     let back = [-f[0], -f[1], -f[2]];
@@ -434,7 +434,7 @@ pub fn build_fixture_instances(
     (procedural_indices, batches)
 }
 
-/// Construit les triangles de tous les projecteurs pour la frame courante.
+/// Build the triangles for all fixtures in the current frame.
 pub fn build_fixtures_mesh(
     fixtures: &[ResolvedFixture],
     selected_channel: Option<u32>,

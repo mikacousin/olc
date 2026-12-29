@@ -1013,7 +1013,7 @@ mod tests {
         patch.fixtures.truncate(1);
         patch.fixtures[0].fixture_type = FixtureType::Dimmer;
         patch.fixtures[0].position = Vec3::new(0.0, -3.0, 6.0);
-        // dx=0, dy=3, dz=-6 -> plongée ≈ 63°, verticale ≈ 27°
+        // dx=0, dy=3, dz=-6 -> horizontal tilt ≈ 63°, vertical inclination ≈ 27°
         patch.fixtures[0].focus_point = Vec3::new(0.0, 0.0, 0.0);
 
         let opts_h = ExportOptions {

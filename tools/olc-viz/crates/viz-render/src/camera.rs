@@ -9,7 +9,7 @@ use crate::math::{
 pub struct OrbitCamera {
     pub target: [f32; 3],
     pub distance: f32,
-    /// Azimut en radians (0 = regarde vers +Y depuis -Y).
+    /// Azimuth in radians (0 = looking toward +Y from -Y).
     pub yaw: f32,
     /// Elevation in radians above the horizontal plane.
     pub pitch: f32,
@@ -111,7 +111,7 @@ impl OrbitCamera {
         mat4_mul(proj, view)
     }
 
-    /// Rayon monde `(origine, direction)` passant par un pixel dans `rect`.
+    /// World ray `(origin, direction)` passing through a pixel inside `rect`.
     pub fn screen_ray(&self, pos: egui::Pos2, rect: egui::Rect) -> Option<([f32; 3], [f32; 3])> {
         let aspect = (rect.width() / rect.height().max(1.0)).max(0.1);
         let inv = mat4_invert(self.view_proj(aspect))?;
@@ -137,7 +137,7 @@ impl OrbitCamera {
     }
 }
 
-/// Intersection d'un rayon monde `(origin, dir)` avec le plan horizontal `z = plane_z`.
+/// Intersection of a world ray `(origin, dir)` with the horizontal plane `z = plane_z`.
 pub fn ray_plane_z(origin: [f32; 3], dir: [f32; 3], plane_z: f32) -> Option<[f32; 3]> {
     if dir[2].abs() < 1e-5 {
         return None;
@@ -158,7 +158,7 @@ mod tests {
         let cam = OrbitCamera::iso();
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
         let (orig, dir) = cam.screen_ray(rect.center(), rect).expect("ray");
-        // Le rayon du centre doit pointer dans la direction de cam.target - cam.eye()
+        // The center ray must point in the direction of cam.target - cam.eye()
         let expected = normalize3(sub3(cam.target, cam.eye()));
         assert!((dir[0] - expected[0]).abs() < 1e-4);
         assert!((dir[1] - expected[1]).abs() < 1e-4);
