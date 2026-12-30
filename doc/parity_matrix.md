@@ -16,11 +16,11 @@ This living document tracks feature-by-feature parity between the legacy Python/
 | Domain | ✅ Complete | 🟡 Partial | ❌ Missing | ➖ Dropped |
 | :--- | :---: | :---: | :---: | :---: |
 | 1. DMX Engine & Network | 8 | 1 | 0 | 1 |
-| 2. Devices, Fixtures, Colorimetry & Gobos | 5 | 1 | 1 | 0 |
+| 2. Devices, Fixtures, Colorimetry & Gobos | 6 | 0 | 1 | 0 |
 | 3. Show Model & File I/O | 7 | 1 | 1 | 0 |
 | 4. Core Engine, Playback & CLI | 8 | 1 | 4 | 0 |
 | 5. Controllers & Daemon | 4 | 1 | 4 | 0 |
-| 6. Unified GUI (`olc-ui` / `viz-app`) | 10 | 8 | 6 | 0 |
+| 6. Unified GUI (`olc-ui` / `viz-app`) | 13 | 8 | 3 | 0 |
 
 ---
 
@@ -50,7 +50,7 @@ This living document tracks feature-by-feature parity between the legacy Python/
 | Multipatch (`PatchPart`) & proportional/curve scaling | ✅ | `src/devices/device.py` | `crates/olc-devices/src/device.rs` | Complete |
 | Colorimetry (sRGB, HSV, CIE XYZ/xyY, CCT, emitter mixer) | ✅ | `src/devices/color_pick/` | `crates/olc-devices/src/color.rs` | Additive & subtractive helpers ready |
 | Gobo asset registry | ✅ | `src/devices/gobo.py` | `crates/olc-devices/src/gobo.rs` | Built-in + custom gobos |
-| Lee / Rosco gel swatchbooks & Delta E matching | 🟡 | `src/devices/color_pick/` | `crates/viz-core/src/gels.rs` | Present in `viz-core`; needs exposure in `olc-ui` Color Picker |
+| Lee / Rosco gel swatchbooks & Delta E matching | ✅ | `src/devices/color_pick/` | `crates/viz-core/src/gels.rs`, `crates/olc-ui/src/views/color_picker.rs` | Exposed in `olc-ui` Color Picker with manufacturer filter & search |
 | GDTF Share online download & update client | ❌ | `src/devices/gdtf_share.py` | `crates/olc-devices/` | Online GDTF Share API client not yet ported |
 
 ---
@@ -128,9 +128,9 @@ This living document tracks feature-by-feature parity between the legacy Python/
 | Effects Editor view | 🟡 | `src/gtk3/effects.py` | `crates/olc-ui/src/views/effects.rs` | Animated oscilloscope + phase meters done; missing step-based chaser editor & live `CoreApp` playback |
 | 2D / 3D Visualizer integration | 🟡 | `tools/olc-viz` | `crates/olc-ui/src/views/viz.rs`, `crates/viz-app/` | Basic 3D `wgpu` + 2D plot integrated; full CAD tools, DXF/DWG/PDF export still live in `viz-app` |
 | TouchOSC / MIDI / OSC setup UI | 🟡 | `src/gtk3/osc.py`, `midi.py` | `crates/olc-ui/` | Controllers exist in `olc-controllers`; UI configuration tab pending |
-| Palettes & Presets view (`IP`/`FP`/`CP`/`BP`/`PR`) | ❌ | `src/gtk3/palette.py` | `crates/olc-ui/src/views/` | Pending |
-| Groups view (`#1..N`, Direct Select, Reverse, Sort) | ❌ | `src/gtk3/group.py` | `crates/olc-ui/src/views/` | Pending |
-| Device Inspector (IFCB encoders, 2D Pan/Tilt pad, Gobos) | ❌ | `src/gtk3/device_inspector.py` | `crates/olc-ui/src/views/` | Pending |
+| Palettes & Presets view (`IP`/`FP`/`CP`/`BP`/`PR`) | ✅ | `src/gtk3/palette.py` | `crates/olc-ui/src/views/palettes.rs` | Direct Select, `S`/`T`/`U` modes, `Lock`, Record & Recall |
+| Groups view (`#1..N`, Direct Select, Reverse, Sort) | ✅ | `src/gtk3/group.py` | `crates/olc-ui/src/views/groups.rs` | Direct Select, Record, Select/Add, Reverse, Sort, Delete |
+| Device Inspector (IFCB encoders, 2D Pan/Tilt pad, Gobos) | ✅ | `src/gtk3/device_inspector.py` | `crates/olc-ui/src/views/device_inspector.rs` | Vector 2D Pan/Tilt pad, `Home`/`Locate`, Beam & Gobo wheel |
 | Virtual Console (custom button/fader grid) | ❌ | `src/gtk3/virtual_console/` | `crates/olc-ui/src/views/` | Pending |
 | DMX Output Settings UI (sACN/Art-Net per universe) | ✅ | `src/gtk3/dmx_outputs.py` | `crates/olc-ui/src/views/dmx_outputs.rs` | Per-universe sACN/Art-Net config + Start/Stop live TX |
 | Undo History panel | ❌ | `src/gtk3/history.py` | `crates/olc-ui/src/views/` | `HistoryManager` exists; dedicated UI list pending |

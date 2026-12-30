@@ -19,10 +19,13 @@ use crate::views::ConsoleViewState;
 use crate::views::color_picker::show_color_picker;
 use crate::views::cuelist::show_cuelist;
 use crate::views::curves::show_curves_editor;
+use crate::views::device_inspector::show_device_inspector;
 use crate::views::dmx_outputs::show_dmx_outputs;
 use crate::views::effects::show_effects_editor;
 use crate::views::faders::show_faders;
+use crate::views::groups::show_groups;
 use crate::views::live_channels::show_live_channels;
+use crate::views::palettes::show_palettes;
 use crate::views::patch::show_patch;
 use crate::views::viz::{build_viz_patch_and_frames, show_viz_2d, show_viz_3d};
 use crate::workspace::{PaneKind, SnapshotScope, SplitAxis, SplitNode, WorkspaceManager};
@@ -934,6 +937,9 @@ fn render_pane_body(
             &mut views.cue_record_label,
         ),
         PaneKind::Patch => show_patch(ui, core, &mut views.patch_form),
+        PaneKind::Palettes => show_palettes(ui, core, &mut views.palettes),
+        PaneKind::Groups => show_groups(ui, core, &mut views.groups),
+        PaneKind::DeviceInspector => show_device_inspector(ui, core),
         PaneKind::Faders => show_faders(ui, core),
         PaneKind::Curves => show_curves_editor(ui, core, &mut views.curves),
         PaneKind::Effects => show_effects_editor(ui, core, &mut views.effects, dt),

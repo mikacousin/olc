@@ -3,10 +3,13 @@
 pub mod color_picker;
 pub mod cuelist;
 pub mod curves;
+pub mod device_inspector;
 pub mod dmx_outputs;
 pub mod effects;
 pub mod faders;
+pub mod groups;
 pub mod live_channels;
+pub mod palettes;
 pub mod patch;
 pub mod viz;
 
@@ -14,6 +17,8 @@ pub mod viz;
 pub struct ConsoleViewState {
     pub live_filter: live_channels::LiveFilter,
     pub patch_form: patch::PatchFormState,
+    pub palettes: palettes::PalettesViewState,
+    pub groups: groups::GroupsViewState,
     pub color_picker: color_picker::ColorPickerState,
     pub curves: curves::CurvesEditorState,
     pub effects: effects::EffectsEditorState,
@@ -28,6 +33,8 @@ impl Default for ConsoleViewState {
         Self {
             live_filter: live_channels::LiveFilter::default(),
             patch_form: patch::PatchFormState::default(),
+            palettes: palettes::PalettesViewState::default(),
+            groups: groups::GroupsViewState::default(),
             color_picker: color_picker::ColorPickerState::default(),
             curves: curves::CurvesEditorState::default(),
             effects: effects::EffectsEditorState::default(),

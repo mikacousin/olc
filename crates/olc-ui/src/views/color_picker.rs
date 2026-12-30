@@ -3,14 +3,17 @@
 use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Stroke, Vec2};
 use olc_core::CoreApp;
 use olc_devices::{Hsv, Srgb, cct_to_srgb};
+use viz_core::gels::{GEL_MANUFACTURERS, filter_gels};
 
 use crate::theme::DARK;
 
 /// Transient state for the Color Picker view.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ColorPickerState {
     pub hsv: Hsv,
     pub cct_kelvin: f32,
+    pub gel_manufacturer: String,
+    pub gel_query: String,
 }
 
 impl Default for ColorPickerState {
@@ -22,6 +25,8 @@ impl Default for ColorPickerState {
                 v: 1.0,
             },
             cct_kelvin: 3200.0,
+            gel_manufacturer: "All".into(),
+            gel_query: String::new(),
         }
     }
 }
@@ -255,6 +260,70 @@ pub fn show_color_picker(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Colo
                 .color(DARK.text_muted),
             );
         });
+    });
+
+    ui.separator();
+    ui.strong("Gel Swatchbooks (Lee / Rosco / GAM / Apollo)");
+    ui.horizontal_wrapped(|ui| {
+        for mfg in std::iter::once("All").chain(GEL_MANUFACTURERS.iter().copied()) {
+            let active = state.gel_manufacturer == mfg;
+            let btn = egui::Button::new(RichText::new(mfg).small()).fill(if active {
+                DARK.accent_fill
+            } else {
+                DARK.bg_control
+            });
+            if ui.add(btn).clicked() {
+                state.gel_manufacturer = mfg.to_string();
+            }
+        }
+        ui.add(
+            egui::TextEdit::singleline(&mut state.gel_query)
+                .hint_text("Filter code or name (e.g. L201, R02, Congo)")
+                .desired_width(180.0),
+        );
+    });
+
+    let gels = filter_gels(&state.gel_query, &state.gel_manufacturer);
+    ui.horizontal_wrapped(|ui| {
+        for gel in gels.into_iter().take(48) {
+            let chip_color = Color32::from_rgb(gel.rgb[0], gel.rgb[1], gel.rgb[2]);
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(108.0, 26.0), Sense::click());
+            if resp.clicked() {
+                state.hsv = Hsv::from_srgb(Srgb::from_u8(gel.rgb[0], gel.rgb[1], gel.rgb[2]));
+                changed = true;
+            }
+            let painter = ui.painter();
+            painter.rect(
+                rect,
+                CornerRadius::same(4),
+                DARK.bg_card,
+                Stroke::new(
+                    1.0,
+                    if resp.hovered() {
+                        DARK.accent
+                    } else {
+                        DARK.border_subtle
+                    },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            let swatch = egui::Rect::from_min_size(
+                egui::pos2(rect.left() + 4.0, rect.top() + 4.0),
+                Vec2::new(14.0, 18.0),
+            );
+            painter.rect_filled(swatch, 2.0, chip_color);
+            painter.text(
+                egui::pos2(rect.left() + 23.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                format!("{} {}", gel.code, gel.name),
+                egui::FontId::proportional(10.5),
+                DARK.text_primary,
+            );
+            resp.on_hover_text(format!(
+                "{} — {} ({})",
+                gel.manufacturer, gel.name, gel.code
+            ));
+        }
     });
 
     if changed {
