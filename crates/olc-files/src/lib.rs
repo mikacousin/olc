@@ -11,7 +11,7 @@ pub mod mvr;
 pub mod olc;
 pub mod zip_reader;
 
-pub use ascii::{parse_ascii, parse_ascii_level, write_ascii};
+pub use ascii::{decode_ascii_bytes, parse_ascii, parse_ascii_level, write_ascii};
 pub use eos_wire::{EosValue, decode_showdat, encode_showdat};
 pub use error::FileError;
 pub use esf3d::{Esf3dArchive, parse_esf3d_bytes, read_esf3d_file};

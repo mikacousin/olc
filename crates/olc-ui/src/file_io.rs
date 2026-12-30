@@ -3,8 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use olc_files::{
-    FileType, OlcDocument, detect_from_bytes, detect_from_path, import_mvr_into_show, parse_ascii,
-    parse_esf3d_bytes, parse_mvr_bytes, read_olc_bytes, write_ascii, write_olc_file,
+    FileType, OlcDocument, decode_ascii_bytes, detect_from_bytes, detect_from_path,
+    import_mvr_into_show, parse_ascii, parse_esf3d_bytes, parse_mvr_bytes, read_olc_bytes,
+    write_ascii, write_olc_file,
 };
 use olc_show::{Lightshow, PaletteCategory, Sequence};
 
@@ -60,7 +61,7 @@ pub fn load_show_from_path(path: &Path) -> Result<(Lightshow, FileType), String>
             .map(|doc| doc.show)
             .map_err(|err| format!("Invalid .olc file: {err}"))?,
         FileType::Ascii => {
-            let text = String::from_utf8_lossy(&bytes);
+            let text = decode_ascii_bytes(&bytes);
             parse_ascii(&text).map_err(|err| format!("Invalid USITT ASCII file: {err}"))?
         }
         FileType::Mvr => {

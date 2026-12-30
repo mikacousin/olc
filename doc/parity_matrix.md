@@ -17,7 +17,7 @@ This living document tracks feature-by-feature parity between the legacy Python/
 | :--- | :---: | :---: | :---: | :---: |
 | 1. DMX Engine & Network | 8 | 1 | 0 | 1 |
 | 2. Devices, Fixtures, Colorimetry & Gobos | 6 | 0 | 1 | 0 |
-| 3. Show Model & File I/O | 7 | 1 | 1 | 0 |
+| 3. Show Model & File I/O | 6 | 2 | 1 | 0 |
 | 4. Core Engine, Playback & CLI | 8 | 1 | 4 | 0 |
 | 5. Controllers & Daemon | 4 | 1 | 4 | 0 |
 | 6. Unified GUI (`olc-ui` / `viz-app`) | 13 | 8 | 3 | 0 |
@@ -62,7 +62,7 @@ This living document tracks feature-by-feature parity between the legacy Python/
 | `Lightshow` root model, `PatchManager`, `ParkManager`, `IndependentManager` | ✅ | `src/show/` | `crates/olc-show/src/` | Full serde roundtrip |
 | `Sequence`, `Cue`, `Step`, `CuePart`, `Group`, `Palette` (S/T/U), `Curve`, `Effect`, `FaderBank` | ✅ | `src/show/` | `crates/olc-show/src/` | Complete pure-Rust data model |
 | Native `.olc` (gzip + JSON) read & write | ✅ | `src/files/olc/` | `crates/olc-files/src/olc.rs` | Compatible with legacy `OlcWriter` |
-| USITT ASCII (`IDENT 3:0` + `$$UTEXT`) read & write | ✅ | `src/files/ascii/` | `crates/olc-files/src/ascii.rs` | Tested roundtrip |
+| USITT ASCII (`IDENT 3:0` + `$$UTEXT`) + ETC Eos `$$` extensions | 🟡 | `src/files/ascii/` | `crates/olc-files/src/ascii.rs` | CP1252/UTF-8, multipatch `<`, multi-seq cues, `$$Block`/`$$Assert`, `$$Param`, `$$IntPal`/`ColorPal`/etc., `Sub` flags, tested on `test/data/eos_show.asc`; remaining: `chaser_detect`, `gdtf_matcher` |
 | Internal GDTF XML parser (no external GDTF crate) | ✅ | `pygdtf` | `crates/olc-files/src/gdtf.rs` | `quick-xml` + `ZipArchive` |
 | MVR + embedded GDTF import | ✅ | `src/files/mvr/` | `crates/olc-files/src/mvr.rs` | `import_mvr_into_show` |
 | Selective Import dialog & Drag & Drop (`olc-ui`) | ✅ | `src/gtk3/dialogs/import_dialog.py` | `crates/olc-ui/src/file_io.rs` | Patch/Cues/Groups/Palettes/Curves/Effects |
