@@ -7,15 +7,16 @@ pub mod effects;
 pub mod faders;
 pub mod live_channels;
 pub mod patch;
+pub mod viz;
 
 /// Local UI state shared across console views (non-showfile transient controls).
-#[derive(Debug, Clone)]
 pub struct ConsoleViewState {
     pub live_filter: live_channels::LiveFilter,
     pub patch_form: patch::PatchFormState,
     pub color_picker: color_picker::ColorPickerState,
     pub curves: curves::CurvesEditorState,
     pub effects: effects::EffectsEditorState,
+    pub viz: viz::VizViewState,
     pub cue_record_time: f32,
     pub cue_record_label: String,
 }
@@ -28,6 +29,7 @@ impl Default for ConsoleViewState {
             color_picker: color_picker::ColorPickerState::default(),
             curves: curves::CurvesEditorState::default(),
             effects: effects::EffectsEditorState::default(),
+            viz: viz::VizViewState::default(),
             cue_record_time: 3.0,
             cue_record_label: String::new(),
         }

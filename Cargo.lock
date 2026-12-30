@@ -2595,6 +2595,9 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "viz-core",
+ "viz-render",
+ "viz-source",
 ]
 
 [[package]]

@@ -6,8 +6,9 @@ use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Sense, Stroke,
 use olc_core::{CoreApp, RunnerStatus};
 use olc_show::Lightshow;
 
-use crate::command_bar::CommandBarState;
+use crate::command_bar::{CommandBarState, CommandStatus};
 use crate::config::{AppMode, LaunchConfig};
+use crate::storage::{load_workspace_profile, save_workspace_profile, workspace_profile_path};
 use crate::theme::DARK;
 use crate::views::ConsoleViewState;
 use crate::views::color_picker::show_color_picker;
@@ -17,6 +18,7 @@ use crate::views::effects::show_effects_editor;
 use crate::views::faders::show_faders;
 use crate::views::live_channels::show_live_channels;
 use crate::views::patch::show_patch;
+use crate::views::viz::{show_viz_2d, show_viz_3d};
 use crate::workspace::{PaneKind, SnapshotScope, SplitAxis, SplitNode, WorkspaceManager};
 
 enum WorkspaceAction {
@@ -56,11 +58,19 @@ impl OlcApp {
     /// Construct [`OlcApp`] from `config` and an initial `show`.
     pub fn new(config: LaunchConfig, show: Lightshow) -> Self {
         let mode = config.mode;
+        let workspaces = workspace_profile_path(mode)
+            .and_then(|p| load_workspace_profile(&p))
+            .filter(|w| w.mode == mode)
+            .unwrap_or_else(|| WorkspaceManager::new(mode));
+
+        let mut views = ConsoleViewState::default();
+        views.viz.ensure_remote_connected(&config);
+
         Self {
             core: CoreApp::new(show),
-            workspaces: WorkspaceManager::new(mode),
+            workspaces,
             command_bar: CommandBarState::new(),
-            views: ConsoleViewState::default(),
+            views,
             config,
             last_frame: Instant::now(),
             next_snapshot_idx: 4,
@@ -179,6 +189,43 @@ impl OlcApp {
                         if ui.add(lock_btn).clicked() {
                             self.workspaces.toggle_lock();
                         }
+
+                        if !locked {
+                            if ui
+                                .button("+ Screen")
+                                .on_hover_text("Open a detachable secondary viewport")
+                                .clicked()
+                            {
+                                self.workspaces.add_secondary_viewport(PaneKind::Viz3D);
+                            }
+                            if ui
+                                .button("Save Profile")
+                                .on_hover_text("Save workspace layout to user config")
+                                .clicked()
+                            {
+                                if let Some(path) = workspace_profile_path(self.config.mode) {
+                                    match save_workspace_profile(&path, &self.workspaces) {
+                                        Ok(()) => {
+                                            self.command_bar.status = CommandStatus::Success(
+                                                format!("Saved profile to {}", path.display()),
+                                            );
+                                        }
+                                        Err(err) => {
+                                            self.command_bar.status = CommandStatus::Error(
+                                                format!("Failed to save profile: {err}"),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            if ui
+                                .button("Reset")
+                                .on_hover_text("Reset workspaces to built-in presets")
+                                .clicked()
+                            {
+                                self.workspaces = WorkspaceManager::new(self.config.mode);
+                            }
+                        }
                     });
                 });
             });
@@ -283,8 +330,10 @@ impl eframe::App for OlcApp {
         }
 
         self.show_central_workspace(ui, dt);
+        self.show_secondary_viewports(ui.ctx(), dt);
 
-        if self.views.effects.preview_running
+        if self.config.mode == AppMode::Visualizer
+            || self.views.effects.preview_running
             || self
                 .core
                 .runners
@@ -292,6 +341,105 @@ impl eframe::App for OlcApp {
                 .any(|r| r.status() == RunnerStatus::Running)
         {
             ui.ctx().request_repaint();
+        }
+    }
+}
+
+impl OlcApp {
+    fn show_secondary_viewports(&mut self, ctx: &egui::Context, dt: f32) {
+        let secondary_ids: Vec<(u8, String)> = self
+            .workspaces
+            .viewports
+            .iter()
+            .filter(|v| v.screen_id > 1)
+            .map(|v| (v.screen_id, v.title.clone()))
+            .collect();
+
+        let locked = self.workspaces.locked;
+        let mode = self.config.mode;
+        let mut to_close = Vec::new();
+        let mut pending: Option<WorkspaceAction> = None;
+
+        for (screen_id, title) in secondary_ids {
+            let vp_id = egui::ViewportId::from_hash_of(("olc_screen", screen_id));
+            let builder = egui::ViewportBuilder::default()
+                .with_title(title)
+                .with_inner_size([960.0, 640.0]);
+
+            ctx.show_viewport_immediate(vp_id, builder, |vp_ui, _class| {
+                if vp_ui.ctx().input(|i| i.viewport().close_requested()) {
+                    to_close.push(screen_id);
+                    return;
+                }
+                if mode == AppMode::Console {
+                    self.command_bar
+                        .handle_global_shortcuts(vp_ui.ctx(), &mut self.core);
+                }
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::new()
+                            .fill(DARK.bg_window)
+                            .inner_margin(Margin::same(6)),
+                    )
+                    .show(vp_ui, |ui| {
+                        if let Some(vp) = self
+                            .workspaces
+                            .viewports
+                            .iter_mut()
+                            .find(|v| v.screen_id == screen_id)
+                        {
+                            let mut render_ctx = WorkspaceRenderCtx {
+                                screen_id,
+                                locked,
+                                mode,
+                                dt,
+                                core: &mut self.core,
+                                command_bar: &self.command_bar,
+                                views: &mut self.views,
+                                config: &self.config,
+                                pending: &mut pending,
+                            };
+                            render_split_node(ui, &mut vp.root, &mut render_ctx);
+                        }
+                    });
+            });
+        }
+
+        for id in to_close {
+            self.workspaces.remove_secondary_viewport(id);
+        }
+
+        if let Some(action) = pending {
+            match action {
+                WorkspaceAction::ActivateTab { screen_id, pane_id } => {
+                    if let Some(vp) = self
+                        .workspaces
+                        .viewports
+                        .iter_mut()
+                        .find(|v| v.screen_id == screen_id)
+                    {
+                        vp.root.set_active_tab(pane_id);
+                    }
+                }
+                WorkspaceAction::AddTab {
+                    screen_id,
+                    pane_id,
+                    kind,
+                } => {
+                    self.workspaces.add_tab(screen_id, pane_id, kind);
+                }
+                WorkspaceAction::Split {
+                    screen_id,
+                    pane_id,
+                    axis,
+                    kind,
+                } => {
+                    self.workspaces.split_pane(screen_id, pane_id, axis, kind);
+                }
+                WorkspaceAction::Close { screen_id, pane_id } => {
+                    self.workspaces.close_pane(screen_id, pane_id);
+                }
+            }
         }
     }
 }
@@ -538,19 +686,7 @@ fn render_pane_body(
                 }
             }
         }
-        PaneKind::Viz3D | PaneKind::Viz2D => {
-            ui.heading(kind.label());
-            if let Some(ep) = &config.connect_endpoint {
-                ui.label(
-                    RichText::new(format!("Remote stream endpoint: {ep}"))
-                        .monospace()
-                        .color(DARK.accent),
-                );
-            }
-            ui.label(
-                RichText::new("2D/3D GPU viewport integration scheduled for Lot 4D.")
-                    .color(DARK.text_muted),
-            );
-        }
+        PaneKind::Viz3D => show_viz_3d(ui, core, &mut views.viz, config),
+        PaneKind::Viz2D => show_viz_2d(ui, core, &mut views.viz, config),
     }
 }

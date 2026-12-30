@@ -296,6 +296,35 @@ impl WorkspaceManager {
         self.locked = !self.locked;
     }
 
+    /// Open a secondary detached viewport for `kind` on the lowest unused screen ID (`2..=6`).
+    pub fn add_secondary_viewport(&mut self, kind: PaneKind) -> Option<u8> {
+        if !kind.available_in(self.mode) {
+            return None;
+        }
+        let next_id = (2u8..=6).find(|id| !self.viewports.iter().any(|v| v.screen_id == *id))?;
+        let pane = self.alloc_pane(kind);
+        self.viewports.push(ViewportLayout {
+            screen_id: next_id,
+            title: format!("Screen {next_id} - {}", kind.label()),
+            root: SplitNode::Tabs {
+                active: 0,
+                panes: vec![pane],
+            },
+            show_cli: false,
+        });
+        Some(next_id)
+    }
+
+    /// Close a secondary viewport (`screen_id >= 2`). Primary screen `1` is never removed.
+    pub fn remove_secondary_viewport(&mut self, screen_id: u8) -> bool {
+        if screen_id <= 1 {
+            return false;
+        }
+        let before = self.viewports.len();
+        self.viewports.retain(|v| v.screen_id != screen_id);
+        self.viewports.len() != before
+    }
+
     /// Return snapshots matching the active [`AppMode`].
     pub fn mode_snapshots(&self) -> Vec<&WorkspaceSnapshot> {
         self.snapshots
@@ -571,5 +600,16 @@ mod tests {
         let json = serde_json::to_string(&mgr).expect("serialize workspace");
         let back: WorkspaceManager = serde_json::from_str(&json).expect("deserialize workspace");
         assert_eq!(back, mgr);
+    }
+
+    #[test]
+    fn secondary_viewports_allocate_and_guard_primary_screen() {
+        let mut mgr = WorkspaceManager::new(AppMode::Console);
+        assert!(!mgr.remove_secondary_viewport(1));
+        let s2 = mgr.add_secondary_viewport(PaneKind::Viz3D);
+        assert_eq!(s2, Some(2));
+        assert_eq!(mgr.viewports.len(), 2);
+        assert!(mgr.remove_secondary_viewport(2));
+        assert_eq!(mgr.viewports.len(), 1);
     }
 }
