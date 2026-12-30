@@ -26,7 +26,7 @@
     </ul>
   </description>
   <releases>
-    <release version="0.13.0.beta" date="2026-12-22">
+    <release version="0.13.0-beta" date="2026-12-22">
       <description>
         <p>Major release introducing the decoupled 3D HDR visualizer and 2D CAD plot editor (olc-viz), multi-sequence playback, native Cue Parts, step-based effects, binary ETC Eos and MVR importers, subtractive CMY+CTO colorimetry, and a redesigned pro Virtual Console.</p>
         <ul>

@@ -1,0 +1,35 @@
+name = "olc"
+product-name = "Open Lighting Console"
+identifier = "com.github.mikacousin.olc"
+publisher = "Mika Cousin"
+license = "GPL-3.0-or-later"
+homepage = "https://mikacousin.github.io/olc/"
+description = "Cross-platform lighting control console and 2D/3D visualizer"
+out-dir = "./target/packager"
+formats = ["default"]
+before-packaging-command = "cargo build --release --locked -p olc-ui -p olc-daemon -p viz-app"
+
+icons = [
+    "data/icons/hicolor/256x256/apps/com.github.mikacousin.olc.png",
+    "data/icons/hicolor/48x48/apps/com.github.mikacousin.olc.png",
+    "data/icons/hicolor/32x32/apps/com.github.mikacousin.olc.png",
+]
+
+[[binaries]]
+path = "target/release/olc"
+main = true
+
+[[binaries]]
+path = "target/release/olcd"
+main = false
+
+[[binaries]]
+path = "target/release/olc-viz"
+main = false
+
+[deb]
+section = "sound"
+desktop-template = "data/com.github.mikacousin.olc.desktop.in"
+
+[appimage]
+categories = ["AudioVideo", "Audio", "Video"]

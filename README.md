@@ -50,14 +50,17 @@ Virtual Console:
 
 ## Installation
 
-### Packages
+### Packages & Native Installers
 
-> Recommended for end users
+> Recommended for end users (no compilation or developer tools required).
 
-Distribution | Package
------------- | -------
-Flatpak | [![Flathub](https://img.shields.io/flathub/v/com.github.mikacousin.olc)](https://flathub.org/apps/details/com.github.mikacousin.olc)
-Archlinux | [![AUR](https://img.shields.io/aur/version/olc-git)](https://aur.archlinux.org/packages/olc-git)
+Platform | Package / Installer
+-------- | -------------------
+Linux (Flatpak) | [![Flathub](https://img.shields.io/flathub/v/com.github.mikacousin.olc)](https://flathub.org/apps/details/com.github.mikacousin.olc)
+Linux (Archlinux) | [![AUR](https://img.shields.io/aur/version/olc-git)](https://aur.archlinux.org/packages/olc-git)
+Linux (`.AppImage`, `.deb`) | [GitHub Releases](https://github.com/mikacousin/olc/releases/latest)
+Windows (`.exe` installer) | [GitHub Releases](https://github.com/mikacousin/olc/releases/latest)
+macOS (`.dmg` bundle) | [GitHub Releases](https://github.com/mikacousin/olc/releases/latest)
 
 Any help creating packages for other distributions is welcome.
 
@@ -128,28 +131,33 @@ Run the software:
 olc
 ```
 
-#### Building Rust crates directly (Cargo)
+#### Building & Installing Rust Binaries (Cargo)
 
-The Rust workspace (`Cargo.toml` and `crates/` at the repository root) can also be built and run directly with Cargo:
+The Rust workspace (`Cargo.toml` and `crates/` at the repository root) includes the unified console/visualizer (`olc`), headless daemon (`olcd`), standalone visualizer (`olc-viz`), and DMX benchmark (`olc_bench`):
 
 ```bash
-# Build all workspace crates (olc-dmx, olc-viz, ...)
-cargo build
-
-# Build a specific crate
-cargo build -p viz-app
-cargo build -p olc-dmx
-
-# Run olc-viz directly (demo mode or connected to OLC)
+# Run directly from source
+cargo run -p olc-ui --bin olc
+cargo run -p olc-ui --bin olc -- --mode viz --connect tcp://127.0.0.1:5555
+cargo run -p olc-daemon --bin olcd
 cargo run -p viz-app -- --demo
-cargo run -p viz-app
-
-# Optimized builds
-cargo build --profile dev-opt -p viz-app
-cargo build --release -p viz-app
 
 # Run the Rust DMX engine benchmark
 cargo run --release -p olc-dmx --example olc_bench -- --max-universes 512
+
+# Install into ~/.cargo/bin (per-user, Windows / macOS / Linux)
+cargo install --path crates/olc-ui --locked
+cargo install --path crates/olc-daemon --locked
+cargo install --path crates/viz-app --locked
+
+# Install system-wide on Linux (/usr/local/bin)
+cargo build --release --locked -p olc-ui -p olc-daemon -p viz-app
+sudo install -Dm755 target/release/olc /usr/local/bin/olc
+sudo install -Dm755 target/release/olcd /usr/local/bin/olcd
+sudo install -Dm755 target/release/olc-viz /usr/local/bin/olc-viz
+
+# Optional: build native OS installers locally (requires cargo-packager)
+cargo packager --release
 ```
 
 ## Companion Tools
