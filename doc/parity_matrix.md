@@ -22,8 +22,8 @@ This living document tracks **strict, feature-complete parity** between the lega
 | 3. Show Data Model & File I/O | 2 | 6 | 0 | 0 |
 | 4. Core Engine, Playback & CLI | 10 | 4 | 0 | 0 |
 | 5. Controllers & Daemon | 9 | 1 | 0 | 0 |
-| 6. Unified GUI (`olc-ui` / `viz-app`) | 18 | 13 | 0 | 0 |
-| **Total** | **50** | **30** | **0** | **1** |
+| 6. Unified GUI (`olc-ui` / `viz-app`) | 19 | 12 | 0 | 0 |
+| **Total** | **51** | **29** | **0** | **1** |
 
 ---
 
@@ -135,7 +135,7 @@ This living document tracks **strict, feature-complete parity** between the lega
 | Groups view (`#1..N`) | 🟡 | `src/gtk3/group.py`, `widgets/group.py` (1,091L) | `crates/olc-ui/src/views/groups.rs` (147L) | Direct Select, Record, Select/Add, Reverse, Sort, Delete done; missing inline rename, channel list editor, drag-reorder |
 | Device Inspector | 🟡 | `src/gtk3/device_inspector.py` (1,883L) | `crates/olc-ui/src/views/device_inspector.rs` (250L) | Vector 2D Pan/Tilt pad, `Home`/`Locate`, Beam & Gobo wheel done; missing rotary encoders (`rotary_encoder.py`), gobo PNG/SVG thumbnails, full IFCB parameter bank for arbitrary GDTF channels |
 | DMX Output Settings UI | ✅ | `src/gtk3/dmx_outputs.py`, `settings_universes.py` (896L) | `crates/olc-ui/src/views/dmx_outputs.rs` | Per-universe sACN, Art-Net & Enttec USB Pro config + `Scan USB Ports` + Start/Stop TX |
-| 2D / 3D Visualizer integration | 🟡 | `tools/olc-viz` | `crates/olc-ui/src/views/viz.rs` (518L), `crates/viz-app/` (39,568L) | `viz-app` standalone Rust 2D/3D CAD & `wgpu` renderer is mature; full 2D plan tools, OIP, DXF/DWG/PDF export not yet embedded inside `olc-ui` |
+| 2D / 3D Visualizer integration | ✅ | `tools/olc-viz` | `crates/olc-ui/src/views/viz.rs`, `crates/viz-export/` | Integrated 3D `wgpu` (stage, real optics, scenery, trusses, draperies, shadows/exposure/bloom), 2D CAD (`Select/Move` + Snap, `Focus/Aim`, `Measure`, `+ Truss`, `+ Focus Pt`), OIP inspector, and `viz-export` PDF/SVG/Focus Notes; legacy `src/` preserved for comparison |
 | Virtual Console (custom button/fader grid) | ✅ | `src/gtk3/virtual_console.py` (2,951L) | `crates/olc-ui/src/views/virtual_console.rs` | Docked workspace panel (`Playback & Master`, `Cue & System`, `Keypad`, `Level Wheel & Nav`, `Targets`); faders stay in `PaneKind::Faders` |
 | Fixture Library & Definition Editor | 🟡 | `src/gtk3/fixture_library.py` (1,785L), `gdtf_share_dialog.py`, `gdtf_updates_dialog.py` | `crates/olc-ui/src/views/fixture_library.rs` | Shared `FixtureLibrary`, search, `+ Import GDTF`, mode/channel/wheel inspector done; missing custom definition editor & GDTF Share dialogs |
 | Preferences & Settings Dialog (OSC/MIDI/DMX/UI) | ✅ | `src/gtk3/settings.py` (1,033L) | `crates/olc-ui/src/views/settings.rs` | `General`, `DMX`, `OSC`, `MIDI` tabs persisted in `preferences.json` |
