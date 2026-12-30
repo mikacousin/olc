@@ -33,8 +33,8 @@ pub enum LiveFilter {
 /// Visual layout mode for Live Channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LiveViewMode {
-    Compact,
     #[default]
+    Compact,
     SummaryPlus,
     Table,
 }
@@ -68,7 +68,7 @@ impl Default for LiveViewState {
     fn default() -> Self {
         Self {
             filter: LiveFilter::All,
-            mode: LiveViewMode::SummaryPlus,
+            mode: LiveViewMode::Compact,
             readout: LevelReadout::Percent,
             show_labels: true,
             scale: 1.0,
