@@ -2495,6 +2495,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "olc-controllers"
+version = "0.1.0"
+dependencies = [
+ "olc-core",
+ "olc-show",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "olc-core"
 version = "0.1.0"
 dependencies = [

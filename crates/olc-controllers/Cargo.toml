@@ -1,0 +1,16 @@
+[package]
+name = "olc-controllers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "OSC 1.0 and MIDI 1.0 / Mackie Control hardware surface routers for olc-core"
+
+[lints]
+workspace = true
+
+[dependencies]
+olc-core.workspace = true
+olc-show.workspace = true
+serde.workspace = true
+thiserror = "2"
