@@ -6,8 +6,29 @@ use eframe::egui::Color32;
 use olc_core::{CoreApp, TrackingDisplayState, TrackingEngine};
 use olc_devices::FixtureType;
 
-use crate::theme::DARK;
 use crate::views::live_channels::LevelReadout;
+
+// Exact legacy Python/GTK3 channel & tracking colors (`src/core/tracking.py`, `src/gtk3/widgets/channel.py`)
+pub const LEGACY_TILE_SEL_FRAME: Color32 = Color32::from_rgb(153, 102, 26);
+pub const LEGACY_TILE_BORDER: Color32 = Color32::from_rgb(77, 77, 77);
+pub const LEGACY_TILE_BODY: Color32 = Color32::from_rgb(51, 57, 59);
+pub const LEGACY_HEADER_BG: Color32 = Color32::from_rgb(51, 51, 51);
+pub const LEGACY_HEADER_SEL_BG: Color32 = Color32::from_rgb(102, 102, 102);
+
+pub const LEGACY_CH_PATCHED: Color32 = Color32::from_rgb(230, 153, 51);
+pub const LEGACY_CH_INDEP: Color32 = Color32::from_rgb(128, 128, 204);
+pub const LEGACY_CH_UNPATCHED: Color32 = Color32::from_rgb(128, 128, 128);
+
+pub const LEGACY_TRACK_UP: Color32 = Color32::from_rgb(77, 153, 255);
+pub const LEGACY_TRACK_DOWN: Color32 = Color32::from_rgb(77, 217, 102);
+pub const LEGACY_TRACK_TRACKED: Color32 = Color32::from_rgb(51, 217, 242);
+pub const LEGACY_TRACK_BLOCKED: Color32 = Color32::from_rgb(230, 77, 230);
+pub const LEGACY_MIB: Color32 = Color32::from_rgb(242, 191, 51);
+pub const LEGACY_MANUAL: Color32 = Color32::from_rgb(242, 89, 89);
+pub const LEGACY_PARK: Color32 = Color32::from_rgb(255, 179, 0);
+pub const LEGACY_INACTIVE: Color32 = Color32::from_rgb(153, 153, 153);
+pub const LEGACY_PALETTE: Color32 = Color32::from_rgb(51, 224, 245);
+pub const LEGACY_EFFECT: Color32 = Color32::from_rgb(217, 89, 242);
 
 /// Semantic source/status of an attribute family (matches legacy Eos colors).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -107,11 +128,44 @@ pub fn param_title(key: &str) -> &'static str {
 /// Semantic foreground color for a [`FamilyStatus`].
 pub fn family_status_color(status: FamilyStatus) -> Color32 {
     match status {
-        FamilyStatus::Manual => DARK.manual,
-        FamilyStatus::Palette => Color32::from_rgb(89, 235, 250),
-        FamilyStatus::Effect => Color32::from_rgb(217, 89, 242),
-        FamilyStatus::Mib => Color32::from_rgb(255, 166, 38),
-        FamilyStatus::Normal => DARK.text_secondary,
+        FamilyStatus::Manual => LEGACY_MANUAL,
+        FamilyStatus::Palette => LEGACY_PALETTE,
+        FamilyStatus::Effect => LEGACY_EFFECT,
+        FamilyStatus::Mib => LEGACY_MIB,
+        FamilyStatus::Normal => LEGACY_INACTIVE,
+    }
+}
+
+/// Legacy channel number color (`Unpatched` grey, `Independent` violet, `Patched` warm orange).
+pub fn legacy_channel_number_color(snap: &ChannelSnapshot) -> Color32 {
+    if !snap.is_patched {
+        LEGACY_CH_UNPATCHED
+    } else if snap.is_independent {
+        LEGACY_CH_INDEP
+    } else {
+        LEGACY_CH_PATCHED
+    }
+}
+
+/// Legacy intensity / bar color matching `TRACKING_COLORS` + Park/Manual/MIB precedence.
+pub fn legacy_intensity_color(snap: &ChannelSnapshot) -> Color32 {
+    if snap.is_parked {
+        LEGACY_PARK
+    } else if snap.is_manual {
+        LEGACY_MANUAL
+    } else if snap.is_mib {
+        LEGACY_MIB
+    } else if snap.active_effect.is_some() {
+        LEGACY_EFFECT
+    } else {
+        match snap.tracking_state {
+            TrackingDisplayState::Blocked => LEGACY_TRACK_BLOCKED,
+            TrackingDisplayState::MovedUp => LEGACY_TRACK_UP,
+            TrackingDisplayState::MovedDown => LEGACY_TRACK_DOWN,
+            TrackingDisplayState::Tracked => LEGACY_TRACK_TRACKED,
+            TrackingDisplayState::Manual => LEGACY_MANUAL,
+            TrackingDisplayState::Zero => LEGACY_INACTIVE,
+        }
     }
 }
 

@@ -13,8 +13,10 @@ use olc_devices::FixtureType;
 
 use crate::theme::DARK;
 use cards::show_channel_cards;
-use snapshot::build_channel_snapshots;
 use table::show_channel_table;
+
+/// Default maximum channel count shown in `All` mode (matches legacy `MAX_CHANNELS = 1024`).
+pub const DEFAULT_MAX_CHANNELS: u32 = 1024;
 
 /// Flexi filter mode for the Live Channels grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -91,14 +93,18 @@ pub fn format_level_readout(level: f32, readout: LevelReadout) -> String {
 
 /// Return channel numbers visible under `filter`.
 pub fn filter_channels(core: &CoreApp, filter: LiveFilter) -> Vec<u32> {
-    let mut channels = core.available_channels();
-    if channels.is_empty() {
-        channels = (1..=24).collect();
-    }
+    let channels = core.available_channels();
     let arbitrated = core.arbitrate();
 
     match filter {
-        LiveFilter::All => channels,
+        LiveFilter::All => {
+            let max_ch = channels
+                .into_iter()
+                .max()
+                .unwrap_or(0)
+                .max(DEFAULT_MAX_CHANNELS);
+            (1..=max_ch).collect()
+        }
         LiveFilter::Patched => channels
             .into_iter()
             .filter(|&ch| core.show.patch.get(ch).is_some())
@@ -310,11 +316,10 @@ pub fn show_live_channels(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Liv
         return;
     }
 
-    let snaps = build_channel_snapshots(core, &channels, state.readout);
     if state.mode == LiveViewMode::Table {
-        show_channel_table(ui, core, state, &snaps, &channels);
+        show_channel_table(ui, core, state, &channels);
     } else {
-        show_channel_cards(ui, core, state, &snaps, &channels);
+        show_channel_cards(ui, core, state, &channels);
     }
 }
 
@@ -322,6 +327,11 @@ pub fn show_live_channels(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Liv
 mod tests {
     use super::*;
     use olc_show::{Independent, IndependentType};
+    use snapshot::{
+        LEGACY_CH_INDEP, LEGACY_CH_PATCHED, LEGACY_CH_UNPATCHED, LEGACY_MANUAL, LEGACY_PARK,
+        LEGACY_TRACK_UP, build_channel_snapshots, legacy_channel_number_color,
+        legacy_intensity_color,
+    };
     use std::collections::BTreeMap;
 
     #[test]
@@ -331,6 +341,11 @@ mod tests {
         assert_eq!(format_level_readout(0.25, LevelReadout::Auto), "25%");
 
         let mut core = CoreApp::default();
+        assert_eq!(
+            filter_channels(&core, LiveFilter::All).len(),
+            DEFAULT_MAX_CHANNELS as usize
+        );
+
         core.execute("1 PATCH 1 / 1").expect("patch 1");
         core.execute("2 PATCH 1 / 10").expect("patch 2");
         if let Some(dev) = core.show.patch.get_mut(2) {
@@ -340,11 +355,48 @@ mod tests {
         core.execute("1 AT 50").expect("set 1");
         core.selection.select([2]);
 
+        assert_eq!(
+            filter_channels(&core, LiveFilter::All).len(),
+            DEFAULT_MAX_CHANNELS as usize
+        );
         assert_eq!(filter_channels(&core, LiveFilter::Patched), vec![1, 2]);
         assert_eq!(filter_channels(&core, LiveFilter::Active), vec![1]);
         assert_eq!(filter_channels(&core, LiveFilter::Devices), vec![2]);
         assert_eq!(filter_channels(&core, LiveFilter::Selected), vec![2]);
         assert_eq!(filter_channels(&core, LiveFilter::Manual), vec![1]);
+
+        let snaps = build_channel_snapshots(&core, &[1, 3], LevelReadout::Percent);
+        assert_eq!(legacy_channel_number_color(&snaps[0]), LEGACY_CH_PATCHED);
+        assert_eq!(legacy_channel_number_color(&snaps[1]), LEGACY_CH_UNPATCHED);
+        assert_eq!(legacy_intensity_color(&snaps[0]), LEGACY_MANUAL);
+    }
+
+    #[test]
+    fn legacy_color_precedence_for_park_indep_and_tracking() {
+        let mut core = CoreApp::default();
+        core.execute("1 PATCH 1 / 1").expect("patch 1");
+        core.execute("1 AT 80").expect("set 1");
+        core.execute("RECORD CUE 1").expect("cue 1");
+        core.execute("CLEAR").expect("clear");
+        core.execute("GO").expect("go");
+
+        let mut ch_map = BTreeMap::new();
+        ch_map.insert(1, 0.5);
+        core.show.independents.insert(Independent {
+            index: 1,
+            kind: IndependentType::Knob,
+            text: "Ind".into(),
+            level: 1.0,
+            channels: ch_map,
+        });
+
+        let snaps = build_channel_snapshots(&core, &[1], LevelReadout::Percent);
+        assert_eq!(legacy_channel_number_color(&snaps[0]), LEGACY_CH_INDEP);
+        assert_eq!(legacy_intensity_color(&snaps[0]), LEGACY_TRACK_UP);
+
+        core.execute("1 PARK AT 40").expect("park 1");
+        let snaps_park = build_channel_snapshots(&core, &[1], LevelReadout::Percent);
+        assert_eq!(legacy_intensity_color(&snaps_park[0]), LEGACY_PARK);
     }
 
     #[test]
