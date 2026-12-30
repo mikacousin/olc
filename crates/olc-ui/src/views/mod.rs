@@ -1,0 +1,29 @@
+//! Core console views and local UI state.
+
+pub mod color_picker;
+pub mod cuelist;
+pub mod faders;
+pub mod live_channels;
+pub mod patch;
+
+/// Local UI state shared across console views (non-showfile transient controls).
+#[derive(Debug, Clone)]
+pub struct ConsoleViewState {
+    pub live_filter: live_channels::LiveFilter,
+    pub patch_form: patch::PatchFormState,
+    pub color_picker: color_picker::ColorPickerState,
+    pub cue_record_time: f32,
+    pub cue_record_label: String,
+}
+
+impl Default for ConsoleViewState {
+    fn default() -> Self {
+        Self {
+            live_filter: live_channels::LiveFilter::default(),
+            patch_form: patch::PatchFormState::default(),
+            color_picker: color_picker::ColorPickerState::default(),
+            cue_record_time: 3.0,
+            cue_record_label: String::new(),
+        }
+    }
+}

@@ -9,6 +9,12 @@ use olc_show::Lightshow;
 use crate::command_bar::CommandBarState;
 use crate::config::{AppMode, LaunchConfig};
 use crate::theme::DARK;
+use crate::views::ConsoleViewState;
+use crate::views::color_picker::show_color_picker;
+use crate::views::cuelist::show_cuelist;
+use crate::views::faders::show_faders;
+use crate::views::live_channels::show_live_channels;
+use crate::views::patch::show_patch;
 use crate::workspace::{PaneKind, SnapshotScope, SplitAxis, SplitNode, WorkspaceManager};
 
 enum WorkspaceAction {
@@ -38,6 +44,7 @@ pub struct OlcApp {
     pub core: CoreApp,
     pub workspaces: WorkspaceManager,
     pub command_bar: CommandBarState,
+    pub views: ConsoleViewState,
     pub config: LaunchConfig,
     last_frame: Instant,
     next_snapshot_idx: u32,
@@ -51,6 +58,7 @@ impl OlcApp {
             core: CoreApp::new(show),
             workspaces: WorkspaceManager::new(mode),
             command_bar: CommandBarState::new(),
+            views: ConsoleViewState::default(),
             config,
             last_frame: Instant::now(),
             next_snapshot_idx: 4,
@@ -188,17 +196,17 @@ impl OlcApp {
             .show(ui, |ui| {
                 if let Some(vp) = self.workspaces.viewports.first_mut() {
                     let screen_id = vp.screen_id;
-                    render_split_node(
-                        ui,
-                        &mut vp.root,
+                    let mut render_ctx = WorkspaceRenderCtx {
                         screen_id,
                         locked,
                         mode,
-                        &mut self.core,
-                        &self.command_bar,
-                        &self.config,
-                        &mut pending,
-                    );
+                        core: &mut self.core,
+                        command_bar: &self.command_bar,
+                        views: &mut self.views,
+                        config: &self.config,
+                        pending: &mut pending,
+                    };
+                    render_split_node(ui, &mut vp.root, &mut render_ctx);
                 }
             });
 
@@ -284,18 +292,21 @@ impl eframe::App for OlcApp {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_split_node(
-    ui: &mut egui::Ui,
-    node: &mut SplitNode,
+struct WorkspaceRenderCtx<'a> {
     screen_id: u8,
     locked: bool,
     mode: AppMode,
-    core: &mut CoreApp,
-    command_bar: &CommandBarState,
-    config: &LaunchConfig,
-    pending: &mut Option<WorkspaceAction>,
-) {
+    core: &'a mut CoreApp,
+    command_bar: &'a CommandBarState,
+    views: &'a mut ConsoleViewState,
+    config: &'a LaunchConfig,
+    pending: &'a mut Option<WorkspaceAction>,
+}
+
+fn render_split_node(ui: &mut egui::Ui, node: &mut SplitNode, ctx: &mut WorkspaceRenderCtx<'_>) {
+    let screen_id = ctx.screen_id;
+    let locked = ctx.locked;
+    let mode = ctx.mode;
     match node {
         SplitNode::Tabs { active, panes } => {
             if panes.is_empty() {
@@ -336,7 +347,7 @@ fn render_split_node(
                                     },
                                 ));
                             if ui.add(btn).clicked() {
-                                *pending = Some(WorkspaceAction::ActivateTab {
+                                *ctx.pending = Some(WorkspaceAction::ActivateTab {
                                     screen_id,
                                     pane_id: pane.id,
                                 });
@@ -348,7 +359,7 @@ fn render_split_node(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if ui.small_button("×").on_hover_text("Close tab").clicked() {
-                                        *pending = Some(WorkspaceAction::Close {
+                                        *ctx.pending = Some(WorkspaceAction::Close {
                                             screen_id,
                                             pane_id: current_pane.id,
                                         });
@@ -356,7 +367,7 @@ fn render_split_node(
                                     ui.menu_button("Split", |ui| {
                                         for kind in PaneKind::all_for_mode(mode) {
                                             if ui.button(format!("H: {}", kind.label())).clicked() {
-                                                *pending = Some(WorkspaceAction::Split {
+                                                *ctx.pending = Some(WorkspaceAction::Split {
                                                     screen_id,
                                                     pane_id: current_pane.id,
                                                     axis: SplitAxis::Horizontal,
@@ -365,7 +376,7 @@ fn render_split_node(
                                                 ui.close();
                                             }
                                             if ui.button(format!("V: {}", kind.label())).clicked() {
-                                                *pending = Some(WorkspaceAction::Split {
+                                                *ctx.pending = Some(WorkspaceAction::Split {
                                                     screen_id,
                                                     pane_id: current_pane.id,
                                                     axis: SplitAxis::Vertical,
@@ -378,7 +389,7 @@ fn render_split_node(
                                     ui.menu_button("+", |ui| {
                                         for kind in PaneKind::all_for_mode(mode) {
                                             if ui.button(kind.label()).clicked() {
-                                                *pending = Some(WorkspaceAction::AddTab {
+                                                *ctx.pending = Some(WorkspaceAction::AddTab {
                                                     screen_id,
                                                     pane_id: current_pane.id,
                                                     kind,
@@ -397,7 +408,14 @@ fn render_split_node(
                         .id_salt(("pane_body", current_pane.id))
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            render_pane_body(ui, current_pane.kind, core, command_bar, config);
+                            render_pane_body(
+                                ui,
+                                current_pane.kind,
+                                ctx.core,
+                                ctx.command_bar,
+                                ctx.views,
+                                ctx.config,
+                            );
                         });
                 });
         }
@@ -473,29 +491,9 @@ fn render_split_node(
             }
 
             let mut ui1 = ui.new_child(egui::UiBuilder::new().max_rect(first_rect));
-            render_split_node(
-                &mut ui1,
-                first,
-                screen_id,
-                locked,
-                mode,
-                core,
-                command_bar,
-                config,
-                pending,
-            );
+            render_split_node(&mut ui1, first, ctx);
             let mut ui2 = ui.new_child(egui::UiBuilder::new().max_rect(second_rect));
-            render_split_node(
-                &mut ui2,
-                second,
-                screen_id,
-                locked,
-                mode,
-                core,
-                command_bar,
-                config,
-                pending,
-            );
+            render_split_node(&mut ui2, second, ctx);
         }
     }
 }
@@ -505,11 +503,20 @@ fn render_pane_body(
     kind: PaneKind,
     core: &mut CoreApp,
     command_bar: &CommandBarState,
+    views: &mut ConsoleViewState,
     config: &LaunchConfig,
 ) {
     match kind {
-        PaneKind::LiveChannels => render_live_channels_pane(ui, core),
-        PaneKind::CueList => render_cuelist_pane(ui, core),
+        PaneKind::LiveChannels => show_live_channels(ui, core, &mut views.live_filter),
+        PaneKind::CueList => show_cuelist(
+            ui,
+            core,
+            &mut views.cue_record_time,
+            &mut views.cue_record_label,
+        ),
+        PaneKind::Patch => show_patch(ui, core, &mut views.patch_form),
+        PaneKind::Faders => show_faders(ui, core),
+        PaneKind::ColorPicker => show_color_picker(ui, core, &mut views.color_picker),
         PaneKind::Logs => {
             if command_bar.log_lines.is_empty() {
                 ui.label(
@@ -539,161 +546,9 @@ fn render_pane_body(
         other => {
             ui.heading(other.label());
             ui.label(
-                RichText::new("Custom vector widget view scheduled for Lots 4B/4C.")
+                RichText::new("Custom vector curves/effects editor scheduled for Lot 4C.")
                     .color(DARK.text_muted),
             );
         }
-    }
-}
-
-fn render_live_channels_pane(ui: &mut egui::Ui, core: &mut CoreApp) {
-    let mut channels = core.available_channels();
-    if channels.is_empty() {
-        channels = (1..=24).collect();
-    }
-    let arbitrated = core.arbitrate();
-
-    ui.horizontal_wrapped(|ui| {
-        for ch in channels {
-            let level = arbitrated.channels.get(&ch).copied().unwrap_or(0.0);
-            let is_selected = core.selection.contains(ch);
-            let is_parked = core.show.park.is_parked(ch);
-            let is_manual = core.live.has_manual(ch);
-
-            let border_color = if is_selected {
-                DARK.selected
-            } else if is_parked {
-                DARK.parked
-            } else if is_manual {
-                DARK.manual
-            } else {
-                DARK.border_control
-            };
-
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(66.0, 86.0), Sense::click());
-            if resp.clicked() {
-                if ui.input(|i| i.modifiers.shift) {
-                    core.selection.add([ch]);
-                } else {
-                    core.selection.select([ch]);
-                }
-            }
-
-            let painter = ui.painter();
-            painter.rect(
-                rect,
-                CornerRadius::same(5),
-                DARK.bg_card,
-                Stroke::new(if is_selected { 2.0 } else { 1.0 }, border_color),
-                egui::StrokeKind::Inside,
-            );
-
-            // Vertical intensity meter bar
-            let bar_rect = egui::Rect::from_min_max(
-                egui::pos2(rect.left() + 8.0, rect.top() + 26.0),
-                egui::pos2(rect.right() - 8.0, rect.bottom() - 24.0),
-            );
-            painter.rect_filled(bar_rect, 2.0, DARK.bg_input);
-            if level > 0.0 {
-                let fill_h = bar_rect.height() * level.clamp(0.0, 1.0);
-                let fill_rect = egui::Rect::from_min_max(
-                    egui::pos2(bar_rect.left(), bar_rect.bottom() - fill_h),
-                    bar_rect.right_bottom(),
-                );
-                let fill_color = if is_parked {
-                    DARK.parked
-                } else if is_manual {
-                    DARK.manual
-                } else {
-                    DARK.tracking_up
-                };
-                painter.rect_filled(fill_rect, 2.0, fill_color);
-            }
-
-            painter.text(
-                egui::pos2(rect.center().x, rect.top() + 13.0),
-                egui::Align2::CENTER_CENTER,
-                format!("CH {ch}"),
-                egui::FontId::monospace(11.5),
-                if is_selected {
-                    DARK.selected
-                } else {
-                    DARK.text_primary
-                },
-            );
-
-            let pct = (level * 100.0).round() as u32;
-            painter.text(
-                egui::pos2(rect.center().x, rect.bottom() - 12.0),
-                egui::Align2::CENTER_CENTER,
-                format!("{pct}%"),
-                egui::FontId::monospace(11.5),
-                if level > 0.0 {
-                    DARK.text_primary
-                } else {
-                    DARK.text_muted
-                },
-            );
-        }
-    });
-}
-
-fn render_cuelist_pane(ui: &mut egui::Ui, core: &mut CoreApp) {
-    let seq_id = core.active_sequence;
-    let active_cue = core.show.sequences.get(&seq_id).and_then(|seq| {
-        core.runners
-            .get(&seq_id)
-            .and_then(|r| r.current_cue_number(seq))
-    });
-
-    let Some(seq) = core.show.sequences.get(&seq_id).cloned() else {
-        ui.label("No active sequence.");
-        return;
-    };
-
-    if seq.steps.is_empty() {
-        ui.label(
-            RichText::new("Cue list is empty. Use `RECORD CUE 1 TIME 2` to record a cue.")
-                .color(DARK.text_muted),
-        );
-        return;
-    }
-
-    for step in &seq.steps {
-        let is_active = active_cue.is_some_and(|c| (c - step.cue.number).abs() < 1e-6);
-        let row_fill = if is_active {
-            DARK.accent_fill
-        } else {
-            DARK.bg_card
-        };
-        egui::Frame::new()
-            .fill(row_fill)
-            .stroke(Stroke::new(1.0, DARK.border_subtle))
-            .corner_radius(4)
-            .inner_margin(Margin::symmetric(8, 5))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("{:>6.1}", step.cue.number))
-                            .monospace()
-                            .strong(),
-                    );
-                    ui.label(RichText::new(&step.cue.text).color(DARK.text_primary));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("GOTO").clicked() {
-                            core.goto(Some(seq_id), step.cue.number);
-                        }
-                        ui.label(
-                            RichText::new(format!(
-                                "In {:.1}s / Out {:.1}s",
-                                step.time_in, step.time_out
-                            ))
-                            .monospace()
-                            .small()
-                            .color(DARK.text_secondary),
-                        );
-                    });
-                });
-            });
     }
 }

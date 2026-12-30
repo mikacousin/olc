@@ -4,6 +4,7 @@ pub mod app;
 pub mod command_bar;
 pub mod config;
 pub mod theme;
+pub mod views;
 pub mod workspace;
 
 pub use app::OlcApp;
@@ -12,6 +13,7 @@ pub use config::{
     AppMode, CliAction, ConfigError, LaunchConfig, help_text, parse_cli_args, version_text,
 };
 pub use theme::{ConsoleTheme, DARK, apply_theme};
+pub use views::ConsoleViewState;
 pub use workspace::{
     PaneInstance, PaneKind, SnapshotScope, SplitAxis, SplitNode, ViewportLayout, WorkspaceManager,
     WorkspaceSnapshot,
