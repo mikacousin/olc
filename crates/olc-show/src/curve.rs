@@ -177,6 +177,16 @@ impl CurveManager {
         self.curves.get(&id)
     }
 
+    /// Mutably retrieve a curve by ID.
+    pub fn get_mut(&mut self, id: u16) -> Option<&mut Curve> {
+        self.curves.get_mut(&id)
+    }
+
+    /// Iterate over `(id, curve)` pairs in ascending ID order.
+    pub fn iter(&self) -> impl Iterator<Item = (&u16, &Curve)> {
+        self.curves.iter()
+    }
+
     /// Remove a curve by ID.
     pub fn remove(&mut self, id: u16) -> Option<Curve> {
         self.curves.remove(&id)

@@ -128,6 +128,16 @@ impl EffectManager {
         self.effects.get(&number)
     }
 
+    /// Mutably retrieve an effect definition by number.
+    pub fn get_mut(&mut self, number: u32) -> Option<&mut EffectDefinition> {
+        self.effects.get_mut(&number)
+    }
+
+    /// Iterate over `(number, effect)` pairs in ascending order.
+    pub fn iter(&self) -> impl Iterator<Item = (&u32, &EffectDefinition)> {
+        self.effects.iter()
+    }
+
     /// Remove an effect definition by number.
     pub fn remove(&mut self, number: u32) -> Option<EffectDefinition> {
         self.effects.remove(&number)

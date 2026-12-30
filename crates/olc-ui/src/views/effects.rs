@@ -1,0 +1,430 @@
+//! Animated vector Effects editor with live oscilloscope waveform and multi-channel
+//! phase distribution meters (`Groups`, `Blocks`, `Wings`, `Direction`).
+
+use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, Vec2};
+use olc_core::CoreApp;
+use olc_show::{
+    DistributeDirection, EffectDefinition, EffectEnvelopeMode, EffectLayer, EffectMode,
+    WaveformType, evaluate_waveform,
+};
+
+use crate::theme::DARK;
+
+/// Transient state for the animated Effects editor.
+#[derive(Debug, Clone, Copy)]
+pub struct EffectsEditorState {
+    pub selected_effect_id: Option<u32>,
+    pub preview_running: bool,
+    pub preview_phase: f32,
+    pub preview_channels: usize,
+}
+
+impl Default for EffectsEditorState {
+    fn default() -> Self {
+        Self {
+            selected_effect_id: Some(1),
+            preview_running: true,
+            preview_phase: 0.0,
+            preview_channels: 12,
+        }
+    }
+}
+
+/// Compute normalized per-channel phase offsets in `[0.0, 1.0)` for `count` channels.
+pub fn compute_channel_phases(
+    count: usize,
+    groups: u32,
+    blocks: u32,
+    wings: u32,
+    direction: DistributeDirection,
+) -> Vec<f32> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let blocks = blocks.max(1) as usize;
+    let groups = groups.max(1) as usize;
+    let wings = wings.max(1) as usize;
+
+    let block_count = count.div_ceil(blocks);
+    let wing_span = block_count.div_ceil(wings).max(1);
+
+    let mut phases = Vec::with_capacity(count);
+    for ch in 0..count {
+        let block_idx = ch / blocks;
+        let wing_idx = block_idx / wing_span;
+        let pos_in_wing = block_idx % wing_span;
+        let mirrored = if wing_idx % 2 == 1 {
+            wing_span.saturating_sub(1 + pos_in_wing)
+        } else {
+            pos_in_wing
+        };
+
+        let ordered = match direction {
+            DistributeDirection::Forward => mirrored,
+            DistributeDirection::Backward => wing_span.saturating_sub(1 + mirrored),
+            DistributeDirection::Bounce => {
+                if mirrored * 2 < wing_span {
+                    mirrored * 2
+                } else {
+                    (wing_span.saturating_sub(mirrored)) * 2 - 1
+                }
+            }
+            DistributeDirection::Random => {
+                ((mirrored.wrapping_mul(2654435761)) >> 16) % wing_span.max(1)
+            }
+        };
+
+        let phase = ((ordered * groups) as f32 / wing_span as f32).rem_euclid(1.0);
+        phases.push(phase);
+    }
+    phases
+}
+
+/// Create a default Sine intensity [`EffectDefinition`].
+pub fn default_effect(number: u32) -> EffectDefinition {
+    EffectDefinition {
+        number,
+        label: format!("Effect {number}"),
+        layers: vec![EffectLayer {
+            parameter: "intensity".into(),
+            waveform: WaveformType::Sine,
+            mode: EffectMode::Relative,
+            size: 1.0,
+            phase_offset_deg: 0.0,
+            freq_mult: 1.0,
+            duty_cycle: 0.5,
+            softness: 0.0,
+            low_value: None,
+            high_value: None,
+        }],
+        steps: Vec::new(),
+        single_shot: false,
+        background_level: None,
+        cycle_time: 2.0,
+        bpm: None,
+        direction: DistributeDirection::Forward,
+        groups: 1,
+        blocks: 1,
+        wings: 1,
+        envelope_mode: EffectEnvelopeMode::Immediate,
+    }
+}
+
+/// Render the animated Effects editor view.
+pub fn show_effects_editor(
+    ui: &mut egui::Ui,
+    core: &mut CoreApp,
+    state: &mut EffectsEditorState,
+    dt: f32,
+) {
+    if state.selected_effect_id.is_none() {
+        state.selected_effect_id = core.show.effects.iter().next().map(|(&id, _)| id);
+    }
+
+    ui.horizontal_top(|ui| {
+        // Left sidebar: effect registry
+        ui.vertical(|ui| {
+            ui.set_width(165.0);
+            ui.horizontal(|ui| {
+                ui.strong("Effects");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("+ New").clicked() {
+                        let next_id = core
+                            .show
+                            .effects
+                            .iter()
+                            .map(|(&id, _)| id)
+                            .max()
+                            .map_or(1, |m| m + 1);
+                        core.show.effects.insert(default_effect(next_id));
+                        state.selected_effect_id = Some(next_id);
+                    }
+                });
+            });
+            ui.separator();
+
+            let entries: Vec<(u32, String)> = core
+                .show
+                .effects
+                .iter()
+                .map(|(&id, fx)| (id, fx.label.clone()))
+                .collect();
+
+            if entries.is_empty() {
+                ui.label(RichText::new("No effects yet.").color(DARK.text_muted));
+            }
+            for (id, label) in entries {
+                let active = state.selected_effect_id == Some(id);
+                let btn = egui::Button::new(RichText::new(format!("FX {id}: {label}")).color(
+                    if active {
+                        DARK.text_primary
+                    } else {
+                        DARK.text_secondary
+                    },
+                ))
+                .fill(if active {
+                    DARK.accent_fill
+                } else {
+                    DARK.bg_control
+                })
+                .min_size(Vec2::new(160.0, 24.0));
+                if ui.add(btn).clicked() {
+                    state.selected_effect_id = Some(id);
+                }
+            }
+        });
+
+        ui.separator();
+
+        // Right area: animated oscilloscope + phase meters + parameter controls
+        ui.vertical(|ui| {
+            let Some(sel_id) = state.selected_effect_id else {
+                if ui.button("Create First Effect (FX 1)").clicked() {
+                    core.show.effects.insert(default_effect(1));
+                    state.selected_effect_id = Some(1);
+                }
+                return;
+            };
+
+            let mut delete_fx = false;
+            if let Some(fx) = core.show.effects.get_mut(sel_id) {
+                if fx.layers.is_empty() {
+                    fx.layers.push(default_effect(sel_id).layers[0].clone());
+                }
+
+                if state.preview_running && fx.cycle_time > 0.05 {
+                    state.preview_phase =
+                        (state.preview_phase + dt / fx.cycle_time).rem_euclid(1.0);
+                }
+
+                let layer = &fx.layers[0];
+                draw_oscilloscope(ui, layer, state.preview_phase);
+                ui.add_space(6.0);
+
+                let meter_count = core
+                    .selection
+                    .len()
+                    .max(state.preview_channels)
+                    .clamp(4, 24);
+                draw_phase_meters(ui, fx, state.preview_phase, meter_count);
+                ui.add_space(8.0);
+
+                // Controls strip
+                ui.horizontal_wrapped(|ui| {
+                    let play_txt = if state.preview_running {
+                        "Pause Preview"
+                    } else {
+                        "Play Preview"
+                    };
+                    if ui.button(play_txt).clicked() {
+                        state.preview_running = !state.preview_running;
+                    }
+                    ui.add(egui::TextEdit::singleline(&mut fx.label).desired_width(130.0));
+                    if ui.button("Delete FX").clicked() {
+                        delete_fx = true;
+                    }
+                });
+
+                ui.horizontal_wrapped(|ui| {
+                    let layer = &mut fx.layers[0];
+                    egui::ComboBox::from_id_salt(("fx_waveform", sel_id))
+                        .selected_text(format!("{:?}", layer.waveform))
+                        .show_ui(ui, |ui| {
+                            for wf in [
+                                WaveformType::Sine,
+                                WaveformType::Cosine,
+                                WaveformType::Triangle,
+                                WaveformType::Square,
+                                WaveformType::SawUp,
+                                WaveformType::SawDown,
+                                WaveformType::Pulse,
+                            ] {
+                                ui.selectable_value(&mut layer.waveform, wf, format!("{wf:?}"));
+                            }
+                        });
+
+                    egui::ComboBox::from_id_salt(("fx_mode", sel_id))
+                        .selected_text(format!("{:?}", layer.mode))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut layer.mode, EffectMode::Relative, "Relative");
+                            ui.selectable_value(&mut layer.mode, EffectMode::Absolute, "Absolute");
+                        });
+
+                    ui.add(egui::Slider::new(&mut layer.size, 0.0..=1.0).text("Size"));
+                    ui.add(egui::Slider::new(&mut layer.duty_cycle, 0.05..=0.95).text("Duty"));
+                });
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::Slider::new(&mut fx.cycle_time, 0.2..=20.0)
+                            .text("Cycle")
+                            .suffix("s"),
+                    );
+                    let bpm = 60.0 / fx.cycle_time.max(0.05);
+                    ui.label(
+                        RichText::new(format!("({bpm:.0} BPM)"))
+                            .monospace()
+                            .small()
+                            .color(DARK.text_secondary),
+                    );
+
+                    egui::ComboBox::from_id_salt(("fx_dir", sel_id))
+                        .selected_text(format!("{:?}", fx.direction))
+                        .show_ui(ui, |ui| {
+                            for dir in [
+                                DistributeDirection::Forward,
+                                DistributeDirection::Backward,
+                                DistributeDirection::Bounce,
+                                DistributeDirection::Random,
+                            ] {
+                                ui.selectable_value(&mut fx.direction, dir, format!("{dir:?}"));
+                            }
+                        });
+
+                    ui.label("Groups:");
+                    ui.add(egui::DragValue::new(&mut fx.groups).range(1..=16));
+                    ui.label("Blocks:");
+                    ui.add(egui::DragValue::new(&mut fx.blocks).range(1..=16));
+                    ui.label("Wings:");
+                    ui.add(egui::DragValue::new(&mut fx.wings).range(1..=4));
+                });
+            }
+
+            if delete_fx {
+                core.show.effects.remove(sel_id);
+                state.selected_effect_id = core.show.effects.iter().next().map(|(&id, _)| id);
+            }
+        });
+    });
+}
+
+fn draw_oscilloscope(ui: &mut egui::Ui, layer: &EffectLayer, playhead: f32) {
+    let width = ui.available_width().max(260.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 145.0), Sense::hover());
+    let painter = ui.painter();
+
+    painter.rect(
+        rect,
+        CornerRadius::same(5),
+        DARK.bg_input,
+        Stroke::new(1.0, DARK.border_control),
+        egui::StrokeKind::Inside,
+    );
+
+    let mid_y = rect.center().y;
+    let amp_h = (rect.height() * 0.42).max(10.0);
+
+    // Phase grid + center zero line
+    for i in 1..4 {
+        let x = rect.left() + (i as f32 / 4.0) * rect.width();
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            Stroke::new(1.0, DARK.border_subtle),
+        );
+    }
+    painter.line_segment(
+        [
+            egui::pos2(rect.left(), mid_y),
+            egui::pos2(rect.right(), mid_y),
+        ],
+        Stroke::new(1.0, DARK.border_control),
+    );
+
+    let samples = 140usize;
+    let mut pts = Vec::with_capacity(samples + 1);
+    for i in 0..=samples {
+        let phase = i as f32 / samples as f32;
+        let val = evaluate_waveform(layer.waveform, phase, layer.duty_cycle) * layer.size;
+        let x = rect.left() + phase * rect.width();
+        let y = mid_y - val * amp_h;
+        pts.push(egui::pos2(x, y));
+    }
+
+    let fill_color = Color32::from_rgba_unmultiplied(56, 174, 204, 38);
+    for win in pts.windows(2) {
+        let p0 = win[0];
+        let p1 = win[1];
+        painter.add(egui::Shape::convex_polygon(
+            vec![egui::pos2(p0.x, mid_y), p0, p1, egui::pos2(p1.x, mid_y)],
+            fill_color,
+            Stroke::NONE,
+        ));
+    }
+    painter.add(egui::Shape::line(pts, Stroke::new(2.5, DARK.accent)));
+
+    // Animated playhead cursor
+    let px = rect.left() + playhead * rect.width();
+    let p_val = evaluate_waveform(layer.waveform, playhead, layer.duty_cycle) * layer.size;
+    let py = mid_y - p_val * amp_h;
+    painter.line_segment(
+        [egui::pos2(px, rect.top()), egui::pos2(px, rect.bottom())],
+        Stroke::new(1.2, DARK.selected),
+    );
+    painter.circle_filled(egui::pos2(px, py), 4.5, DARK.selected);
+}
+
+fn draw_phase_meters(
+    ui: &mut egui::Ui,
+    fx: &EffectDefinition,
+    base_phase: f32,
+    channel_count: usize,
+) {
+    let width = ui.available_width().max(260.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 64.0), Sense::hover());
+    let painter = ui.painter();
+
+    painter.rect(
+        rect,
+        CornerRadius::same(4),
+        DARK.bg_surface,
+        Stroke::new(1.0, DARK.border_subtle),
+        egui::StrokeKind::Inside,
+    );
+
+    let offsets =
+        compute_channel_phases(channel_count, fx.groups, fx.blocks, fx.wings, fx.direction);
+    let layer = &fx.layers[0];
+    let slot_w = rect.width() / (channel_count.max(1) as f32);
+
+    for (idx, offset) in offsets.into_iter().enumerate() {
+        let phase = (base_phase + offset).rem_euclid(1.0);
+        let raw = evaluate_waveform(layer.waveform, phase, layer.duty_cycle) * layer.size;
+        let norm = (raw * 0.5 + 0.5).clamp(0.0, 1.0);
+
+        let bar_rect = Rect::from_min_max(
+            egui::pos2(rect.left() + idx as f32 * slot_w + 3.0, rect.top() + 6.0),
+            egui::pos2(
+                rect.left() + (idx + 1) as f32 * slot_w - 3.0,
+                rect.bottom() - 6.0,
+            ),
+        );
+        painter.rect_filled(bar_rect, 2.0, DARK.bg_input);
+        let fill_h = bar_rect.height() * norm;
+        let fill_rect = Rect::from_min_max(
+            egui::pos2(bar_rect.left(), bar_rect.bottom() - fill_h),
+            bar_rect.right_bottom(),
+        );
+        painter.rect_filled(fill_rect, 2.0, DARK.tracking_up);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phase_distribution_respects_blocks_wings_and_direction() {
+        let fwd = compute_channel_phases(4, 1, 1, 1, DistributeDirection::Forward);
+        assert_eq!(fwd, vec![0.0, 0.25, 0.5, 0.75]);
+
+        let blocked = compute_channel_phases(4, 1, 2, 1, DistributeDirection::Forward);
+        assert_eq!(blocked, vec![0.0, 0.0, 0.5, 0.5]);
+
+        let winged = compute_channel_phases(4, 1, 1, 2, DistributeDirection::Forward);
+        assert!((winged[0] - winged[3]).abs() < 1e-5);
+        assert!((winged[1] - winged[2]).abs() < 1e-5);
+
+        let back = compute_channel_phases(4, 1, 1, 1, DistributeDirection::Backward);
+        assert_eq!(back, vec![0.75, 0.5, 0.25, 0.0]);
+    }
+}

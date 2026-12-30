@@ -12,6 +12,8 @@ use crate::theme::DARK;
 use crate::views::ConsoleViewState;
 use crate::views::color_picker::show_color_picker;
 use crate::views::cuelist::show_cuelist;
+use crate::views::curves::show_curves_editor;
+use crate::views::effects::show_effects_editor;
 use crate::views::faders::show_faders;
 use crate::views::live_channels::show_live_channels;
 use crate::views::patch::show_patch;
@@ -182,7 +184,7 @@ impl OlcApp {
             });
     }
 
-    fn show_central_workspace(&mut self, ui: &mut egui::Ui) {
+    fn show_central_workspace(&mut self, ui: &mut egui::Ui, dt: f32) {
         let mut pending: Option<WorkspaceAction> = None;
         let locked = self.workspaces.locked;
         let mode = self.config.mode;
@@ -200,6 +202,7 @@ impl OlcApp {
                         screen_id,
                         locked,
                         mode,
+                        dt,
                         core: &mut self.core,
                         command_bar: &self.command_bar,
                         views: &mut self.views,
@@ -279,13 +282,14 @@ impl eframe::App for OlcApp {
                 });
         }
 
-        self.show_central_workspace(ui);
+        self.show_central_workspace(ui, dt);
 
-        if self
-            .core
-            .runners
-            .values()
-            .any(|r| r.status() == RunnerStatus::Running)
+        if self.views.effects.preview_running
+            || self
+                .core
+                .runners
+                .values()
+                .any(|r| r.status() == RunnerStatus::Running)
         {
             ui.ctx().request_repaint();
         }
@@ -296,6 +300,7 @@ struct WorkspaceRenderCtx<'a> {
     screen_id: u8,
     locked: bool,
     mode: AppMode,
+    dt: f32,
     core: &'a mut CoreApp,
     command_bar: &'a CommandBarState,
     views: &'a mut ConsoleViewState,
@@ -411,6 +416,7 @@ fn render_split_node(ui: &mut egui::Ui, node: &mut SplitNode, ctx: &mut Workspac
                             render_pane_body(
                                 ui,
                                 current_pane.kind,
+                                ctx.dt,
                                 ctx.core,
                                 ctx.command_bar,
                                 ctx.views,
@@ -501,6 +507,7 @@ fn render_split_node(ui: &mut egui::Ui, node: &mut SplitNode, ctx: &mut Workspac
 fn render_pane_body(
     ui: &mut egui::Ui,
     kind: PaneKind,
+    dt: f32,
     core: &mut CoreApp,
     command_bar: &CommandBarState,
     views: &mut ConsoleViewState,
@@ -516,6 +523,8 @@ fn render_pane_body(
         ),
         PaneKind::Patch => show_patch(ui, core, &mut views.patch_form),
         PaneKind::Faders => show_faders(ui, core),
+        PaneKind::Curves => show_curves_editor(ui, core, &mut views.curves),
+        PaneKind::Effects => show_effects_editor(ui, core, &mut views.effects, dt),
         PaneKind::ColorPicker => show_color_picker(ui, core, &mut views.color_picker),
         PaneKind::Logs => {
             if command_bar.log_lines.is_empty() {
@@ -540,13 +549,6 @@ fn render_pane_body(
             }
             ui.label(
                 RichText::new("2D/3D GPU viewport integration scheduled for Lot 4D.")
-                    .color(DARK.text_muted),
-            );
-        }
-        other => {
-            ui.heading(other.label());
-            ui.label(
-                RichText::new("Custom vector curves/effects editor scheduled for Lot 4C.")
                     .color(DARK.text_muted),
             );
         }
