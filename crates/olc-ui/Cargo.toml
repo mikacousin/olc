@@ -25,3 +25,9 @@ thiserror = "2"
 viz-core.workspace = true
 viz-render.workspace = true
 viz-source.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["tokio"] }

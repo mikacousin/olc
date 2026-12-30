@@ -1,9 +1,10 @@
 //! Pure-Rust show file I/O: format detection, native `.olc` (gzip/JSON),
-//! USITT ASCII Light Cue (`IDENT 3:0`), GDTF, MVR, and ETC Eos `showdat.dat`.
+//! USITT ASCII Light Cue (`IDENT 3:0`), GDTF, MVR, and ETC Eos `.esf3d`/`.esf2`.
 
 pub mod ascii;
 pub mod eos_wire;
 pub mod error;
+pub mod esf3d;
 pub mod file_type;
 pub mod gdtf;
 pub mod mvr;
@@ -13,6 +14,7 @@ pub mod zip_reader;
 pub use ascii::{parse_ascii, parse_ascii_level, write_ascii};
 pub use eos_wire::{EosValue, decode_showdat, encode_showdat};
 pub use error::FileError;
+pub use esf3d::{Esf3dArchive, parse_esf3d_bytes, read_esf3d_file};
 pub use file_type::{FileType, detect_from_bytes, detect_from_path};
 pub use gdtf::{map_gdtf_attribute, parse_gdtf_bytes, parse_gdtf_xml};
 pub use mvr::{MvrFixture, MvrScene, import_mvr_into_show, parse_mvr_bytes, parse_mvr_xml};

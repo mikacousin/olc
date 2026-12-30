@@ -1,13 +1,18 @@
 //! Main `eframe::App` shell rendering the ViewBar, split/tabbed workspaces, and CLI bar.
 
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, Key, Margin, RichText, Sense, Stroke, Vec2};
 use olc_core::{CoreApp, RunnerStatus};
+use olc_files::FileType;
 use olc_show::Lightshow;
 
 use crate::command_bar::{CommandBarState, CommandStatus};
 use crate::config::{AppMode, LaunchConfig};
+use crate::file_io::{
+    PendingImport, export_show_ascii, load_show_from_path, merge_show_selective, save_show_olc,
+};
 use crate::storage::{load_workspace_profile, save_workspace_profile, workspace_profile_path};
 use crate::theme::DARK;
 use crate::views::ConsoleViewState;
@@ -50,6 +55,8 @@ pub struct OlcApp {
     pub command_bar: CommandBarState,
     pub views: ConsoleViewState,
     pub config: LaunchConfig,
+    pub current_file: Option<PathBuf>,
+    pending_import: Option<PendingImport>,
     last_frame: Instant,
     next_snapshot_idx: u32,
 }
@@ -65,6 +72,7 @@ impl OlcApp {
 
         let mut views = ConsoleViewState::default();
         views.viz.ensure_remote_connected(&config);
+        let current_file = config.show_path.clone();
 
         Self {
             core: CoreApp::new(show),
@@ -72,6 +80,8 @@ impl OlcApp {
             command_bar: CommandBarState::new(),
             views,
             config,
+            current_file,
+            pending_import: None,
             last_frame: Instant::now(),
             next_snapshot_idx: 4,
         }
@@ -102,6 +112,35 @@ impl OlcApp {
                         });
 
                     ui.label(RichText::new(&self.core.show.name).color(DARK.text_secondary));
+                    if self.config.mode == AppMode::Console {
+                        ui.menu_button("File", |ui| {
+                            if ui.button("New Show (Ctrl+N)").clicked() {
+                                self.action_new_show();
+                                ui.close();
+                            }
+                            if ui.button("Open... (Ctrl+O)").clicked() {
+                                self.action_open_dialog();
+                                ui.close();
+                            }
+                            if ui.button("Save (Ctrl+S)").clicked() {
+                                self.action_save();
+                                ui.close();
+                            }
+                            if ui.button("Save As... (Ctrl+Shift+S)").clicked() {
+                                self.action_save_as_dialog();
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Import (MVR / ASCII / Eos / OLC)...").clicked() {
+                                self.action_import_dialog();
+                                ui.close();
+                            }
+                            if ui.button("Export USITT ASCII...").clicked() {
+                                self.action_export_ascii_dialog();
+                                ui.close();
+                            }
+                        });
+                    }
                     ui.separator();
 
                     // ViewBar: clickable Workspace Snapshots
@@ -331,6 +370,10 @@ impl eframe::App for OlcApp {
 
         self.show_central_workspace(ui, dt);
         self.show_secondary_viewports(ui.ctx(), dt);
+        if self.config.mode == AppMode::Console {
+            self.handle_file_shortcuts_and_drop(ui.ctx());
+            self.show_import_dialog(ui.ctx());
+        }
 
         if self.config.mode == AppMode::Visualizer
             || self.views.effects.preview_running
@@ -440,6 +483,219 @@ impl OlcApp {
                     self.workspaces.close_pane(screen_id, pane_id);
                 }
             }
+        }
+    }
+
+    fn action_new_show(&mut self) {
+        self.core = CoreApp::default();
+        self.current_file = None;
+        self.command_bar.status = CommandStatus::Info("New show created".into());
+    }
+
+    fn open_path(&mut self, path: &Path) {
+        match load_show_from_path(path) {
+            Ok((show, ftype)) => {
+                self.core = CoreApp::new(show);
+                self.current_file = (ftype == FileType::Olc).then(|| path.to_path_buf());
+                self.command_bar.status =
+                    CommandStatus::Success(format!("Opened {}", path.display()));
+            }
+            Err(err) => {
+                self.command_bar.status = CommandStatus::Error(err);
+            }
+        }
+    }
+
+    fn stage_import_path(&mut self, path: &Path) {
+        match load_show_from_path(path) {
+            Ok((show, file_type)) => {
+                self.pending_import = Some(PendingImport {
+                    source_path: path.to_path_buf(),
+                    file_type,
+                    show,
+                    selection: Default::default(),
+                });
+            }
+            Err(err) => {
+                self.command_bar.status = CommandStatus::Error(err);
+            }
+        }
+    }
+
+    fn action_open_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Show files", &["olc", "mvr", "esf3d", "esf2"])
+            .add_filter("OLC Show", &["olc"])
+            .add_filter("MVR", &["mvr"])
+            .add_filter("ETC Eos", &["esf3d", "esf2"])
+            .pick_file()
+        {
+            self.open_path(&path);
+        }
+    }
+
+    fn action_save(&mut self) {
+        if let Some(path) = self.current_file.clone() {
+            match save_show_olc(&path, &self.core.show) {
+                Ok(()) => {
+                    self.command_bar.status =
+                        CommandStatus::Success(format!("Saved {}", path.display()));
+                }
+                Err(err) => {
+                    self.command_bar.status = CommandStatus::Error(err);
+                }
+            }
+        } else {
+            self.action_save_as_dialog();
+        }
+    }
+
+    fn action_save_as_dialog(&mut self) {
+        if let Some(mut path) = rfd::FileDialog::new()
+            .add_filter("OLC Show", &["olc"])
+            .set_file_name("show.olc")
+            .save_file()
+        {
+            if path.extension().is_none() {
+                path.set_extension("olc");
+            }
+            match save_show_olc(&path, &self.core.show) {
+                Ok(()) => {
+                    self.current_file = Some(path.clone());
+                    self.command_bar.status =
+                        CommandStatus::Success(format!("Saved {}", path.display()));
+                }
+                Err(err) => {
+                    self.command_bar.status = CommandStatus::Error(err);
+                }
+            }
+        }
+    }
+
+    fn action_import_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Importable shows", &["mvr", "olc", "asc", "esf3d", "esf2"])
+            .add_filter("MVR", &["mvr"])
+            .add_filter("USITT ASCII", &["asc", "txt"])
+            .add_filter("ETC Eos", &["esf3d", "esf2"])
+            .add_filter("OLC Show", &["olc"])
+            .pick_file()
+        {
+            self.stage_import_path(&path);
+        }
+    }
+
+    fn action_export_ascii_dialog(&mut self) {
+        if let Some(mut path) = rfd::FileDialog::new()
+            .add_filter("USITT ASCII", &["asc"])
+            .set_file_name("show.asc")
+            .save_file()
+        {
+            if path.extension().is_none() {
+                path.set_extension("asc");
+            }
+            match export_show_ascii(&path, &self.core.show) {
+                Ok(()) => {
+                    self.command_bar.status =
+                        CommandStatus::Success(format!("Exported {}", path.display()));
+                }
+                Err(err) => {
+                    self.command_bar.status = CommandStatus::Error(err);
+                }
+            }
+        }
+    }
+
+    fn handle_file_shortcuts_and_drop(&mut self, ctx: &egui::Context) {
+        let (new_p, open_p, save_p, save_as_p, dropped) = ctx.input(|i| {
+            let ctrl = i.modifiers.ctrl || i.modifiers.mac_cmd;
+            (
+                ctrl && i.key_pressed(Key::N),
+                ctrl && i.key_pressed(Key::O),
+                ctrl && !i.modifiers.shift && i.key_pressed(Key::S),
+                ctrl && i.modifiers.shift && i.key_pressed(Key::S),
+                i.raw.dropped_files.clone(),
+            )
+        });
+
+        if new_p {
+            self.action_new_show();
+        } else if open_p {
+            self.action_open_dialog();
+        } else if save_p {
+            self.action_save();
+        } else if save_as_p {
+            self.action_save_as_dialog();
+        }
+
+        for file in dropped {
+            let path = file.path();
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase);
+            if ext.as_deref() == Some("olc") {
+                self.open_path(path);
+            } else {
+                self.stage_import_path(path);
+            }
+        }
+    }
+
+    fn show_import_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut staged) = self.pending_import.take() else {
+            return;
+        };
+
+        let mut keep_open = true;
+        let mut confirm = false;
+        let mut cancel = false;
+
+        egui::Window::new("Import Options")
+            .open(&mut keep_open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!("File: {}", staged.source_path.display())).monospace(),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "Format: {:?}  |  {} fixture(s), {} sequence(s), {} group(s)",
+                        staged.file_type,
+                        staged.show.patch.len(),
+                        staged.show.sequences.len(),
+                        staged.show.groups.len()
+                    ))
+                    .small()
+                    .color(DARK.text_secondary),
+                );
+                ui.separator();
+
+                ui.checkbox(&mut staged.selection.patch, "Patch / Fixtures");
+                ui.checkbox(&mut staged.selection.sequences, "Cues & Sequences");
+                ui.checkbox(&mut staged.selection.groups, "Groups");
+                ui.checkbox(&mut staged.selection.palettes, "Palettes & Presets");
+                ui.checkbox(&mut staged.selection.curves, "Custom Curves");
+                ui.checkbox(&mut staged.selection.effects, "Effects");
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                    if ui.button("Import Selected").clicked() {
+                        confirm = true;
+                    }
+                });
+            });
+
+        if confirm {
+            let summary =
+                merge_show_selective(&mut self.core.show, &staged.show, &staged.selection);
+            self.command_bar.status = CommandStatus::Success(summary);
+        } else if keep_open && !cancel {
+            self.pending_import = Some(staged);
         }
     }
 }

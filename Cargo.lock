@@ -2592,6 +2592,7 @@ dependencies = [
  "olc-devices",
  "olc-files",
  "olc-show",
+ "rfd",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
