@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use olc_controllers::{OscRouter, OscUdpEndpoint};
 use olc_core::CoreApp;
+use olc_dmx::{DmxOutput, TransportError, UdpArtNetOutput, UdpSacnOutput};
 use parking_lot::Mutex;
 use serde_json::json;
 use thiserror::Error;
@@ -26,6 +27,8 @@ pub enum DaemonError {
     Io(#[from] std::io::Error),
     #[error("show file error: {0}")]
     File(#[from] olc_files::FileError),
+    #[error("DMX transport error: {0}")]
+    Dmx(#[from] TransportError),
 }
 
 /// Shared mutable console state managed by the daemon.
@@ -171,10 +174,11 @@ pub struct BoundDaemon {
     pub_socket: PubSocket,
     rep_socket: RepSocket,
     osc_socket: Option<OscUdpEndpoint>,
+    dmx_outputs: Vec<Box<dyn DmxOutput>>,
 }
 
 impl BoundDaemon {
-    /// Bind ZeroMQ PUB/REP sockets (and optional OSC UDP socket) for `config`.
+    /// Bind ZeroMQ PUB/REP sockets (and optional OSC / DMX outputs) for `config`.
     pub async fn bind(config: DaemonConfig, app: CoreApp) -> Result<Self, DaemonError> {
         let mut pub_socket = PubSocket::new();
         let pub_bound = pub_socket.bind(&config.pub_endpoint).await?;
@@ -189,6 +193,23 @@ impl BoundDaemon {
             None => None,
         };
 
+        let mut dmx_outputs: Vec<Box<dyn DmxOutput>> = Vec::new();
+        let unspecified = "0.0.0.0:0"
+            .parse()
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+        if config.enable_sacn {
+            dmx_outputs.push(Box::new(UdpSacnOutput::bind(
+                unspecified,
+                "olcd",
+                100,
+                0,
+                None,
+            )?));
+        }
+        if let Some(target) = config.artnet_target {
+            dmx_outputs.push(Box::new(UdpArtNetOutput::bind(unspecified, target)?));
+        }
+
         Ok(Self {
             config,
             pub_endpoint,
@@ -197,6 +218,7 @@ impl BoundDaemon {
             pub_socket,
             rep_socket,
             osc_socket,
+            dmx_outputs,
         })
     }
 
@@ -225,6 +247,9 @@ impl BoundDaemon {
                         let mut encoded = Vec::with_capacity(frames.len());
                         for &u in &active_universes {
                             if let Some(buf) = frames.get(&u) {
+                                for out in &mut self.dmx_outputs {
+                                    let _ = out.send_frame(u, buf);
+                                }
                                 encoded.push(encode_pub_frame(
                                     u,
                                     buf,
@@ -285,6 +310,8 @@ mod tests {
             osc_bind: None,
             show_path: None,
             fps: 44.0,
+            enable_sacn: false,
+            artnet_target: None,
         };
         let daemon = BoundDaemon::bind(cfg, CoreApp::default())
             .await

@@ -2,7 +2,7 @@
 //! phase distribution meters (`Groups`, `Blocks`, `Wings`, `Direction`).
 
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, Vec2};
-use olc_core::CoreApp;
+use olc_core::{CoreApp, compute_channel_phases};
 use olc_show::{
     DistributeDirection, EffectDefinition, EffectEnvelopeMode, EffectLayer, EffectMode,
     WaveformType, evaluate_waveform,
@@ -28,56 +28,6 @@ impl Default for EffectsEditorState {
             preview_channels: 12,
         }
     }
-}
-
-/// Compute normalized per-channel phase offsets in `[0.0, 1.0)` for `count` channels.
-pub fn compute_channel_phases(
-    count: usize,
-    groups: u32,
-    blocks: u32,
-    wings: u32,
-    direction: DistributeDirection,
-) -> Vec<f32> {
-    if count == 0 {
-        return Vec::new();
-    }
-    let blocks = blocks.max(1) as usize;
-    let groups = groups.max(1) as usize;
-    let wings = wings.max(1) as usize;
-
-    let block_count = count.div_ceil(blocks);
-    let wing_span = block_count.div_ceil(wings).max(1);
-
-    let mut phases = Vec::with_capacity(count);
-    for ch in 0..count {
-        let block_idx = ch / blocks;
-        let wing_idx = block_idx / wing_span;
-        let pos_in_wing = block_idx % wing_span;
-        let mirrored = if wing_idx % 2 == 1 {
-            wing_span.saturating_sub(1 + pos_in_wing)
-        } else {
-            pos_in_wing
-        };
-
-        let ordered = match direction {
-            DistributeDirection::Forward => mirrored,
-            DistributeDirection::Backward => wing_span.saturating_sub(1 + mirrored),
-            DistributeDirection::Bounce => {
-                if mirrored * 2 < wing_span {
-                    mirrored * 2
-                } else {
-                    (wing_span.saturating_sub(mirrored)) * 2 - 1
-                }
-            }
-            DistributeDirection::Random => {
-                ((mirrored.wrapping_mul(2654435761)) >> 16) % wing_span.max(1)
-            }
-        };
-
-        let phase = ((ordered * groups) as f32 / wing_span as f32).rem_euclid(1.0);
-        phases.push(phase);
-    }
-    phases
 }
 
 /// Create a default Sine intensity [`EffectDefinition`].
@@ -187,6 +137,8 @@ pub fn show_effects_editor(
             };
 
             let mut delete_fx = false;
+            let is_live = core.effects.is_running(sel_id);
+            let mut toggle_live: Option<bool> = None;
             if let Some(fx) = core.show.effects.get_mut(sel_id) {
                 if fx.layers.is_empty() {
                     fx.layers.push(default_effect(sel_id).layers[0].clone());
@@ -218,6 +170,34 @@ pub fn show_effects_editor(
                     };
                     if ui.button(play_txt).clicked() {
                         state.preview_running = !state.preview_running;
+                    }
+                    let live_btn = egui::Button::new(
+                        RichText::new(if is_live {
+                            "Stop Live FX"
+                        } else {
+                            "Run on Selection"
+                        })
+                        .color(if is_live {
+                            DARK.text_primary
+                        } else {
+                            DARK.success
+                        }),
+                    )
+                    .fill(if is_live {
+                        DARK.danger
+                    } else {
+                        DARK.bg_control
+                    });
+                    if ui.add(live_btn).clicked() {
+                        toggle_live = Some(!is_live);
+                    }
+                    if is_live {
+                        ui.label(
+                            RichText::new("ACTIVE")
+                                .monospace()
+                                .small()
+                                .color(DARK.success),
+                        );
                     }
                     ui.add(egui::TextEdit::singleline(&mut fx.label).desired_width(130.0));
                     if ui.button("Delete FX").clicked() {
@@ -290,7 +270,20 @@ pub fn show_effects_editor(
                 });
             }
 
+            if let Some(start) = toggle_live {
+                if start {
+                    let mut targets = core.selection.as_slice().to_vec();
+                    if targets.is_empty() {
+                        targets = core.available_channels();
+                    }
+                    core.start_effect(sel_id, targets);
+                } else {
+                    core.stop_effect(sel_id);
+                }
+            }
+
             if delete_fx {
+                core.stop_effect(sel_id);
                 core.show.effects.remove(sel_id);
                 state.selected_effect_id = core.show.effects.iter().next().map(|(&id, _)| id);
             }
@@ -405,26 +398,5 @@ fn draw_phase_meters(
             bar_rect.right_bottom(),
         );
         painter.rect_filled(fill_rect, 2.0, DARK.tracking_up);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn phase_distribution_respects_blocks_wings_and_direction() {
-        let fwd = compute_channel_phases(4, 1, 1, 1, DistributeDirection::Forward);
-        assert_eq!(fwd, vec![0.0, 0.25, 0.5, 0.75]);
-
-        let blocked = compute_channel_phases(4, 1, 2, 1, DistributeDirection::Forward);
-        assert_eq!(blocked, vec![0.0, 0.0, 0.5, 0.5]);
-
-        let winged = compute_channel_phases(4, 1, 1, 2, DistributeDirection::Forward);
-        assert!((winged[0] - winged[3]).abs() < 1e-5);
-        assert!((winged[1] - winged[2]).abs() < 1e-5);
-
-        let back = compute_channel_phases(4, 1, 1, 1, DistributeDirection::Backward);
-        assert_eq!(back, vec![0.75, 0.5, 0.25, 0.0]);
     }
 }

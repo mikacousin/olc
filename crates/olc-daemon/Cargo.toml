@@ -18,6 +18,7 @@ bytes = "1.12.2"
 olc-controllers.workspace = true
 olc-core.workspace = true
 olc-devices.workspace = true
+olc-dmx.workspace = true
 olc-files.workspace = true
 olc-show.workspace = true
 parking_lot = "0.12.5"

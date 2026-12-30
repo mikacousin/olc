@@ -405,6 +405,48 @@ pub fn execute_command(app: &mut CoreApp, input: &str) -> Result<CommandOutcome,
                 changed: true,
             })
         }
+        Command::StartEffect { selection, effect } => {
+            if app.show.effects.get(effect).is_none() {
+                return Err(CommandError::Execution(format!(
+                    "Effect {effect} not found"
+                )));
+            }
+            let mut targets = resolve_or_current_selection(app, selection.as_ref())?;
+            if targets.is_empty() {
+                targets = app.available_channels();
+            }
+            if targets.is_empty() {
+                return Err(CommandError::Execution(
+                    "Select channels before starting an effect".into(),
+                ));
+            }
+            app.start_effect(effect, targets.clone());
+            Ok(CommandOutcome {
+                status_message: format!("Started Effect {effect} on {} channel(s)", targets.len()),
+                changed: true,
+            })
+        }
+        Command::StopEffect { effect } => match effect {
+            Some(id) => {
+                let stopped = app.stop_effect(id);
+                Ok(CommandOutcome {
+                    status_message: if stopped {
+                        format!("Stopped Effect {id}")
+                    } else {
+                        format!("Effect {id} was not running")
+                    },
+                    changed: stopped,
+                })
+            }
+            None => {
+                let had = app.effects.has_active();
+                app.stop_all_effects();
+                Ok(CommandOutcome {
+                    status_message: "Stopped all effects".into(),
+                    changed: had,
+                })
+            }
+        },
     }
 }
 
@@ -757,5 +799,25 @@ mod tests {
         assert!(app.show.patch.get(1).is_none());
         app.undo();
         assert!(app.show.patch.get(1).is_some());
+
+        app.show.effects.insert(olc_show::EffectDefinition {
+            number: 1,
+            label: "Pulse".into(),
+            layers: Vec::new(),
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 2.0,
+            bpm: None,
+            direction: olc_show::DistributeDirection::Forward,
+            groups: 1,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: olc_show::EffectEnvelopeMode::Immediate,
+        });
+        app.execute("1 THRU 2 EFFECT 1").expect("start fx 1");
+        assert!(app.effects.is_running(1));
+        app.execute("STOP EFFECT 1").expect("stop fx 1");
+        assert!(!app.effects.is_running(1));
     }
 }

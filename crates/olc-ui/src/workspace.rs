@@ -15,6 +15,7 @@ pub enum PaneKind {
     Curves,
     Effects,
     ColorPicker,
+    DmxOutputs,
     Viz3D,
     Viz2D,
     Logs,
@@ -31,6 +32,7 @@ impl PaneKind {
             Self::Curves => "Curves",
             Self::Effects => "Effects",
             Self::ColorPicker => "Color Picker",
+            Self::DmxOutputs => "DMX Outputs",
             Self::Viz3D => "3D Visualizer",
             Self::Viz2D => "2D Plan",
             Self::Logs => "Command Log",
@@ -47,7 +49,7 @@ impl PaneKind {
 
     /// All panel kinds supported by `mode`.
     pub fn all_for_mode(mode: AppMode) -> Vec<Self> {
-        const ALL: [PaneKind; 10] = [
+        const ALL: [PaneKind; 11] = [
             PaneKind::LiveChannels,
             PaneKind::CueList,
             PaneKind::Patch,
@@ -55,6 +57,7 @@ impl PaneKind {
             PaneKind::Curves,
             PaneKind::Effects,
             PaneKind::ColorPicker,
+            PaneKind::DmxOutputs,
             PaneKind::Viz3D,
             PaneKind::Viz2D,
             PaneKind::Logs,

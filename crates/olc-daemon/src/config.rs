@@ -20,6 +20,8 @@ pub struct DaemonConfig {
     pub osc_bind: Option<SocketAddr>,
     pub show_path: Option<PathBuf>,
     pub fps: f32,
+    pub enable_sacn: bool,
+    pub artnet_target: Option<SocketAddr>,
 }
 
 impl Default for DaemonConfig {
@@ -30,6 +32,8 @@ impl Default for DaemonConfig {
             osc_bind: None,
             show_path: None,
             fps: DEFAULT_FPS,
+            enable_sacn: false,
+            artnet_target: None,
         }
     }
 }
@@ -117,6 +121,22 @@ where
                 }
                 cfg.fps = fps;
             }
+            "--sacn" => {
+                cfg.enable_sacn = true;
+            }
+            "--artnet" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| ConfigError::MissingValue(flag.to_string()))?;
+                let addr: SocketAddr =
+                    val.as_ref()
+                        .parse()
+                        .map_err(|err| ConfigError::InvalidValue {
+                            flag: flag.to_string(),
+                            reason: format!("{err}"),
+                        })?;
+                cfg.artnet_target = Some(addr);
+            }
             other => return Err(ConfigError::UnknownArg(other.to_string())),
         }
     }
@@ -138,6 +158,8 @@ pub fn help_text() -> &'static str {
        --osc <ADDR:PORT>  Optional UDP bind address for OSC 1.0 input\n  \
        --show <PATH>      Optional .olc show file to load on startup\n  \
        --fps <HZ>         Playback/DMX tick rate in Hz (default: 44)\n  \
+       --sacn             Enable UDP sACN (E1.31) multicast DMX output\n  \
+       --artnet <IP:PORT> Enable UDP Art-Net DMX output (e.g. 255.255.255.255:6454)\n  \
        -V, --version      Print version and exit\n  \
        -h, --help         Print help and exit"
 }

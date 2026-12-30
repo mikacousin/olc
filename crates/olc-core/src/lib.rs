@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod commandline;
+pub mod effects_engine;
 pub mod history;
 pub mod live_state;
 pub mod playback;
@@ -11,6 +12,7 @@ pub mod tracking;
 
 pub use app::CoreApp;
 pub use commandline::{CommandError, CommandOutcome, parse_command};
+pub use effects_engine::{EffectsEngine, RunningEffect, compute_channel_phases};
 pub use history::{BatchAction, HistoryAction, HistoryManager};
 pub use live_state::LiveParameterState;
 pub use playback::{

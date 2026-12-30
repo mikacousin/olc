@@ -37,6 +37,7 @@ if_not_else = "warn"
 olc-i18n = { path = "crates/olc-i18n" }
 olc-devices = { path = "crates/olc-devices" }
 olc-show = { path = "crates/olc-show" }
+olc-dmx = { path = "crates/olc-dmx" }
 olc-core = { path = "crates/olc-core" }
 olc-controllers = { path = "crates/olc-controllers" }
 olc-files = { path = "crates/olc-files" }

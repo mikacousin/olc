@@ -207,6 +207,7 @@ fn keyword_or_ident(word: &str) -> TokenKind {
         "UNPARK" => TokenKind::Unpark,
         "PATCH" => TokenKind::Patch,
         "UNPATCH" => TokenKind::Unpatch,
+        "EFFECT" | "FX" => TokenKind::Effect,
         "LABEL" => TokenKind::Label,
         "CLEAR" => TokenKind::Clear,
         _ => TokenKind::Ident(word.to_string()),

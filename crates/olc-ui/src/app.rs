@@ -19,11 +19,12 @@ use crate::views::ConsoleViewState;
 use crate::views::color_picker::show_color_picker;
 use crate::views::cuelist::show_cuelist;
 use crate::views::curves::show_curves_editor;
+use crate::views::dmx_outputs::show_dmx_outputs;
 use crate::views::effects::show_effects_editor;
 use crate::views::faders::show_faders;
 use crate::views::live_channels::show_live_channels;
 use crate::views::patch::show_patch;
-use crate::views::viz::{show_viz_2d, show_viz_3d};
+use crate::views::viz::{build_viz_patch_and_frames, show_viz_2d, show_viz_3d};
 use crate::workspace::{PaneKind, SnapshotScope, SplitAxis, SplitNode, WorkspaceManager};
 
 enum WorkspaceAction {
@@ -375,8 +376,15 @@ impl eframe::App for OlcApp {
             self.show_import_dialog(ui.ctx());
         }
 
+        if self.config.mode == AppMode::Console && self.views.dmx_outputs.running {
+            let (_, frames) = build_viz_patch_and_frames(&self.core);
+            self.views.dmx_outputs.send_frames(&frames);
+        }
+
         if self.config.mode == AppMode::Visualizer
             || self.views.effects.preview_running
+            || self.views.dmx_outputs.running
+            || self.core.effects.has_active()
             || self
                 .core
                 .runners
@@ -930,6 +938,7 @@ fn render_pane_body(
         PaneKind::Curves => show_curves_editor(ui, core, &mut views.curves),
         PaneKind::Effects => show_effects_editor(ui, core, &mut views.effects, dt),
         PaneKind::ColorPicker => show_color_picker(ui, core, &mut views.color_picker),
+        PaneKind::DmxOutputs => show_dmx_outputs(ui, &mut views.dmx_outputs),
         PaneKind::Logs => {
             if command_bar.log_lines.is_empty() {
                 ui.label(

@@ -67,6 +67,7 @@ pub enum TokenKind {
     Unpark,
     Patch,
     Unpatch,
+    Effect,
     Label,
     Clear,
 

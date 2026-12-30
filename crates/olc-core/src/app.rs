@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use olc_show::Lightshow;
 
 use crate::commandline::executor::{CommandError, CommandOutcome, execute_command};
+use crate::effects_engine::EffectsEngine;
 use crate::history::{HistoryAction, HistoryManager};
 use crate::live_state::LiveParameterState;
 use crate::playback::{ArbitratedOutput, PlaybackArbitrator, SequenceRunner};
@@ -16,6 +17,7 @@ pub struct CoreApp {
     pub selection: SelectionManager,
     pub live: LiveParameterState,
     pub runners: BTreeMap<u32, SequenceRunner>,
+    pub effects: EffectsEngine,
     pub active_sequence: u32,
     pub blackout: bool,
     history: HistoryManager<Lightshow>,
@@ -44,6 +46,7 @@ impl CoreApp {
             selection: SelectionManager::new(),
             live: LiveParameterState::new(),
             runners,
+            effects: EffectsEngine::new(),
             active_sequence,
             blackout: false,
             history: HistoryManager::default(),
@@ -55,14 +58,15 @@ impl CoreApp {
         execute_command(self, input)
     }
 
-    /// Advance all active sequence runners by `dt` seconds.
+    /// Advance all active sequence runners and running effects by `dt` seconds.
     pub fn tick(&mut self, dt: f32) {
         for runner in self.runners.values_mut() {
             runner.tick(dt);
         }
+        self.effects.tick(dt, &self.show.effects);
     }
 
-    /// Compute the arbitrated console output across playback, faders, live state, park, and GM.
+    /// Compute the arbitrated console output across playback, effects, faders, live state, park, and GM.
     pub fn arbitrate(&self) -> ArbitratedOutput {
         let runner_refs: Vec<&SequenceRunner> = self.runners.values().collect();
         let effective_gm = if self.blackout {
@@ -70,13 +74,43 @@ impl CoreApp {
         } else {
             self.show.grand_master
         };
-        PlaybackArbitrator::arbitrate(
+        let mut out = PlaybackArbitrator::arbitrate(
             &runner_refs,
             &self.show.faders,
             &self.live,
             &self.show.park,
             effective_gm,
-        )
+        );
+        if self.effects.has_active() {
+            self.effects
+                .apply_to_output(&self.show.effects, &mut out, effective_gm);
+            // Re-apply Park overrides so parked channels/attributes stay immune to effects.
+            for (ch, level) in self.show.park.parked_channels() {
+                out.channels.insert(ch, level.clamp(0.0, 1.0));
+            }
+            for (ch, attr, value) in self.show.park.parked_attributes() {
+                out.attributes
+                    .entry(ch)
+                    .or_default()
+                    .insert(attr.to_string(), value.clamp(0.0, 1.0));
+            }
+        }
+        out
+    }
+
+    /// Start effect `effect_number` on `channels`.
+    pub fn start_effect(&mut self, effect_number: u32, channels: Vec<u32>) {
+        self.effects.start(effect_number, channels);
+    }
+
+    /// Stop `effect_number`, returning `true` if it was running.
+    pub fn stop_effect(&mut self, effect_number: u32) -> bool {
+        self.effects.stop(effect_number)
+    }
+
+    /// Stop all running effects.
+    pub fn stop_all_effects(&mut self) {
+        self.effects.stop_all();
     }
 
     /// Trigger `GO` on `sequence_id` (or `self.active_sequence` when `None`).

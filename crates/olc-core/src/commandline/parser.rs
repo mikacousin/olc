@@ -145,6 +145,13 @@ pub enum Command {
     Unpatch {
         channel: u32,
     },
+    StartEffect {
+        selection: Option<SelectionExpr>,
+        effect: u32,
+    },
+    StopEffect {
+        effect: Option<u32>,
+    },
 }
 
 /// Normalize, tokenize, and parse `input` into a [`Command`].
@@ -327,6 +334,30 @@ impl<'a> Parser<'a> {
             TokenKind::Sneak => {
                 self.next();
                 Ok(Command::Sneak { selection: None })
+            }
+            TokenKind::Effect => {
+                self.next();
+                if matches!(self.peek_kind(), Some(TokenKind::Release)) {
+                    self.next();
+                    return Ok(Command::StopEffect { effect: None });
+                }
+                let effect = self.expect_u32("effect number")?;
+                Ok(Command::StartEffect {
+                    selection: None,
+                    effect,
+                })
+            }
+            TokenKind::Release => {
+                self.next();
+                if matches!(self.peek_kind(), Some(TokenKind::Effect)) {
+                    self.next();
+                }
+                let effect = if matches!(self.peek_kind(), Some(TokenKind::Number(_))) {
+                    Some(self.expect_u32("effect number")?)
+                } else {
+                    None
+                };
+                Ok(Command::StopEffect { effect })
             }
             kind if is_attr_token(kind) => {
                 let attr = self.parse_attr_name()?;
@@ -671,6 +702,14 @@ impl<'a> Parser<'a> {
                 })?;
                 self.next();
                 Ok(Command::Unpatch { channel })
+            }
+            Some(TokenKind::Effect) => {
+                self.next();
+                let effect = self.expect_u32("effect number")?;
+                Ok(Command::StartEffect {
+                    selection: Some(selection),
+                    effect,
+                })
             }
             Some(kind) if is_attr_token(kind) => {
                 let attr = self.parse_attr_name()?;
