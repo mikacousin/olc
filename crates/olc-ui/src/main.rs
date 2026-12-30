@@ -25,6 +25,8 @@ fn main() -> ExitCode {
         }
     };
 
+    olc_i18n::init(cfg.lang.as_deref());
+
     let show = match &cfg.show_path {
         Some(path) => match read_olc_file(path) {
             Ok(doc) => doc.show,

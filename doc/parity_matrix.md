@@ -19,11 +19,11 @@ This living document tracks **strict, feature-complete parity** between the lega
 | :--- | :---: | :---: | :---: | :---: |
 | 1. DMX Engine & Network | 6 | 3 | 0 | 1 |
 | 2. Devices, Fixtures, Colorimetry & Gobos | 3 | 4 | 1 | 0 |
-| 3. Show Data Model & File I/O | 1 | 6 | 1 | 0 |
-| 4. Core Engine, Playback & CLI | 8 | 5 | 1 | 0 |
+| 3. Show Data Model & File I/O | 2 | 6 | 0 | 0 |
+| 4. Core Engine, Playback & CLI | 10 | 4 | 0 | 0 |
 | 5. Controllers & Daemon | 3 | 3 | 4 | 0 |
-| 6. Unified GUI (`olc-ui` / `viz-app`) | 8 | 13 | 10 | 0 |
-| **Total** | **29** | **34** | **17** | **1** |
+| 6. Unified GUI (`olc-ui` / `viz-app`) | 17 | 14 | 0 | 0 |
+| **Total** | **41** | **34** | **5** | **1** |
 
 ---
 
@@ -70,7 +70,7 @@ This living document tracks **strict, feature-complete parity** between the lega
 | MVR (DIN SPEC 15801) + embedded GDTF & `.glb`/`.3ds` | 🟡 | `src/files/mvr/` (3,874L / 4 files) | `crates/olc-files/src/mvr/` (1,702L / 4 files) | Hierarchical 4×3 matrices + orientation, `u.ch` + multi-break DMX, `<FocusPoint>`, `<Overwrites>`/`<Color>`, `<AUXData><Symdef>`, `.glb`/`.3ds` decoders, drapery detection, wired into `Lightshow` 3D fields; remaining: `<Alignments>`, `<Network>`/`<Protocol>` universes, `rigging_detect`/`stage_detect`/`av_detect` |
 | ETC Eos `.esf3d` / `.esf2` full show import | 🟡 | `src/files/eos/` (5,077L / 6 files) | `crates/olc-files/src/esf3d.rs`, `eos_wire.rs` | ZIP + `showdat.dat` full patch/3D pos/cues/groups/palettes/curves/effects/subs import verified on `eos_sample_32` & `33`; remaining: `a3d.py` Augment3d scenery meshes, `spectral.py`, `gdtf_enrich.py` |
 | Import pipeline & Selective Import modal | 🟡 | `src/files/import_file.py` (480L), `parsed_data.py` (1,097L), `import_dialog.py` (792L) | `crates/olc-ui/src/file_io.rs` (259L) | Selective modal + Drag & Drop done; missing merge vs replace, channel offset, chaser-to-effect UI toggles, GDTF rematch, preview counts, auto stage/rigging/AV detection |
-| Recent files history list | ❌ | `src/show/lightshow.py` | `crates/olc-ui/src/storage.rs` | Track recently opened `.olc` files in user config |
+| Recent files history list | ✅ | `src/show/lightshow.py` | `crates/olc-ui/src/storage.rs`, `app.rs` | Up to 10 recent files persisted in `preferences.json` and exposed in `File → Open Recent` |
 
 ---
 
@@ -88,10 +88,10 @@ This living document tracks **strict, feature-complete parity** between the lega
 | `EffectsEngine` (runtime evaluation & playback) | 🟡 | `src/core/effects_engine.py` (1,878L) | `crates/olc-core/src/effects_engine.rs` | Parametric waveforms & groups/blocks/wings/direction done; missing BPM tap/sync, FX Rate/Size masters, cue `effect_refs` auto-start/stop with envelope fades, step-based chaser playback, single-shot, background level |
 | `viz_commands` ZMQ bridge | 🟡 | `src/core/viz_commands.py` (1,598L) | `crates/olc-daemon/` | DMX/patch broadcast done; missing bidirectional 3D/2D edit commands & selection sync from `olc-viz` |
 | Live / Blind edit context (`LIVE` / `BLIND`) | ✅ | `src/core/edit_context.py` (77L) | `crates/olc-core/src/edit_context.rs` | `LIVE`, `BLIND CUE`, `BLIND PALETTE`, `Cue-Only` flag + UI badges |
-| Channel diff snapshots & `UPDATE` preview | 🟡 | `src/core/channel_snapshot.py` (1,487L), `update_preview.py` (900L) | `crates/olc-core/src/update_preview.rs` | `compute_update_preview`, `apply_update`, `UPDATE` chip in command bar done; dedicated `UpdateSummary` popover pending |
+| Channel diff snapshots & `UPDATE` preview | ✅ | `src/core/channel_snapshot.py` (1,487L), `update_preview.py` (900L) | `crates/olc-core/src/update_preview.rs`, `crates/olc-ui/src/command_bar.rs` | `compute_update_preview`, `apply_update`, `UPDATE` chip & interactive `UpdateSummary` popover |
 | Timed Sneak (`SNEAK TIME N`) | ✅ | `src/core/sneak.py` (667L) | `crates/olc-core/src/sneak.rs` | `SneakManager` interpolates manual overrides over time and releases on completion |
 | Channel / Address Check (`CHECK`) | ✅ | `src/core/parser/executor.py` | `crates/olc-core/src/check.rs` | `CheckState` + `NEXT`/`LAST` + `CoreApp::arbitrate` isolation |
-| Async progress tracker | ❌ | `src/core/progress.py` (248L) | `crates/olc-core/` | Pending |
+| Async progress tracker | ✅ | `src/core/progress.py` (248L) | `crates/olc-core/src/progress.rs` | Thread-safe `ProgressTracker` wired to background show loading |
 
 ---
 
@@ -136,17 +136,17 @@ This living document tracks **strict, feature-complete parity** between the lega
 | Device Inspector | 🟡 | `src/gtk3/device_inspector.py` (1,883L) | `crates/olc-ui/src/views/device_inspector.rs` (250L) | Vector 2D Pan/Tilt pad, `Home`/`Locate`, Beam & Gobo wheel done; missing rotary encoders (`rotary_encoder.py`), gobo PNG/SVG thumbnails, full IFCB parameter bank for arbitrary GDTF channels |
 | DMX Output Settings UI | 🟡 | `src/gtk3/dmx_outputs.py`, `settings_universes.py` (896L) | `crates/olc-ui/src/views/dmx_outputs.rs` (257L) | Per-universe sACN/Art-Net config + Start/Stop TX done; missing Enttec USB device selector, network interface binding, DMX-In universe config |
 | 2D / 3D Visualizer integration | 🟡 | `tools/olc-viz` | `crates/olc-ui/src/views/viz.rs` (518L), `crates/viz-app/` (39,568L) | `viz-app` standalone Rust 2D/3D CAD & `wgpu` renderer is mature; full 2D plan tools, OIP, DXF/DWG/PDF export not yet embedded inside `olc-ui` |
-| Virtual Console (custom button/fader grid) | ❌ | `src/gtk3/virtual_console.py` (2,951L) | `crates/olc-ui/src/views/` | Pending |
+| Virtual Console (custom button/fader grid) | ✅ | `src/gtk3/virtual_console.py` (2,951L) | `crates/olc-ui/src/views/virtual_console.rs` | Docked workspace panel (`Playback & Master`, `Cue & System`, `Keypad`, `Level Wheel & Nav`, `Targets`); faders stay in `PaneKind::Faders` |
 | Fixture Library & Definition Editor | 🟡 | `src/gtk3/fixture_library.py` (1,785L), `gdtf_share_dialog.py`, `gdtf_updates_dialog.py` | `crates/olc-ui/src/views/fixture_library.rs` | Shared `FixtureLibrary`, search, `+ Import GDTF`, mode/channel/wheel inspector done; missing custom definition editor & GDTF Share dialogs |
-| Preferences & Settings Dialog (OSC/MIDI/DMX/UI) | ❌ | `src/gtk3/settings.py` (1,033L) | `crates/olc-ui/src/views/` | Pending |
-| Channel Time Editor | ❌ | `src/gtk3/channel_time.py` (658L) | `crates/olc-ui/src/views/` | Pending |
-| Track Channels / Cue-by-Cue Spreadsheet | ❌ | `src/gtk3/track_channels.py` (670L) | `crates/olc-ui/src/views/` | Pending |
-| Independents view (Knobs & Buttons) | ❌ | `src/gtk3/independent.py` (434L) | `crates/olc-ui/src/views/` | `IndependentManager` exists in `olc-show`; UI view pending |
-| Playbacks overview | ❌ | `src/gtk3/playbacks.py` (373L) | `crates/olc-ui/src/views/` | Pending |
-| `UPDATE` Summary Popover | ❌ | `src/gtk3/widgets/update_summary.py` (240L) | `crates/olc-ui/src/views/` | Pending |
-| Undo History panel | ❌ | `src/gtk3/history.py` (187L) | `crates/olc-ui/src/views/` | `HistoryManager` exists; dedicated UI list pending |
-| Async Progress Bar Overlay | ❌ | `src/gtk3/progress_bar.py` (149L) | `crates/olc-ui/` | Pending |
-| UI Localization (`olc-i18n` EN/FR wiring) | ❌ | `po/*.po` | `crates/olc-ui/` | `olc-i18n` crate exists; strings in `olc-ui` not yet wrapped with `tr(...)` |
+| Preferences & Settings Dialog (OSC/MIDI/DMX/UI) | ✅ | `src/gtk3/settings.py` (1,033L) | `crates/olc-ui/src/views/settings.rs` | `General`, `DMX`, `OSC`, `MIDI` tabs persisted in `preferences.json` |
+| Channel Time Editor | ✅ | `src/gtk3/channel_time.py` (658L) | `crates/olc-ui/src/views/channel_time.rs` | Per-channel `Delay In` / `Time In` / `Delay Out` / `Time Out` editor on cues |
+| Track Channels / Cue-by-Cue Spreadsheet | ✅ | `src/gtk3/track_channels.py` (670L) | `crates/olc-ui/src/views/track_channels.rs` | `Cue × Channel` tracking matrix with semantic colors & inline editing |
+| Independents view (Knobs & Buttons) | ✅ | `src/gtk3/independent.py` (434L) | `crates/olc-ui/src/views/independents.rs` | Rotary vector knobs & toggle buttons + HTP arbitration bypassing GM/blackout |
+| Playbacks overview | ✅ | `src/gtk3/playbacks.py` (373L) | `crates/olc-ui/src/views/playbacks.rs` | Live overview of sequences, active faders, and running effects |
+| `UPDATE` Summary Popover | ✅ | `src/gtk3/widgets/update_summary.py` (240L) | `crates/olc-ui/src/command_bar.rs` | Interactive popover from `UPDATE` chip with `Update` / `Update QOnly` |
+| Undo History panel | ✅ | `src/gtk3/history.py` (187L) | `crates/olc-ui/src/views/history.rs` | Click-to-step undo/redo stack panel |
+| Async Progress Bar Overlay | ✅ | `src/gtk3/progress_bar.py` (149L) | `crates/olc-ui/src/app.rs` | Non-blocking `olc_progress_overlay` driven by `ProgressTracker` |
+| UI Localization (`olc-i18n` EN/FR wiring) | 🟡 | `po/*.po` | `crates/olc-ui/`, `crates/olc-i18n/` | `--lang`, `Settings` switcher, menus, `PaneKind::label`, Virtual Console & Lot P4 panels localized; remaining legacy view strings incremental |
 
 ---
 

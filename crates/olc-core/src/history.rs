@@ -123,6 +123,24 @@ impl<T> HistoryManager<T> {
         self.redo_stack.len()
     }
 
+    /// Descriptions of undoable steps ordered newest-first (top of stack first).
+    pub fn undo_descriptions(&self) -> Vec<&str> {
+        self.undo_stack
+            .iter()
+            .rev()
+            .map(|a| a.description())
+            .collect()
+    }
+
+    /// Descriptions of redoable steps ordered next-to-redo first.
+    pub fn redo_descriptions(&self) -> Vec<&str> {
+        self.redo_stack
+            .iter()
+            .rev()
+            .map(|a| a.description())
+            .collect()
+    }
+
     /// Clear both undo and redo stacks.
     pub fn clear(&mut self) {
         self.undo_stack.clear();

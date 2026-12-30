@@ -2593,6 +2593,7 @@ dependencies = [
  "olc-devices",
  "olc-dmx",
  "olc-files",
+ "olc-i18n",
  "olc-show",
  "rfd",
  "serde",

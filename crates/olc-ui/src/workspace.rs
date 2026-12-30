@@ -23,12 +23,19 @@ pub enum PaneKind {
     Viz3D,
     Viz2D,
     Logs,
+    VirtualConsole,
+    TrackChannels,
+    Independents,
+    ChannelTime,
+    Playbacks,
+    History,
+    Settings,
 }
 
 impl PaneKind {
-    /// Human-readable tab title for this panel kind.
+    /// Human-readable tab title for this panel kind (localized via `olc-i18n`).
     pub fn label(self) -> &'static str {
-        match self {
+        let key = match self {
             Self::LiveChannels => "Live Channels",
             Self::CueList => "Cue List",
             Self::Patch => "Patch",
@@ -44,35 +51,55 @@ impl PaneKind {
             Self::Viz3D => "3D Visualizer",
             Self::Viz2D => "2D Plan",
             Self::Logs => "Command Log",
-        }
+            Self::VirtualConsole => "Virtual Console",
+            Self::TrackChannels => "Track Channels",
+            Self::Independents => "Independents",
+            Self::ChannelTime => "Channel Time",
+            Self::Playbacks => "Playbacks",
+            Self::History => "Undo History",
+            Self::Settings => "Settings",
+        };
+        olc_i18n::tr(key)
     }
 
     /// Return `true` when this panel is available in `mode`.
     pub fn available_in(self, mode: AppMode) -> bool {
         match mode {
             AppMode::Console => true,
-            AppMode::Visualizer => matches!(self, Self::Viz3D | Self::Viz2D | Self::Logs),
+            AppMode::Visualizer => {
+                matches!(
+                    self,
+                    Self::Viz3D | Self::Viz2D | Self::Logs | Self::Settings
+                )
+            }
         }
     }
 
     /// All panel kinds supported by `mode`.
     pub fn all_for_mode(mode: AppMode) -> Vec<Self> {
-        const ALL: [PaneKind; 15] = [
+        const ALL: [PaneKind; 22] = [
             PaneKind::LiveChannels,
             PaneKind::CueList,
+            PaneKind::VirtualConsole,
+            PaneKind::TrackChannels,
+            PaneKind::ChannelTime,
+            PaneKind::Playbacks,
             PaneKind::Patch,
             PaneKind::FixtureLibrary,
             PaneKind::Palettes,
             PaneKind::Groups,
             PaneKind::DeviceInspector,
             PaneKind::Faders,
+            PaneKind::Independents,
             PaneKind::Curves,
             PaneKind::Effects,
             PaneKind::ColorPicker,
             PaneKind::DmxOutputs,
             PaneKind::Viz3D,
             PaneKind::Viz2D,
+            PaneKind::History,
             PaneKind::Logs,
+            PaneKind::Settings,
         ];
         ALL.into_iter()
             .filter(|kind| kind.available_in(mode))

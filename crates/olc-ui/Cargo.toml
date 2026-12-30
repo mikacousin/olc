@@ -19,6 +19,7 @@ olc-core.workspace = true
 olc-devices.workspace = true
 olc-dmx.workspace = true
 olc-files.workspace = true
+olc-i18n.workspace = true
 olc-show.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = "1.0.154"

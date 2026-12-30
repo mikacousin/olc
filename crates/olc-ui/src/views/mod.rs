@@ -1,5 +1,6 @@
 //! Core console views and local UI state.
 
+pub mod channel_time;
 pub mod color_picker;
 pub mod cuelist;
 pub mod curves;
@@ -9,14 +10,24 @@ pub mod effects;
 pub mod faders;
 pub mod fixture_library;
 pub mod groups;
+pub mod history;
+pub mod independents;
 pub mod live_channels;
 pub mod palettes;
 pub mod patch;
+pub mod playbacks;
+pub mod settings;
+pub mod track_channels;
+pub mod virtual_console;
 pub mod viz;
 
 /// Local UI state shared across console views (non-showfile transient controls).
 pub struct ConsoleViewState {
     pub live: live_channels::LiveViewState,
+    pub track_channels: track_channels::TrackChannelsState,
+    pub independents: independents::IndependentsViewState,
+    pub channel_time: channel_time::ChannelTimeViewState,
+    pub settings: settings::SettingsViewState,
     pub fixture_library: fixture_library::FixtureLibraryState,
     pub patch_form: patch::PatchFormState,
     pub palettes: palettes::PalettesViewState,
@@ -34,6 +45,10 @@ impl Default for ConsoleViewState {
     fn default() -> Self {
         Self {
             live: live_channels::LiveViewState::default(),
+            track_channels: track_channels::TrackChannelsState::default(),
+            independents: independents::IndependentsViewState::default(),
+            channel_time: channel_time::ChannelTimeViewState::default(),
+            settings: settings::SettingsViewState::default(),
             fixture_library: fixture_library::FixtureLibraryState::default(),
             patch_form: patch::PatchFormState::default(),
             palettes: palettes::PalettesViewState::default(),

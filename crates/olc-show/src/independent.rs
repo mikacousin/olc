@@ -44,6 +44,11 @@ impl IndependentManager {
         self.items.get(&index)
     }
 
+    /// Retrieve a mutable reference to an independent controller by index.
+    pub fn get_mut(&mut self, index: u32) -> Option<&mut Independent> {
+        self.items.get_mut(&index)
+    }
+
     /// Remove an independent controller by index.
     pub fn remove(&mut self, index: u32) -> Option<Independent> {
         self.items.remove(&index)
@@ -62,5 +67,10 @@ impl IndependentManager {
     /// Iterate over all registered independents in index order.
     pub fn iter(&self) -> impl Iterator<Item = (&u32, &Independent)> {
         self.items.iter()
+    }
+
+    /// Mutably iterate over all registered independents in index order.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&u32, &mut Independent)> {
+        self.items.iter_mut()
     }
 }

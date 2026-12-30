@@ -9,6 +9,7 @@ pub mod effects_engine;
 pub mod history;
 pub mod live_state;
 pub mod playback;
+pub mod progress;
 pub mod selection;
 pub mod sneak;
 pub mod tracking;
@@ -27,6 +28,7 @@ pub use live_state::LiveParameterState;
 pub use playback::{
     ArbitratedOutput, FadeTransition, PlaybackArbitrator, RunnerStatus, SequenceRunner,
 };
+pub use progress::{ProgressSnapshot, ProgressTracker};
 pub use selection::SelectionManager;
 pub use sneak::SneakManager;
 pub use tracking::{ChannelTrackInfo, ResolvedCueState, TrackingDisplayState, TrackingEngine};

@@ -2,8 +2,10 @@
 
 use eframe::egui::{self, Color32, CornerRadius, Key, RichText, Stroke};
 use olc_core::{
-    CoreApp, HighlightKind, complete_command, compute_update_preview, highlight_command,
+    CoreApp, HighlightKind, UpdateTarget, complete_command, compute_update_preview,
+    highlight_command,
 };
+use olc_i18n::tr;
 
 use crate::theme::DARK;
 
@@ -29,6 +31,7 @@ pub struct CommandBarState {
     history_cursor: Option<usize>,
     pub status: CommandStatus,
     pub log_lines: Vec<String>,
+    pub update_popover_open: bool,
 }
 
 impl CommandBarState {
@@ -411,20 +414,21 @@ impl CommandBarState {
             }
 
             let update_prev = compute_update_preview(app);
-            if let Some(summary) = update_prev.summary_label()
-                && ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(summary)
-                                .monospace()
-                                .small()
-                                .color(DARK.parked),
-                        )
-                        .corner_radius(CornerRadius::same(4)),
+            if let Some(summary) = update_prev.summary_label() {
+                let chip_resp = ui.add(
+                    egui::Button::new(
+                        RichText::new(summary)
+                            .monospace()
+                            .small()
+                            .color(DARK.parked),
                     )
-                    .clicked()
-            {
-                let _ = app.execute("UPDATE");
+                    .corner_radius(CornerRadius::same(4)),
+                );
+                if chip_resp.clicked() {
+                    self.update_popover_open = !self.update_popover_open;
+                }
+            } else {
+                self.update_popover_open = false;
             }
 
             ui.separator();
@@ -460,6 +464,70 @@ impl CommandBarState {
                     ui.label(RichText::new(status_text).monospace().color(status_color));
                 });
         });
+
+        if self.update_popover_open {
+            let preview = compute_update_preview(app);
+            if preview.is_ready() {
+                let mut keep_open = true;
+                let mut run_update: Option<&str> = None;
+                egui::Window::new(tr("Update"))
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_BOTTOM, egui::Vec2::new(0.0, -48.0))
+                    .show(ui.ctx(), |ui| {
+                        let target_desc = match &preview.target {
+                            Some(UpdateTarget::Cue { sequence, cue }) => {
+                                format!("Sequence {sequence} · Cue {cue:.1}")
+                            }
+                            Some(UpdateTarget::Palette { category, number }) => {
+                                format!("{category:?} Palette {number}")
+                            }
+                            None => tr("No pending changes").to_string(),
+                        };
+                        ui.label(RichText::new(target_desc).strong().color(DARK.accent));
+                        ui.separator();
+                        egui::ScrollArea::vertical()
+                            .max_height(160.0)
+                            .show(ui, |ui| {
+                                for &(ch, lvl) in &preview.modified_channels {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Ch {ch:>3} -> {:>3.0}%",
+                                            lvl * 100.0
+                                        ))
+                                        .monospace(),
+                                    );
+                                }
+                                for &ch in &preview.modified_attr_channels {
+                                    ui.label(
+                                        RichText::new(format!("Ch {ch:>3} (attributes modified)"))
+                                            .monospace()
+                                            .color(DARK.text_secondary),
+                                    );
+                                }
+                            });
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            if ui.button(tr("Update")).clicked() {
+                                run_update = Some("UPDATE");
+                            }
+                            if ui.button(tr("Update QOnly")).clicked() {
+                                run_update = Some("UPDATE QONLY");
+                            }
+                            if ui.button(tr("Close")).clicked() {
+                                keep_open = false;
+                            }
+                        });
+                    });
+                if let Some(cmd_str) = run_update {
+                    let _ = app.execute(cmd_str);
+                    keep_open = false;
+                }
+                self.update_popover_open = keep_open;
+            } else {
+                self.update_popover_open = false;
+            }
+        }
     }
 }
 

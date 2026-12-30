@@ -20,6 +20,7 @@ pub struct LaunchConfig {
     pub mode: AppMode,
     pub connect_endpoint: Option<String>,
     pub show_path: Option<PathBuf>,
+    pub lang: Option<String>,
 }
 
 /// Top-level CLI outcome after parsing arguments.
@@ -82,6 +83,12 @@ where
                     .ok_or_else(|| ConfigError::MissingValue(flag.to_string()))?;
                 cfg.show_path = Some(PathBuf::from(val.as_ref()));
             }
+            "--lang" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| ConfigError::MissingValue(flag.to_string()))?;
+                cfg.lang = Some(val.as_ref().to_string());
+            }
             other => return Err(ConfigError::UnknownArg(other.to_string())),
         }
     }
@@ -101,6 +108,7 @@ pub fn help_text() -> &'static str {
        --mode <console|viz>  Launch as Console or read-only Remote Visualizer\n  \
        --connect <ENDPOINT>  Remote olcd ZMQ endpoint (e.g. tcp://127.0.0.1:5555)\n  \
        --show <PATH>         Optional .olc show file to load on startup\n  \
+       --lang <auto|en|fr>   Override UI language (auto, en, fr)\n  \
        -V, --version         Print version and exit\n  \
        -h, --help            Print help and exit"
 }
@@ -117,14 +125,22 @@ mod tests {
         );
         assert_eq!(parse_cli_args(["--version"]), Ok(CliAction::PrintVersion));
 
-        let viz = parse_cli_args(["--mode", "viz", "--connect", "tcp://192.168.1.20:5555"])
-            .expect("parse viz");
+        let viz = parse_cli_args([
+            "--mode",
+            "viz",
+            "--connect",
+            "tcp://192.168.1.20:5555",
+            "--lang",
+            "fr",
+        ])
+        .expect("parse viz");
         assert_eq!(
             viz,
             CliAction::Run(LaunchConfig {
                 mode: AppMode::Visualizer,
                 connect_endpoint: Some("tcp://192.168.1.20:5555".into()),
                 show_path: None,
+                lang: Some("fr".into()),
             })
         );
 

@@ -333,6 +333,23 @@ impl SequenceRunner {
         self.status
     }
 
+    /// Return normalized fade progress in `0.0..=1.0` when a transition is active.
+    pub fn transition_progress(&self) -> f32 {
+        let Some(tr) = &self.active_transition else {
+            return 0.0;
+        };
+        let total = (tr.delay_in.max(0.0) + tr.time_in.max(0.0))
+            .max(tr.delay_out.max(0.0) + tr.time_out.max(0.0))
+            .max(tr.delay_position.unwrap_or(0.0) + tr.time_position.unwrap_or(0.0))
+            .max(tr.delay_color.unwrap_or(0.0) + tr.time_color.unwrap_or(0.0))
+            .max(tr.delay_beam.unwrap_or(0.0) + tr.time_beam.unwrap_or(0.0));
+        if total <= 0.0 {
+            1.0
+        } else {
+            (tr.elapsed / total).clamp(0.0, 1.0)
+        }
+    }
+
     /// Return the runner's intensity master level.
     pub fn master_level(&self) -> f32 {
         self.master_level

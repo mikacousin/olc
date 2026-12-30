@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use eframe::egui::{self, Color32, CornerRadius, Key, Margin, RichText, Sense, Stroke, Vec2};
-use olc_core::{CoreApp, RunnerStatus};
+use olc_core::{CoreApp, ProgressTracker, RunnerStatus};
 use olc_files::FileType;
+use olc_i18n::tr;
 use olc_show::Lightshow;
 
 use crate::command_bar::{CommandBarState, CommandStatus};
@@ -13,9 +14,13 @@ use crate::config::{AppMode, LaunchConfig};
 use crate::file_io::{
     PendingImport, export_show_ascii, load_show_from_path, merge_show_selective, save_show_olc,
 };
-use crate::storage::{load_workspace_profile, save_workspace_profile, workspace_profile_path};
+use crate::storage::{
+    AppPreferences, load_preferences, load_workspace_profile, preferences_path, save_preferences,
+    save_workspace_profile, workspace_profile_path,
+};
 use crate::theme::DARK;
 use crate::views::ConsoleViewState;
+use crate::views::channel_time::show_channel_time;
 use crate::views::color_picker::show_color_picker;
 use crate::views::cuelist::show_cuelist;
 use crate::views::curves::show_curves_editor;
@@ -25,9 +30,15 @@ use crate::views::effects::show_effects_editor;
 use crate::views::faders::show_faders;
 use crate::views::fixture_library::show_fixture_library;
 use crate::views::groups::show_groups;
-use crate::views::live_channels::show_live_channels;
+use crate::views::history::show_history;
+use crate::views::independents::show_independents;
+use crate::views::live_channels::{LevelReadout, show_live_channels};
 use crate::views::palettes::show_palettes;
 use crate::views::patch::show_patch;
+use crate::views::playbacks::show_playbacks;
+use crate::views::settings::show_settings;
+use crate::views::track_channels::show_track_channels;
+use crate::views::virtual_console::show_virtual_console;
 use crate::views::viz::{build_viz_patch_and_frames, show_viz_2d, show_viz_3d};
 use crate::workspace::{PaneKind, SnapshotScope, SplitAxis, SplitNode, WorkspaceManager};
 
@@ -66,6 +77,8 @@ pub struct OlcApp {
     pub command_bar: CommandBarState,
     pub views: ConsoleViewState,
     pub config: LaunchConfig,
+    pub prefs: AppPreferences,
+    pub progress: ProgressTracker,
     pub current_file: Option<PathBuf>,
     pending_import: Option<PendingImport>,
     bg_load: Option<BgLoadJob>,
@@ -82,7 +95,20 @@ impl OlcApp {
             .filter(|w| w.mode == mode)
             .unwrap_or_else(|| WorkspaceManager::new(mode));
 
+        let prefs = preferences_path()
+            .and_then(|p| load_preferences(&p))
+            .unwrap_or_default();
+        if config.lang.is_none() {
+            olc_i18n::init(Some(prefs.language.as_str()));
+        }
+
         let mut views = ConsoleViewState::default();
+        views.live.readout = if prefs.readout_dmx {
+            LevelReadout::Dmx255
+        } else {
+            LevelReadout::Percent
+        };
+        views.cue_record_time = prefs.default_fade_time;
         views.viz.ensure_remote_connected(&config);
         let current_file = config.show_path.clone();
 
@@ -92,11 +118,20 @@ impl OlcApp {
             command_bar: CommandBarState::new(),
             views,
             config,
+            prefs,
+            progress: ProgressTracker::new(),
             current_file,
             pending_import: None,
             bg_load: None,
             last_frame: Instant::now(),
             next_snapshot_idx: 4,
+        }
+    }
+
+    fn record_recent_file(&mut self, path: &Path) {
+        self.prefs.push_recent(path.to_path_buf());
+        if let Some(p) = preferences_path() {
+            let _ = save_preferences(&p, &self.prefs);
         }
     }
 
@@ -106,6 +141,7 @@ impl OlcApp {
         };
         match job.rx.try_recv() {
             Ok(Ok((show, ftype))) => {
+                self.progress.finish();
                 if job.for_import {
                     self.pending_import = Some(PendingImport::new(job.path.clone(), ftype, show));
                     self.command_bar.status =
@@ -113,11 +149,13 @@ impl OlcApp {
                 } else {
                     self.core = CoreApp::new(show);
                     self.current_file = (ftype == FileType::Olc).then_some(job.path.clone());
+                    self.record_recent_file(&job.path);
                     self.command_bar.status =
                         CommandStatus::Success(format!("Opened {}", job.path.display()));
                 }
             }
             Ok(Err(err)) => {
+                self.progress.finish();
                 self.command_bar.status = CommandStatus::Error(err);
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -125,6 +163,7 @@ impl OlcApp {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.progress.finish();
                 self.command_bar.status =
                     CommandStatus::Error("Background file loader terminated".into());
             }
@@ -171,29 +210,63 @@ impl OlcApp {
                         );
                     }
                     if self.config.mode == AppMode::Console {
-                        ui.menu_button("File", |ui| {
-                            if ui.button("New Show (Ctrl+N)").clicked() {
+                        ui.menu_button(tr("File"), |ui| {
+                            if ui.button(tr("New Show (Ctrl+N)")).clicked() {
                                 self.action_new_show();
                                 ui.close();
                             }
-                            if ui.button("Open... (Ctrl+O)").clicked() {
+                            if ui.button(tr("Open... (Ctrl+O)")).clicked() {
                                 self.action_open_dialog();
                                 ui.close();
                             }
-                            if ui.button("Save (Ctrl+S)").clicked() {
+                            let recent = self.prefs.recent_files.clone();
+                            ui.menu_button(tr("Open Recent"), |ui| {
+                                if recent.is_empty() {
+                                    ui.label(
+                                        RichText::new("(empty)").small().color(DARK.text_secondary),
+                                    );
+                                } else {
+                                    for path in &recent {
+                                        let label = path
+                                            .file_name()
+                                            .and_then(|n| n.to_str())
+                                            .unwrap_or("show");
+                                        if ui
+                                            .button(label)
+                                            .on_hover_text(path.display().to_string())
+                                            .clicked()
+                                        {
+                                            self.open_path(path);
+                                            ui.close();
+                                        }
+                                    }
+                                    ui.separator();
+                                    if ui.button(tr("Clear Recent")).clicked() {
+                                        self.prefs.clear_recent();
+                                        if let Some(p) = preferences_path() {
+                                            let _ = save_preferences(&p, &self.prefs);
+                                        }
+                                        ui.close();
+                                    }
+                                }
+                            });
+                            if ui.button(tr("Save (Ctrl+S)")).clicked() {
                                 self.action_save();
                                 ui.close();
                             }
-                            if ui.button("Save As... (Ctrl+Shift+S)").clicked() {
+                            if ui.button(tr("Save As... (Ctrl+Shift+S)")).clicked() {
                                 self.action_save_as_dialog();
                                 ui.close();
                             }
                             ui.separator();
-                            if ui.button("Import (MVR / ASCII / Eos / OLC)...").clicked() {
+                            if ui
+                                .button(tr("Import (MVR / ASCII / Eos / OLC)..."))
+                                .clicked()
+                            {
                                 self.action_import_dialog();
                                 ui.close();
                             }
-                            if ui.button("Export USITT ASCII...").clicked() {
+                            if ui.button(tr("Export USITT ASCII...")).clicked() {
                                 self.action_export_ascii_dialog();
                                 ui.close();
                             }
@@ -348,9 +421,10 @@ impl OlcApp {
                         mode,
                         dt,
                         core: &mut self.core,
-                        command_bar: &self.command_bar,
+                        command_bar: &mut self.command_bar,
                         views: &mut self.views,
                         config: &self.config,
+                        prefs: &mut self.prefs,
                         pending: &mut pending,
                     };
                     render_split_node(ui, &mut vp.root, &mut render_ctx);
@@ -434,6 +508,38 @@ impl eframe::App for OlcApp {
             self.show_import_dialog(ui.ctx());
         }
 
+        let prog = self.progress.snapshot();
+        if prog.active {
+            egui::Area::new(ui.make_persistent_id("olc_progress_overlay"))
+                .anchor(egui::Align2::RIGHT_BOTTOM, egui::Vec2::new(-16.0, -52.0))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::new()
+                        .fill(DARK.bg_panel)
+                        .stroke(Stroke::new(1.0, DARK.accent))
+                        .corner_radius(6)
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_min_width(240.0);
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(
+                                    RichText::new(&prog.title).strong().color(DARK.text_primary),
+                                );
+                            });
+                            if !prog.detail.is_empty() {
+                                ui.label(
+                                    RichText::new(&prog.detail)
+                                        .small()
+                                        .color(DARK.text_secondary),
+                                );
+                            }
+                            if let Some(frac) = prog.fraction {
+                                ui.add(egui::ProgressBar::new(frac).show_percentage());
+                            }
+                        });
+                });
+        }
+
         if self.config.mode == AppMode::Console && self.views.dmx_outputs.running {
             let (_, frames) = build_viz_patch_and_frames(&self.core);
             self.views.dmx_outputs.send_frames(&frames);
@@ -503,9 +609,10 @@ impl OlcApp {
                                 mode,
                                 dt,
                                 core: &mut self.core,
-                                command_bar: &self.command_bar,
+                                command_bar: &mut self.command_bar,
                                 views: &mut self.views,
                                 config: &self.config,
+                                prefs: &mut self.prefs,
                                 pending: &mut pending,
                             };
                             render_split_node(ui, &mut vp.root, &mut render_ctx);
@@ -562,11 +669,24 @@ impl OlcApp {
         let owned = path.to_path_buf();
         let (tx, rx) = std::sync::mpsc::channel();
         let thread_path = owned.clone();
+        let fname = owned
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file")
+            .to_string();
+        self.progress.start(if for_import {
+            format!("Importing {fname}")
+        } else {
+            format!("Opening {fname}")
+        });
+        self.progress
+            .update("Parsing file on background thread...", None);
+        let tracker = self.progress.clone();
         std::thread::spawn(move || {
             let res = load_show_from_path(&thread_path);
+            tracker.finish();
             let _ = tx.send(res);
         });
-        let fname = owned.file_name().and_then(|s| s.to_str()).unwrap_or("file");
         self.command_bar.status = CommandStatus::Info(format!("Loading {fname}..."));
         self.bg_load = Some(BgLoadJob {
             path: owned,
@@ -623,6 +743,7 @@ impl OlcApp {
             match save_show_olc(&path, &self.core.show) {
                 Ok(()) => {
                     self.current_file = Some(path.clone());
+                    self.record_recent_file(&path);
                     self.command_bar.status =
                         CommandStatus::Success(format!("Saved {}", path.display()));
                 }
@@ -875,9 +996,10 @@ struct WorkspaceRenderCtx<'a> {
     mode: AppMode,
     dt: f32,
     core: &'a mut CoreApp,
-    command_bar: &'a CommandBarState,
+    command_bar: &'a mut CommandBarState,
     views: &'a mut ConsoleViewState,
     config: &'a LaunchConfig,
+    prefs: &'a mut AppPreferences,
     pending: &'a mut Option<WorkspaceAction>,
 }
 
@@ -994,6 +1116,7 @@ fn render_split_node(ui: &mut egui::Ui, node: &mut SplitNode, ctx: &mut Workspac
                                 ctx.command_bar,
                                 ctx.views,
                                 ctx.config,
+                                ctx.prefs,
                             );
                         });
                 });
@@ -1077,14 +1200,16 @@ fn render_split_node(ui: &mut egui::Ui, node: &mut SplitNode, ctx: &mut Workspac
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_pane_body(
     ui: &mut egui::Ui,
     kind: PaneKind,
     dt: f32,
     core: &mut CoreApp,
-    command_bar: &CommandBarState,
+    command_bar: &mut CommandBarState,
     views: &mut ConsoleViewState,
     config: &LaunchConfig,
+    prefs: &mut AppPreferences,
 ) {
     match kind {
         PaneKind::LiveChannels => show_live_channels(ui, core, &mut views.live),
@@ -1123,5 +1248,22 @@ fn render_pane_body(
         }
         PaneKind::Viz3D => show_viz_3d(ui, core, &mut views.viz, config),
         PaneKind::Viz2D => show_viz_2d(ui, core, &mut views.viz, config),
+        PaneKind::VirtualConsole => show_virtual_console(ui, core, command_bar),
+        PaneKind::TrackChannels => show_track_channels(ui, core, &mut views.track_channels),
+        PaneKind::Independents => show_independents(ui, core, &mut views.independents),
+        PaneKind::ChannelTime => show_channel_time(ui, core, &mut views.channel_time),
+        PaneKind::Playbacks => show_playbacks(ui, core),
+        PaneKind::History => show_history(ui, core),
+        PaneKind::Settings => {
+            let uni_count = views.dmx_outputs.universes.len().max(1);
+            show_settings(
+                ui,
+                prefs,
+                &mut views.live.readout,
+                &mut views.cue_record_time,
+                &mut views.settings,
+                uni_count,
+            );
+        }
     }
 }

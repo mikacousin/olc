@@ -128,6 +128,19 @@ impl CoreApp {
                     .insert(attr.to_string(), value.clamp(0.0, 1.0));
             }
         }
+        // Independents bypass sequence tracking and Grand Master/blackout, mixing HTP.
+        for (_, ind) in self.show.independents.iter() {
+            if ind.level <= 0.0 {
+                continue;
+            }
+            for (&ch, &val) in &ind.channels {
+                let eff = (val * ind.level).clamp(0.0, 1.0);
+                if eff > 0.0 {
+                    let entry = out.channels.entry(ch).or_insert(0.0);
+                    *entry = entry.max(eff);
+                }
+            }
+        }
         out
     }
 
@@ -225,6 +238,16 @@ impl CoreApp {
     /// Return `true` if at least one show mutation can be redone.
     pub fn can_redo(&self) -> bool {
         self.history.can_redo()
+    }
+
+    /// Descriptions of undoable steps ordered newest-first.
+    pub fn history_undo_descriptions(&self) -> Vec<&str> {
+        self.history.undo_descriptions()
+    }
+
+    /// Descriptions of redoable steps ordered next-to-redo first.
+    pub fn history_redo_descriptions(&self) -> Vec<&str> {
+        self.history.redo_descriptions()
     }
 
     /// Return all known channel numbers sorted in ascending order.
@@ -346,5 +369,25 @@ mod tests {
         assert!((app.arbitrate().channels[&1] - 1.0).abs() < 1e-5);
         app.execute("REMDIM").expect("remdim");
         assert_eq!(app.live.intensity(2), Some(0.0));
+    }
+
+    #[test]
+    fn independent_htp_arbitration_bypasses_blackout_and_gm() {
+        use olc_show::{Independent, IndependentType};
+        use std::collections::BTreeMap;
+
+        let mut app = CoreApp::default();
+        let mut channels = BTreeMap::new();
+        channels.insert(10, 0.8);
+        app.show.independents.insert(Independent {
+            index: 1,
+            kind: IndependentType::Knob,
+            text: "Worklight".into(),
+            level: 0.5,
+            channels,
+        });
+        app.set_blackout(true);
+        let out = app.arbitrate();
+        assert!((out.channels[&10] - 0.4).abs() < 1e-5);
     }
 }
