@@ -1,0 +1,947 @@
+//! Recursive-descent parser for Eos-style lighting commands.
+
+use thiserror::Error;
+
+use crate::commandline::lexer::{LexerError, normalize_label_command, tokenize};
+use crate::commandline::tokens::{Token, TokenKind};
+
+/// Error produced while parsing command tokens.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ParseError {
+    #[error("empty command")]
+    EmptyInput,
+    #[error("lex error: {0}")]
+    Lex(#[from] LexerError),
+    #[error("expected {expected}, found {found} at position {pos}")]
+    UnexpectedToken {
+        expected: String,
+        found: String,
+        pos: usize,
+    },
+    #[error("unexpected end of command, expected {expected}")]
+    UnexpectedEnd { expected: String },
+    #[error("invalid value ({message}) at position {pos}")]
+    InvalidValue { message: String, pos: usize },
+}
+
+/// Optional parity filter applied to a channel selection expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionFilter {
+    Odd,
+    Even,
+}
+
+/// Atomic term inside a [`SelectionExpr`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelectionTerm {
+    Single(u32),
+    Range(u32, u32),
+    Group(u32),
+    All,
+}
+
+/// Add or subtract term in a [`SelectionExpr`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelectionOp {
+    Add(SelectionTerm),
+    Subtract(SelectionTerm),
+}
+
+/// Channel selection expression (`1 THRU 5 - 3 ODD`, `GROUP 1 + 10`, etc.).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectionExpr {
+    pub ops: Vec<SelectionOp>,
+    pub filter: Option<SelectionFilter>,
+}
+
+/// Intensity target specification.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LevelSpec {
+    Percent(f32),
+    Full,
+    Out,
+    Plus(f32),
+    Minus(f32),
+}
+
+/// Target object for a `LABEL` command.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LabelTargetKind {
+    Cue { sequence: Option<u32>, cue: f64 },
+    Sequence(u32),
+    Group(u32),
+}
+
+/// Parsed lighting console command AST.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    Select(SelectionExpr),
+    SetLevel {
+        selection: Option<SelectionExpr>,
+        level: LevelSpec,
+    },
+    SetAttribute {
+        selection: Option<SelectionExpr>,
+        attr: String,
+        value: f32,
+    },
+    RecordCue {
+        sequence: Option<u32>,
+        cue: f64,
+        time_in: Option<f32>,
+        time_out: Option<f32>,
+        label: Option<String>,
+    },
+    UpdateCue {
+        sequence: Option<u32>,
+        cue: Option<f64>,
+    },
+    DeleteCue {
+        sequence: Option<u32>,
+        cue: f64,
+    },
+    BlockCue {
+        sequence: Option<u32>,
+        cue: f64,
+        blocked: bool,
+    },
+    RecordGroup {
+        group: u32,
+        label: Option<String>,
+    },
+    LabelTarget {
+        target: LabelTargetKind,
+        text: String,
+    },
+    Go {
+        sequence: Option<u32>,
+    },
+    Back {
+        sequence: Option<u32>,
+    },
+    Pause {
+        sequence: Option<u32>,
+    },
+    Goto {
+        sequence: Option<u32>,
+        cue: f64,
+    },
+    Park {
+        selection: Option<SelectionExpr>,
+        level: Option<LevelSpec>,
+    },
+    Unpark {
+        selection: Option<SelectionExpr>,
+    },
+    Sneak {
+        selection: Option<SelectionExpr>,
+    },
+    Clear,
+    Patch {
+        channel: u32,
+        universe: u16,
+        address: u16,
+    },
+    Unpatch {
+        channel: u32,
+    },
+}
+
+/// Normalize, tokenize, and parse `input` into a [`Command`].
+pub fn parse_command(input: &str) -> Result<Command, ParseError> {
+    let normalized = normalize_label_command(input);
+    let tokens = tokenize(&normalized)?;
+    parse_tokens(&tokens)
+}
+
+/// Parse a pre-tokenized slice into a [`Command`].
+pub fn parse_tokens(tokens: &[Token]) -> Result<Command, ParseError> {
+    if tokens.is_empty() {
+        return Err(ParseError::EmptyInput);
+    }
+    let mut p = Parser { tokens, pos: 0 };
+    let cmd = p.parse_root()?;
+    if let Some(tok) = p.peek() {
+        return Err(ParseError::UnexpectedToken {
+            expected: "end of command".into(),
+            found: format!("{:?}", tok.kind),
+            pos: tok.start,
+        });
+    }
+    Ok(cmd)
+}
+
+struct Parser<'a> {
+    tokens: &'a [Token],
+    pos: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn peek(&self) -> Option<&'a Token> {
+        self.tokens.get(self.pos)
+    }
+
+    fn peek_kind(&self) -> Option<&'a TokenKind> {
+        self.peek().map(|t| &t.kind)
+    }
+
+    fn next(&mut self) -> Option<&'a Token> {
+        let tok = self.tokens.get(self.pos);
+        if tok.is_some() {
+            self.pos += 1;
+        }
+        tok
+    }
+
+    fn expect_number(&mut self, expected: &str) -> Result<(f64, usize), ParseError> {
+        match self.next() {
+            Some(tok) => match tok.kind {
+                TokenKind::Number(n) => Ok((n, tok.start)),
+                _ => Err(ParseError::UnexpectedToken {
+                    expected: expected.into(),
+                    found: format!("{:?}", tok.kind),
+                    pos: tok.start,
+                }),
+            },
+            None => Err(ParseError::UnexpectedEnd {
+                expected: expected.into(),
+            }),
+        }
+    }
+
+    fn expect_u32(&mut self, expected: &str) -> Result<u32, ParseError> {
+        let (n, pos) = self.expect_number(expected)?;
+        if n < 0.0 || n.fract() != 0.0 || n > f64::from(u32::MAX) {
+            return Err(ParseError::InvalidValue {
+                message: format!("expected positive integer for {expected}"),
+                pos,
+            });
+        }
+        Ok(n as u32)
+    }
+
+    fn expect_u16(&mut self, expected: &str) -> Result<u16, ParseError> {
+        let (n, pos) = self.expect_number(expected)?;
+        if n < 0.0 || n.fract() != 0.0 || n > f64::from(u16::MAX) {
+            return Err(ParseError::InvalidValue {
+                message: format!("expected u16 integer for {expected}"),
+                pos,
+            });
+        }
+        Ok(n as u16)
+    }
+
+    fn expect_string(&mut self, expected: &str) -> Result<String, ParseError> {
+        match self.next() {
+            Some(tok) => match &tok.kind {
+                TokenKind::StringLit(s) => Ok(s.clone()),
+                TokenKind::Ident(s) => Ok(s.clone()),
+                _ => Err(ParseError::UnexpectedToken {
+                    expected: expected.into(),
+                    found: format!("{:?}", tok.kind),
+                    pos: tok.start,
+                }),
+            },
+            None => Err(ParseError::UnexpectedEnd {
+                expected: expected.into(),
+            }),
+        }
+    }
+
+    fn parse_root(&mut self) -> Result<Command, ParseError> {
+        let Some(kind) = self.peek_kind() else {
+            return Err(ParseError::EmptyInput);
+        };
+
+        match kind {
+            TokenKind::Clear => {
+                self.next();
+                Ok(Command::Clear)
+            }
+            TokenKind::Go => {
+                self.next();
+                let sequence = self.parse_optional_sequence_ref()?;
+                Ok(Command::Go { sequence })
+            }
+            TokenKind::Back => {
+                self.next();
+                let sequence = self.parse_optional_sequence_ref()?;
+                Ok(Command::Back { sequence })
+            }
+            TokenKind::Pause => {
+                self.next();
+                let sequence = self.parse_optional_sequence_ref()?;
+                Ok(Command::Pause { sequence })
+            }
+            TokenKind::Goto => {
+                self.next();
+                let sequence = self.parse_optional_sequence_ref()?;
+                if matches!(self.peek_kind(), Some(TokenKind::Cue)) {
+                    self.next();
+                }
+                let (cue, _) = self.expect_number("cue number")?;
+                Ok(Command::Goto { sequence, cue })
+            }
+            TokenKind::Record => self.parse_record(),
+            TokenKind::Update => self.parse_update(),
+            TokenKind::Delete => self.parse_delete(),
+            TokenKind::Block => self.parse_block(true),
+            TokenKind::Unblock => self.parse_block(false),
+            TokenKind::Label => self.parse_verb_label(),
+            TokenKind::Cue => self.parse_cue_noun_command(),
+            TokenKind::Sequence => self.parse_sequence_noun_command(),
+            TokenKind::At => {
+                self.next();
+                let level = self.parse_level_spec()?;
+                Ok(Command::SetLevel {
+                    selection: None,
+                    level,
+                })
+            }
+            TokenKind::Full => {
+                self.next();
+                Ok(Command::SetLevel {
+                    selection: None,
+                    level: LevelSpec::Full,
+                })
+            }
+            TokenKind::Out => {
+                self.next();
+                Ok(Command::SetLevel {
+                    selection: None,
+                    level: LevelSpec::Out,
+                })
+            }
+            TokenKind::Park => {
+                self.next();
+                let level = self.parse_optional_park_level()?;
+                Ok(Command::Park {
+                    selection: None,
+                    level,
+                })
+            }
+            TokenKind::Unpark => {
+                self.next();
+                Ok(Command::Unpark { selection: None })
+            }
+            TokenKind::Sneak => {
+                self.next();
+                Ok(Command::Sneak { selection: None })
+            }
+            kind if is_attr_token(kind) => {
+                let attr = self.parse_attr_name()?;
+                let (raw, _) = self.expect_number("attribute value")?;
+                Ok(Command::SetAttribute {
+                    selection: None,
+                    attr,
+                    value: normalize_attr_value(raw),
+                })
+            }
+            _ => self.parse_selection_prefixed(),
+        }
+    }
+
+    fn parse_optional_sequence_ref(&mut self) -> Result<Option<u32>, ParseError> {
+        if matches!(self.peek_kind(), Some(TokenKind::Sequence)) {
+            self.next();
+            Ok(Some(self.expect_u32("sequence number")?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn parse_record(&mut self) -> Result<Command, ParseError> {
+        self.next();
+        if matches!(self.peek_kind(), Some(TokenKind::Group)) {
+            self.next();
+            let group = self.expect_u32("group number")?;
+            let label = if matches!(self.peek_kind(), Some(TokenKind::Label)) {
+                self.next();
+                Some(self.expect_string("group label")?)
+            } else {
+                None
+            };
+            return Ok(Command::RecordGroup { group, label });
+        }
+
+        let sequence = self.parse_optional_sequence_ref()?;
+        if matches!(self.peek_kind(), Some(TokenKind::Cue)) {
+            self.next();
+        }
+        let (cue, _) = self.expect_number("cue number")?;
+
+        let mut time_in = None;
+        let mut time_out = None;
+        let mut label = None;
+
+        while let Some(kind) = self.peek_kind() {
+            match kind {
+                TokenKind::Time => {
+                    self.next();
+                    let (t_in, _) = self.expect_number("time in")?;
+                    time_in = Some(t_in.max(0.0) as f32);
+                    if matches!(self.peek_kind(), Some(TokenKind::Slash)) {
+                        self.next();
+                        let (t_out, _) = self.expect_number("time out")?;
+                        time_out = Some(t_out.max(0.0) as f32);
+                    }
+                }
+                TokenKind::Label => {
+                    self.next();
+                    label = Some(self.expect_string("cue label")?);
+                }
+                _ => break,
+            }
+        }
+
+        Ok(Command::RecordCue {
+            sequence,
+            cue,
+            time_in,
+            time_out,
+            label,
+        })
+    }
+
+    fn parse_update(&mut self) -> Result<Command, ParseError> {
+        self.next();
+        let sequence = self.parse_optional_sequence_ref()?;
+        let cue = if matches!(self.peek_kind(), Some(TokenKind::Cue)) {
+            self.next();
+            Some(self.expect_number("cue number")?.0)
+        } else if matches!(self.peek_kind(), Some(TokenKind::Number(_))) {
+            Some(self.expect_number("cue number")?.0)
+        } else {
+            None
+        };
+        Ok(Command::UpdateCue { sequence, cue })
+    }
+
+    fn parse_delete(&mut self) -> Result<Command, ParseError> {
+        self.next();
+        let sequence = self.parse_optional_sequence_ref()?;
+        if matches!(self.peek_kind(), Some(TokenKind::Cue)) {
+            self.next();
+        }
+        let (cue, _) = self.expect_number("cue number")?;
+        Ok(Command::DeleteCue { sequence, cue })
+    }
+
+    fn parse_block(&mut self, blocked: bool) -> Result<Command, ParseError> {
+        self.next();
+        let sequence = self.parse_optional_sequence_ref()?;
+        if matches!(self.peek_kind(), Some(TokenKind::Cue)) {
+            self.next();
+        }
+        let (cue, _) = self.expect_number("cue number")?;
+        Ok(Command::BlockCue {
+            sequence,
+            cue,
+            blocked,
+        })
+    }
+
+    fn parse_verb_label(&mut self) -> Result<Command, ParseError> {
+        self.next();
+        let target = match self.peek_kind() {
+            Some(TokenKind::Group) => {
+                self.next();
+                LabelTargetKind::Group(self.expect_u32("group number")?)
+            }
+            Some(TokenKind::Sequence) => {
+                self.next();
+                let seq = self.expect_u32("sequence number")?;
+                if matches!(self.peek_kind(), Some(TokenKind::Cue)) {
+                    self.next();
+                    let (cue, _) = self.expect_number("cue number")?;
+                    LabelTargetKind::Cue {
+                        sequence: Some(seq),
+                        cue,
+                    }
+                } else {
+                    LabelTargetKind::Sequence(seq)
+                }
+            }
+            Some(TokenKind::Cue) => {
+                self.next();
+                let (cue, _) = self.expect_number("cue number")?;
+                LabelTargetKind::Cue {
+                    sequence: None,
+                    cue,
+                }
+            }
+            Some(tok) => {
+                return Err(ParseError::UnexpectedToken {
+                    expected: "CUE, SEQUENCE, or GROUP".into(),
+                    found: format!("{tok:?}"),
+                    pos: self.peek().map_or(0, |t| t.start),
+                });
+            }
+            None => {
+                return Err(ParseError::UnexpectedEnd {
+                    expected: "label target".into(),
+                });
+            }
+        };
+        let text = self.expect_string("label text")?;
+        Ok(Command::LabelTarget { target, text })
+    }
+
+    fn parse_cue_noun_command(&mut self) -> Result<Command, ParseError> {
+        self.next();
+        let (cue, _) = self.expect_number("cue number")?;
+        match self.peek_kind() {
+            Some(TokenKind::Label) => {
+                self.next();
+                let text = self.expect_string("cue label")?;
+                Ok(Command::LabelTarget {
+                    target: LabelTargetKind::Cue {
+                        sequence: None,
+                        cue,
+                    },
+                    text,
+                })
+            }
+            Some(TokenKind::Block) => {
+                self.next();
+                Ok(Command::BlockCue {
+                    sequence: None,
+                    cue,
+                    blocked: true,
+                })
+            }
+            Some(TokenKind::Unblock) => {
+                self.next();
+                Ok(Command::BlockCue {
+                    sequence: None,
+                    cue,
+                    blocked: false,
+                })
+            }
+            Some(tok) => Err(ParseError::UnexpectedToken {
+                expected: "LABEL, BLOCK, or UNBLOCK".into(),
+                found: format!("{tok:?}"),
+                pos: self.peek().map_or(0, |t| t.start),
+            }),
+            None => Err(ParseError::UnexpectedEnd {
+                expected: "cue action".into(),
+            }),
+        }
+    }
+
+    fn parse_sequence_noun_command(&mut self) -> Result<Command, ParseError> {
+        self.next();
+        let seq = self.expect_u32("sequence number")?;
+        match self.peek_kind() {
+            Some(TokenKind::Label) => {
+                self.next();
+                let text = self.expect_string("sequence label")?;
+                Ok(Command::LabelTarget {
+                    target: LabelTargetKind::Sequence(seq),
+                    text,
+                })
+            }
+            Some(TokenKind::Cue) => {
+                self.next();
+                let (cue, _) = self.expect_number("cue number")?;
+                if matches!(self.peek_kind(), Some(TokenKind::Label)) {
+                    self.next();
+                    let text = self.expect_string("cue label")?;
+                    Ok(Command::LabelTarget {
+                        target: LabelTargetKind::Cue {
+                            sequence: Some(seq),
+                            cue,
+                        },
+                        text,
+                    })
+                } else {
+                    Err(ParseError::UnexpectedToken {
+                        expected: "LABEL".into(),
+                        found: format!("{:?}", self.peek_kind()),
+                        pos: self.peek().map_or(0, |t| t.start),
+                    })
+                }
+            }
+            Some(tok) => Err(ParseError::UnexpectedToken {
+                expected: "LABEL or CUE".into(),
+                found: format!("{tok:?}"),
+                pos: self.peek().map_or(0, |t| t.start),
+            }),
+            None => Err(ParseError::UnexpectedEnd {
+                expected: "sequence action".into(),
+            }),
+        }
+    }
+
+    fn parse_selection_prefixed(&mut self) -> Result<Command, ParseError> {
+        // Handle `GROUP <n> LABEL "..."` cleanly before general selection parsing.
+        if matches!(self.peek_kind(), Some(TokenKind::Group))
+            && matches!(
+                self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                Some(TokenKind::Number(_))
+            )
+            && matches!(
+                self.tokens.get(self.pos + 2).map(|t| &t.kind),
+                Some(TokenKind::Label)
+            )
+        {
+            self.next();
+            let group = self.expect_u32("group number")?;
+            self.next();
+            let text = self.expect_string("group label")?;
+            return Ok(Command::LabelTarget {
+                target: LabelTargetKind::Group(group),
+                text,
+            });
+        }
+
+        let selection = self.parse_selection_expr()?;
+        match self.peek_kind() {
+            None => Ok(Command::Select(selection)),
+            Some(TokenKind::At) => {
+                self.next();
+                let level = self.parse_level_spec()?;
+                Ok(Command::SetLevel {
+                    selection: Some(selection),
+                    level,
+                })
+            }
+            Some(TokenKind::Full) => {
+                self.next();
+                Ok(Command::SetLevel {
+                    selection: Some(selection),
+                    level: LevelSpec::Full,
+                })
+            }
+            Some(TokenKind::Out) => {
+                self.next();
+                Ok(Command::SetLevel {
+                    selection: Some(selection),
+                    level: LevelSpec::Out,
+                })
+            }
+            Some(TokenKind::Park) => {
+                self.next();
+                let level = self.parse_optional_park_level()?;
+                Ok(Command::Park {
+                    selection: Some(selection),
+                    level,
+                })
+            }
+            Some(TokenKind::Unpark) => {
+                self.next();
+                Ok(Command::Unpark {
+                    selection: Some(selection),
+                })
+            }
+            Some(TokenKind::Sneak) => {
+                self.next();
+                Ok(Command::Sneak {
+                    selection: Some(selection),
+                })
+            }
+            Some(TokenKind::Patch) => {
+                let channel = single_channel_from_selection(&selection).ok_or_else(|| {
+                    ParseError::InvalidValue {
+                        message: "PATCH requires a single channel number".into(),
+                        pos: self.peek().map_or(0, |t| t.start),
+                    }
+                })?;
+                self.next();
+                let first = self.expect_u16("universe or DMX address")?;
+                let (universe, address) = if matches!(self.peek_kind(), Some(TokenKind::Slash)) {
+                    self.next();
+                    let addr = self.expect_u16("DMX address")?;
+                    (first, addr)
+                } else {
+                    (1, first)
+                };
+                Ok(Command::Patch {
+                    channel,
+                    universe,
+                    address,
+                })
+            }
+            Some(TokenKind::Unpatch) => {
+                let channel = single_channel_from_selection(&selection).ok_or_else(|| {
+                    ParseError::InvalidValue {
+                        message: "UNPATCH requires a single channel number".into(),
+                        pos: self.peek().map_or(0, |t| t.start),
+                    }
+                })?;
+                self.next();
+                Ok(Command::Unpatch { channel })
+            }
+            Some(kind) if is_attr_token(kind) => {
+                let attr = self.parse_attr_name()?;
+                let (raw, _) = self.expect_number("attribute value")?;
+                Ok(Command::SetAttribute {
+                    selection: Some(selection),
+                    attr,
+                    value: normalize_attr_value(raw),
+                })
+            }
+            Some(tok) => Err(ParseError::UnexpectedToken {
+                expected: "AT, FULL, OUT, PARK, SNEAK, PATCH, or attribute".into(),
+                found: format!("{tok:?}"),
+                pos: self.peek().map_or(0, |t| t.start),
+            }),
+        }
+    }
+
+    fn parse_selection_expr(&mut self) -> Result<SelectionExpr, ParseError> {
+        if matches!(self.peek_kind(), Some(TokenKind::Channel)) {
+            self.next();
+        }
+        let first = self.parse_selection_term()?;
+        let mut ops = vec![SelectionOp::Add(first)];
+
+        loop {
+            match self.peek_kind() {
+                Some(TokenKind::Plus) => {
+                    self.next();
+                    ops.push(SelectionOp::Add(self.parse_selection_term()?));
+                }
+                Some(TokenKind::Minus) => {
+                    self.next();
+                    ops.push(SelectionOp::Subtract(self.parse_selection_term()?));
+                }
+                _ => break,
+            }
+        }
+
+        let filter = match self.peek_kind() {
+            Some(TokenKind::Odd) => {
+                self.next();
+                Some(SelectionFilter::Odd)
+            }
+            Some(TokenKind::Even) => {
+                self.next();
+                Some(SelectionFilter::Even)
+            }
+            _ => None,
+        };
+
+        Ok(SelectionExpr { ops, filter })
+    }
+
+    fn parse_selection_term(&mut self) -> Result<SelectionTerm, ParseError> {
+        match self.peek_kind() {
+            Some(TokenKind::All) => {
+                self.next();
+                Ok(SelectionTerm::All)
+            }
+            Some(TokenKind::Group) => {
+                self.next();
+                Ok(SelectionTerm::Group(self.expect_u32("group number")?))
+            }
+            Some(TokenKind::Number(_)) => {
+                let start = self.expect_u32("channel number")?;
+                if matches!(self.peek_kind(), Some(TokenKind::Thru)) {
+                    self.next();
+                    let end = self.expect_u32("end channel number")?;
+                    Ok(SelectionTerm::Range(start, end))
+                } else {
+                    Ok(SelectionTerm::Single(start))
+                }
+            }
+            Some(tok) => Err(ParseError::UnexpectedToken {
+                expected: "channel number, GROUP, or ALL".into(),
+                found: format!("{tok:?}"),
+                pos: self.peek().map_or(0, |t| t.start),
+            }),
+            None => Err(ParseError::UnexpectedEnd {
+                expected: "selection term".into(),
+            }),
+        }
+    }
+
+    fn parse_level_spec(&mut self) -> Result<LevelSpec, ParseError> {
+        match self.peek_kind() {
+            Some(TokenKind::Full) => {
+                self.next();
+                Ok(LevelSpec::Full)
+            }
+            Some(TokenKind::Out) => {
+                self.next();
+                Ok(LevelSpec::Out)
+            }
+            Some(TokenKind::Plus) => {
+                self.next();
+                let (val, _) = self.expect_number("level delta")?;
+                Ok(LevelSpec::Plus(val as f32))
+            }
+            Some(TokenKind::Minus) => {
+                self.next();
+                let (val, _) = self.expect_number("level delta")?;
+                Ok(LevelSpec::Minus(val as f32))
+            }
+            Some(TokenKind::Number(_)) => {
+                let (val, _) = self.expect_number("level percentage")?;
+                Ok(LevelSpec::Percent(val as f32))
+            }
+            Some(tok) => Err(ParseError::UnexpectedToken {
+                expected: "level percentage, FULL, or OUT".into(),
+                found: format!("{tok:?}"),
+                pos: self.peek().map_or(0, |t| t.start),
+            }),
+            None => Err(ParseError::UnexpectedEnd {
+                expected: "level specification".into(),
+            }),
+        }
+    }
+
+    fn parse_optional_park_level(&mut self) -> Result<Option<LevelSpec>, ParseError> {
+        match self.peek_kind() {
+            Some(TokenKind::At) => {
+                self.next();
+                Ok(Some(self.parse_level_spec()?))
+            }
+            Some(TokenKind::Full) => {
+                self.next();
+                Ok(Some(LevelSpec::Full))
+            }
+            Some(TokenKind::Out) => {
+                self.next();
+                Ok(Some(LevelSpec::Out))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn parse_attr_name(&mut self) -> Result<String, ParseError> {
+        let Some(tok) = self.next() else {
+            return Err(ParseError::UnexpectedEnd {
+                expected: "attribute name".into(),
+            });
+        };
+        let name = match &tok.kind {
+            TokenKind::Pan => "pan",
+            TokenKind::Tilt => "tilt",
+            TokenKind::Color => "color",
+            TokenKind::Zoom => "zoom",
+            TokenKind::Focus => "focus",
+            TokenKind::Iris => "iris",
+            TokenKind::Strobe => "strobe",
+            TokenKind::Gobo => "gobo",
+            _ => {
+                return Err(ParseError::UnexpectedToken {
+                    expected: "attribute name".into(),
+                    found: format!("{:?}", tok.kind),
+                    pos: tok.start,
+                });
+            }
+        };
+        Ok(name.to_string())
+    }
+}
+
+fn is_attr_token(kind: &TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Pan
+            | TokenKind::Tilt
+            | TokenKind::Color
+            | TokenKind::Zoom
+            | TokenKind::Focus
+            | TokenKind::Iris
+            | TokenKind::Strobe
+            | TokenKind::Gobo
+    )
+}
+
+fn normalize_attr_value(raw: f64) -> f32 {
+    let val = if raw > 1.0 { raw / 100.0 } else { raw };
+    (val as f32).clamp(0.0, 1.0)
+}
+
+fn single_channel_from_selection(sel: &SelectionExpr) -> Option<u32> {
+    if sel.filter.is_none()
+        && sel.ops.len() == 1
+        && let SelectionOp::Add(SelectionTerm::Single(ch)) = sel.ops[0]
+    {
+        return Some(ch);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_selection_levels_and_attributes() {
+        assert_eq!(
+            parse_command("1 THRU 5 - 3 ODD @ 75").expect("parse"),
+            Command::SetLevel {
+                selection: Some(SelectionExpr {
+                    ops: vec![
+                        SelectionOp::Add(SelectionTerm::Range(1, 5)),
+                        SelectionOp::Subtract(SelectionTerm::Single(3)),
+                    ],
+                    filter: Some(SelectionFilter::Odd),
+                }),
+                level: LevelSpec::Percent(75.0),
+            }
+        );
+
+        assert_eq!(
+            parse_command("AT FULL").expect("parse"),
+            Command::SetLevel {
+                selection: None,
+                level: LevelSpec::Full,
+            }
+        );
+
+        assert_eq!(
+            parse_command("10 PAN 50").expect("parse"),
+            Command::SetAttribute {
+                selection: Some(SelectionExpr {
+                    ops: vec![SelectionOp::Add(SelectionTerm::Single(10))],
+                    filter: None,
+                }),
+                attr: "pan".into(),
+                value: 0.5,
+            }
+        );
+    }
+
+    #[test]
+    fn parses_cues_groups_labels_playback_and_patch() {
+        assert_eq!(
+            parse_command("RECORD CUE 1.5 TIME 3 / 5 LABEL Intro").expect("parse"),
+            Command::RecordCue {
+                sequence: None,
+                cue: 1.5,
+                time_in: Some(3.0),
+                time_out: Some(5.0),
+                label: Some("Intro".into()),
+            }
+        );
+
+        assert_eq!(
+            parse_command("GROUP 2 LABEL Front Wash").expect("parse"),
+            Command::LabelTarget {
+                target: LabelTargetKind::Group(2),
+                text: "Front Wash".into(),
+            }
+        );
+
+        assert_eq!(
+            parse_command("GOTO CUE 2.5").expect("parse"),
+            Command::Goto {
+                sequence: None,
+                cue: 2.5,
+            }
+        );
+
+        assert_eq!(
+            parse_command("1 PATCH 2 / 15").expect("parse"),
+            Command::Patch {
+                channel: 1,
+                universe: 2,
+                address: 15,
+            }
+        );
+    }
+}

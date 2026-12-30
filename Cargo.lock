@@ -2498,8 +2498,10 @@ dependencies = [
 name = "olc-core"
 version = "0.1.0"
 dependencies = [
+ "olc-devices",
  "olc-show",
  "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

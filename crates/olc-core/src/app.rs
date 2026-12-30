@@ -1,0 +1,222 @@
+//! Headless core console application coordinating show state, playback, selection, and CLI.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use olc_show::Lightshow;
+
+use crate::commandline::executor::{CommandError, CommandOutcome, execute_command};
+use crate::history::{HistoryAction, HistoryManager};
+use crate::live_state::LiveParameterState;
+use crate::playback::{ArbitratedOutput, PlaybackArbitrator, SequenceRunner};
+use crate::selection::SelectionManager;
+
+/// Headless lighting console runtime independent of any UI or transport layer.
+pub struct CoreApp {
+    pub show: Lightshow,
+    pub selection: SelectionManager,
+    pub live: LiveParameterState,
+    pub runners: BTreeMap<u32, SequenceRunner>,
+    pub active_sequence: u32,
+    pub blackout: bool,
+    history: HistoryManager<Lightshow>,
+}
+
+impl Default for CoreApp {
+    fn default() -> Self {
+        Self::new(Lightshow::default())
+    }
+}
+
+impl CoreApp {
+    /// Create a new [`CoreApp`] around `show`, initializing a runner for sequence 1.
+    pub fn new(show: Lightshow) -> Self {
+        let active_sequence = show.sequences.keys().next().copied().unwrap_or(1);
+        let mut runners = BTreeMap::new();
+        for &seq_id in show.sequences.keys() {
+            runners.insert(seq_id, SequenceRunner::new(seq_id));
+        }
+        runners
+            .entry(active_sequence)
+            .or_insert_with(|| SequenceRunner::new(active_sequence));
+
+        Self {
+            show,
+            selection: SelectionManager::new(),
+            live: LiveParameterState::new(),
+            runners,
+            active_sequence,
+            blackout: false,
+            history: HistoryManager::default(),
+        }
+    }
+
+    /// Parse and execute an Eos-style command string.
+    pub fn execute(&mut self, input: &str) -> Result<CommandOutcome, CommandError> {
+        execute_command(self, input)
+    }
+
+    /// Advance all active sequence runners by `dt` seconds.
+    pub fn tick(&mut self, dt: f32) {
+        for runner in self.runners.values_mut() {
+            runner.tick(dt);
+        }
+    }
+
+    /// Compute the arbitrated console output across playback, faders, live state, park, and GM.
+    pub fn arbitrate(&self) -> ArbitratedOutput {
+        let runner_refs: Vec<&SequenceRunner> = self.runners.values().collect();
+        let effective_gm = if self.blackout {
+            0.0
+        } else {
+            self.show.grand_master
+        };
+        PlaybackArbitrator::arbitrate(
+            &runner_refs,
+            &self.show.faders,
+            &self.live,
+            &self.show.park,
+            effective_gm,
+        )
+    }
+
+    /// Trigger `GO` on `sequence_id` (or `self.active_sequence` when `None`).
+    pub fn go(&mut self, sequence_id: Option<u32>) -> Option<f64> {
+        let id = sequence_id.unwrap_or(self.active_sequence);
+        let seq = self.show.sequences.get(&id)?;
+        let runner = self
+            .runners
+            .entry(id)
+            .or_insert_with(|| SequenceRunner::new(id));
+        runner.go(seq)
+    }
+
+    /// Trigger `BACK` on `sequence_id` (or `self.active_sequence` when `None`).
+    pub fn back(&mut self, sequence_id: Option<u32>) -> Option<f64> {
+        let id = sequence_id.unwrap_or(self.active_sequence);
+        let seq = self.show.sequences.get(&id)?;
+        let runner = self
+            .runners
+            .entry(id)
+            .or_insert_with(|| SequenceRunner::new(id));
+        runner.back(seq)
+    }
+
+    /// Pause playback on `sequence_id` (or `self.active_sequence` when `None`).
+    pub fn pause(&mut self, sequence_id: Option<u32>) {
+        let id = sequence_id.unwrap_or(self.active_sequence);
+        if let Some(runner) = self.runners.get_mut(&id) {
+            runner.pause();
+        }
+    }
+
+    /// Jump to `cue` in `sequence_id` (or `self.active_sequence` when `None`).
+    pub fn goto(&mut self, sequence_id: Option<u32>, cue: f64) -> Option<f64> {
+        let id = sequence_id.unwrap_or(self.active_sequence);
+        let seq = self.show.sequences.get(&id)?;
+        let runner = self
+            .runners
+            .entry(id)
+            .or_insert_with(|| SequenceRunner::new(id));
+        runner.goto(seq, cue)
+    }
+
+    /// Set the show Grand Master level (`0.0..=1.0`).
+    pub fn set_grand_master(&mut self, level: f32) {
+        self.show.grand_master = level.clamp(0.0, 1.0);
+    }
+
+    /// Enable or disable global blackout (forces Grand Master to `0.0`, Park stays immune).
+    pub fn set_blackout(&mut self, active: bool) {
+        self.blackout = active;
+    }
+
+    /// Execute a reversible [`HistoryAction`] on `self.show` and record it for undo.
+    pub fn record_history(&mut self, action: Box<dyn HistoryAction<Lightshow>>) {
+        self.history.execute(action, &mut self.show);
+    }
+
+    /// Record an already-executed [`HistoryAction`] on the undo stack.
+    pub fn push_executed_history(&mut self, action: Box<dyn HistoryAction<Lightshow>>) {
+        self.history.push_executed(action);
+    }
+
+    /// Undo the most recent show mutation, returning its description if any.
+    pub fn undo(&mut self) -> Option<&str> {
+        self.history.undo(&mut self.show)
+    }
+
+    /// Redo the most recently undone show mutation, returning its description if any.
+    pub fn redo(&mut self) -> Option<&str> {
+        self.history.redo(&mut self.show)
+    }
+
+    /// Return `true` if at least one show mutation can be undone.
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    /// Return `true` if at least one show mutation can be redone.
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    /// Return all known channel numbers sorted in ascending order.
+    pub fn available_channels(&self) -> Vec<u32> {
+        let mut set = BTreeSet::new();
+        for (&id, _) in self.show.patch.iter() {
+            set.insert(id);
+        }
+        for &ch in self.live.intensities().keys() {
+            set.insert(ch);
+        }
+        for &ch in self.live.attributes().keys() {
+            set.insert(ch);
+        }
+        for seq in self.show.sequences.values() {
+            for step in &seq.steps {
+                set.extend(step.cue.channels.keys().copied());
+            }
+        }
+        set.into_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn end_to_end_live_record_playback_blackout_park_and_undo() {
+        let mut app = CoreApp::default();
+
+        app.execute("1 THRU 4 AT 80").expect("set level");
+        assert_eq!(app.selection.as_slice(), &[1, 2, 3, 4]);
+        assert!((app.arbitrate().channels[&2] - 0.8).abs() < 1e-5);
+
+        app.execute("RECORD CUE 1 TIME 2 LABEL Opening")
+            .expect("record cue");
+        assert!(app.can_undo());
+
+        app.execute("CLEAR").expect("clear");
+        assert!(app.selection.is_empty());
+        assert!(app.arbitrate().channels.is_empty());
+
+        app.execute("GO").expect("go cue 1");
+        app.tick(1.0);
+        assert!((app.arbitrate().channels[&1] - 0.4).abs() < 1e-4);
+        app.tick(1.0);
+        assert!((app.arbitrate().channels[&1] - 0.8).abs() < 1e-4);
+
+        app.execute("1 PARK AT 50").expect("park ch 1");
+        app.set_blackout(true);
+        let bo = app.arbitrate();
+        assert!((bo.channels[&1] - 0.5).abs() < 1e-5);
+        assert_eq!(bo.channels.get(&2).copied().unwrap_or(0.0), 0.0);
+
+        app.set_blackout(false);
+        assert!(app.undo().is_some());
+        assert!(app.show.sequences[&1].find_cue(1.0).is_none());
+        assert!(app.redo().is_some());
+        assert!(app.show.sequences[&1].find_cue(1.0).is_some());
+    }
+}

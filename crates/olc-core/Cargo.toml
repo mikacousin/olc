@@ -10,5 +10,7 @@ description = "Core console engine: selection, live state, tracking, undo/redo h
 workspace = true
 
 [dependencies]
+olc-devices.workspace = true
 olc-show.workspace = true
 serde.workspace = true
+thiserror = "2"
