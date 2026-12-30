@@ -9,6 +9,7 @@ members = [
     "crates/olc-core",
     "crates/olc-controllers",
     "crates/olc-daemon",
+    "crates/olc-ui",
     "crates/viz-core",
     "crates/viz-gdtf",
     "crates/viz-source",

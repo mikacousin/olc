@@ -2584,6 +2584,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "olc-ui"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "olc-core",
+ "olc-devices",
+ "olc-files",
+ "olc-show",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

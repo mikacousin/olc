@@ -1,0 +1,24 @@
+[package]
+name = "olc-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Unified egui/wgpu professional lighting console & remote visualizer UI"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "olc"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.37.0", features = ["wgpu"] }
+olc-core.workspace = true
+olc-devices.workspace = true
+olc-files.workspace = true
+olc-show.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2"
