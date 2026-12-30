@@ -22,6 +22,8 @@ pub struct DaemonConfig {
     pub fps: f32,
     pub enable_sacn: bool,
     pub artnet_target: Option<SocketAddr>,
+    pub enttec_port: Option<String>,
+    pub enttec_universe: u16,
 }
 
 impl Default for DaemonConfig {
@@ -34,6 +36,8 @@ impl Default for DaemonConfig {
             fps: DEFAULT_FPS,
             enable_sacn: false,
             artnet_target: None,
+            enttec_port: None,
+            enttec_universe: 1,
         }
     }
 }
@@ -137,6 +141,25 @@ where
                         })?;
                 cfg.artnet_target = Some(addr);
             }
+            "--enttec" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| ConfigError::MissingValue(flag.to_string()))?;
+                cfg.enttec_port = Some(val.as_ref().to_string());
+            }
+            "--enttec-universe" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| ConfigError::MissingValue(flag.to_string()))?;
+                let uni: u16 = val
+                    .as_ref()
+                    .parse()
+                    .map_err(|err| ConfigError::InvalidValue {
+                        flag: flag.to_string(),
+                        reason: format!("{err}"),
+                    })?;
+                cfg.enttec_universe = uni;
+            }
             other => return Err(ConfigError::UnknownArg(other.to_string())),
         }
     }
@@ -158,9 +181,11 @@ pub fn help_text() -> &'static str {
        --osc <ADDR:PORT>  Optional UDP bind address for OSC 1.0 input\n  \
        --show <PATH>      Optional .olc show file to load on startup\n  \
        --fps <HZ>         Playback/DMX tick rate in Hz (default: 44)\n  \
-       --sacn             Enable UDP sACN (E1.31) multicast DMX output\n  \
-       --artnet <IP:PORT> Enable UDP Art-Net DMX output (e.g. 255.255.255.255:6454)\n  \
-       -V, --version      Print version and exit\n  \
+       --sacn                 Enable UDP sACN (E1.31) multicast DMX output\n  \
+       --artnet <IP:PORT>     Enable UDP Art-Net DMX output (e.g. 255.255.255.255:6454)\n  \
+       --enttec <auto|PATH>   Enable Enttec DMX USB Pro serial output\n  \
+       --enttec-universe <U>  DMX universe sent to Enttec port (default: 1)\n  \
+       -V, --version          Print version and exit\n  \
        -h, --help         Print help and exit"
 }
 

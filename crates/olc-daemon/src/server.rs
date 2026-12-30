@@ -5,7 +5,10 @@ use std::time::Duration;
 
 use olc_controllers::{OscRouter, OscUdpEndpoint};
 use olc_core::CoreApp;
-use olc_dmx::{DmxOutput, TransportError, UdpArtNetOutput, UdpSacnOutput};
+use olc_dmx::{
+    DmxOutput, EnttecOutput, TransportError, UdpArtNetOutput, UdpSacnOutput, discover_enttec_ports,
+    resolve_port_name,
+};
 use parking_lot::Mutex;
 use serde_json::json;
 use thiserror::Error;
@@ -209,6 +212,30 @@ impl BoundDaemon {
         if let Some(target) = config.artnet_target {
             dmx_outputs.push(Box::new(UdpArtNetOutput::bind(unspecified, target)?));
         }
+        if let Some(port_cfg) = &config.enttec_port {
+            let query = if port_cfg.eq_ignore_ascii_case("auto") {
+                "Auto-detect"
+            } else {
+                port_cfg.as_str()
+            };
+            let detected = discover_enttec_ports();
+            if let Some(resolved) = resolve_port_name(query, &detected) {
+                match std::fs::OpenOptions::new().write(true).open(&resolved) {
+                    Ok(file) => {
+                        dmx_outputs.push(Box::new(EnttecOutput::new(
+                            config.enttec_universe,
+                            1,
+                            file,
+                        )));
+                    }
+                    Err(err) => {
+                        eprintln!("olcd: failed to open Enttec port {resolved}: {err}");
+                    }
+                }
+            } else {
+                eprintln!("olcd: no matching Enttec DMX USB Pro port found for '{port_cfg}'");
+            }
+        }
 
         Ok(Self {
             config,
@@ -307,11 +334,7 @@ mod tests {
         let cfg = DaemonConfig {
             pub_endpoint: "tcp://127.0.0.1:0".into(),
             rep_endpoint: "tcp://127.0.0.1:0".into(),
-            osc_bind: None,
-            show_path: None,
-            fps: 44.0,
-            enable_sacn: false,
-            artnet_target: None,
+            ..DaemonConfig::default()
         };
         let daemon = BoundDaemon::bind(cfg, CoreApp::default())
             .await

@@ -2501,6 +2501,7 @@ dependencies = [
  "olc-core",
  "olc-show",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -2538,6 +2539,7 @@ name = "olc-devices"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -2589,6 +2591,7 @@ name = "olc-ui"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "olc-controllers",
  "olc-core",
  "olc-devices",
  "olc-dmx",

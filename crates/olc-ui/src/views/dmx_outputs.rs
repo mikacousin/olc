@@ -4,7 +4,10 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
-use olc_dmx::{DmxOutput, Protocol, UdpArtNetOutput, UdpSacnOutput, UniverseConfig, UniverseMap};
+use olc_dmx::{
+    DmxOutput, EnttecOutput, EnttecPortInfo, Protocol, UdpArtNetOutput, UdpSacnOutput,
+    UniverseConfig, UniverseMap, discover_enttec_ports, resolve_port_name,
+};
 
 use crate::theme::DARK;
 
@@ -22,15 +25,18 @@ fn set_protocol_enabled(cfg: &mut UniverseConfig, protocol: Protocol, enabled: b
     let _ = cfg.set_protocols(set);
 }
 
-/// Manages configured DMX universes and active UDP sACN / Art-Net transmitters.
+/// Manages configured DMX universes and active UDP sACN / Art-Net / Enttec transmitters.
 pub struct DmxOutputManager {
     pub universes: UniverseMap,
     pub artnet_target: String,
+    pub enttec_port: String,
+    pub discovered_ports: Vec<EnttecPortInfo>,
     pub running: bool,
     pub frames_sent: u64,
     pub last_error: Option<String>,
     sacn_out: Option<UdpSacnOutput>,
     artnet_out: Option<UdpArtNetOutput>,
+    enttec_outs: HashMap<u16, EnttecOutput<std::fs::File>>,
 }
 
 impl Default for DmxOutputManager {
@@ -42,17 +48,25 @@ impl Default for DmxOutputManager {
         Self {
             universes,
             artnet_target: "255.255.255.255:6454".into(),
+            enttec_port: "Auto-detect".into(),
+            discovered_ports: Vec::new(),
             running: false,
             frames_sent: 0,
             last_error: None,
             sacn_out: None,
             artnet_out: None,
+            enttec_outs: HashMap::new(),
         }
     }
 }
 
 impl DmxOutputManager {
-    /// Bind UDP sockets required by enabled universe protocols and start transmitting.
+    /// Refresh the cached list of discovered USB-serial ports.
+    pub fn scan_ports(&mut self) {
+        self.discovered_ports = discover_enttec_ports();
+    }
+
+    /// Bind UDP sockets and optional Enttec serial ports required by enabled universe protocols.
     pub fn start(&mut self) -> Result<(), String> {
         let needs_sacn = self
             .universes
@@ -62,6 +76,19 @@ impl DmxOutputManager {
             .universes
             .iter()
             .any(|(_, cfg)| has_protocol(cfg, Protocol::ArtNet));
+        let enttec_universes: Vec<(u16, String, u8)> = self
+            .universes
+            .iter()
+            .filter(|(_, cfg)| has_protocol(cfg, Protocol::DmxUsbPro))
+            .map(|(&uid, cfg)| {
+                let port = if cfg.dmx_usb_pro.port.is_empty() {
+                    self.enttec_port.clone()
+                } else {
+                    cfg.dmx_usb_pro.port.clone()
+                };
+                (uid, port, cfg.dmx_usb_pro.port_index)
+            })
+            .collect();
 
         let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
         self.sacn_out = if needs_sacn {
@@ -87,16 +114,36 @@ impl DmxOutputManager {
             None
         };
 
+        self.enttec_outs.clear();
+        if !enttec_universes.is_empty() {
+            if self.discovered_ports.is_empty() {
+                self.scan_ports();
+            }
+            for (uid, port_cfg, port_idx) in enttec_universes {
+                let resolved =
+                    resolve_port_name(&port_cfg, &self.discovered_ports).ok_or_else(|| {
+                        format!("No Enttec port found for universe {uid} ({port_cfg})")
+                    })?;
+                let file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&resolved)
+                    .map_err(|e| format!("Enttec open {resolved} failed: {e}"))?;
+                self.enttec_outs
+                    .insert(uid, EnttecOutput::new(uid, port_idx.max(1), file));
+            }
+        }
+
         self.running = true;
         self.last_error = None;
         Ok(())
     }
 
-    /// Stop transmitting and release UDP sockets.
+    /// Stop transmitting and release UDP/serial handles.
     pub fn stop(&mut self) {
         self.running = false;
         self.sacn_out = None;
         self.artnet_out = None;
+        self.enttec_outs.clear();
     }
 
     /// Send rendered 512-byte DMX frames to enabled network outputs.
@@ -116,6 +163,12 @@ impl DmxOutputManager {
             if has_protocol(cfg, Protocol::ArtNet)
                 && let Some(artnet) = &mut self.artnet_out
                 && let Err(err) = artnet.send_frame(uid, frame)
+            {
+                self.last_error = Some(err.to_string());
+            }
+            if has_protocol(cfg, Protocol::DmxUsbPro)
+                && let Some(enttec) = self.enttec_outs.get_mut(&uid)
+                && let Err(err) = enttec.send_frame(uid, frame)
             {
                 self.last_error = Some(err.to_string());
             }
@@ -165,6 +218,17 @@ pub fn show_dmx_outputs(ui: &mut egui::Ui, mgr: &mut DmxOutputManager) {
         ui.separator();
         ui.label("Art-Net Target:");
         ui.add(egui::TextEdit::singleline(&mut mgr.artnet_target).desired_width(160.0));
+
+        if ui.button("Scan USB Ports").clicked() {
+            mgr.scan_ports();
+        }
+        if !mgr.discovered_ports.is_empty() {
+            ui.label(
+                RichText::new(format!("({} USB)", mgr.discovered_ports.len()))
+                    .small()
+                    .color(DARK.success),
+            );
+        }
 
         if ui.button("+ Add Universe").clicked() {
             let next_id = mgr
@@ -222,6 +286,38 @@ pub fn show_dmx_outputs(ui: &mut egui::Ui, mgr: &mut DmxOutputManager) {
                         ui.add(egui::DragValue::new(&mut cfg.artnet.net).range(0..=127));
                         ui.label("Sub:");
                         ui.add(egui::DragValue::new(&mut cfg.artnet.sub).range(0..=15));
+                    }
+
+                    let mut enttec_on = has_protocol(cfg, Protocol::DmxUsbPro);
+                    if ui.checkbox(&mut enttec_on, "Enttec USB Pro").changed() {
+                        set_protocol_enabled(cfg, Protocol::DmxUsbPro, enttec_on);
+                    }
+                    if enttec_on {
+                        egui::ComboBox::from_id_salt(("enttec_port", uid))
+                            .selected_text(if cfg.dmx_usb_pro.port.is_empty() {
+                                "Auto-detect"
+                            } else {
+                                cfg.dmx_usb_pro.port.as_str()
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut cfg.dmx_usb_pro.port,
+                                    "Auto-detect".into(),
+                                    "Auto-detect",
+                                );
+                                for p in &mgr.discovered_ports {
+                                    let lbl = if p.is_ftdi_enttec() {
+                                        format!("{} (FTDI)", p.port_name)
+                                    } else {
+                                        p.port_name.clone()
+                                    };
+                                    ui.selectable_value(
+                                        &mut cfg.dmx_usb_pro.port,
+                                        p.port_name.clone(),
+                                        lbl,
+                                    );
+                                }
+                            });
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

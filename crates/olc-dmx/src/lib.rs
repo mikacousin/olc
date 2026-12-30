@@ -18,6 +18,7 @@ pub use config::{
 };
 pub use dmx_loop::{DmxLoop, DmxLoopStats};
 pub use engine::{DmxEngine, DmxOutput};
+pub use enttec::{EnttecOutput, EnttecPortInfo, discover_enttec_ports, resolve_port_name};
 pub use mergers::{HtpMerger, LtpMerger, MergeMode};
 pub use outputs::{UdpArtNetOutput, UdpSacnOutput};
 pub use transport_error::TransportError;

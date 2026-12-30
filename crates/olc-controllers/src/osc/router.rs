@@ -132,7 +132,7 @@ impl OscRouter {
                 }
                 OscRouteOutcome::default()
             }
-            "/olc/grand_master" => {
+            "/olc/grand_master" | "/olc/gm" => {
                 if let Some(lvl) = msg.args.first().and_then(OscArg::as_normalized_f32) {
                     app.set_grand_master(lvl);
                     return OscRouteOutcome {
@@ -144,6 +144,15 @@ impl OscRouter {
                     };
                 }
                 OscRouteOutcome::default()
+            }
+            "/olc/clear" => {
+                if momentary_press {
+                    let _ = app.execute("CLEAR");
+                }
+                OscRouteOutcome {
+                    handled: true,
+                    feedback: Vec::new(),
+                }
             }
             "/olc/blackout" => {
                 let active = msg.args.first().is_some_and(OscArg::as_bool);
@@ -167,11 +176,11 @@ impl OscRouter {
                 OscRouteOutcome::default()
             }
             other => {
-                if let Some(slot_str) = other.strip_prefix("/olc/fader/")
-                    && let Ok(slot) = slot_str.parse::<u16>()
+                if let Some(ch_str) = other.strip_prefix("/olc/chan/")
+                    && let Ok(ch) = ch_str.parse::<u32>()
                     && let Some(lvl) = msg.args.first().and_then(OscArg::as_normalized_f32)
                 {
-                    set_effective_fader_level(app, slot, lvl);
+                    app.live.set_intensity(ch, lvl);
                     return OscRouteOutcome {
                         handled: true,
                         feedback: vec![OscMessage::new(
@@ -179,6 +188,75 @@ impl OscRouter {
                             vec![OscArg::Float(lvl)],
                         )],
                     };
+                }
+
+                if let Some(rest) = other.strip_prefix("/olc/device/")
+                    && let Some((ch_str, attr)) = rest.split_once('/')
+                    && let Ok(ch) = ch_str.parse::<u32>()
+                    && !attr.is_empty()
+                    && let Some(val) = msg.args.first().and_then(OscArg::as_normalized_f32)
+                {
+                    app.live.set_attr(ch, attr, val);
+                    return OscRouteOutcome {
+                        handled: true,
+                        feedback: vec![OscMessage::new(
+                            other.to_string(),
+                            vec![OscArg::Float(val)],
+                        )],
+                    };
+                }
+
+                if let Some(key) = other.strip_prefix("/olc/keypad/") {
+                    if momentary_press {
+                        return dispatch_keypad_key(key, app);
+                    }
+                    return OscRouteOutcome {
+                        handled: true,
+                        feedback: Vec::new(),
+                    };
+                }
+
+                if let Some(page_str) = other.strip_prefix("/olc/page/")
+                    && let Ok(page) = page_str.parse::<u16>()
+                    && momentary_press
+                {
+                    app.show.faders.active_page = page;
+                    return OscRouteOutcome {
+                        handled: true,
+                        feedback: vec![OscMessage::new(
+                            other.to_string(),
+                            vec![OscArg::Int(i32::from(page))],
+                        )],
+                    };
+                }
+
+                if let Some(rest) = other.strip_prefix("/olc/fader/") {
+                    if let Some((page_str, slot_str)) = rest.split_once('/')
+                        && let (Ok(page), Ok(slot)) =
+                            (page_str.parse::<u16>(), slot_str.parse::<u16>())
+                        && let Some(lvl) = msg.args.first().and_then(OscArg::as_normalized_f32)
+                    {
+                        set_page_fader_level(app, page, slot, lvl);
+                        return OscRouteOutcome {
+                            handled: true,
+                            feedback: vec![OscMessage::new(
+                                other.to_string(),
+                                vec![OscArg::Float(lvl)],
+                            )],
+                        };
+                    }
+                    if let Ok(slot) = rest.parse::<u16>()
+                        && let Some(lvl) = msg.args.first().and_then(OscArg::as_normalized_f32)
+                    {
+                        set_effective_fader_level(app, slot, lvl);
+                        return OscRouteOutcome {
+                            handled: true,
+                            feedback: vec![OscMessage::new(
+                                other.to_string(),
+                                vec![OscArg::Float(lvl)],
+                            )],
+                        };
+                    }
                 }
 
                 if let Some(cmd) = self.bindings.get(other) {
@@ -194,6 +272,76 @@ impl OscRouter {
                 OscRouteOutcome::default()
             }
         }
+    }
+}
+
+pub(crate) fn set_page_fader_level(app: &mut CoreApp, page: u16, slot: u16, level: f32) {
+    let clamped = level.clamp(0.0, 1.0);
+    let page_map = app.show.faders.pages.entry(page).or_default();
+    if let Some(fader) = page_map.get_mut(&slot) {
+        fader.level = clamped;
+    } else {
+        page_map.insert(
+            slot,
+            Fader {
+                index: slot,
+                fader_type: FaderType::None,
+                target_id: None,
+                text: format!("Fader {}", slot + 1),
+                level: clamped,
+                flags: FaderFlags::default(),
+            },
+        );
+    }
+}
+
+fn dispatch_keypad_key(key: &str, app: &mut CoreApp) -> OscRouteOutcome {
+    let handled = match key.to_ascii_lowercase().as_str() {
+        "go" => {
+            app.go(None);
+            true
+        }
+        "back" | "goback" => {
+            app.back(None);
+            true
+        }
+        "pause" => {
+            app.pause(None);
+            true
+        }
+        "clear" => {
+            let _ = app.execute("CLEAR");
+            true
+        }
+        "full" => {
+            let _ = app.execute("AT 100");
+            true
+        }
+        "out" => {
+            let _ = app.execute("AT 0");
+            true
+        }
+        "highlight" => {
+            let _ = app.execute("HIGHLIGHT");
+            true
+        }
+        "remdim" => {
+            let _ = app.execute("REMDIM");
+            true
+        }
+        "next" => {
+            let _ = app.execute("NEXT");
+            true
+        }
+        "last" => {
+            let _ = app.execute("LAST");
+            true
+        }
+        _ => false,
+    };
+    OscRouteOutcome {
+        handled,
+        feedback: Vec::new(),
     }
 }
 
@@ -261,5 +409,33 @@ mod tests {
         let custom_msg = OscMessage::new("/custom/flash", vec![OscArg::Float(1.0)]);
         assert!(router.dispatch_message(&custom_msg, &mut app).handled);
         assert_eq!(app.live.intensity(1), Some(1.0));
+
+        // Extended routes: /olc/chan/<n>, /olc/device/<ch>/<attr>, /olc/fader/<page>/<slot>, /olc/page/<n>, /olc/clear
+        let ch_msg = OscMessage::new("/olc/chan/7", vec![OscArg::Float(0.65)]);
+        assert!(router.dispatch_message(&ch_msg, &mut app).handled);
+        assert_eq!(app.live.intensity(7), Some(0.65));
+
+        let dev_msg = OscMessage::new("/olc/device/7/pan", vec![OscArg::Float(0.25)]);
+        assert!(router.dispatch_message(&dev_msg, &mut app).handled);
+        assert_eq!(
+            app.live
+                .attributes()
+                .get(&7)
+                .and_then(|m| m.get("pan"))
+                .copied(),
+            Some(0.25)
+        );
+
+        let page_fader = OscMessage::new("/olc/fader/2/3", vec![OscArg::Float(0.8)]);
+        assert!(router.dispatch_message(&page_fader, &mut app).handled);
+        assert!((app.show.faders.get_effective(2, 3).map_or(0.0, |f| f.level) - 0.8).abs() < 1e-5);
+
+        let page_msg = OscMessage::new("/olc/page/2", vec![OscArg::Bool(true)]);
+        assert!(router.dispatch_message(&page_msg, &mut app).handled);
+        assert_eq!(app.show.faders.active_page, 2);
+
+        let clear_msg = OscMessage::new("/olc/clear", vec![OscArg::Bool(true)]);
+        assert!(router.dispatch_message(&clear_msg, &mut app).handled);
+        assert!(app.live.is_empty());
     }
 }

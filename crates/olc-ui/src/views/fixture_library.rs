@@ -1,9 +1,12 @@
 //! Centralized Fixture Library & GDTF importer view.
 
 use std::collections::BTreeMap;
+use std::sync::mpsc;
 
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
-use olc_devices::{FixtureLibrary, builtin_library};
+use olc_devices::{
+    CurlHttpTransport, FixtureLibrary, GdtfShareClient, GdtfShareEntry, builtin_library,
+};
 use olc_files::{GdtfWheel, parse_gdtf_full_bytes};
 
 use crate::theme::DARK;
@@ -15,6 +18,12 @@ pub struct FixtureLibraryState {
     pub search: String,
     pub selected_key: Option<String>,
     pub last_status: Option<String>,
+    pub share_user: String,
+    pub share_pass: String,
+    pub share_query: String,
+    pub share_entries: Vec<GdtfShareEntry>,
+    share_list_rx: Option<mpsc::Receiver<Result<Vec<GdtfShareEntry>, String>>>,
+    share_dl_rx: Option<mpsc::Receiver<Result<Vec<u8>, String>>>,
 }
 
 impl Default for FixtureLibraryState {
@@ -27,6 +36,12 @@ impl Default for FixtureLibraryState {
             search: String::new(),
             selected_key,
             last_status: None,
+            share_user: String::new(),
+            share_pass: String::new(),
+            share_query: String::new(),
+            share_entries: Vec::new(),
+            share_list_rx: None,
+            share_dl_rx: None,
         }
     }
 }
@@ -54,6 +69,43 @@ pub fn import_gdtf_bytes_into_library(
 
 /// Render the Fixture Library & GDTF manager view.
 pub fn show_fixture_library(ui: &mut egui::Ui, state: &mut FixtureLibraryState) {
+    // Poll background GDTF Share catalog/download jobs
+    if let Some(rx) = state.share_list_rx.take() {
+        match rx.try_recv() {
+            Ok(Ok(entries)) => {
+                state.last_status = Some(format!("GDTF Share: {} fixtures", entries.len()));
+                state.share_entries = entries;
+            }
+            Ok(Err(err)) => {
+                state.last_status = Some(format!("GDTF Share: {err}"));
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                state.share_list_rx = Some(rx);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(80));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {}
+        }
+    }
+    if let Some(rx) = state.share_dl_rx.take() {
+        match rx.try_recv() {
+            Ok(Ok(bytes)) => {
+                if let Err(err) = import_gdtf_bytes_into_library(state, &bytes) {
+                    state.last_status = Some(err);
+                }
+            }
+            Ok(Err(err)) => {
+                state.last_status = Some(format!("Download failed: {err}"));
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                state.share_dl_rx = Some(rx);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(80));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {}
+        }
+    }
+
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Search:").color(DARK.text_secondary));
         ui.add(
@@ -178,6 +230,93 @@ pub fn show_fixture_library(ui: &mut egui::Ui, state: &mut FixtureLibraryState) 
             }
         });
     });
+
+    ui.separator();
+    egui::CollapsingHeader::new("GDTF Share Online")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("User:");
+                ui.add(egui::TextEdit::singleline(&mut state.share_user).desired_width(120.0));
+                ui.label("Password:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.share_pass)
+                        .password(true)
+                        .desired_width(120.0),
+                );
+                let busy = state.share_list_rx.is_some() || state.share_dl_rx.is_some();
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Login & Fetch Catalog"))
+                    .clicked()
+                {
+                    let user = state.share_user.clone();
+                    let pass = state.share_pass.clone();
+                    let (tx, rx) = mpsc::channel();
+                    state.share_list_rx = Some(rx);
+                    state.last_status = Some("Connecting to gdtf-share.com...".into());
+                    std::thread::spawn(move || {
+                        let mut client = GdtfShareClient::default();
+                        let res = client
+                            .login(&user, &pass)
+                            .and_then(|()| client.fetch_list())
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(res);
+                    });
+                }
+                if busy {
+                    ui.spinner();
+                }
+            });
+
+            if !state.share_entries.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label("Filter:");
+                    ui.add(egui::TextEdit::singleline(&mut state.share_query).desired_width(200.0));
+                });
+                let hits = GdtfShareClient::<CurlHttpTransport>::search(
+                    &state.share_entries,
+                    &state.share_query,
+                );
+                let mut dl_rid: Option<u64> = None;
+                egui::ScrollArea::vertical()
+                    .max_height(150.0)
+                    .show(ui, |ui| {
+                        for entry in hits.into_iter().take(40) {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} · {} (rev {})",
+                                        entry.manufacturer, entry.fixture, entry.revision
+                                    ))
+                                    .small(),
+                                );
+                                if ui.small_button("Download").clicked() {
+                                    dl_rid = Some(entry.rid);
+                                }
+                            });
+                        }
+                    });
+                if let Some(rid) = dl_rid {
+                    let user = state.share_user.clone();
+                    let pass = state.share_pass.clone();
+                    let (tx, rx) = mpsc::channel();
+                    state.share_dl_rx = Some(rx);
+                    state.last_status = Some(format!("Downloading GDTF rid={rid}..."));
+                    std::thread::spawn(move || {
+                        let mut client = GdtfShareClient::default();
+                        let res = if user.is_empty() {
+                            client.download_gdtf(rid)
+                        } else {
+                            client
+                                .login(&user, &pass)
+                                .and_then(|()| client.download_gdtf(rid))
+                        }
+                        .map_err(|e| e.to_string());
+                        let _ = tx.send(res);
+                    });
+                }
+            }
+        });
 }
 
 #[cfg(test)]

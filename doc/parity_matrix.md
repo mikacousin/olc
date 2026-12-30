@@ -17,13 +17,13 @@ This living document tracks **strict, feature-complete parity** between the lega
 
 | Domain | ✅ Complete | 🟡 Partial | ❌ Missing | ➖ Dropped |
 | :--- | :---: | :---: | :---: | :---: |
-| 1. DMX Engine & Network | 6 | 3 | 0 | 1 |
-| 2. Devices, Fixtures, Colorimetry & Gobos | 3 | 4 | 1 | 0 |
+| 1. DMX Engine & Network | 7 | 2 | 0 | 1 |
+| 2. Devices, Fixtures, Colorimetry & Gobos | 4 | 4 | 0 | 0 |
 | 3. Show Data Model & File I/O | 2 | 6 | 0 | 0 |
 | 4. Core Engine, Playback & CLI | 10 | 4 | 0 | 0 |
-| 5. Controllers & Daemon | 3 | 3 | 4 | 0 |
-| 6. Unified GUI (`olc-ui` / `viz-app`) | 17 | 14 | 0 | 0 |
-| **Total** | **41** | **34** | **5** | **1** |
+| 5. Controllers & Daemon | 9 | 1 | 0 | 0 |
+| 6. Unified GUI (`olc-ui` / `viz-app`) | 18 | 13 | 0 | 0 |
+| **Total** | **50** | **30** | **0** | **1** |
 
 ---
 
@@ -37,7 +37,7 @@ This living document tracks **strict, feature-complete parity** between the lega
 | HTP / LTP DMX mergers | ✅ | `src/dmx_engine/mergers.py` | `crates/olc-dmx/src/mergers.rs` | Unit tested |
 | Python ↔ Rust bit-for-bit wire contract | ✅ | `test/test_dmx_wire_contract.py` | `crates/olc-dmx/tests/wire_contract.rs` | Golden JSON `doc/protocol/golden/dmx_wire.json` |
 | `olc_bench` 512-universe stress benchmark | ✅ | `tools/olc_bench` | `crates/olc-dmx/examples/olc_bench.rs` | 0 late frames at 512 universes |
-| Enttec DMX USB Pro / Mk2 protocol & serial | 🟡 | `src/dmx_engine/enttec/` | `crates/olc-dmx/src/enttec/` | Frame codec done; live serial port auto-discovery & wiring in `olcd`/`olc` pending |
+| Enttec DMX USB Pro / Mk2 protocol & serial | ✅ | `src/dmx_engine/enttec/` | `crates/olc-dmx/src/enttec/` | Frame codec, multi-OS USB-serial auto-discovery (`discover_enttec_ports`), wired in `olcd` & `olc-ui` |
 | Live DMX TX output wiring & universe config | 🟡 | `src/dmx.py`, `senders.py`, `universe_config.py`, `patch_snapshot.py` | `crates/olc-daemon/`, `crates/olc-ui/` | sACN/Art-Net TX wired; missing per-universe config persistence, multi-protocol sender routing, Enttec TX |
 | DMX-In hardware receive → `CoreApp` | 🟡 | `src/dmx.py` | `crates/olc-dmx/`, `crates/olc-core/` | Packet RX exists in `olc-dmx`; routing into `CoreApp` playback/faders pending |
 | OLA (Open Lighting Architecture) | ➖ | — | — | Intentionally removed from project |
@@ -55,7 +55,7 @@ This living document tracks **strict, feature-complete parity** between the lega
 | Colorimetry & multi-emitter CIE gamut solver | ✅ | `src/devices/color.py` (1,553L), `color_pick/solver.py` (531L), `geometry.py` (343L) | `crates/olc-devices/src/color.rs` | sRGB/HSV/xyY/CCT, `FixtureColorProfile`, `cie_gamut_polygon`, `solve_multi_emitter_xy` NNLS solver |
 | Internal GDTF XML parser | 🟡 | `src/devices/gdtf.py` (944L) | `crates/olc-files/src/gdtf.rs` | Modes/channels, `<Wheels>` + CIE colors, `<Beam>` angle, `PhysicalFrom`/`To`, `<ChannelSet>`, virtual channels, synthetic VW detection, `.png`/`.svg` media extraction done; remaining: multi-geometry sub-fixtures |
 | Gobo asset registry & PNG/SVG rendering | 🟡 | `src/devices/gobo.py` (259L) | `crates/olc-devices/src/gobo.rs` | Registry IDs done; missing PNG/SVG image loading & thumbnail rendering |
-| GDTF Share online download & update client | ❌ | `src/devices/gdtf_share.py` (934L) | `crates/olc-devices/` | Online GDTF Share API client & updater not yet ported |
+| GDTF Share online download & update client | ✅ | `src/devices/gdtf_share.py` (934L) | `crates/olc-devices/src/gdtf_share.rs`, `crates/olc-ui/src/views/fixture_library.rs` | `GdtfShareClient` (`login`, `fetch_list`, `search`, `download_gdtf`) + async UI integration in Fixture Library |
 
 ---
 
@@ -102,13 +102,13 @@ This living document tracks **strict, feature-complete parity** between the lega
 | OSC 1.0 binary codec & non-blocking UDP endpoint | ✅ | `src/controllers/osc/transport.py` | `crates/olc-controllers/src/osc/` | Tested loopback |
 | MIDI 1.0 codec & Mackie Control LCD SysEx | ✅ | `src/controllers/midi/lcd.py` | `crates/olc-controllers/src/midi/` | Exact Mackie SysEx wire format |
 | `olcd` headless binary + ZeroMQ PUB/REP server | ✅ | `src/core/app.py` | `crates/olc-daemon/src/` | Compatible with `viz-source` |
-| OSC `/olc/...` router & TouchOSC sync | 🟡 | `src/controllers/osc/` (6,099L / 13 files) | `crates/olc-controllers/src/osc/router.rs` | Playback, GM, blackout, faders, `/olc/cmd` done; missing `routes_devices` (550L), `routes_channels` (373L), `routes_keypad` (361L), `routes_patch` (319L), `channels_grid` (172L), TouchOSC bidirectional sync loop (`touchosc.py` 1,749L) |
-| `MidiRouter` (Notes, CC, Pitchwheel, Crossfade) | 🟡 | `src/controllers/midi/` (1,949L / 7 files) | `crates/olc-controllers/src/midi/router.rs` | Basic Note/CC routing done; missing 14-bit pitchwheel faders (`pitchwheel.py`), crossfade (`xfade.py`), mapping persistence |
-| `olcd` hardware DMX output (`DmxEngine`) | 🟡 | `src/dmx.py` | `crates/olc-daemon/src/server.rs` | `--sacn` and `--artnet <IP:PORT>` wired; Enttec USB & per-universe config pending |
-| OSCQuery HTTP/JSON server | ❌ | `src/controllers/osc/oscquery.py` (997L) | `crates/olc-controllers/` | Pending |
-| mDNS / Zeroconf service advertisement | ❌ | `src/controllers/osc/mdns.py` (407L) | `crates/olc-controllers/` | Pending |
-| OS hardware MIDI port I/O backend (`midir`) | ❌ | `src/controllers/midi/ports.py` (135L) | `crates/olc-controllers/` | Codec & router done; OS MIDI port driver pending |
-| Interactive MIDI Learn | ❌ | `src/gtk3/settings.py` | `crates/olc-ui/` | Pending |
+| OSC `/olc/...` router & TouchOSC sync | ✅ | `src/controllers/osc/` (6,099L / 13 files) | `crates/olc-controllers/src/osc/{router,touchosc}.rs` | Full `/olc/{chan,keypad,device,fader,gm,blackout,page,clear}` routing & `TouchOscSync` delta feedback |
+| `MidiRouter` (Notes, CC, Pitchwheel, Crossfade) | ✅ | `src/controllers/midi/` (1,949L / 7 files) | `crates/olc-controllers/src/midi/router.rs` | Note/CC, 14-bit PitchBend, `Crossfade`, LED feedback, JSON mapping persistence |
+| `olcd` hardware DMX output (`DmxEngine`) | 🟡 | `src/dmx.py` | `crates/olc-daemon/src/server.rs` | `--sacn`, `--artnet <IP:PORT>`, and `--enttec <auto\|PATH>` wired; per-universe config file pending |
+| OSCQuery HTTP/JSON server | ✅ | `src/controllers/osc/oscquery.py` (997L) | `crates/olc-controllers/src/osc/oscquery.rs` | Loopback-tested HTTP/1.1 `/?HOST_INFO` and `/` node tree server |
+| mDNS / Zeroconf service advertisement | ✅ | `src/controllers/osc/mdns.py` (407L) | `crates/olc-controllers/src/osc/mdns.rs` | Pure-Rust RFC 6762 DNS-SD announcer (`_osc._udp.local.`, `_oscjson._tcp.local.`) |
+| OS hardware MIDI port I/O backend (`midir`) | ✅ | `src/controllers/midi/ports.py` (135L) | `crates/olc-controllers/src/midi/ports.rs` | `MidiPortBackend` + pure-Rust Linux ALSA rawmidi `OsMidiBackend` & `LoopbackMidiBackend` |
+| Interactive MIDI Learn | ✅ | `src/gtk3/settings.py` | `crates/olc-controllers/src/midi/learn.rs`, `crates/olc-ui/src/views/settings.rs` | `MidiLearnState` armed capture & live UI in `Settings → MIDI` |
 
 ---
 
@@ -134,7 +134,7 @@ This living document tracks **strict, feature-complete parity** between the lega
 | Palettes & Presets view (`IP`/`FP`/`CP`/`BP`/`PR`) | 🟡 | `src/gtk3/palettes.py` (1,948L) | `crates/olc-ui/src/views/palettes.rs` (323L) | Direct Select, `S`/`T`/`U`, `Lock`, Record & Recall done; missing spreadsheet/matrix editor of stored channel/attribute values & rename/merge |
 | Groups view (`#1..N`) | 🟡 | `src/gtk3/group.py`, `widgets/group.py` (1,091L) | `crates/olc-ui/src/views/groups.rs` (147L) | Direct Select, Record, Select/Add, Reverse, Sort, Delete done; missing inline rename, channel list editor, drag-reorder |
 | Device Inspector | 🟡 | `src/gtk3/device_inspector.py` (1,883L) | `crates/olc-ui/src/views/device_inspector.rs` (250L) | Vector 2D Pan/Tilt pad, `Home`/`Locate`, Beam & Gobo wheel done; missing rotary encoders (`rotary_encoder.py`), gobo PNG/SVG thumbnails, full IFCB parameter bank for arbitrary GDTF channels |
-| DMX Output Settings UI | 🟡 | `src/gtk3/dmx_outputs.py`, `settings_universes.py` (896L) | `crates/olc-ui/src/views/dmx_outputs.rs` (257L) | Per-universe sACN/Art-Net config + Start/Stop TX done; missing Enttec USB device selector, network interface binding, DMX-In universe config |
+| DMX Output Settings UI | ✅ | `src/gtk3/dmx_outputs.py`, `settings_universes.py` (896L) | `crates/olc-ui/src/views/dmx_outputs.rs` | Per-universe sACN, Art-Net & Enttec USB Pro config + `Scan USB Ports` + Start/Stop TX |
 | 2D / 3D Visualizer integration | 🟡 | `tools/olc-viz` | `crates/olc-ui/src/views/viz.rs` (518L), `crates/viz-app/` (39,568L) | `viz-app` standalone Rust 2D/3D CAD & `wgpu` renderer is mature; full 2D plan tools, OIP, DXF/DWG/PDF export not yet embedded inside `olc-ui` |
 | Virtual Console (custom button/fader grid) | ✅ | `src/gtk3/virtual_console.py` (2,951L) | `crates/olc-ui/src/views/virtual_console.rs` | Docked workspace panel (`Playback & Master`, `Cue & System`, `Keypad`, `Level Wheel & Nav`, `Targets`); faders stay in `PaneKind::Faders` |
 | Fixture Library & Definition Editor | 🟡 | `src/gtk3/fixture_library.py` (1,785L), `gdtf_share_dialog.py`, `gdtf_updates_dialog.py` | `crates/olc-ui/src/views/fixture_library.rs` | Shared `FixtureLibrary`, search, `+ Import GDTF`, mode/channel/wheel inspector done; missing custom definition editor & GDTF Share dialogs |

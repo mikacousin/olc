@@ -6,6 +6,7 @@ pub mod channel;
 pub mod color;
 pub mod device;
 pub mod fixture;
+pub mod gdtf_share;
 pub mod gobo;
 
 pub use builtin::builtin_library;
@@ -18,4 +19,7 @@ pub use color::{
 };
 pub use device::{LightingDevice, PatchPart};
 pub use fixture::{ChannelDefinition, DmxModeDefinition, FixtureDefinition, FixtureLibrary};
+pub use gdtf_share::{
+    CurlHttpTransport, GdtfHttpTransport, GdtfShareClient, GdtfShareEntry, GdtfShareError,
+};
 pub use gobo::{GoboAsset, GoboLibrary};

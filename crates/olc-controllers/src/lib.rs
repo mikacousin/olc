@@ -5,11 +5,13 @@ pub mod midi;
 pub mod osc;
 
 pub use midi::{
-    MackieLcd, MidiAction, MidiCodecError, MidiMessage, MidiRouter, MidiTrigger, decode_midi,
+    LoopbackMidiBackend, MackieLcd, MidiAction, MidiCodecError, MidiLearnState, MidiMessage,
+    MidiPortBackend, MidiPortInfo, MidiRouter, MidiTrigger, OsMidiBackend, decode_midi,
     encode_midi,
 };
 pub use osc::{
-    OscArg, OscBinding, OscBundle, OscCodecError, OscMessage, OscPacket, OscRouteOutcome,
-    OscRouter, OscSubscriptionManager, OscTransportError, OscUdpEndpoint, decode_packet,
-    encode_packet,
+    MdnsAdvertiser, OscArg, OscBinding, OscBundle, OscCodecError, OscMessage, OscPacket,
+    OscQueryConfig, OscQueryServer, OscRouteOutcome, OscRouter, OscSubscriptionManager,
+    OscTransportError, OscUdpEndpoint, TouchOscSync, build_host_info_json, build_root_tree_json,
+    build_service_announcement, decode_packet, encode_packet,
 };

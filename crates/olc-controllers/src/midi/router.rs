@@ -1,6 +1,7 @@
 //! MIDI trigger bindings and feedback generation for [`CoreApp`].
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use olc_core::CoreApp;
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,7 @@ pub enum MidiAction {
     Pause,
     GrandMaster,
     BlackoutToggle,
+    Crossfade,
     FaderSlot(u16),
 }
 
@@ -53,6 +55,26 @@ impl MidiRouter {
     /// Read-only view of registered MIDI bindings.
     pub fn bindings(&self) -> &BTreeMap<MidiTrigger, MidiAction> {
         &self.bindings
+    }
+
+    /// Persist MIDI bindings to `path` as pretty JSON.
+    pub fn save_json(&self, path: &Path) -> Result<(), std::io::Error> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let entries: Vec<(&MidiTrigger, &MidiAction)> = self.bindings.iter().collect();
+        let data = serde_json::to_vec_pretty(&entries).map_err(std::io::Error::other)?;
+        std::fs::write(path, data)
+    }
+
+    /// Load MIDI bindings from `path`.
+    pub fn load_json(path: &Path) -> Result<Self, std::io::Error> {
+        let bytes = std::fs::read(path)?;
+        let entries: Vec<(MidiTrigger, MidiAction)> =
+            serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
+        Ok(Self {
+            bindings: entries.into_iter().collect(),
+        })
     }
 
     /// Dispatch `msg` onto `app`, returning any MIDI feedback messages (LEDs, faders).
@@ -146,13 +168,21 @@ impl MidiRouter {
                     velocity: 127,
                 }]
             }
-            MidiAction::GrandMaster | MidiAction::FaderSlot(_) => Vec::new(),
+            MidiAction::GrandMaster | MidiAction::Crossfade | MidiAction::FaderSlot(_) => {
+                Vec::new()
+            }
         }
     }
 
     fn run_continuous_action(&self, action: &MidiAction, normalized: f32, app: &mut CoreApp) {
         match action {
             MidiAction::GrandMaster => app.set_grand_master(normalized),
+            MidiAction::Crossfade => {
+                let seq_id = app.active_sequence;
+                if let Some(runner) = app.runners.get_mut(&seq_id) {
+                    runner.set_master(normalized);
+                }
+            }
             MidiAction::FaderSlot(slot) => set_effective_fader_level(app, *slot, normalized),
             MidiAction::Command(cmd) => {
                 let _ = app.execute(cmd);

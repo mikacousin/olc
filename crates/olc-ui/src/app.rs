@@ -36,7 +36,7 @@ use crate::views::live_channels::{LevelReadout, show_live_channels};
 use crate::views::palettes::show_palettes;
 use crate::views::patch::show_patch;
 use crate::views::playbacks::show_playbacks;
-use crate::views::settings::show_settings;
+use crate::views::settings::{ControllerRuntime, show_settings};
 use crate::views::track_channels::show_track_channels;
 use crate::views::virtual_console::show_virtual_console;
 use crate::views::viz::{build_viz_patch_and_frames, show_viz_2d, show_viz_3d};
@@ -78,6 +78,7 @@ pub struct OlcApp {
     pub views: ConsoleViewState,
     pub config: LaunchConfig,
     pub prefs: AppPreferences,
+    pub controllers: ControllerRuntime,
     pub progress: ProgressTracker,
     pub current_file: Option<PathBuf>,
     pending_import: Option<PendingImport>,
@@ -119,6 +120,7 @@ impl OlcApp {
             views,
             config,
             prefs,
+            controllers: ControllerRuntime::default(),
             progress: ProgressTracker::new(),
             current_file,
             pending_import: None,
@@ -425,6 +427,7 @@ impl OlcApp {
                         views: &mut self.views,
                         config: &self.config,
                         prefs: &mut self.prefs,
+                        controllers: &mut self.controllers,
                         pending: &mut pending,
                     };
                     render_split_node(ui, &mut vp.root, &mut render_ctx);
@@ -477,6 +480,7 @@ impl eframe::App for OlcApp {
         if self.config.mode == AppMode::Console {
             self.command_bar
                 .handle_global_shortcuts(ui.ctx(), &mut self.core);
+            self.controllers.poll(&mut self.core, &self.prefs);
         }
 
         self.show_top_bar(ui);
@@ -613,6 +617,7 @@ impl OlcApp {
                                 views: &mut self.views,
                                 config: &self.config,
                                 prefs: &mut self.prefs,
+                                controllers: &mut self.controllers,
                                 pending: &mut pending,
                             };
                             render_split_node(ui, &mut vp.root, &mut render_ctx);
@@ -1000,6 +1005,7 @@ struct WorkspaceRenderCtx<'a> {
     views: &'a mut ConsoleViewState,
     config: &'a LaunchConfig,
     prefs: &'a mut AppPreferences,
+    controllers: &'a mut ControllerRuntime,
     pending: &'a mut Option<WorkspaceAction>,
 }
 
@@ -1117,6 +1123,7 @@ fn render_split_node(ui: &mut egui::Ui, node: &mut SplitNode, ctx: &mut Workspac
                                 ctx.views,
                                 ctx.config,
                                 ctx.prefs,
+                                ctx.controllers,
                             );
                         });
                 });
@@ -1210,6 +1217,7 @@ fn render_pane_body(
     views: &mut ConsoleViewState,
     config: &LaunchConfig,
     prefs: &mut AppPreferences,
+    controllers: &mut ControllerRuntime,
 ) {
     match kind {
         PaneKind::LiveChannels => show_live_channels(ui, core, &mut views.live),
@@ -1262,6 +1270,7 @@ fn render_pane_body(
                 &mut views.live.readout,
                 &mut views.cue_record_time,
                 &mut views.settings,
+                controllers,
                 uni_count,
             );
         }
