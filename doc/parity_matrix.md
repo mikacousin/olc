@@ -22,8 +22,8 @@ This living document tracks **strict, feature-complete parity** between the lega
 | 3. Show Data Model & File I/O | 2 | 6 | 0 | 0 |
 | 4. Core Engine, Playback & CLI | 10 | 4 | 0 | 0 |
 | 5. Controllers & Daemon | 9 | 1 | 0 | 0 |
-| 6. Unified GUI (`olc-ui` / `viz-app`) | 19 | 12 | 0 | 0 |
-| **Total** | **51** | **29** | **0** | **1** |
+| 6. Unified GUI (`olc-ui` / `viz-app`) | 20 | 11 | 0 | 0 |
+| **Total** | **52** | **28** | **0** | **1** |
 
 ---
 
@@ -124,7 +124,7 @@ This living document tracks **strict, feature-complete parity** between the lega
 | Multi-OS user profile persistence (`olc_config_dir()`) | ✅ | `GSettings` | `crates/olc-ui/src/storage.rs` | Linux/macOS/Windows JSON profiles |
 | File menu (`New`/`Open`/`Save`/`Import`/`Export`) + `rfd` + Drag & Drop | ✅ | `src/gtk3/application.py` | `crates/olc-ui/src/file_io.rs` | Parity filters (`.olc`, `.mvr`, `.esf3d`, `.esf2`, `.asc`) |
 | Console shell binary `olc` & Multi-OS packaging | ✅ | `src/gtk3/application.py` | `crates/olc-ui/src/main.rs`, `Packager.toml` | `0.13.0-beta`, `.deb`/`.AppImage`/NSIS `.exe`/`.dmg` |
-| Live Channels view | 🟡 | `src/gtk3/widgets/channel.py`, `channels_view.py`, `channels_table_view.py` (3,710L) | `crates/olc-ui/src/views/live_channels.rs` | Cards/Compact/Table modes, `%`/`DMX` readout, Blind badge, per-cue tracking colors, attribute badges done; missing `dB` readout |
+| Live Channels view | ✅ | `src/gtk3/widgets/channel.py`, `channels_view.py`, `channels_table_view.py` (3,710L) | `crates/olc-ui/src/views/live_channels/` | Full Flexi (`All`/`Patched`/`Active`/`Devices`/`Selected`/`Manual`), `Compact`/`Summary+` Tombstone/`Table` Fixture Sheet with `[F]`/`[C]`/`[B]` sub-columns, `Auto`/`Label`/`Ref`/`%`/`DMX` readouts, `Labels` + tile zoom, `Ctrl`/`Shift+Click` Thru, `Alt+Scroll`, `next_level` + MIB/FX/Indep/Park badges, direct vertical drag |
 | Cue List / Sequential view | 🟡 | `src/gtk3/sequence.py`, `sequential.py`, `seq_channels_view.py`, `window_playback.py` (3,730L) | `crates/olc-ui/src/views/cuelist.rs` | Sequence switcher, `MIB`/`Wrap`, inline Label/Time/Follow/Wait editing, Cue Parts & notes done; missing `Link` edit, crossfade progress bars, `seq_channels_view` |
 | Patch view | 🟡 | `src/gtk3/patch_channels.py`, `patch_device.py`, `patch_popovers.py` (3,654L) | `crates/olc-ui/src/views/patch.rs` | Shared `FixtureLibrary` + mode picker, Multipatch `+ Part`/remove, Gel & 3D pos done; missing DMX universe/address matrix view & curve column |
 | Faders view | 🟡 | `src/gtk3/fader.py`, `widgets/fader.py` (1,318L) | `crates/olc-ui/src/views/faders.rs` | 10 vector faders, pages, `FIX`, `FLASH`, `FaderType` + target `#`, `GO`, `INH`/`SOLO`/`LOCK` flags done; missing `EXCL`/`GM` flags & `Pause` button |
