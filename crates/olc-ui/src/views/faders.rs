@@ -186,94 +186,109 @@ pub fn show_faders(ui: &mut egui::Ui, core: &mut CoreApp) {
 
     ui.separator();
 
+    const FADER_STRIP_W: f32 = 76.0;
     let count = core.show.faders.faders_per_page.clamp(1, 12);
     let page = core.show.faders.active_page;
 
-    ui.horizontal_wrapped(|ui| {
-        for slot in 0..count {
-            let is_fixed = core.show.faders.fixed_faders.contains_key(&slot);
-            let mut fader = core
-                .show
-                .faders
-                .get_effective(page, slot)
-                .cloned()
-                .unwrap_or_else(|| default_slot_fader(slot));
+    egui::ScrollArea::both()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.horizontal(|ui| {
+                for slot in 0..count {
+                    let is_fixed = core.show.faders.fixed_faders.contains_key(&slot);
+                    let mut fader = core
+                        .show
+                        .faders
+                        .get_effective(page, slot)
+                        .cloned()
+                        .unwrap_or_else(|| default_slot_fader(slot));
 
-            let accent = if is_fixed {
-                DARK.parked
-            } else if fader.fader_type == FaderType::Sequence {
-                DARK.tracking_up
-            } else if fader.fader_type == FaderType::Main {
-                DARK.selected
-            } else {
-                DARK.accent
-            };
+                    let accent = if is_fixed {
+                        DARK.parked
+                    } else if fader.fader_type == FaderType::Sequence {
+                        DARK.tracking_up
+                    } else if fader.fader_type == FaderType::Main {
+                        DARK.selected
+                    } else {
+                        DARK.accent
+                    };
 
-            let mut changed = false;
-            egui::Frame::new()
-                .fill(DARK.bg_card)
-                .stroke(Stroke::new(1.0, DARK.border_control))
-                .corner_radius(CornerRadius::same(5))
-                .inner_margin(Margin::symmetric(6, 6))
-                .show(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("#{}", slot + 1))
-                                    .monospace()
-                                    .small()
-                                    .color(DARK.text_muted),
-                            );
-                            let fix_btn = egui::Button::new(RichText::new("FIX").small().color(
-                                if is_fixed {
-                                    DARK.parked
-                                } else {
-                                    DARK.text_muted
-                                },
-                            ));
-                            if ui.add(fix_btn).clicked() {
-                                toggle_fix_fader(core, slot);
-                            }
+                    let mut changed = false;
+                    egui::Frame::new()
+                        .fill(DARK.bg_card)
+                        .stroke(Stroke::new(1.0, DARK.border_control))
+                        .corner_radius(CornerRadius::same(5))
+                        .inner_margin(Margin::symmetric(6, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(FADER_STRIP_W);
+                            ui.set_max_width(FADER_STRIP_W);
+                            ui.vertical_centered(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("#{}", slot + 1))
+                                            .monospace()
+                                            .small()
+                                            .color(DARK.text_muted),
+                                    );
+                                    let fix_btn = egui::Button::new(
+                                        RichText::new("FIX").small().color(if is_fixed {
+                                            DARK.parked
+                                        } else {
+                                            DARK.text_muted
+                                        }),
+                                    );
+                                    if ui.add(fix_btn).clicked() {
+                                        toggle_fix_fader(core, slot);
+                                    }
+                                });
+
+                                if ui
+                                    .add_sized(
+                                        [FADER_STRIP_W, 20.0],
+                                        egui::Button::new(
+                                            RichText::new(&fader.text).small().color(accent),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .clicked()
+                                {
+                                    cycle_fader_type(&mut fader);
+                                    changed = true;
+                                }
+
+                                if draw_pro_fader(ui, &mut fader.level, accent).changed() {
+                                    changed = true;
+                                }
+
+                                let pct = (fader.level * 100.0).round() as u32;
+                                ui.label(RichText::new(format!("{pct}%")).monospace().small());
+
+                                let flash_resp = ui.add_sized(
+                                    [FADER_STRIP_W, 20.0],
+                                    egui::Button::new(RichText::new("FLASH").small())
+                                        .sense(Sense::click_and_drag()),
+                                );
+                                if flash_resp.is_pointer_button_down_on() {
+                                    fader.level = 1.0;
+                                    changed = true;
+                                }
+                            });
                         });
 
-                        if ui
-                            .small_button(RichText::new(&fader.text).small().color(accent))
-                            .clicked()
-                        {
-                            cycle_fader_type(&mut fader);
-                            changed = true;
+                    if changed {
+                        if fader.fader_type == FaderType::Main {
+                            core.set_grand_master(fader.level);
                         }
-
-                        if draw_pro_fader(ui, &mut fader.level, accent).changed() {
-                            changed = true;
+                        if is_fixed {
+                            core.show.faders.fix_fader(slot, fader);
+                        } else {
+                            core.show.faders.set_fader(page, fader);
                         }
-
-                        let pct = (fader.level * 100.0).round() as u32;
-                        ui.label(RichText::new(format!("{pct}%")).monospace().small());
-
-                        let flash_resp = ui.add(
-                            egui::Button::new(RichText::new("FLASH").small())
-                                .sense(Sense::click_and_drag()),
-                        );
-                        if flash_resp.is_pointer_button_down_on() {
-                            fader.level = 1.0;
-                            changed = true;
-                        }
-                    });
-                });
-
-            if changed {
-                if fader.fader_type == FaderType::Main {
-                    core.set_grand_master(fader.level);
+                    }
                 }
-                if is_fixed {
-                    core.show.faders.fix_fader(slot, fader);
-                } else {
-                    core.show.faders.set_fader(page, fader);
-                }
-            }
-        }
-    });
+            });
+        });
 }
 
 #[cfg(test)]
