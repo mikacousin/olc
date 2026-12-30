@@ -8,6 +8,7 @@ members = [
     "crates/olc-files",
     "crates/olc-core",
     "crates/olc-controllers",
+    "crates/olc-daemon",
     "crates/viz-core",
     "crates/viz-gdtf",
     "crates/viz-source",
@@ -36,6 +37,8 @@ olc-i18n = { path = "crates/olc-i18n" }
 olc-devices = { path = "crates/olc-devices" }
 olc-show = { path = "crates/olc-show" }
 olc-core = { path = "crates/olc-core" }
+olc-controllers = { path = "crates/olc-controllers" }
+olc-files = { path = "crates/olc-files" }
 viz-core = { path = "crates/viz-core" }
 viz-gdtf = { path = "crates/viz-gdtf" }
 viz-source = { path = "crates/viz-source" }

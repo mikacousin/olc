@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 /// Reversible command operating on a mutable state `T`.
-pub trait HistoryAction<T> {
+pub trait HistoryAction<T>: Send {
     /// Human-readable label shown in undo/redo UI.
     fn description(&self) -> &str;
     /// Apply (or re-apply) the action to `state`.
@@ -28,7 +28,7 @@ impl<T> BatchAction<T> {
     }
 }
 
-impl<T> HistoryAction<T> for BatchAction<T> {
+impl<T: Send> HistoryAction<T> for BatchAction<T> {
     fn description(&self) -> &str {
         &self.description
     }

@@ -1,0 +1,28 @@
+[package]
+name = "olc-daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Headless lighting console daemon (olcd) with ZeroMQ PUB/REP IPC and OSC/MIDI routing"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "olcd"
+path = "src/main.rs"
+
+[dependencies]
+bytes = "1.12.2"
+olc-controllers.workspace = true
+olc-core.workspace = true
+olc-devices.workspace = true
+olc-files.workspace = true
+olc-show.workspace = true
+parking_lot = "0.12.5"
+serde = { workspace = true, features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2"
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "time", "macros", "sync", "signal"] }
+zeromq = "0.7.0"

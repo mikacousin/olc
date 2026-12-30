@@ -2515,6 +2515,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "olc-daemon"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "olc-controllers",
+ "olc-core",
+ "olc-devices",
+ "olc-files",
+ "olc-show",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "zeromq",
+]
+
+[[package]]
 name = "olc-devices"
 version = "0.1.0"
 dependencies = [
