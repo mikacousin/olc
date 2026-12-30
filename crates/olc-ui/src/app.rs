@@ -23,6 +23,7 @@ use crate::views::device_inspector::show_device_inspector;
 use crate::views::dmx_outputs::show_dmx_outputs;
 use crate::views::effects::show_effects_editor;
 use crate::views::faders::show_faders;
+use crate::views::fixture_library::show_fixture_library;
 use crate::views::groups::show_groups;
 use crate::views::live_channels::show_live_channels;
 use crate::views::palettes::show_palettes;
@@ -1086,14 +1087,20 @@ fn render_pane_body(
     config: &LaunchConfig,
 ) {
     match kind {
-        PaneKind::LiveChannels => show_live_channels(ui, core, &mut views.live_filter),
+        PaneKind::LiveChannels => show_live_channels(ui, core, &mut views.live),
         PaneKind::CueList => show_cuelist(
             ui,
             core,
             &mut views.cue_record_time,
             &mut views.cue_record_label,
         ),
-        PaneKind::Patch => show_patch(ui, core, &mut views.patch_form),
+        PaneKind::Patch => show_patch(
+            ui,
+            core,
+            &mut views.patch_form,
+            &views.fixture_library.library,
+        ),
+        PaneKind::FixtureLibrary => show_fixture_library(ui, &mut views.fixture_library),
         PaneKind::Palettes => show_palettes(ui, core, &mut views.palettes),
         PaneKind::Groups => show_groups(ui, core, &mut views.groups),
         PaneKind::DeviceInspector => show_device_inspector(ui, core),

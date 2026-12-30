@@ -7,6 +7,7 @@ pub mod device_inspector;
 pub mod dmx_outputs;
 pub mod effects;
 pub mod faders;
+pub mod fixture_library;
 pub mod groups;
 pub mod live_channels;
 pub mod palettes;
@@ -15,7 +16,8 @@ pub mod viz;
 
 /// Local UI state shared across console views (non-showfile transient controls).
 pub struct ConsoleViewState {
-    pub live_filter: live_channels::LiveFilter,
+    pub live: live_channels::LiveViewState,
+    pub fixture_library: fixture_library::FixtureLibraryState,
     pub patch_form: patch::PatchFormState,
     pub palettes: palettes::PalettesViewState,
     pub groups: groups::GroupsViewState,
@@ -31,7 +33,8 @@ pub struct ConsoleViewState {
 impl Default for ConsoleViewState {
     fn default() -> Self {
         Self {
-            live_filter: live_channels::LiveFilter::default(),
+            live: live_channels::LiveViewState::default(),
+            fixture_library: fixture_library::FixtureLibraryState::default(),
             patch_form: patch::PatchFormState::default(),
             palettes: palettes::PalettesViewState::default(),
             groups: groups::GroupsViewState::default(),

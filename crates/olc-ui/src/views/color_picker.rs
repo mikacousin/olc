@@ -2,7 +2,10 @@
 
 use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Stroke, Vec2};
 use olc_core::CoreApp;
-use olc_devices::{Hsv, Srgb, cct_to_srgb};
+use olc_devices::{
+    ChannelType, CieXyY, FixtureColorProfile, Hsv, Srgb, cct_to_srgb, cie_gamut_polygon,
+    solve_multi_emitter_xy,
+};
 use viz_core::gels::{GEL_MANUFACTURERS, filter_gels};
 
 use crate::theme::DARK;
@@ -228,6 +231,28 @@ pub fn show_color_picker(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Colo
                 changed = true;
             }
 
+            let mut cmy = [1.0 - rgb.r, 1.0 - rgb.g, 1.0 - rgb.b];
+            let mut cmy_changed = false;
+            cmy_changed |= ui
+                .add(egui::Slider::new(&mut cmy[0], 0.0..=1.0).text("Cyan"))
+                .changed();
+            cmy_changed |= ui
+                .add(egui::Slider::new(&mut cmy[1], 0.0..=1.0).text("Magenta"))
+                .changed();
+            cmy_changed |= ui
+                .add(egui::Slider::new(&mut cmy[2], 0.0..=1.0).text("Yellow"))
+                .changed();
+            if cmy_changed {
+                let next_rgb = Srgb::new(1.0 - cmy[0], 1.0 - cmy[1], 1.0 - cmy[2]);
+                state.hsv = Hsv::from_srgb(next_rgb);
+                for &ch in core.selection.as_slice() {
+                    core.live.set_attr(ch, "cyan", cmy[0]);
+                    core.live.set_attr(ch, "magenta", cmy[1]);
+                    core.live.set_attr(ch, "yellow", cmy[2]);
+                }
+                changed = true;
+            }
+
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 const PRESETS: [(&str, [u8; 3]); 8] = [
@@ -259,6 +284,83 @@ pub fn show_color_picker(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Colo
                 .small()
                 .color(DARK.text_muted),
             );
+        });
+
+        ui.separator();
+
+        // Right: interactive CIE 1931 (x, y) Gamut Diagram
+        ui.vertical(|ui| {
+            ui.label(RichText::new("CIE 1931 Gamut").small().strong());
+            let cie_size = 164.0;
+            let (cie_rect, cie_resp) =
+                ui.allocate_exact_size(Vec2::splat(cie_size), Sense::click_and_drag());
+            let painter = ui.painter();
+            painter.rect(
+                cie_rect,
+                CornerRadius::same(4),
+                DARK.bg_input,
+                Stroke::new(1.0, DARK.border_control),
+                egui::StrokeKind::Inside,
+            );
+
+            let to_screen = |xy: [f32; 2]| -> egui::Pos2 {
+                egui::pos2(
+                    cie_rect.left() + (xy[0] / 0.85).clamp(0.0, 1.0) * cie_rect.width(),
+                    cie_rect.bottom() - (xy[1] / 0.85).clamp(0.0, 1.0) * cie_rect.height(),
+                )
+            };
+
+            let profile = FixtureColorProfile::default_rgbw();
+            let poly = cie_gamut_polygon(&profile);
+            if poly.len() >= 3 {
+                let pts: Vec<egui::Pos2> = poly.iter().map(|&p| to_screen(p)).collect();
+                painter.add(egui::Shape::convex_polygon(
+                    pts,
+                    Color32::from_rgba_unmultiplied(65, 130, 210, 35),
+                    Stroke::new(1.2, DARK.accent),
+                ));
+            }
+
+            // D65 white crosshair
+            let d65 = to_screen([0.3127, 0.3290]);
+            painter.circle_stroke(d65, 3.5, Stroke::new(1.0, DARK.text_muted));
+
+            if (cie_resp.clicked() || cie_resp.dragged())
+                && let Some(pos) = cie_resp.interact_pointer_pos()
+            {
+                let tx = ((pos.x - cie_rect.left()) / cie_rect.width() * 0.85).clamp(0.05, 0.80);
+                let ty = ((cie_rect.bottom() - pos.y) / cie_rect.height() * 0.85).clamp(0.05, 0.80);
+                let solved = solve_multi_emitter_xy([tx, ty], &profile);
+                let srgb = Srgb::from_xyz(
+                    CieXyY {
+                        x: tx,
+                        y: ty,
+                        big_y: 1.0,
+                    }
+                    .to_xyz(),
+                );
+                state.hsv = Hsv::from_srgb(srgb);
+                let targets: Vec<u32> = core.selection.as_slice().to_vec();
+                for ch in targets {
+                    if let Some(&w) = solved.get(&ChannelType::White) {
+                        core.live.set_attr(ch, "white", w);
+                    }
+                    if let Some(&r) = solved.get(&ChannelType::Red) {
+                        core.live.set_attr(ch, "red", r);
+                    }
+                    if let Some(&g) = solved.get(&ChannelType::Green) {
+                        core.live.set_attr(ch, "green", g);
+                    }
+                    if let Some(&b) = solved.get(&ChannelType::Blue) {
+                        core.live.set_attr(ch, "blue", b);
+                    }
+                }
+            }
+
+            let cur_xy = state.hsv.to_srgb().to_xyz().to_xyy();
+            let cur_pt = to_screen([cur_xy.x, cur_xy.y]);
+            painter.circle_filled(cur_pt, 4.5, Color32::WHITE);
+            painter.circle_stroke(cur_pt, 5.5, Stroke::new(1.5, Color32::BLACK));
         });
     });
 

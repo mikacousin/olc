@@ -22,8 +22,8 @@ This living document tracks **strict, feature-complete parity** between the lega
 | 3. Show Data Model & File I/O | 1 | 6 | 1 | 0 |
 | 4. Core Engine, Playback & CLI | 8 | 5 | 1 | 0 |
 | 5. Controllers & Daemon | 3 | 3 | 4 | 0 |
-| 6. Unified GUI (`olc-ui` / `viz-app`) | 8 | 12 | 11 | 0 |
-| **Total** | **29** | **33** | **18** | **1** |
+| 6. Unified GUI (`olc-ui` / `viz-app`) | 8 | 13 | 10 | 0 |
+| **Total** | **29** | **34** | **17** | **1** |
 
 ---
 
@@ -124,20 +124,20 @@ This living document tracks **strict, feature-complete parity** between the lega
 | Multi-OS user profile persistence (`olc_config_dir()`) | ✅ | `GSettings` | `crates/olc-ui/src/storage.rs` | Linux/macOS/Windows JSON profiles |
 | File menu (`New`/`Open`/`Save`/`Import`/`Export`) + `rfd` + Drag & Drop | ✅ | `src/gtk3/application.py` | `crates/olc-ui/src/file_io.rs` | Parity filters (`.olc`, `.mvr`, `.esf3d`, `.esf2`, `.asc`) |
 | Console shell binary `olc` & Multi-OS packaging | ✅ | `src/gtk3/application.py` | `crates/olc-ui/src/main.rs`, `Packager.toml` | `0.13.0-beta`, `.deb`/`.AppImage`/NSIS `.exe`/`.dmg` |
-| Live Channels view | 🟡 | `src/gtk3/widgets/channel.py`, `channels_view.py`, `channels_table_view.py` (3,710L) | `crates/olc-ui/src/views/live_channels.rs` (251L) | Flexi & drag done; missing Compact/Table views, Blind badge, per-cue tracking colors, readout switcher (`%`/`DMX`/`dB`), attribute badges |
-| Cue List / Sequential view | 🟡 | `src/gtk3/sequence.py`, `sequential.py`, `seq_channels_view.py`, `window_playback.py` (3,730L) | `crates/olc-ui/src/views/cuelist.rs` (179L) | Playback, record, block, delete done; missing inline time/label/notes editing, Cue Parts rows, Follow/Wait/Link columns, crossfade progress bars, `seq_channels_view` |
-| Patch view | 🟡 | `src/gtk3/patch_channels.py`, `patch_device.py`, `patch_popovers.py` (3,654L) | `crates/olc-ui/src/views/patch.rs` (219L) | Quick patch & collision check done; missing Multipatch UI, Fixture Library picker, GDTF import button, DMX universe/address matrix view, 3D position/gel/curve columns |
-| Faders view | 🟡 | `src/gtk3/fader.py`, `widgets/fader.py` (1,318L) | `crates/olc-ui/src/views/faders.rs` (314L) | 10 vector faders, pages, `FIX`, `FLASH` done; missing Solo/Swop/Inhibitive/Lock/GM-exempt flags, Preset/FX/Sequence assignment popover, `Go`/`Pause` buttons per fader |
-| Anti-aliased vector Curves Editor | 🟡 | `src/gtk3/curve.py`, `widgets/curve_*.py` (2,260L) | `crates/olc-ui/src/views/curves.rs` (526L) | Magnetic handles, grid DMX/%, live crosshair done; missing points coordinate table, sampled monitor, built-in curve presets generator, curve assignment popover |
-| Effects Editor view | 🟡 | `src/gtk3/effects.py` (2,061L) | `crates/olc-ui/src/views/effects.rs` (402L) | Animated oscilloscope + phase meters done; missing step-based chaser editor, layer add/remove, BPM tap, distribution (`groups`/`blocks`/`wings`), live `CoreApp` playback trigger |
-| Color Picker view | 🟡 | `src/gtk3/widgets/color_picker.py`, `widgets/color/*` (1,354L) | `crates/olc-ui/src/views/color_picker.rs` (357L) | HSV wheel, CCT strip, CIE xy, Lee/Rosco/GAM/Apollo gels done; missing live CIE 1931 gamut triangle for selected fixture, CMY/CTO sliders, emitter preview |
+| Live Channels view | 🟡 | `src/gtk3/widgets/channel.py`, `channels_view.py`, `channels_table_view.py` (3,710L) | `crates/olc-ui/src/views/live_channels.rs` | Cards/Compact/Table modes, `%`/`DMX` readout, Blind badge, per-cue tracking colors, attribute badges done; missing `dB` readout |
+| Cue List / Sequential view | 🟡 | `src/gtk3/sequence.py`, `sequential.py`, `seq_channels_view.py`, `window_playback.py` (3,730L) | `crates/olc-ui/src/views/cuelist.rs` | Sequence switcher, `MIB`/`Wrap`, inline Label/Time/Follow/Wait editing, Cue Parts & notes done; missing `Link` edit, crossfade progress bars, `seq_channels_view` |
+| Patch view | 🟡 | `src/gtk3/patch_channels.py`, `patch_device.py`, `patch_popovers.py` (3,654L) | `crates/olc-ui/src/views/patch.rs` | Shared `FixtureLibrary` + mode picker, Multipatch `+ Part`/remove, Gel & 3D pos done; missing DMX universe/address matrix view & curve column |
+| Faders view | 🟡 | `src/gtk3/fader.py`, `widgets/fader.py` (1,318L) | `crates/olc-ui/src/views/faders.rs` | 10 vector faders, pages, `FIX`, `FLASH`, `FaderType` + target `#`, `GO`, `INH`/`SOLO`/`LOCK` flags done; missing `EXCL`/`GM` flags & `Pause` button |
+| Anti-aliased vector Curves Editor | 🟡 | `src/gtk3/curve.py`, `widgets/curve_*.py` (2,260L) | `crates/olc-ui/src/views/curves.rs` | Magnetic handles, grid DMX/%, live crosshair done; missing points coordinate table, sampled monitor, built-in curve presets generator, curve assignment popover |
+| Effects Editor view | 🟡 | `src/gtk3/effects.py` (2,061L) | `crates/olc-ui/src/views/effects.rs` | Animated oscilloscope + phase meters, live `Run`/`Stop`, `+ Layer`/`- Layer`, Step-Based `Steps` editor done; missing BPM tap & step channel list editor |
+| Color Picker view | 🟡 | `src/gtk3/widgets/color_picker.py`, `widgets/color/*` (1,354L) | `crates/olc-ui/src/views/color_picker.rs` | HSV wheel, CCT strip, interactive CIE 1931 gamut + `solve_multi_emitter_xy`, RGB/CMY sliders, Lee/Rosco/GAM/Apollo gels done; missing per-fixture dynamic profile |
 | Palettes & Presets view (`IP`/`FP`/`CP`/`BP`/`PR`) | 🟡 | `src/gtk3/palettes.py` (1,948L) | `crates/olc-ui/src/views/palettes.rs` (323L) | Direct Select, `S`/`T`/`U`, `Lock`, Record & Recall done; missing spreadsheet/matrix editor of stored channel/attribute values & rename/merge |
 | Groups view (`#1..N`) | 🟡 | `src/gtk3/group.py`, `widgets/group.py` (1,091L) | `crates/olc-ui/src/views/groups.rs` (147L) | Direct Select, Record, Select/Add, Reverse, Sort, Delete done; missing inline rename, channel list editor, drag-reorder |
 | Device Inspector | 🟡 | `src/gtk3/device_inspector.py` (1,883L) | `crates/olc-ui/src/views/device_inspector.rs` (250L) | Vector 2D Pan/Tilt pad, `Home`/`Locate`, Beam & Gobo wheel done; missing rotary encoders (`rotary_encoder.py`), gobo PNG/SVG thumbnails, full IFCB parameter bank for arbitrary GDTF channels |
 | DMX Output Settings UI | 🟡 | `src/gtk3/dmx_outputs.py`, `settings_universes.py` (896L) | `crates/olc-ui/src/views/dmx_outputs.rs` (257L) | Per-universe sACN/Art-Net config + Start/Stop TX done; missing Enttec USB device selector, network interface binding, DMX-In universe config |
 | 2D / 3D Visualizer integration | 🟡 | `tools/olc-viz` | `crates/olc-ui/src/views/viz.rs` (518L), `crates/viz-app/` (39,568L) | `viz-app` standalone Rust 2D/3D CAD & `wgpu` renderer is mature; full 2D plan tools, OIP, DXF/DWG/PDF export not yet embedded inside `olc-ui` |
 | Virtual Console (custom button/fader grid) | ❌ | `src/gtk3/virtual_console.py` (2,951L) | `crates/olc-ui/src/views/` | Pending |
-| Fixture Library & Definition Editor | ❌ | `src/gtk3/fixture_library.py` (1,785L), `gdtf_share_dialog.py`, `gdtf_updates_dialog.py` | `crates/olc-ui/src/views/` | Pending |
+| Fixture Library & Definition Editor | 🟡 | `src/gtk3/fixture_library.py` (1,785L), `gdtf_share_dialog.py`, `gdtf_updates_dialog.py` | `crates/olc-ui/src/views/fixture_library.rs` | Shared `FixtureLibrary`, search, `+ Import GDTF`, mode/channel/wheel inspector done; missing custom definition editor & GDTF Share dialogs |
 | Preferences & Settings Dialog (OSC/MIDI/DMX/UI) | ❌ | `src/gtk3/settings.py` (1,033L) | `crates/olc-ui/src/views/` | Pending |
 | Channel Time Editor | ❌ | `src/gtk3/channel_time.py` (658L) | `crates/olc-ui/src/views/` | Pending |
 | Track Channels / Cue-by-Cue Spreadsheet | ❌ | `src/gtk3/track_channels.py` (670L) | `crates/olc-ui/src/views/` | Pending |

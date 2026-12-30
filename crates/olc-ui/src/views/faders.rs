@@ -140,6 +140,16 @@ fn cycle_fader_type(fader: &mut Fader) {
             fader.text = "Seq 1".into();
         }
         FaderType::Sequence => {
+            fader.fader_type = FaderType::Preset;
+            fader.target_id = Some(1);
+            fader.text = "Preset 1".into();
+        }
+        FaderType::Preset => {
+            fader.fader_type = FaderType::Effect;
+            fader.target_id = Some(1);
+            fader.text = "FX 1".into();
+        }
+        FaderType::Effect => {
             fader.fader_type = FaderType::Main;
             fader.target_id = None;
             fader.text = "Main".into();
@@ -186,7 +196,7 @@ pub fn show_faders(ui: &mut egui::Ui, core: &mut CoreApp) {
 
     ui.separator();
 
-    const FADER_STRIP_W: f32 = 76.0;
+    const FADER_STRIP_W: f32 = 88.0;
     let count = core.show.faders.faders_per_page.clamp(1, 12);
     let page = core.show.faders.active_page;
 
@@ -256,6 +266,48 @@ pub fn show_faders(ui: &mut egui::Ui, core: &mut CoreApp) {
                                     cycle_fader_type(&mut fader);
                                     changed = true;
                                 }
+
+                                if matches!(
+                                    fader.fader_type,
+                                    FaderType::Sequence | FaderType::Preset | FaderType::Effect
+                                ) {
+                                    ui.horizontal(|ui| {
+                                        let mut tid = fader.target_id.unwrap_or(1);
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut tid)
+                                                    .range(1..=999)
+                                                    .prefix("#"),
+                                            )
+                                            .changed()
+                                        {
+                                            fader.target_id = Some(tid);
+                                            changed = true;
+                                        }
+                                        if fader.fader_type == FaderType::Sequence
+                                            && ui.small_button("GO").clicked()
+                                        {
+                                            core.go(Some(tid));
+                                        }
+                                    });
+                                }
+
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    for (lbl, flag) in [
+                                        ("INH", &mut fader.flags.inhibitive),
+                                        ("SOLO", &mut fader.flags.solo_mode),
+                                        ("LOCK", &mut fader.flags.locked),
+                                    ] {
+                                        if ui
+                                            .selectable_label(*flag, RichText::new(lbl).small())
+                                            .clicked()
+                                        {
+                                            *flag = !*flag;
+                                            changed = true;
+                                        }
+                                    }
+                                });
 
                                 if draw_pro_fader(ui, &mut fader.level, accent).changed() {
                                     changed = true;

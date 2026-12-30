@@ -11,6 +11,7 @@ pub enum PaneKind {
     LiveChannels,
     CueList,
     Patch,
+    FixtureLibrary,
     Palettes,
     Groups,
     DeviceInspector,
@@ -31,6 +32,7 @@ impl PaneKind {
             Self::LiveChannels => "Live Channels",
             Self::CueList => "Cue List",
             Self::Patch => "Patch",
+            Self::FixtureLibrary => "Fixture Library",
             Self::Palettes => "Palettes & Presets",
             Self::Groups => "Groups",
             Self::DeviceInspector => "Device Inspector",
@@ -55,10 +57,11 @@ impl PaneKind {
 
     /// All panel kinds supported by `mode`.
     pub fn all_for_mode(mode: AppMode) -> Vec<Self> {
-        const ALL: [PaneKind; 14] = [
+        const ALL: [PaneKind; 15] = [
             PaneKind::LiveChannels,
             PaneKind::CueList,
             PaneKind::Patch,
+            PaneKind::FixtureLibrary,
             PaneKind::Palettes,
             PaneKind::Groups,
             PaneKind::DeviceInspector,

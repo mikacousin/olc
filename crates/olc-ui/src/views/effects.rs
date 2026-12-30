@@ -4,7 +4,7 @@
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, Vec2};
 use olc_core::{CoreApp, compute_channel_phases};
 use olc_show::{
-    DistributeDirection, EffectDefinition, EffectEnvelopeMode, EffectLayer, EffectMode,
+    DistributeDirection, EffectDefinition, EffectEnvelopeMode, EffectLayer, EffectMode, EffectStep,
     WaveformType, evaluate_waveform,
 };
 
@@ -268,6 +268,93 @@ pub fn show_effects_editor(
                     ui.label("Wings:");
                     ui.add(egui::DragValue::new(&mut fx.wings).range(1..=4));
                 });
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!("Layers ({}):", fx.layers.len()))
+                            .small()
+                            .color(DARK.text_secondary),
+                    );
+                    if ui.small_button("+ Layer").clicked() {
+                        fx.layers.push(EffectLayer {
+                            parameter: "pan".into(),
+                            waveform: WaveformType::Sine,
+                            mode: EffectMode::Relative,
+                            size: 0.5,
+                            phase_offset_deg: 0.0,
+                            freq_mult: 1.0,
+                            duty_cycle: 0.5,
+                            softness: 0.0,
+                            low_value: None,
+                            high_value: None,
+                        });
+                    }
+                    if fx.layers.len() > 1 && ui.small_button("- Layer").clicked() {
+                        fx.layers.pop();
+                    }
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!("Steps ({}):", fx.steps.len()))
+                            .small()
+                            .color(DARK.text_secondary),
+                    );
+                    if ui.small_button("+ Step").clicked() {
+                        let next_num = fx.steps.len() + 1;
+                        fx.steps.push(EffectStep {
+                            channels: std::collections::BTreeMap::new(),
+                            in_time: 0.1,
+                            dwell_time: 0.5,
+                            out_time: 0.1,
+                            label: format!("Step {next_num}"),
+                        });
+                    }
+                });
+
+                if !fx.steps.is_empty() {
+                    let mut remove_step: Option<usize> = None;
+                    for (idx, st) in fx.steps.iter_mut().enumerate() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!("S{}", idx + 1))
+                                    .monospace()
+                                    .small()
+                                    .color(DARK.accent),
+                            );
+                            ui.label("In:");
+                            ui.add(
+                                egui::DragValue::new(&mut st.in_time)
+                                    .speed(0.05)
+                                    .range(0.0..=30.0)
+                                    .suffix("s"),
+                            );
+                            ui.label("Dwell:");
+                            ui.add(
+                                egui::DragValue::new(&mut st.dwell_time)
+                                    .speed(0.05)
+                                    .range(0.05..=30.0)
+                                    .suffix("s"),
+                            );
+                            ui.label("Out:");
+                            ui.add(
+                                egui::DragValue::new(&mut st.out_time)
+                                    .speed(0.05)
+                                    .range(0.0..=30.0)
+                                    .suffix("s"),
+                            );
+                            ui.label(
+                                RichText::new(format!("({} ch)", st.channels.len()))
+                                    .small()
+                                    .color(DARK.text_muted),
+                            );
+                            if ui.small_button("×").clicked() {
+                                remove_step = Some(idx);
+                            }
+                        });
+                    }
+                    if let Some(idx) = remove_step {
+                        fx.steps.remove(idx);
+                    }
+                }
             }
 
             if let Some(start) = toggle_live {
