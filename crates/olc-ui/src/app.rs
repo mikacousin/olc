@@ -52,6 +52,12 @@ enum WorkspaceAction {
     },
 }
 
+struct BgLoadJob {
+    path: PathBuf,
+    for_import: bool,
+    rx: std::sync::mpsc::Receiver<Result<(Lightshow, FileType), String>>,
+}
+
 /// Unified OpenLightingConsole `egui` / `wgpu` application shell.
 pub struct OlcApp {
     pub core: CoreApp,
@@ -61,6 +67,7 @@ pub struct OlcApp {
     pub config: LaunchConfig,
     pub current_file: Option<PathBuf>,
     pending_import: Option<PendingImport>,
+    bg_load: Option<BgLoadJob>,
     last_frame: Instant,
     next_snapshot_idx: u32,
 }
@@ -86,8 +93,45 @@ impl OlcApp {
             config,
             current_file,
             pending_import: None,
+            bg_load: None,
             last_frame: Instant::now(),
             next_snapshot_idx: 4,
+        }
+    }
+
+    fn poll_bg_load(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.bg_load.take() else {
+            return;
+        };
+        match job.rx.try_recv() {
+            Ok(Ok((show, ftype))) => {
+                if job.for_import {
+                    self.pending_import = Some(PendingImport {
+                        source_path: job.path.clone(),
+                        file_type: ftype,
+                        show,
+                        selection: Default::default(),
+                    });
+                    self.command_bar.status =
+                        CommandStatus::Info(format!("Ready to import {}", job.path.display()));
+                } else {
+                    self.core = CoreApp::new(show);
+                    self.current_file = (ftype == FileType::Olc).then_some(job.path.clone());
+                    self.command_bar.status =
+                        CommandStatus::Success(format!("Opened {}", job.path.display()));
+                }
+            }
+            Ok(Err(err)) => {
+                self.command_bar.status = CommandStatus::Error(err);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.bg_load = Some(job);
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.command_bar.status =
+                    CommandStatus::Error("Background file loader terminated".into());
+            }
         }
     }
 
@@ -116,6 +160,20 @@ impl OlcApp {
                         });
 
                     ui.label(RichText::new(&self.core.show.name).color(DARK.text_secondary));
+                    if let Some(job) = &self.bg_load {
+                        ui.separator();
+                        ui.spinner();
+                        let fname = job
+                            .path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("file");
+                        ui.label(
+                            RichText::new(format!("Loading {fname}..."))
+                                .small()
+                                .color(DARK.parked),
+                        );
+                    }
                     if self.config.mode == AppMode::Console {
                         ui.menu_button("File", |ui| {
                             if ui.button("New Show (Ctrl+N)").clicked() {
@@ -340,6 +398,7 @@ impl OlcApp {
 
 impl eframe::App for OlcApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.poll_bg_load(ui.ctx());
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
@@ -503,34 +562,29 @@ impl OlcApp {
         self.command_bar.status = CommandStatus::Info("New show created".into());
     }
 
+    fn start_bg_load(&mut self, path: &Path, for_import: bool) {
+        let owned = path.to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread_path = owned.clone();
+        std::thread::spawn(move || {
+            let res = load_show_from_path(&thread_path);
+            let _ = tx.send(res);
+        });
+        let fname = owned.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+        self.command_bar.status = CommandStatus::Info(format!("Loading {fname}..."));
+        self.bg_load = Some(BgLoadJob {
+            path: owned,
+            for_import,
+            rx,
+        });
+    }
+
     fn open_path(&mut self, path: &Path) {
-        match load_show_from_path(path) {
-            Ok((show, ftype)) => {
-                self.core = CoreApp::new(show);
-                self.current_file = (ftype == FileType::Olc).then(|| path.to_path_buf());
-                self.command_bar.status =
-                    CommandStatus::Success(format!("Opened {}", path.display()));
-            }
-            Err(err) => {
-                self.command_bar.status = CommandStatus::Error(err);
-            }
-        }
+        self.start_bg_load(path, false);
     }
 
     fn stage_import_path(&mut self, path: &Path) {
-        match load_show_from_path(path) {
-            Ok((show, file_type)) => {
-                self.pending_import = Some(PendingImport {
-                    source_path: path.to_path_buf(),
-                    file_type,
-                    show,
-                    selection: Default::default(),
-                });
-            }
-            Err(err) => {
-                self.command_bar.status = CommandStatus::Error(err);
-            }
-        }
+        self.start_bg_load(path, true);
     }
 
     fn action_open_dialog(&mut self) {

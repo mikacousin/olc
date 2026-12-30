@@ -604,30 +604,44 @@ pub fn parse_mvr_xml(xml: &str) -> Result<MvrScene, FileError> {
     Ok(scene)
 }
 
-fn find_zip_entry<'a>(zip: &'a ZipArchive, wanted: &str) -> Option<&'a str> {
-    let norm_wanted = wanted.replace('\\', "/").to_ascii_lowercase();
-    let base_wanted = norm_wanted.rsplit('/').next().unwrap_or(&norm_wanted);
-    let entries = zip.entry_names();
-    entries
-        .iter()
-        .copied()
-        .find(|e| e.replace('\\', "/").to_ascii_lowercase() == norm_wanted)
-        .or_else(|| {
-            entries.into_iter().find(|e| {
-                e.replace('\\', "/")
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(e)
-                    .to_ascii_lowercase()
-                    == base_wanted
-            })
-        })
+struct ZipIndex {
+    exact_lower: HashMap<String, String>,
+    base_lower: HashMap<String, String>,
+}
+
+impl ZipIndex {
+    fn from_zip(zip: &ZipArchive<'_>) -> Self {
+        let entries = zip.entry_names();
+        let mut exact_lower = HashMap::with_capacity(entries.len());
+        let mut base_lower = HashMap::with_capacity(entries.len());
+        for name in entries {
+            let norm = name.replace('\\', "/").to_ascii_lowercase();
+            let base = norm.rsplit('/').next().unwrap_or(&norm).to_string();
+            exact_lower.insert(norm, name.to_string());
+            base_lower.entry(base).or_insert_with(|| name.to_string());
+        }
+        Self {
+            exact_lower,
+            base_lower,
+        }
+    }
+
+    fn resolve(&self, wanted: &str) -> Option<&str> {
+        let norm = wanted.replace('\\', "/").to_ascii_lowercase();
+        if let Some(exact) = self.exact_lower.get(&norm) {
+            return Some(exact.as_str());
+        }
+        let base = norm.rsplit('/').next().unwrap_or(&norm);
+        self.base_lower.get(base).map(String::as_str)
+    }
 }
 
 /// Parse an `.mvr` ZIP archive from raw bytes, including embedded `.gdtf` and `.glb`/`.gltf`/`.3ds` 3D meshes.
 pub fn parse_mvr_bytes(archive_bytes: &[u8]) -> Result<MvrScene, FileError> {
     let zip = ZipArchive::from_bytes(archive_bytes)?;
-    let xml_entry = find_zip_entry(&zip, "GeneralSceneDescription.xml")
+    let index = ZipIndex::from_zip(&zip);
+    let xml_entry = index
+        .resolve("GeneralSceneDescription.xml")
         .ok_or_else(|| FileError::InvalidFormat("Missing GeneralSceneDescription.xml".into()))?;
     let xml_bytes = zip.read_entry(xml_entry)?;
     let xml = String::from_utf8(xml_bytes).map_err(|e| {
@@ -644,42 +658,49 @@ pub fn parse_mvr_bytes(archive_bytes: &[u8]) -> Result<MvrScene, FileError> {
         }
     }
 
-    // Decode referenced 3D geometry meshes (.glb / .gltf / .3ds) and transform to world coordinates
+    // Decode referenced 3D geometry meshes (.glb / .gltf / .3ds) with O(1) ZIP lookup and mesh cache
     let geom_refs = std::mem::take(&mut scene.geometry_refs);
+    let mut mesh_cache: HashMap<String, Vec<MvrMesh>> = HashMap::new();
     for gref in geom_refs {
-        let Some(entry_name) = find_zip_entry(&zip, &gref.file) else {
+        let Some(entry_name) = index.resolve(&gref.file) else {
             continue;
         };
-        let Ok(raw) = zip.read_entry(entry_name) else {
+        if !mesh_cache.contains_key(entry_name) {
+            let decoded = if let Ok(raw) = zip.read_entry(entry_name) {
+                let lower = entry_name.to_ascii_lowercase();
+                if lower.ends_with(".glb") {
+                    decode_glb(&raw).unwrap_or_default()
+                } else if lower.ends_with(".gltf") {
+                    decode_gltf(&raw, None).unwrap_or_default()
+                } else if lower.ends_with(".3ds") {
+                    decode_3ds(&raw).unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+            mesh_cache.insert(entry_name.to_string(), decoded);
+        }
+        let Some(cached_meshes) = mesh_cache.get(entry_name) else {
             continue;
         };
-        let lower = entry_name.to_ascii_lowercase();
-        let decoded = if lower.ends_with(".glb") {
-            decode_glb(&raw).ok()
-        } else if lower.ends_with(".gltf") {
-            decode_gltf(&raw, None).ok()
-        } else if lower.ends_with(".3ds") {
-            decode_3ds(&raw).ok()
-        } else {
-            None
-        };
-        if let Some(meshes) = decoded {
-            for mut m in meshes {
-                if m.name.is_empty() || m.name == "Mesh" {
-                    m.name.clone_from(&gref.name);
-                }
-                m.layer.clone_from(&gref.layer);
-                for v in &mut m.vertices {
-                    *v = apply_mat_to_point(gref.world_mat, *v);
-                }
-                for n in &mut m.normals {
-                    *n = apply_mat_to_normal(gref.world_mat, *n);
-                }
-                if let Some(drape) = classify_drapery(&m) {
-                    scene.draperies.push(drape);
-                }
-                scene.meshes.push(m);
+        for base_mesh in cached_meshes {
+            let mut m = base_mesh.clone();
+            if m.name.is_empty() || m.name == "Mesh" {
+                m.name.clone_from(&gref.name);
             }
+            m.layer.clone_from(&gref.layer);
+            for v in &mut m.vertices {
+                *v = apply_mat_to_point(gref.world_mat, *v);
+            }
+            for n in &mut m.normals {
+                *n = apply_mat_to_normal(gref.world_mat, *n);
+            }
+            if let Some(drape) = classify_drapery(&m) {
+                scene.draperies.push(drape);
+            }
+            scene.meshes.push(m);
         }
     }
 
