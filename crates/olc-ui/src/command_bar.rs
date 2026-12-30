@@ -90,6 +90,109 @@ impl CommandBarState {
         }
     }
 
+    /// Append a CLI keyword token with automatic leading/trailing spacing.
+    pub fn append_token(&mut self, token: &str, trailing_space: bool) {
+        if !self.buffer.is_empty() && !self.buffer.ends_with(char::is_whitespace) {
+            self.buffer.push(' ');
+        }
+        self.buffer.push_str(token);
+        if trailing_space {
+            self.buffer.push(' ');
+        }
+    }
+
+    /// Return `true` when the buffer is in free-text `LABEL` entry mode (`[ABC]`).
+    pub fn is_label_text_mode(&self) -> bool {
+        let upper = self.buffer.to_ascii_uppercase();
+        if !upper.ends_with(' ') && upper.trim_end() == upper {
+            // Still check if an earlier LABEL token already started free-text mode
+            let words: Vec<&str> = upper.split_whitespace().collect();
+            return words.contains(&"LABEL") && words.last().is_some_and(|&w| w != "LABEL");
+        }
+        upper.split_whitespace().any(|w| w == "LABEL")
+    }
+
+    /// Toggle trailing `PATCH` <-> `UNPATCH`, or append `PART` inside `CUE` commands.
+    pub fn toggle_patch_keyword(&mut self) {
+        let words: Vec<&str> = self.buffer.split_whitespace().collect();
+        if words.iter().any(|w| w.eq_ignore_ascii_case("CUE")) {
+            self.append_token("PART", true);
+            return;
+        }
+        if let Some(&last) = words.last() {
+            if last.eq_ignore_ascii_case("PATCH") {
+                let prefix_len = self.buffer.trim_end().len().saturating_sub(last.len());
+                self.buffer.truncate(prefix_len);
+                self.buffer.push_str("UNPATCH ");
+                return;
+            }
+            if last.eq_ignore_ascii_case("UNPATCH") {
+                let prefix_len = self.buffer.trim_end().len().saturating_sub(last.len());
+                self.buffer.truncate(prefix_len);
+                self.buffer.push_str("PATCH ");
+                return;
+            }
+        }
+        self.append_token("PATCH", true);
+    }
+
+    /// Expand a single-key or `Shift+key` console shortcut into a CLI token.
+    pub fn handle_token_key(&mut self, key: Key, shift: bool) -> bool {
+        let mapped: Option<(&str, bool)> = if shift {
+            match key {
+                Key::Q => Some(("GOTO CUE", true)),
+                Key::R => Some(("RECORD CUE", true)),
+                Key::U => Some(("UPDATE CUE", true)),
+                Key::A => Some(("AT FULL", false)),
+                Key::O => Some(("AT OUT", false)),
+                Key::H => Some(("HOME", false)),
+                Key::L => Some(("LOCATE", false)),
+                Key::P => Some(("PARK", true)),
+                Key::D => Some(("ADDRESS", true)),
+                Key::K => Some(("CHECK", true)),
+                _ => None,
+            }
+        } else {
+            if key == Key::P {
+                self.toggle_patch_keyword();
+                return true;
+            }
+            match key {
+                Key::C => Some(("CHANNEL", true)),
+                Key::Q => Some(("CUE", true)),
+                Key::A => Some(("AT", true)),
+                Key::T => Some(("THRU", true)),
+                Key::G => Some(("GROUP", true)),
+                Key::R => Some(("RECORD", true)),
+                Key::U => Some(("UPDATE", true)),
+                Key::F => Some(("FULL", false)),
+                Key::O => Some(("OUT", false)),
+                Key::H => Some(("HOME", false)),
+                Key::L => Some(("LOCATE", false)),
+                Key::I => Some(("TIME", true)),
+                Key::D => Some(("DELETE", true)),
+                Key::B => Some(("BLOCK", true)),
+                Key::S => Some(("SEQ", true)),
+                Key::E => Some(("EVEN", true)),
+                Key::J => Some(("ODD", true)),
+                Key::M => Some(("ALL", true)),
+                Key::N => Some(("SNEAK", true)),
+                Key::Y => Some(("DELAY", true)),
+                Key::X => Some(("UNBLOCK", true)),
+                Key::K => Some(("COLOR", true)),
+                Key::W => Some(("BEAM", true)),
+                _ => None,
+            }
+        };
+
+        if let Some((tok, space)) = mapped {
+            self.append_token(tok, space);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Route console keyboard input globally when no text field holds focus.
     pub fn handle_global_shortcuts(&mut self, ctx: &egui::Context, app: &mut CoreApp) {
         if ctx.egui_wants_keyboard_input() {
@@ -100,11 +203,23 @@ impl CommandBarState {
         for ev in events {
             match ev {
                 egui::Event::Text(text) => {
-                    for ch in text.chars() {
-                        if ch.is_ascii_alphanumeric()
-                            || matches!(ch, ' ' | '@' | '+' | '-' | '/' | '.')
-                        {
-                            self.buffer.push(ch);
+                    if self.is_label_text_mode() {
+                        for ch in text.chars() {
+                            if !ch.is_control() {
+                                self.buffer.push(ch);
+                            }
+                        }
+                    } else {
+                        for ch in text.chars() {
+                            match ch {
+                                '0'..='9' | '.' | '@' => self.buffer.push(ch),
+                                '+' | '-' | '/' => {
+                                    let mut s = [0u8; 4];
+                                    let tok = ch.encode_utf8(&mut s);
+                                    self.append_token(tok, true);
+                                }
+                                _ => {}
+                            }
                         }
                     }
                 }
@@ -133,10 +248,16 @@ impl CommandBarState {
                         } else {
                             self.buffer.clear();
                         }
-                    } else if key == Key::Space && self.buffer.trim().is_empty() {
-                        if let Some(cue) = app.go(None) {
-                            self.status = CommandStatus::Success(format!("Go Cue {cue}"));
+                    } else if key == Key::Space {
+                        if self.buffer.trim().is_empty() {
+                            if let Some(cue) = app.go(None) {
+                                self.status = CommandStatus::Success(format!("Go Cue {cue}"));
+                            }
+                        } else if !self.buffer.ends_with(' ') {
+                            self.buffer.push(' ');
                         }
+                    } else if !modifiers.ctrl && !modifiers.alt && !self.is_label_text_mode() {
+                        self.handle_token_key(key, modifiers.shift);
                     }
                 }
                 _ => {}
@@ -153,6 +274,14 @@ impl CommandBarState {
                     .strong()
                     .color(DARK.accent),
             );
+            if self.is_label_text_mode() {
+                ui.label(
+                    RichText::new("[ABC]")
+                        .monospace()
+                        .strong()
+                        .color(DARK.selected),
+                );
+            }
 
             let edit_resp = ui.add(
                 egui::TextEdit::singleline(&mut self.buffer)
@@ -242,5 +371,38 @@ mod tests {
         assert_eq!(bar.buffer, "BAD SYNTAX ???");
         bar.history_next();
         assert!(bar.buffer.is_empty());
+    }
+
+    #[test]
+    fn expands_single_key_and_shift_cli_token_shortcuts() {
+        let mut bar = CommandBarState::new();
+        bar.buffer = "1".into();
+        assert!(bar.handle_token_key(Key::T, false));
+        bar.buffer.push('4');
+        assert!(bar.handle_token_key(Key::A, false));
+        bar.buffer.push_str("75");
+        assert_eq!(bar.buffer, "1 THRU 4 AT 75");
+
+        bar.buffer.clear();
+        assert!(bar.handle_token_key(Key::Q, true));
+        assert_eq!(bar.buffer, "GOTO CUE ");
+
+        bar.buffer = "1".into();
+        assert!(bar.handle_token_key(Key::A, true));
+        assert_eq!(bar.buffer, "1 AT FULL");
+
+        // P toggles PATCH <-> UNPATCH, or appends PART inside CUE
+        bar.buffer = "1".into();
+        assert!(bar.handle_token_key(Key::P, false));
+        assert_eq!(bar.buffer, "1 PATCH ");
+        assert!(bar.handle_token_key(Key::P, false));
+        assert_eq!(bar.buffer, "1 UNPATCH ");
+
+        bar.buffer = "CUE 1".into();
+        assert!(bar.handle_token_key(Key::P, false));
+        assert_eq!(bar.buffer, "CUE 1 PART ");
+
+        bar.buffer = "CUE 1 LABEL ".into();
+        assert!(bar.is_label_text_mode());
     }
 }
