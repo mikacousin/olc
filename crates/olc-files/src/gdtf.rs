@@ -1,5 +1,7 @@
 //! Internal DIN SPEC 15800 (GDTF) `description.xml` parser built on `quick-xml`.
 
+use std::collections::BTreeMap;
+
 use olc_devices::{
     ChannelDefinition, ChannelRange, ChannelType, DmxModeDefinition, FixtureDefinition,
     FixtureType, Resolution,
@@ -8,7 +10,32 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
 use crate::error::FileError;
+use crate::mvr::cie_xyy_to_hex;
 use crate::zip_reader::ZipArchive;
+
+/// Single slot inside a GDTF color/gobo/prism [`GdtfWheel`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GdtfWheelSlot {
+    pub name: String,
+    pub color_hex: Option<String>,
+    pub media_file: Option<String>,
+}
+
+/// GDTF physical wheel (`<Wheel>`) containing ordered [`GdtfWheelSlot`] entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GdtfWheel {
+    pub name: String,
+    pub slots: Vec<GdtfWheelSlot>,
+}
+
+/// Full GDTF parse result including wheels, embedded media files, and synthetic VW flag.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GdtfParsed {
+    pub definition: FixtureDefinition,
+    pub wheels: Vec<GdtfWheel>,
+    pub media_files: BTreeMap<String, Vec<u8>>,
+    pub is_synthetic_vw: bool,
+}
 
 /// Map a standard GDTF `Attribute` name to [`ChannelType`].
 pub fn map_gdtf_attribute(attr: &str) -> ChannelType {
@@ -138,14 +165,69 @@ fn infer_fixture_type(modes: &[DmxModeDefinition]) -> FixtureType {
 
 /// Parse a GDTF `description.xml` string into a [`FixtureDefinition`].
 pub fn parse_gdtf_xml(xml: &str) -> Result<FixtureDefinition, FileError> {
+    parse_gdtf_full_xml(xml).map(|p| p.definition)
+}
+
+/// Parse a GDTF `description.xml` string into a full [`GdtfParsed`] (definition, wheels, beam angle).
+pub fn parse_gdtf_full_xml(xml: &str) -> Result<GdtfParsed, FileError> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
 
     let mut manufacturer = "Generic".to_string();
     let mut model = "GDTF Fixture".to_string();
     let mut modes: Vec<DmxModeDefinition> = Vec::new();
+    let mut wheels: Vec<GdtfWheel> = Vec::new();
+    let mut beam_angle: Option<f32> = None;
+
+    let mut cur_wheel: Option<GdtfWheel> = None;
     let mut cur_mode: Option<DmxModeDefinition> = None;
     let mut cur_chan: Option<ChannelDefinition> = None;
+    let mut cur_chan_virtual = false;
+
+    let push_slot = |wheel: &mut GdtfWheel, e: &BytesStart<'_>| {
+        let name = attr_str(e, b"Name").unwrap_or_else(|| "Slot".into());
+        let color_hex = attr_str(e, b"Color").and_then(|c| cie_xyy_to_hex(&c));
+        let media_file = attr_str(e, b"MediaFileName").filter(|s| !s.trim().is_empty());
+        wheel.slots.push(GdtfWheelSlot {
+            name,
+            color_hex,
+            media_file,
+        });
+    };
+
+    let push_fn_or_set = |ch: &mut ChannelDefinition, e: &BytesStart<'_>, is_set: bool| {
+        let label = if is_set {
+            attr_str(e, b"Name")
+        } else {
+            attr_str(e, b"Attribute").or_else(|| attr_str(e, b"Name"))
+        };
+        let Some(name) = label else {
+            return;
+        };
+        if !is_set {
+            if ch.channel_type == ChannelType::Generic {
+                ch.channel_type = map_gdtf_attribute(&name);
+            }
+            if ch.label.is_empty() {
+                ch.label.clone_from(&name);
+            }
+        }
+        let dmx_from = attr_str(e, b"DMXFrom").map_or(0, |s| parse_gdtf_dmx_value(&s).0);
+        let physical_from = attr_str(e, b"PhysicalFrom").and_then(|s| s.parse::<f32>().ok());
+        let physical_to = attr_str(e, b"PhysicalTo").and_then(|s| s.parse::<f32>().ok());
+        if let Some(prev) = ch.ranges.last_mut()
+            && dmx_from > prev.dmx_from
+        {
+            prev.dmx_to = dmx_from.saturating_sub(1);
+        }
+        ch.ranges.push(ChannelRange {
+            dmx_from,
+            dmx_to: 255,
+            name,
+            physical_from,
+            physical_to,
+        });
+    };
 
     let mut buf = Vec::new();
     loop {
@@ -159,6 +241,25 @@ pub fn parse_gdtf_xml(xml: &str) -> Result<FixtureDefinition, FileError> {
                         model = n;
                     }
                 }
+                b"Wheel" => {
+                    cur_wheel = Some(GdtfWheel {
+                        name: attr_str(e, b"Name").unwrap_or_else(|| "Wheel".into()),
+                        slots: Vec::new(),
+                    });
+                }
+                b"Slot" => {
+                    if let Some(w) = &mut cur_wheel {
+                        push_slot(w, e);
+                    }
+                }
+                b"Beam" => {
+                    if beam_angle.is_none()
+                        && let Some(ba) =
+                            attr_str(e, b"BeamAngle").and_then(|s| s.parse::<f32>().ok())
+                    {
+                        beam_angle = Some(ba.clamp(1.0, 179.0));
+                    }
+                }
                 b"DMXMode" => {
                     let name = attr_str(e, b"Name").unwrap_or_else(|| "Default".into());
                     let desc = attr_str(e, b"Description").unwrap_or_default();
@@ -169,8 +270,13 @@ pub fn parse_gdtf_xml(xml: &str) -> Result<FixtureDefinition, FileError> {
                     });
                 }
                 b"DMXChannel" => {
-                    let (offset, resolution) = attr_str(e, b"Offset")
-                        .map_or((0, Resolution::Bits8), |s| parse_offsets(&s));
+                    let raw_off = attr_str(e, b"Offset").unwrap_or_default();
+                    cur_chan_virtual = raw_off.trim().is_empty();
+                    let (offset, resolution) = if cur_chan_virtual {
+                        (0, Resolution::Bits8)
+                    } else {
+                        parse_offsets(&raw_off)
+                    };
                     let (default_u8, _) = attr_str(e, b"Default")
                         .map_or((0, Resolution::Bits8), |s| parse_gdtf_dmx_value(&s));
                     cur_chan = Some(ChannelDefinition {
@@ -184,35 +290,39 @@ pub fn parse_gdtf_xml(xml: &str) -> Result<FixtureDefinition, FileError> {
                     });
                 }
                 b"ChannelFunction" => {
-                    if let Some(ch) = &mut cur_chan
-                        && let Some(attr) = attr_str(e, b"Attribute")
-                    {
-                        if ch.channel_type == ChannelType::Generic {
-                            ch.channel_type = map_gdtf_attribute(&attr);
-                        }
-                        if ch.label.is_empty() {
-                            ch.label.clone_from(&attr);
-                        }
-                        let dmx_from =
-                            attr_str(e, b"DMXFrom").map_or(0, |s| parse_gdtf_dmx_value(&s).0);
-                        ch.ranges.push(ChannelRange {
-                            dmx_from,
-                            dmx_to: 255,
-                            name: attr,
-                            physical_from: None,
-                            physical_to: None,
-                        });
+                    if let Some(ch) = &mut cur_chan {
+                        push_fn_or_set(ch, e, false);
+                    }
+                }
+                b"ChannelSet" => {
+                    if let Some(ch) = &mut cur_chan {
+                        push_fn_or_set(ch, e, true);
                     }
                 }
                 _ => {}
             },
             Ok(Event::Empty(ref e)) => match e.name().as_ref() {
+                b"Slot" => {
+                    if let Some(w) = &mut cur_wheel {
+                        push_slot(w, e);
+                    }
+                }
+                b"Beam" => {
+                    if beam_angle.is_none()
+                        && let Some(ba) =
+                            attr_str(e, b"BeamAngle").and_then(|s| s.parse::<f32>().ok())
+                    {
+                        beam_angle = Some(ba.clamp(1.0, 179.0));
+                    }
+                }
                 b"DMXChannel" => {
-                    let (offset, resolution) = attr_str(e, b"Offset")
-                        .map_or((0, Resolution::Bits8), |s| parse_offsets(&s));
-                    let (default_u8, _) = attr_str(e, b"Default")
-                        .map_or((0, Resolution::Bits8), |s| parse_gdtf_dmx_value(&s));
-                    if let Some(mode) = &mut cur_mode {
+                    let raw_off = attr_str(e, b"Offset").unwrap_or_default();
+                    if !raw_off.trim().is_empty()
+                        && let Some(mode) = &mut cur_mode
+                    {
+                        let (offset, resolution) = parse_offsets(&raw_off);
+                        let (default_u8, _) = attr_str(e, b"Default")
+                            .map_or((0, Resolution::Bits8), |s| parse_gdtf_dmx_value(&s));
                         mode.channels.push(ChannelDefinition {
                             channel_type: ChannelType::Generic,
                             offset,
@@ -225,36 +335,33 @@ pub fn parse_gdtf_xml(xml: &str) -> Result<FixtureDefinition, FileError> {
                     }
                 }
                 b"ChannelFunction" => {
-                    if let Some(ch) = &mut cur_chan
-                        && let Some(attr) = attr_str(e, b"Attribute")
-                    {
-                        if ch.channel_type == ChannelType::Generic {
-                            ch.channel_type = map_gdtf_attribute(&attr);
-                        }
-                        if ch.label.is_empty() {
-                            ch.label.clone_from(&attr);
-                        }
-                        let dmx_from =
-                            attr_str(e, b"DMXFrom").map_or(0, |s| parse_gdtf_dmx_value(&s).0);
-                        ch.ranges.push(ChannelRange {
-                            dmx_from,
-                            dmx_to: 255,
-                            name: attr,
-                            physical_from: None,
-                            physical_to: None,
-                        });
+                    if let Some(ch) = &mut cur_chan {
+                        push_fn_or_set(ch, e, false);
+                    }
+                }
+                b"ChannelSet" => {
+                    if let Some(ch) = &mut cur_chan {
+                        push_fn_or_set(ch, e, true);
                     }
                 }
                 _ => {}
             },
             Ok(Event::End(ref e)) => match e.name().as_ref() {
+                b"Wheel" => {
+                    if let Some(w) = cur_wheel.take() {
+                        wheels.push(w);
+                    }
+                }
                 b"DMXChannel" => {
-                    if let (Some(mode), Some(mut ch)) = (&mut cur_mode, cur_chan.take()) {
+                    if let (Some(mode), Some(mut ch)) = (&mut cur_mode, cur_chan.take())
+                        && !cur_chan_virtual
+                    {
                         if ch.label.is_empty() {
                             ch.label = format!("Ch {}", ch.offset + 1);
                         }
                         mode.channels.push(ch);
                     }
+                    cur_chan_virtual = false;
                 }
                 b"DMXMode" => {
                     if let Some(mode) = cur_mode.take() {
@@ -272,26 +379,49 @@ pub fn parse_gdtf_xml(xml: &str) -> Result<FixtureDefinition, FileError> {
         buf.clear();
     }
 
+    let is_synthetic_vw = manufacturer.eq_ignore_ascii_case("Custom")
+        || model.contains("Fresnel")
+        || model.contains("PAR64")
+        || model.contains("PC_");
     let fixture_type = infer_fixture_type(&modes);
-    Ok(FixtureDefinition {
-        manufacturer,
-        model,
-        fixture_type,
-        dmx_modes: modes,
-        notes: "Imported from GDTF".into(),
-        is_builtin: false,
-        default_beam_angle: 25.0,
-        default_beam_ratio: 0.7,
+    Ok(GdtfParsed {
+        definition: FixtureDefinition {
+            manufacturer,
+            model,
+            fixture_type,
+            dmx_modes: modes,
+            notes: "Imported from GDTF".into(),
+            is_builtin: false,
+            default_beam_angle: beam_angle.unwrap_or(25.0),
+            default_beam_ratio: 0.7,
+        },
+        wheels,
+        media_files: BTreeMap::new(),
+        is_synthetic_vw,
     })
 }
 
 /// Parse a `.gdtf` ZIP archive from raw bytes (`description.xml` inside the archive).
 pub fn parse_gdtf_bytes(archive_bytes: &[u8]) -> Result<FixtureDefinition, FileError> {
+    parse_gdtf_full_bytes(archive_bytes).map(|p| p.definition)
+}
+
+/// Parse a `.gdtf` ZIP archive into [`GdtfParsed`] including wheels and embedded `.png`/`.svg` media.
+pub fn parse_gdtf_full_bytes(archive_bytes: &[u8]) -> Result<GdtfParsed, FileError> {
     let zip = ZipArchive::from_bytes(archive_bytes)?;
     let xml_bytes = zip.read_entry("description.xml")?;
     let xml = String::from_utf8(xml_bytes)
         .map_err(|e| FileError::InvalidFormat(format!("description.xml is not UTF-8: {e}")))?;
-    parse_gdtf_xml(&xml)
+    let mut parsed = parse_gdtf_full_xml(&xml)?;
+    for name in zip.entry_names() {
+        let lower = name.to_ascii_lowercase();
+        if (lower.ends_with(".png") || lower.ends_with(".svg"))
+            && let Ok(bytes) = zip.read_entry(name)
+        {
+            parsed.media_files.insert(name.to_string(), bytes);
+        }
+    }
+    Ok(parsed)
 }
 
 #[cfg(test)]

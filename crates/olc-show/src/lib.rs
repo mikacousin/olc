@@ -11,6 +11,7 @@ pub mod lightshow;
 pub mod palette;
 pub mod park;
 pub mod patch;
+pub mod scene;
 
 pub use cue::{ChannelTime, Cue, CuePart, Sequence, Step};
 pub use curve::{Curve, CurveKind, CurveManager};
@@ -25,3 +26,4 @@ pub use lightshow::Lightshow;
 pub use palette::{Palette, PaletteCategory, PaletteManager, PaletteMode};
 pub use park::ParkManager;
 pub use patch::{PatchError, PatchManager};
+pub use scene::{ShowDrapery, ShowFocusPoint, ShowMesh, ShowTruss, StageConfig};

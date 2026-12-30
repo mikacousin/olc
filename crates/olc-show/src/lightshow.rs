@@ -13,6 +13,7 @@ use crate::independent::IndependentManager;
 use crate::palette::PaletteManager;
 use crate::park::ParkManager;
 use crate::patch::PatchManager;
+use crate::scene::{ShowDrapery, ShowFocusPoint, ShowMesh, ShowTruss, StageConfig};
 
 /// Complete serializable lighting show state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28,6 +29,16 @@ pub struct Lightshow {
     pub park: ParkManager,
     pub independents: IndependentManager,
     pub grand_master: f32,
+    #[serde(default)]
+    pub stage: StageConfig,
+    #[serde(default)]
+    pub scenery: Vec<ShowMesh>,
+    #[serde(default)]
+    pub focus_points: Vec<ShowFocusPoint>,
+    #[serde(default)]
+    pub trusses: Vec<ShowTruss>,
+    #[serde(default)]
+    pub draperies: Vec<ShowDrapery>,
 }
 
 impl Default for Lightshow {
@@ -53,6 +64,11 @@ impl Lightshow {
             park: ParkManager::new(),
             independents: IndependentManager::new(),
             grand_master: 1.0,
+            stage: StageConfig::default(),
+            scenery: Vec::new(),
+            focus_points: Vec::new(),
+            trusses: Vec::new(),
+            draperies: Vec::new(),
         }
     }
 }

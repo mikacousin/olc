@@ -18,12 +18,12 @@ This living document tracks **strict, feature-complete parity** between the lega
 | Domain | ✅ Complete | 🟡 Partial | ❌ Missing | ➖ Dropped |
 | :--- | :---: | :---: | :---: | :---: |
 | 1. DMX Engine & Network | 6 | 3 | 0 | 1 |
-| 2. Devices, Fixtures, Colorimetry & Gobos | 2 | 5 | 1 | 0 |
+| 2. Devices, Fixtures, Colorimetry & Gobos | 3 | 4 | 1 | 0 |
 | 3. Show Data Model & File I/O | 1 | 6 | 1 | 0 |
 | 4. Core Engine, Playback & CLI | 8 | 5 | 1 | 0 |
 | 5. Controllers & Daemon | 3 | 3 | 4 | 0 |
 | 6. Unified GUI (`olc-ui` / `viz-app`) | 8 | 12 | 11 | 0 |
-| **Total** | **28** | **34** | **18** | **1** |
+| **Total** | **29** | **33** | **18** | **1** |
 
 ---
 
@@ -50,10 +50,10 @@ This living document tracks **strict, feature-complete parity** between the lega
 | :--- | :---: | :--- | :--- | :--- |
 | Multipatch (`PatchPart`) & proportional/curve scaling | ✅ | `src/devices/device.py` | `crates/olc-devices/src/device.rs` | Complete |
 | Lee / Rosco / GAM / Apollo gel swatchbooks & Delta E | ✅ | `src/devices/color_pick/gels.py` | `crates/viz-core/src/gels.rs`, `crates/olc-ui/src/views/color_picker.rs` | Exposed in `olc-ui` Color Picker with manufacturer filter & search |
-| `LightingDevice` & physical channel evaluation | 🟡 | `src/devices/device.py` (2,412L), `channel.py` (539L) | `crates/olc-devices/src/device.rs` (273L), `channel.rs` (321L) | Missing `apply_device_parameter` (pan/tilt deg, zoom deg, strobe Hz, wheel indexing), virtual dimmer scaling on RGB-no-dimmer, 24-bit fine channels, per-channel highlight/home, `beam_angle`/`beam_ratio`/`beam_rotation`, `static_gobo`, `focus_point`, `color_profile` |
+| `LightingDevice` & physical channel evaluation | 🟡 | `src/devices/device.py` (2,412L), `channel.py` (539L) | `crates/olc-devices/src/device.rs` | `apply_device_parameter`, virtual dimmer RGB scaling, `beam_angle`/`beam_ratio`/`beam_rotation`, `static_gobo`, `focus_point` done; remaining: 24-bit fine channels, per-channel highlight/home, `color_profile` |
 | Built-in generic fixture library | 🟡 | `src/devices/builtin.py` (788L) | `crates/olc-devices/src/builtin.rs` | 6 basic definitions; missing full legacy built-in library & optical/emitter profiles |
-| Colorimetry & multi-emitter CIE gamut solver | 🟡 | `src/devices/color.py` (1,553L), `color_pick/solver.py` (531L), `geometry.py` (343L) | `crates/olc-devices/src/color.rs` | Basic sRGB/HSV/xyY/CCT done; missing `FixtureColorProfile` & multi-emitter CIE gamut solver for RGBW/RGBWA/RGBWAL/CMY fixtures |
-| Internal GDTF XML parser | 🟡 | `src/devices/gdtf.py` (944L) | `crates/olc-files/src/gdtf.rs` (338L) | Modes/channels done; missing wheels (color CIE xyY slots, gobo PNG/SVG), physical channel ranges (pan/tilt deg, beam angle, luminous flux, CCT), virtual channels, synthetic Vectorworks GDTF normalization, multi-geometry sub-fixtures |
+| Colorimetry & multi-emitter CIE gamut solver | ✅ | `src/devices/color.py` (1,553L), `color_pick/solver.py` (531L), `geometry.py` (343L) | `crates/olc-devices/src/color.rs` | sRGB/HSV/xyY/CCT, `FixtureColorProfile`, `cie_gamut_polygon`, `solve_multi_emitter_xy` NNLS solver |
+| Internal GDTF XML parser | 🟡 | `src/devices/gdtf.py` (944L) | `crates/olc-files/src/gdtf.rs` | Modes/channels, `<Wheels>` + CIE colors, `<Beam>` angle, `PhysicalFrom`/`To`, `<ChannelSet>`, virtual channels, synthetic VW detection, `.png`/`.svg` media extraction done; remaining: multi-geometry sub-fixtures |
 | Gobo asset registry & PNG/SVG rendering | 🟡 | `src/devices/gobo.py` (259L) | `crates/olc-devices/src/gobo.rs` | Registry IDs done; missing PNG/SVG image loading & thumbnail rendering |
 | GDTF Share online download & update client | ❌ | `src/devices/gdtf_share.py` (934L) | `crates/olc-devices/` | Online GDTF Share API client & updater not yet ported |
 
@@ -64,11 +64,11 @@ This living document tracks **strict, feature-complete parity** between the lega
 | Feature | Status | Legacy Reference | Rust Target | Notes / Remaining Gap |
 | :--- | :---: | :--- | :--- | :--- |
 | Core show primitives (`Sequence`, `Cue`, `Step`, `Group`, `Palette`, `Curve`, `Effect`, `FaderBank`, `Park`, `Independent`) | ✅ | `src/show/` | `crates/olc-show/src/` | Core pure-Rust data model & serde roundtrip |
-| `Lightshow` root model & stage/plot extensions | 🟡 | `src/show/lightshow.py` | `crates/olc-show/src/lightshow.rs` (72L) | Core show done; missing 2D/3D stage & plot fields (`stage`, `scenery`, `scene_objects`, `scene_assets`, `draperies`, `lighting_pipes`, `focus_points`, `plot_fixtures`, `plan_layers`, `plan_underlays`, `annotations`, `gobo_library`, `home_preset`, `universe_map`, `workspace`), `Sequence` flags (`tracking_mode`, `mib_enabled`, `wrap_around`, `release_on_end`), and per-channel `Cue` `ChannelTime` map |
+| `Lightshow` root model & stage/plot extensions | 🟡 | `src/show/lightshow.py` | `crates/olc-show/src/lightshow.rs`, `scene.rs` | Core show + `StageConfig`, `scenery`, `focus_points`, `trusses`, `draperies` done; missing 2D plot layers/underlays/annotations, `gobo_library`, `home_preset`, `universe_map`, `workspace` |
 | Native `.olc` (gzip + JSON) read & write | 🟡 | `src/files/olc/parser.py`, `writer.py` (501L) | `crates/olc-files/src/olc.rs` (392L) | Compatible for core show; does not yet preserve legacy 3D/plot/MIDI/OSC/VirtualConsole/workspace sections |
 | USITT ASCII (`IDENT 3:0`) multi-console (`Eos`, `Congo`, `D::Light`, `VLC`, `OLC`) | 🟡 | `src/files/ascii/` (5,599L / 6 files) | `crates/olc-files/src/ascii/` (2,622L / 5 files) | Multi-dialect, `$Personality`+`$Patch` 3D, `$ParamType`, `$Effect`, `chaser_detect`, IFCB, By-Type, tracking, `write_ascii` verified on real fixtures; remaining: `gdtf_matcher.py` (720L), `$$PersSlot`/`$$PersSlText` wheel ranges, `$Resource` blobs, Eos 1-cue `Wait` shift, `$$PartTimeChan` per-channel wiring |
-| MVR (DIN SPEC 15801) + embedded GDTF & `.glb`/`.3ds` | 🟡 | `src/files/mvr/` (3,874L / 4 files) | `crates/olc-files/src/mvr/` (1,702L / 4 files) | Hierarchical 4×3 matrices + orientation, `u.ch` + multi-break DMX, `<FocusPoint>`, `<Overwrites>`/`<Color>`, `<AUXData><Symdef>`, `.glb`/`.3ds` decoders, drapery detection verified; remaining: wiring `meshes`/`trusses`/`draperies`/`focus_points` into `Lightshow` & `olc-ui` 3D viz, `<Alignments>`, `<Network>`/`<Protocol>` universes, `rigging_detect`/`stage_detect`/`av_detect` |
-| ETC Eos `.esf3d` / `.esf2` full show import | 🟡 | `src/files/eos/` (5,077L / 6 files) | `crates/olc-files/src/esf3d.rs` (91L), `eos_wire.rs` (226L) | ZIP + `showdat.dat` wire codec done; missing `parser.py` (2,508L), `a3d.py` (1,145L), `personality.py` (623L), `spectral.py` (313L), `gdtf_enrich.py` (307L) |
+| MVR (DIN SPEC 15801) + embedded GDTF & `.glb`/`.3ds` | 🟡 | `src/files/mvr/` (3,874L / 4 files) | `crates/olc-files/src/mvr/` (1,702L / 4 files) | Hierarchical 4×3 matrices + orientation, `u.ch` + multi-break DMX, `<FocusPoint>`, `<Overwrites>`/`<Color>`, `<AUXData><Symdef>`, `.glb`/`.3ds` decoders, drapery detection, wired into `Lightshow` 3D fields; remaining: `<Alignments>`, `<Network>`/`<Protocol>` universes, `rigging_detect`/`stage_detect`/`av_detect` |
+| ETC Eos `.esf3d` / `.esf2` full show import | 🟡 | `src/files/eos/` (5,077L / 6 files) | `crates/olc-files/src/esf3d.rs`, `eos_wire.rs` | ZIP + `showdat.dat` full patch/3D pos/cues/groups/palettes/curves/effects/subs import verified on `eos_sample_32` & `33`; remaining: `a3d.py` Augment3d scenery meshes, `spectral.py`, `gdtf_enrich.py` |
 | Import pipeline & Selective Import modal | 🟡 | `src/files/import_file.py` (480L), `parsed_data.py` (1,097L), `import_dialog.py` (792L) | `crates/olc-ui/src/file_io.rs` (259L) | Selective modal + Drag & Drop done; missing merge vs replace, channel offset, chaser-to-effect UI toggles, GDTF rematch, preview counts, auto stage/rigging/AV detection |
 | Recent files history list | ❌ | `src/show/lightshow.py` | `crates/olc-ui/src/storage.rs` | Track recently opened `.olc` files in user config |
 

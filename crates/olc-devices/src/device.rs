@@ -42,6 +42,30 @@ pub struct LightingDevice {
     pub position: [f32; 3],
     pub orientation: [f32; 3],
     pub gel: String,
+    #[serde(default = "default_beam_angle")]
+    pub beam_angle: f32,
+    #[serde(default = "default_beam_ratio")]
+    pub beam_ratio: f32,
+    #[serde(default)]
+    pub beam_rotation: f32,
+    #[serde(default)]
+    pub static_gobo: String,
+    #[serde(default)]
+    pub focus_point: Option<[f32; 3]>,
+    #[serde(default = "default_virtual_intensity")]
+    pub virtual_intensity: f32,
+}
+
+fn default_beam_angle() -> f32 {
+    25.0
+}
+
+fn default_beam_ratio() -> f32 {
+    1.0
+}
+
+fn default_virtual_intensity() -> f32 {
+    1.0
 }
 
 impl LightingDevice {
@@ -94,6 +118,12 @@ impl LightingDevice {
             position: [0.0, 0.0, 0.0],
             orientation: [0.0, 0.0, 0.0],
             gel: String::new(),
+            beam_angle: def.default_beam_angle,
+            beam_ratio: def.default_beam_ratio,
+            beam_rotation: 0.0,
+            static_gobo: String::new(),
+            focus_point: None,
+            virtual_intensity: 1.0,
         })
     }
 
@@ -146,17 +176,74 @@ impl LightingDevice {
             .find(|c| c.channel_type == channel_type)
     }
 
-    /// Set the normalized intensity `[0.0, 1.0]` on the primary intensity channel.
+    /// Set the normalized intensity `[0.0, 1.0]` on the primary intensity channel (or virtual dimmer).
     pub fn set_intensity(&mut self, val: f32) {
+        let clamped = val.clamp(0.0, 1.0);
         if let Some(ch) = self.channel_by_type_mut(ChannelType::Intensity) {
-            ch.set_normalized(val);
+            ch.set_normalized(clamped);
+        } else {
+            self.virtual_intensity = clamped;
         }
     }
 
-    /// Return the current normalized intensity `[0.0, 1.0]`, or `0.0` if absent.
+    /// Return the current normalized intensity `[0.0, 1.0]` (hardware or virtual dimmer).
     pub fn intensity(&self) -> f32 {
         self.channel_by_type(ChannelType::Intensity)
-            .map_or(0.0, Channel::normalized)
+            .map_or(self.virtual_intensity, Channel::normalized)
+    }
+
+    /// Apply a named attribute parameter (`normalized` in `0.0..=1.0`) to matching DMX channel(s).
+    pub fn apply_device_parameter(&mut self, name: &str, normalized: f32) -> bool {
+        let val = normalized.clamp(0.0, 1.0);
+        let lower = name.trim().to_ascii_lowercase();
+        let target_type = match lower.as_str() {
+            "intensity" | "intens" | "dimmer" => {
+                self.set_intensity(val);
+                return self.channel_by_type(ChannelType::Intensity).is_some()
+                    || self.channels.iter().any(|c| c.channel_type.is_color());
+            }
+            "pan" => Some(ChannelType::Pan),
+            "tilt" => Some(ChannelType::Tilt),
+            "red" => Some(ChannelType::Red),
+            "green" => Some(ChannelType::Green),
+            "blue" => Some(ChannelType::Blue),
+            "white" => Some(ChannelType::White),
+            "amber" => Some(ChannelType::Amber),
+            "lime" => Some(ChannelType::Lime),
+            "cyan" => Some(ChannelType::Cyan),
+            "indigo" => Some(ChannelType::Indigo),
+            "magenta" => Some(ChannelType::Magenta),
+            "yellow" => Some(ChannelType::Yellow),
+            "color_wheel" | "color_select" => Some(ChannelType::ColorWheel),
+            "gobo" | "gobo_wheel" | "gobo_select" => Some(ChannelType::GoboWheel),
+            "strobe" | "shutter" | "shutter_strobe" => Some(ChannelType::Strobe),
+            "strobe_duration" => Some(ChannelType::StrobeDuration),
+            "zoom" => Some(ChannelType::Zoom),
+            "focus" | "edge" => Some(ChannelType::Focus),
+            "iris" => Some(ChannelType::Iris),
+            "prism" | "beam_fx_select" => Some(ChannelType::Prism),
+            "frost" | "diffusion" => Some(ChannelType::Frost),
+            "macro" | "_macros" => Some(ChannelType::Macro),
+            "reset" | "fixture_global_reset" => Some(ChannelType::Reset),
+            "color_temp" | "color_temperature" | "cto" => Some(ChannelType::ColorTemp),
+            _ => None,
+        };
+
+        if let Some(ct) = target_type
+            && let Some(ch) = self.channel_by_type_mut(ct)
+        {
+            ch.set_normalized(val);
+            return true;
+        }
+        if let Some(ch) = self
+            .channels
+            .iter_mut()
+            .find(|c| c.label.eq_ignore_ascii_case(&lower))
+        {
+            ch.set_normalized(val);
+            return true;
+        }
+        false
     }
 
     /// Set normalized RGB channels if present on this fixture.
@@ -197,20 +284,29 @@ impl LightingDevice {
 
     /// Render `(DmxAddress, byte)` slot writes across all [`PatchPart`]s.
     ///
-    /// Intensity channels are scaled by each part's `proportion` (`0.0..=1.0`).
+    /// Intensity channels are scaled by each part's `proportion` (`0.0..=1.0`), and color
+    /// emitters on fixtures without a hardware dimmer are scaled by `virtual_intensity`.
     pub fn render_dmx_slots(&self) -> Vec<(DmxAddress, u8)> {
+        let has_hw_dimmer = self.channel_by_type(ChannelType::Intensity).is_some();
+        let virt = self.virtual_intensity.clamp(0.0, 1.0);
         let mut out = Vec::with_capacity(self.parts.len() * self.footprint() as usize);
         for part in &self.parts {
             let prop = part.proportion.clamp(0.0, 1.0);
             for ch in &self.channels {
-                let bytes =
-                    if ch.channel_type == ChannelType::Intensity && (prop - 1.0).abs() > 1e-6 {
-                        let mut scaled = ch.clone();
-                        scaled.set_normalized(ch.normalized() * prop);
-                        scaled.to_dmx_bytes()
-                    } else {
-                        ch.to_dmx_bytes()
-                    };
+                let scale = if ch.channel_type == ChannelType::Intensity {
+                    prop
+                } else if !has_hw_dimmer && ch.channel_type.is_color() {
+                    virt * prop
+                } else {
+                    1.0
+                };
+                let bytes = if (scale - 1.0).abs() > 1e-6 {
+                    let mut scaled = ch.clone();
+                    scaled.set_normalized(ch.normalized() * scale);
+                    scaled.to_dmx_bytes()
+                } else {
+                    ch.to_dmx_bytes()
+                };
                 for (byte_idx, byte_val) in bytes.into_iter().enumerate() {
                     if let Ok(addr) = part.address.offset(ch.offset + byte_idx as u16) {
                         out.push((addr, byte_val));
@@ -269,5 +365,48 @@ mod tests {
         assert!((got[0] - 1.0).abs() < 1e-5);
         assert!((got[1] - 0.5).abs() < 1e-5);
         assert!((got[2] - 0.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn apply_device_parameter_and_virtual_dimmer_scale_rgb() {
+        use crate::channel::{ChannelRange, FixtureType};
+        use crate::fixture::{ChannelDefinition, DmxModeDefinition, FixtureDefinition};
+
+        let def = FixtureDefinition {
+            manufacturer: "Test".into(),
+            model: "RGB3ch".into(),
+            fixture_type: FixtureType::LedPar,
+            dmx_modes: vec![DmxModeDefinition {
+                name: "3ch".into(),
+                description: String::new(),
+                channels: vec![
+                    ChannelDefinition::simple(ChannelType::Red, 0, "Red", 0, 255),
+                    ChannelDefinition::simple(ChannelType::Green, 1, "Green", 0, 255),
+                    ChannelDefinition::simple(ChannelType::Blue, 2, "Blue", 0, 255),
+                    ChannelDefinition {
+                        channel_type: ChannelType::Generic,
+                        offset: 3,
+                        label: "PrismRot".into(),
+                        resolution: crate::channel::Resolution::Bits8,
+                        default_value: 0.0,
+                        highlight_value: 0.0,
+                        ranges: Vec::<ChannelRange>::new(),
+                    },
+                ],
+            }],
+            notes: String::new(),
+            is_builtin: false,
+            default_beam_angle: 30.0,
+            default_beam_ratio: 1.0,
+        };
+        let addr = DmxAddress::new(1, 1).unwrap();
+        let mut dev = LightingDevice::from_definition(1, "LED", &def, None, Some(addr)).unwrap();
+        assert!(dev.apply_device_parameter("red", 1.0));
+        assert!(dev.apply_device_parameter("prismrot", 0.5));
+        assert!(dev.apply_device_parameter("intensity", 0.5));
+        let slots = dev.render_dmx_slots();
+        // Red scaled by 0.5 virtual dimmer -> ~128
+        assert_eq!(slots[0].1, 128);
+        assert_eq!(slots[3].1, 128);
     }
 }

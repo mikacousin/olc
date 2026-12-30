@@ -1,5 +1,7 @@
 //! Pure-Rust colorimetry (sRGB, HSV, CIE XYZ/xyY, CCT) and multi-emitter mixing solver.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::channel::ChannelType;
@@ -336,6 +338,104 @@ impl FixtureColorProfile {
     }
 }
 
+/// Compute the 2D CIE 1931 `(x, y)` convex hull gamut polygon for `profile`.
+pub fn cie_gamut_polygon(profile: &FixtureColorProfile) -> Vec<[f32; 2]> {
+    let mut pts: Vec<[f32; 2]> = profile
+        .emitters
+        .iter()
+        .filter(|e| e.xy.y > 1e-5)
+        .map(|e| [e.xy.x, e.xy.y])
+        .collect();
+    if pts.len() <= 2 {
+        return pts;
+    }
+    pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
+    pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6);
+
+    let cross = |o: [f32; 2], a: [f32; 2], b: [f32; 2]| -> f32 {
+        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    };
+    let mut lower = Vec::new();
+    for &p in &pts {
+        while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 0.0 {
+            lower.pop();
+        }
+        lower.push(p);
+    }
+    let mut upper = Vec::new();
+    for &p in pts.iter().rev() {
+        while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 0.0 {
+            upper.pop();
+        }
+        upper.push(p);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    lower
+}
+
+/// Solve non-negative multi-emitter channel weights `[0.0, 1.0]` for a target CIE 1931 `(x, y)` coordinate.
+pub fn solve_multi_emitter_xy(
+    target_xy: [f32; 2],
+    profile: &FixtureColorProfile,
+) -> BTreeMap<ChannelType, f32> {
+    let mut out = BTreeMap::new();
+    if profile.emitters.is_empty() || target_xy[1] <= 1e-5 {
+        return out;
+    }
+    let target_xyz = CieXyY {
+        x: target_xy[0].clamp(0.01, 0.99),
+        y: target_xy[1].clamp(0.01, 0.99),
+        big_y: 1.0,
+    }
+    .to_xyz();
+    let t = [target_xyz.x, target_xyz.y, target_xyz.z];
+
+    let cols: Vec<[f32; 3]> = profile
+        .emitters
+        .iter()
+        .map(|e| {
+            let xyz = CieXyY {
+                x: e.xy.x,
+                y: e.xy.y,
+                big_y: e.relative_lumen.max(1e-4),
+            }
+            .to_xyz();
+            [xyz.x, xyz.y, xyz.z]
+        })
+        .collect();
+
+    let n = cols.len();
+    let mut w = vec![1.0_f32 / (n as f32); n];
+    // Projected gradient descent on ||M w - t||^2 with w >= 0
+    let lr = 0.25_f32;
+    for _ in 0..60 {
+        let mut pred = [0.0_f32; 3];
+        for (wi, ci) in w.iter().zip(&cols) {
+            pred[0] += wi * ci[0];
+            pred[1] += wi * ci[1];
+            pred[2] += wi * ci[2];
+        }
+        let err = [pred[0] - t[0], pred[1] - t[1], pred[2] - t[2]];
+        for (wi, ci) in w.iter_mut().zip(&cols) {
+            let grad = ci[0] * err[0] + ci[1] * err[1] + ci[2] * err[2];
+            *wi = (*wi - lr * grad).max(0.0);
+        }
+    }
+
+    let peak = w.iter().copied().fold(0.0_f32, f32::max);
+    if peak > 1e-6 {
+        for wi in &mut w {
+            *wi = (*wi / peak).clamp(0.0, 1.0);
+        }
+    }
+    for (em, val) in profile.emitters.iter().zip(w) {
+        out.insert(em.channel_type, val);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,5 +476,12 @@ mod tests {
                 .iter()
                 .any(|(ct, v)| *ct == ChannelType::Red && *v < 1e-6)
         );
+
+        let poly = cie_gamut_polygon(&prof);
+        assert_eq!(poly.len(), 3); // Red, Green, Blue form outer triangle around White
+
+        let red_mix = solve_multi_emitter_xy([0.64, 0.33], &prof);
+        assert!(red_mix[&ChannelType::Red] > 0.8);
+        assert!(red_mix[&ChannelType::Blue] < 0.15);
     }
 }

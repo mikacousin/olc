@@ -12,7 +12,10 @@ pub use builtin::builtin_library;
 pub use channel::{
     Channel, ChannelRange, ChannelType, DeviceError, DmxAddress, FixtureType, MergeMode, Resolution,
 };
-pub use color::{CieXyY, CieXyz, EmitterProfile, FixtureColorProfile, Hsv, Srgb, cct_to_srgb};
+pub use color::{
+    CieXyY, CieXyz, EmitterProfile, FixtureColorProfile, Hsv, Srgb, cct_to_srgb, cie_gamut_polygon,
+    solve_multi_emitter_xy,
+};
 pub use device::{LightingDevice, PatchPart};
 pub use fixture::{ChannelDefinition, DmxModeDefinition, FixtureDefinition, FixtureLibrary};
 pub use gobo::{GoboAsset, GoboLibrary};

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use olc_devices::builtin::dimmer_definition;
 use olc_devices::{DmxAddress, FixtureDefinition, FixtureLibrary, LightingDevice, PatchPart};
-use olc_show::Lightshow;
+use olc_show::{Lightshow, ShowDrapery, ShowFocusPoint, ShowMesh, ShowTruss};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
@@ -768,6 +768,7 @@ pub fn import_mvr_into_show(
         ) {
             dev.position = mvr_fix.position;
             dev.orientation = mvr_fix.orientation;
+            dev.focus_point = mvr_fix.focus_point;
             if !mvr_fix.gel.is_empty() {
                 dev.gel.clone_from(&mvr_fix.gel);
             } else if !mvr_fix.gel_color.is_empty() {
@@ -782,6 +783,44 @@ pub fn import_mvr_into_show(
             }
         }
     }
+
+    for mesh in &scene.meshes {
+        show.scenery.push(ShowMesh {
+            name: mesh.name.clone(),
+            layer: mesh.layer.clone(),
+            color: mesh.color,
+            vertices: mesh.vertices.clone(),
+            normals: mesh.normals.clone(),
+            indices: mesh.indices.clone(),
+        });
+    }
+    for fp in &scene.focus_points {
+        show.focus_points.push(ShowFocusPoint {
+            uuid: fp.uuid.clone(),
+            name: fp.name.clone(),
+            position: fp.position,
+        });
+    }
+    for tr in &scene.trusses {
+        show.trusses.push(ShowTruss {
+            uuid: tr.uuid.clone(),
+            name: tr.name.clone(),
+            layer: tr.layer.clone(),
+            position: tr.position,
+            orientation: tr.orientation,
+        });
+    }
+    for dr in &scene.draperies {
+        show.draperies.push(ShowDrapery {
+            name: dr.name.clone(),
+            layer: dr.layer.clone(),
+            kind: dr.kind.clone(),
+            position: dr.position,
+            size: dr.size,
+            color: dr.color,
+        });
+    }
+
     imported
 }
 

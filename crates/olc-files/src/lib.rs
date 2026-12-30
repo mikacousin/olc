@@ -19,7 +19,10 @@ pub use eos_wire::{EosValue, decode_showdat, encode_showdat};
 pub use error::FileError;
 pub use esf3d::{Esf3dArchive, parse_esf3d_bytes, read_esf3d_file};
 pub use file_type::{FileType, detect_from_bytes, detect_from_path};
-pub use gdtf::{map_gdtf_attribute, parse_gdtf_bytes, parse_gdtf_xml};
+pub use gdtf::{
+    GdtfParsed, GdtfWheel, GdtfWheelSlot, map_gdtf_attribute, parse_gdtf_bytes,
+    parse_gdtf_full_bytes, parse_gdtf_full_xml, parse_gdtf_xml,
+};
 pub use mvr::{
     MvrDrapery, MvrFixture, MvrFocusPoint, MvrMesh, MvrScene, MvrTruss, cie_xyy_to_hex,
     import_mvr_into_show, matrix_to_pos_ori, parse_mvr_bytes, parse_mvr_matrix, parse_mvr_xml,
