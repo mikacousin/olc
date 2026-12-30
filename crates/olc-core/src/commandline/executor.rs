@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use olc_devices::builtin::dimmer_definition;
 use olc_devices::{DmxAddress, LightingDevice};
-use olc_show::{Cue, Group, Lightshow, Sequence, Step};
+use olc_show::{Cue, CuePart, Group, Lightshow, Sequence, Step};
 use thiserror::Error;
 
 use crate::app::CoreApp;
@@ -14,6 +14,8 @@ use crate::commandline::parser::{
     SelectionTerm, parse_command,
 };
 use crate::history::HistoryAction;
+use crate::tracking::TrackingEngine;
+use crate::update_preview::apply_update;
 
 /// Summary returned after executing a command on [`CoreApp`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,8 +84,14 @@ pub fn execute_command(app: &mut CoreApp, input: &str) -> Result<CommandOutcome,
         Command::RecordCue {
             sequence,
             cue,
+            part,
             time_in,
             time_out,
+            delay_in,
+            follow,
+            wait,
+            link,
+            cue_only: _,
             label,
         } => {
             let seq_id = sequence.unwrap_or(app.active_sequence);
@@ -101,7 +109,25 @@ pub fn execute_command(app: &mut CoreApp, input: &str) -> Result<CommandOutcome,
             }
             let t_in = time_in.unwrap_or(3.0);
             let t_out = time_out.unwrap_or(t_in);
-            let step = Step::new(new_cue, t_in, t_out);
+            if let Some(p_num) = part {
+                new_cue.parts.push(CuePart {
+                    part_number: p_num,
+                    label: format!("Part {p_num}"),
+                    time_in: t_in,
+                    time_out: t_out,
+                    delay_in: delay_in.unwrap_or(0.0),
+                    delay_out: delay_in.unwrap_or(0.0),
+                    ..Default::default()
+                });
+            }
+            let mut step = Step::new(new_cue, t_in, t_out);
+            if let Some(d) = delay_in {
+                step.delay_in = d;
+                step.delay_out = d;
+            }
+            step.follow = follow;
+            step.wait = wait;
+            step.link = link;
             app.record_history(Box::new(RecordCueAction {
                 seq_id,
                 step,
@@ -112,7 +138,18 @@ pub fn execute_command(app: &mut CoreApp, input: &str) -> Result<CommandOutcome,
                 changed: true,
             })
         }
-        Command::UpdateCue { sequence, cue } => {
+        Command::UpdateCue {
+            sequence,
+            cue,
+            cue_only,
+        } => {
+            if sequence.is_none() && cue.is_none() {
+                let msg = apply_update(app, if cue_only { Some(true) } else { None })?;
+                return Ok(CommandOutcome {
+                    status_message: msg,
+                    changed: true,
+                });
+            }
             let seq_id = sequence.unwrap_or(app.active_sequence);
             let target_cue = cue.or_else(|| {
                 let seq = app.show.sequences.get(&seq_id)?;
@@ -135,6 +172,11 @@ pub fn execute_command(app: &mut CoreApp, input: &str) -> Result<CommandOutcome,
                     CommandError::Execution(format!("Cue {cue_num} not found in Sequence {seq_id}"))
                 })?;
 
+            let prev_resolved = app
+                .show
+                .sequences
+                .get(&seq_id)
+                .map(|s| TrackingEngine::resolve(s, cue_num));
             let mut updated = existing.clone();
             for (&ch, &lvl) in app.live.intensities() {
                 updated.cue.channels.insert(ch, lvl);
@@ -150,6 +192,12 @@ pub fn execute_command(app: &mut CoreApp, input: &str) -> Result<CommandOutcome,
                 step: updated,
                 previous: Some(existing),
             }));
+            if (cue_only || app.edit_context.cue_only)
+                && let (Some(seq), Some(prev_res)) =
+                    (app.show.sequences.get_mut(&seq_id), prev_resolved.as_ref())
+            {
+                TrackingEngine::apply_cue_only(seq, cue_num, prev_res);
+            }
             Ok(CommandOutcome {
                 status_message: format!("Updated Sequence {seq_id} Cue {cue_num}"),
                 changed: true,
@@ -345,21 +393,162 @@ pub fn execute_command(app: &mut CoreApp, input: &str) -> Result<CommandOutcome,
                 changed: !targets.is_empty(),
             })
         }
-        Command::Sneak { selection } => {
-            let targets = resolve_or_current_selection(app, selection.as_ref())?;
-            for &ch in &targets {
-                app.live.clear_channel(ch);
+        Command::Sneak { selection, time } => {
+            let mut targets = resolve_or_current_selection(app, selection.as_ref())?;
+            if targets.is_empty() {
+                targets = app.live.intensities().keys().copied().collect();
+            }
+            if let Some(dur) = time.filter(|&d| d > 0.0) {
+                let items: Vec<(u32, f32, f32)> = targets
+                    .iter()
+                    .map(|&ch| (ch, app.live.intensity(ch).unwrap_or(0.0), 0.0))
+                    .collect();
+                app.sneak.start(&items, dur);
+                Ok(CommandOutcome {
+                    status_message: format!("Sneaking {} channel(s) over {dur}s", targets.len()),
+                    changed: !targets.is_empty(),
+                })
+            } else {
+                for &ch in &targets {
+                    app.live.clear_channel(ch);
+                }
+                Ok(CommandOutcome {
+                    status_message: format!("Sneaked {} channel(s)", targets.len()),
+                    changed: !targets.is_empty(),
+                })
+            }
+        }
+        Command::Live => {
+            app.edit_context.enter_live();
+            app.check.stop();
+            Ok(CommandOutcome {
+                status_message: "Switched to LIVE mode".into(),
+                changed: false,
+            })
+        }
+        Command::Blind { sequence, cue } => {
+            let seq_id = sequence.unwrap_or(app.active_sequence);
+            let target_cue = cue
+                .or_else(|| {
+                    app.show
+                        .sequences
+                        .get(&seq_id)
+                        .and_then(|s| s.steps.first().map(|st| st.cue.number))
+                })
+                .unwrap_or(1.0);
+            app.edit_context.enter_blind_cue(seq_id, target_cue);
+            Ok(CommandOutcome {
+                status_message: format!("Entered BLIND Seq {seq_id} Cue {target_cue}"),
+                changed: false,
+            })
+        }
+        Command::CheckChannel { channel, level } => {
+            let lvl = level.unwrap_or(0.75);
+            app.check.start_channel(channel, lvl);
+            app.selection.select([channel]);
+            Ok(CommandOutcome {
+                status_message: format!("Channel Check #{channel} @ {}%", (lvl * 100.0).round()),
+                changed: true,
+            })
+        }
+        Command::CheckAddress {
+            universe,
+            address,
+            level,
+        } => {
+            let lvl = level.unwrap_or(0.75);
+            app.check.start_address(universe, address, lvl);
+            Ok(CommandOutcome {
+                status_message: format!(
+                    "Address Check {universe}/{address} @ {}%",
+                    (lvl * 100.0).round()
+                ),
+                changed: true,
+            })
+        }
+        Command::Next => {
+            if let Some(mode) = app.check.step_next() {
+                return Ok(CommandOutcome {
+                    status_message: format!(
+                        "Check -> {}",
+                        app.check.badge_label().unwrap_or_default()
+                    ),
+                    changed: !matches!(mode, crate::check::CheckMode::Address { .. }) || true,
+                });
+            }
+            let avail = app.available_channels();
+            app.selection.next(&avail);
+            Ok(CommandOutcome {
+                status_message: format!("Next -> {:?}", app.selection.as_slice()),
+                changed: false,
+            })
+        }
+        Command::Last => {
+            if app.check.prev().is_some() {
+                return Ok(CommandOutcome {
+                    status_message: format!(
+                        "Check -> {}",
+                        app.check.badge_label().unwrap_or_default()
+                    ),
+                    changed: true,
+                });
+            }
+            let avail = app.available_channels();
+            app.selection.last(&avail);
+            Ok(CommandOutcome {
+                status_message: format!("Last -> {:?}", app.selection.as_slice()),
+                changed: false,
+            })
+        }
+        Command::Highlight => {
+            app.highlight = !app.highlight;
+            Ok(CommandOutcome {
+                status_message: if app.highlight {
+                    "Highlight ON".into()
+                } else {
+                    "Highlight OFF".into()
+                },
+                changed: true,
+            })
+        }
+        Command::RemDim => {
+            let selected: HashSet<u32> = app.selection.as_slice().iter().copied().collect();
+            let mut count = 0usize;
+            for ch in app.available_channels() {
+                if !selected.contains(&ch) {
+                    app.live.set_intensity(ch, 0.0);
+                    count += 1;
+                }
             }
             Ok(CommandOutcome {
-                status_message: format!("Sneaked {} channel(s)", targets.len()),
-                changed: !targets.is_empty(),
+                status_message: format!("RemDim applied to {count} channel(s)"),
+                changed: count > 0,
+            })
+        }
+        Command::SetMib { enabled } => {
+            let seq = app
+                .show
+                .sequences
+                .entry(app.active_sequence)
+                .or_insert_with(|| Sequence::new(app.active_sequence, "Main"));
+            let next = enabled.unwrap_or(!seq.mib_enabled);
+            seq.mib_enabled = next;
+            Ok(CommandOutcome {
+                status_message: format!(
+                    "Sequence {} MIB {}",
+                    app.active_sequence,
+                    if next { "ON" } else { "OFF" }
+                ),
+                changed: true,
             })
         }
         Command::Clear => {
             app.selection.clear();
             app.live.clear_all();
+            app.check.stop();
+            app.highlight = false;
             Ok(CommandOutcome {
-                status_message: "Cleared selection and live programmer".into(),
+                status_message: "Cleared selection, live programmer, check, and highlight".into(),
                 changed: true,
             })
         }

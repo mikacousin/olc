@@ -48,6 +48,8 @@ pub struct Cue {
     pub is_int_block: bool,
     pub notes: String,
     pub execute_preset: Option<u32>,
+    #[serde(default)]
+    pub channel_times: BTreeMap<u32, ChannelTime>,
 }
 
 impl Cue {
@@ -67,6 +69,7 @@ impl Cue {
             is_int_block: false,
             notes: String::new(),
             execute_preset: None,
+            channel_times: BTreeMap::new(),
         }
     }
 }
@@ -106,6 +109,12 @@ pub struct Sequence {
     pub index: u32,
     pub text: String,
     pub steps: Vec<Step>,
+    #[serde(default)]
+    pub mib_enabled: bool,
+    #[serde(default)]
+    pub wrap_around: bool,
+    #[serde(default)]
+    pub release_on_end: bool,
 }
 
 impl Sequence {
@@ -115,6 +124,9 @@ impl Sequence {
             index,
             text: text.into(),
             steps: Vec::new(),
+            mib_enabled: false,
+            wrap_around: false,
+            release_on_end: false,
         }
     }
 

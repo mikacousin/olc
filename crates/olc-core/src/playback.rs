@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use olc_show::{FaderBank, FaderType, ParkManager, Sequence};
+use olc_show::{ChannelTime, FaderBank, FaderType, ParkManager, Sequence};
 use serde::{Deserialize, Serialize};
 
 use crate::live_state::LiveParameterState;
@@ -34,14 +34,42 @@ pub struct FadeTransition {
     pub delay_in: f32,
     pub delay_out: f32,
     pub elapsed: f32,
+    #[serde(default)]
+    pub channel_times: BTreeMap<u32, ChannelTime>,
+    #[serde(default)]
+    pub time_position: Option<f32>,
+    #[serde(default)]
+    pub delay_position: Option<f32>,
+    #[serde(default)]
+    pub time_color: Option<f32>,
+    #[serde(default)]
+    pub delay_color: Option<f32>,
+    #[serde(default)]
+    pub time_beam: Option<f32>,
+    #[serde(default)]
+    pub delay_beam: Option<f32>,
 }
 
 impl FadeTransition {
-    /// Return `true` when both up-fade and down-fade timelines have finished.
+    /// Return `true` when global, IFCB, and per-channel fade timelines have finished.
     pub fn is_complete(&self) -> bool {
-        let total_in = self.delay_in.max(0.0) + self.time_in.max(0.0);
-        let total_out = self.delay_out.max(0.0) + self.time_out.max(0.0);
-        self.elapsed >= total_in.max(total_out)
+        let mut max_total = (self.delay_in.max(0.0) + self.time_in.max(0.0))
+            .max(self.delay_out.max(0.0) + self.time_out.max(0.0));
+        for (t, d) in [
+            (self.time_position, self.delay_position),
+            (self.time_color, self.delay_color),
+            (self.time_beam, self.delay_beam),
+        ] {
+            if let Some(dur) = t {
+                max_total = max_total.max(d.unwrap_or(0.0).max(0.0) + dur.max(0.0));
+            }
+        }
+        for ct in self.channel_times.values() {
+            max_total = max_total
+                .max(ct.delay_in.max(0.0) + ct.time_in.max(0.0))
+                .max(ct.delay_out.max(0.0) + ct.time_out.max(0.0));
+        }
+        self.elapsed >= max_total
     }
 
     /// Sample interpolated channel intensities at `self.elapsed`.
@@ -56,7 +84,13 @@ impl FadeTransition {
         for ch in keys {
             let from = self.from_channels.get(&ch).copied().unwrap_or(0.0);
             let to = self.to_channels.get(&ch).copied().unwrap_or(0.0);
-            let (delay, duration) = if to >= from {
+            let (delay, duration) = if let Some(ct) = self.channel_times.get(&ch) {
+                if to >= from {
+                    (ct.delay_in.max(0.0), ct.time_in.max(0.0))
+                } else {
+                    (ct.delay_out.max(0.0), ct.time_out.max(0.0))
+                }
+            } else if to >= from {
                 (self.delay_in.max(0.0), self.time_in.max(0.0))
             } else {
                 (self.delay_out.max(0.0), self.time_out.max(0.0))
@@ -69,10 +103,10 @@ impl FadeTransition {
         out
     }
 
-    /// Sample interpolated attribute values at `self.elapsed`.
+    /// Sample interpolated attribute values at `self.elapsed` using IFCB part timings when set.
     pub fn sample_attributes(&self) -> BTreeMap<u32, BTreeMap<String, f32>> {
-        let delay = self.delay_in.max(0.0);
-        let duration = self.time_in.max(0.0);
+        let default_delay = self.delay_in.max(0.0);
+        let default_duration = self.time_in.max(0.0);
         let ch_keys: BTreeSet<u32> = self
             .from_attrs
             .keys()
@@ -93,6 +127,8 @@ impl FadeTransition {
             }
             let mut ch_out = BTreeMap::new();
             for attr in attr_keys {
+                let (delay, duration) =
+                    self.ifcb_timing_for_attr(&attr, default_delay, default_duration);
                 let from = from_map.and_then(|m| m.get(&attr).copied()).unwrap_or(0.0);
                 let to = to_map.and_then(|m| m.get(&attr).copied()).unwrap_or(from);
                 ch_out.insert(
@@ -105,6 +141,41 @@ impl FadeTransition {
             }
         }
         out
+    }
+
+    fn ifcb_timing_for_attr(&self, attr: &str, def_delay: f32, def_dur: f32) -> (f32, f32) {
+        let lower = attr.to_ascii_lowercase();
+        if matches!(lower.as_str(), "pan" | "tilt") {
+            if let Some(t) = self.time_position {
+                return (
+                    self.delay_position.unwrap_or(def_delay).max(0.0),
+                    t.max(0.0),
+                );
+            }
+        } else if matches!(
+            lower.as_str(),
+            "red"
+                | "green"
+                | "blue"
+                | "white"
+                | "amber"
+                | "lime"
+                | "cyan"
+                | "indigo"
+                | "magenta"
+                | "yellow"
+                | "hue"
+                | "saturation"
+                | "color_wheel"
+                | "color_temp"
+        ) {
+            if let Some(t) = self.time_color {
+                return (self.delay_color.unwrap_or(def_delay).max(0.0), t.max(0.0));
+            }
+        } else if let Some(t) = self.time_beam {
+            return (self.delay_beam.unwrap_or(def_delay).max(0.0), t.max(0.0));
+        }
+        (def_delay, def_dur)
     }
 }
 
@@ -130,6 +201,8 @@ pub struct SequenceRunner {
     current_attrs: BTreeMap<u32, BTreeMap<String, f32>>,
     active_transition: Option<FadeTransition>,
     last_attr_change_seq: u64,
+    #[serde(default)]
+    pending_auto_trigger: Option<(f32, Option<f64>)>,
 }
 
 impl SequenceRunner {
@@ -144,10 +217,16 @@ impl SequenceRunner {
             current_attrs: BTreeMap::new(),
             active_transition: None,
             last_attr_change_seq: 0,
+            pending_auto_trigger: None,
         }
     }
 
-    /// Advance to the next step in `sequence` (or step 0 if idle) and start its fade.
+    /// Return the current 0-based step index, if any.
+    pub fn current_step_index(&self) -> Option<usize> {
+        self.current_step_index
+    }
+
+    /// Advance to the next step in `sequence` (wrapping when `sequence.wrap_around` is set).
     pub fn go(&mut self, sequence: &Sequence) -> Option<f64> {
         if sequence.steps.is_empty() {
             return None;
@@ -155,6 +234,7 @@ impl SequenceRunner {
         let next_idx = match self.current_step_index {
             None => 0,
             Some(idx) if idx + 1 < sequence.steps.len() => idx + 1,
+            Some(_) if sequence.wrap_around => 0,
             Some(_) => return None,
         };
         Some(self.start_step(sequence, next_idx))
@@ -263,10 +343,30 @@ impl SequenceRunner {
         self.last_attr_change_seq
     }
 
+    /// Advance fade transition and `Follow`/`Wait`/`Link` auto-triggers against `sequence`.
+    pub fn tick_with_sequence(&mut self, dt: f32, sequence: &Sequence) -> Option<f64> {
+        self.tick(dt);
+        if dt <= 0.0 || self.status == RunnerStatus::Paused {
+            return None;
+        }
+        if let Some((remaining, link)) = self.pending_auto_trigger.as_mut() {
+            *remaining -= dt;
+            if *remaining <= 0.0 {
+                let target_link = *link;
+                self.pending_auto_trigger = None;
+                return match target_link {
+                    Some(cue_num) => self.goto(sequence, cue_num),
+                    None => self.go(sequence),
+                };
+            }
+        }
+        None
+    }
+
     fn start_step(&mut self, sequence: &Sequence, step_idx: usize) -> f64 {
         let step = &sequence.steps[step_idx];
         let cue_number = step.cue.number;
-        let resolved = TrackingEngine::resolve(sequence, cue_number);
+        let resolved = TrackingEngine::resolve_with_mib(sequence, cue_number);
         let to_channels = resolved.channel_levels();
         let to_attrs = resolved.attributes;
 
@@ -274,6 +374,7 @@ impl SequenceRunner {
             self.last_attr_change_seq = NEXT_ATTR_CHANGE_SEQ.fetch_add(1, Ordering::Relaxed);
         }
 
+        let part1 = step.cue.parts.iter().find(|p| p.part_number == 1);
         let transition = FadeTransition {
             from_channels: self.current_channels.clone(),
             to_channels,
@@ -284,6 +385,22 @@ impl SequenceRunner {
             delay_in: step.delay_in,
             delay_out: step.delay_out,
             elapsed: 0.0,
+            channel_times: step.cue.channel_times.clone(),
+            time_position: part1.and_then(|p| p.time_position),
+            delay_position: part1.and_then(|p| p.delay_position),
+            time_color: part1.and_then(|p| p.time_color),
+            delay_color: part1.and_then(|p| p.delay_color),
+            time_beam: part1.and_then(|p| p.time_beam),
+            delay_beam: part1.and_then(|p| p.delay_beam),
+        };
+
+        let fade_total = (step.delay_in.max(0.0) + step.time_in.max(0.0))
+            .max(step.delay_out.max(0.0) + step.time_out.max(0.0));
+        self.pending_auto_trigger = if let Some(follow) = step.follow {
+            Some((follow.max(0.0), step.link))
+        } else {
+            step.wait
+                .map(|wait| (fade_total + wait.max(0.0), step.link))
         };
 
         self.current_step_index = Some(step_idx);

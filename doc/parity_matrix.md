@@ -20,10 +20,10 @@ This living document tracks **strict, feature-complete parity** between the lega
 | 1. DMX Engine & Network | 6 | 3 | 0 | 1 |
 | 2. Devices, Fixtures, Colorimetry & Gobos | 2 | 5 | 1 | 0 |
 | 3. Show Data Model & File I/O | 1 | 6 | 1 | 0 |
-| 4. Core Engine, Playback & CLI | 4 | 5 | 5 | 0 |
+| 4. Core Engine, Playback & CLI | 8 | 5 | 1 | 0 |
 | 5. Controllers & Daemon | 3 | 3 | 4 | 0 |
 | 6. Unified GUI (`olc-ui` / `viz-app`) | 8 | 12 | 11 | 0 |
-| **Total** | **24** | **34** | **22** | **1** |
+| **Total** | **28** | **34** | **18** | **1** |
 
 ---
 
@@ -82,15 +82,15 @@ This living document tracks **strict, feature-complete parity** between the lega
 | `LiveParameterState` (manual intensity & attribute overrides) | ✅ | `src/core/live_state.py` (497L) | `crates/olc-core/src/live_state.rs` | Complete |
 | `HistoryManager` + `BatchAction` (bounded Undo/Redo) | ✅ | `src/core/history.py` (182L) | `crates/olc-core/src/history.rs` | Thread-safe `Send` actions |
 | `CoreApp` headless coordinator | ✅ | `src/core/app.py` (620L) | `crates/olc-core/src/app.rs` | Core coordinator ready |
-| Eos-style CLI (`tokens`, `lexer`, `parser`, `executor`) | 🟡 | `src/core/parser/` (6,547L), `commandline.py` (399L) | `crates/olc-core/src/commandline/` | Core commands done; missing `LIVE`/`BLIND`, `UPDATE`, `RECORD ONLY`, `COPY TO`/`MOVE TO`, `PART`, `TIME`/`DELAY`/`FOLLOW`/`WAIT`/`LINK`/`BLOCK`/`ASSERT`, `SNEAK TIME`, `CHECK`, `HIGHLIGHT`/`REMDIM`/`OUT`/`FULL FULL`, `PALETTE`/`PRESET`/`GROUP`/`SUB`/`CURVE`/`EFFECT`/`INDEPENDENT`/`PARK`/`PATCH` CLI, syntax highlighting (`highlighter.py`), autocomplete (`completer.py`) |
+| Eos-style CLI (`tokens`, `lexer`, `parser`, `executor`) | 🟡 | `src/core/parser/` (6,547L), `commandline.py` (399L) | `crates/olc-core/src/commandline/` | `LIVE`/`BLIND`, `UPDATE`, `PART`, `TIME`/`DELAY`/`FOLLOW`/`WAIT`/`LINK`, `SNEAK TIME`, `CHECK`, `HIGHLIGHT`, `REMDIM`, `MIB`, `QONLY`, `NEXT`/`LAST`, `highlighter`, `completer` done; remaining: `RECORD ONLY`, `COPY TO`/`MOVE TO`, `FULL FULL`/`OUT OUT`, `PALETTE`/`PRESET`/`SUB`/`CURVE`/`INDEPENDENT` CLI |
 | `SequenceRunner` & `PlaybackArbitrator` | 🟡 | `src/core/playback_engine.py`, `crossfade.py`, `playback_arbitrator.py`, `device_mixer.py` | `crates/olc-core/src/playback.rs` | Basic go/back/pause/goto/HTP/LTP done; missing `Follow`/`Wait` auto-trigger, `Link`/`Loop`/`WrapAround`/`ReleaseOnEnd`, Cue Parts IFCB & per-channel `ChannelTime` fades, fade curves, `Sub` inhibitive/solo/swop/GM-exempt arbitration, `Independent` mixing, `DeviceMixer` color-space blending |
-| `TrackingEngine` (`Tracked`, `MovedUp`, `MovedDown`, `Blocked`, `Zero`) | 🟡 | `src/core/tracking.py` (1,002L) | `crates/olc-core/src/tracking.rs` | Basic tracking + block/assert done; missing Move In Black (MIB) look-ahead, Cue-Only edit mode, Trace |
+| `TrackingEngine` (`Tracked`, `MovedUp`, `MovedDown`, `Blocked`, `Zero`, `MIB`, `Cue-Only`) | ✅ | `src/core/tracking.py` (1,002L) | `crates/olc-core/src/tracking.rs` | Tracking + `Block`/`Assert` + `MIB` look-ahead + `Cue-Only` counter-blocking |
 | `EffectsEngine` (runtime evaluation & playback) | 🟡 | `src/core/effects_engine.py` (1,878L) | `crates/olc-core/src/effects_engine.rs` | Parametric waveforms & groups/blocks/wings/direction done; missing BPM tap/sync, FX Rate/Size masters, cue `effect_refs` auto-start/stop with envelope fades, step-based chaser playback, single-shot, background level |
 | `viz_commands` ZMQ bridge | 🟡 | `src/core/viz_commands.py` (1,598L) | `crates/olc-daemon/` | DMX/patch broadcast done; missing bidirectional 3D/2D edit commands & selection sync from `olc-viz` |
-| Live / Blind edit context (`LIVE` / `BLIND`) | ❌ | `src/core/edit_context.py` (77L) | `crates/olc-core/` | Pending |
-| Channel diff snapshots & `UPDATE` preview | ❌ | `src/core/channel_snapshot.py` (1,487L), `update_preview.py` (900L) | `crates/olc-core/` | Pending |
-| Timed Sneak (`SNEAK TIME N`) | ❌ | `src/core/sneak.py` (667L) | `crates/olc-core/` | Instant `SNEAK` done; timed fade-back engine pending |
-| Channel / Address Check (`CHECK`) | ❌ | `src/core/parser/executor.py` | `crates/olc-core/` | Pending |
+| Live / Blind edit context (`LIVE` / `BLIND`) | ✅ | `src/core/edit_context.py` (77L) | `crates/olc-core/src/edit_context.rs` | `LIVE`, `BLIND CUE`, `BLIND PALETTE`, `Cue-Only` flag + UI badges |
+| Channel diff snapshots & `UPDATE` preview | 🟡 | `src/core/channel_snapshot.py` (1,487L), `update_preview.py` (900L) | `crates/olc-core/src/update_preview.rs` | `compute_update_preview`, `apply_update`, `UPDATE` chip in command bar done; dedicated `UpdateSummary` popover pending |
+| Timed Sneak (`SNEAK TIME N`) | ✅ | `src/core/sneak.py` (667L) | `crates/olc-core/src/sneak.rs` | `SneakManager` interpolates manual overrides over time and releases on completion |
+| Channel / Address Check (`CHECK`) | ✅ | `src/core/parser/executor.py` | `crates/olc-core/src/check.rs` | `CheckState` + `NEXT`/`LAST` + `CoreApp::arbitrate` isolation |
 | Async progress tracker | ❌ | `src/core/progress.py` (248L) | `crates/olc-core/` | Pending |
 
 ---

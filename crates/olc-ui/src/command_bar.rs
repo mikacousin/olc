@@ -1,7 +1,9 @@
 //! Eos-style command line bar and global console keyboard shortcut routing.
 
-use eframe::egui::{self, Color32, Key, RichText, Stroke};
-use olc_core::CoreApp;
+use eframe::egui::{self, Color32, CornerRadius, Key, RichText, Stroke};
+use olc_core::{
+    CoreApp, HighlightKind, complete_command, compute_update_preview, highlight_command,
+};
 
 use crate::theme::DARK;
 
@@ -193,6 +195,26 @@ impl CommandBarState {
         }
     }
 
+    /// Cycle context-aware Eos keyword completion on `Tab` / `Shift+Tab`.
+    pub fn complete_step(&mut self, _backward: bool) -> bool {
+        let candidates = complete_command(&self.buffer);
+        let Some(first) = candidates.first() else {
+            return false;
+        };
+        if self.buffer.trim().is_empty() || self.buffer.ends_with(char::is_whitespace) {
+            self.append_token(first, true);
+        } else {
+            let trimmed_end = self.buffer.trim_end();
+            let last_start = trimmed_end
+                .rfind(char::is_whitespace)
+                .map_or(0, |idx| idx + 1);
+            self.buffer.truncate(last_start);
+            self.buffer.push_str(first);
+            self.buffer.push(' ');
+        }
+        true
+    }
+
     /// Route console keyboard input globally when no text field holds focus.
     pub fn handle_global_shortcuts(&mut self, ctx: &egui::Context, app: &mut CoreApp) {
         if ctx.egui_wants_keyboard_input() {
@@ -248,6 +270,8 @@ impl CommandBarState {
                         } else {
                             self.buffer.clear();
                         }
+                    } else if key == Key::Tab {
+                        self.complete_step(modifiers.shift);
                     } else if key == Key::Space {
                         if self.buffer.trim().is_empty() {
                             if let Some(cue) = app.go(None) {
@@ -265,9 +289,86 @@ impl CommandBarState {
         }
     }
 
-    /// Render the bottom command-line bar with status indicator and quick playback buttons.
+    /// Render the bottom command-line bar with context badges, syntax preview, and quick playback.
     pub fn show(&mut self, ui: &mut egui::Ui, app: &mut CoreApp) {
+        if !self.buffer.is_empty() {
+            let spans = highlight_command(&self.buffer);
+            let suggestions = complete_command(&self.buffer);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for span in &spans {
+                    let slice = self.buffer.get(span.start..span.end).unwrap_or("");
+                    let color = match span.kind {
+                        HighlightKind::Verb => DARK.accent,
+                        HighlightKind::Target => DARK.selected,
+                        HighlightKind::Number => DARK.tracking_up,
+                        HighlightKind::Modifier => Color32::from_rgb(175, 190, 210),
+                        HighlightKind::Operator => DARK.parked,
+                        HighlightKind::Text => DARK.success,
+                        HighlightKind::Error => DARK.danger,
+                    };
+                    ui.label(RichText::new(slice).monospace().small().color(color));
+                }
+                if let Some(hint) = suggestions.first() {
+                    ui.label(
+                        RichText::new(format!("[Tab -> {hint}]"))
+                            .monospace()
+                            .small()
+                            .color(DARK.text_muted),
+                    );
+                }
+            });
+        }
+
         ui.horizontal(|ui| {
+            let ctx_label = app.edit_context.badge_label();
+            let ctx_color = if app.edit_context.is_blind() {
+                DARK.selected
+            } else {
+                DARK.success
+            };
+            egui::Frame::new()
+                .fill(DARK.bg_input)
+                .stroke(Stroke::new(1.0, ctx_color))
+                .corner_radius(4)
+                .inner_margin(egui::Margin::symmetric(6, 2))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(ctx_label)
+                            .monospace()
+                            .small()
+                            .strong()
+                            .color(ctx_color),
+                    );
+                });
+
+            if let Some(chk_lbl) = app.check.badge_label() {
+                egui::Frame::new()
+                    .fill(DARK.bg_input)
+                    .stroke(Stroke::new(1.0, DARK.parked))
+                    .corner_radius(4)
+                    .inner_margin(egui::Margin::symmetric(6, 2))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(chk_lbl)
+                                .monospace()
+                                .small()
+                                .strong()
+                                .color(DARK.parked),
+                        );
+                    });
+            }
+
+            if app.highlight {
+                ui.label(
+                    RichText::new("[HL]")
+                        .monospace()
+                        .small()
+                        .strong()
+                        .color(DARK.parked),
+                );
+            }
+
             ui.label(
                 RichText::new("CMD >")
                     .monospace()
@@ -287,7 +388,7 @@ impl CommandBarState {
                 egui::TextEdit::singleline(&mut self.buffer)
                     .font(egui::TextStyle::Monospace)
                     .hint_text("e.g. 1 THRU 4 AT 75 | RECORD CUE 1 TIME 2 | GO")
-                    .desired_width((ui.available_width() - 360.0).max(200.0)),
+                    .desired_width((ui.available_width() - 460.0).max(180.0)),
             );
 
             if edit_resp.has_focus() {
@@ -295,6 +396,8 @@ impl CommandBarState {
                     self.history_prev();
                 } else if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
                     self.history_next();
+                } else if ui.input(|i| i.key_pressed(Key::Tab)) {
+                    self.complete_step(ui.input(|i| i.modifiers.shift));
                 }
             }
 
@@ -305,6 +408,23 @@ impl CommandBarState {
 
             if ui.button("Exec").clicked() {
                 self.submit(app);
+            }
+
+            let update_prev = compute_update_preview(app);
+            if let Some(summary) = update_prev.summary_label()
+                && ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(summary)
+                                .monospace()
+                                .small()
+                                .color(DARK.parked),
+                        )
+                        .corner_radius(CornerRadius::same(4)),
+                    )
+                    .clicked()
+            {
+                let _ = app.execute("UPDATE");
             }
 
             ui.separator();
@@ -404,5 +524,11 @@ mod tests {
 
         bar.buffer = "CUE 1 LABEL ".into();
         assert!(bar.is_label_text_mode());
+
+        bar.buffer = "REC".into();
+        assert!(bar.complete_step(false));
+        assert_eq!(bar.buffer, "RECORD ");
+        assert!(bar.complete_step(false));
+        assert_eq!(bar.buffer, "RECORD CUE ");
     }
 }

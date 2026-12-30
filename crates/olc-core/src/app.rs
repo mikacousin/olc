@@ -4,12 +4,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use olc_show::Lightshow;
 
+use crate::check::{CheckMode, CheckState};
 use crate::commandline::executor::{CommandError, CommandOutcome, execute_command};
+use crate::edit_context::EditContext;
 use crate::effects_engine::EffectsEngine;
 use crate::history::{HistoryAction, HistoryManager};
 use crate::live_state::LiveParameterState;
 use crate::playback::{ArbitratedOutput, PlaybackArbitrator, SequenceRunner};
 use crate::selection::SelectionManager;
+use crate::sneak::SneakManager;
 
 /// Headless lighting console runtime independent of any UI or transport layer.
 pub struct CoreApp {
@@ -18,6 +21,10 @@ pub struct CoreApp {
     pub live: LiveParameterState,
     pub runners: BTreeMap<u32, SequenceRunner>,
     pub effects: EffectsEngine,
+    pub edit_context: EditContext,
+    pub sneak: SneakManager,
+    pub check: CheckState,
+    pub highlight: bool,
     pub active_sequence: u32,
     pub blackout: bool,
     history: HistoryManager<Lightshow>,
@@ -47,6 +54,10 @@ impl CoreApp {
             live: LiveParameterState::new(),
             runners,
             effects: EffectsEngine::new(),
+            edit_context: EditContext::default(),
+            sneak: SneakManager::new(),
+            check: CheckState::default(),
+            highlight: false,
             active_sequence,
             blackout: false,
             history: HistoryManager::default(),
@@ -58,16 +69,33 @@ impl CoreApp {
         execute_command(self, input)
     }
 
-    /// Advance all active sequence runners and running effects by `dt` seconds.
+    /// Advance all active sequence runners, timed sneaks, and running effects by `dt` seconds.
     pub fn tick(&mut self, dt: f32) {
-        for runner in self.runners.values_mut() {
-            runner.tick(dt);
+        for (&seq_id, runner) in &mut self.runners {
+            if let Some(seq) = self.show.sequences.get(&seq_id) {
+                runner.tick_with_sequence(dt, seq);
+            } else {
+                runner.tick(dt);
+            }
         }
+        self.sneak.tick(dt, &mut self.live);
         self.effects.tick(dt, &self.show.effects);
     }
 
     /// Compute the arbitrated console output across playback, effects, faders, live state, park, and GM.
     pub fn arbitrate(&self) -> ArbitratedOutput {
+        if let Some(CheckMode::Channel { current, level }) = self.check.active {
+            let mut out = ArbitratedOutput::default();
+            if !self.blackout {
+                out.channels
+                    .insert(current, (level * self.show.grand_master).clamp(0.0, 1.0));
+            }
+            for (ch, lvl) in self.show.park.parked_channels() {
+                out.channels.insert(ch, lvl.clamp(0.0, 1.0));
+            }
+            return out;
+        }
+
         let runner_refs: Vec<&SequenceRunner> = self.runners.values().collect();
         let effective_gm = if self.blackout {
             0.0
@@ -81,6 +109,11 @@ impl CoreApp {
             &self.show.park,
             effective_gm,
         );
+        if self.highlight && !self.blackout {
+            for &ch in self.selection.as_slice() {
+                out.channels.insert(ch, effective_gm.clamp(0.0, 1.0));
+            }
+        }
         if self.effects.has_active() {
             self.effects
                 .apply_to_output(&self.show.effects, &mut out, effective_gm);
@@ -252,5 +285,66 @@ mod tests {
         assert!(app.show.sequences[&1].find_cue(1.0).is_none());
         assert!(app.redo().is_some());
         assert!(app.show.sequences[&1].find_cue(1.0).is_some());
+    }
+
+    #[test]
+    fn lot_p1_live_blind_sneak_time_update_check_highlight_and_follow() {
+        let mut app = CoreApp::default();
+        app.execute("1 AT 80").expect("ch 1 at 80");
+        app.execute("RECORD CUE 1 TIME 1 FOLLOW 1.5")
+            .expect("rec cue 1");
+        app.execute("2 AT 60").expect("ch 2 at 60");
+        app.execute("RECORD CUE 2 TIME 1").expect("rec cue 2");
+        app.execute("CLEAR").expect("clear");
+
+        // Follow auto-trigger from Cue 1 -> Cue 2
+        app.execute("GO").expect("go cue 1");
+        assert_eq!(
+            app.runners[&1].current_cue_number(&app.show.sequences[&1]),
+            Some(1.0)
+        );
+        app.tick(1.6);
+        assert_eq!(
+            app.runners[&1].current_cue_number(&app.show.sequences[&1]),
+            Some(2.0)
+        );
+
+        // Update preview & UPDATE QONLY
+        app.execute("3 AT 50").expect("ch 3 at 50");
+        app.execute("UPDATE QONLY").expect("update qonly");
+        assert!(
+            (app.show.sequences[&1].find_cue(2.0).unwrap().cue.channels[&3] - 0.5).abs() < 1e-5
+        );
+        assert!(app.live.is_empty());
+
+        // Timed SNEAK
+        app.execute("1 AT 100").expect("1 at full");
+        app.execute("1 SNEAK TIME 2").expect("sneak time 2");
+        app.tick(1.0);
+        assert!((app.live.intensity(1).unwrap_or(0.0) - 0.5).abs() < 1e-4);
+        app.tick(1.0);
+        assert!(!app.live.has_manual(1));
+
+        // BLIND & LIVE
+        app.execute("BLIND CUE 1").expect("blind cue 1");
+        assert!(app.edit_context.is_blind());
+        app.execute("LIVE").expect("live");
+        assert!(!app.edit_context.is_blind());
+
+        // CHECK & NEXT / LAST
+        app.execute("CHECK 4 AT 50").expect("check 4");
+        assert!((app.arbitrate().channels[&4] - 0.5).abs() < 1e-5);
+        app.execute("NEXT").expect("next check");
+        assert!((app.arbitrate().channels[&5] - 0.5).abs() < 1e-5);
+        app.execute("LAST").expect("last check");
+        assert!((app.arbitrate().channels[&4] - 0.5).abs() < 1e-5);
+        app.execute("CLEAR").expect("clear check");
+
+        // HIGHLIGHT & REMDIM
+        app.execute("1").expect("select 1");
+        app.execute("HIGHLIGHT").expect("hl");
+        assert!((app.arbitrate().channels[&1] - 1.0).abs() < 1e-5);
+        app.execute("REMDIM").expect("remdim");
+        assert_eq!(app.live.intensity(2), Some(0.0));
     }
 }

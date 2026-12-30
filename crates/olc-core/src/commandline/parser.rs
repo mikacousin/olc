@@ -88,13 +88,20 @@ pub enum Command {
     RecordCue {
         sequence: Option<u32>,
         cue: f64,
+        part: Option<u16>,
         time_in: Option<f32>,
         time_out: Option<f32>,
+        delay_in: Option<f32>,
+        follow: Option<f32>,
+        wait: Option<f32>,
+        link: Option<f64>,
+        cue_only: bool,
         label: Option<String>,
     },
     UpdateCue {
         sequence: Option<u32>,
         cue: Option<f64>,
+        cue_only: bool,
     },
     DeleteCue {
         sequence: Option<u32>,
@@ -135,6 +142,28 @@ pub enum Command {
     },
     Sneak {
         selection: Option<SelectionExpr>,
+        time: Option<f32>,
+    },
+    Live,
+    Blind {
+        sequence: Option<u32>,
+        cue: Option<f64>,
+    },
+    CheckChannel {
+        channel: u32,
+        level: Option<f32>,
+    },
+    CheckAddress {
+        universe: u16,
+        address: u16,
+        level: Option<f32>,
+    },
+    Next,
+    Last,
+    Highlight,
+    RemDim,
+    SetMib {
+        enabled: Option<bool>,
     },
     Clear,
     Patch {
@@ -333,7 +362,131 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Sneak => {
                 self.next();
-                Ok(Command::Sneak { selection: None })
+                let time = self.parse_optional_time()?;
+                Ok(Command::Sneak {
+                    selection: None,
+                    time,
+                })
+            }
+            TokenKind::Live => {
+                self.next();
+                Ok(Command::Live)
+            }
+            TokenKind::Blind => {
+                self.next();
+                let sequence = self.parse_optional_sequence_ref()?;
+                let cue = if matches!(self.peek_kind(), Some(TokenKind::Cue)) {
+                    self.next();
+                    Some(self.expect_number("cue number")?.0)
+                } else if matches!(self.peek_kind(), Some(TokenKind::Number(_))) {
+                    Some(self.expect_number("cue number")?.0)
+                } else {
+                    None
+                };
+                Ok(Command::Blind { sequence, cue })
+            }
+            TokenKind::Check => {
+                self.next();
+                let ch = if matches!(self.peek_kind(), Some(TokenKind::Number(_))) {
+                    self.expect_u32("channel number")?
+                } else {
+                    1
+                };
+                let level = if matches!(self.peek_kind(), Some(TokenKind::At)) {
+                    self.next();
+                    let (raw, _) = self.expect_number("check level")?;
+                    Some((raw as f32 / 100.0).clamp(0.0, 1.0))
+                } else {
+                    None
+                };
+                Ok(Command::CheckChannel { channel: ch, level })
+            }
+            TokenKind::Channel => {
+                if matches!(
+                    self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                    Some(TokenKind::Check)
+                ) {
+                    self.next();
+                    self.next();
+                    let ch = if matches!(self.peek_kind(), Some(TokenKind::Number(_))) {
+                        self.expect_u32("channel number")?
+                    } else {
+                        1
+                    };
+                    let level = if matches!(self.peek_kind(), Some(TokenKind::At)) {
+                        self.next();
+                        let (raw, _) = self.expect_number("check level")?;
+                        Some((raw as f32 / 100.0).clamp(0.0, 1.0))
+                    } else {
+                        None
+                    };
+                    return Ok(Command::CheckChannel { channel: ch, level });
+                }
+                self.parse_selection_prefixed()
+            }
+            TokenKind::Address => {
+                self.next();
+                if matches!(self.peek_kind(), Some(TokenKind::Check)) {
+                    self.next();
+                }
+                let first = self.expect_u16("universe or address")?;
+                let (universe, address) = if matches!(self.peek_kind(), Some(TokenKind::Slash)) {
+                    self.next();
+                    (first, self.expect_u16("DMX address")?)
+                } else {
+                    (1, first)
+                };
+                let level = if matches!(self.peek_kind(), Some(TokenKind::At)) {
+                    self.next();
+                    let (raw, _) = self.expect_number("check level")?;
+                    Some((raw as f32 / 100.0).clamp(0.0, 1.0))
+                } else {
+                    None
+                };
+                Ok(Command::CheckAddress {
+                    universe,
+                    address,
+                    level,
+                })
+            }
+            TokenKind::Next => {
+                self.next();
+                Ok(Command::Next)
+            }
+            TokenKind::Last => {
+                self.next();
+                Ok(Command::Last)
+            }
+            TokenKind::Highlight => {
+                self.next();
+                Ok(Command::Highlight)
+            }
+            TokenKind::RemDim => {
+                self.next();
+                Ok(Command::RemDim)
+            }
+            TokenKind::Mib => {
+                self.next();
+                let enabled = match self.peek_kind() {
+                    Some(TokenKind::Ident(s)) if s.eq_ignore_ascii_case("ON") => {
+                        self.next();
+                        Some(true)
+                    }
+                    Some(TokenKind::Ident(s)) if s.eq_ignore_ascii_case("OFF") => {
+                        self.next();
+                        Some(false)
+                    }
+                    Some(TokenKind::Full) => {
+                        self.next();
+                        Some(true)
+                    }
+                    Some(TokenKind::Out) => {
+                        self.next();
+                        Some(false)
+                    }
+                    _ => None,
+                };
+                Ok(Command::SetMib { enabled })
             }
             TokenKind::Effect => {
                 self.next();
@@ -401,12 +554,22 @@ impl<'a> Parser<'a> {
         }
         let (cue, _) = self.expect_number("cue number")?;
 
+        let mut part = None;
         let mut time_in = None;
         let mut time_out = None;
+        let mut delay_in = None;
+        let mut follow = None;
+        let mut wait = None;
+        let mut link = None;
+        let mut cue_only = false;
         let mut label = None;
 
         while let Some(kind) = self.peek_kind() {
             match kind {
+                TokenKind::Part => {
+                    self.next();
+                    part = Some(self.expect_u16("part number")?);
+                }
                 TokenKind::Time => {
                     self.next();
                     let (t_in, _) = self.expect_number("time in")?;
@@ -416,6 +579,30 @@ impl<'a> Parser<'a> {
                         let (t_out, _) = self.expect_number("time out")?;
                         time_out = Some(t_out.max(0.0) as f32);
                     }
+                }
+                TokenKind::Delay => {
+                    self.next();
+                    let (d_in, _) = self.expect_number("delay in")?;
+                    delay_in = Some(d_in.max(0.0) as f32);
+                }
+                TokenKind::Follow => {
+                    self.next();
+                    let (f, _) = self.expect_number("follow seconds")?;
+                    follow = Some(f.max(0.0) as f32);
+                }
+                TokenKind::Wait => {
+                    self.next();
+                    let (w, _) = self.expect_number("wait seconds")?;
+                    wait = Some(w.max(0.0) as f32);
+                }
+                TokenKind::Link => {
+                    self.next();
+                    let (l, _) = self.expect_number("link cue")?;
+                    link = Some(l);
+                }
+                TokenKind::CueOnly => {
+                    self.next();
+                    cue_only = true;
                 }
                 TokenKind::Label => {
                     self.next();
@@ -428,10 +615,26 @@ impl<'a> Parser<'a> {
         Ok(Command::RecordCue {
             sequence,
             cue,
+            part,
             time_in,
             time_out,
+            delay_in,
+            follow,
+            wait,
+            link,
+            cue_only,
             label,
         })
+    }
+
+    fn parse_optional_time(&mut self) -> Result<Option<f32>, ParseError> {
+        if matches!(self.peek_kind(), Some(TokenKind::Time)) {
+            self.next();
+            let (t, _) = self.expect_number("sneak time")?;
+            Ok(Some(t.max(0.0) as f32))
+        } else {
+            Ok(None)
+        }
     }
 
     fn parse_update(&mut self) -> Result<Command, ParseError> {
@@ -445,7 +648,17 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        Ok(Command::UpdateCue { sequence, cue })
+        let cue_only = if matches!(self.peek_kind(), Some(TokenKind::CueOnly)) {
+            self.next();
+            true
+        } else {
+            false
+        };
+        Ok(Command::UpdateCue {
+            sequence,
+            cue,
+            cue_only,
+        })
     }
 
     fn parse_delete(&mut self) -> Result<Command, ParseError> {
@@ -667,8 +880,10 @@ impl<'a> Parser<'a> {
             }
             Some(TokenKind::Sneak) => {
                 self.next();
+                let time = self.parse_optional_time()?;
                 Ok(Command::Sneak {
                     selection: Some(selection),
+                    time,
                 })
             }
             Some(TokenKind::Patch) => {
@@ -952,8 +1167,14 @@ mod tests {
             Command::RecordCue {
                 sequence: None,
                 cue: 1.5,
+                part: None,
                 time_in: Some(3.0),
                 time_out: Some(5.0),
+                delay_in: None,
+                follow: None,
+                wait: None,
+                link: None,
+                cue_only: false,
                 label: Some("Intro".into()),
             }
         );

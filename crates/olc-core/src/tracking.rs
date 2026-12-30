@@ -131,6 +131,98 @@ impl TrackingEngine {
         resolved.attributes = attrs;
         resolved
     }
+
+    /// Resolve tracked state with Move In Black (MIB) look-ahead when `sequence.mib_enabled` is true.
+    pub fn resolve_with_mib(sequence: &Sequence, target_cue: f64) -> ResolvedCueState {
+        let mut resolved = Self::resolve(sequence, target_cue);
+        if !sequence.mib_enabled {
+            return resolved;
+        }
+        let target_idx = sequence
+            .steps
+            .iter()
+            .position(|s| (s.cue.number - target_cue).abs() < CUE_EPS);
+        let Some(start_idx) = target_idx else {
+            return resolved;
+        };
+
+        // For every dark channel (intensity <= EPS) in target_cue, look ahead for the next cue
+        // where that channel turns on and pre-position its non-intensity attributes.
+        let mut dark_channels: Vec<u32> = resolved
+            .channels
+            .iter()
+            .filter_map(|(&ch, info)| if info.level <= EPS { Some(ch) } else { None })
+            .collect();
+        for ch in resolved.attributes.keys() {
+            if resolved
+                .channels
+                .get(ch)
+                .is_none_or(|info| info.level <= EPS)
+                && !dark_channels.contains(ch)
+            {
+                dark_channels.push(*ch);
+            }
+        }
+
+        for ch in dark_channels {
+            for future_step in sequence.steps.iter().skip(start_idx + 1) {
+                let future_lvl = future_step.cue.channels.get(&ch).copied().unwrap_or(0.0);
+                if future_lvl > EPS {
+                    if let Some(future_attrs) = future_step.cue.device_values.get(&ch) {
+                        let entry = resolved.attributes.entry(ch).or_default();
+                        for (attr, &val) in future_attrs {
+                            entry.insert(attr.clone(), val.clamp(0.0, 1.0));
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
+        resolved
+    }
+
+    /// Counter-record `previous_resolved` into the step immediately following `edited_cue`
+    /// so edits made in `Cue-Only` mode do not propagate into subsequent cues.
+    pub fn apply_cue_only(
+        sequence: &mut Sequence,
+        edited_cue: f64,
+        previous_resolved: &ResolvedCueState,
+    ) {
+        let Some(idx) = sequence
+            .steps
+            .iter()
+            .position(|s| (s.cue.number - edited_cue).abs() < CUE_EPS)
+        else {
+            return;
+        };
+        if idx + 1 >= sequence.steps.len() {
+            return;
+        }
+        let edited_channels: Vec<u32> = sequence.steps[idx].cue.channels.keys().copied().collect();
+        let edited_attr_chs: Vec<u32> = sequence.steps[idx]
+            .cue
+            .device_values
+            .keys()
+            .copied()
+            .collect();
+
+        let next_cue = &mut sequence.steps[idx + 1].cue;
+        for ch in edited_channels {
+            next_cue
+                .channels
+                .entry(ch)
+                .or_insert_with(|| previous_resolved.channels.get(&ch).map_or(0.0, |i| i.level));
+        }
+        for ch in edited_attr_chs {
+            if let Some(prev_attrs) = previous_resolved.attributes.get(&ch) {
+                let entry = next_cue.device_values.entry(ch).or_default();
+                for (attr, &val) in prev_attrs {
+                    entry.entry(attr.clone()).or_insert(val);
+                }
+            }
+        }
+    }
 }
 
 fn classify_explicit_level(
@@ -230,5 +322,28 @@ mod tests {
         let r2 = TrackingEngine::resolve(&seq, 2.0);
         assert_eq!(r2.attributes[&10]["pan"], 0.25);
         assert_eq!(r2.attributes[&10]["tilt"], 0.75);
+    }
+
+    #[test]
+    fn mib_prepositions_dark_fixture_and_cue_only_blocks_leakage() {
+        let mut seq = Sequence::new(1, "MIB");
+        seq.mib_enabled = true;
+        let c1 = make_cue(1.0, &[(10, 0.0)]);
+        let mut c2 = make_cue(2.0, &[(10, 1.0)]);
+        c2.device_values
+            .entry(10)
+            .or_default()
+            .insert("pan".into(), 0.9);
+        seq.insert_step(Step::new(c1, 1.0, 1.0));
+        seq.insert_step(Step::new(c2, 1.0, 1.0));
+
+        let mib = TrackingEngine::resolve_with_mib(&seq, 1.0);
+        assert!((mib.attributes[&10]["pan"] - 0.9).abs() < 1e-5);
+
+        // Cue-Only preserves previous cue 2 state when cue 1 is edited
+        let prev2 = TrackingEngine::resolve(&seq, 2.0);
+        seq.steps[0].cue.channels.insert(5, 0.75);
+        TrackingEngine::apply_cue_only(&mut seq, 1.0, &prev2);
+        assert_eq!(seq.steps[1].cue.channels.get(&5), Some(&0.0));
     }
 }

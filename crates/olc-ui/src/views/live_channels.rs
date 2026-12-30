@@ -60,6 +60,16 @@ pub fn show_live_channels(ui: &mut egui::Ui, core: &mut CoreApp, filter: &mut Li
             }
         }
 
+        if core.edit_context.is_blind() {
+            ui.separator();
+            ui.label(
+                RichText::new(core.edit_context.badge_label())
+                    .monospace()
+                    .strong()
+                    .color(DARK.selected),
+            );
+        }
+
         ui.separator();
 
         for (label, cmd) in [
