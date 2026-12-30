@@ -6,6 +6,7 @@ members = [
     "crates/olc-devices",
     "crates/olc-show",
     "crates/olc-files",
+    "crates/olc-core",
     "crates/viz-core",
     "crates/viz-gdtf",
     "crates/viz-source",

@@ -53,6 +53,18 @@ impl ParkManager {
         self.channels.contains_key(&channel) || self.attributes.keys().any(|(ch, _)| *ch == channel)
     }
 
+    /// Iterate over all parked channel intensities as `(channel, level)`.
+    pub fn parked_channels(&self) -> impl Iterator<Item = (u32, f32)> + '_ {
+        self.channels.iter().map(|(&ch, &level)| (ch, level))
+    }
+
+    /// Iterate over all parked channel attributes as `(channel, attr_name, value)`.
+    pub fn parked_attributes(&self) -> impl Iterator<Item = (u32, &str, f32)> + '_ {
+        self.attributes
+            .iter()
+            .map(|((ch, attr), &value)| (*ch, attr.as_str(), value))
+    }
+
     /// Clear all parked channels and attributes.
     pub fn clear(&mut self) {
         self.channels.clear();
