@@ -64,7 +64,7 @@ This living document tracks feature-by-feature parity between the legacy Python/
 | Native `.olc` (gzip + JSON) read & write | ✅ | `src/files/olc/` | `crates/olc-files/src/olc.rs` | Compatible with legacy `OlcWriter` |
 | USITT ASCII (`IDENT 3:0` + `$$UTEXT`) + Eos / Congo / D::Light / VLC / OLC | ✅ | `src/files/ascii/` | `crates/olc-files/src/ascii/` | Full multi-console parser & writer: `$Personality`+`$Patch` 3D, `$ParamType`, `$Effect`, `chaser_detect`, IFCB, By-Type palettes, tracking; verified on `eos_show.asc`, `eos_fader_wings.asc`, `sample.asc` |
 | Internal GDTF XML parser (no external GDTF crate) | ✅ | `pygdtf` | `crates/olc-files/src/gdtf.rs` | `quick-xml` + `ZipArchive` |
-| MVR + embedded GDTF import | ✅ | `src/files/mvr/` | `crates/olc-files/src/mvr.rs` | `import_mvr_into_show` |
+| MVR + embedded GDTF & 3D scenery (`.glb`/`.3ds`) import | ✅ | `src/files/mvr/` | `crates/olc-files/src/mvr/` | Hierarchical 4×3 matrices + orientation, `u.ch` + multi-break DMX, `<FocusPoint>`, `<Overwrites>`/`<Color>`, `<AUXData><Symdef>`, `.glb`/`.3ds` mesh decoders, drapery detection |
 | Selective Import dialog & Drag & Drop (`olc-ui`) | ✅ | `src/gtk3/dialogs/import_dialog.py` | `crates/olc-ui/src/file_io.rs` | Patch/Cues/Groups/Palettes/Curves/Effects |
 | ETC Eos `.esf3d` / `.esf2` full show mapping | 🟡 | `src/files/eos/` | `crates/olc-files/src/esf3d.rs`, `eos_wire.rs` | ZIP + `showdat.dat` wire codec done; full personality/cue/palette/a3d mapping into `Lightshow` pending |
 | Recent files history list | ❌ | `src/show/lightshow.py` | `crates/olc-ui/src/storage.rs` | Track recently opened `.olc` files in user config |
