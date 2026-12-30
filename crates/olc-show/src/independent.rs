@@ -58,4 +58,9 @@ impl IndependentManager {
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
+
+    /// Iterate over all registered independents in index order.
+    pub fn iter(&self) -> impl Iterator<Item = (&u32, &Independent)> {
+        self.items.iter()
+    }
 }

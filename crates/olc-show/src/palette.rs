@@ -151,6 +151,11 @@ impl PaletteManager {
     pub fn is_empty(&self) -> bool {
         self.palettes.is_empty()
     }
+
+    /// Iterate over all stored palettes in `(category, number)` order.
+    pub fn iter(&self) -> impl Iterator<Item = (&(PaletteCategory, u32), &Palette)> {
+        self.palettes.iter()
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,1486 @@
+//! USITT ASCII Light Cue (`IDENT 3:0`) and multi-console (`Eos`, `Congo`, `D::Light`, `AVAB VLC`, `OLC`) parser and writer.
+
+pub mod chaser_detect;
+pub mod eos_devices;
+pub mod eos_effects;
+pub mod writer;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use olc_devices::builtin::dimmer_definition;
+use olc_devices::{LightingDevice, PatchPart};
+use olc_show::{
+    Cue, CuePart, Curve, CurveKind, Fader, FaderFlags, FaderType, Group, Independent,
+    IndependentType, Lightshow, Palette, PaletteCategory, PaletteMode, Sequence, Step,
+};
+
+use crate::error::FileError;
+
+pub use chaser_detect::{DetectedChaser, convert_chasers_to_effects, detect_ascii_chasers};
+pub use writer::write_ascii;
+
+use eos_devices::{
+    EosParamTable, RawPatchDevice, RawPersChan, RawPersonality, address_from_linear_dmx,
+    eos_param_id_to_attr, finalize_eos_devices, parse_eos_param_token,
+};
+use eos_effects::RawEosEffect;
+
+/// Console dialect detected from `MANUFACTURER` and `CONSOLE` records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AsciiDialect {
+    #[default]
+    Generic,
+    Eos,
+    Congo,
+    DLight,
+    AvabVlc,
+    Olc,
+}
+
+impl AsciiDialect {
+    fn from_headers(manufacturer: &str, console: &str) -> Self {
+        let mfr = manufacturer.trim().to_ascii_lowercase();
+        let con = console.trim().to_ascii_lowercase();
+        if (mfr == "avab" || mfr == "etc") && (con == "congo" || con == "cobalt") {
+            Self::Congo
+        } else if mfr == "etc"
+            && (con.starts_with("eos")
+                || con.starts_with("gio")
+                || con.starts_with("ion")
+                || con.starts_with("element")
+                || con.starts_with("apex")
+                || con.starts_with("nomad"))
+        {
+            Self::Eos
+        } else if mfr == "nicobats" && con == "dlight" {
+            Self::DLight
+        } else if mfr == "avab" && con == "vlc" {
+            Self::AvabVlc
+        } else if mfr == "mika" && (con == "olc" || con == "openlightingconsole") {
+            Self::Olc
+        } else if mfr == "etc" {
+            Self::Eos
+        } else {
+            Self::Generic
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Section {
+    None,
+    Group(u32),
+    Cue(u32, f64),
+    CueList(u32),
+    Sub(u16, u16),
+    FaderDef(u16, u16),
+    Fader(u16, u16),
+    Independent(u32),
+    Palette(PaletteCategory, u32),
+    Curve(u16),
+    Effect(u32),
+    Personality(u32),
+    PatchDevice,
+}
+
+const CP1252_HIGH: [char; 32] = [
+    '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
+    '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}', '\u{017D}', '\u{008F}',
+    '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
+];
+
+/// Decode USITT ASCII / ETC Eos file bytes (UTF-8 with optional BOM, or Windows-1252 fallback).
+pub fn decode_ascii_bytes(bytes: &[u8]) -> String {
+    let without_bom = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if let Ok(utf8) = std::str::from_utf8(without_bom) {
+        return utf8.to_string();
+    }
+    let mut out = String::with_capacity(without_bom.len());
+    for &b in without_bom {
+        match b {
+            0x00..=0x7F => out.push(char::from(b)),
+            0x80..=0x9F => out.push(CP1252_HIGH[usize::from(b - 0x80)]),
+            0xA0..=0xFF => out.push(char::from(b)),
+        }
+    }
+    out
+}
+
+/// Decode `$$UText` HTML character entities (e.g. `&#33;` -> `!`, `&#xE9;` -> `é`).
+pub fn decode_utext_entities(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp..];
+        if let Some(semi) = after.find(';') {
+            let entity = &after[1..semi];
+            if let Some(decoded) = decode_single_entity(entity) {
+                out.push_str(&decoded);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = &rest[amp + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn decode_single_entity(entity: &str) -> Option<String> {
+    match entity {
+        "amp" => Some("&".into()),
+        "lt" => Some("<".into()),
+        "gt" => Some(">".into()),
+        "quot" => Some("\"".into()),
+        "apos" => Some("'".into()),
+        _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+            let code = u32::from_str_radix(&entity[2..], 16).ok()?;
+            char::from_u32(code).map(|c| c.to_string())
+        }
+        _ if entity.starts_with('#') => {
+            let code = entity[1..].parse::<u32>().ok()?;
+            char::from_u32(code).map(|c| c.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// Parse a USITT ASCII / ETC Eos level token (`FL`/`FULL`, `Hxx`, `Hxxxx`, or `0..=100` %).
+pub fn parse_ascii_level(token: &str) -> Option<f32> {
+    let t = token.trim();
+    if t.eq_ignore_ascii_case("FL") || t.eq_ignore_ascii_case("FULL") {
+        return Some(1.0);
+    }
+    if let Some(hex) = t.strip_prefix('H').or_else(|| t.strip_prefix('h')) {
+        let val = u32::from_str_radix(hex, 16).ok()?;
+        let norm = if hex.len() >= 3 {
+            (val as f32) / 65535.0
+        } else {
+            (val as f32) / 255.0
+        };
+        return Some(norm.clamp(0.0, 1.0));
+    }
+    let pct = t.parse::<f32>().ok()?;
+    Some((pct / 100.0).clamp(0.0, 1.0))
+}
+
+struct ParserPending {
+    section: Section,
+    dialect: AsciiDialect,
+    manufacturer: String,
+    console: String,
+    active_sequence: u32,
+    explicit_chaser_seqs: BTreeSet<u32>,
+    cue_has_moves: BTreeSet<(u32, u64)>,
+
+    group: Option<Group>,
+    step: Option<Step>,
+    sub: Option<(u16, Fader, bool, Option<Palette>)>,
+    fader: Option<(u16, Fader)>,
+    independent: Option<Independent>,
+    palette: Option<Palette>,
+    by_type_channels: Vec<u32>,
+    by_type_palettes: Vec<(PaletteCategory, u32, Vec<u32>)>,
+    curve: Option<Curve>,
+    curve_points: Vec<(f32, f32)>,
+    curve_data_points: Vec<(f32, f32)>,
+    curve_interpolated: bool,
+
+    effect: Option<RawEosEffect>,
+    personality: Option<RawPersonality>,
+    patch_device: Option<RawPatchDevice>,
+
+    param_table: EosParamTable,
+    personalities: HashMap<u32, RawPersonality>,
+    patch_devices: Vec<RawPatchDevice>,
+    cuelist_labels: HashMap<u32, String>,
+}
+
+impl ParserPending {
+    fn new() -> Self {
+        Self {
+            section: Section::None,
+            dialect: AsciiDialect::Generic,
+            manufacturer: String::new(),
+            console: String::new(),
+            active_sequence: 1,
+            explicit_chaser_seqs: BTreeSet::new(),
+            cue_has_moves: BTreeSet::new(),
+            group: None,
+            step: None,
+            sub: None,
+            fader: None,
+            independent: None,
+            palette: None,
+            by_type_channels: Vec::new(),
+            by_type_palettes: Vec::new(),
+            curve: None,
+            curve_points: Vec::new(),
+            curve_data_points: Vec::new(),
+            curve_interpolated: false,
+            effect: None,
+            personality: None,
+            patch_device: None,
+            param_table: EosParamTable::default(),
+            personalities: HashMap::new(),
+            patch_devices: Vec::new(),
+            cuelist_labels: HashMap::new(),
+        }
+    }
+
+    fn flush(&mut self, show: &mut Lightshow) {
+        match self.section {
+            Section::Group(_) => {
+                if let Some(g) = self.group.take() {
+                    show.groups.insert(g);
+                }
+            }
+            Section::Cue(seq_id, _) => {
+                if let Some(st) = self.step.take() {
+                    let seq = show
+                        .sequences
+                        .entry(seq_id)
+                        .or_insert_with(|| Sequence::new(seq_id, format!("CueList {seq_id}")));
+                    seq.insert_step(st);
+                }
+            }
+            Section::CueList(_) => {}
+            Section::Sub(_, _) => {
+                if let Some((page, mut fader, fixed, maybe_pal)) = self.sub.take() {
+                    if let Some(pal) = maybe_pal
+                        && (!pal.channels.is_empty() || !pal.device_values.is_empty())
+                    {
+                        fader.fader_type = FaderType::Preset;
+                        fader.target_id = Some(pal.number);
+                        show.palettes.insert(pal);
+                    }
+                    if fixed {
+                        show.faders.fix_fader(fader.index, fader);
+                    } else {
+                        show.faders.set_fader(page, fader);
+                    }
+                }
+            }
+            Section::FaderDef(page, _) | Section::Fader(page, _) => {
+                if let Some((p, fader)) = self.fader.take() {
+                    show.faders.set_fader(if p > 0 { p } else { page }, fader);
+                }
+            }
+            Section::Independent(_) => {
+                if let Some(inde) = self.independent.take() {
+                    show.independents.insert(inde);
+                }
+            }
+            Section::Palette(cat, pid) => {
+                if let Some(p) = self.palette.take() {
+                    if !self.by_type_channels.is_empty() {
+                        self.by_type_palettes.push((
+                            cat,
+                            pid,
+                            std::mem::take(&mut self.by_type_channels),
+                        ));
+                    }
+                    show.palettes.insert(p);
+                }
+                self.by_type_channels.clear();
+            }
+            Section::Curve(_) => {
+                if let Some(mut c) = self.curve.take() {
+                    let pts = if self.curve_points.is_empty() {
+                        std::mem::take(&mut self.curve_data_points)
+                    } else {
+                        std::mem::take(&mut self.curve_points)
+                    };
+                    if !pts.is_empty() {
+                        c.kind = if self.curve_interpolated {
+                            CurveKind::Interpolate { points: pts }
+                        } else {
+                            CurveKind::Segments { points: pts }
+                        };
+                    }
+                    show.curves.insert(c);
+                }
+                self.curve_points.clear();
+                self.curve_data_points.clear();
+                self.curve_interpolated = false;
+            }
+            Section::Effect(_) => {
+                if let Some(raw_fx) = self.effect.take() {
+                    let fx = raw_fx.into_definition(&self.param_table);
+                    show.effects.insert(fx);
+                }
+            }
+            Section::Personality(_) => {
+                if let Some(pers) = self.personality.take() {
+                    self.personalities.insert(pers.id, pers);
+                }
+            }
+            Section::PatchDevice => {
+                if let Some(pd) = self.patch_device.take() {
+                    self.patch_devices.push(pd);
+                }
+            }
+            Section::None => {}
+        }
+        self.section = Section::None;
+    }
+
+    fn set_label(&mut self, label: String) {
+        match self.section {
+            Section::Group(_) => {
+                if let Some(g) = &mut self.group {
+                    g.text = label;
+                }
+            }
+            Section::Cue(_, _) => {
+                if let Some(st) = &mut self.step {
+                    st.cue.text = label;
+                }
+            }
+            Section::CueList(seq_id) => {
+                self.cuelist_labels.insert(seq_id, label);
+            }
+            Section::Sub(_, _) => {
+                if let Some((_, f, _, pal)) = &mut self.sub {
+                    f.text.clone_from(&label);
+                    if let Some(p) = pal {
+                        p.text = label;
+                    }
+                }
+            }
+            Section::FaderDef(_, _) | Section::Fader(_, _) => {
+                if let Some((_, f)) = &mut self.fader {
+                    f.text = label;
+                }
+            }
+            Section::Independent(_) => {
+                if let Some(i) = &mut self.independent {
+                    i.text = label;
+                }
+            }
+            Section::Palette(_, _) => {
+                if let Some(p) = &mut self.palette {
+                    p.text = label;
+                }
+            }
+            Section::Curve(_) => {
+                if let Some(c) = &mut self.curve {
+                    c.name = label;
+                }
+            }
+            Section::Effect(_) => {
+                if let Some(fx) = &mut self.effect {
+                    fx.label = label;
+                }
+            }
+            Section::Personality(_) | Section::PatchDevice | Section::None => {}
+        }
+    }
+}
+
+/// Detailed result of parsing an ASCII show file, including chaser/dialect metadata.
+#[derive(Debug, Clone)]
+pub struct AsciiParseResult {
+    pub show: Lightshow,
+    pub dialect: AsciiDialect,
+    pub explicit_chaser_seqs: BTreeSet<u32>,
+}
+
+/// Parse a USITT ASCII / ETC Eos / Congo / D::Light / OLC Light Cue text file into a [`Lightshow`].
+pub fn parse_ascii(input: &str) -> Result<Lightshow, FileError> {
+    parse_ascii_with_meta(input).map(|r| r.show)
+}
+
+/// Parse an ASCII file and return both the [`Lightshow`] and detected dialect/chaser metadata.
+pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError> {
+    let mut show = Lightshow::new("ASCII Show");
+    let dim_def = dimmer_definition();
+    let mut pending = ParserPending::new();
+
+    for raw_line in input.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('!') {
+            continue;
+        }
+
+        let mut parts = line.split_whitespace();
+        let Some(kw) = parts.next() else {
+            continue;
+        };
+        let upper = kw.to_ascii_uppercase();
+        let rest_args: Vec<&str> = parts.collect();
+
+        match upper.as_str() {
+            "ENDDATA" => break,
+            "MANUFACTURER" => {
+                if let Some(m) = rest_args.first() {
+                    pending.manufacturer = (*m).to_string();
+                    pending.dialect =
+                        AsciiDialect::from_headers(&pending.manufacturer, &pending.console);
+                }
+            }
+            "CONSOLE" => {
+                if let Some(c) = rest_args.first() {
+                    pending.console = (*c).to_string();
+                    pending.dialect =
+                        AsciiDialect::from_headers(&pending.manufacturer, &pending.console);
+                }
+            }
+            "$$TITLE" => {
+                let title = line[kw.len()..].trim();
+                if !title.is_empty() {
+                    show.name = title.to_string();
+                }
+            }
+            "$$UTEXT" => {
+                let decoded = decode_utext_entities(line[kw.len()..].trim());
+                pending.set_label(decoded);
+            }
+            "TEXT" | "$$TEXT" | "$$PRESETTEXT" => {
+                let label = line[kw.len()..].trim().to_string();
+                pending.set_label(label);
+            }
+            "PATCH" => {
+                for token in rest_args.iter().skip(1) {
+                    parse_patch_token(token, &dim_def, &mut show);
+                }
+            }
+            "$PARAMTYPE" => {
+                if rest_args.len() >= 3
+                    && let (Ok(id), Ok(cat)) =
+                        (rest_args[0].parse::<u32>(), rest_args[1].parse::<u32>())
+                {
+                    pending
+                        .param_table
+                        .record_param_type(id, cat, rest_args[2..].join(" "));
+                }
+            }
+            "$$SHORTNAME" => {
+                if !rest_args.is_empty() {
+                    pending.param_table.set_short_name(rest_args.join(" "));
+                }
+            }
+            "$PERSONALITY" => {
+                pending.flush(&mut show);
+                if let Some(pid) = rest_args.first().and_then(|s| s.parse::<u32>().ok()) {
+                    pending.section = Section::Personality(pid);
+                    pending.personality = Some(RawPersonality::new(pid));
+                }
+            }
+            "$PATCH" => {
+                pending.flush(&mut show);
+                if rest_args.len() >= 3
+                    && let (Ok(ch), Ok(pers_id), Ok(dmx)) = (
+                        rest_args[0].parse::<u32>(),
+                        rest_args[1].parse::<u32>(),
+                        rest_args[2].parse::<u32>(),
+                    )
+                {
+                    let part = rest_args
+                        .get(4)
+                        .or_else(|| rest_args.get(3))
+                        .and_then(|s| s.parse::<u16>().ok())
+                        .filter(|&p| p >= 1)
+                        .unwrap_or(1);
+                    pending.section = Section::PatchDevice;
+                    pending.patch_device = Some(RawPatchDevice::new(ch, pers_id, dmx, part));
+                }
+            }
+            "$SEQUENCE" | "$CUELIST" => {
+                pending.flush(&mut show);
+                if let Some(raw_seq) = rest_args.first().and_then(|s| s.parse::<u32>().ok()) {
+                    let seq_id = if pending.dialect == AsciiDialect::DLight && raw_seq == 0 {
+                        1
+                    } else {
+                        raw_seq.max(1)
+                    };
+                    pending.active_sequence = seq_id;
+                    if upper == "$SEQUENCE"
+                        && pending.dialect == AsciiDialect::Congo
+                        && rest_args
+                            .get(1)
+                            .and_then(|s| s.parse::<u32>().ok())
+                            .is_some_and(|mode| mode == 1)
+                    {
+                        pending.explicit_chaser_seqs.insert(seq_id);
+                    }
+                    show.sequences
+                        .entry(seq_id)
+                        .or_insert_with(|| Sequence::new(seq_id, format!("CueList {seq_id}")));
+                    pending.section = Section::CueList(seq_id);
+                }
+            }
+            "$GROUP" => {
+                pending.flush(&mut show);
+                if let Some(id) = rest_args.first().and_then(|s| s.parse::<f64>().ok()) {
+                    let gid = id.round().max(1.0) as u32;
+                    pending.section = Section::Group(gid);
+                    pending.group = Some(Group {
+                        index: gid,
+                        text: format!("Group {gid}"),
+                        channels: Vec::new(),
+                    });
+                }
+            }
+            "GROUP" => {
+                pending.flush(&mut show);
+                if let Some(id) = rest_args.first().and_then(|s| s.parse::<f64>().ok()) {
+                    let gid = id.round().max(1.0) as u32;
+                    let as_preset = matches!(
+                        pending.dialect,
+                        AsciiDialect::Eos | AsciiDialect::DLight | AsciiDialect::AvabVlc
+                    ) || (pending.dialect == AsciiDialect::Congo
+                        && pending.manufacturer.eq_ignore_ascii_case("avab"));
+                    if as_preset {
+                        pending.section = Section::Palette(PaletteCategory::Preset, gid);
+                        pending.palette = Some(Palette::new(
+                            PaletteCategory::Preset,
+                            gid,
+                            format!("Preset {gid}"),
+                        ));
+                    } else {
+                        pending.section = Section::Group(gid);
+                        pending.group = Some(Group {
+                            index: gid,
+                            text: format!("Group {gid}"),
+                            channels: Vec::new(),
+                        });
+                    }
+                }
+            }
+            "CUE" | "$CUE" => {
+                pending.flush(&mut show);
+                let (seq_id, cue_num) = if upper == "$CUE" && rest_args.len() >= 2 {
+                    let s = rest_args[0]
+                        .parse::<u32>()
+                        .unwrap_or(pending.active_sequence);
+                    let c = rest_args[1].parse::<f64>().ok();
+                    (s.max(1), c)
+                } else {
+                    let c = rest_args.first().and_then(|s| s.parse::<f64>().ok());
+                    let s = rest_args
+                        .get(1)
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .unwrap_or(pending.active_sequence);
+                    (s.max(1), c)
+                };
+                if let Some(num) = cue_num {
+                    pending.section = Section::Cue(seq_id, num);
+                    pending.step = Some(Step::new(
+                        Cue::new(seq_id, num, format!("Cue {num}")),
+                        5.0,
+                        5.0,
+                    ));
+                }
+            }
+            "PART" => {
+                if let Some(st) = &mut pending.step
+                    && let Some(part_num) = rest_args.first().and_then(|s| s.parse::<u16>().ok())
+                    && !st.cue.parts.iter().any(|p| p.part_number == part_num)
+                {
+                    st.cue.parts.push(CuePart {
+                        part_number: part_num,
+                        label: format!("Part {part_num}"),
+                        ..Default::default()
+                    });
+                }
+            }
+            "SUB" => {
+                pending.flush(&mut show);
+                if let Some(slot) = rest_args.first().and_then(|s| s.parse::<u16>().ok()) {
+                    let page = rest_args
+                        .get(1)
+                        .and_then(|s| s.parse::<u16>().ok())
+                        .unwrap_or(1);
+                    let preset_num = 10_000 + u32::from(slot);
+                    pending.section = Section::Sub(page, slot);
+                    pending.sub = Some((
+                        page,
+                        Fader {
+                            index: slot,
+                            fader_type: FaderType::Sequence,
+                            target_id: Some(1),
+                            text: format!("Sub {slot}"),
+                            level: 0.0,
+                            flags: FaderFlags::default(),
+                        },
+                        false,
+                        Some(Palette::new(
+                            PaletteCategory::Preset,
+                            preset_num,
+                            format!("Sub {slot}"),
+                        )),
+                    ));
+                }
+            }
+            "$FADERDEF" => {
+                pending.flush(&mut show);
+                if let Some(fader_num) = rest_args.first().and_then(|s| s.parse::<u16>().ok())
+                    && fader_num >= 1
+                {
+                    let page = ((fader_num - 1) / 10) + 1;
+                    let slot = ((fader_num - 1) % 10) + 1;
+                    pending.section = Section::FaderDef(page, slot);
+                    pending.fader = Some((
+                        page,
+                        Fader {
+                            index: slot,
+                            fader_type: FaderType::None,
+                            target_id: None,
+                            text: format!("Fader {fader_num}"),
+                            level: 0.0,
+                            flags: FaderFlags::default(),
+                        },
+                    ));
+                }
+            }
+            "$MASTPAGEITEM" => {
+                pending.flush(&mut show);
+                if rest_args.len() >= 4
+                    && let (Ok(page), Ok(slot), Ok(raw_type), Ok(target_f)) = (
+                        rest_args[0].parse::<u16>(),
+                        rest_args[1].parse::<u16>(),
+                        rest_args[2].parse::<u32>(),
+                        rest_args[3].parse::<f64>(),
+                    )
+                {
+                    let ftype = match raw_type {
+                        1 => FaderType::Preset,
+                        2 => FaderType::Channels,
+                        3 | 13 => FaderType::Sequence,
+                        4 => FaderType::Effect,
+                        5 => FaderType::FxMaster,
+                        _ => FaderType::None,
+                    };
+                    let target_id = if target_f > 0.0 {
+                        Some(target_f.round() as u32)
+                    } else {
+                        None
+                    };
+                    pending.section = Section::Fader(page, slot);
+                    pending.fader = Some((
+                        page,
+                        Fader {
+                            index: slot,
+                            fader_type: ftype,
+                            target_id,
+                            text: format!("Fader {slot}"),
+                            level: 0.0,
+                            flags: FaderFlags::default(),
+                        },
+                    ));
+                }
+            }
+            "$SPECIALFUNCTION" => {
+                pending.flush(&mut show);
+                if let Some(id) = rest_args.first().and_then(|s| s.parse::<u32>().ok()) {
+                    pending.section = Section::Independent(id);
+                    pending.independent = Some(Independent {
+                        index: id,
+                        kind: IndependentType::Knob,
+                        text: format!("Independent {id}"),
+                        level: 0.0,
+                        channels: BTreeMap::new(),
+                    });
+                }
+            }
+            "$INTENSITYPALETTE" | "$$INTPAL" | "$FOCUSPALETTE" | "$$FOCUSPAL" | "$COLORPALETTE"
+            | "$$COLORPAL" | "$BEAMPALETTE" | "$$BEAMPAL" | "$PRESET" | "$$PRESET" => {
+                pending.flush(&mut show);
+                let cat = match upper.as_str() {
+                    "$INTENSITYPALETTE" | "$$INTPAL" => PaletteCategory::Intensity,
+                    "$FOCUSPALETTE" | "$$FOCUSPAL" => PaletteCategory::Focus,
+                    "$COLORPALETTE" | "$$COLORPAL" => PaletteCategory::Color,
+                    "$BEAMPALETTE" | "$$BEAMPAL" => PaletteCategory::Beam,
+                    _ => PaletteCategory::Preset,
+                };
+                if let Some(num) = rest_args.first().and_then(|s| s.parse::<f64>().ok()) {
+                    let pid = num.round().max(1.0) as u32;
+                    pending.section = Section::Palette(cat, pid);
+                    pending.palette = Some(Palette::new(cat, pid, format!("Palette {pid}")));
+                    pending.by_type_channels.clear();
+                }
+            }
+            "$CURVE" | "$$CURVE" => {
+                if upper == "$$CURVE" && pending.section == Section::PatchDevice {
+                    if let Some(pd) = &mut pending.patch_device
+                        && let Some(cid) = rest_args.first().and_then(|s| s.parse::<u16>().ok())
+                    {
+                        pd.curve_id = cid;
+                    }
+                } else {
+                    pending.flush(&mut show);
+                    if let Some(id) = rest_args.first().and_then(|s| s.parse::<u16>().ok()) {
+                        pending.section = Section::Curve(id);
+                        pending.curve = Some(Curve::linear(id, format!("Curve {id}"), true));
+                        pending.curve_points.clear();
+                        pending.curve_data_points.clear();
+                        pending.curve_interpolated = false;
+                    }
+                }
+            }
+            "$$CURVEPOINT" => parse_curve_points(&rest_args, 100.0, &mut pending.curve_points),
+            "$$CURVEDATA" => parse_curve_points(&rest_args, 255.0, &mut pending.curve_data_points),
+            "$$INTERPOLATED" => pending.curve_interpolated = true,
+            "$$STEPPED" => pending.curve_interpolated = false,
+            "$EFFECT" | "$$EFFECT" => {
+                pending.flush(&mut show);
+                if pending.dialect == AsciiDialect::Congo && upper == "$EFFECT" {
+                    pending.section = Section::None;
+                } else if let Some(id) = rest_args.first().and_then(|s| s.parse::<f64>().ok()) {
+                    let eid = id.round().max(1.0) as u32;
+                    pending.section = Section::Effect(eid);
+                    pending.effect = Some(RawEosEffect::new(eid));
+                }
+            }
+            "UP" | "$$TIMEUP" => {
+                if let Some(st) = &mut pending.step
+                    && let Some(t) = rest_args.first().and_then(|s| s.parse::<f32>().ok())
+                {
+                    st.time_in = t.max(0.0);
+                    if let Some(d) = rest_args.get(1).and_then(|s| s.parse::<f32>().ok()) {
+                        st.delay_in = d.max(0.0);
+                    }
+                }
+            }
+            "DOWN" | "$$TIMEDOWN" => {
+                if let Some(st) = &mut pending.step
+                    && let Some(t) = rest_args.first().and_then(|s| s.parse::<f32>().ok())
+                {
+                    st.time_out = t.max(0.0);
+                    if let Some(d) = rest_args.get(1).and_then(|s| s.parse::<f32>().ok()) {
+                        st.delay_out = d.max(0.0);
+                    }
+                }
+            }
+            "$$TIMEPOSITION" | "$$TIMECOLOR" | "$$TIMEGRAPHIC" => {
+                if let Some(st) = &mut pending.step
+                    && let Some(t) = rest_args.first().and_then(|s| s.parse::<f32>().ok())
+                {
+                    let d = rest_args
+                        .get(1)
+                        .and_then(|s| s.parse::<f32>().ok())
+                        .map(|v| v.max(0.0));
+                    let part = ensure_cue_part_1(&mut st.cue);
+                    match upper.as_str() {
+                        "$$TIMEPOSITION" => {
+                            part.time_position = Some(t.max(0.0));
+                            part.delay_position = d;
+                        }
+                        "$$TIMECOLOR" => {
+                            part.time_color = Some(t.max(0.0));
+                            part.delay_color = d;
+                        }
+                        _ => {
+                            part.time_beam = Some(t.max(0.0));
+                            part.delay_beam = d;
+                        }
+                    }
+                }
+            }
+            "WAIT" | "$$WAIT" => {
+                if let Some(st) = &mut pending.step
+                    && let Some(w) = rest_args.first().and_then(|s| s.parse::<f32>().ok())
+                {
+                    st.wait = Some(w.max(0.0));
+                }
+            }
+            "FOLLOW" | "$$FOLLOW" | "FOLLOWON" => {
+                if let Some(st) = &mut pending.step
+                    && let Some(f) = rest_args.first().and_then(|s| s.parse::<f32>().ok())
+                {
+                    st.follow = Some(f.max(0.0));
+                }
+            }
+            "LINK" | "$$LINK" => {
+                if let Some(st) = &mut pending.step
+                    && let Some(link) = rest_args.first().and_then(|s| s.parse::<f64>().ok())
+                {
+                    st.link = Some(link);
+                }
+            }
+            "$$BLOCK" => {
+                if let Some(st) = &mut pending.step {
+                    st.cue.is_block = true;
+                }
+            }
+            "$$INTBLOCK" => {
+                if let Some(st) = &mut pending.step {
+                    st.cue.is_int_block = true;
+                }
+            }
+            "$$ASSERT" => {
+                if let Some(st) = &mut pending.step {
+                    st.cue.is_assert = true;
+                }
+            }
+            "$$CUENOTES" => {
+                if let Some(st) = &mut pending.step {
+                    st.cue.notes = line[kw.len()..].trim().to_string();
+                }
+            }
+            "$$PARTTIME" => {
+                if let Some(st) = &mut pending.step
+                    && rest_args.len() >= 2
+                {
+                    let delay = rest_args[0].parse::<f32>().unwrap_or(0.0).max(0.0);
+                    let time = rest_args[1].parse::<f32>().unwrap_or(0.0).max(0.0);
+                    let next_num = (st.cue.parts.len() as u16) + 1;
+                    st.cue.parts.push(CuePart {
+                        part_number: next_num,
+                        label: format!("Part {next_num}"),
+                        time_in: time,
+                        time_out: time,
+                        delay_in: delay,
+                        delay_out: delay,
+                        ..Default::default()
+                    });
+                }
+            }
+            "$$TARGET" => {
+                if let Some((_, f)) = &mut pending.fader
+                    && rest_args.len() >= 2
+                {
+                    let kind = rest_args[0].to_ascii_uppercase();
+                    if let Ok(tid) = rest_args[1].parse::<u32>() {
+                        f.target_id = Some(tid);
+                        f.fader_type = match kind.as_str() {
+                            "S" => FaderType::Preset,
+                            "C" => FaderType::Sequence,
+                            "E" => FaderType::Effect,
+                            _ => f.fader_type,
+                        };
+                    }
+                }
+            }
+            "$$FIXED" => {
+                if let Some((_, _, fixed, _)) = &mut pending.sub {
+                    *fixed = true;
+                }
+            }
+            "$$INHIBITIVE" => {
+                if let Some((_, f, _, _)) = &mut pending.sub {
+                    f.flags.inhibitive = true;
+                }
+            }
+            "$$SOLOMODE" => {
+                if let Some((_, f, _, _)) = &mut pending.sub {
+                    f.flags.solo_mode = true;
+                }
+            }
+            "$$LOCKED" => {
+                if let Some((_, f, _, _)) = &mut pending.sub {
+                    f.flags.locked = true;
+                } else if let Some(p) = &mut pending.palette {
+                    p.locked = true;
+                }
+            }
+            "$$EXCLUDE" => {
+                if let Some((_, f, _, _)) = &mut pending.sub {
+                    f.flags.exclude_record = true;
+                }
+            }
+            "$$EXCLUSIVE" => {
+                if let Some((_, f, _, _)) = &mut pending.sub {
+                    f.flags.exclude_record = true;
+                    f.flags.swop_protect = true;
+                }
+            }
+            "$$TYPECHANLIST" => {
+                if pending.palette.is_some() {
+                    for tok in &rest_args {
+                        if let Ok(ch) = tok.parse::<u32>() {
+                            pending.by_type_channels.push(ch);
+                        }
+                    }
+                }
+            }
+            "$$CHANLIST" => match pending.section {
+                Section::Group(_) => {
+                    if let Some(g) = &mut pending.group {
+                        for tok in &rest_args {
+                            if let Ok(ch) = tok.parse::<u32>()
+                                && !g.channels.contains(&ch)
+                            {
+                                g.channels.push(ch);
+                            }
+                        }
+                    }
+                }
+                Section::Effect(_) => {
+                    if let Some(fx) = &mut pending.effect {
+                        fx.record_line(&upper, &rest_args);
+                    }
+                }
+                _ => {}
+            },
+            "CHAN" | "$$CHANMOVE" => {
+                if upper == "$$CHANMOVE"
+                    && let Section::Cue(seq_id, cue_num) = pending.section
+                {
+                    pending.cue_has_moves.insert((seq_id, cue_num.to_bits()));
+                }
+                for tok in &rest_args {
+                    let (ch_str, lvl_str) = tok
+                        .split_once('@')
+                        .or_else(|| tok.split_once('/'))
+                        .unwrap_or((tok, "100"));
+                    let Ok(ch) = ch_str.parse::<u32>() else {
+                        continue;
+                    };
+                    match pending.section {
+                        Section::Group(_) => {
+                            if let Some(g) = &mut pending.group
+                                && !g.channels.contains(&ch)
+                            {
+                                g.channels.push(ch);
+                            }
+                        }
+                        Section::Cue(_, _) => {
+                            if let Some(st) = &mut pending.step
+                                && let Some(lvl) = parse_ascii_level(lvl_str)
+                            {
+                                st.cue.channels.insert(ch, lvl);
+                            }
+                        }
+                        Section::Sub(_, _) => {
+                            if let Some((_, _, _, Some(pal))) = &mut pending.sub
+                                && let Some(lvl) = parse_ascii_level(lvl_str)
+                            {
+                                pal.channels.insert(ch, lvl);
+                            }
+                        }
+                        Section::Independent(_) => {
+                            if let Some(inde) = &mut pending.independent
+                                && let Some(lvl) = parse_ascii_level(lvl_str)
+                            {
+                                inde.channels.insert(ch, lvl);
+                            }
+                        }
+                        Section::Palette(_, _) => {
+                            if let Some(p) = &mut pending.palette
+                                && let Some(lvl) = parse_ascii_level(lvl_str)
+                            {
+                                p.channels.insert(ch, lvl);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "$$PARAM" => {
+                let Some(ch) = rest_args.first().and_then(|s| s.parse::<u32>().ok()) else {
+                    continue;
+                };
+                for tok in rest_args.iter().skip(1) {
+                    let Some((p_str, val_str)) = tok.split_once('@') else {
+                        continue;
+                    };
+                    let Ok(param_id) = p_str.parse::<u32>() else {
+                        continue;
+                    };
+                    let (maybe_raw, maybe_ref) = parse_eos_param_token(val_str);
+                    if let Some(pref) = maybe_ref {
+                        match pending.section {
+                            Section::Cue(_, _) => {
+                                if let Some(st) = &mut pending.step {
+                                    st.cue.palette_refs.entry(ch).or_default().push(pref);
+                                }
+                            }
+                            Section::Palette(_, _) => {
+                                if let Some(p) = &mut pending.palette {
+                                    p.palette_refs.insert(ch, pref);
+                                }
+                            }
+                            _ => {}
+                        }
+                        continue;
+                    }
+                    let Some(raw) = maybe_raw else {
+                        continue;
+                    };
+                    let Some(attr) = eos_param_id_to_attr(param_id, &pending.param_table) else {
+                        continue;
+                    };
+                    let norm = if raw > 255.0 {
+                        (raw / 65535.0).clamp(0.0, 1.0)
+                    } else {
+                        (raw / 255.0).clamp(0.0, 1.0)
+                    };
+                    match pending.section {
+                        Section::Cue(_, _) => {
+                            if let Some(st) = &mut pending.step {
+                                st.cue
+                                    .device_values
+                                    .entry(ch)
+                                    .or_default()
+                                    .insert(attr, norm);
+                            }
+                        }
+                        Section::Sub(_, _) => {
+                            if let Some((_, _, _, Some(pal))) = &mut pending.sub {
+                                pal.device_values.entry(ch).or_default().insert(attr, norm);
+                            }
+                        }
+                        Section::Palette(_, _) => {
+                            if let Some(p) = &mut pending.palette {
+                                p.device_values.entry(ch).or_default().insert(attr, norm);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "$$MANUF" => {
+                if let Some(pers) = &mut pending.personality
+                    && !rest_args.is_empty()
+                {
+                    pers.manufacturer = rest_args.join(" ");
+                }
+            }
+            "$$MODEL" => {
+                if let Some(pers) = &mut pending.personality
+                    && !rest_args.is_empty()
+                {
+                    pers.model = rest_args.join(" ");
+                }
+            }
+            "$$FOOTPRINT" => {
+                if let Some(pers) = &mut pending.personality
+                    && let Some(fp) = rest_args.first().and_then(|s| s.parse::<u16>().ok())
+                {
+                    pers.footprint = fp;
+                }
+            }
+            "$$VIRTUALINT" => {
+                if let Some(pers) = &mut pending.personality {
+                    pers.has_virtual_intensity = true;
+                }
+            }
+            "$$PERSCHAN" => {
+                if let Some(pers) = &mut pending.personality
+                    && rest_args.len() >= 5
+                    && let (Ok(pid), Ok(size), Ok(coarse), Ok(def_raw)) = (
+                        rest_args[0].parse::<u32>(),
+                        rest_args[1].parse::<u8>(),
+                        rest_args[2].parse::<u16>(),
+                        rest_args[4].parse::<f32>(),
+                    )
+                {
+                    pers.channels.push(RawPersChan {
+                        param_id: pid,
+                        size_bytes: size,
+                        coarse_offset_1based: coarse,
+                        default_raw: def_raw,
+                        ranges: Vec::new(),
+                    });
+                }
+            }
+            "$$PERS" => {
+                if let Some(pd) = &mut pending.patch_device
+                    && !rest_args.is_empty()
+                {
+                    pd.pers_name = Some(rest_args.join(" "));
+                }
+            }
+            "$$POSITION" => {
+                if let Some(pd) = &mut pending.patch_device
+                    && rest_args.len() >= 3
+                    && let (Ok(x), Ok(y), Ok(z)) = (
+                        rest_args[0].parse::<f32>(),
+                        rest_args[1].parse::<f32>(),
+                        rest_args[2].parse::<f32>(),
+                    )
+                {
+                    pd.position = [x, y, z];
+                }
+            }
+            "$$ORIENTATION" => {
+                if let Some(pd) = &mut pending.patch_device
+                    && rest_args.len() >= 3
+                    && let (Ok(rx), Ok(ry), Ok(rz)) = (
+                        rest_args[0].parse::<f32>(),
+                        rest_args[1].parse::<f32>(),
+                        rest_args[2].parse::<f32>(),
+                    )
+                {
+                    pd.orientation = [rx, ry, rz];
+                }
+            }
+            "$$TEXTGEL" => {
+                if let Some(pd) = &mut pending.patch_device
+                    && !rest_args.is_empty()
+                {
+                    pd.gel = rest_args.join(" ");
+                }
+            }
+            "$$PROPORTION" => {
+                if let Some(pd) = &mut pending.patch_device
+                    && let Some(prop) = rest_args.first().and_then(|s| parse_ascii_level(s))
+                {
+                    pd.proportion = prop;
+                }
+            }
+            _ => {
+                if pending.section == Section::Effect(0)
+                    || matches!(pending.section, Section::Effect(_))
+                {
+                    if let Some(fx) = &mut pending.effect {
+                        fx.record_line(&upper, &rest_args);
+                    }
+                }
+            }
+        }
+    }
+
+    pending.flush(&mut show);
+
+    // Apply $CueList labels
+    for (seq_id, label) in pending.cuelist_labels {
+        if let Some(seq) = show.sequences.get_mut(&seq_id)
+            && !label.is_empty()
+        {
+            seq.text = label;
+        }
+    }
+
+    // Finalize Eos $Personality + $Patch moving-head & 3D fixtures
+    finalize_eos_devices(
+        &mut show,
+        &pending.personalities,
+        &pending.patch_devices,
+        &pending.param_table,
+    );
+
+    // Promote By-Type palettes using resolved fixture manufacturer/model keys
+    promote_by_type_palettes(&mut show, &pending.by_type_palettes);
+
+    // Eos tracking pass
+    if pending.dialect == AsciiDialect::Eos {
+        finalize_eos_tracking(&mut show, &pending.cue_has_moves);
+    }
+
+    Ok(AsciiParseResult {
+        show,
+        dialect: pending.dialect,
+        explicit_chaser_seqs: pending.explicit_chaser_seqs,
+    })
+}
+
+fn ensure_cue_part_1(cue: &mut Cue) -> &mut CuePart {
+    if let Some(idx) = cue.parts.iter().position(|p| p.part_number == 1) {
+        return &mut cue.parts[idx];
+    }
+    cue.parts.push(CuePart {
+        part_number: 1,
+        label: "Part 1".to_string(),
+        ..Default::default()
+    });
+    let idx = cue.parts.len() - 1;
+    &mut cue.parts[idx]
+}
+
+fn parse_curve_points(args: &[&str], max_scale: f32, out: &mut Vec<(f32, f32)>) {
+    if args.len() == 2
+        && !args[0].contains('@')
+        && !args[1].contains('@')
+        && let (Ok(x), Ok(y)) = (args[0].parse::<f32>(), args[1].parse::<f32>())
+    {
+        let nx = if x > 1.0 { x / max_scale } else { x };
+        let ny = if y > 1.0 { y / max_scale } else { y };
+        out.push((nx.clamp(0.0, 1.0), ny.clamp(0.0, 1.0)));
+        return;
+    }
+    for tok in args {
+        if let Some((xs, ys)) = tok.split_once('@')
+            && let (Ok(x), Ok(y)) = (xs.parse::<f32>(), ys.parse::<f32>())
+        {
+            let nx = if x > 1.0 || max_scale > 100.0 {
+                x / max_scale
+            } else {
+                x
+            };
+            let ny = if y > 1.0 || max_scale > 100.0 {
+                y / max_scale
+            } else {
+                y
+            };
+            out.push((nx.clamp(0.0, 1.0), ny.clamp(0.0, 1.0)));
+        }
+    }
+}
+
+fn parse_patch_token(token: &str, dim_def: &olc_devices::FixtureDefinition, show: &mut Lightshow) {
+    // Support `ch<dimmer@prop`, `ch<dimmer`, `ch/dimmer@prop`, `ch/dimmer`, and `ch@dimmer`
+    let (ch_str, dim_str, prop) =
+        if let Some((c, rest)) = token.split_once('<').or_else(|| token.split_once('/')) {
+            if let Some((d, p)) = rest.split_once('@') {
+                (c, d, parse_ascii_level(p).unwrap_or(1.0))
+            } else {
+                (c, rest, 1.0)
+            }
+        } else if let Some((c, d)) = token.split_once('@') {
+            (c, d, 1.0)
+        } else {
+            return;
+        };
+
+    let (Ok(ch), Ok(dim)) = (ch_str.parse::<u32>(), dim_str.parse::<u32>()) else {
+        return;
+    };
+    let Some(addr) = address_from_linear_dmx(dim) else {
+        return;
+    };
+
+    if let Some(existing) = show.patch.get_mut(ch) {
+        if !existing.parts.iter().any(|p| p.address == addr) {
+            let next_part_num = existing
+                .parts
+                .iter()
+                .map(|p| p.part_number)
+                .max()
+                .map_or(1, |m| m + 1);
+            let mut part = PatchPart::new(next_part_num, addr);
+            part.proportion = prop;
+            existing.parts.push(part);
+        }
+    } else if let Ok(mut dev) =
+        LightingDevice::from_definition(ch, format!("Dimmer {ch}"), dim_def, None, Some(addr))
+    {
+        if let Some(first) = dev.parts.first_mut() {
+            first.proportion = prop;
+        }
+        let _ = show.patch.add_device(dev);
+    }
+}
+
+fn promote_by_type_palettes(
+    show: &mut Lightshow,
+    by_type_palettes: &[(PaletteCategory, u32, Vec<u32>)],
+) {
+    for (cat, pid, type_chans) in by_type_palettes {
+        let mut additions: Vec<(String, BTreeMap<String, f32>)> = Vec::new();
+        let mut chan_additions: Vec<(String, f32)> = Vec::new();
+        if let Some(pal) = show.palettes.get(*cat, *pid) {
+            for &ch in type_chans {
+                let Some(dev) = show.patch.get(ch) else {
+                    continue;
+                };
+                let key = format!("{}/{}", dev.manufacturer, dev.model);
+                if let Some(vals) = pal.device_values.get(&ch) {
+                    additions.push((key.clone(), vals.clone()));
+                }
+                if let Some(&lvl) = pal.channels.get(&ch) {
+                    chan_additions.push((key, lvl));
+                }
+            }
+        }
+        if let Some(pal) = show.palettes.get_mut(*cat, *pid)
+            && (!additions.is_empty() || !chan_additions.is_empty())
+        {
+            pal.mode = PaletteMode::ByType;
+            for (k, v) in additions {
+                pal.by_type_values.insert(k, v);
+            }
+            for (k, lvl) in chan_additions {
+                pal.by_type_channels.insert(k, lvl);
+            }
+        }
+    }
+}
+
+fn finalize_eos_tracking(show: &mut Lightshow, cue_has_moves: &BTreeSet<(u32, u64)>) {
+    for (&seq_id, seq) in &mut show.sequences {
+        let has_moves = seq
+            .steps
+            .iter()
+            .any(|st| cue_has_moves.contains(&(seq_id, st.cue.number.to_bits())));
+        if !has_moves {
+            continue;
+        }
+        let mut tracked_channels: BTreeMap<u32, f32> = BTreeMap::new();
+        let mut tracked_device_vals: BTreeMap<u32, BTreeMap<String, f32>> = BTreeMap::new();
+
+        for st in &mut seq.steps {
+            if st.cue.is_block {
+                tracked_channels.clear();
+                tracked_device_vals.clear();
+            } else if st.cue.is_int_block {
+                tracked_channels.clear();
+            }
+
+            // Fill tracked values for channels/params not explicitly moved in this cue
+            for (&ch, &lvl) in &tracked_channels {
+                st.cue.channels.entry(ch).or_insert(lvl);
+            }
+            for (ch, vals) in &tracked_device_vals {
+                let entry = st.cue.device_values.entry(*ch).or_default();
+                for (attr, &v) in vals {
+                    entry.entry(attr.clone()).or_insert(v);
+                }
+            }
+
+            // Update tracked state from this cue's values
+            for (&ch, &lvl) in &st.cue.channels {
+                if lvl > 0.0 {
+                    tracked_channels.insert(ch, lvl);
+                } else {
+                    tracked_channels.remove(&ch);
+                }
+            }
+            for (ch, vals) in &st.cue.device_values {
+                let entry = tracked_device_vals.entry(*ch).or_default();
+                for (attr, &v) in vals {
+                    entry.insert(attr.clone(), v);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascii_roundtrips_decimal_cues_utext_groups_and_patch() {
+        let sample = "\
+IDENT 3:0
+MANUFACTURER OLC
+CONSOLE OpenLightingConsole
+$$TITLE Entrée Public
+
+PATCH 1 1@1 2@513 50<75@Hff 50<67@H80 60/12
+
+GROUP 1
+   TEXT Face
+   CHAN 1@100 2@FL
+
+CUE 1.5
+   TEXT Entree
+   $$UTEXT Top → Musique à vue &#33;
+   UP 3.5
+   DOWN 5.0
+   $$Block
+   $$Assert
+   CHAN 1@HFF 2@50
+   $$ChanMove 3@HFFFF
+   $$Param 1 2@32768 12@255
+
+ENDDATA
+";
+        let show = parse_ascii(sample).expect("parse ascii");
+        assert_eq!(show.name, "Entrée Public");
+        assert_eq!(show.patch.len(), 4);
+        assert_eq!(show.patch.get(50).map(|d| d.parts.len()), Some(2));
+        assert_eq!(
+            show.patch
+                .get(2)
+                .and_then(|d| d.primary_address())
+                .map(|a| (a.universe, a.address)),
+            Some((2, 1))
+        );
+        assert_eq!(
+            show.groups.get(1).map(|g| g.channels.as_slice()),
+            Some(&[1, 2][..])
+        );
+
+        let seq = show.sequences.get(&1).expect("seq 1");
+        let step = seq.find_cue(1.5).expect("cue 1.5");
+        assert_eq!(step.cue.text, "Top → Musique à vue !");
+        assert!(step.cue.is_block);
+        assert!(step.cue.is_assert);
+        assert!((step.time_in - 3.5).abs() < 1e-5);
+        assert!((step.time_out - 5.0).abs() < 1e-5);
+        assert_eq!(step.cue.channels.get(&1), Some(&1.0));
+        assert!((step.cue.channels[&2] - 0.5).abs() < 1e-5);
+        assert_eq!(step.cue.channels.get(&3), Some(&1.0));
+        assert!((step.cue.device_values[&1]["pan"] - 0.5).abs() < 1e-3);
+        assert!((step.cue.device_values[&1]["red"] - 1.0).abs() < 1e-4);
+
+        let exported = write_ascii(&show);
+        let reparsed = parse_ascii(&exported).expect("reparse exported ascii");
+        assert_eq!(reparsed.name, "Entrée Public");
+        assert_eq!(reparsed.patch.len(), 4);
+        assert_eq!(reparsed.groups.len(), 1);
+    }
+
+    #[test]
+    fn dlight_remaps_seq_0_and_treats_group_as_preset() {
+        let sample = "\
+IDENT 3:0
+MANUFACTURER NICOBATS
+CONSOLE DLIGHT
+$SEQUENCE 0
+CUE 1
+   CHAN 1@100
+GROUP 5
+   TEXT Warm Wash
+   CHAN 1@50 2@80
+ENDDATA
+";
+        let res = parse_ascii_with_meta(sample).expect("parse dlight");
+        assert_eq!(res.dialect, AsciiDialect::DLight);
+        assert!(res.show.sequences.contains_key(&1));
+        assert!(res.show.groups.is_empty());
+        let preset = res
+            .show
+            .palettes
+            .get(PaletteCategory::Preset, 5)
+            .expect("preset 5");
+        assert_eq!(preset.text, "Warm Wash");
+        assert!((preset.channels[&2] - 0.8).abs() < 1e-5);
+    }
+
+    #[test]
+    fn congo_marks_explicit_chaser_and_avab_vlc_group_as_preset() {
+        let congo = "\
+IDENT 3:0
+MANUFACTURER ETC
+CONSOLE CONGO
+$SEQUENCE 4 1
+$CUE 4 1
+   WAIT 0.5
+   CHAN 1/HFF
+$CUE 4 2
+   WAIT 0.5
+   CHAN 2/HFF
+ENDDATA
+";
+        let res = parse_ascii_with_meta(congo).expect("parse congo");
+        assert_eq!(res.dialect, AsciiDialect::Congo);
+        assert!(res.explicit_chaser_seqs.contains(&4));
+        let chasers = detect_ascii_chasers(&res.show, &res.explicit_chaser_seqs);
+        assert_eq!(chasers.len(), 1);
+        assert!(chasers[0].is_explicit);
+
+        let vlc = "\
+IDENT 3:0
+MANUFACTURER AVAB
+CONSOLE VLC
+GROUP 2
+   TEXT Blue
+   CHAN 3@100
+ENDDATA
+";
+        let vlc_res = parse_ascii_with_meta(vlc).expect("parse vlc");
+        assert_eq!(vlc_res.dialect, AsciiDialect::AvabVlc);
+        assert!(
+            vlc_res
+                .show
+                .palettes
+                .get(PaletteCategory::Preset, 2)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn decodes_cp1252_fallback_cleanly() {
+        let raw = b"$$TITLE Th\xe9\xe2tre \x80\n";
+        let decoded = decode_ascii_bytes(raw);
+        assert_eq!(decoded, "$$TITLE Théâtre €\n");
+    }
+}
