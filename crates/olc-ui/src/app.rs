@@ -106,12 +106,7 @@ impl OlcApp {
         match job.rx.try_recv() {
             Ok(Ok((show, ftype))) => {
                 if job.for_import {
-                    self.pending_import = Some(PendingImport {
-                        source_path: job.path.clone(),
-                        file_type: ftype,
-                        show,
-                        selection: Default::default(),
-                    });
+                    self.pending_import = Some(PendingImport::new(job.path.clone(), ftype, show));
                     self.command_bar.status =
                         CommandStatus::Info(format!("Ready to import {}", job.path.display()));
                 } else {
@@ -716,7 +711,30 @@ impl OlcApp {
         let mut confirm = false;
         let mut cancel = false;
 
-        egui::Window::new("Import Options")
+        let title = match staged.file_type {
+            FileType::Mvr => "MVR Scene Import",
+            FileType::Ascii => "USITT ASCII Import",
+            FileType::EosEsf3d => "ETC Eos Show Import",
+            FileType::Olc => "OLC Show Import",
+            FileType::Unknown => "Import Options",
+        };
+        let cue_count: usize = staged.show.sequences.values().map(|s| s.steps.len()).sum();
+        let curve_count = staged
+            .show
+            .curves
+            .iter()
+            .filter(|(_, c)| c.editable && c.id != 0)
+            .count();
+        let fader_count: usize = staged
+            .show
+            .faders
+            .pages
+            .values()
+            .map(std::collections::BTreeMap::len)
+            .sum::<usize>()
+            + staged.show.faders.fixed_faders.len();
+
+        egui::Window::new(title)
             .open(&mut keep_open)
             .collapsible(false)
             .resizable(false)
@@ -724,25 +742,110 @@ impl OlcApp {
                 ui.label(
                     RichText::new(format!("File: {}", staged.source_path.display())).monospace(),
                 );
-                ui.label(
-                    RichText::new(format!(
-                        "Format: {:?}  |  {} fixture(s), {} sequence(s), {} group(s)",
-                        staged.file_type,
-                        staged.show.patch.len(),
-                        staged.show.sequences.len(),
-                        staged.show.groups.len()
-                    ))
-                    .small()
-                    .color(DARK.text_secondary),
+                ui.separator();
+
+                ui.checkbox(
+                    &mut staged.selection.replace_existing,
+                    "Replace existing categories (instead of merge)",
                 );
                 ui.separator();
 
-                ui.checkbox(&mut staged.selection.patch, "Patch / Fixtures");
-                ui.checkbox(&mut staged.selection.sequences, "Cues & Sequences");
-                ui.checkbox(&mut staged.selection.groups, "Groups");
-                ui.checkbox(&mut staged.selection.palettes, "Palettes & Presets");
-                ui.checkbox(&mut staged.selection.curves, "Custom Curves");
-                ui.checkbox(&mut staged.selection.effects, "Effects");
+                if !staged.show.patch.is_empty() {
+                    ui.checkbox(
+                        &mut staged.selection.patch,
+                        format!("Patch / Fixtures ({})", staged.show.patch.len()),
+                    );
+                }
+                if staged.file_type != FileType::Mvr && cue_count > 0 {
+                    ui.checkbox(
+                        &mut staged.selection.sequences,
+                        format!(
+                            "Cues & Sequences ({} seq, {} cues)",
+                            staged.show.sequences.len(),
+                            cue_count
+                        ),
+                    );
+                }
+                if !staged.show.groups.is_empty() {
+                    ui.checkbox(
+                        &mut staged.selection.groups,
+                        format!("Groups ({})", staged.show.groups.len()),
+                    );
+                }
+                if !staged.show.palettes.is_empty() {
+                    ui.checkbox(
+                        &mut staged.selection.palettes,
+                        format!("Palettes & Presets ({})", staged.show.palettes.len()),
+                    );
+                }
+                if curve_count > 0 {
+                    ui.checkbox(
+                        &mut staged.selection.curves,
+                        format!("Custom Curves ({curve_count})"),
+                    );
+                }
+                if !staged.show.effects.is_empty() {
+                    ui.checkbox(
+                        &mut staged.selection.effects,
+                        format!("Effects ({})", staged.show.effects.len()),
+                    );
+                }
+                if fader_count > 0 {
+                    ui.checkbox(
+                        &mut staged.selection.faders,
+                        format!("Faders / Submasters ({fader_count})"),
+                    );
+                }
+                if !staged.show.independents.is_empty() {
+                    ui.checkbox(
+                        &mut staged.selection.independents,
+                        format!("Independents ({})", staged.show.independents.len()),
+                    );
+                }
+
+                let has_3d = !staged.show.scenery.is_empty()
+                    || !staged.show.trusses.is_empty()
+                    || !staged.show.focus_points.is_empty()
+                    || !staged.show.draperies.is_empty();
+                if staged.file_type == FileType::Mvr || has_3d {
+                    ui.separator();
+                    ui.label(RichText::new("3D Scene / MVR").strong().color(DARK.accent));
+                    if !staged.show.scenery.is_empty() || !staged.show.trusses.is_empty() {
+                        ui.checkbox(
+                            &mut staged.selection.scenery,
+                            format!(
+                                "3D Scenery & Trusses ({} meshes, {} trusses)",
+                                staged.show.scenery.len(),
+                                staged.show.trusses.len()
+                            ),
+                        );
+                    }
+                    if !staged.show.focus_points.is_empty() {
+                        ui.checkbox(
+                            &mut staged.selection.focus_points,
+                            format!("Focus Points ({})", staged.show.focus_points.len()),
+                        );
+                    }
+                    if !staged.show.draperies.is_empty() {
+                        ui.checkbox(
+                            &mut staged.selection.draperies,
+                            format!("Detected Drapery ({})", staged.show.draperies.len()),
+                        );
+                    }
+                    ui.checkbox(&mut staged.selection.recenter_xy, "Recenter XY on stage");
+                }
+
+                if staged.file_type == FileType::Ascii && staged.detected_chasers > 0 {
+                    ui.separator();
+                    ui.label(RichText::new("ASCII Chasers").strong().color(DARK.accent));
+                    ui.checkbox(
+                        &mut staged.selection.convert_chasers,
+                        format!(
+                            "Convert detected chaser sequences to Effects ({})",
+                            staged.detected_chasers
+                        ),
+                    );
+                }
 
                 ui.separator();
                 ui.horizontal(|ui| {

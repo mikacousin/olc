@@ -1,13 +1,14 @@
 //! Show file loading, saving, exporting, and selective category merging for `olc-ui`.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use olc_files::{
-    FileType, OlcDocument, decode_ascii_bytes, detect_from_bytes, detect_from_path,
-    import_mvr_into_show, parse_ascii, parse_esf3d_bytes, parse_mvr_bytes, read_olc_bytes,
-    write_ascii, write_olc_file,
+    FileType, OlcDocument, convert_chasers_to_effects, decode_ascii_bytes, detect_ascii_chasers,
+    detect_from_bytes, detect_from_path, import_mvr_into_show, parse_ascii, parse_esf3d_bytes,
+    parse_mvr_bytes, read_olc_bytes, write_ascii, write_olc_file,
 };
-use olc_show::{Lightshow, PaletteCategory, Sequence};
+use olc_show::{Lightshow, PaletteCategory, PatchManager, Sequence};
 
 /// Category checkboxes for selective show import (matching legacy `import_dialog.py`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +19,14 @@ pub struct ImportSelection {
     pub palettes: bool,
     pub curves: bool,
     pub effects: bool,
+    pub faders: bool,
+    pub independents: bool,
+    pub scenery: bool,
+    pub focus_points: bool,
+    pub draperies: bool,
+    pub recenter_xy: bool,
+    pub convert_chasers: bool,
+    pub replace_existing: bool,
 }
 
 impl Default for ImportSelection {
@@ -29,6 +38,38 @@ impl Default for ImportSelection {
             palettes: true,
             curves: true,
             effects: true,
+            faders: true,
+            independents: true,
+            scenery: true,
+            focus_points: true,
+            draperies: true,
+            recenter_xy: false,
+            convert_chasers: false,
+            replace_existing: false,
+        }
+    }
+}
+
+impl ImportSelection {
+    /// Build format- and content-aware import defaults (e.g. MVR has no cues/sequences).
+    pub fn for_show(file_type: FileType, show: &Lightshow) -> Self {
+        let has_cues =
+            file_type != FileType::Mvr && show.sequences.values().any(|s| !s.steps.is_empty());
+        Self {
+            patch: !show.patch.is_empty(),
+            sequences: has_cues,
+            groups: !show.groups.is_empty(),
+            palettes: !show.palettes.is_empty(),
+            curves: show.curves.iter().any(|(_, c)| c.editable && c.id != 0),
+            effects: !show.effects.is_empty(),
+            faders: !show.faders.pages.is_empty() || !show.faders.fixed_faders.is_empty(),
+            independents: !show.independents.is_empty(),
+            scenery: !show.scenery.is_empty() || !show.trusses.is_empty(),
+            focus_points: !show.focus_points.is_empty(),
+            draperies: !show.draperies.is_empty(),
+            recenter_xy: false,
+            convert_chasers: false,
+            replace_existing: false,
         }
     }
 }
@@ -40,6 +81,26 @@ pub struct PendingImport {
     pub file_type: FileType,
     pub show: Lightshow,
     pub selection: ImportSelection,
+    pub detected_chasers: usize,
+}
+
+impl PendingImport {
+    /// Construct a [`PendingImport`] with format-specific defaults and chaser count.
+    pub fn new(source_path: PathBuf, file_type: FileType, show: Lightshow) -> Self {
+        let selection = ImportSelection::for_show(file_type, &show);
+        let detected_chasers = if file_type == FileType::Ascii {
+            detect_ascii_chasers(&show, &BTreeSet::new()).len()
+        } else {
+            0
+        };
+        Self {
+            source_path,
+            file_type,
+            show,
+            selection,
+            detected_chasers,
+        }
+    }
 }
 
 /// Load a [`Lightshow`] from `.olc`, `.mvr`, `.asc`/`.txt`, or `.esf3d`/`.esf2`.
@@ -97,6 +158,9 @@ pub fn merge_show_selective(
     let mut parts = Vec::new();
 
     if sel.patch {
+        if sel.replace_existing {
+            target.patch = PatchManager::new();
+        }
         let mut added = 0usize;
         for (_, dev) in source.patch.iter() {
             if target.patch.add_device(dev.clone()).is_ok() {
@@ -109,6 +173,9 @@ pub fn merge_show_selective(
     }
 
     if sel.sequences {
+        if sel.replace_existing {
+            target.sequences.clear();
+        }
         let mut cues = 0usize;
         for (&seq_id, src_seq) in &source.sequences {
             let dst_seq = target
@@ -123,9 +190,18 @@ pub fn merge_show_selective(
         if cues > 0 {
             parts.push(format!("{cues} cue(s)"));
         }
+        if sel.convert_chasers {
+            let converted = convert_chasers_to_effects(target, &BTreeSet::new());
+            if !converted.is_empty() {
+                parts.push(format!("{} chaser(s) -> effect", converted.len()));
+            }
+        }
     }
 
     if sel.groups {
+        if sel.replace_existing {
+            target.groups = olc_show::GroupManager::new();
+        }
         let mut count = 0usize;
         for (_, grp) in source.groups.iter() {
             target.groups.insert(grp.clone());
@@ -137,6 +213,9 @@ pub fn merge_show_selective(
     }
 
     if sel.palettes {
+        if sel.replace_existing {
+            target.palettes = olc_show::PaletteManager::new();
+        }
         let mut count = 0usize;
         for cat in [
             PaletteCategory::Intensity,
@@ -158,7 +237,7 @@ pub fn merge_show_selective(
     if sel.curves {
         let mut count = 0usize;
         for (_, curve) in source.curves.iter() {
-            if curve.editable {
+            if curve.editable && curve.id != 0 {
                 target.curves.insert(curve.clone());
                 count += 1;
             }
@@ -169,6 +248,9 @@ pub fn merge_show_selective(
     }
 
     if sel.effects {
+        if sel.replace_existing {
+            target.effects = olc_show::EffectManager::new();
+        }
         let mut count = 0usize;
         for (_, fx) in source.effects.iter() {
             target.effects.insert(fx.clone());
@@ -179,10 +261,139 @@ pub fn merge_show_selective(
         }
     }
 
+    if sel.faders {
+        if sel.replace_existing {
+            target.faders = olc_show::FaderBank::default();
+        }
+        let mut count = 0usize;
+        for (&page, slots) in &source.faders.pages {
+            for fader in slots.values() {
+                target.faders.set_fader(page, fader.clone());
+                count += 1;
+            }
+        }
+        for (&slot, fader) in &source.faders.fixed_faders {
+            target.faders.fix_fader(slot, fader.clone());
+            count += 1;
+        }
+        if count > 0 {
+            parts.push(format!("{count} fader(s)"));
+        }
+    }
+
+    if sel.independents {
+        if sel.replace_existing {
+            target.independents = olc_show::IndependentManager::new();
+        }
+        let mut count = 0usize;
+        for (_, inde) in source.independents.iter() {
+            target.independents.insert(inde.clone());
+            count += 1;
+        }
+        if count > 0 {
+            parts.push(format!("{count} independent(s)"));
+        }
+    }
+
+    if sel.scenery {
+        if sel.replace_existing {
+            target.scenery.clear();
+            target.trusses.clear();
+        }
+        if !source.scenery.is_empty() {
+            target.scenery.extend(source.scenery.iter().cloned());
+            parts.push(format!("{} mesh(es)", source.scenery.len()));
+        }
+        if !source.trusses.is_empty() {
+            target.trusses.extend(source.trusses.iter().cloned());
+            parts.push(format!("{} truss(es)", source.trusses.len()));
+        }
+    }
+
+    if sel.focus_points {
+        if sel.replace_existing {
+            target.focus_points.clear();
+        }
+        if !source.focus_points.is_empty() {
+            target
+                .focus_points
+                .extend(source.focus_points.iter().cloned());
+            parts.push(format!("{} focus point(s)", source.focus_points.len()));
+        }
+    }
+
+    if sel.draperies {
+        if sel.replace_existing {
+            target.draperies.clear();
+        }
+        if !source.draperies.is_empty() {
+            target.draperies.extend(source.draperies.iter().cloned());
+            parts.push(format!("{} drapery(ies)", source.draperies.len()));
+        }
+    }
+
+    if sel.recenter_xy {
+        recenter_show_xy(target);
+    }
+
     if parts.is_empty() {
         "Nothing imported".to_string()
     } else {
         format!("Imported {}", parts.join(", "))
+    }
+}
+
+fn recenter_show_xy(show: &mut Lightshow) {
+    let mut sum_x = 0.0_f64;
+    let mut sum_y = 0.0_f64;
+    let mut count = 0usize;
+    for (_, dev) in show.patch.iter() {
+        sum_x += f64::from(dev.position[0]);
+        sum_y += f64::from(dev.position[1]);
+        count += 1;
+    }
+    if count == 0 {
+        for m in &show.scenery {
+            for v in &m.vertices {
+                sum_x += f64::from(v[0]);
+                sum_y += f64::from(v[1]);
+                count += 1;
+            }
+        }
+    }
+    if count == 0 {
+        return;
+    }
+    let cx = (sum_x / count as f64) as f32;
+    let cy = (sum_y / count as f64) as f32;
+    let dev_ids: Vec<u32> = show.patch.iter().map(|(&id, _)| id).collect();
+    for id in dev_ids {
+        if let Some(dev) = show.patch.get_mut(id) {
+            dev.position[0] -= cx;
+            dev.position[1] -= cy;
+            if let Some(fp) = &mut dev.focus_point {
+                fp[0] -= cx;
+                fp[1] -= cy;
+            }
+        }
+    }
+    for m in &mut show.scenery {
+        for v in &mut m.vertices {
+            v[0] -= cx;
+            v[1] -= cy;
+        }
+    }
+    for tr in &mut show.trusses {
+        tr.position[0] -= cx;
+        tr.position[1] -= cy;
+    }
+    for fp in &mut show.focus_points {
+        fp.position[0] -= cx;
+        fp.position[1] -= cy;
+    }
+    for dr in &mut show.draperies {
+        dr.position[0] -= cx;
+        dr.position[1] -= cy;
     }
 }
 
@@ -247,10 +458,22 @@ mod tests {
                 palettes: false,
                 curves: false,
                 effects: false,
+                faders: false,
+                independents: false,
+                scenery: false,
+                focus_points: false,
+                draperies: false,
+                recenter_xy: false,
+                convert_chasers: false,
+                replace_existing: false,
             },
         );
         assert!(summary.contains("1 cue(s)"));
         assert!(dst.groups.is_empty());
+
+        let mvr_sel = ImportSelection::for_show(FileType::Mvr, &src);
+        assert!(!mvr_sel.sequences);
+        assert!(mvr_sel.groups);
 
         let _ = std::fs::remove_file(&olc_path);
         let _ = std::fs::remove_file(&asc_path);
