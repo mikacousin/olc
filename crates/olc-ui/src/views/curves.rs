@@ -76,6 +76,23 @@ pub fn remove_control_point(curve: &mut Curve, idx: usize) -> bool {
     true
 }
 
+/// Move `points[idx]` to `next` (clamped to `[0, 1]`), preserve X-sorted order, and return its new index.
+pub fn move_control_point(points: &mut [(f32, f32)], mut idx: usize, next: (f32, f32)) -> usize {
+    if idx >= points.len() {
+        return idx;
+    }
+    points[idx] = (next.0.clamp(0.0, 1.0), next.1.clamp(0.0, 1.0));
+    while idx > 0 && points[idx].0 < points[idx - 1].0 {
+        points.swap(idx, idx - 1);
+        idx -= 1;
+    }
+    while idx + 1 < points.len() && points[idx].0 > points[idx + 1].0 {
+        points.swap(idx, idx + 1);
+        idx += 1;
+    }
+    idx
+}
+
 /// Suggest the next unused curve ID.
 pub fn next_curve_id(curves: &CurveManager) -> u16 {
     curves.iter().map(|(&id, _)| id).max().map_or(1, |m| m + 1)
@@ -286,37 +303,38 @@ fn draw_curve_canvas(
         if let Some(points) = curve_points_mut(&mut curve.kind) {
             if resp.secondary_clicked()
                 && let Some(pos) = resp.interact_pointer_pos()
-            {
-                if let Some((idx, _)) = points.iter().enumerate().min_by(|(_, a), (_, b)| {
+                && let Some((idx, _)) = points.iter().enumerate().min_by(|(_, a), (_, b)| {
                     let da = curve_to_screen(**a, plot_rect).distance(pos);
                     let db = curve_to_screen(**b, plot_rect).distance(pos);
                     da.total_cmp(&db)
-                }) && curve_to_screen(points[idx], plot_rect).distance(pos) < 12.0
-                {
-                    remove_control_point(curve, idx);
-                }
-            } else if resp.drag_started()
+                })
+                && curve_to_screen(points[idx], plot_rect).distance(pos) < 12.0
+                && points.len() > 2
+            {
+                points.remove(idx);
+            }
+            if resp.drag_started()
                 && let Some(pos) = resp.interact_pointer_pos()
             {
                 state.dragged_point_idx = points
                     .iter()
                     .enumerate()
-                    .filter(|(_, pt)| curve_to_screen(**pt, plot_rect).distance(pos) < 14.0)
+                    .filter(|(_, pt)| curve_to_screen(**pt, plot_rect).distance(pos) < 16.0)
                     .min_by(|(_, a), (_, b)| {
                         curve_to_screen(**a, plot_rect)
                             .distance(pos)
                             .total_cmp(&curve_to_screen(**b, plot_rect).distance(pos))
                     })
                     .map(|(i, _)| i);
-            } else if resp.dragged()
+            }
+            if resp.dragged()
                 && let Some(idx) = state.dragged_point_idx
                 && let Some(pos) = resp.interact_pointer_pos()
-                && let Some(pt) = points.get_mut(idx)
             {
-                *pt = screen_to_curve(pos, plot_rect);
-                points.sort_by(|a, b| a.0.total_cmp(&b.0));
-                state.dragged_point_idx = None;
-            } else if resp.drag_stopped() {
+                let next = screen_to_curve(pos, plot_rect);
+                state.dragged_point_idx = Some(move_control_point(points, idx, next));
+            }
+            if resp.drag_stopped() || !resp.dragged() {
                 state.dragged_point_idx = None;
             }
         }
@@ -406,11 +424,21 @@ fn draw_curve_canvas(
         | CurveKind::Stepped { points } => Some(points.as_slice()),
         _ => None,
     } {
-        for &pt in points {
+        for (idx, &pt) in points.iter().enumerate() {
             let sp = curve_to_screen(pt, plot_rect);
-            painter.circle_filled(sp, 6.0, DARK.bg_window);
-            painter.circle_stroke(sp, 6.0, Stroke::new(2.0, DARK.selected));
-            painter.circle_filled(sp, 2.5, DARK.selected);
+            let is_dragged = state.dragged_point_idx == Some(idx);
+            let ring_color = if is_dragged {
+                DARK.accent
+            } else {
+                DARK.selected
+            };
+            painter.circle_filled(sp, if is_dragged { 7.5 } else { 6.0 }, DARK.bg_window);
+            painter.circle_stroke(
+                sp,
+                if is_dragged { 7.5 } else { 6.0 },
+                Stroke::new(2.0, ring_color),
+            );
+            painter.circle_filled(sp, 2.5, ring_color);
         }
     }
 
@@ -489,5 +517,10 @@ mod tests {
         assert!(!remove_control_point(&mut custom, 0));
         assert!(add_control_point(&mut custom, (0.4, 0.8)));
         assert!(remove_control_point(&mut custom, 1));
+
+        let mut pts = vec![(0.0, 0.0), (0.3, 0.4), (0.7, 0.8), (1.0, 1.0)];
+        let new_idx = move_control_point(&mut pts, 1, (0.85, 0.2));
+        assert_eq!(new_idx, 2);
+        assert_eq!(pts[2], (0.85, 0.2));
     }
 }
