@@ -67,19 +67,31 @@ enum EffectSectionTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectTemplate {
     DimmerSine,
+    ChaseCanCan,
+    CandleFlicker,
     CirclePanTilt,
     Figure8PanTilt,
+    TiltWave,
+    FlyInOut,
+    TwoColorChase,
     ColorRainbow,
+    ZoomPulse,
     StrobePulse,
     FourStepChase,
 }
 
 impl EffectTemplate {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 12] = [
         Self::DimmerSine,
+        Self::ChaseCanCan,
+        Self::CandleFlicker,
         Self::CirclePanTilt,
         Self::Figure8PanTilt,
+        Self::TiltWave,
+        Self::FlyInOut,
+        Self::TwoColorChase,
         Self::ColorRainbow,
+        Self::ZoomPulse,
         Self::StrobePulse,
         Self::FourStepChase,
     ];
@@ -87,9 +99,15 @@ impl EffectTemplate {
     pub fn label(self) -> &'static str {
         match self {
             Self::DimmerSine => "Dimmer Sine",
+            Self::ChaseCanCan => "Chase Can-Can",
+            Self::CandleFlicker => "Candle Flicker",
             Self::CirclePanTilt => "Circle (Pan/Tilt)",
             Self::Figure8PanTilt => "Figure-8 (Pan/Tilt)",
+            Self::TiltWave => "Tilt Wave",
+            Self::FlyInOut => "Fly-In / Fly-Out",
+            Self::TwoColorChase => "Two-Color Chase",
             Self::ColorRainbow => "Color Rainbow (RGB)",
+            Self::ZoomPulse => "Zoom Pulse",
             Self::StrobePulse => "Strobe Pulse",
             Self::FourStepChase => "4-Step Chase",
         }
@@ -252,6 +270,170 @@ pub fn effect_from_template(number: u32, template: EffectTemplate) -> EffectDefi
             fx.label = "Dimmer Sine".into();
             fx
         }
+        EffectTemplate::ChaseCanCan => EffectDefinition {
+            number,
+            label: "Chase Can-Can".into(),
+            layers: vec![make_layer(
+                "intensity",
+                WaveformType::Pulse,
+                EffectMode::Relative,
+                1.0,
+                0.0,
+                1.0,
+                0.25,
+            )],
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 2.0,
+            bpm: None,
+            direction: DistributeDirection::Forward,
+            groups: 4,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: EffectEnvelopeMode::Immediate,
+        },
+        EffectTemplate::CandleFlicker => {
+            let mut layer = make_layer(
+                "intensity",
+                WaveformType::Random,
+                EffectMode::Relative,
+                0.35,
+                0.0,
+                1.0,
+                0.5,
+            );
+            layer.softness = 0.3;
+            EffectDefinition {
+                number,
+                label: "Candle Flicker".into(),
+                layers: vec![layer],
+                steps: Vec::new(),
+                single_shot: false,
+                background_level: None,
+                cycle_time: 0.6,
+                bpm: None,
+                direction: DistributeDirection::Forward,
+                groups: 1,
+                blocks: 1,
+                wings: 1,
+                envelope_mode: EffectEnvelopeMode::Immediate,
+            }
+        }
+        EffectTemplate::TiltWave => EffectDefinition {
+            number,
+            label: "Tilt Wave".into(),
+            layers: vec![make_layer(
+                "tilt",
+                WaveformType::Sine,
+                EffectMode::Relative,
+                0.5,
+                0.0,
+                1.0,
+                0.5,
+            )],
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 3.0,
+            bpm: None,
+            direction: DistributeDirection::Forward,
+            groups: 1,
+            blocks: 1,
+            wings: 2,
+            envelope_mode: EffectEnvelopeMode::Immediate,
+        },
+        EffectTemplate::FlyInOut => EffectDefinition {
+            number,
+            label: "Fly-In / Fly-Out".into(),
+            layers: vec![
+                make_layer(
+                    "tilt",
+                    WaveformType::SawUp,
+                    EffectMode::Relative,
+                    0.5,
+                    0.0,
+                    1.0,
+                    0.5,
+                ),
+                make_layer(
+                    "intensity",
+                    WaveformType::Pulse,
+                    EffectMode::Absolute,
+                    1.0,
+                    0.0,
+                    1.0,
+                    0.5,
+                ),
+            ],
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 3.0,
+            bpm: None,
+            direction: DistributeDirection::Forward,
+            groups: 1,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: EffectEnvelopeMode::Immediate,
+        },
+        EffectTemplate::TwoColorChase => EffectDefinition {
+            number,
+            label: "Two-Color Chase".into(),
+            layers: vec![
+                make_layer(
+                    "red",
+                    WaveformType::Square,
+                    EffectMode::Absolute,
+                    1.0,
+                    0.0,
+                    1.0,
+                    0.5,
+                ),
+                make_layer(
+                    "blue",
+                    WaveformType::Square,
+                    EffectMode::Absolute,
+                    1.0,
+                    180.0,
+                    1.0,
+                    0.5,
+                ),
+            ],
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 2.0,
+            bpm: None,
+            direction: DistributeDirection::Forward,
+            groups: 2,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: EffectEnvelopeMode::Immediate,
+        },
+        EffectTemplate::ZoomPulse => EffectDefinition {
+            number,
+            label: "Zoom Pulse".into(),
+            layers: vec![make_layer(
+                "zoom",
+                WaveformType::Sine,
+                EffectMode::Relative,
+                0.5,
+                0.0,
+                1.0,
+                0.5,
+            )],
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 3.0,
+            bpm: None,
+            direction: DistributeDirection::Forward,
+            groups: 1,
+            blocks: 1,
+            wings: 2,
+            envelope_mode: EffectEnvelopeMode::Immediate,
+        },
         EffectTemplate::CirclePanTilt => EffectDefinition {
             number,
             label: "Circle".into(),
@@ -1089,6 +1271,9 @@ fn show_layers_table(ui: &mut egui::Ui, fx: &mut EffectDefinition, sel_id: u32) 
                                     WaveformType::SawUp,
                                     WaveformType::SawDown,
                                     WaveformType::Pulse,
+                                    WaveformType::Rainbow,
+                                    WaveformType::Random,
+                                    WaveformType::Curve,
                                 ] {
                                     ui.selectable_value(&mut layer.waveform, wf, format!("{wf:?}"));
                                 }
@@ -1543,6 +1728,7 @@ mod tests {
 
     #[test]
     fn creates_all_builtin_effect_templates() {
+        assert_eq!(EffectTemplate::ALL.len(), 12);
         for (i, tpl) in EffectTemplate::ALL.into_iter().enumerate() {
             let fx = effect_from_template((i + 1) as u32, tpl);
             assert!(!fx.label.is_empty());
@@ -1552,8 +1738,29 @@ mod tests {
                     assert_eq!(fx.layers[0].parameter, "pan");
                     assert_eq!(fx.layers[1].parameter, "tilt");
                 }
+                EffectTemplate::FlyInOut => {
+                    assert_eq!(fx.layers.len(), 2);
+                    assert_eq!(fx.layers[0].parameter, "tilt");
+                    assert_eq!(fx.layers[1].parameter, "intensity");
+                }
+                EffectTemplate::TwoColorChase => {
+                    assert_eq!(fx.layers.len(), 2);
+                    assert_eq!(fx.groups, 2);
+                }
                 EffectTemplate::ColorRainbow => assert_eq!(fx.layers.len(), 3),
                 EffectTemplate::FourStepChase => assert_eq!(fx.steps.len(), 4),
+                EffectTemplate::CandleFlicker => {
+                    assert_eq!(fx.layers.len(), 1);
+                    assert_eq!(fx.layers[0].waveform, WaveformType::Random);
+                }
+                EffectTemplate::ChaseCanCan => {
+                    assert_eq!(fx.layers.len(), 1);
+                    assert_eq!(fx.groups, 4);
+                }
+                EffectTemplate::TiltWave | EffectTemplate::ZoomPulse => {
+                    assert_eq!(fx.layers.len(), 1);
+                    assert_eq!(fx.wings, 2);
+                }
                 EffectTemplate::DimmerSine | EffectTemplate::StrobePulse => {
                     assert_eq!(fx.layers.len(), 1);
                 }
