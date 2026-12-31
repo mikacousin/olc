@@ -1,5 +1,5 @@
-//! Animated vector Effects editor with live oscilloscope waveform and multi-channel
-//! phase distribution meters (`Groups`, `Blocks`, `Wings`, `Direction`).
+//! Animated vector Effects editor with multi-layer 1D oscilloscope, 2D Pan/Tilt XY
+//! visualizer, multi-channel phase distribution meters, templates, and Step FX editor.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -13,6 +13,89 @@ use olc_show::{
 
 use crate::theme::DARK;
 
+const EFFECT_PARAMETERS: [&str; 12] = [
+    "intensity",
+    "pan",
+    "tilt",
+    "red",
+    "green",
+    "blue",
+    "white",
+    "amber",
+    "zoom",
+    "focus",
+    "strobe",
+    "color_temp",
+];
+
+const LAYER_COLORS: [Color32; 6] = [
+    Color32::from_rgb(56, 174, 204),
+    Color32::from_rgb(235, 168, 52),
+    Color32::from_rgb(92, 204, 128),
+    Color32::from_rgb(224, 96, 112),
+    Color32::from_rgb(174, 132, 232),
+    Color32::from_rgb(232, 212, 88),
+];
+
+/// Visualizer display mode in the Effects editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PreviewMode {
+    #[default]
+    Auto,
+    Waveform1D,
+    PanTilt2D,
+}
+
+impl PreviewMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (1D / 2D)",
+            Self::Waveform1D => "1D Waveform",
+            Self::PanTilt2D => "2D Pan/Tilt XY",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum EffectSectionTab {
+    #[default]
+    Layers,
+    Steps,
+}
+
+/// Built-in effect presets matching the legacy template library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectTemplate {
+    DimmerSine,
+    CirclePanTilt,
+    Figure8PanTilt,
+    ColorRainbow,
+    StrobePulse,
+    FourStepChase,
+}
+
+impl EffectTemplate {
+    pub const ALL: [Self; 6] = [
+        Self::DimmerSine,
+        Self::CirclePanTilt,
+        Self::Figure8PanTilt,
+        Self::ColorRainbow,
+        Self::StrobePulse,
+        Self::FourStepChase,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DimmerSine => "Dimmer Sine",
+            Self::CirclePanTilt => "Circle (Pan/Tilt)",
+            Self::Figure8PanTilt => "Figure-8 (Pan/Tilt)",
+            Self::ColorRainbow => "Color Rainbow (RGB)",
+            Self::StrobePulse => "Strobe Pulse",
+            Self::FourStepChase => "4-Step Chase",
+        }
+    }
+}
+
 /// Transient state for the animated Effects editor.
 #[derive(Debug, Clone)]
 pub struct EffectsEditorState {
@@ -20,6 +103,11 @@ pub struct EffectsEditorState {
     pub preview_running: bool,
     pub preview_phase: f32,
     pub preview_channels: usize,
+    pub preview_mode: PreviewMode,
+    pub selected_template: EffectTemplate,
+    pub selected_step_idx: Option<usize>,
+    section_tab: EffectSectionTab,
+    last_fx_id: Option<u32>,
     pub tap_tracker: BpmTapTracker,
     pub started_at: Instant,
     pub step_channel_bufs: BTreeMap<usize, String>,
@@ -32,6 +120,11 @@ impl Default for EffectsEditorState {
             preview_running: true,
             preview_phase: 0.0,
             preview_channels: 12,
+            preview_mode: PreviewMode::Auto,
+            selected_template: EffectTemplate::DimmerSine,
+            selected_step_idx: None,
+            section_tab: EffectSectionTab::Layers,
+            last_fx_id: None,
             tap_tracker: BpmTapTracker::default(),
             started_at: Instant::now(),
             step_channel_bufs: BTreeMap::new(),
@@ -54,7 +147,8 @@ pub fn parse_step_channels(raw: &str) -> BTreeMap<u32, f32> {
     map
 }
 
-fn format_step_channels(channels: &BTreeMap<u32, f32>) -> String {
+/// Format normalized `channel -> level` into `"1:100, 2:50"`.
+pub fn format_step_channels(channels: &BTreeMap<u32, f32>) -> String {
     channels
         .iter()
         .map(|(&ch, &lvl)| format!("{ch}:{:.0}", lvl * 100.0))
@@ -62,23 +156,43 @@ fn format_step_channels(channels: &BTreeMap<u32, f32>) -> String {
         .join(", ")
 }
 
+fn make_layer(
+    parameter: &str,
+    waveform: WaveformType,
+    mode: EffectMode,
+    size: f32,
+    phase_offset_deg: f32,
+    freq_mult: f32,
+    duty_cycle: f32,
+) -> EffectLayer {
+    EffectLayer {
+        parameter: parameter.into(),
+        waveform,
+        mode,
+        size,
+        phase_offset_deg,
+        freq_mult,
+        duty_cycle,
+        softness: 0.0,
+        low_value: None,
+        high_value: None,
+    }
+}
+
 /// Create a default Sine intensity [`EffectDefinition`].
 pub fn default_effect(number: u32) -> EffectDefinition {
     EffectDefinition {
         number,
         label: format!("Effect {number}"),
-        layers: vec![EffectLayer {
-            parameter: "intensity".into(),
-            waveform: WaveformType::Sine,
-            mode: EffectMode::Relative,
-            size: 1.0,
-            phase_offset_deg: 0.0,
-            freq_mult: 1.0,
-            duty_cycle: 0.5,
-            softness: 0.0,
-            low_value: None,
-            high_value: None,
-        }],
+        layers: vec![make_layer(
+            "intensity",
+            WaveformType::Sine,
+            EffectMode::Relative,
+            1.0,
+            0.0,
+            1.0,
+            0.5,
+        )],
         steps: Vec::new(),
         single_shot: false,
         background_level: None,
@@ -92,6 +206,250 @@ pub fn default_effect(number: u32) -> EffectDefinition {
     }
 }
 
+/// Create a default 2-step chaser [`EffectDefinition`].
+pub fn default_step_effect(number: u32) -> EffectDefinition {
+    let mut ch1 = BTreeMap::new();
+    ch1.insert(1, 1.0);
+    let mut ch2 = BTreeMap::new();
+    ch2.insert(2, 1.0);
+    EffectDefinition {
+        number,
+        label: format!("Chase {number}"),
+        layers: Vec::new(),
+        steps: vec![
+            EffectStep {
+                channels: ch1,
+                in_time: 0.05,
+                dwell_time: 0.45,
+                out_time: 0.05,
+                label: "Step 1".into(),
+            },
+            EffectStep {
+                channels: ch2,
+                in_time: 0.05,
+                dwell_time: 0.45,
+                out_time: 0.05,
+                label: "Step 2".into(),
+            },
+        ],
+        single_shot: false,
+        background_level: None,
+        cycle_time: 2.0,
+        bpm: None,
+        direction: DistributeDirection::Forward,
+        groups: 1,
+        blocks: 1,
+        wings: 1,
+        envelope_mode: EffectEnvelopeMode::Immediate,
+    }
+}
+
+/// Instantiate an [`EffectDefinition`] from a built-in [`EffectTemplate`].
+pub fn effect_from_template(number: u32, template: EffectTemplate) -> EffectDefinition {
+    match template {
+        EffectTemplate::DimmerSine => {
+            let mut fx = default_effect(number);
+            fx.label = "Dimmer Sine".into();
+            fx
+        }
+        EffectTemplate::CirclePanTilt => EffectDefinition {
+            number,
+            label: "Circle".into(),
+            layers: vec![
+                make_layer(
+                    "pan",
+                    WaveformType::Sine,
+                    EffectMode::Relative,
+                    0.5,
+                    0.0,
+                    1.0,
+                    0.5,
+                ),
+                make_layer(
+                    "tilt",
+                    WaveformType::Sine,
+                    EffectMode::Relative,
+                    0.5,
+                    90.0,
+                    1.0,
+                    0.5,
+                ),
+            ],
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 4.0,
+            bpm: None,
+            direction: DistributeDirection::Forward,
+            groups: 1,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: EffectEnvelopeMode::Immediate,
+        },
+        EffectTemplate::Figure8PanTilt => EffectDefinition {
+            number,
+            label: "Figure-8".into(),
+            layers: vec![
+                make_layer(
+                    "pan",
+                    WaveformType::Sine,
+                    EffectMode::Relative,
+                    0.6,
+                    0.0,
+                    1.0,
+                    0.5,
+                ),
+                make_layer(
+                    "tilt",
+                    WaveformType::Sine,
+                    EffectMode::Relative,
+                    0.4,
+                    0.0,
+                    2.0,
+                    0.5,
+                ),
+            ],
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 4.0,
+            bpm: None,
+            direction: DistributeDirection::Forward,
+            groups: 1,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: EffectEnvelopeMode::Immediate,
+        },
+        EffectTemplate::ColorRainbow => EffectDefinition {
+            number,
+            label: "Color Rainbow".into(),
+            layers: vec![
+                make_layer(
+                    "red",
+                    WaveformType::Sine,
+                    EffectMode::Absolute,
+                    1.0,
+                    0.0,
+                    1.0,
+                    0.5,
+                ),
+                make_layer(
+                    "green",
+                    WaveformType::Sine,
+                    EffectMode::Absolute,
+                    1.0,
+                    120.0,
+                    1.0,
+                    0.5,
+                ),
+                make_layer(
+                    "blue",
+                    WaveformType::Sine,
+                    EffectMode::Absolute,
+                    1.0,
+                    240.0,
+                    1.0,
+                    0.5,
+                ),
+            ],
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 6.0,
+            bpm: None,
+            direction: DistributeDirection::Forward,
+            groups: 1,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: EffectEnvelopeMode::Immediate,
+        },
+        EffectTemplate::StrobePulse => EffectDefinition {
+            number,
+            label: "Strobe Pulse".into(),
+            layers: vec![make_layer(
+                "intensity",
+                WaveformType::Pulse,
+                EffectMode::Absolute,
+                1.0,
+                0.0,
+                1.0,
+                0.15,
+            )],
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 0.5,
+            bpm: None,
+            direction: DistributeDirection::Forward,
+            groups: 1,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: EffectEnvelopeMode::Immediate,
+        },
+        EffectTemplate::FourStepChase => {
+            let steps = (1..=4u32)
+                .map(|ch| {
+                    let mut channels = BTreeMap::new();
+                    channels.insert(ch, 1.0);
+                    EffectStep {
+                        channels,
+                        in_time: 0.05,
+                        dwell_time: 0.4,
+                        out_time: 0.05,
+                        label: format!("Step {ch}"),
+                    }
+                })
+                .collect();
+            EffectDefinition {
+                number,
+                label: "4-Step Chase".into(),
+                layers: Vec::new(),
+                steps,
+                single_shot: false,
+                background_level: None,
+                cycle_time: 2.0,
+                bpm: None,
+                direction: DistributeDirection::Forward,
+                groups: 1,
+                blocks: 1,
+                wings: 1,
+                envelope_mode: EffectEnvelopeMode::Immediate,
+            }
+        }
+    }
+}
+
+/// Capture live arbitrated channel levels for a new or updated [`EffectStep`].
+pub fn capture_live_step_channels(core: &CoreApp) -> BTreeMap<u32, f32> {
+    let arb = core.arbitrate();
+    if core.selection.is_empty() {
+        arb.channels
+            .into_iter()
+            .filter(|&(_ch, lvl)| lvl > 0.001)
+            .collect()
+    } else {
+        core.selection
+            .as_slice()
+            .iter()
+            .map(|&ch| (ch, arb.channels.get(&ch).copied().unwrap_or(0.0)))
+            .collect()
+    }
+}
+
+enum PoolAction {
+    None,
+    Apply(u32),
+    Stop(u32),
+    StopAll,
+    Delete(u32),
+}
+
+enum StepLiveAction {
+    None,
+    AddFromLive,
+    CaptureToSelected(usize),
+}
+
 /// Render the animated Effects editor view.
 pub fn show_effects_editor(
     ui: &mut egui::Ui,
@@ -103,376 +461,880 @@ pub fn show_effects_editor(
         state.selected_effect_id = core.show.effects.iter().next().map(|(&id, _)| id);
     }
 
+    if state.last_fx_id != state.selected_effect_id {
+        state.last_fx_id = state.selected_effect_id;
+        state.step_channel_bufs.clear();
+        state.selected_step_idx = None;
+        if let Some(id) = state.selected_effect_id
+            && let Some(fx) = core.show.effects.get(id)
+        {
+            state.section_tab = if !fx.steps.is_empty() && fx.layers.is_empty() {
+                EffectSectionTab::Steps
+            } else {
+                EffectSectionTab::Layers
+            };
+        }
+    }
+
+    let avail = ui.available_size();
+    let left_w = (avail.x * 0.27).clamp(245.0, 320.0);
+    let pane_h = avail.y.max(260.0);
+    let mut pool_action = PoolAction::None;
+
     ui.horizontal_top(|ui| {
-        // Left sidebar: effect registry
-        ui.vertical(|ui| {
-            ui.set_width(165.0);
-            ui.horizontal(|ui| {
-                ui.strong("Effects");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("+ New").clicked() {
-                        let next_id = core
-                            .show
-                            .effects
-                            .iter()
-                            .map(|(&id, _)| id)
-                            .max()
-                            .map_or(1, |m| m + 1);
-                        core.show.effects.insert(default_effect(next_id));
-                        state.selected_effect_id = Some(next_id);
-                    }
-                });
-            });
-            ui.separator();
-
-            let entries: Vec<(u32, String)> = core
-                .show
-                .effects
-                .iter()
-                .map(|(&id, fx)| (id, fx.label.clone()))
-                .collect();
-
-            if entries.is_empty() {
-                ui.label(RichText::new("No effects yet.").color(DARK.text_muted));
-            }
-            for (id, label) in entries {
-                let active = state.selected_effect_id == Some(id);
-                let btn = egui::Button::new(RichText::new(format!("FX {id}: {label}")).color(
-                    if active {
-                        DARK.text_primary
-                    } else {
-                        DARK.text_secondary
-                    },
-                ))
-                .fill(if active {
-                    DARK.accent_fill
-                } else {
-                    DARK.bg_control
-                })
-                .min_size(Vec2::new(160.0, 24.0));
-                if ui.add(btn).clicked() {
-                    state.selected_effect_id = Some(id);
-                }
-            }
-        });
+        ui.allocate_ui_with_layout(
+            Vec2::new(left_w, pane_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                pool_action = show_left_pool_panel(ui, core, state, pane_h);
+            },
+        );
 
         ui.separator();
 
-        // Right area: animated oscilloscope + phase meters + parameter controls
         ui.vertical(|ui| {
-            let Some(sel_id) = state.selected_effect_id else {
-                if ui.button("Create First Effect (FX 1)").clicked() {
-                    core.show.effects.insert(default_effect(1));
-                    state.selected_effect_id = Some(1);
-                }
-                return;
-            };
+            ui.set_min_height(pane_h);
+            show_right_editor_panel(ui, core, state, dt, &mut pool_action);
+        });
+    });
 
-            let mut delete_fx = false;
-            let is_live = core.effects.is_running(sel_id);
-            let mut toggle_live: Option<bool> = None;
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(olc_i18n::tr("Tap BPM")).clicked() {
-                    let now = state.started_at.elapsed().as_secs_f64();
-                    if let Some(bpm) = state.tap_tracker.tap(now) {
-                        core.effects.bpm_override = Some(bpm);
-                    }
+    match pool_action {
+        PoolAction::None => {}
+        PoolAction::Apply(id) => {
+            let mut targets = core.selection.as_slice().to_vec();
+            if targets.is_empty() {
+                targets = core.available_channels();
+            }
+            core.start_effect(id, targets);
+        }
+        PoolAction::Stop(id) => {
+            core.stop_effect(id);
+        }
+        PoolAction::StopAll => {
+            core.stop_all_effects();
+        }
+        PoolAction::Delete(id) => {
+            core.stop_effect(id);
+            core.show.effects.remove(id);
+            state.selected_effect_id = core.show.effects.iter().next().map(|(&nid, _)| nid);
+        }
+    }
+}
+
+fn next_effect_id(core: &CoreApp) -> u32 {
+    core.show
+        .effects
+        .iter()
+        .map(|(&id, _)| id)
+        .max()
+        .map_or(1, |m| m + 1)
+}
+
+fn show_left_pool_panel(
+    ui: &mut egui::Ui,
+    core: &mut CoreApp,
+    state: &mut EffectsEditorState,
+    pane_h: f32,
+) -> PoolAction {
+    let mut action = PoolAction::None;
+
+    ui.horizontal(|ui| {
+        if ui.small_button("+ New").clicked() {
+            let id = next_effect_id(core);
+            core.show.effects.insert(default_effect(id));
+            state.selected_effect_id = Some(id);
+            state.section_tab = EffectSectionTab::Layers;
+        }
+        if ui.small_button("+ Step FX").clicked() {
+            let id = next_effect_id(core);
+            core.show.effects.insert(default_step_effect(id));
+            state.selected_effect_id = Some(id);
+            state.section_tab = EffectSectionTab::Steps;
+        }
+        if ui
+            .add_enabled(
+                state.selected_effect_id.is_some(),
+                egui::Button::new("Delete").small(),
+            )
+            .clicked()
+            && let Some(id) = state.selected_effect_id
+        {
+            action = PoolAction::Delete(id);
+        }
+    });
+
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("fx_template_combo")
+            .selected_text(state.selected_template.label())
+            .width((ui.available_width() - 48.0).max(120.0))
+            .show_ui(ui, |ui| {
+                for tpl in EffectTemplate::ALL {
+                    ui.selectable_value(&mut state.selected_template, tpl, tpl.label());
                 }
-                if let Some(bpm) = core.effects.bpm_override {
-                    ui.label(
-                        RichText::new(format!("Tap: {bpm:.1} BPM"))
-                            .monospace()
-                            .small()
-                            .color(DARK.accent),
-                    );
-                    if ui.small_button("×").clicked() {
-                        core.effects.bpm_override = None;
-                        state.tap_tracker.reset();
-                    }
-                }
-                ui.separator();
-                ui.label("Rate:");
-                ui.add(
-                    egui::DragValue::new(&mut core.effects.global_rate_master)
-                        .range(0.0..=4.0)
-                        .speed(0.05),
-                );
-                ui.label("Size:");
-                ui.add(
-                    egui::DragValue::new(&mut core.effects.global_size_master)
-                        .range(0.0..=2.0)
-                        .speed(0.05),
-                );
             });
-            if let Some(fx) = core.show.effects.get_mut(sel_id) {
-                if fx.layers.is_empty() {
-                    fx.layers.push(default_effect(sel_id).layers[0].clone());
-                }
+        if ui.small_button("+ Tpl").clicked() {
+            let id = next_effect_id(core);
+            let fx = effect_from_template(id, state.selected_template);
+            let is_step = !fx.steps.is_empty() && fx.layers.is_empty();
+            core.show.effects.insert(fx);
+            state.selected_effect_id = Some(id);
+            state.section_tab = if is_step {
+                EffectSectionTab::Steps
+            } else {
+                EffectSectionTab::Layers
+            };
+        }
+    });
 
-                if state.preview_running && fx.cycle_time > 0.05 {
-                    state.preview_phase =
-                        (state.preview_phase + dt / fx.cycle_time).rem_euclid(1.0);
-                }
+    ui.separator();
 
-                let layer = &fx.layers[0];
-                draw_oscilloscope(ui, layer, state.preview_phase);
-                ui.add_space(6.0);
+    let entries: Vec<(u32, String, String, bool)> = core
+        .show
+        .effects
+        .iter()
+        .map(|(&id, fx)| {
+            let rate = if let Some(bpm) = fx.bpm {
+                format!("{bpm:.0}B")
+            } else {
+                format!("{:.1}s", fx.cycle_time)
+            };
+            (id, fx.label.clone(), rate, core.effects.is_running(id))
+        })
+        .collect();
 
-                let meter_count = core
-                    .selection
-                    .len()
-                    .max(state.preview_channels)
-                    .clamp(4, 24);
-                draw_phase_meters(ui, fx, state.preview_phase, meter_count);
-                ui.add_space(8.0);
-
-                // Controls strip
-                ui.horizontal_wrapped(|ui| {
-                    let play_txt = if state.preview_running {
-                        "Pause Preview"
-                    } else {
-                        "Play Preview"
-                    };
-                    if ui.button(play_txt).clicked() {
-                        state.preview_running = !state.preview_running;
-                    }
-                    let live_btn = egui::Button::new(
-                        RichText::new(if is_live {
-                            "Stop Live FX"
-                        } else {
-                            "Run on Selection"
-                        })
-                        .color(if is_live {
-                            DARK.text_primary
-                        } else {
-                            DARK.success
-                        }),
-                    )
-                    .fill(if is_live {
-                        DARK.danger
-                    } else {
-                        DARK.bg_control
-                    });
-                    if ui.add(live_btn).clicked() {
-                        toggle_live = Some(!is_live);
-                    }
-                    if is_live {
+    let list_h = (pane_h - 104.0).max(100.0);
+    egui::ScrollArea::vertical()
+        .id_salt("effects_pool_scroll")
+        .max_height(list_h)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if entries.is_empty() {
+                ui.label(RichText::new("No effects yet.").color(DARK.text_muted));
+                return;
+            }
+            egui::Grid::new("effects_pool_grid")
+                .striped(true)
+                .spacing([6.0, 3.0])
+                .show(ui, |ui| {
+                    for hdr in ["#", "Label", "Rate", "Run"] {
                         ui.label(
-                            RichText::new("ACTIVE")
-                                .monospace()
+                            RichText::new(hdr)
                                 .small()
-                                .color(DARK.success),
+                                .strong()
+                                .color(DARK.text_secondary),
                         );
                     }
-                    ui.add(egui::TextEdit::singleline(&mut fx.label).desired_width(130.0));
-                    if ui.button("Delete FX").clicked() {
-                        delete_fx = true;
+                    ui.end_row();
+
+                    for (id, label, rate, running) in entries {
+                        let selected = state.selected_effect_id == Some(id);
+                        let r_id =
+                            ui.selectable_label(selected, RichText::new(format!("{id}")).strong());
+                        let r_lbl = ui.selectable_label(selected, label);
+                        ui.label(
+                            RichText::new(rate)
+                                .monospace()
+                                .small()
+                                .color(DARK.text_secondary),
+                        );
+                        if running {
+                            ui.label(RichText::new("RUN").monospace().small().color(DARK.success));
+                        } else {
+                            ui.label(RichText::new("—").small().color(DARK.text_muted));
+                        }
+                        ui.end_row();
+
+                        if r_id.clicked() || r_lbl.clicked() {
+                            state.selected_effect_id = Some(id);
+                        }
                     }
                 });
+        });
 
-                ui.horizontal_wrapped(|ui| {
-                    let layer = &mut fx.layers[0];
-                    egui::ComboBox::from_id_salt(("fx_waveform", sel_id))
-                        .selected_text(format!("{:?}", layer.waveform))
-                        .show_ui(ui, |ui| {
-                            for wf in [
-                                WaveformType::Sine,
-                                WaveformType::Cosine,
-                                WaveformType::Triangle,
-                                WaveformType::Square,
-                                WaveformType::SawUp,
-                                WaveformType::SawDown,
-                                WaveformType::Pulse,
-                            ] {
-                                ui.selectable_value(&mut layer.waveform, wf, format!("{wf:?}"));
-                            }
-                        });
+    ui.separator();
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(
+                state.selected_effect_id.is_some(),
+                egui::Button::new("Apply").small(),
+            )
+            .clicked()
+            && let Some(id) = state.selected_effect_id
+        {
+            action = PoolAction::Apply(id);
+        }
+        if ui
+            .add_enabled(
+                state
+                    .selected_effect_id
+                    .is_some_and(|id| core.effects.is_running(id)),
+                egui::Button::new("Stop").small(),
+            )
+            .clicked()
+            && let Some(id) = state.selected_effect_id
+        {
+            action = PoolAction::Stop(id);
+        }
+        if ui.small_button("All Off").clicked() {
+            action = PoolAction::StopAll;
+        }
+    });
 
-                    egui::ComboBox::from_id_salt(("fx_mode", sel_id))
-                        .selected_text(format!("{:?}", layer.mode))
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut layer.mode, EffectMode::Relative, "Relative");
-                            ui.selectable_value(&mut layer.mode, EffectMode::Absolute, "Absolute");
-                        });
+    action
+}
 
-                    ui.add(egui::Slider::new(&mut layer.size, 0.0..=1.0).text("Size"));
-                    ui.add(egui::Slider::new(&mut layer.duty_cycle, 0.05..=0.95).text("Duty"));
-                });
+fn show_right_editor_panel(
+    ui: &mut egui::Ui,
+    core: &mut CoreApp,
+    state: &mut EffectsEditorState,
+    dt: f32,
+    pool_action: &mut PoolAction,
+) {
+    let Some(sel_id) = state.selected_effect_id else {
+        if ui.button("Create First Effect (FX 1)").clicked() {
+            core.show.effects.insert(default_effect(1));
+            state.selected_effect_id = Some(1);
+        }
+        return;
+    };
 
-                ui.horizontal_wrapped(|ui| {
-                    ui.add(
-                        egui::Slider::new(&mut fx.cycle_time, 0.2..=20.0)
-                            .text("Cycle")
-                            .suffix("s"),
-                    );
-                    let bpm = 60.0 / fx.cycle_time.max(0.05);
-                    ui.label(
-                        RichText::new(format!("({bpm:.0} BPM)"))
-                            .monospace()
-                            .small()
-                            .color(DARK.text_secondary),
-                    );
+    let is_live = core.effects.is_running(sel_id);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(olc_i18n::tr("Tap BPM")).clicked() {
+            let now = state.started_at.elapsed().as_secs_f64();
+            if let Some(bpm) = state.tap_tracker.tap(now) {
+                core.effects.bpm_override = Some(bpm);
+            }
+        }
+        if let Some(bpm) = core.effects.bpm_override {
+            ui.label(
+                RichText::new(format!("Tap: {bpm:.1} BPM"))
+                    .monospace()
+                    .small()
+                    .color(DARK.accent),
+            );
+            if ui.small_button("×").clicked() {
+                core.effects.bpm_override = None;
+                state.tap_tracker.reset();
+            }
+        }
+        ui.separator();
+        ui.label("Rate:");
+        ui.add(
+            egui::DragValue::new(&mut core.effects.global_rate_master)
+                .range(0.0..=4.0)
+                .speed(0.05),
+        );
+        ui.label("Size:");
+        ui.add(
+            egui::DragValue::new(&mut core.effects.global_size_master)
+                .range(0.0..=2.0)
+                .speed(0.05),
+        );
+        ui.separator();
+        let play_txt = if state.preview_running {
+            "Pause Preview"
+        } else {
+            "Play Preview"
+        };
+        if ui.small_button(play_txt).clicked() {
+            state.preview_running = !state.preview_running;
+        }
+        let live_btn = egui::Button::new(
+            RichText::new(if is_live {
+                "Stop Live FX"
+            } else {
+                "Run on Selection"
+            })
+            .color(if is_live {
+                DARK.text_primary
+            } else {
+                DARK.success
+            }),
+        )
+        .fill(if is_live {
+            DARK.danger
+        } else {
+            DARK.bg_control
+        });
+        if ui.add(live_btn).clicked() {
+            *pool_action = if is_live {
+                PoolAction::Stop(sel_id)
+            } else {
+                PoolAction::Apply(sel_id)
+            };
+        }
+    });
 
-                    egui::ComboBox::from_id_salt(("fx_dir", sel_id))
-                        .selected_text(format!("{:?}", fx.direction))
-                        .show_ui(ui, |ui| {
-                            for dir in [
-                                DistributeDirection::Forward,
-                                DistributeDirection::Backward,
-                                DistributeDirection::Bounce,
-                                DistributeDirection::Random,
-                            ] {
-                                ui.selectable_value(&mut fx.direction, dir, format!("{dir:?}"));
-                            }
-                        });
+    ui.separator();
 
-                    ui.label("Groups:");
-                    ui.add(egui::DragValue::new(&mut fx.groups).range(1..=16));
-                    ui.label("Blocks:");
-                    ui.add(egui::DragValue::new(&mut fx.blocks).range(1..=16));
-                    ui.label("Wings:");
-                    ui.add(egui::DragValue::new(&mut fx.wings).range(1..=4));
-                    ui.checkbox(&mut fx.single_shot, olc_i18n::tr("Single Shot"));
-                    let mut has_bg = fx.background_level.is_some();
-                    if ui.checkbox(&mut has_bg, "BG").changed() {
-                        fx.background_level = if has_bg { Some(0.1) } else { None };
+    let live_step_channels = capture_live_step_channels(core);
+    let meter_count = core
+        .selection
+        .len()
+        .max(state.preview_channels)
+        .clamp(4, 24);
+
+    let Some(fx) = core.show.effects.get_mut(sel_id) else {
+        return;
+    };
+
+    if state.preview_running && fx.cycle_time > 0.05 {
+        state.preview_phase = (state.preview_phase + dt / fx.cycle_time).rem_euclid(1.0);
+    }
+
+    // Top split: Properties (left) | Visualizer (right)
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(335.0);
+            show_global_properties_grid(ui, fx, sel_id);
+        });
+        ui.separator();
+        ui.vertical(|ui| {
+            show_visualizer_panel(ui, fx, state, meter_count);
+        });
+    });
+
+    ui.separator();
+
+    // Bottom section: Layers / Steps tabs filling remaining height
+    ui.horizontal(|ui| {
+        ui.selectable_value(
+            &mut state.section_tab,
+            EffectSectionTab::Layers,
+            format!("Effect Layers ({})", fx.layers.len()),
+        );
+        ui.selectable_value(
+            &mut state.section_tab,
+            EffectSectionTab::Steps,
+            format!("Effect Steps ({})", fx.steps.len()),
+        );
+    });
+    ui.separator();
+
+    match state.section_tab {
+        EffectSectionTab::Layers => show_layers_table(ui, fx, sel_id),
+        EffectSectionTab::Steps => {
+            let live_action = show_steps_table(ui, fx, state);
+            match live_action {
+                StepLiveAction::None => {}
+                StepLiveAction::AddFromLive => {
+                    let next_num = fx.steps.len() + 1;
+                    fx.steps.push(EffectStep {
+                        channels: live_step_channels,
+                        in_time: 0.1,
+                        dwell_time: 0.5,
+                        out_time: 0.1,
+                        label: format!("Step {next_num}"),
+                    });
+                    state.selected_step_idx = Some(fx.steps.len() - 1);
+                    state.step_channel_bufs.clear();
+                }
+                StepLiveAction::CaptureToSelected(idx) => {
+                    if let Some(st) = fx.steps.get_mut(idx) {
+                        st.channels = live_step_channels;
+                        state.step_channel_bufs.clear();
                     }
-                    if let Some(bg) = &mut fx.background_level {
-                        let mut pct = *bg * 100.0;
+                }
+            }
+        }
+    }
+}
+
+fn show_global_properties_grid(ui: &mut egui::Ui, fx: &mut EffectDefinition, sel_id: u32) {
+    egui::Grid::new(("fx_props_grid", sel_id))
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("Label:");
+            ui.add(egui::TextEdit::singleline(&mut fx.label).desired_width(120.0));
+            ui.checkbox(&mut fx.single_shot, olc_i18n::tr("Single Shot"));
+            ui.end_row();
+
+            ui.label("Cycle (s):");
+            if ui
+                .add(
+                    egui::DragValue::new(&mut fx.cycle_time)
+                        .range(0.05..=120.0)
+                        .speed(0.05)
+                        .suffix("s"),
+                )
+                .changed()
+                && fx.bpm.is_some()
+            {
+                fx.bpm = Some(60.0 / fx.cycle_time.max(0.05));
+            }
+            let mut use_bpm = fx.bpm.is_some();
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut use_bpm, "BPM").changed() {
+                    fx.bpm = if use_bpm {
+                        Some(60.0 / fx.cycle_time.max(0.05))
+                    } else {
+                        None
+                    };
+                }
+                let mut bpm_val = fx.bpm.unwrap_or(60.0 / fx.cycle_time.max(0.05));
+                if ui
+                    .add_enabled(
+                        use_bpm,
+                        egui::DragValue::new(&mut bpm_val)
+                            .range(1.0..=600.0)
+                            .speed(1.0),
+                    )
+                    .changed()
+                {
+                    fx.bpm = Some(bpm_val);
+                    fx.cycle_time = 60.0 / bpm_val.max(1.0);
+                }
+            });
+            ui.end_row();
+
+            ui.label("Dir:");
+            egui::ComboBox::from_id_salt(("fx_dir", sel_id))
+                .selected_text(format!("{:?}", fx.direction))
+                .width(105.0)
+                .show_ui(ui, |ui| {
+                    for dir in [
+                        DistributeDirection::Forward,
+                        DistributeDirection::Backward,
+                        DistributeDirection::Bounce,
+                        DistributeDirection::Random,
+                    ] {
+                        ui.selectable_value(&mut fx.direction, dir, format!("{dir:?}"));
+                    }
+                });
+            ui.horizontal(|ui| {
+                ui.label("Grp:");
+                ui.add(egui::DragValue::new(&mut fx.groups).range(1..=64));
+            });
+            ui.end_row();
+
+            ui.label("Blocks:");
+            ui.add(egui::DragValue::new(&mut fx.blocks).range(1..=64));
+            ui.horizontal(|ui| {
+                ui.label("Wings:");
+                ui.add(egui::DragValue::new(&mut fx.wings).range(1..=16));
+            });
+            ui.end_row();
+
+            ui.label("Envelope:");
+            egui::ComboBox::from_id_salt(("fx_env", sel_id))
+                .selected_text(format!("{:?}", fx.envelope_mode))
+                .width(120.0)
+                .show_ui(ui, |ui| {
+                    for env in [
+                        EffectEnvelopeMode::Immediate,
+                        EffectEnvelopeMode::FadeBySize,
+                        EffectEnvelopeMode::FadeByRate,
+                        EffectEnvelopeMode::FadeBySizeAndRate,
+                    ] {
+                        ui.selectable_value(&mut fx.envelope_mode, env, format!("{env:?}"));
+                    }
+                });
+            ui.horizontal(|ui| {
+                let mut has_bg = fx.background_level.is_some();
+                if ui.checkbox(&mut has_bg, "BG").changed() {
+                    fx.background_level = if has_bg { Some(0.1) } else { None };
+                }
+                if let Some(bg) = &mut fx.background_level {
+                    let mut pct = *bg * 100.0;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut pct)
+                                .range(0.0..=100.0)
+                                .suffix("%"),
+                        )
+                        .changed()
+                    {
+                        *bg = (pct / 100.0).clamp(0.0, 1.0);
+                    }
+                }
+            });
+            ui.end_row();
+        });
+}
+
+fn show_visualizer_panel(
+    ui: &mut egui::Ui,
+    fx: &EffectDefinition,
+    state: &mut EffectsEditorState,
+    meter_count: usize,
+) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Visualizer:")
+                .small()
+                .color(DARK.text_secondary),
+        );
+        egui::ComboBox::from_id_salt("fx_preview_mode")
+            .selected_text(state.preview_mode.label())
+            .show_ui(ui, |ui| {
+                for mode in [
+                    PreviewMode::Auto,
+                    PreviewMode::Waveform1D,
+                    PreviewMode::PanTilt2D,
+                ] {
+                    ui.selectable_value(&mut state.preview_mode, mode, mode.label());
+                }
+            });
+        ui.label(RichText::new("Ch:").small().color(DARK.text_secondary));
+        ui.add(egui::DragValue::new(&mut state.preview_channels).range(4..=24));
+    });
+
+    let has_pan = fx
+        .layers
+        .iter()
+        .any(|l| l.parameter.eq_ignore_ascii_case("pan"));
+    let has_tilt = fx
+        .layers
+        .iter()
+        .any(|l| l.parameter.eq_ignore_ascii_case("tilt"));
+    let show_2d = match state.preview_mode {
+        PreviewMode::Auto => has_pan && has_tilt,
+        PreviewMode::PanTilt2D => true,
+        PreviewMode::Waveform1D => false,
+    };
+
+    if show_2d {
+        draw_pan_tilt_2d(ui, fx, state.preview_phase);
+    } else {
+        draw_oscilloscope_multi(ui, &fx.layers, state.preview_phase);
+    }
+    ui.add_space(4.0);
+    draw_phase_meters(ui, fx, state.preview_phase, meter_count);
+}
+
+fn show_layers_table(ui: &mut egui::Ui, fx: &mut EffectDefinition, sel_id: u32) {
+    ui.horizontal(|ui| {
+        if ui.small_button("+ Add Layer").clicked() {
+            let param = if fx.layers.is_empty() {
+                "intensity"
+            } else {
+                "pan"
+            };
+            fx.layers.push(make_layer(
+                param,
+                WaveformType::Sine,
+                EffectMode::Relative,
+                0.5,
+                0.0,
+                1.0,
+                0.5,
+            ));
+        }
+    });
+
+    if fx.layers.is_empty() {
+        ui.label(RichText::new("No modulation layers (Step-based effect).").color(DARK.text_muted));
+        return;
+    }
+
+    let can_remove = fx.layers.len() > 1 || !fx.steps.is_empty();
+    let mut remove_idx = None;
+    egui::ScrollArea::both()
+        .id_salt("fx_layers_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new("fx_layers_grid")
+                .striped(true)
+                .spacing([6.0, 4.0])
+                .show(ui, |ui| {
+                    for hdr in [
+                        "#", "Param", "Mode", "Wave", "Size", "Ph°", "Freq", "Duty%", "Soft%",
+                        "Low", "High", "",
+                    ] {
+                        ui.label(RichText::new(hdr).small().strong());
+                    }
+                    ui.end_row();
+
+                    for (i, layer) in fx.layers.iter_mut().enumerate() {
+                        let color = LAYER_COLORS[i % LAYER_COLORS.len()];
+                        ui.label(
+                            RichText::new(format!("L{}", i + 1))
+                                .monospace()
+                                .small()
+                                .color(color),
+                        );
+                        egui::ComboBox::from_id_salt(("fx_l_param", sel_id, i))
+                            .selected_text(&layer.parameter)
+                            .width(82.0)
+                            .show_ui(ui, |ui| {
+                                for p in EFFECT_PARAMETERS {
+                                    ui.selectable_value(&mut layer.parameter, p.into(), p);
+                                }
+                            });
+                        egui::ComboBox::from_id_salt(("fx_l_mode", sel_id, i))
+                            .selected_text(format!("{:?}", layer.mode))
+                            .width(72.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut layer.mode,
+                                    EffectMode::Relative,
+                                    "Relative",
+                                );
+                                ui.selectable_value(
+                                    &mut layer.mode,
+                                    EffectMode::Absolute,
+                                    "Absolute",
+                                );
+                            });
+                        egui::ComboBox::from_id_salt(("fx_l_wave", sel_id, i))
+                            .selected_text(format!("{:?}", layer.waveform))
+                            .width(78.0)
+                            .show_ui(ui, |ui| {
+                                for wf in [
+                                    WaveformType::Sine,
+                                    WaveformType::Cosine,
+                                    WaveformType::Triangle,
+                                    WaveformType::Square,
+                                    WaveformType::SawUp,
+                                    WaveformType::SawDown,
+                                    WaveformType::Pulse,
+                                ] {
+                                    ui.selectable_value(&mut layer.waveform, wf, format!("{wf:?}"));
+                                }
+                            });
+                        ui.add(
+                            egui::DragValue::new(&mut layer.size)
+                                .range(0.0..=1.0)
+                                .speed(0.02),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut layer.phase_offset_deg)
+                                .range(-360.0..=360.0)
+                                .speed(5.0)
+                                .suffix("°"),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut layer.freq_mult)
+                                .range(0.25..=8.0)
+                                .speed(0.05)
+                                .prefix("×"),
+                        );
+                        let mut duty_pct = layer.duty_cycle * 100.0;
                         if ui
                             .add(
-                                egui::DragValue::new(&mut pct)
-                                    .range(0.0..=100.0)
+                                egui::DragValue::new(&mut duty_pct)
+                                    .range(5.0..=95.0)
+                                    .speed(1.0)
                                     .suffix("%"),
                             )
                             .changed()
                         {
-                            *bg = (pct / 100.0).clamp(0.0, 1.0);
+                            layer.duty_cycle = (duty_pct / 100.0).clamp(0.05, 0.95);
                         }
-                    }
-                });
+                        let mut soft_pct = layer.softness * 100.0;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut soft_pct)
+                                    .range(0.0..=100.0)
+                                    .speed(1.0)
+                                    .suffix("%"),
+                            )
+                            .changed()
+                        {
+                            layer.softness = (soft_pct / 100.0).clamp(0.0, 1.0);
+                        }
 
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!("Layers ({}):", fx.layers.len()))
-                            .small()
-                            .color(DARK.text_secondary),
-                    );
-                    if ui.small_button("+ Layer").clicked() {
-                        fx.layers.push(EffectLayer {
-                            parameter: "pan".into(),
-                            waveform: WaveformType::Sine,
-                            mode: EffectMode::Relative,
-                            size: 0.5,
-                            phase_offset_deg: 0.0,
-                            freq_mult: 1.0,
-                            duty_cycle: 0.5,
-                            softness: 0.0,
-                            low_value: None,
-                            high_value: None,
-                        });
-                    }
-                    if fx.layers.len() > 1 && ui.small_button("- Layer").clicked() {
-                        fx.layers.pop();
-                    }
-                    ui.separator();
-                    ui.label(
-                        RichText::new(format!("Steps ({}):", fx.steps.len()))
-                            .small()
-                            .color(DARK.text_secondary),
-                    );
-                    if ui.small_button("+ Step").clicked() {
-                        let next_num = fx.steps.len() + 1;
-                        fx.steps.push(EffectStep {
-                            channels: std::collections::BTreeMap::new(),
-                            in_time: 0.1,
-                            dwell_time: 0.5,
-                            out_time: 0.1,
-                            label: format!("Step {next_num}"),
-                        });
-                    }
-                });
-
-                if !fx.steps.is_empty() {
-                    let mut remove_step: Option<usize> = None;
-                    for (idx, st) in fx.steps.iter_mut().enumerate() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new(format!("S{}", idx + 1))
-                                    .monospace()
-                                    .small()
-                                    .color(DARK.accent),
-                            );
-                            ui.label("In:");
-                            ui.add(
-                                egui::DragValue::new(&mut st.in_time)
-                                    .speed(0.05)
-                                    .range(0.0..=30.0)
-                                    .suffix("s"),
-                            );
-                            ui.label("Dwell:");
-                            ui.add(
-                                egui::DragValue::new(&mut st.dwell_time)
-                                    .speed(0.05)
-                                    .range(0.05..=30.0)
-                                    .suffix("s"),
-                            );
-                            ui.label("Out:");
-                            ui.add(
-                                egui::DragValue::new(&mut st.out_time)
-                                    .speed(0.05)
-                                    .range(0.0..=30.0)
-                                    .suffix("s"),
-                            );
-                            let buf = state
-                                .step_channel_bufs
-                                .entry(idx)
-                                .or_insert_with(|| format_step_channels(&st.channels));
-                            if ui
-                                .add(
-                                    egui::TextEdit::singleline(buf)
-                                        .desired_width(120.0)
-                                        .hint_text("1:100, 2:50"),
-                                )
-                                .changed()
-                            {
-                                st.channels = parse_step_channels(buf);
+                        let mut has_low = layer.low_value.is_some();
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(&mut has_low, "").changed() {
+                                layer.low_value = has_low.then_some(0.0);
                             }
-                            if ui.small_button("×").clicked() {
-                                remove_step = Some(idx);
+                            if let Some(lv) = &mut layer.low_value {
+                                ui.add(egui::DragValue::new(lv).range(0.0..=1.0).speed(0.02));
                             }
                         });
-                    }
-                    if let Some(idx) = remove_step {
-                        fx.steps.remove(idx);
-                    }
-                }
-            }
 
-            if let Some(start) = toggle_live {
-                if start {
-                    let mut targets = core.selection.as_slice().to_vec();
-                    if targets.is_empty() {
-                        targets = core.available_channels();
-                    }
-                    core.start_effect(sel_id, targets);
-                } else {
-                    core.stop_effect(sel_id);
-                }
-            }
+                        let mut has_high = layer.high_value.is_some();
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(&mut has_high, "").changed() {
+                                layer.high_value = has_high.then_some(1.0);
+                            }
+                            if let Some(hv) = &mut layer.high_value {
+                                ui.add(egui::DragValue::new(hv).range(0.0..=1.0).speed(0.02));
+                            }
+                        });
 
-            if delete_fx {
-                core.stop_effect(sel_id);
-                core.show.effects.remove(sel_id);
-                state.selected_effect_id = core.show.effects.iter().next().map(|(&id, _)| id);
-            }
+                        if ui
+                            .add_enabled(can_remove, egui::Button::new("×").small())
+                            .clicked()
+                        {
+                            remove_idx = Some(i);
+                        }
+                        ui.end_row();
+                    }
+                });
         });
-    });
+
+    if let Some(idx) = remove_idx {
+        fx.layers.remove(idx);
+    }
 }
 
-fn draw_oscilloscope(ui: &mut egui::Ui, layer: &EffectLayer, playhead: f32) {
-    let width = ui.available_width().max(260.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 145.0), Sense::hover());
+fn show_steps_table(
+    ui: &mut egui::Ui,
+    fx: &mut EffectDefinition,
+    state: &mut EffectsEditorState,
+) -> StepLiveAction {
+    let mut live_action = StepLiveAction::None;
+    let sel_step = state.selected_step_idx.filter(|&i| i < fx.steps.len());
+
+    ui.horizontal_wrapped(|ui| {
+        if ui.small_button("+ Step").clicked() {
+            let next_num = fx.steps.len() + 1;
+            fx.steps.push(EffectStep {
+                channels: BTreeMap::new(),
+                in_time: 0.1,
+                dwell_time: 0.5,
+                out_time: 0.1,
+                label: format!("Step {next_num}"),
+            });
+            state.selected_step_idx = Some(fx.steps.len() - 1);
+            state.step_channel_bufs.clear();
+        }
+        if ui.small_button("+ From Live").clicked() {
+            live_action = StepLiveAction::AddFromLive;
+        }
+        if ui
+            .add_enabled(
+                sel_step.is_some(),
+                egui::Button::new("Capture Live").small(),
+            )
+            .clicked()
+            && let Some(idx) = sel_step
+        {
+            live_action = StepLiveAction::CaptureToSelected(idx);
+        }
+        if ui
+            .add_enabled(sel_step.is_some(), egui::Button::new("Duplicate").small())
+            .clicked()
+            && let Some(idx) = sel_step
+        {
+            let mut copy = fx.steps[idx].clone();
+            copy.label = format!("{} (Copy)", copy.label);
+            fx.steps.insert(idx + 1, copy);
+            state.selected_step_idx = Some(idx + 1);
+            state.step_channel_bufs.clear();
+        }
+        if ui
+            .add_enabled(
+                sel_step.is_some_and(|i| i > 0),
+                egui::Button::new("▲").small(),
+            )
+            .clicked()
+            && let Some(idx) = sel_step
+        {
+            fx.steps.swap(idx, idx - 1);
+            state.selected_step_idx = Some(idx - 1);
+            state.step_channel_bufs.clear();
+        }
+        if ui
+            .add_enabled(
+                sel_step.is_some_and(|i| i + 1 < fx.steps.len()),
+                egui::Button::new("▼").small(),
+            )
+            .clicked()
+            && let Some(idx) = sel_step
+        {
+            fx.steps.swap(idx, idx + 1);
+            state.selected_step_idx = Some(idx + 1);
+            state.step_channel_bufs.clear();
+        }
+        if ui
+            .add_enabled(sel_step.is_some(), egui::Button::new("- Remove").small())
+            .clicked()
+            && let Some(idx) = sel_step
+        {
+            fx.steps.remove(idx);
+            state.selected_step_idx = if fx.steps.is_empty() {
+                None
+            } else {
+                Some(idx.min(fx.steps.len() - 1))
+            };
+            state.step_channel_bufs.clear();
+        }
+    });
+
+    if fx.steps.is_empty() {
+        ui.label(
+            RichText::new("No steps defined. Click + Step or + From Live.").color(DARK.text_muted),
+        );
+        return live_action;
+    }
+
+    egui::ScrollArea::both()
+        .id_salt("fx_steps_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new("fx_steps_grid")
+                .striped(true)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    for hdr in ["#", "Label", "Channels", "In (s)", "Dwell (s)", "Out (s)"] {
+                        ui.label(RichText::new(hdr).small().strong());
+                    }
+                    ui.end_row();
+
+                    for (idx, st) in fx.steps.iter_mut().enumerate() {
+                        let is_sel = state.selected_step_idx == Some(idx);
+                        if ui
+                            .selectable_label(
+                                is_sel,
+                                RichText::new(format!("S{}", idx + 1)).monospace(),
+                            )
+                            .clicked()
+                        {
+                            state.selected_step_idx = Some(idx);
+                        }
+                        ui.add(egui::TextEdit::singleline(&mut st.label).desired_width(110.0));
+                        let buf = state
+                            .step_channel_bufs
+                            .entry(idx)
+                            .or_insert_with(|| format_step_channels(&st.channels));
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(buf)
+                                    .desired_width(200.0)
+                                    .hint_text("1:100, 2:50"),
+                            )
+                            .changed()
+                        {
+                            st.channels = parse_step_channels(buf);
+                        }
+                        ui.add(
+                            egui::DragValue::new(&mut st.in_time)
+                                .speed(0.05)
+                                .range(0.0..=30.0)
+                                .suffix("s"),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut st.dwell_time)
+                                .speed(0.05)
+                                .range(0.05..=30.0)
+                                .suffix("s"),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut st.out_time)
+                                .speed(0.05)
+                                .range(0.0..=30.0)
+                                .suffix("s"),
+                        );
+                        ui.end_row();
+                    }
+                });
+        });
+
+    live_action
+}
+
+fn eval_layer_at(layer: &EffectLayer, phase: f32) -> f32 {
+    let p = (phase * layer.freq_mult + layer.phase_offset_deg / 360.0).rem_euclid(1.0);
+    evaluate_waveform(layer.waveform, p, layer.duty_cycle) * layer.size
+}
+
+fn draw_oscilloscope_multi(ui: &mut egui::Ui, layers: &[EffectLayer], playhead: f32) {
+    let width = ui.available_width().max(240.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 130.0), Sense::hover());
     let painter = ui.painter();
 
     painter.rect(
@@ -486,7 +1348,6 @@ fn draw_oscilloscope(ui: &mut egui::Ui, layer: &EffectLayer, playhead: f32) {
     let mid_y = rect.center().y;
     let amp_h = (rect.height() * 0.42).max(10.0);
 
-    // Phase grid + center zero line
     for i in 1..4 {
         let x = rect.left() + (i as f32 / 4.0) * rect.width();
         painter.line_segment(
@@ -503,36 +1364,122 @@ fn draw_oscilloscope(ui: &mut egui::Ui, layer: &EffectLayer, playhead: f32) {
     );
 
     let samples = 140usize;
-    let mut pts = Vec::with_capacity(samples + 1);
-    for i in 0..=samples {
-        let phase = i as f32 / samples as f32;
-        let val = evaluate_waveform(layer.waveform, phase, layer.duty_cycle) * layer.size;
-        let x = rect.left() + phase * rect.width();
-        let y = mid_y - val * amp_h;
-        pts.push(egui::pos2(x, y));
+    for (idx, layer) in layers.iter().enumerate() {
+        let color = LAYER_COLORS[idx % LAYER_COLORS.len()];
+        let mut pts = Vec::with_capacity(samples + 1);
+        for i in 0..=samples {
+            let phase = i as f32 / samples as f32;
+            let val = eval_layer_at(layer, phase);
+            let x = rect.left() + phase * rect.width();
+            let y = mid_y - val * amp_h;
+            pts.push(egui::pos2(x, y));
+        }
+
+        if idx == 0 {
+            let fill_color = Color32::from_rgba_unmultiplied(56, 174, 204, 32);
+            for win in pts.windows(2) {
+                let p0 = win[0];
+                let p1 = win[1];
+                painter.add(egui::Shape::convex_polygon(
+                    vec![egui::pos2(p0.x, mid_y), p0, p1, egui::pos2(p1.x, mid_y)],
+                    fill_color,
+                    Stroke::NONE,
+                ));
+            }
+        }
+        painter.add(egui::Shape::line(pts, Stroke::new(2.0, color)));
+
+        let px = rect.left() + playhead * rect.width();
+        let py = mid_y - eval_layer_at(layer, playhead) * amp_h;
+        painter.circle_filled(egui::pos2(px, py), 4.0, color);
     }
 
-    let fill_color = Color32::from_rgba_unmultiplied(56, 174, 204, 38);
-    for win in pts.windows(2) {
-        let p0 = win[0];
-        let p1 = win[1];
-        painter.add(egui::Shape::convex_polygon(
-            vec![egui::pos2(p0.x, mid_y), p0, p1, egui::pos2(p1.x, mid_y)],
-            fill_color,
-            Stroke::NONE,
-        ));
-    }
-    painter.add(egui::Shape::line(pts, Stroke::new(2.5, DARK.accent)));
-
-    // Animated playhead cursor
     let px = rect.left() + playhead * rect.width();
-    let p_val = evaluate_waveform(layer.waveform, playhead, layer.duty_cycle) * layer.size;
-    let py = mid_y - p_val * amp_h;
     painter.line_segment(
         [egui::pos2(px, rect.top()), egui::pos2(px, rect.bottom())],
         Stroke::new(1.2, DARK.selected),
     );
-    painter.circle_filled(egui::pos2(px, py), 4.5, DARK.selected);
+
+    if !layers.is_empty() {
+        let legend = layers
+            .iter()
+            .enumerate()
+            .map(|(i, l)| format!("L{}:{}", i + 1, l.parameter))
+            .collect::<Vec<_>>()
+            .join("  ");
+        painter.text(
+            rect.left_top() + Vec2::new(6.0, 4.0),
+            egui::Align2::LEFT_TOP,
+            legend,
+            egui::FontId::monospace(10.0),
+            DARK.text_secondary,
+        );
+    }
+}
+
+fn draw_pan_tilt_2d(ui: &mut egui::Ui, fx: &EffectDefinition, playhead: f32) {
+    let width = ui.available_width().max(240.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 130.0), Sense::hover());
+    let painter = ui.painter();
+
+    painter.rect(
+        rect,
+        CornerRadius::same(5),
+        DARK.bg_input,
+        Stroke::new(1.0, DARK.border_control),
+        egui::StrokeKind::Inside,
+    );
+
+    let side = rect.height().min(rect.width()) * 0.44;
+    let center = rect.center();
+    painter.line_segment(
+        [
+            egui::pos2(center.x - side, center.y),
+            egui::pos2(center.x + side, center.y),
+        ],
+        Stroke::new(1.0, DARK.border_subtle),
+    );
+    painter.line_segment(
+        [
+            egui::pos2(center.x, center.y - side),
+            egui::pos2(center.x, center.y + side),
+        ],
+        Stroke::new(1.0, DARK.border_subtle),
+    );
+
+    let pan_layer = fx
+        .layers
+        .iter()
+        .find(|l| l.parameter.eq_ignore_ascii_case("pan"));
+    let tilt_layer = fx
+        .layers
+        .iter()
+        .find(|l| l.parameter.eq_ignore_ascii_case("tilt"));
+
+    let samples = 160usize;
+    let mut pts = Vec::with_capacity(samples + 1);
+    for i in 0..=samples {
+        let phase = i as f32 / samples as f32;
+        let x_val = pan_layer.map_or(0.0, |l| eval_layer_at(l, phase));
+        let y_val = tilt_layer.map_or(0.0, |l| eval_layer_at(l, phase));
+        pts.push(egui::pos2(center.x + x_val * side, center.y - y_val * side));
+    }
+    painter.add(egui::Shape::line(pts, Stroke::new(2.0, DARK.accent)));
+
+    let cur_x = pan_layer.map_or(0.0, |l| eval_layer_at(l, playhead));
+    let cur_y = tilt_layer.map_or(0.0, |l| eval_layer_at(l, playhead));
+    painter.circle_filled(
+        egui::pos2(center.x + cur_x * side, center.y - cur_y * side),
+        5.0,
+        DARK.selected,
+    );
+    painter.text(
+        rect.left_top() + Vec2::new(6.0, 4.0),
+        egui::Align2::LEFT_TOP,
+        "2D Pan/Tilt XY",
+        egui::FontId::monospace(10.0),
+        DARK.text_secondary,
+    );
 }
 
 fn draw_phase_meters(
@@ -541,8 +1488,8 @@ fn draw_phase_meters(
     base_phase: f32,
     channel_count: usize,
 ) {
-    let width = ui.available_width().max(260.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 64.0), Sense::hover());
+    let width = ui.available_width().max(240.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 52.0), Sense::hover());
     let painter = ui.painter();
 
     painter.rect(
@@ -553,21 +1500,31 @@ fn draw_phase_meters(
         egui::StrokeKind::Inside,
     );
 
+    let Some(layer) = fx.layers.first() else {
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Step-based effect",
+            egui::FontId::proportional(11.0),
+            DARK.text_muted,
+        );
+        return;
+    };
+
     let offsets =
         compute_channel_phases(channel_count, fx.groups, fx.blocks, fx.wings, fx.direction);
-    let layer = &fx.layers[0];
     let slot_w = rect.width() / (channel_count.max(1) as f32);
 
     for (idx, offset) in offsets.into_iter().enumerate() {
         let phase = (base_phase + offset).rem_euclid(1.0);
-        let raw = evaluate_waveform(layer.waveform, phase, layer.duty_cycle) * layer.size;
+        let raw = eval_layer_at(layer, phase);
         let norm = (raw * 0.5 + 0.5).clamp(0.0, 1.0);
 
         let bar_rect = Rect::from_min_max(
-            egui::pos2(rect.left() + idx as f32 * slot_w + 3.0, rect.top() + 6.0),
+            egui::pos2(rect.left() + idx as f32 * slot_w + 3.0, rect.top() + 5.0),
             egui::pos2(
                 rect.left() + (idx + 1) as f32 * slot_w - 3.0,
-                rect.bottom() - 6.0,
+                rect.bottom() - 5.0,
             ),
         );
         painter.rect_filled(bar_rect, 2.0, DARK.bg_input);
@@ -577,5 +1534,56 @@ fn draw_phase_meters(
             bar_rect.right_bottom(),
         );
         painter.rect_filled(fill_rect, 2.0, DARK.tracking_up);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creates_all_builtin_effect_templates() {
+        for (i, tpl) in EffectTemplate::ALL.into_iter().enumerate() {
+            let fx = effect_from_template((i + 1) as u32, tpl);
+            assert!(!fx.label.is_empty());
+            match tpl {
+                EffectTemplate::CirclePanTilt | EffectTemplate::Figure8PanTilt => {
+                    assert_eq!(fx.layers.len(), 2);
+                    assert_eq!(fx.layers[0].parameter, "pan");
+                    assert_eq!(fx.layers[1].parameter, "tilt");
+                }
+                EffectTemplate::ColorRainbow => assert_eq!(fx.layers.len(), 3),
+                EffectTemplate::FourStepChase => assert_eq!(fx.steps.len(), 4),
+                EffectTemplate::DimmerSine | EffectTemplate::StrobePulse => {
+                    assert_eq!(fx.layers.len(), 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn captures_live_step_channels_for_selection_and_active_output() {
+        let mut core = CoreApp::default();
+        core.live.set_intensity(1, 0.8);
+        core.live.set_intensity(2, 0.5);
+
+        core.selection.select([1]);
+        let sel_map = capture_live_step_channels(&core);
+        assert_eq!(sel_map.len(), 1);
+        assert!((sel_map[&1] - 0.8).abs() < 1e-4);
+
+        core.selection.clear();
+        let all_map = capture_live_step_channels(&core);
+        assert_eq!(all_map.len(), 2);
+    }
+
+    #[test]
+    fn parses_and_formats_step_channels_roundtrip() {
+        let parsed = parse_step_channels("1:100, 3:50, 4");
+        assert_eq!(parsed.len(), 3);
+        assert!((parsed[&1] - 1.0).abs() < 1e-4);
+        assert!((parsed[&3] - 0.5).abs() < 1e-4);
+        assert!((parsed[&4] - 1.0).abs() < 1e-4);
+        assert_eq!(format_step_channels(&parsed), "1:100, 3:50, 4:100");
     }
 }
