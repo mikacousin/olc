@@ -9,11 +9,15 @@ const EOS_KEYWORDS: &[&str] = &[
     "BEAM",
     "BLIND",
     "BLOCK",
+    "BLOCKS",
     "BP",
+    "BY",
+    "CCT",
     "CHANNEL",
     "CHECK",
     "CLEAR",
     "COLOR",
+    "COLOR_WHEEL",
     "COPY",
     "CP",
     "CUE",
@@ -29,8 +33,10 @@ const EOS_KEYWORDS: &[&str] = &[
     "FULL",
     "GO",
     "GOBO",
+    "GOBO_WHEEL",
     "GOTO",
     "GROUP",
+    "GROUPS",
     "HIGHLIGHT",
     "HOME",
     "INDEPENDENT",
@@ -55,11 +61,15 @@ const EOS_KEYWORDS: &[&str] = &[
     "PATCH",
     "PAUSE",
     "PRESET",
+    "PRISM",
     "QONLY",
+    "RATE",
     "RECORD",
     "RELEASE",
     "REMDIM",
+    "SELECTIVE",
     "SEQUENCE",
+    "SIZE",
     "SNEAK",
     "STOP",
     "STROBE",
@@ -68,11 +78,14 @@ const EOS_KEYWORDS: &[&str] = &[
     "TILT",
     "TIME",
     "TO",
+    "TYPE",
     "UNBLOCK",
+    "UNIVERSAL",
     "UNPARK",
     "UNPATCH",
     "UPDATE",
     "WAIT",
+    "WINGS",
     "ZOOM",
 ];
 
@@ -133,6 +146,63 @@ pub fn complete_command(input: &str) -> Vec<String> {
         .filter(|kw| kw.starts_with(&partial) && **kw != partial)
         .map(|kw| (*kw).to_string())
         .collect()
+}
+
+/// Context-aware completion combining static keywords with dynamic IDs from `show`.
+pub fn complete_command_for_show(input: &str, show: &olc_show::Lightshow) -> Vec<String> {
+    let mut out = complete_command(input);
+    if input.ends_with(char::is_whitespace) {
+        let last_word = input
+            .split_whitespace()
+            .last()
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        match last_word.as_str() {
+            "CUE" | "GOTO" => {
+                if let Some(seq) = show.sequences.values().next() {
+                    for s in seq.steps.iter().take(12) {
+                        let c = format!("{}", s.cue.number);
+                        if !out.contains(&c) {
+                            out.push(c);
+                        }
+                    }
+                }
+            }
+            "GROUP" => {
+                for (&id, _) in show.groups.iter().take(12) {
+                    let g = id.to_string();
+                    if !out.contains(&g) {
+                        out.push(g);
+                    }
+                }
+            }
+            "EFFECT" | "FX" => {
+                for (&id, _) in show.effects.iter().take(12) {
+                    let fx = id.to_string();
+                    if !out.contains(&fx) {
+                        out.push(fx);
+                    }
+                }
+            }
+            "IP" | "FP" | "CP" | "BP" | "PRESET" | "PR" => {
+                let cat = match last_word.as_str() {
+                    "IP" => olc_show::PaletteCategory::Intensity,
+                    "FP" => olc_show::PaletteCategory::Focus,
+                    "CP" => olc_show::PaletteCategory::Color,
+                    "BP" => olc_show::PaletteCategory::Beam,
+                    _ => olc_show::PaletteCategory::Preset,
+                };
+                for p in show.palettes.list_category(cat).into_iter().take(12) {
+                    let num = p.number.to_string();
+                    if !out.contains(&num) {
+                        out.push(num);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 #[cfg(test)]

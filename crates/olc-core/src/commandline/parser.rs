@@ -1,6 +1,6 @@
 //! Recursive-descent parser for Eos-style lighting commands.
 
-use olc_show::PaletteCategory;
+use olc_show::{PaletteCategory, PaletteMode};
 use thiserror::Error;
 
 use crate::commandline::lexer::{LexerError, normalize_label_command, tokenize};
@@ -178,10 +178,40 @@ pub enum Command {
     StartEffect {
         selection: Option<SelectionExpr>,
         effect: u32,
+        rate: Option<f32>,
+        size: Option<f32>,
+        groups: Option<u32>,
+        blocks: Option<u32>,
+        wings: Option<u32>,
     },
     StopEffect {
         effect: Option<u32>,
     },
+    DeletePalette {
+        category: PaletteCategory,
+        number: u32,
+    },
+    DeleteCuePart {
+        sequence: Option<u32>,
+        cue: f64,
+        part: u16,
+    },
+    AddressLevel {
+        universe: u16,
+        address: u16,
+        level: LevelSpec,
+    },
+    AddressPark {
+        universe: u16,
+        address: u16,
+        level: Option<LevelSpec>,
+    },
+    AddressUnpark {
+        universe: u16,
+        address: u16,
+    },
+    ParkAll,
+    UnparkAll,
     RecordOnlyCue {
         sequence: Option<u32>,
         cue: f64,
@@ -224,6 +254,7 @@ pub enum Command {
     RecordPalette {
         category: PaletteCategory,
         number: u32,
+        mode: PaletteMode,
         label: Option<String>,
     },
     RecallPalette {
@@ -475,6 +506,10 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Park => {
                 self.next();
+                if matches!(self.peek_kind(), Some(TokenKind::All)) {
+                    self.next();
+                    return Ok(Command::ParkAll);
+                }
                 let level = self.parse_optional_park_level()?;
                 Ok(Command::Park {
                     selection: None,
@@ -483,6 +518,10 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Unpark => {
                 self.next();
+                if matches!(self.peek_kind(), Some(TokenKind::All)) {
+                    self.next();
+                    return Ok(Command::UnparkAll);
+                }
                 Ok(Command::Unpark { selection: None })
             }
             TokenKind::Sneak => {
@@ -551,9 +590,12 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Address => {
                 self.next();
-                if matches!(self.peek_kind(), Some(TokenKind::Check)) {
+                let explicit_check = if matches!(self.peek_kind(), Some(TokenKind::Check)) {
                     self.next();
-                }
+                    true
+                } else {
+                    false
+                };
                 let first = self.expect_u16("universe or address")?;
                 let (universe, address) = if matches!(self.peek_kind(), Some(TokenKind::Slash)) {
                     self.next();
@@ -561,18 +603,49 @@ impl<'a> Parser<'a> {
                 } else {
                     (1, first)
                 };
-                let level = if matches!(self.peek_kind(), Some(TokenKind::At)) {
-                    self.next();
-                    let (raw, _) = self.expect_number("check level")?;
-                    Some((raw as f32 / 100.0).clamp(0.0, 1.0))
-                } else {
-                    None
-                };
-                Ok(Command::CheckAddress {
-                    universe,
-                    address,
-                    level,
-                })
+                if explicit_check {
+                    let level = if matches!(self.peek_kind(), Some(TokenKind::At)) {
+                        self.next();
+                        let (raw, _) = self.expect_number("check level")?;
+                        Some((raw as f32 / 100.0).clamp(0.0, 1.0))
+                    } else {
+                        None
+                    };
+                    return Ok(Command::CheckAddress {
+                        universe,
+                        address,
+                        level,
+                    });
+                }
+                match self.peek_kind() {
+                    Some(TokenKind::At) => {
+                        self.next();
+                        let level = self.parse_level_spec()?;
+                        Ok(Command::AddressLevel {
+                            universe,
+                            address,
+                            level,
+                        })
+                    }
+                    Some(TokenKind::Park) => {
+                        self.next();
+                        let level = self.parse_optional_park_level()?;
+                        Ok(Command::AddressPark {
+                            universe,
+                            address,
+                            level,
+                        })
+                    }
+                    Some(TokenKind::Unpark) => {
+                        self.next();
+                        Ok(Command::AddressUnpark { universe, address })
+                    }
+                    _ => Ok(Command::CheckAddress {
+                        universe,
+                        address,
+                        level: None,
+                    }),
+                }
             }
             TokenKind::Next => {
                 self.next();
@@ -620,10 +693,7 @@ impl<'a> Parser<'a> {
                     return Ok(Command::StopEffect { effect: None });
                 }
                 let effect = self.expect_u32("effect number")?;
-                Ok(Command::StartEffect {
-                    selection: None,
-                    effect,
-                })
+                self.parse_effect_modifiers(None, effect)
             }
             TokenKind::Release => {
                 self.next();
@@ -750,15 +820,36 @@ impl<'a> Parser<'a> {
         ) {
             let category = self.parse_palette_category()?;
             let number = self.expect_u32("palette number")?;
-            let label = if matches!(self.peek_kind(), Some(TokenKind::Label)) {
-                self.next();
-                Some(self.expect_string("palette label")?)
-            } else {
-                None
-            };
+            let mut mode = PaletteMode::Selective;
+            let mut label = None;
+            loop {
+                match self.peek_kind() {
+                    Some(TokenKind::By) => {
+                        self.next();
+                        if matches!(self.peek_kind(), Some(TokenKind::Type)) {
+                            self.next();
+                        }
+                        mode = PaletteMode::ByType;
+                    }
+                    Some(TokenKind::Selective) => {
+                        self.next();
+                        mode = PaletteMode::Selective;
+                    }
+                    Some(TokenKind::Universal) => {
+                        self.next();
+                        mode = PaletteMode::Universal;
+                    }
+                    Some(TokenKind::Label) => {
+                        self.next();
+                        label = Some(self.expect_string("palette label")?);
+                    }
+                    _ => break,
+                }
+            }
             return Ok(Command::RecordPalette {
                 category,
                 number,
+                mode,
                 label,
             });
         }
@@ -888,13 +979,78 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn parse_effect_modifiers(
+        &mut self,
+        selection: Option<SelectionExpr>,
+        effect: u32,
+    ) -> Result<Command, ParseError> {
+        let mut rate = None;
+        let mut size = None;
+        let mut groups = None;
+        let mut blocks = None;
+        let mut wings = None;
+        while let Some(kind) = self.peek_kind() {
+            match kind {
+                TokenKind::Rate => {
+                    self.next();
+                    let (v, _) = self.expect_number("rate")?;
+                    rate = Some(v as f32);
+                }
+                TokenKind::Size => {
+                    self.next();
+                    let (v, _) = self.expect_number("size")?;
+                    size = Some(v as f32);
+                }
+                TokenKind::Groups => {
+                    self.next();
+                    groups = Some(self.expect_u32("groups")?);
+                }
+                TokenKind::Blocks => {
+                    self.next();
+                    blocks = Some(self.expect_u32("blocks")?);
+                }
+                TokenKind::Wings => {
+                    self.next();
+                    wings = Some(self.expect_u32("wings")?);
+                }
+                _ => break,
+            }
+        }
+        Ok(Command::StartEffect {
+            selection,
+            effect,
+            rate,
+            size,
+            groups,
+            blocks,
+            wings,
+        })
+    }
+
     fn parse_delete(&mut self) -> Result<Command, ParseError> {
         self.next();
+        if matches!(
+            self.peek_kind(),
+            Some(TokenKind::Ip | TokenKind::Fp | TokenKind::Cp | TokenKind::Bp | TokenKind::Preset)
+        ) {
+            let category = self.parse_palette_category()?;
+            let number = self.expect_u32("palette number")?;
+            return Ok(Command::DeletePalette { category, number });
+        }
         let sequence = self.parse_optional_sequence_ref()?;
         if matches!(self.peek_kind(), Some(TokenKind::Cue)) {
             self.next();
         }
         let (cue, _) = self.expect_number("cue number")?;
+        if matches!(self.peek_kind(), Some(TokenKind::Part)) {
+            self.next();
+            let part = self.expect_u16("part number")?;
+            return Ok(Command::DeleteCuePart {
+                sequence,
+                cue,
+                part,
+            });
+        }
         Ok(Command::DeleteCue { sequence, cue })
     }
 
@@ -1210,10 +1366,7 @@ impl<'a> Parser<'a> {
             Some(TokenKind::Effect) => {
                 self.next();
                 let effect = self.expect_u32("effect number")?;
-                Ok(Command::StartEffect {
-                    selection: Some(selection),
-                    effect,
-                })
+                self.parse_effect_modifiers(Some(selection), effect)
             }
             Some(kind) if is_attr_token(kind) => {
                 let attr = self.parse_attr_name()?;
@@ -1367,6 +1520,10 @@ impl<'a> Parser<'a> {
             TokenKind::Iris => "iris",
             TokenKind::Strobe => "strobe",
             TokenKind::Gobo => "gobo",
+            TokenKind::Cct => "cct",
+            TokenKind::Prism => "prism",
+            TokenKind::ColorWheel => "color_wheel",
+            TokenKind::GoboWheel => "gobo_wheel",
             _ => {
                 return Err(ParseError::UnexpectedToken {
                     expected: "attribute name".into(),
@@ -1390,6 +1547,10 @@ fn is_attr_token(kind: &TokenKind) -> bool {
             | TokenKind::Iris
             | TokenKind::Strobe
             | TokenKind::Gobo
+            | TokenKind::Cct
+            | TokenKind::Prism
+            | TokenKind::ColorWheel
+            | TokenKind::GoboWheel
     )
 }
 

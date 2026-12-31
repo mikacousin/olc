@@ -19,7 +19,7 @@ pub use app::CoreApp;
 pub use check::{CheckMode, CheckState};
 pub use commandline::{
     CommandError, CommandOutcome, HighlightKind, HighlightSpan, complete_command,
-    highlight_command, parse_command,
+    complete_command_for_show, format_channels_for_commandline, highlight_command, parse_command,
 };
 pub use edit_context::{EditContext, EditMode};
 pub use effects_engine::{BpmTapTracker, EffectsEngine, RunningEffect, compute_channel_phases};

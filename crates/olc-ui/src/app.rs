@@ -1220,7 +1220,13 @@ fn render_pane_body(
     controllers: &mut ControllerRuntime,
 ) {
     match kind {
-        PaneKind::LiveChannels => show_live_channels(ui, core, &mut views.live),
+        PaneKind::LiveChannels => {
+            let prev_sel = core.selection.as_slice().to_vec();
+            show_live_channels(ui, core, &mut views.live);
+            if core.selection.as_slice() != prev_sel.as_slice() {
+                command_bar.sync_from_selection(core.selection.as_slice());
+            }
+        }
         PaneKind::CueList => show_cuelist(
             ui,
             core,

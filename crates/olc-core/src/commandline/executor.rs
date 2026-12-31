@@ -597,8 +597,37 @@ pub fn execute_command(app: &mut CoreApp, input: &str) -> Result<CommandOutcome,
                 changed: true,
             })
         }
-        Command::StartEffect { selection, effect } => {
-            if app.show.effects.get(effect).is_none() {
+        Command::StartEffect {
+            selection,
+            effect,
+            rate,
+            size,
+            groups,
+            blocks,
+            wings,
+        } => {
+            if let Some(def) = app.show.effects.get_mut(effect) {
+                if let Some(g) = groups {
+                    def.groups = g.max(1);
+                }
+                if let Some(b) = blocks {
+                    def.blocks = b.max(1);
+                }
+                if let Some(w) = wings {
+                    def.wings = w.max(1);
+                }
+                if let Some(r) = rate
+                    && r > 0.0
+                {
+                    def.cycle_time = (4.0 / r).max(0.05);
+                }
+                if let Some(s) = size {
+                    let norm_s = if s > 1.0 { s / 100.0 } else { s }.clamp(0.0, 2.0);
+                    for layer in &mut def.layers {
+                        layer.size = norm_s;
+                    }
+                }
+            } else {
                 return Err(CommandError::Execution(format!(
                     "Effect {effect} not found"
                 )));
@@ -827,6 +856,7 @@ pub fn execute_command(app: &mut CoreApp, input: &str) -> Result<CommandOutcome,
         Command::RecordPalette {
             category,
             number,
+            mode,
             label,
         } => {
             let mut pal = Palette::new(
@@ -834,6 +864,7 @@ pub fn execute_command(app: &mut CoreApp, input: &str) -> Result<CommandOutcome,
                 number,
                 label.unwrap_or_else(|| format!("{category:?} {number}")),
             );
+            pal.mode = mode;
             let targets: Vec<u32> = if app.selection.is_empty() {
                 app.live.intensities().keys().copied().collect()
             } else {
@@ -966,7 +997,150 @@ pub fn execute_command(app: &mut CoreApp, input: &str) -> Result<CommandOutcome,
                 changed: true,
             })
         }
+        Command::DeletePalette { category, number } => {
+            let Some(prev) = app.show.palettes.get(category, number).cloned() else {
+                return Err(CommandError::Execution(format!(
+                    "{category:?} {number} not found"
+                )));
+            };
+            app.record_history(Box::new(DeletePaletteAction { removed: prev }));
+            Ok(CommandOutcome {
+                status_message: format!("Deleted {category:?} {number}"),
+                changed: true,
+            })
+        }
+        Command::DeleteCuePart {
+            sequence,
+            cue,
+            part,
+        } => {
+            let seq_id = sequence.unwrap_or(app.active_sequence);
+            let Some(prev_seq) = app.show.sequences.get(&seq_id).cloned() else {
+                return Err(CommandError::Execution(format!(
+                    "Sequence {seq_id} not found"
+                )));
+            };
+            let mut next_seq = prev_seq.clone();
+            let Some(step) = next_seq
+                .steps
+                .iter_mut()
+                .find(|s| (s.cue.number - cue).abs() < 1e-6)
+            else {
+                return Err(CommandError::Execution(format!("Cue {cue} not found")));
+            };
+            let before = step.cue.parts.len();
+            step.cue.parts.retain(|p| p.part_number != part);
+            if step.cue.parts.len() == before {
+                return Err(CommandError::Execution(format!(
+                    "Cue {cue} Part {part} not found"
+                )));
+            }
+            app.record_history(Box::new(ReplaceSequenceAction {
+                label: format!("Delete Cue {cue} Part {part}"),
+                seq_id,
+                next_seq,
+                prev_seq: Some(prev_seq),
+            }));
+            Ok(CommandOutcome {
+                status_message: format!("Deleted Cue {cue} Part {part}"),
+                changed: true,
+            })
+        }
+        Command::AddressLevel {
+            universe,
+            address,
+            level,
+        } => {
+            let chs = channels_at_address(app, universe, address);
+            if chs.is_empty() {
+                return Err(CommandError::Execution(format!(
+                    "No channel patched at {universe}/{address}"
+                )));
+            }
+            for &ch in &chs {
+                let cur = app.live.intensity(ch).unwrap_or(0.0);
+                app.live.set_intensity(ch, apply_level_spec(cur, level));
+            }
+            Ok(CommandOutcome {
+                status_message: format!("Address {universe}/{address} -> {} ch", chs.len()),
+                changed: true,
+            })
+        }
+        Command::AddressPark {
+            universe,
+            address,
+            level,
+        } => {
+            let chs = channels_at_address(app, universe, address);
+            if chs.is_empty() {
+                return Err(CommandError::Execution(format!(
+                    "No channel patched at {universe}/{address}"
+                )));
+            }
+            for &ch in &chs {
+                let val = level.map_or_else(
+                    || app.arbitrate().channels.get(&ch).copied().unwrap_or(0.0),
+                    |spec| apply_level_spec(0.0, spec),
+                );
+                app.show.park.park_channel(ch, val);
+            }
+            Ok(CommandOutcome {
+                status_message: format!("Parked address {universe}/{address}"),
+                changed: true,
+            })
+        }
+        Command::AddressUnpark { universe, address } => {
+            let chs = channels_at_address(app, universe, address);
+            for ch in chs {
+                app.show.park.unpark_channel(ch);
+            }
+            Ok(CommandOutcome {
+                status_message: format!("Unparked address {universe}/{address}"),
+                changed: true,
+            })
+        }
+        Command::ParkAll => {
+            let arb = app.arbitrate();
+            let mut count = 0usize;
+            for ch in app.available_channels() {
+                let val = arb.channels.get(&ch).copied().unwrap_or(0.0);
+                if val > 0.0 || app.live.has_manual(ch) {
+                    app.show.park.park_channel(ch, val);
+                    count += 1;
+                }
+            }
+            Ok(CommandOutcome {
+                status_message: format!("Parked {count} active channel(s)"),
+                changed: count > 0,
+            })
+        }
+        Command::UnparkAll => {
+            for ch in app.available_channels() {
+                app.show.park.unpark_channel(ch);
+            }
+            Ok(CommandOutcome {
+                status_message: "Unparked all channels".into(),
+                changed: true,
+            })
+        }
     }
+}
+
+fn channels_at_address(app: &CoreApp, universe: u16, address: u16) -> Vec<u32> {
+    let mut out = Vec::new();
+    for (&ch, dev) in app.show.patch.iter() {
+        let fp = dev.footprint().max(1);
+        for part in &dev.parts {
+            if part.address.universe == universe
+                && address >= part.address.address
+                && address < part.address.address + fp
+            {
+                out.push(ch);
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn resolve_or_current_selection(
@@ -1408,6 +1582,26 @@ impl HistoryAction<Lightshow> for MovePaletteAction {
     }
 }
 
+struct DeletePaletteAction {
+    removed: Palette,
+}
+
+impl HistoryAction<Lightshow> for DeletePaletteAction {
+    fn description(&self) -> &str {
+        "Delete Palette"
+    }
+
+    fn execute(&mut self, target: &mut Lightshow) {
+        target
+            .palettes
+            .remove(self.removed.category, self.removed.number);
+    }
+
+    fn undo(&mut self, target: &mut Lightshow) {
+        target.palettes.insert(self.removed.clone());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1521,5 +1715,74 @@ mod tests {
         });
         app.execute("INDEP 1 AT 75").expect("indep 1 at 75");
         assert!((app.show.independents.get(1).unwrap().level - 0.75).abs() < 1e-5);
+
+        // BY TYPE palette, DELETE palette, EFFECT modifiers, CCT/PRISM, ADDRESS PARK, DELETE CUE PART
+        app.execute("1 CCT 50").expect("cct");
+        assert_eq!(app.live.attr(1, "cct"), Some(0.5));
+        app.execute("1 PRISM 80").expect("prism");
+        assert_eq!(app.live.attr(1, "prism"), Some(0.8));
+
+        app.execute("RECORD CP 5 BY TYPE LABEL Warm")
+            .expect("rec cp by type");
+        assert_eq!(
+            app.show
+                .palettes
+                .get(PaletteCategory::Color, 5)
+                .unwrap()
+                .mode,
+            olc_show::PaletteMode::ByType
+        );
+        app.execute("DELETE CP 5").expect("del cp 5");
+        assert!(app.show.palettes.get(PaletteCategory::Color, 5).is_none());
+        app.undo();
+        assert!(app.show.palettes.get(PaletteCategory::Color, 5).is_some());
+
+        app.execute("RECORD CUE 1 PART 1").expect("rec part 1");
+        assert_eq!(
+            app.show.sequences[&1]
+                .find_cue(1.0)
+                .unwrap()
+                .cue
+                .parts
+                .len(),
+            1
+        );
+        app.execute("DELETE CUE 1 PART 1").expect("del part 1");
+        assert!(
+            app.show.sequences[&1]
+                .find_cue(1.0)
+                .unwrap()
+                .cue
+                .parts
+                .is_empty()
+        );
+
+        app.execute("ADDRESS 1/1 PARK AT 40").expect("addr park");
+        assert!(app.show.park.is_parked(1));
+        app.execute("UNPARK ALL").expect("unpark all");
+        assert!(!app.show.park.is_parked(1));
+
+        app.show.effects.insert(olc_show::EffectDefinition {
+            number: 2,
+            label: "Mod".into(),
+            layers: Vec::new(),
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 4.0,
+            bpm: None,
+            direction: olc_show::DistributeDirection::Forward,
+            groups: 1,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: olc_show::EffectEnvelopeMode::Immediate,
+        });
+        app.execute("1 EFFECT 2 RATE 2 GROUPS 2 BLOCKS 2 WINGS 2")
+            .expect("fx modifiers");
+        let fx2 = app.show.effects.get(2).unwrap();
+        assert_eq!(fx2.groups, 2);
+        assert_eq!(fx2.blocks, 2);
+        assert_eq!(fx2.wings, 2);
+        assert!((fx2.cycle_time - 2.0).abs() < 1e-5);
     }
 }

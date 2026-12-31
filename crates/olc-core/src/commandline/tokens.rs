@@ -45,6 +45,21 @@ pub enum TokenKind {
     Iris,
     Strobe,
     Gobo,
+    Cct,
+    Prism,
+    ColorWheel,
+    GoboWheel,
+
+    // Palette mode & effect modifiers
+    By,
+    Type,
+    Selective,
+    Universal,
+    Rate,
+    Size,
+    Groups,
+    Blocks,
+    Wings,
 
     // Playback, cue, and console keywords
     Record,

@@ -7,7 +7,7 @@ pub mod lexer;
 pub mod parser;
 pub mod tokens;
 
-pub use completer::complete_command;
+pub use completer::{complete_command, complete_command_for_show};
 pub use executor::{CommandError, CommandOutcome, execute_command};
 pub use highlighter::{HighlightKind, HighlightSpan, highlight_command};
 pub use lexer::{LexerError, format_channels_for_commandline, normalize_label_command, tokenize};
