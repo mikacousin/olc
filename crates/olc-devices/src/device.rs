@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::channel::{Channel, ChannelType, DeviceError, DmxAddress, FixtureType};
+use crate::color::{CieXyY, EmitterProfile, FixtureColorProfile};
 use crate::fixture::FixtureDefinition;
 
 /// Single DMX patch assignment belonging to a [`LightingDevice`] (supports two-fer / multipatch).
@@ -54,6 +55,8 @@ pub struct LightingDevice {
     pub focus_point: Option<[f32; 3]>,
     #[serde(default = "default_virtual_intensity")]
     pub virtual_intensity: f32,
+    #[serde(default)]
+    pub color_profile: Option<FixtureColorProfile>,
 }
 
 fn default_beam_angle() -> f32 {
@@ -124,6 +127,7 @@ impl LightingDevice {
             static_gobo: String::new(),
             focus_point: None,
             virtual_intensity: 1.0,
+            color_profile: None,
         })
     }
 
@@ -316,6 +320,108 @@ impl LightingDevice {
         }
         out
     }
+
+    /// Reset channel `idx` to its default (home) value.
+    pub fn home_channel(&mut self, idx: usize) {
+        if let Some(ch) = self.channels.get_mut(idx) {
+            ch.home();
+        }
+    }
+
+    /// Set channel `idx` to its highlight value.
+    pub fn highlight_channel(&mut self, idx: usize) {
+        if let Some(ch) = self.channels.get_mut(idx) {
+            let hl = ch.highlight_value;
+            ch.set_normalized(hl);
+        }
+    }
+
+    /// Reset all channels to their default (home) values.
+    pub fn home_all(&mut self) {
+        for ch in &mut self.channels {
+            ch.home();
+        }
+    }
+
+    /// Set all channels to their highlight values.
+    pub fn highlight_all(&mut self) {
+        for ch in &mut self.channels {
+            let hl = ch.highlight_value;
+            ch.set_normalized(hl);
+        }
+    }
+
+    /// Return the explicit [`FixtureColorProfile`] or synthesize one from the device's color channels.
+    pub fn effective_color_profile(&self) -> FixtureColorProfile {
+        if let Some(ref prof) = self.color_profile {
+            return prof.clone();
+        }
+        let base = FixtureColorProfile::default_rgbw();
+        let mut emitters = Vec::new();
+        for ch in &self.channels {
+            if emitters
+                .iter()
+                .any(|e: &EmitterProfile| e.channel_type == ch.channel_type)
+            {
+                continue;
+            }
+            if let Some(found) = base
+                .emitters
+                .iter()
+                .find(|e| e.channel_type == ch.channel_type)
+            {
+                emitters.push(found.clone());
+                continue;
+            }
+            let extra = match ch.channel_type {
+                ChannelType::Amber => Some(EmitterProfile {
+                    channel_type: ChannelType::Amber,
+                    xy: CieXyY {
+                        x: 0.575,
+                        y: 0.415,
+                        big_y: 0.25,
+                    },
+                    relative_lumen: 0.35,
+                }),
+                ChannelType::Cyan => Some(EmitterProfile {
+                    channel_type: ChannelType::Cyan,
+                    xy: CieXyY {
+                        x: 0.15,
+                        y: 0.34,
+                        big_y: 0.28,
+                    },
+                    relative_lumen: 0.40,
+                }),
+                ChannelType::Magenta => Some(EmitterProfile {
+                    channel_type: ChannelType::Magenta,
+                    xy: CieXyY {
+                        x: 0.38,
+                        y: 0.18,
+                        big_y: 0.18,
+                    },
+                    relative_lumen: 0.25,
+                }),
+                ChannelType::Yellow => Some(EmitterProfile {
+                    channel_type: ChannelType::Yellow,
+                    xy: CieXyY {
+                        x: 0.44,
+                        y: 0.51,
+                        big_y: 0.35,
+                    },
+                    relative_lumen: 0.50,
+                }),
+                _ => None,
+            };
+            if let Some(ep) = extra {
+                emitters.push(ep);
+            }
+        }
+        if emitters.len() >= 3 {
+            FixtureColorProfile { emitters }
+        } else {
+            base
+        }
+    }
 }
 
 #[cfg(test)]
@@ -408,5 +514,57 @@ mod tests {
         // Red scaled by 0.5 virtual dimmer -> ~128
         assert_eq!(slots[0].1, 128);
         assert_eq!(slots[3].1, 128);
+    }
+
+    #[test]
+    fn supports_24bit_channels_per_channel_home_highlight_and_color_profile() {
+        use crate::channel::Resolution;
+        use crate::fixture::{ChannelDefinition, DmxModeDefinition};
+
+        let def = FixtureDefinition {
+            manufacturer: "Test".into(),
+            model: "24bit Spot".into(),
+            fixture_type: FixtureType::MovingHead,
+            dmx_modes: vec![DmxModeDefinition {
+                name: "Std".into(),
+                description: String::new(),
+                channels: vec![
+                    ChannelDefinition {
+                        channel_type: ChannelType::Pan,
+                        offset: 0,
+                        label: "Pan".into(),
+                        resolution: Resolution::Bits24,
+                        default_value: 0.5,
+                        highlight_value: 0.5,
+                        ranges: Vec::new(),
+                    },
+                    ChannelDefinition::simple(ChannelType::Red, 3, "Red", 0, 255),
+                    ChannelDefinition::simple(ChannelType::Green, 4, "Green", 0, 255),
+                    ChannelDefinition::simple(ChannelType::Blue, 5, "Blue", 0, 255),
+                ],
+            }],
+            notes: String::new(),
+            is_builtin: false,
+            default_beam_angle: 20.0,
+            default_beam_ratio: 1.0,
+        };
+        let addr = DmxAddress::new(1, 1).expect("addr");
+        let mut dev = LightingDevice::from_definition(2, "Spot", &def, None, Some(addr))
+            .expect("create 24bit device");
+
+        dev.channels[0].set_normalized(1.0);
+        let slots = dev.render_dmx_slots();
+        assert_eq!(slots[0].1, 255);
+        assert_eq!(slots[1].1, 255);
+        assert_eq!(slots[2].1, 255);
+
+        dev.home_channel(0);
+        assert!((dev.channels[0].normalized() - 0.5).abs() < 1e-6);
+
+        dev.highlight_channel(1);
+        assert!((dev.channels[1].normalized() - 1.0).abs() < 1e-6);
+
+        let prof = dev.effective_color_profile();
+        assert_eq!(prof.emitters.len(), 3);
     }
 }

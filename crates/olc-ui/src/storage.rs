@@ -38,6 +38,11 @@ pub fn workspace_profile_path(mode: AppMode) -> Option<PathBuf> {
     olc_config_dir().map(|dir| dir.join(filename))
 }
 
+/// Return the shared DMX universe configuration path (`universes.json`).
+pub fn universes_config_path() -> Option<PathBuf> {
+    olc_config_dir().map(|dir| dir.join("universes.json"))
+}
+
 /// Load a [`WorkspaceManager`] profile from `path`, returning `None` if absent or invalid.
 pub fn load_workspace_profile(path: &Path) -> Option<WorkspaceManager> {
     let bytes = std::fs::read(path).ok()?;

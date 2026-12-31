@@ -269,7 +269,9 @@ pub fn show_curves_editor(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Cur
                             delete_requested = true;
                         }
 
-                        if !core.selection.is_empty() && ui.button("Apply to Selection").clicked() {
+                        if !core.selection.is_empty()
+                            && ui.button(olc_i18n::tr("Apply to Selection")).clicked()
+                        {
                             for &ch in core.selection.as_slice() {
                                 if let Some(dev) = core.show.patch.get_mut(ch) {
                                     for part in &mut dev.parts {

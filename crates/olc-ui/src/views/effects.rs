@@ -172,7 +172,7 @@ pub fn show_effects_editor(
             let is_live = core.effects.is_running(sel_id);
             let mut toggle_live: Option<bool> = None;
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Tap BPM").clicked() {
+                if ui.button(olc_i18n::tr("Tap BPM")).clicked() {
                     let now = state.started_at.elapsed().as_secs_f64();
                     if let Some(bpm) = state.tap_tracker.tap(now) {
                         core.effects.bpm_override = Some(bpm);
@@ -332,7 +332,7 @@ pub fn show_effects_editor(
                     ui.add(egui::DragValue::new(&mut fx.blocks).range(1..=16));
                     ui.label("Wings:");
                     ui.add(egui::DragValue::new(&mut fx.wings).range(1..=4));
-                    ui.checkbox(&mut fx.single_shot, "Single Shot");
+                    ui.checkbox(&mut fx.single_shot, olc_i18n::tr("Single Shot"));
                     let mut has_bg = fx.background_level.is_some();
                     if ui.checkbox(&mut has_bg, "BG").changed() {
                         fx.background_level = if has_bg { Some(0.1) } else { None };

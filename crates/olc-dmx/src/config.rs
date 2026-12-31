@@ -242,6 +242,23 @@ impl UniverseMap {
     }
 }
 
+/// Save a [`UniverseMap`] as pretty-printed JSON (`universes.json`).
+pub fn save_universe_map(path: &std::path::Path, map: &UniverseMap) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_vec_pretty(map)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    std::fs::write(path, json)
+}
+
+/// Load a [`UniverseMap`] from a JSON file (`universes.json`).
+pub fn load_universe_map(path: &std::path::Path) -> std::io::Result<UniverseMap> {
+    let bytes = std::fs::read(path)?;
+    serde_json::from_slice(&bytes)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,5 +338,24 @@ mod tests {
             map.get(1)
                 .is_some_and(|c| c.protocols().contains(&Protocol::Sacn))
         );
+    }
+
+    #[test]
+    fn saves_and_loads_universe_map_json_roundtrip() {
+        let mut map = UniverseMap::default_map(2);
+        if let Some(cfg) = map.get_mut(1) {
+            cfg.enable(Protocol::Sacn).expect("enable sacn");
+        }
+        if let Some(cfg) = map.get_mut(2) {
+            cfg.enable(Protocol::ArtNet).expect("enable artnet");
+        }
+
+        let dir = std::env::temp_dir().join("olc_dmx_universes_test");
+        let path = dir.join("universes.json");
+        save_universe_map(&path, &map).expect("save universe map");
+        let back = load_universe_map(&path).expect("load universe map");
+        assert_eq!(back, map);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

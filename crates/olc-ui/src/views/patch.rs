@@ -226,7 +226,7 @@ pub fn show_patch(
                 );
                 ui.separator();
                 ui.selectable_value(&mut form.show_matrix, false, "Table");
-                ui.selectable_value(&mut form.show_matrix, true, "DMX Matrix");
+                ui.selectable_value(&mut form.show_matrix, true, olc_i18n::tr("DMX Matrix"));
                 if form.show_matrix {
                     ui.label("Mat.U:");
                     ui.add(egui::DragValue::new(&mut form.matrix_universe).range(1..=512));

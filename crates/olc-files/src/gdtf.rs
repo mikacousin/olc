@@ -182,7 +182,11 @@ pub fn parse_gdtf_full_xml(xml: &str) -> Result<GdtfParsed, FileError> {
     let mut cur_wheel: Option<GdtfWheel> = None;
     let mut cur_mode: Option<DmxModeDefinition> = None;
     let mut cur_chan: Option<ChannelDefinition> = None;
+    let mut cur_chan_geom: Option<String> = None;
     let mut cur_chan_virtual = false;
+    let mut geom_refs: Vec<(String, String, u16)> = Vec::new();
+    let mut cur_geom_ref: Option<(String, String, u16)> = None;
+    let mut mode_chan_geoms: Vec<Option<String>> = Vec::new();
 
     let push_slot = |wheel: &mut GdtfWheel, e: &BytesStart<'_>| {
         let name = attr_str(e, b"Name").unwrap_or_else(|| "Slot".into());
@@ -268,10 +272,25 @@ pub fn parse_gdtf_full_xml(xml: &str) -> Result<GdtfParsed, FileError> {
                         description: desc,
                         channels: Vec::new(),
                     });
+                    mode_chan_geoms.clear();
+                }
+                b"GeometryReference" => {
+                    let name = attr_str(e, b"Name").unwrap_or_else(|| "Cell".into());
+                    let geom = attr_str(e, b"Geometry").unwrap_or_default();
+                    cur_geom_ref = Some((name, geom, 1));
+                }
+                b"Break" => {
+                    if let Some((_, _, ref mut dmx_off)) = cur_geom_ref
+                        && let Some(off) =
+                            attr_str(e, b"DMXOffset").and_then(|s| s.parse::<u16>().ok())
+                    {
+                        *dmx_off = off.max(1);
+                    }
                 }
                 b"DMXChannel" => {
                     let raw_off = attr_str(e, b"Offset").unwrap_or_default();
                     cur_chan_virtual = raw_off.trim().is_empty();
+                    cur_chan_geom = attr_str(e, b"Geometry");
                     let (offset, resolution) = if cur_chan_virtual {
                         (0, Resolution::Bits8)
                     } else {
@@ -315,6 +334,14 @@ pub fn parse_gdtf_full_xml(xml: &str) -> Result<GdtfParsed, FileError> {
                         beam_angle = Some(ba.clamp(1.0, 179.0));
                     }
                 }
+                b"Break" => {
+                    if let Some((_, _, ref mut dmx_off)) = cur_geom_ref
+                        && let Some(off) =
+                            attr_str(e, b"DMXOffset").and_then(|s| s.parse::<u16>().ok())
+                    {
+                        *dmx_off = off.max(1);
+                    }
+                }
                 b"DMXChannel" => {
                     let raw_off = attr_str(e, b"Offset").unwrap_or_default();
                     if !raw_off.trim().is_empty()
@@ -332,6 +359,7 @@ pub fn parse_gdtf_full_xml(xml: &str) -> Result<GdtfParsed, FileError> {
                             highlight_value: 1.0,
                             ranges: Vec::new(),
                         });
+                        mode_chan_geoms.push(attr_str(e, b"Geometry"));
                     }
                 }
                 b"ChannelFunction" => {
@@ -352,6 +380,11 @@ pub fn parse_gdtf_full_xml(xml: &str) -> Result<GdtfParsed, FileError> {
                         wheels.push(w);
                     }
                 }
+                b"GeometryReference" => {
+                    if let Some(gr) = cur_geom_ref.take() {
+                        geom_refs.push(gr);
+                    }
+                }
                 b"DMXChannel" => {
                     if let (Some(mode), Some(mut ch)) = (&mut cur_mode, cur_chan.take())
                         && !cur_chan_virtual
@@ -360,11 +393,17 @@ pub fn parse_gdtf_full_xml(xml: &str) -> Result<GdtfParsed, FileError> {
                             ch.label = format!("Ch {}", ch.offset + 1);
                         }
                         mode.channels.push(ch);
+                        mode_chan_geoms.push(cur_chan_geom.take());
+                    } else {
+                        cur_chan_geom = None;
                     }
                     cur_chan_virtual = false;
                 }
                 b"DMXMode" => {
-                    if let Some(mode) = cur_mode.take() {
+                    if let Some(mut mode) = cur_mode.take() {
+                        if geom_refs.len() > 1 {
+                            expand_geometry_references(&mut mode, &mode_chan_geoms, &geom_refs);
+                        }
                         modes.push(mode);
                     }
                 }
@@ -399,6 +438,45 @@ pub fn parse_gdtf_full_xml(xml: &str) -> Result<GdtfParsed, FileError> {
         media_files: BTreeMap::new(),
         is_synthetic_vw,
     })
+}
+
+fn expand_geometry_references(
+    mode: &mut DmxModeDefinition,
+    chan_geoms: &[Option<String>],
+    geom_refs: &[(String, String, u16)],
+) {
+    let mut expanded = Vec::new();
+    let mut handled_geoms = std::collections::BTreeSet::new();
+
+    for (ref_name, target_geom, dmx_offset_1based) in geom_refs {
+        let base_shift = dmx_offset_1based.saturating_sub(1);
+        for (ch, ch_geom) in mode.channels.iter().zip(chan_geoms.iter()) {
+            if ch_geom.as_deref() == Some(target_geom.as_str()) {
+                handled_geoms.insert(target_geom.clone());
+                let mut cloned = ch.clone();
+                cloned.offset = ch.offset.saturating_add(base_shift);
+                cloned.label = format!("{ref_name} {}", ch.label);
+                expanded.push(cloned);
+            }
+        }
+    }
+
+    if expanded.is_empty() {
+        return;
+    }
+
+    let mut merged = Vec::new();
+    for (ch, ch_geom) in mode.channels.iter().zip(chan_geoms.iter()) {
+        if ch_geom
+            .as_deref()
+            .is_none_or(|g| !handled_geoms.contains(g))
+        {
+            merged.push(ch.clone());
+        }
+    }
+    merged.extend(expanded);
+    merged.sort_by_key(|c| c.offset);
+    mode.channels = merged;
 }
 
 /// Parse a `.gdtf` ZIP archive from raw bytes (`description.xml` inside the archive).
@@ -464,5 +542,48 @@ mod tests {
         assert_eq!(mode.channels[0].resolution, Resolution::Bits16);
         assert!((mode.channels[0].default_value - 128.0 / 255.0).abs() < 1e-4);
         assert_eq!(mode.channels[1].channel_type, ChannelType::Intensity);
+    }
+
+    #[test]
+    fn parses_gdtf_multi_geometry_sub_fixtures() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<GDTF DataVersion="1.2">
+  <FixtureType Manufacturer="Astera" Name="TitanTube" LongName="Titan Tube">
+    <Geometries>
+      <Geometry Name="Pixel" />
+      <Geometry Name="Bar">
+        <GeometryReference Name="Cell1" Geometry="Pixel">
+          <Break DMXOffset="1" DMXBreak="1" />
+        </GeometryReference>
+        <GeometryReference Name="Cell2" Geometry="Pixel">
+          <Break DMXOffset="4" DMXBreak="1" />
+        </GeometryReference>
+      </Geometry>
+    </Geometries>
+    <DMXModes>
+      <DMXMode Name="2Cell RGB">
+        <DMXChannels>
+          <DMXChannel Offset="1" Geometry="Pixel" Default="0/1">
+            <LogicalChannel Attribute="ColorAdd_R"><ChannelFunction Attribute="ColorAdd_R" DMXFrom="0/1"/></LogicalChannel>
+          </DMXChannel>
+          <DMXChannel Offset="2" Geometry="Pixel" Default="0/1">
+            <LogicalChannel Attribute="ColorAdd_G"><ChannelFunction Attribute="ColorAdd_G" DMXFrom="0/1"/></LogicalChannel>
+          </DMXChannel>
+          <DMXChannel Offset="3" Geometry="Pixel" Default="0/1">
+            <LogicalChannel Attribute="ColorAdd_B"><ChannelFunction Attribute="ColorAdd_B" DMXFrom="0/1"/></LogicalChannel>
+          </DMXChannel>
+        </DMXChannels>
+      </DMXMode>
+    </DMXModes>
+  </FixtureType>
+</GDTF>"#;
+
+        let parsed = parse_gdtf_full_xml(xml).expect("parse multi-geometry gdtf");
+        let mode = parsed.definition.mode("2Cell RGB").expect("mode");
+        assert_eq!(mode.channels.len(), 6);
+        assert_eq!(mode.footprint(), 6);
+        assert_eq!(mode.channels[0].offset, 0);
+        assert_eq!(mode.channels[3].offset, 3);
+        assert!(mode.channels[3].label.starts_with("Cell2"));
     }
 }

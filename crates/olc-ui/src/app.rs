@@ -859,10 +859,10 @@ impl OlcApp {
 
                 ui.checkbox(
                     &mut staged.selection.replace_existing,
-                    "Replace existing categories (instead of merge)",
+                    tr("Replace existing categories (instead of merge)"),
                 );
                 ui.horizontal(|ui| {
-                    ui.label("Channel Offset:");
+                    ui.label(tr("Channel Offset:"));
                     ui.add(
                         egui::DragValue::new(&mut staged.selection.channel_offset)
                             .range(0..=10000)
@@ -878,7 +878,7 @@ impl OlcApp {
                     );
                     ui.checkbox(
                         &mut staged.selection.rematch_gdtf,
-                        "Rematch imported fixtures against built-in library",
+                        tr("Rematch imported fixtures against built-in library"),
                     );
                 }
                 if staged.file_type != FileType::Mvr && counts.cues > 0 {
@@ -955,10 +955,13 @@ impl OlcApp {
                             format!("Detected Drapery ({})", counts.draperies),
                         );
                     }
-                    ui.checkbox(&mut staged.selection.recenter_xy, "Recenter XY on stage");
+                    ui.checkbox(
+                        &mut staged.selection.recenter_xy,
+                        tr("Recenter XY on stage"),
+                    );
                     ui.checkbox(
                         &mut staged.selection.auto_stage_bounds,
-                        "Auto-detect stage bounds",
+                        tr("Auto-detect stage bounds"),
                     );
                 }
 
@@ -976,10 +979,10 @@ impl OlcApp {
 
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr("Cancel")).clicked() {
                         cancel = true;
                     }
-                    if ui.button("Import Selected").clicked() {
+                    if ui.button(tr("Import Selected")).clicked() {
                         confirm = true;
                     }
                 });

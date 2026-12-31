@@ -17,13 +17,13 @@ This living document tracks **strict, feature-complete parity** between the lega
 
 | Domain | ✅ Complete | 🟡 Partial | ❌ Missing | ➖ Dropped |
 | :--- | :---: | :---: | :---: | :---: |
-| 1. DMX Engine & Network | 7 | 2 | 0 | 1 |
-| 2. Devices, Fixtures, Colorimetry & Gobos | 4 | 4 | 0 | 0 |
+| 1. DMX Engine & Network | 9 | 0 | 0 | 1 |
+| 2. Devices, Fixtures, Colorimetry & Gobos | 8 | 0 | 0 | 0 |
 | 3. Show Data Model & File I/O | 8 | 0 | 0 | 0 |
-| 4. Core Engine, Playback & CLI | 13 | 1 | 0 | 0 |
-| 5. Controllers & Daemon | 9 | 1 | 0 | 0 |
-| 6. Unified GUI (`olc-ui` / `viz-app`) | 29 | 2 | 0 | 0 |
-| **Total** | **70** | **10** | **0** | **1** |
+| 4. Core Engine, Playback & CLI | 14 | 0 | 0 | 0 |
+| 5. Controllers & Daemon | 10 | 0 | 0 | 0 |
+| 6. Unified GUI (`olc-ui` / `viz-app`) | 31 | 0 | 0 | 0 |
+| **Total** | **80** | **0** | **0** | **1** |
 
 ---
 
@@ -38,8 +38,8 @@ This living document tracks **strict, feature-complete parity** between the lega
 | Python ↔ Rust bit-for-bit wire contract | ✅ | `test/test_dmx_wire_contract.py` | `crates/olc-dmx/tests/wire_contract.rs` | Golden JSON `doc/protocol/golden/dmx_wire.json` |
 | `olc_bench` 512-universe stress benchmark | ✅ | `tools/olc_bench` | `crates/olc-dmx/examples/olc_bench.rs` | 0 late frames at 512 universes |
 | Enttec DMX USB Pro / Mk2 protocol & serial | ✅ | `src/dmx_engine/enttec/` | `crates/olc-dmx/src/enttec/` | Frame codec, multi-OS USB-serial auto-discovery (`discover_enttec_ports`), wired in `olcd` & `olc-ui` |
-| Live DMX TX output wiring & universe config | 🟡 | `src/dmx.py`, `senders.py`, `universe_config.py`, `patch_snapshot.py` | `crates/olc-daemon/`, `crates/olc-ui/` | sACN/Art-Net TX wired; missing per-universe config persistence, multi-protocol sender routing, Enttec TX |
-| DMX-In hardware receive → `CoreApp` | 🟡 | `src/dmx.py` | `crates/olc-dmx/`, `crates/olc-core/` | Packet RX exists in `olc-dmx`; routing into `CoreApp` playback/faders pending |
+| Live DMX TX output wiring & universe config | ✅ | `src/dmx.py`, `senders.py`, `universe_config.py`, `patch_snapshot.py` | `crates/olc-daemon/`, `crates/olc-ui/`, `crates/olc-dmx/src/config.rs` | sACN/Art-Net/Enttec TX wired + shared `universes.json` persistence (`save_universe_map`/`load_universe_map`) between `olc` and `olcd` (`--universes`) |
+| DMX-In hardware receive → `CoreApp` | ✅ | `src/dmx.py` | `crates/olc-dmx/`, `crates/olc-core/src/dmx_in.rs` | Packet RX in `olc-dmx` + `DmxInRouter` / `CoreApp::apply_dmx_in_frame` routing channels, faders, Grand Master, and rising-edge sequence `GO` |
 | OLA (Open Lighting Architecture) | ➖ | — | — | Intentionally removed from project |
 
 ---
@@ -50,11 +50,11 @@ This living document tracks **strict, feature-complete parity** between the lega
 | :--- | :---: | :--- | :--- | :--- |
 | Multipatch (`PatchPart`) & proportional/curve scaling | ✅ | `src/devices/device.py` | `crates/olc-devices/src/device.rs` | Complete |
 | Lee / Rosco / GAM / Apollo gel swatchbooks & Delta E | ✅ | `src/devices/color_pick/gels.py` | `crates/viz-core/src/gels.rs`, `crates/olc-ui/src/views/color_picker.rs` | Exposed in `olc-ui` Color Picker with manufacturer filter & search |
-| `LightingDevice` & physical channel evaluation | 🟡 | `src/devices/device.py` (2,412L), `channel.py` (539L) | `crates/olc-devices/src/device.rs` | `apply_device_parameter`, virtual dimmer RGB scaling, `beam_angle`/`beam_ratio`/`beam_rotation`, `static_gobo`, `focus_point` done; remaining: 24-bit fine channels, per-channel highlight/home, `color_profile` |
-| Built-in generic fixture library | 🟡 | `src/devices/builtin.py` (788L) | `crates/olc-devices/src/builtin.rs` | 6 basic definitions; missing full legacy built-in library & optical/emitter profiles |
+| `LightingDevice` & physical channel evaluation | ✅ | `src/devices/device.py` (2,412L), `channel.py` (539L) | `crates/olc-devices/src/device.rs` | `apply_device_parameter`, virtual dimmer RGB scaling, `beam_angle`/`beam_ratio`/`beam_rotation`, `static_gobo`, `focus_point`, 24-bit fine channels, `home_channel`/`highlight_channel`, `effective_color_profile` |
+| Built-in generic fixture library | ✅ | `src/devices/builtin.py` (788L) | `crates/olc-devices/src/builtin.rs` | 14 built-in generic pro definitions (Dimmer, RGB/RGBW/RGBAW/RGBAW-UV PAR, CMY Wash, Tunable White, Moving Spot/Wash/Beam, Strobe, Blinder 4-Cell, Fog, Hazer) with optical profiles |
 | Colorimetry & multi-emitter CIE gamut solver | ✅ | `src/devices/color.py` (1,553L), `color_pick/solver.py` (531L), `geometry.py` (343L) | `crates/olc-devices/src/color.rs` | sRGB/HSV/xyY/CCT, `FixtureColorProfile`, `cie_gamut_polygon`, `solve_multi_emitter_xy` NNLS solver |
-| Internal GDTF XML parser | 🟡 | `src/devices/gdtf.py` (944L) | `crates/olc-files/src/gdtf.rs` | Modes/channels, `<Wheels>` + CIE colors, `<Beam>` angle, `PhysicalFrom`/`To`, `<ChannelSet>`, virtual channels, synthetic VW detection, `.png`/`.svg` media extraction done; remaining: multi-geometry sub-fixtures |
-| Gobo asset registry & PNG/SVG rendering | 🟡 | `src/devices/gobo.py` (259L) | `crates/olc-devices/src/gobo.rs` | Registry IDs done; missing PNG/SVG image loading & thumbnail rendering |
+| Internal GDTF XML parser | ✅ | `src/devices/gdtf.py` (944L) | `crates/olc-files/src/gdtf.rs` | Modes/channels, `<Wheels>` + CIE colors, `<Beam>` angle, `PhysicalFrom`/`To`, `<ChannelSet>`, virtual channels, `<GeometryReference>` multi-cell sub-fixtures, synthetic VW detection, `.png`/`.svg` media extraction |
+| Gobo asset registry & PNG/SVG rendering | ✅ | `src/devices/gobo.py` (259L) | `crates/olc-devices/src/gobo.rs` | `GoboLibrary`, `GoboFormat` (`Png`/`Svg`/`Raw`) detection, `from_file`, and `thumbnail_rgba` rasterizer |
 | GDTF Share online download & update client | ✅ | `src/devices/gdtf_share.py` (934L) | `crates/olc-devices/src/gdtf_share.rs`, `crates/olc-ui/src/views/fixture_library.rs` | `GdtfShareClient` (`login`, `fetch_list`, `search`, `download_gdtf`) + async UI integration in Fixture Library |
 
 ---
@@ -86,7 +86,7 @@ This living document tracks **strict, feature-complete parity** between the lega
 | `SequenceRunner` & `PlaybackArbitrator` | ✅ | `src/core/playback_engine.py`, `crossfade.py`, `playback_arbitrator.py`, `device_mixer.py` | `crates/olc-core/src/playback.rs` | `Follow`/`Wait`/`Link` auto-triggers, `WrapAround`/`ReleaseOnEnd`, Cue Parts IFCB, per-channel `ChannelTime`, fade curves, `FaderFlags` (`inhibitive`/`solo_mode`/`swop_protect`/`exempt_grand_master`), `Independent` mixing |
 | `TrackingEngine` (`Tracked`, `MovedUp`, `MovedDown`, `Blocked`, `Zero`, `MIB`, `Cue-Only`) | ✅ | `src/core/tracking.py` (1,002L) | `crates/olc-core/src/tracking.rs` | Tracking + `Block`/`Assert` + `MIB` look-ahead + `Cue-Only` counter-blocking |
 | `EffectsEngine` (runtime evaluation & playback) | ✅ | `src/core/effects_engine.py` (1,878L) | `crates/olc-core/src/effects_engine.rs` | Parametric waveforms, groups/blocks/wings/direction, `BpmTapTracker`, FX Rate/Size masters, cue `effect_refs` auto-start/stop + envelopes, step-based chaser fades, `single_shot`, `background_level` |
-| `viz_commands` ZMQ bridge | 🟡 | `src/core/viz_commands.py` (1,598L) | `crates/olc-daemon/` | DMX/patch broadcast done; missing bidirectional 3D/2D edit commands & selection sync from `olc-viz` |
+| `viz_commands` ZMQ bridge | ✅ | `src/core/viz_commands.py` (1,598L) | `crates/olc-daemon/` | DMX/patch broadcast + bidirectional `SelectChannels`, `MoveDevice`, `SetFocusPoint`, `AddFocusPoint`, `AddTruss` REP commands |
 | Live / Blind edit context (`LIVE` / `BLIND`) | ✅ | `src/core/edit_context.py` (77L) | `crates/olc-core/src/edit_context.rs` | `LIVE`, `BLIND CUE`, `BLIND PALETTE`, `Cue-Only` flag + UI badges |
 | Channel diff snapshots & `UPDATE` preview | ✅ | `src/core/channel_snapshot.py` (1,487L), `update_preview.py` (900L) | `crates/olc-core/src/update_preview.rs`, `crates/olc-ui/src/command_bar.rs` | `compute_update_preview`, `apply_update`, `UPDATE` chip & interactive `UpdateSummary` popover |
 | Timed Sneak (`SNEAK TIME N`) | ✅ | `src/core/sneak.py` (667L) | `crates/olc-core/src/sneak.rs` | `SneakManager` interpolates manual overrides over time and releases on completion |
@@ -104,7 +104,7 @@ This living document tracks **strict, feature-complete parity** between the lega
 | `olcd` headless binary + ZeroMQ PUB/REP server | ✅ | `src/core/app.py` | `crates/olc-daemon/src/` | Compatible with `viz-source` |
 | OSC `/olc/...` router & TouchOSC sync | ✅ | `src/controllers/osc/` (6,099L / 13 files) | `crates/olc-controllers/src/osc/{router,touchosc}.rs` | Full `/olc/{chan,keypad,device,fader,gm,blackout,page,clear}` routing & `TouchOscSync` delta feedback |
 | `MidiRouter` (Notes, CC, Pitchwheel, Crossfade) | ✅ | `src/controllers/midi/` (1,949L / 7 files) | `crates/olc-controllers/src/midi/router.rs` | Note/CC, 14-bit PitchBend, `Crossfade`, LED feedback, JSON mapping persistence |
-| `olcd` hardware DMX output (`DmxEngine`) | 🟡 | `src/dmx.py` | `crates/olc-daemon/src/server.rs` | `--sacn`, `--artnet <IP:PORT>`, and `--enttec <auto\|PATH>` wired; per-universe config file pending |
+| `olcd` hardware DMX output (`DmxEngine`) | ✅ | `src/dmx.py` | `crates/olc-daemon/src/server.rs` | `--sacn`, `--artnet <IP:PORT>`, `--enttec <auto\|PATH>`, and shared `--universes <PATH>` `universes.json` routing wired |
 | OSCQuery HTTP/JSON server | ✅ | `src/controllers/osc/oscquery.py` (997L) | `crates/olc-controllers/src/osc/oscquery.rs` | Loopback-tested HTTP/1.1 `/?HOST_INFO` and `/` node tree server |
 | mDNS / Zeroconf service advertisement | ✅ | `src/controllers/osc/mdns.py` (407L) | `crates/olc-controllers/src/osc/mdns.rs` | Pure-Rust RFC 6762 DNS-SD announcer (`_osc._udp.local.`, `_oscjson._tcp.local.`) |
 | OS hardware MIDI port I/O backend (`midir`) | ✅ | `src/controllers/midi/ports.py` (135L) | `crates/olc-controllers/src/midi/ports.rs` | `MidiPortBackend` + pure-Rust Linux ALSA rawmidi `OsMidiBackend` & `LoopbackMidiBackend` |
@@ -137,7 +137,7 @@ This living document tracks **strict, feature-complete parity** between the lega
 | DMX Output Settings UI | ✅ | `src/gtk3/dmx_outputs.py`, `settings_universes.py` (896L) | `crates/olc-ui/src/views/dmx_outputs.rs` | Per-universe sACN, Art-Net & Enttec USB Pro config + `Scan USB Ports` + Start/Stop TX |
 | 2D / 3D Visualizer integration | ✅ | `tools/olc-viz` | `crates/olc-ui/src/views/viz.rs`, `crates/viz-export/` | Integrated 3D `wgpu` (stage, real optics, scenery, trusses, draperies, shadows/exposure/bloom), 2D CAD (`Select/Move` + Snap, `Focus/Aim`, `Measure`, `+ Truss`, `+ Focus Pt`), OIP inspector, and `viz-export` PDF/SVG/Focus Notes; legacy `src/` preserved for comparison |
 | Virtual Console (custom button/fader grid) | ✅ | `src/gtk3/virtual_console.py` (2,951L) | `crates/olc-ui/src/views/virtual_console.rs` | Docked workspace panel (`Playback & Master`, `Cue & System`, `Keypad`, `Level Wheel & Nav`, `Targets`); faders stay in `PaneKind::Faders` |
-| Fixture Library & Definition Editor | 🟡 | `src/gtk3/fixture_library.py` (1,785L), `gdtf_share_dialog.py`, `gdtf_updates_dialog.py` | `crates/olc-ui/src/views/fixture_library.rs` | Shared `FixtureLibrary`, search, `+ Import GDTF`, mode/channel/wheel inspector done; missing custom definition editor & GDTF Share dialogs |
+| Fixture Library & Definition Editor | ✅ | `src/gtk3/fixture_library.py` (1,785L), `gdtf_share_dialog.py`, `gdtf_updates_dialog.py` | `crates/olc-ui/src/views/fixture_library.rs` | Shared `FixtureLibrary`, search, `+ Import GDTF`, GDTF Share download, mode/channel/wheel inspector, and built-in `Custom Fixture Editor` (`+ New Fixture` / `Edit Copy`) |
 | Preferences & Settings Dialog (OSC/MIDI/DMX/UI) | ✅ | `src/gtk3/settings.py` (1,033L) | `crates/olc-ui/src/views/settings.rs` | `General`, `DMX`, `OSC`, `MIDI` tabs persisted in `preferences.json` |
 | Channel Time Editor | ✅ | `src/gtk3/channel_time.py` (658L) | `crates/olc-ui/src/views/channel_time.rs` | Per-channel `Delay In` / `Time In` / `Delay Out` / `Time Out` editor on cues |
 | Track Channels / Cue-by-Cue Spreadsheet | ✅ | `src/gtk3/track_channels.py` (670L) | `crates/olc-ui/src/views/track_channels.rs` | `Cue × Channel` tracking matrix with semantic colors & inline editing |
@@ -146,7 +146,7 @@ This living document tracks **strict, feature-complete parity** between the lega
 | `UPDATE` Summary Popover | ✅ | `src/gtk3/widgets/update_summary.py` (240L) | `crates/olc-ui/src/command_bar.rs` | Interactive popover from `UPDATE` chip with `Update` / `Update QOnly` |
 | Undo History panel | ✅ | `src/gtk3/history.py` (187L) | `crates/olc-ui/src/views/history.rs` | Click-to-step undo/redo stack panel |
 | Async Progress Bar Overlay | ✅ | `src/gtk3/progress_bar.py` (149L) | `crates/olc-ui/src/app.rs` | Non-blocking `olc_progress_overlay` driven by `ProgressTracker` |
-| UI Localization (`olc-i18n` EN/FR wiring) | 🟡 | `po/*.po` | `crates/olc-ui/`, `crates/olc-i18n/` | `--lang`, `Settings` switcher, menus, `PaneKind::label`, Virtual Console & Lot P4 panels localized; remaining legacy view strings incremental |
+| UI Localization (`olc-i18n` EN/FR wiring) | ✅ | `po/*.po` | `crates/olc-ui/`, `crates/olc-i18n/` | `--lang`, `Settings` switcher, menus, `PaneKind::label`, Virtual Console, Lot P4/P8/P9/P10 views and `fr.json` EN/FR catalog |
 
 ---
 
@@ -161,7 +161,7 @@ This living document tracks **strict, feature-complete parity** between the lega
 5. **Lot P5 — Hardware Controllers & Connectivity (`olc-controllers` + `olc-dmx` + `olc-devices`)** ✅: Extended OSC routes, TouchOSC delta sync, OSCQuery HTTP/JSON server, mDNS advertiser, OS MIDI ports + `MidiLearnState` + `Crossfade`, Enttec USB auto-discovery & wiring, GDTF Share client.
 6. **Lot P6 — Unify 2D/3D CAD Tools & `viz-export` into `olc-ui`** ✅: Full 3D scene/optics/scenery/trusses mapping, 2D CAD tools (`Select/Move` + Snap, `Focus/Aim`, `Measure`), OIP inspector, and `viz-export` PDF/SVG/Focus Notes (legacy `src/` preserved for side-by-side comparison).
 
-### Phase 2 (`P7`–`P10`) — Resolving Remaining `🟡 Partial` Gaps (28 items)
+### Phase 2 (`P7`–`P10`) — Resolving Remaining `🟡 Partial` Gaps ✅ Completed
 
 7. **Lot P7 — Playback, Effects & Eos CLI Core Depth (`olc-core`)**:
    - `PlaybackArbitrator` & `SequenceRunner`: per-cue fade curves, full `Sub` arbitration (`inhibitive`, `solo`, `swop`, `exempt_grand_master`), `DeviceMixer` color-space blending.

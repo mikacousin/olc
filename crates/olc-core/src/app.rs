@@ -6,6 +6,7 @@ use olc_show::Lightshow;
 
 use crate::check::{CheckMode, CheckState};
 use crate::commandline::executor::{CommandError, CommandOutcome, execute_command};
+use crate::dmx_in::{DmxInAction, DmxInRouter};
 use crate::edit_context::EditContext;
 use crate::effects_engine::EffectsEngine;
 use crate::history::{HistoryAction, HistoryManager};
@@ -24,6 +25,7 @@ pub struct CoreApp {
     pub edit_context: EditContext,
     pub sneak: SneakManager,
     pub check: CheckState,
+    pub dmx_in: DmxInRouter,
     pub highlight: bool,
     pub active_sequence: u32,
     pub blackout: bool,
@@ -57,6 +59,7 @@ impl CoreApp {
             edit_context: EditContext::default(),
             sneak: SneakManager::new(),
             check: CheckState::default(),
+            dmx_in: DmxInRouter::new(),
             highlight: false,
             active_sequence,
             blackout: false,
@@ -341,6 +344,46 @@ impl CoreApp {
             }
         }
         set.into_iter().collect()
+    }
+
+    /// Process an incoming 512-byte DMX-In frame for `universe` and apply mapped actions.
+    pub fn apply_dmx_in_frame(&mut self, universe: u16, frame: &[u8; 512]) -> usize {
+        let events = self.dmx_in.process_frame(universe, frame);
+        let mut applied = 0usize;
+        for (action, raw, rising) in events {
+            let norm = f32::from(raw) / 255.0;
+            match action {
+                DmxInAction::Channel(ch) => {
+                    self.live.set_intensity(ch, norm);
+                    applied += 1;
+                }
+                DmxInAction::Fader { page, slot } => {
+                    let mut fader = self
+                        .show
+                        .faders
+                        .pages
+                        .get(&page)
+                        .and_then(|p| p.get(&slot))
+                        .cloned()
+                        .unwrap_or_default();
+                    fader.index = slot;
+                    fader.level = norm;
+                    self.show.faders.set_fader(page, fader);
+                    applied += 1;
+                }
+                DmxInAction::GrandMaster => {
+                    self.show.grand_master = norm.clamp(0.0, 1.0);
+                    applied += 1;
+                }
+                DmxInAction::GoSequence(seq_id) => {
+                    if rising {
+                        self.go(Some(seq_id));
+                        applied += 1;
+                    }
+                }
+            }
+        }
+        applied
     }
 }
 

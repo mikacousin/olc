@@ -160,6 +160,70 @@ impl DaemonState {
                 );
                 (serde_json::to_value(resp).unwrap_or_default(), false)
             }
+            DaemonRequest::SelectChannels { channels } => {
+                self.app.selection.select(channels.iter().copied());
+                let resp = DaemonResponse::ok(
+                    format!("Selected {} channel(s)", self.app.selection.len()),
+                    true,
+                    Some(json!({ "selection": self.app.selection.as_slice() })),
+                );
+                (serde_json::to_value(resp).unwrap_or_default(), false)
+            }
+            DaemonRequest::MoveDevice {
+                id,
+                position,
+                orientation,
+            } => {
+                let resp = if let Some(dev) = self.app.show.patch.get_mut(id) {
+                    dev.position = position;
+                    if let Some(ori) = orientation {
+                        dev.orientation = ori;
+                    }
+                    self.patch_version += 1;
+                    DaemonResponse::ok(format!("Moved device {id}"), true, None)
+                } else {
+                    DaemonResponse::err(format!("Unknown device {id}"))
+                };
+                (serde_json::to_value(resp).unwrap_or_default(), false)
+            }
+            DaemonRequest::SetFocusPoint { id, target } => {
+                let resp = if let Some(dev) = self.app.show.patch.get_mut(id) {
+                    dev.focus_point = Some(target);
+                    self.patch_version += 1;
+                    DaemonResponse::ok(format!("Focused device {id}"), true, None)
+                } else {
+                    DaemonResponse::err(format!("Unknown device {id}"))
+                };
+                (serde_json::to_value(resp).unwrap_or_default(), false)
+            }
+            DaemonRequest::AddFocusPoint { name, position } => {
+                let idx = self.app.show.focus_points.len() + 1;
+                self.app.show.focus_points.push(olc_show::ShowFocusPoint {
+                    uuid: format!("viz-fp-{idx}"),
+                    name: name.clone(),
+                    position,
+                });
+                self.patch_version += 1;
+                let resp = DaemonResponse::ok(format!("Added focus point {name}"), true, None);
+                (serde_json::to_value(resp).unwrap_or_default(), false)
+            }
+            DaemonRequest::AddTruss {
+                name,
+                position,
+                orientation,
+            } => {
+                let idx = self.app.show.trusses.len() + 1;
+                self.app.show.trusses.push(olc_show::ShowTruss {
+                    uuid: format!("viz-truss-{idx}"),
+                    name: name.clone(),
+                    layer: "Rigging".to_string(),
+                    position,
+                    orientation,
+                });
+                self.patch_version += 1;
+                let resp = DaemonResponse::ok(format!("Added truss {name}"), true, None);
+                (serde_json::to_value(resp).unwrap_or_default(), false)
+            }
             DaemonRequest::Shutdown => {
                 let resp = DaemonResponse::ok("Shutting down", true, None);
                 (serde_json::to_value(resp).unwrap_or_default(), true)
@@ -196,11 +260,46 @@ impl BoundDaemon {
             None => None,
         };
 
+        let mut enable_sacn = config.enable_sacn;
+        let mut artnet_target = config.artnet_target;
+        let mut enttec_port = config.enttec_port.clone();
+        let mut enttec_universe = config.enttec_universe;
+
+        if let Some(uni_path) = &config.universes_config {
+            match olc_dmx::load_universe_map(uni_path) {
+                Ok(umap) => {
+                    for (&uid, ucfg) in umap.iter() {
+                        if ucfg.protocols().contains(&olc_dmx::Protocol::Sacn) {
+                            enable_sacn = true;
+                        }
+                        if ucfg.protocols().contains(&olc_dmx::Protocol::ArtNet)
+                            && artnet_target.is_none()
+                        {
+                            artnet_target = "255.255.255.255:6454".parse().ok();
+                        }
+                        if ucfg.protocols().contains(&olc_dmx::Protocol::DmxUsbPro)
+                            && enttec_port.is_none()
+                        {
+                            enttec_port = Some(if ucfg.dmx_usb_pro.port.is_empty() {
+                                "auto".to_string()
+                            } else {
+                                ucfg.dmx_usb_pro.port.clone()
+                            });
+                            enttec_universe = uid;
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("olcd: failed to load {}: {err}", uni_path.display());
+                }
+            }
+        }
+
         let mut dmx_outputs: Vec<Box<dyn DmxOutput>> = Vec::new();
         let unspecified = "0.0.0.0:0"
             .parse()
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
-        if config.enable_sacn {
+        if enable_sacn {
             dmx_outputs.push(Box::new(UdpSacnOutput::bind(
                 unspecified,
                 "olcd",
@@ -209,10 +308,10 @@ impl BoundDaemon {
                 None,
             )?));
         }
-        if let Some(target) = config.artnet_target {
+        if let Some(target) = artnet_target {
             dmx_outputs.push(Box::new(UdpArtNetOutput::bind(unspecified, target)?));
         }
-        if let Some(port_cfg) = &config.enttec_port {
+        if let Some(port_cfg) = &enttec_port {
             let query = if port_cfg.eq_ignore_ascii_case("auto") {
                 "Auto-detect"
             } else {
@@ -222,11 +321,7 @@ impl BoundDaemon {
             if let Some(resolved) = resolve_port_name(query, &detected) {
                 match std::fs::OpenOptions::new().write(true).open(&resolved) {
                     Ok(file) => {
-                        dmx_outputs.push(Box::new(EnttecOutput::new(
-                            config.enttec_universe,
-                            1,
-                            file,
-                        )));
+                        dmx_outputs.push(Box::new(EnttecOutput::new(enttec_universe, 1, file)));
                     }
                     Err(err) => {
                         eprintln!("olcd: failed to open Enttec port {resolved}: {err}");
@@ -389,5 +484,54 @@ mod tests {
         let _ = req.recv().await.expect("recv shutdown");
 
         handle.await.expect("join").expect("daemon exit ok");
+    }
+
+    #[test]
+    fn handles_bidirectional_viz_commands() {
+        let mut state = DaemonState::new(CoreApp::default());
+        let _ = state.handle_request(DaemonRequest::Exec {
+            line: "1 PATCH 1 / 1".into(),
+        });
+        let base_ver = state.patch_version;
+
+        let (sel_val, _) =
+            state.handle_request(DaemonRequest::SelectChannels { channels: vec![1] });
+        assert_eq!(sel_val["ok"], true);
+        assert_eq!(state.app.selection.as_slice(), &[1]);
+
+        let (mv_val, _) = state.handle_request(DaemonRequest::MoveDevice {
+            id: 1,
+            position: [2.0, -1.0, 5.0],
+            orientation: Some([0.0, 15.0, 0.0]),
+        });
+        assert_eq!(mv_val["ok"], true);
+        assert_eq!(
+            state.app.show.patch.get(1).expect("dev 1").position,
+            [2.0, -1.0, 5.0]
+        );
+
+        let (fp_val, _) = state.handle_request(DaemonRequest::SetFocusPoint {
+            id: 1,
+            target: [0.0, 0.0, 0.0],
+        });
+        assert_eq!(fp_val["ok"], true);
+        assert_eq!(
+            state.app.show.patch.get(1).expect("dev 1").focus_point,
+            Some([0.0, 0.0, 0.0])
+        );
+
+        let _ = state.handle_request(DaemonRequest::AddFocusPoint {
+            name: "Center".into(),
+            position: [0.0, 0.0, 0.0],
+        });
+        assert_eq!(state.app.show.focus_points.len(), 1);
+
+        let _ = state.handle_request(DaemonRequest::AddTruss {
+            name: "LX1".into(),
+            position: [0.0, -2.0, 6.0],
+            orientation: [0.0, 0.0, 0.0],
+        });
+        assert_eq!(state.app.show.trusses.len(), 1);
+        assert_eq!(state.patch_version, base_ver + 4);
     }
 }

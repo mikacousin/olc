@@ -5,9 +5,11 @@ use std::sync::mpsc;
 
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
 use olc_devices::{
-    CurlHttpTransport, FixtureLibrary, GdtfShareClient, GdtfShareEntry, builtin_library,
+    ChannelDefinition, ChannelType, CurlHttpTransport, DmxModeDefinition, FixtureDefinition,
+    FixtureLibrary, FixtureType, GdtfShareClient, GdtfShareEntry, Resolution, builtin_library,
 };
 use olc_files::{GdtfWheel, parse_gdtf_full_bytes};
+use olc_i18n::tr;
 
 use crate::theme::DARK;
 
@@ -18,6 +20,8 @@ pub struct FixtureLibraryState {
     pub search: String,
     pub selected_key: Option<String>,
     pub last_status: Option<String>,
+    pub editor_open: bool,
+    pub draft: FixtureDefinition,
     pub share_user: String,
     pub share_pass: String,
     pub share_query: String,
@@ -36,6 +40,8 @@ impl Default for FixtureLibraryState {
             search: String::new(),
             selected_key,
             last_status: None,
+            editor_open: false,
+            draft: default_custom_draft(),
             share_user: String::new(),
             share_pass: String::new(),
             share_query: String::new(),
@@ -113,7 +119,7 @@ pub fn show_fixture_library(ui: &mut egui::Ui, state: &mut FixtureLibraryState) 
                 .hint_text("Manufacturer or model...")
                 .desired_width(200.0),
         );
-        if ui.button("+ Import GDTF").clicked()
+        if ui.button(tr("+ Import GDTF")).clicked()
             && let Some(path) = rfd::FileDialog::new()
                 .add_filter("GDTF Fixture", &["gdtf"])
                 .pick_file()
@@ -128,6 +134,21 @@ pub fn show_fixture_library(ui: &mut egui::Ui, state: &mut FixtureLibraryState) 
                     state.last_status = Some(format!("Read error: {err}"));
                 }
             }
+        }
+        if ui.button(tr("+ New Fixture")).clicked() {
+            state.draft = default_custom_draft();
+            state.editor_open = true;
+        }
+        if ui.button(tr("Edit Copy")).clicked()
+            && let Some(key) = &state.selected_key
+            && let Some((mfr, model)) = key.split_once('/')
+            && let Some(existing) = state.library.get(mfr, model)
+        {
+            let mut copy = existing.clone();
+            copy.model = format!("{} (Custom)", copy.model);
+            copy.is_builtin = false;
+            state.draft = copy;
+            state.editor_open = true;
         }
         if let Some(status) = &state.last_status {
             ui.separator();
@@ -317,6 +338,186 @@ pub fn show_fixture_library(ui: &mut egui::Ui, state: &mut FixtureLibraryState) 
                 }
             }
         });
+
+    if state.editor_open {
+        ui.separator();
+        show_custom_fixture_editor(ui, state);
+    }
+}
+
+fn default_custom_draft() -> FixtureDefinition {
+    FixtureDefinition {
+        manufacturer: "Custom".into(),
+        model: "New Fixture".into(),
+        fixture_type: FixtureType::Generic,
+        dmx_modes: vec![DmxModeDefinition {
+            name: "Standard".into(),
+            description: "Custom DMX mode".into(),
+            channels: vec![ChannelDefinition::simple(
+                ChannelType::Intensity,
+                0,
+                "Dimmer",
+                0,
+                255,
+            )],
+        }],
+        notes: String::new(),
+        is_builtin: false,
+        default_beam_angle: 25.0,
+        default_beam_ratio: 0.7,
+    }
+}
+
+impl FixtureLibraryState {
+    /// Register `self.draft` into `self.library` and select it.
+    pub fn save_draft_to_library(&mut self) -> String {
+        let mut def = self.draft.clone();
+        if def.manufacturer.trim().is_empty() {
+            def.manufacturer = "Custom".into();
+        }
+        if def.model.trim().is_empty() {
+            def.model = "Unnamed".into();
+        }
+        let key = def.key();
+        self.library.register(def);
+        self.selected_key = Some(key.clone());
+        let msg = format!("Saved {key}");
+        self.last_status = Some(msg.clone());
+        self.editor_open = false;
+        msg
+    }
+}
+
+fn show_custom_fixture_editor(ui: &mut egui::Ui, state: &mut FixtureLibraryState) {
+    egui::Frame::new()
+        .fill(DARK.bg_card)
+        .stroke(Stroke::new(1.0, DARK.accent))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(tr("Custom Fixture Editor"))
+                        .strong()
+                        .color(DARK.accent),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(tr("Close")).clicked() {
+                        state.editor_open = false;
+                    }
+                    if ui.button(tr("Save to Library")).clicked() {
+                        state.save_draft_to_library();
+                    }
+                });
+            });
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Mfr:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.draft.manufacturer).desired_width(110.0),
+                );
+                ui.label("Model:");
+                ui.add(egui::TextEdit::singleline(&mut state.draft.model).desired_width(140.0));
+                ui.label(tr("Type:"));
+                egui::ComboBox::from_id_salt("custom_fix_type")
+                    .selected_text(format!("{:?}", state.draft.fixture_type))
+                    .show_ui(ui, |ui| {
+                        for ft in [
+                            FixtureType::Dimmer,
+                            FixtureType::MovingHead,
+                            FixtureType::LedPar,
+                            FixtureType::Strobe,
+                            FixtureType::Laser,
+                            FixtureType::Generic,
+                        ] {
+                            ui.selectable_value(
+                                &mut state.draft.fixture_type,
+                                ft,
+                                format!("{ft:?}"),
+                            );
+                        }
+                    });
+                ui.label("Beam °:");
+                ui.add(
+                    egui::DragValue::new(&mut state.draft.default_beam_angle)
+                        .range(1.0..=170.0)
+                        .speed(0.5),
+                );
+            });
+
+            if let Some(mode) = state.draft.dmx_modes.first_mut() {
+                ui.horizontal(|ui| {
+                    ui.label("Mode:");
+                    ui.add(egui::TextEdit::singleline(&mut mode.name).desired_width(120.0));
+                    if ui.small_button("+ Ch").clicked() {
+                        let next_off = mode.footprint();
+                        mode.channels.push(ChannelDefinition::simple(
+                            ChannelType::Generic,
+                            next_off,
+                            format!("Ch {}", next_off + 1),
+                            0,
+                            255,
+                        ));
+                    }
+                });
+                let mut remove_idx = None;
+                for (i, ch) in mode.channels.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("#{}", i + 1)).monospace().small());
+                        ui.add(egui::TextEdit::singleline(&mut ch.label).desired_width(90.0));
+                        ui.label("Off:");
+                        ui.add(egui::DragValue::new(&mut ch.offset).range(0..=511));
+                        egui::ComboBox::from_id_salt(("custom_ch_type", i))
+                            .selected_text(format!("{:?}", ch.channel_type))
+                            .show_ui(ui, |ui| {
+                                for ct in [
+                                    ChannelType::Intensity,
+                                    ChannelType::Pan,
+                                    ChannelType::Tilt,
+                                    ChannelType::Red,
+                                    ChannelType::Green,
+                                    ChannelType::Blue,
+                                    ChannelType::White,
+                                    ChannelType::Amber,
+                                    ChannelType::Zoom,
+                                    ChannelType::Focus,
+                                    ChannelType::Strobe,
+                                    ChannelType::Generic,
+                                ] {
+                                    ui.selectable_value(
+                                        &mut ch.channel_type,
+                                        ct,
+                                        format!("{ct:?}"),
+                                    );
+                                }
+                            });
+                        egui::ComboBox::from_id_salt(("custom_ch_res", i))
+                            .selected_text(format!("{:?}", ch.resolution))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut ch.resolution, Resolution::Bits8, "8-bit");
+                                ui.selectable_value(
+                                    &mut ch.resolution,
+                                    Resolution::Bits16,
+                                    "16-bit",
+                                );
+                                ui.selectable_value(
+                                    &mut ch.resolution,
+                                    Resolution::Bits24,
+                                    "24-bit",
+                                );
+                            });
+                        if ui.small_button("×").clicked() {
+                            remove_idx = Some(i);
+                        }
+                    });
+                }
+                if let Some(idx) = remove_idx
+                    && mode.channels.len() > 1
+                {
+                    mode.channels.remove(idx);
+                }
+            }
+        });
 }
 
 #[cfg(test)]
@@ -335,5 +536,17 @@ mod tests {
         let msg = import_gdtf_bytes_into_library(&mut state, &bytes).expect("import gdtf");
         assert!(msg.contains("Imported"));
         assert_eq!(state.library.len(), initial_len + 1);
+    }
+
+    #[test]
+    fn creates_and_saves_custom_fixture_definition() {
+        let mut state = FixtureLibraryState::default();
+        let initial_len = state.library.len();
+        state.draft.manufacturer = "Acme".into();
+        state.draft.model = "Custom Wash".into();
+        let msg = state.save_draft_to_library();
+        assert!(msg.contains("Acme/Custom Wash"));
+        assert_eq!(state.library.len(), initial_len + 1);
+        assert!(state.library.get("Acme", "Custom Wash").is_some());
     }
 }

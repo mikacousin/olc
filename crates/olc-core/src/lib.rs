@@ -4,6 +4,7 @@
 pub mod app;
 pub mod check;
 pub mod commandline;
+pub mod dmx_in;
 pub mod edit_context;
 pub mod effects_engine;
 pub mod history;
@@ -21,6 +22,7 @@ pub use commandline::{
     CommandError, CommandOutcome, HighlightKind, HighlightSpan, complete_command,
     complete_command_for_show, format_channels_for_commandline, highlight_command, parse_command,
 };
+pub use dmx_in::{DmxInAction, DmxInMapping, DmxInRouter};
 pub use edit_context::{EditContext, EditMode};
 pub use effects_engine::{BpmTapTracker, EffectsEngine, RunningEffect, compute_channel_phases};
 pub use history::{BatchAction, HistoryAction, HistoryManager};

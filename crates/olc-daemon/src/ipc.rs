@@ -10,15 +10,51 @@ use zeromq::ZmqMessage;
 pub enum DaemonRequest {
     GetPatch,
     Status,
-    Exec { line: String },
-    Go { sequence: Option<u32> },
-    Back { sequence: Option<u32> },
-    Pause { sequence: Option<u32> },
-    Goto { sequence: Option<u32>, cue: f64 },
-    GrandMaster { level: f32 },
-    Blackout { active: bool },
+    Exec {
+        line: String,
+    },
+    Go {
+        sequence: Option<u32>,
+    },
+    Back {
+        sequence: Option<u32>,
+    },
+    Pause {
+        sequence: Option<u32>,
+    },
+    Goto {
+        sequence: Option<u32>,
+        cue: f64,
+    },
+    GrandMaster {
+        level: f32,
+    },
+    Blackout {
+        active: bool,
+    },
     Undo,
     Redo,
+    SelectChannels {
+        channels: Vec<u32>,
+    },
+    MoveDevice {
+        id: u32,
+        position: [f32; 3],
+        orientation: Option<[f32; 3]>,
+    },
+    SetFocusPoint {
+        id: u32,
+        target: [f32; 3],
+    },
+    AddFocusPoint {
+        name: String,
+        position: [f32; 3],
+    },
+    AddTruss {
+        name: String,
+        position: [f32; 3],
+        orientation: [f32; 3],
+    },
     Shutdown,
 }
 

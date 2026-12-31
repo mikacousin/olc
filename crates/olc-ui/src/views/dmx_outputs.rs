@@ -6,9 +6,13 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
 use olc_dmx::{
     DmxOutput, EnttecOutput, EnttecPortInfo, Protocol, UdpArtNetOutput, UdpSacnOutput,
-    UniverseConfig, UniverseMap, discover_enttec_ports, resolve_port_name,
+    UniverseConfig, UniverseMap, discover_enttec_ports, load_universe_map, resolve_port_name,
+    save_universe_map,
 };
 
+use olc_i18n::tr;
+
+use crate::storage::universes_config_path;
 use crate::theme::DARK;
 
 fn has_protocol(cfg: &UniverseConfig, protocol: Protocol) -> bool {
@@ -45,6 +49,12 @@ impl Default for DmxOutputManager {
         if let Some(u1) = universes.get_mut(1) {
             set_protocol_enabled(u1, Protocol::Sacn, true);
         }
+        if let Some(path) = universes_config_path()
+            && let Ok(loaded) = load_universe_map(&path)
+            && !loaded.is_empty()
+        {
+            universes = loaded;
+        }
         Self {
             universes,
             artnet_target: "255.255.255.255:6454".into(),
@@ -61,6 +71,17 @@ impl Default for DmxOutputManager {
 }
 
 impl DmxOutputManager {
+    /// Persist the current universe configuration to `universes.json`.
+    pub fn save_config(&mut self) {
+        if let Some(path) = universes_config_path()
+            && let Err(err) = save_universe_map(&path, &self.universes)
+        {
+            self.last_error = Some(format!("Failed to save universes.json: {err}"));
+        } else {
+            self.last_error = None;
+        }
+    }
+
     /// Refresh the cached list of discovered USB-serial ports.
     pub fn scan_ports(&mut self) {
         self.discovered_ports = discover_enttec_ports();
@@ -219,7 +240,7 @@ pub fn show_dmx_outputs(ui: &mut egui::Ui, mgr: &mut DmxOutputManager) {
         ui.label("Art-Net Target:");
         ui.add(egui::TextEdit::singleline(&mut mgr.artnet_target).desired_width(160.0));
 
-        if ui.button("Scan USB Ports").clicked() {
+        if ui.button(tr("Scan USB Ports")).clicked() {
             mgr.scan_ports();
         }
         if !mgr.discovered_ports.is_empty() {
@@ -230,7 +251,7 @@ pub fn show_dmx_outputs(ui: &mut egui::Ui, mgr: &mut DmxOutputManager) {
             );
         }
 
-        if ui.button("+ Add Universe").clicked() {
+        if ui.button(tr("+ Add Universe")).clicked() {
             let next_id = mgr
                 .universes
                 .iter()
@@ -238,6 +259,9 @@ pub fn show_dmx_outputs(ui: &mut egui::Ui, mgr: &mut DmxOutputManager) {
                 .max()
                 .map_or(1, |m| m + 1);
             mgr.universes.insert(UniverseConfig::new(next_id));
+        }
+        if ui.button(tr("Save Config")).clicked() {
+            mgr.save_config();
         }
     });
 

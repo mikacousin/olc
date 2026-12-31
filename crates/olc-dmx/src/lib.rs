@@ -14,7 +14,7 @@ pub mod universe;
 
 pub use config::{
     ArtNetSettings, ConfigError, DmxUsbProSettings, Protocol, SacnSettings, UniverseConfig,
-    UniverseMap,
+    UniverseMap, load_universe_map, save_universe_map,
 };
 pub use dmx_loop::{DmxLoop, DmxLoopStats};
 pub use engine::{DmxEngine, DmxOutput};

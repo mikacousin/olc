@@ -22,4 +22,4 @@ pub use fixture::{ChannelDefinition, DmxModeDefinition, FixtureDefinition, Fixtu
 pub use gdtf_share::{
     CurlHttpTransport, GdtfHttpTransport, GdtfShareClient, GdtfShareEntry, GdtfShareError,
 };
-pub use gobo::{GoboAsset, GoboLibrary};
+pub use gobo::{GoboAsset, GoboFormat, GoboLibrary};

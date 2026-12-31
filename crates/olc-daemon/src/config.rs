@@ -24,6 +24,7 @@ pub struct DaemonConfig {
     pub artnet_target: Option<SocketAddr>,
     pub enttec_port: Option<String>,
     pub enttec_universe: u16,
+    pub universes_config: Option<PathBuf>,
 }
 
 impl Default for DaemonConfig {
@@ -38,6 +39,7 @@ impl Default for DaemonConfig {
             artnet_target: None,
             enttec_port: None,
             enttec_universe: 1,
+            universes_config: None,
         }
     }
 }
@@ -160,6 +162,12 @@ where
                     })?;
                 cfg.enttec_universe = uni;
             }
+            "--universes" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| ConfigError::MissingValue(flag.to_string()))?;
+                cfg.universes_config = Some(PathBuf::from(val.as_ref()));
+            }
             other => return Err(ConfigError::UnknownArg(other.to_string())),
         }
     }
@@ -185,6 +193,7 @@ pub fn help_text() -> &'static str {
        --artnet <IP:PORT>     Enable UDP Art-Net DMX output (e.g. 255.255.255.255:6454)\n  \
        --enttec <auto|PATH>   Enable Enttec DMX USB Pro serial output\n  \
        --enttec-universe <U>  DMX universe sent to Enttec port (default: 1)\n  \
+       --universes <PATH>     Optional universes.json config shared with olc\n  \
        -V, --version          Print version and exit\n  \
        -h, --help         Print help and exit"
 }
