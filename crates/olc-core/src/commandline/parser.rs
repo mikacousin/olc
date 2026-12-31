@@ -1,5 +1,6 @@
 //! Recursive-descent parser for Eos-style lighting commands.
 
+use olc_show::PaletteCategory;
 use thiserror::Error;
 
 use crate::commandline::lexer::{LexerError, normalize_label_command, tokenize};
@@ -181,6 +182,67 @@ pub enum Command {
     StopEffect {
         effect: Option<u32>,
     },
+    RecordOnlyCue {
+        sequence: Option<u32>,
+        cue: f64,
+        time_in: Option<f32>,
+        time_out: Option<f32>,
+        label: Option<String>,
+    },
+    CopyCue {
+        from: f64,
+        to: f64,
+    },
+    MoveCue {
+        from: f64,
+        to: f64,
+    },
+    CopyGroup {
+        from: u32,
+        to: u32,
+    },
+    MoveGroup {
+        from: u32,
+        to: u32,
+    },
+    CopyPalette {
+        category: PaletteCategory,
+        from: u32,
+        to: u32,
+    },
+    MovePalette {
+        category: PaletteCategory,
+        from: u32,
+        to: u32,
+    },
+    FullFull {
+        selection: Option<SelectionExpr>,
+    },
+    OutOut {
+        selection: Option<SelectionExpr>,
+    },
+    RecordPalette {
+        category: PaletteCategory,
+        number: u32,
+        label: Option<String>,
+    },
+    RecallPalette {
+        selection: Option<SelectionExpr>,
+        category: PaletteCategory,
+        number: u32,
+    },
+    SubLevel {
+        number: u16,
+        level: LevelSpec,
+    },
+    AssignCurve {
+        selection: Option<SelectionExpr>,
+        curve_id: u32,
+    },
+    IndependentLevel {
+        index: u32,
+        level: LevelSpec,
+    },
 }
 
 /// Normalize, tokenize, and parse `input` into a [`Command`].
@@ -336,17 +398,80 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Full => {
                 self.next();
-                Ok(Command::SetLevel {
-                    selection: None,
-                    level: LevelSpec::Full,
-                })
+                if matches!(self.peek_kind(), Some(TokenKind::Full)) {
+                    self.next();
+                    Ok(Command::FullFull { selection: None })
+                } else {
+                    Ok(Command::SetLevel {
+                        selection: None,
+                        level: LevelSpec::Full,
+                    })
+                }
             }
             TokenKind::Out => {
                 self.next();
-                Ok(Command::SetLevel {
+                if matches!(self.peek_kind(), Some(TokenKind::Out)) {
+                    self.next();
+                    Ok(Command::OutOut { selection: None })
+                } else {
+                    Ok(Command::SetLevel {
+                        selection: None,
+                        level: LevelSpec::Out,
+                    })
+                }
+            }
+            TokenKind::Sub => {
+                self.next();
+                let number = self.expect_u16("submaster number")?;
+                self.expect_at()?;
+                let level = self.parse_level_spec()?;
+                Ok(Command::SubLevel { number, level })
+            }
+            TokenKind::Curve => {
+                self.next();
+                let curve_id = self.expect_u32("curve id")?;
+                Ok(Command::AssignCurve {
                     selection: None,
-                    level: LevelSpec::Out,
+                    curve_id,
                 })
+            }
+            TokenKind::Independent => {
+                self.next();
+                let index = self.expect_u32("independent number")?;
+                self.expect_at()?;
+                let level = self.parse_level_spec()?;
+                Ok(Command::IndependentLevel { index, level })
+            }
+            TokenKind::Ip | TokenKind::Fp | TokenKind::Cp | TokenKind::Bp | TokenKind::Preset => {
+                let category = self.parse_palette_category()?;
+                let number = self.expect_u32("palette number")?;
+                match self.peek_kind() {
+                    Some(TokenKind::Copy) => {
+                        self.next();
+                        self.expect_to()?;
+                        let to = self.expect_u32("target palette number")?;
+                        Ok(Command::CopyPalette {
+                            category,
+                            from: number,
+                            to,
+                        })
+                    }
+                    Some(TokenKind::Move) => {
+                        self.next();
+                        self.expect_to()?;
+                        let to = self.expect_u32("target palette number")?;
+                        Ok(Command::MovePalette {
+                            category,
+                            from: number,
+                            to,
+                        })
+                    }
+                    _ => Ok(Command::RecallPalette {
+                        selection: None,
+                        category,
+                        number,
+                    }),
+                }
             }
             TokenKind::Park => {
                 self.next();
@@ -534,8 +659,110 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn parse_palette_category(&mut self) -> Result<PaletteCategory, ParseError> {
+        let cat = match self.peek_kind() {
+            Some(TokenKind::Ip) => PaletteCategory::Intensity,
+            Some(TokenKind::Fp) => PaletteCategory::Focus,
+            Some(TokenKind::Cp) => PaletteCategory::Color,
+            Some(TokenKind::Bp) => PaletteCategory::Beam,
+            Some(TokenKind::Preset) => PaletteCategory::Preset,
+            other => {
+                return Err(ParseError::UnexpectedToken {
+                    expected: "IP, FP, CP, BP, or PRESET".into(),
+                    found: format!("{other:?}"),
+                    pos: self.peek().map_or(0, |t| t.start),
+                });
+            }
+        };
+        self.next();
+        Ok(cat)
+    }
+
+    fn expect_at(&mut self) -> Result<(), ParseError> {
+        if matches!(self.peek_kind(), Some(TokenKind::At)) {
+            self.next();
+            Ok(())
+        } else {
+            Err(ParseError::UnexpectedToken {
+                expected: "AT".into(),
+                found: format!("{:?}", self.peek_kind()),
+                pos: self.peek().map_or(0, |t| t.start),
+            })
+        }
+    }
+
+    fn expect_to(&mut self) -> Result<(), ParseError> {
+        if matches!(self.peek_kind(), Some(TokenKind::To)) {
+            self.next();
+            Ok(())
+        } else {
+            Err(ParseError::UnexpectedToken {
+                expected: "TO".into(),
+                found: format!("{:?}", self.peek_kind()),
+                pos: self.peek().map_or(0, |t| t.start),
+            })
+        }
+    }
+
     fn parse_record(&mut self) -> Result<Command, ParseError> {
         self.next();
+        if matches!(self.peek_kind(), Some(TokenKind::Only)) {
+            self.next();
+            let sequence = self.parse_optional_sequence_ref()?;
+            if matches!(self.peek_kind(), Some(TokenKind::Cue)) {
+                self.next();
+            }
+            let (cue, _) = self.expect_number("cue number")?;
+            let mut time_in = None;
+            let mut time_out = None;
+            let mut label = None;
+            loop {
+                match self.peek_kind() {
+                    Some(TokenKind::Time) => {
+                        self.next();
+                        let (t1, _) = self.expect_number("up time")?;
+                        time_in = Some(t1 as f32);
+                        if matches!(self.peek_kind(), Some(TokenKind::Slash)) {
+                            self.next();
+                            let (t2, _) = self.expect_number("down time")?;
+                            time_out = Some(t2 as f32);
+                        }
+                    }
+                    Some(TokenKind::Label) => {
+                        self.next();
+                        label = Some(self.expect_string("cue label")?);
+                    }
+                    _ => break,
+                }
+            }
+            return Ok(Command::RecordOnlyCue {
+                sequence,
+                cue,
+                time_in,
+                time_out,
+                label,
+            });
+        }
+
+        if matches!(
+            self.peek_kind(),
+            Some(TokenKind::Ip | TokenKind::Fp | TokenKind::Cp | TokenKind::Bp | TokenKind::Preset)
+        ) {
+            let category = self.parse_palette_category()?;
+            let number = self.expect_u32("palette number")?;
+            let label = if matches!(self.peek_kind(), Some(TokenKind::Label)) {
+                self.next();
+                Some(self.expect_string("palette label")?)
+            } else {
+                None
+            };
+            return Ok(Command::RecordPalette {
+                category,
+                number,
+                label,
+            });
+        }
+
         if matches!(self.peek_kind(), Some(TokenKind::Group)) {
             self.next();
             let group = self.expect_u32("group number")?;
@@ -762,6 +989,18 @@ impl<'a> Parser<'a> {
                     blocked: false,
                 })
             }
+            Some(TokenKind::Copy) => {
+                self.next();
+                self.expect_to()?;
+                let (to, _) = self.expect_number("target cue number")?;
+                Ok(Command::CopyCue { from: cue, to })
+            }
+            Some(TokenKind::Move) => {
+                self.next();
+                self.expect_to()?;
+                let (to, _) = self.expect_number("target cue number")?;
+                Ok(Command::MoveCue { from: cue, to })
+            }
             Some(tok) => Err(ParseError::UnexpectedToken {
                 expected: "LABEL, BLOCK, or UNBLOCK".into(),
                 found: format!("{tok:?}"),
@@ -818,25 +1057,42 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_selection_prefixed(&mut self) -> Result<Command, ParseError> {
-        // Handle `GROUP <n> LABEL "..."` cleanly before general selection parsing.
+        // Handle `GROUP <n> LABEL "..."` / `COPY TO` / `MOVE TO` before general selection parsing.
         if matches!(self.peek_kind(), Some(TokenKind::Group))
             && matches!(
                 self.tokens.get(self.pos + 1).map(|t| &t.kind),
                 Some(TokenKind::Number(_))
             )
-            && matches!(
-                self.tokens.get(self.pos + 2).map(|t| &t.kind),
-                Some(TokenKind::Label)
-            )
         {
-            self.next();
-            let group = self.expect_u32("group number")?;
-            self.next();
-            let text = self.expect_string("group label")?;
-            return Ok(Command::LabelTarget {
-                target: LabelTargetKind::Group(group),
-                text,
-            });
+            match self.tokens.get(self.pos + 2).map(|t| &t.kind) {
+                Some(TokenKind::Label) => {
+                    self.next();
+                    let group = self.expect_u32("group number")?;
+                    self.next();
+                    let text = self.expect_string("group label")?;
+                    return Ok(Command::LabelTarget {
+                        target: LabelTargetKind::Group(group),
+                        text,
+                    });
+                }
+                Some(TokenKind::Copy) => {
+                    self.next();
+                    let from = self.expect_u32("source group")?;
+                    self.next();
+                    self.expect_to()?;
+                    let to = self.expect_u32("target group")?;
+                    return Ok(Command::CopyGroup { from, to });
+                }
+                Some(TokenKind::Move) => {
+                    self.next();
+                    let from = self.expect_u32("source group")?;
+                    self.next();
+                    self.expect_to()?;
+                    let to = self.expect_u32("target group")?;
+                    return Ok(Command::MoveGroup { from, to });
+                }
+                _ => {}
+            }
         }
 
         let selection = self.parse_selection_expr()?;
@@ -852,16 +1108,49 @@ impl<'a> Parser<'a> {
             }
             Some(TokenKind::Full) => {
                 self.next();
-                Ok(Command::SetLevel {
-                    selection: Some(selection),
-                    level: LevelSpec::Full,
-                })
+                if matches!(self.peek_kind(), Some(TokenKind::Full)) {
+                    self.next();
+                    Ok(Command::FullFull {
+                        selection: Some(selection),
+                    })
+                } else {
+                    Ok(Command::SetLevel {
+                        selection: Some(selection),
+                        level: LevelSpec::Full,
+                    })
+                }
             }
             Some(TokenKind::Out) => {
                 self.next();
-                Ok(Command::SetLevel {
+                if matches!(self.peek_kind(), Some(TokenKind::Out)) {
+                    self.next();
+                    Ok(Command::OutOut {
+                        selection: Some(selection),
+                    })
+                } else {
+                    Ok(Command::SetLevel {
+                        selection: Some(selection),
+                        level: LevelSpec::Out,
+                    })
+                }
+            }
+            Some(
+                TokenKind::Ip | TokenKind::Fp | TokenKind::Cp | TokenKind::Bp | TokenKind::Preset,
+            ) => {
+                let category = self.parse_palette_category()?;
+                let number = self.expect_u32("palette number")?;
+                Ok(Command::RecallPalette {
                     selection: Some(selection),
-                    level: LevelSpec::Out,
+                    category,
+                    number,
+                })
+            }
+            Some(TokenKind::Curve) => {
+                self.next();
+                let curve_id = self.expect_u32("curve id")?;
+                Ok(Command::AssignCurve {
+                    selection: Some(selection),
+                    curve_id,
                 })
             }
             Some(TokenKind::Park) => {

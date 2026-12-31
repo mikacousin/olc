@@ -4,7 +4,10 @@ use std::collections::HashSet;
 
 use olc_devices::builtin::dimmer_definition;
 use olc_devices::{DmxAddress, LightingDevice};
-use olc_show::{Cue, CuePart, Group, Lightshow, Sequence, Step};
+use olc_show::{
+    Cue, CuePart, Fader, FaderFlags, FaderType, Group, Lightshow, Palette, PaletteCategory,
+    Sequence, Step,
+};
 use thiserror::Error;
 
 use crate::app::CoreApp;
@@ -636,6 +639,333 @@ pub fn execute_command(app: &mut CoreApp, input: &str) -> Result<CommandOutcome,
                 })
             }
         },
+        Command::RecordOnlyCue {
+            sequence,
+            cue,
+            time_in,
+            time_out,
+            label,
+        } => {
+            let seq_id = sequence.unwrap_or(app.active_sequence);
+            let mut recorded_cue = Cue::new(
+                seq_id,
+                cue,
+                label.clone().unwrap_or_else(|| format!("Cue {cue}")),
+            );
+            for (&ch, &lvl) in app.live.intensities() {
+                recorded_cue.channels.insert(ch, lvl);
+            }
+            for (ch, attrs) in app.live.attributes() {
+                if !attrs.is_empty() {
+                    recorded_cue.device_values.insert(*ch, attrs.clone());
+                }
+            }
+            let prev_seq = app.show.sequences.get(&seq_id).cloned();
+            let mut next_seq = prev_seq
+                .clone()
+                .unwrap_or_else(|| Sequence::new(seq_id, "Main"));
+            let step = Step::new(
+                recorded_cue,
+                time_in.unwrap_or(3.0),
+                time_out.unwrap_or(time_in.unwrap_or(3.0)),
+            );
+            next_seq.insert_step(step);
+            app.record_history(Box::new(ReplaceSequenceAction {
+                label: format!("Record Only Cue {cue}"),
+                seq_id,
+                next_seq,
+                prev_seq,
+            }));
+            Ok(CommandOutcome {
+                status_message: format!("Recorded Only Cue {cue} (manual values)"),
+                changed: true,
+            })
+        }
+        Command::CopyCue { from, to } => {
+            let seq_id = app.active_sequence;
+            let Some(prev_seq) = app.show.sequences.get(&seq_id).cloned() else {
+                return Err(CommandError::Execution(format!(
+                    "Sequence {seq_id} not found"
+                )));
+            };
+            let Some(src_step) = prev_seq.find_cue(from).cloned() else {
+                return Err(CommandError::Execution(format!("Cue {from} not found")));
+            };
+            let mut next_seq = prev_seq.clone();
+            let mut copied = src_step;
+            copied.cue.number = to;
+            next_seq.insert_step(copied);
+            app.record_history(Box::new(ReplaceSequenceAction {
+                label: format!("Copy Cue {from} to {to}"),
+                seq_id,
+                next_seq,
+                prev_seq: Some(prev_seq),
+            }));
+            Ok(CommandOutcome {
+                status_message: format!("Copied Cue {from} to {to}"),
+                changed: true,
+            })
+        }
+        Command::MoveCue { from, to } => {
+            let seq_id = app.active_sequence;
+            let Some(prev_seq) = app.show.sequences.get(&seq_id).cloned() else {
+                return Err(CommandError::Execution(format!(
+                    "Sequence {seq_id} not found"
+                )));
+            };
+            let Some(src_step) = prev_seq.find_cue(from).cloned() else {
+                return Err(CommandError::Execution(format!("Cue {from} not found")));
+            };
+            let mut next_seq = prev_seq.clone();
+            next_seq.remove_cue(from);
+            let mut moved = src_step;
+            moved.cue.number = to;
+            next_seq.insert_step(moved);
+            app.record_history(Box::new(ReplaceSequenceAction {
+                label: format!("Move Cue {from} to {to}"),
+                seq_id,
+                next_seq,
+                prev_seq: Some(prev_seq),
+            }));
+            Ok(CommandOutcome {
+                status_message: format!("Moved Cue {from} to {to}"),
+                changed: true,
+            })
+        }
+        Command::CopyGroup { from, to } => {
+            let Some(src) = app.show.groups.get(from).cloned() else {
+                return Err(CommandError::Execution(format!("Group {from} not found")));
+            };
+            let mut copied = src;
+            copied.index = to;
+            let prev = app.show.groups.get(to).cloned();
+            app.record_history(Box::new(UpsertGroupAction { next: copied, prev }));
+            Ok(CommandOutcome {
+                status_message: format!("Copied Group {from} to {to}"),
+                changed: true,
+            })
+        }
+        Command::MoveGroup { from, to } => {
+            let Some(src) = app.show.groups.get(from).cloned() else {
+                return Err(CommandError::Execution(format!("Group {from} not found")));
+            };
+            let mut moved = src.clone();
+            moved.index = to;
+            let prev_to = app.show.groups.get(to).cloned();
+            app.record_history(Box::new(MoveGroupAction {
+                from_group: src,
+                next_to: moved,
+                prev_to,
+            }));
+            Ok(CommandOutcome {
+                status_message: format!("Moved Group {from} to {to}"),
+                changed: true,
+            })
+        }
+        Command::CopyPalette { category, from, to } => {
+            let Some(src) = app.show.palettes.get(category, from).cloned() else {
+                return Err(CommandError::Execution(format!(
+                    "{category:?} Palette {from} not found"
+                )));
+            };
+            let mut copied = src;
+            copied.number = to;
+            let prev = app.show.palettes.get(category, to).cloned();
+            app.record_history(Box::new(UpsertPaletteAction { next: copied, prev }));
+            Ok(CommandOutcome {
+                status_message: format!("Copied {category:?} {from} to {to}"),
+                changed: true,
+            })
+        }
+        Command::MovePalette { category, from, to } => {
+            let Some(src) = app.show.palettes.get(category, from).cloned() else {
+                return Err(CommandError::Execution(format!(
+                    "{category:?} Palette {from} not found"
+                )));
+            };
+            let mut moved = src.clone();
+            moved.number = to;
+            let prev_to = app.show.palettes.get(category, to).cloned();
+            app.record_history(Box::new(MovePaletteAction {
+                from_pal: src,
+                next_to: moved,
+                prev_to,
+            }));
+            Ok(CommandOutcome {
+                status_message: format!("Moved {category:?} {from} to {to}"),
+                changed: true,
+            })
+        }
+        Command::FullFull { selection } => {
+            let targets = resolve_or_current_selection(app, selection.as_ref())?;
+            if let Some(expr) = selection {
+                let resolved = resolve_selection(app, &expr)?;
+                app.selection.select(resolved);
+            }
+            for &ch in &targets {
+                app.live.set_intensity(ch, 1.0);
+            }
+            Ok(CommandOutcome {
+                status_message: format!("Full Full -> {} channel(s) at 100%", targets.len()),
+                changed: !targets.is_empty(),
+            })
+        }
+        Command::OutOut { selection } => {
+            let targets = resolve_or_current_selection(app, selection.as_ref())?;
+            if let Some(expr) = selection {
+                let resolved = resolve_selection(app, &expr)?;
+                app.selection.select(resolved);
+            }
+            for &ch in &targets {
+                app.live.clear_channel(ch);
+            }
+            Ok(CommandOutcome {
+                status_message: format!("Out Out -> released {} channel(s)", targets.len()),
+                changed: !targets.is_empty(),
+            })
+        }
+        Command::RecordPalette {
+            category,
+            number,
+            label,
+        } => {
+            let mut pal = Palette::new(
+                category,
+                number,
+                label.unwrap_or_else(|| format!("{category:?} {number}")),
+            );
+            let targets: Vec<u32> = if app.selection.is_empty() {
+                app.live.intensities().keys().copied().collect()
+            } else {
+                app.selection.as_slice().to_vec()
+            };
+            for ch in targets {
+                if let Some(lvl) = app.live.intensity(ch)
+                    && matches!(
+                        category,
+                        PaletteCategory::Intensity | PaletteCategory::Preset
+                    )
+                {
+                    pal.channels.insert(ch, lvl);
+                }
+                if let Some(attrs) = app.live.attributes().get(&ch) {
+                    pal.device_values.insert(ch, attrs.clone());
+                }
+            }
+            let prev = app.show.palettes.get(category, number).cloned();
+            app.record_history(Box::new(UpsertPaletteAction { next: pal, prev }));
+            Ok(CommandOutcome {
+                status_message: format!("Recorded {category:?} {number}"),
+                changed: true,
+            })
+        }
+        Command::RecallPalette {
+            selection,
+            category,
+            number,
+        } => {
+            let Some(pal) = app.show.palettes.get(category, number).cloned() else {
+                return Err(CommandError::Execution(format!(
+                    "{category:?} {number} not found"
+                )));
+            };
+            let targets = if let Some(expr) = selection {
+                let resolved = resolve_selection(app, &expr)?;
+                app.selection.select(resolved.clone());
+                resolved
+            } else if !app.selection.is_empty() {
+                app.selection.as_slice().to_vec()
+            } else {
+                pal.channels
+                    .keys()
+                    .chain(pal.device_values.keys())
+                    .copied()
+                    .collect()
+            };
+            for ch in &targets {
+                if let Some(&lvl) = pal.channels.get(ch) {
+                    app.live.set_intensity(*ch, lvl);
+                }
+                if let Some(attrs) = pal.device_values.get(ch) {
+                    for (k, &v) in attrs {
+                        app.live.set_attr(*ch, k, v);
+                    }
+                }
+            }
+            Ok(CommandOutcome {
+                status_message: format!(
+                    "Recalled {category:?} {number} on {} channel(s)",
+                    targets.len()
+                ),
+                changed: !targets.is_empty(),
+            })
+        }
+        Command::SubLevel { number, level } => {
+            let slot = number.saturating_sub(1);
+            let page = app.show.faders.active_page;
+            let current = app
+                .show
+                .faders
+                .get_effective(page, slot)
+                .map_or(0.0, |f| f.level);
+            let next = apply_level_spec(current, level);
+            if let Some(fixed) = app.show.faders.fixed_faders.get_mut(&slot) {
+                fixed.level = next;
+            } else {
+                let map = app.show.faders.pages.entry(page).or_default();
+                if let Some(f) = map.get_mut(&slot) {
+                    f.level = next;
+                } else {
+                    map.insert(
+                        slot,
+                        Fader {
+                            index: slot,
+                            fader_type: FaderType::None,
+                            target_id: None,
+                            text: format!("Sub {number}"),
+                            level: next,
+                            flags: FaderFlags::default(),
+                        },
+                    );
+                }
+            }
+            Ok(CommandOutcome {
+                status_message: format!("Sub {number} -> {:.0}%", next * 100.0),
+                changed: true,
+            })
+        }
+        Command::AssignCurve {
+            selection,
+            curve_id,
+        } => {
+            let targets = resolve_or_current_selection(app, selection.as_ref())?;
+            let mut count = 0usize;
+            for ch in targets {
+                if let Some(dev) = app.show.patch.get_mut(ch) {
+                    for part in &mut dev.parts {
+                        part.curve_id = curve_id as u16;
+                    }
+                    count += 1;
+                }
+            }
+            Ok(CommandOutcome {
+                status_message: format!("Assigned Curve {curve_id} to {count} patched channel(s)"),
+                changed: count > 0,
+            })
+        }
+        Command::IndependentLevel { index, level } => {
+            let Some(ind) = app.show.independents.get_mut(index) else {
+                return Err(CommandError::Execution(format!(
+                    "Independent {index} not found"
+                )));
+            };
+            let next = apply_level_spec(ind.level, level);
+            ind.level = next;
+            Ok(CommandOutcome {
+                status_message: format!("Independent {index} -> {:.0}%", next * 100.0),
+                changed: true,
+            })
+        }
     }
 }
 
@@ -951,6 +1281,133 @@ impl HistoryAction<Lightshow> for UnpatchDeviceAction {
     }
 }
 
+struct ReplaceSequenceAction {
+    label: String,
+    seq_id: u32,
+    next_seq: Sequence,
+    prev_seq: Option<Sequence>,
+}
+
+impl HistoryAction<Lightshow> for ReplaceSequenceAction {
+    fn description(&self) -> &str {
+        &self.label
+    }
+
+    fn execute(&mut self, target: &mut Lightshow) {
+        target.sequences.insert(self.seq_id, self.next_seq.clone());
+    }
+
+    fn undo(&mut self, target: &mut Lightshow) {
+        if let Some(prev) = &self.prev_seq {
+            target.sequences.insert(self.seq_id, prev.clone());
+        } else {
+            target.sequences.remove(&self.seq_id);
+        }
+    }
+}
+
+struct UpsertGroupAction {
+    next: Group,
+    prev: Option<Group>,
+}
+
+impl HistoryAction<Lightshow> for UpsertGroupAction {
+    fn description(&self) -> &str {
+        "Copy Group"
+    }
+
+    fn execute(&mut self, target: &mut Lightshow) {
+        target.groups.insert(self.next.clone());
+    }
+
+    fn undo(&mut self, target: &mut Lightshow) {
+        if let Some(prev) = &self.prev {
+            target.groups.insert(prev.clone());
+        } else {
+            target.groups.remove(self.next.index);
+        }
+    }
+}
+
+struct MoveGroupAction {
+    from_group: Group,
+    next_to: Group,
+    prev_to: Option<Group>,
+}
+
+impl HistoryAction<Lightshow> for MoveGroupAction {
+    fn description(&self) -> &str {
+        "Move Group"
+    }
+
+    fn execute(&mut self, target: &mut Lightshow) {
+        target.groups.remove(self.from_group.index);
+        target.groups.insert(self.next_to.clone());
+    }
+
+    fn undo(&mut self, target: &mut Lightshow) {
+        if let Some(prev) = &self.prev_to {
+            target.groups.insert(prev.clone());
+        } else {
+            target.groups.remove(self.next_to.index);
+        }
+        target.groups.insert(self.from_group.clone());
+    }
+}
+
+struct UpsertPaletteAction {
+    next: Palette,
+    prev: Option<Palette>,
+}
+
+impl HistoryAction<Lightshow> for UpsertPaletteAction {
+    fn description(&self) -> &str {
+        "Update Palette"
+    }
+
+    fn execute(&mut self, target: &mut Lightshow) {
+        target.palettes.insert(self.next.clone());
+    }
+
+    fn undo(&mut self, target: &mut Lightshow) {
+        if let Some(prev) = &self.prev {
+            target.palettes.insert(prev.clone());
+        } else {
+            target.palettes.remove(self.next.category, self.next.number);
+        }
+    }
+}
+
+struct MovePaletteAction {
+    from_pal: Palette,
+    next_to: Palette,
+    prev_to: Option<Palette>,
+}
+
+impl HistoryAction<Lightshow> for MovePaletteAction {
+    fn description(&self) -> &str {
+        "Move Palette"
+    }
+
+    fn execute(&mut self, target: &mut Lightshow) {
+        target
+            .palettes
+            .remove(self.from_pal.category, self.from_pal.number);
+        target.palettes.insert(self.next_to.clone());
+    }
+
+    fn undo(&mut self, target: &mut Lightshow) {
+        if let Some(prev) = &self.prev_to {
+            target.palettes.insert(prev.clone());
+        } else {
+            target
+                .palettes
+                .remove(self.next_to.category, self.next_to.number);
+        }
+        target.palettes.insert(self.from_pal.clone());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1008,5 +1465,61 @@ mod tests {
         assert!(app.effects.is_running(1));
         app.execute("STOP EFFECT 1").expect("stop fx 1");
         assert!(!app.effects.is_running(1));
+    }
+
+    #[test]
+    fn lot_p7_advanced_cli_commands_and_undo() {
+        let mut app = CoreApp::default();
+        app.execute("1 PATCH 1 / 1").expect("patch 1");
+        app.execute("2 PATCH 1 / 2").expect("patch 2");
+
+        // FULL FULL & OUT OUT
+        app.execute("1 FULL FULL").expect("full full");
+        assert_eq!(app.live.intensity(1), Some(1.0));
+        app.execute("1 OUT OUT").expect("out out");
+        assert!(!app.live.has_manual(1));
+
+        // RECORD ONLY CUE & COPY/MOVE CUE
+        app.execute("1 AT 60").expect("1 at 60");
+        app.execute("RECORD ONLY CUE 1 LABEL Look1")
+            .expect("rec only");
+        app.execute("CUE 1 COPY TO 2").expect("copy cue");
+        assert!(app.show.sequences[&1].find_cue(2.0).is_some());
+        app.execute("CUE 2 MOVE TO 3").expect("move cue");
+        assert!(app.show.sequences[&1].find_cue(2.0).is_none());
+        assert!(app.show.sequences[&1].find_cue(3.0).is_some());
+
+        // GROUP COPY/MOVE
+        app.execute("1 THRU 2").expect("sel 1..2");
+        app.execute("RECORD GROUP 1").expect("rec grp 1");
+        app.execute("GROUP 1 COPY TO 2").expect("copy grp");
+        assert!(app.show.groups.get(2).is_some());
+        app.execute("GROUP 2 MOVE TO 3").expect("move grp");
+        assert!(app.show.groups.get(2).is_none());
+        assert!(app.show.groups.get(3).is_some());
+
+        // PALETTE RECORD / RECALL / COPY / MOVE
+        app.execute("1 PAN 80").expect("1 pan 80");
+        app.execute("RECORD FP 1 LABEL Center").expect("rec fp 1");
+        app.execute("FP 1 COPY TO 2").expect("copy fp");
+        app.execute("FP 2 MOVE TO 3").expect("move fp");
+        app.execute("CLEAR").expect("clear");
+        app.execute("1 FP 3").expect("recall fp 3");
+        assert_eq!(app.live.attr(1, "pan"), Some(0.8));
+
+        // CURVE, SUB, INDEPENDENT
+        app.execute("1 CURVE 4").expect("assign curve 4");
+        assert_eq!(app.show.patch.get(1).unwrap().parts[0].curve_id, 4);
+        app.execute("SUB 1 AT 50").expect("sub 1 at 50");
+        assert!((app.show.faders.get_effective(1, 0).unwrap().level - 0.5).abs() < 1e-5);
+        app.show.independents.insert(olc_show::Independent {
+            index: 1,
+            kind: olc_show::IndependentType::Knob,
+            text: "Work".into(),
+            level: 0.0,
+            channels: std::collections::BTreeMap::from([(2, 1.0)]),
+        });
+        app.execute("INDEP 1 AT 75").expect("indep 1 at 75");
+        assert!((app.show.independents.get(1).unwrap().level - 0.75).abs() < 1e-5);
     }
 }

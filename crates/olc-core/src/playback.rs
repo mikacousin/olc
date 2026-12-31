@@ -3,7 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use olc_show::{ChannelTime, FaderBank, FaderType, ParkManager, Sequence};
+use olc_show::{
+    ChannelTime, CurveManager, Fader, FaderBank, FaderType, Lightshow, PaletteCategory,
+    ParkManager, Sequence,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::live_state::LiveParameterState;
@@ -48,6 +51,8 @@ pub struct FadeTransition {
     pub time_beam: Option<f32>,
     #[serde(default)]
     pub delay_beam: Option<f32>,
+    #[serde(default)]
+    pub curve_id: Option<u32>,
 }
 
 impl FadeTransition {
@@ -74,6 +79,15 @@ impl FadeTransition {
 
     /// Sample interpolated channel intensities at `self.elapsed`.
     pub fn sample_channels(&self) -> BTreeMap<u32, f32> {
+        self.sample_channels_inner(None)
+    }
+
+    /// Sample interpolated channel intensities at `self.elapsed` using `curves` when `curve_id` is set.
+    pub fn sample_channels_with_curves(&self, curves: &CurveManager) -> BTreeMap<u32, f32> {
+        self.sample_channels_inner(Some(curves))
+    }
+
+    fn sample_channels_inner(&self, curves: Option<&CurveManager>) -> BTreeMap<u32, f32> {
         let keys: BTreeSet<u32> = self
             .from_channels
             .keys()
@@ -95,7 +109,15 @@ impl FadeTransition {
             } else {
                 (self.delay_out.max(0.0), self.time_out.max(0.0))
             };
-            let val = interpolate_value(from, to, self.elapsed, delay, duration);
+            let val = interpolate_value_with_curve(
+                from,
+                to,
+                self.elapsed,
+                delay,
+                duration,
+                self.curve_id,
+                curves,
+            );
             if val > 0.0 || to > 0.0 {
                 out.insert(ch, val);
             }
@@ -282,6 +304,15 @@ impl SequenceRunner {
 
     /// Advance the active fade transition by `dt` seconds.
     pub fn tick(&mut self, dt: f32) {
+        self.tick_inner(dt, None);
+    }
+
+    /// Advance the active fade transition by `dt` seconds using `curves`.
+    pub fn tick_with_curves(&mut self, dt: f32, curves: &CurveManager) {
+        self.tick_inner(dt, Some(curves));
+    }
+
+    fn tick_inner(&mut self, dt: f32, curves: Option<&CurveManager>) {
         if dt <= 0.0 || self.status != RunnerStatus::Running {
             return;
         }
@@ -290,7 +321,7 @@ impl SequenceRunner {
             return;
         };
         transition.elapsed += dt;
-        self.current_channels = transition.sample_channels();
+        self.current_channels = transition.sample_channels_inner(curves);
         self.current_attrs = transition.sample_attributes();
 
         if transition.is_complete() {
@@ -362,8 +393,40 @@ impl SequenceRunner {
 
     /// Advance fade transition and `Follow`/`Wait`/`Link` auto-triggers against `sequence`.
     pub fn tick_with_sequence(&mut self, dt: f32, sequence: &Sequence) -> Option<f64> {
-        self.tick(dt);
+        self.tick_with_sequence_and_curves_inner(dt, sequence, None)
+    }
+
+    /// Advance fade transition (with `curves`), `release_on_end`, and `Follow`/`Wait`/`Link` triggers.
+    pub fn tick_with_sequence_and_curves(
+        &mut self,
+        dt: f32,
+        sequence: &Sequence,
+        curves: &CurveManager,
+    ) -> Option<f64> {
+        self.tick_with_sequence_and_curves_inner(dt, sequence, Some(curves))
+    }
+
+    fn tick_with_sequence_and_curves_inner(
+        &mut self,
+        dt: f32,
+        sequence: &Sequence,
+        curves: Option<&CurveManager>,
+    ) -> Option<f64> {
+        self.tick_inner(dt, curves);
         if dt <= 0.0 || self.status == RunnerStatus::Paused {
+            return None;
+        }
+        if sequence.release_on_end
+            && self.status == RunnerStatus::Complete
+            && self.pending_auto_trigger.is_none()
+            && self
+                .current_step_index
+                .is_some_and(|idx| idx + 1 >= sequence.steps.len())
+        {
+            self.current_channels.clear();
+            self.current_attrs.clear();
+            self.current_step_index = None;
+            self.status = RunnerStatus::Idle;
             return None;
         }
         if let Some((remaining, link)) = self.pending_auto_trigger.as_mut() {
@@ -409,6 +472,7 @@ impl SequenceRunner {
             delay_color: part1.and_then(|p| p.delay_color),
             time_beam: part1.and_then(|p| p.time_beam),
             delay_beam: part1.and_then(|p| p.delay_beam),
+            curve_id: step.cue.curve_id,
         };
 
         let fade_total = (step.delay_in.max(0.0) + step.time_in.max(0.0))
@@ -522,6 +586,208 @@ impl PlaybackArbitrator {
 
         out
     }
+
+    /// Full show arbitration supporting `Preset`/`Channels` faders and `FaderFlags`
+    /// (`inhibitive`, `solo_mode`, `swop_protect`, `exempt_grand_master`).
+    pub fn arbitrate_show(
+        runners: &[&SequenceRunner],
+        show: &Lightshow,
+        live: &LiveParameterState,
+        grand_master: f32,
+    ) -> ArbitratedOutput {
+        let mut out = ArbitratedOutput::default();
+        let mut gm_exempt_channels: BTreeMap<u32, f32> = BTreeMap::new();
+        let gm = grand_master.clamp(0.0, 1.0);
+        let active_faders = collect_effective_faders(&show.faders);
+        let any_solo = active_faders
+            .iter()
+            .any(|f| f.flags.solo_mode && f.level > 0.0);
+
+        // 1. Sequence runners (scaled by sequence fader level, solo/swop, and GM-exempt).
+        for runner in runners {
+            let seq_fader = find_sequence_fader(&active_faders, runner.sequence_id());
+            let (fader_scale, suppressed, exempt_gm) = match seq_fader {
+                Some(f) => (
+                    f.level.clamp(0.0, 1.0),
+                    any_solo && !f.flags.solo_mode && !f.flags.swop_protect,
+                    f.flags.exempt_grand_master,
+                ),
+                None => (1.0, any_solo, false),
+            };
+            if suppressed {
+                continue;
+            }
+            let scale = runner.master_level() * fader_scale;
+            for (&ch, &level) in runner.output_channels() {
+                let scaled = (level * scale).clamp(0.0, 1.0);
+                if exempt_gm {
+                    let entry = gm_exempt_channels.entry(ch).or_insert(0.0);
+                    *entry = entry.max(scaled);
+                } else {
+                    let entry = out.channels.entry(ch).or_insert(0.0);
+                    *entry = entry.max(scaled);
+                }
+            }
+        }
+
+        // 2. Preset & non-inhibitive Channel faders (HTP).
+        for fader in &active_faders {
+            if fader.level <= 0.0 || fader.flags.inhibitive {
+                continue;
+            }
+            if any_solo && !fader.flags.solo_mode && !fader.flags.swop_protect {
+                continue;
+            }
+            let flvl = fader.level.clamp(0.0, 1.0);
+            match fader.fader_type {
+                FaderType::Preset => {
+                    if let Some(tid) = fader.target_id
+                        && let Some(pal) = show.palettes.get(PaletteCategory::Preset, tid)
+                    {
+                        for (&ch, &val) in &pal.channels {
+                            let scaled = (val * flvl).clamp(0.0, 1.0);
+                            if fader.flags.exempt_grand_master {
+                                let e = gm_exempt_channels.entry(ch).or_insert(0.0);
+                                *e = e.max(scaled);
+                            } else {
+                                let e = out.channels.entry(ch).or_insert(0.0);
+                                *e = e.max(scaled);
+                            }
+                        }
+                    }
+                }
+                FaderType::Channels => {
+                    if let Some(tid) = fader.target_id {
+                        let targets = resolve_fader_target_channels(show, tid);
+                        for ch in targets {
+                            if fader.flags.exempt_grand_master {
+                                let e = gm_exempt_channels.entry(ch).or_insert(0.0);
+                                *e = e.max(flvl);
+                            } else {
+                                let e = out.channels.entry(ch).or_insert(0.0);
+                                *e = e.max(flvl);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // 3. Live/manual intensities (HTP, suppressed only if solo is active elsewhere? Keep live active!).
+        for (&ch, &level) in live.intensities() {
+            let clamped = level.clamp(0.0, 1.0);
+            let entry = out.channels.entry(ch).or_insert(0.0);
+            *entry = entry.max(clamped);
+        }
+
+        // 4. Apply Grand Master to non-exempt intensities, then merge GM-exempt fader channels.
+        for level in out.channels.values_mut() {
+            *level = (*level * gm).clamp(0.0, 1.0);
+        }
+        for (ch, level) in gm_exempt_channels {
+            let entry = out.channels.entry(ch).or_insert(0.0);
+            *entry = entry.max(level);
+        }
+
+        // 5. Apply inhibitive faders (proportional ceiling over target channels).
+        for fader in &active_faders {
+            if !fader.flags.inhibitive {
+                continue;
+            }
+            let scale = fader.level.clamp(0.0, 1.0);
+            if let Some(tid) = fader.target_id {
+                for ch in resolve_fader_target_channels(show, tid) {
+                    if let Some(lvl) = out.channels.get_mut(&ch) {
+                        *lvl = (*lvl * scale).clamp(0.0, 1.0);
+                    }
+                }
+            }
+        }
+
+        // 6. LTP attributes from sequence runners ordered by most recent update.
+        let mut ordered_runners: Vec<&SequenceRunner> = runners.to_vec();
+        ordered_runners.sort_by_key(|r| r.last_attr_change_seq());
+        for runner in ordered_runners {
+            for (&ch, attrs) in runner.output_attributes() {
+                let ch_entry = out.attributes.entry(ch).or_default();
+                for (name, &val) in attrs {
+                    ch_entry.insert(name.clone(), val.clamp(0.0, 1.0));
+                }
+            }
+        }
+
+        // 7. Live manual attributes win over playback.
+        for (&ch, attrs) in live.attributes() {
+            let ch_entry = out.attributes.entry(ch).or_default();
+            for (name, &val) in attrs {
+                ch_entry.insert(name.clone(), val.clamp(0.0, 1.0));
+            }
+        }
+
+        // 8. Park overrides everything and is immune to Grand Master and inhibitive faders.
+        for (ch, level) in show.park.parked_channels() {
+            out.channels.insert(ch, level.clamp(0.0, 1.0));
+        }
+        for (ch, attr, value) in show.park.parked_attributes() {
+            out.attributes
+                .entry(ch)
+                .or_default()
+                .insert(attr.to_string(), value.clamp(0.0, 1.0));
+        }
+
+        out
+    }
+}
+
+fn collect_effective_faders(faders: &FaderBank) -> Vec<&Fader> {
+    let mut out: Vec<&Fader> = faders.fixed_faders.values().collect();
+    if let Some(page) = faders.pages.get(&faders.active_page) {
+        for (&slot, fader) in page {
+            if !faders.fixed_faders.contains_key(&slot) {
+                out.push(fader);
+            }
+        }
+    }
+    out
+}
+
+fn find_sequence_fader<'a>(faders: &[&'a Fader], sequence_id: u32) -> Option<&'a Fader> {
+    faders
+        .iter()
+        .copied()
+        .filter(|f| f.fader_type == FaderType::Sequence && f.target_id == Some(sequence_id))
+        .max_by(|a, b| a.level.total_cmp(&b.level))
+}
+
+fn resolve_fader_target_channels(show: &Lightshow, target_id: u32) -> Vec<u32> {
+    if let Some(group) = show.groups.get(target_id) {
+        return group.channels.clone();
+    }
+    vec![target_id]
+}
+
+fn interpolate_value_with_curve(
+    from: f32,
+    to: f32,
+    elapsed: f32,
+    delay: f32,
+    duration: f32,
+    curve_id: Option<u32>,
+    curves: Option<&CurveManager>,
+) -> f32 {
+    if elapsed < delay {
+        return from;
+    }
+    if duration <= 0.0 {
+        return to;
+    }
+    let linear_t = ((elapsed - delay) / duration).clamp(0.0, 1.0);
+    let t = match (curve_id, curves) {
+        (Some(cid), Some(mgr)) => mgr.evaluate(cid as u16, linear_t).clamp(0.0, 1.0),
+        _ => linear_t,
+    };
+    from + (to - from) * t
 }
 
 fn sequence_fader_scale(faders: &FaderBank, sequence_id: u32) -> f32 {
@@ -682,5 +948,101 @@ mod tests {
         // Attribute pan is parked at 0.11 (overrides r2's 0.9); tilt comes from live (0.33).
         assert!((out.attributes[&10]["pan"] - 0.11).abs() < 1e-5);
         assert!((out.attributes[&10]["tilt"] - 0.33).abs() < 1e-5);
+    }
+
+    #[test]
+    fn lot_p7_fade_curves_release_on_end_and_fader_flags_arbitration() {
+        use olc_show::{Curve, CurveKind, Palette};
+
+        let mut show = Lightshow::default();
+        // Steep curve: at x=0.5, y=0.8
+        show.curves.insert(Curve {
+            id: 2,
+            name: "Fast".into(),
+            editable: true,
+            kind: CurveKind::Segments {
+                points: vec![(0.0, 0.0), (0.5, 0.8), (1.0, 1.0)],
+            },
+        });
+
+        let mut seq = Sequence::new(1, "Main");
+        seq.release_on_end = true;
+        let mut s1 = make_step(1, 1.0, &[(1, 1.0), (2, 1.0), (3, 1.0)], 2.0, 2.0);
+        s1.cue.curve_id = Some(2);
+        seq.insert_step(s1);
+        show.sequences.insert(1, seq);
+
+        let mut runner = SequenceRunner::new(1);
+        runner.go(&show.sequences[&1]);
+        runner.tick_with_sequence_and_curves(1.0, &show.sequences[&1], &show.curves);
+        assert!((runner.output_channels()[&1] - 0.8).abs() < 1e-4);
+
+        // Complete transition -> release_on_end clears playback
+        runner.tick_with_sequence_and_curves(1.1, &show.sequences[&1], &show.curves);
+        assert!(runner.output_channels().is_empty());
+        assert_eq!(runner.status(), RunnerStatus::Idle);
+
+        // Test FaderFlags: inhibitive, solo_mode, swop_protect, exempt_grand_master
+        let mut pal = Palette::new(PaletteCategory::Preset, 1, "Sub1");
+        pal.channels.insert(1, 1.0);
+        pal.channels.insert(2, 1.0);
+        show.palettes.insert(pal);
+
+        let mut pal2 = Palette::new(PaletteCategory::Preset, 2, "Sub2");
+        pal2.channels.insert(3, 1.0);
+        show.palettes.insert(pal2);
+
+        show.faders.set_fader(
+            1,
+            Fader {
+                index: 0,
+                fader_type: FaderType::Preset,
+                target_id: Some(1),
+                text: "SoloSub".into(),
+                level: 1.0,
+                flags: FaderFlags {
+                    solo_mode: true,
+                    exempt_grand_master: true,
+                    ..Default::default()
+                },
+            },
+        );
+        show.faders.set_fader(
+            1,
+            Fader {
+                index: 1,
+                fader_type: FaderType::Preset,
+                target_id: Some(2),
+                text: "SwopProtected".into(),
+                level: 0.8,
+                flags: FaderFlags {
+                    swop_protect: true,
+                    ..Default::default()
+                },
+            },
+        );
+        show.faders.set_fader(
+            1,
+            Fader {
+                index: 2,
+                fader_type: FaderType::Channels,
+                target_id: Some(2),
+                text: "InhibCh2".into(),
+                level: 0.5,
+                flags: FaderFlags {
+                    inhibitive: true,
+                    ..Default::default()
+                },
+            },
+        );
+
+        let live = LiveParameterState::new();
+        let out = PlaybackArbitrator::arbitrate_show(&[], &show, &live, 0.25);
+        // Ch 1: exempt from GM (0.25) -> 1.0
+        assert!((out.channels[&1] - 1.0).abs() < 1e-5);
+        // Ch 2: inhibited by fader 3 (0.5) -> 0.5
+        assert!((out.channels[&2] - 0.5).abs() < 1e-5);
+        // Ch 3: swop_protect survives solo, scaled by GM 0.25 -> 0.8 * 0.25 = 0.2
+        assert!((out.channels[&3] - 0.2).abs() < 1e-5);
     }
 }

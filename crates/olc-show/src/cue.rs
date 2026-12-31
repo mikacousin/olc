@@ -50,6 +50,8 @@ pub struct Cue {
     pub execute_preset: Option<u32>,
     #[serde(default)]
     pub channel_times: BTreeMap<u32, ChannelTime>,
+    #[serde(default)]
+    pub curve_id: Option<u32>,
 }
 
 impl Cue {
@@ -70,6 +72,7 @@ impl Cue {
             notes: String::new(),
             execute_preset: None,
             channel_times: BTreeMap::new(),
+            curve_id: None,
         }
     }
 }

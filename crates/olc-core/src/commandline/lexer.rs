@@ -223,6 +223,13 @@ fn keyword_or_ident(word: &str) -> TokenKind {
         "MIB" => TokenKind::Mib,
         "NEXT" => TokenKind::Next,
         "LAST" => TokenKind::Last,
+        "ONLY" => TokenKind::Only,
+        "COPY" => TokenKind::Copy,
+        "MOVE" => TokenKind::Move,
+        "TO" => TokenKind::To,
+        "SUB" | "SUBMASTER" => TokenKind::Sub,
+        "CURVE" => TokenKind::Curve,
+        "INDEPENDENT" | "INDEP" => TokenKind::Independent,
         _ => TokenKind::Ident(word.to_string()),
     }
 }

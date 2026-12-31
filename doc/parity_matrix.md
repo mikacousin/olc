@@ -20,10 +20,10 @@ This living document tracks **strict, feature-complete parity** between the lega
 | 1. DMX Engine & Network | 7 | 2 | 0 | 1 |
 | 2. Devices, Fixtures, Colorimetry & Gobos | 4 | 4 | 0 | 0 |
 | 3. Show Data Model & File I/O | 2 | 6 | 0 | 0 |
-| 4. Core Engine, Playback & CLI | 10 | 4 | 0 | 0 |
+| 4. Core Engine, Playback & CLI | 13 | 1 | 0 | 0 |
 | 5. Controllers & Daemon | 9 | 1 | 0 | 0 |
 | 6. Unified GUI (`olc-ui` / `viz-app`) | 20 | 11 | 0 | 0 |
-| **Total** | **52** | **28** | **0** | **1** |
+| **Total** | **55** | **25** | **0** | **1** |
 
 ---
 
@@ -82,10 +82,10 @@ This living document tracks **strict, feature-complete parity** between the lega
 | `LiveParameterState` (manual intensity & attribute overrides) | ✅ | `src/core/live_state.py` (497L) | `crates/olc-core/src/live_state.rs` | Complete |
 | `HistoryManager` + `BatchAction` (bounded Undo/Redo) | ✅ | `src/core/history.py` (182L) | `crates/olc-core/src/history.rs` | Thread-safe `Send` actions |
 | `CoreApp` headless coordinator | ✅ | `src/core/app.py` (620L) | `crates/olc-core/src/app.rs` | Core coordinator ready |
-| Eos-style CLI (`tokens`, `lexer`, `parser`, `executor`) | 🟡 | `src/core/parser/` (6,547L), `commandline.py` (399L) | `crates/olc-core/src/commandline/` | `LIVE`/`BLIND`, `UPDATE`, `PART`, `TIME`/`DELAY`/`FOLLOW`/`WAIT`/`LINK`, `SNEAK TIME`, `CHECK`, `HIGHLIGHT`, `REMDIM`, `MIB`, `QONLY`, `NEXT`/`LAST`, `highlighter`, `completer` done; remaining: `RECORD ONLY`, `COPY TO`/`MOVE TO`, `FULL FULL`/`OUT OUT`, `PALETTE`/`PRESET`/`SUB`/`CURVE`/`INDEPENDENT` CLI |
-| `SequenceRunner` & `PlaybackArbitrator` | 🟡 | `src/core/playback_engine.py`, `crossfade.py`, `playback_arbitrator.py`, `device_mixer.py` | `crates/olc-core/src/playback.rs` | Basic go/back/pause/goto/HTP/LTP done; missing `Follow`/`Wait` auto-trigger, `Link`/`Loop`/`WrapAround`/`ReleaseOnEnd`, Cue Parts IFCB & per-channel `ChannelTime` fades, fade curves, `Sub` inhibitive/solo/swop/GM-exempt arbitration, `Independent` mixing, `DeviceMixer` color-space blending |
+| Eos-style CLI (`tokens`, `lexer`, `parser`, `executor`) | ✅ | `src/core/parser/` (6,547L), `commandline.py` (399L) | `crates/olc-core/src/commandline/` | `LIVE`/`BLIND`, `UPDATE`, `PART`, `TIME`/`DELAY`/`FOLLOW`/`WAIT`/`LINK`, `SNEAK TIME`, `CHECK`, `HIGHLIGHT`, `REMDIM`, `MIB`, `QONLY`, `NEXT`/`LAST`, `RECORD ONLY`, `COPY TO`/`MOVE TO`, `FULL FULL`/`OUT OUT`, `IP`/`FP`/`CP`/`BP`/`PRESET`, `SUB`, `CURVE`, `INDEPENDENT`, `highlighter`, `completer` |
+| `SequenceRunner` & `PlaybackArbitrator` | ✅ | `src/core/playback_engine.py`, `crossfade.py`, `playback_arbitrator.py`, `device_mixer.py` | `crates/olc-core/src/playback.rs` | `Follow`/`Wait`/`Link` auto-triggers, `WrapAround`/`ReleaseOnEnd`, Cue Parts IFCB, per-channel `ChannelTime`, fade curves, `FaderFlags` (`inhibitive`/`solo_mode`/`swop_protect`/`exempt_grand_master`), `Independent` mixing |
 | `TrackingEngine` (`Tracked`, `MovedUp`, `MovedDown`, `Blocked`, `Zero`, `MIB`, `Cue-Only`) | ✅ | `src/core/tracking.py` (1,002L) | `crates/olc-core/src/tracking.rs` | Tracking + `Block`/`Assert` + `MIB` look-ahead + `Cue-Only` counter-blocking |
-| `EffectsEngine` (runtime evaluation & playback) | 🟡 | `src/core/effects_engine.py` (1,878L) | `crates/olc-core/src/effects_engine.rs` | Parametric waveforms & groups/blocks/wings/direction done; missing BPM tap/sync, FX Rate/Size masters, cue `effect_refs` auto-start/stop with envelope fades, step-based chaser playback, single-shot, background level |
+| `EffectsEngine` (runtime evaluation & playback) | ✅ | `src/core/effects_engine.py` (1,878L) | `crates/olc-core/src/effects_engine.rs` | Parametric waveforms, groups/blocks/wings/direction, `BpmTapTracker`, FX Rate/Size masters, cue `effect_refs` auto-start/stop + envelopes, step-based chaser fades, `single_shot`, `background_level` |
 | `viz_commands` ZMQ bridge | 🟡 | `src/core/viz_commands.py` (1,598L) | `crates/olc-daemon/` | DMX/patch broadcast done; missing bidirectional 3D/2D edit commands & selection sync from `olc-viz` |
 | Live / Blind edit context (`LIVE` / `BLIND`) | ✅ | `src/core/edit_context.py` (77L) | `crates/olc-core/src/edit_context.rs` | `LIVE`, `BLIND CUE`, `BLIND PALETTE`, `Cue-Only` flag + UI badges |
 | Channel diff snapshots & `UPDATE` preview | ✅ | `src/core/channel_snapshot.py` (1,487L), `update_preview.py` (900L) | `crates/olc-core/src/update_preview.rs`, `crates/olc-ui/src/command_bar.rs` | `compute_update_preview`, `apply_update`, `UPDATE` chip & interactive `UpdateSummary` popover |
@@ -150,11 +150,33 @@ This living document tracks **strict, feature-complete parity** between the lega
 
 ---
 
-## 7. Prioritized Parity Roadmap (Next Lots)
+## 7. Prioritized Parity Roadmap
 
-1. **Lot P1 — Live/Blind, `UPDATE`, Tracking/MIB & Eos CLI Parity (`olc-core` + `olc-ui`)**: `LIVE`/`BLIND` context, `channel_snapshot`/`UPDATE` preview, `Follow`/`Wait`/`Link` auto-follow, Cue Parts IFCB & `ChannelTime`, timed `SNEAK`, `CHECK`, `MIB`, syntax highlighting & autocomplete in `command_bar.rs`.
-2. **Lot P2 — Full Device/Color/GDTF & `.esf3d` Import (`olc-devices` + `olc-files` + `olc-show`)**: `apply_device_parameter`, CIE gamut multi-emitter solver, GDTF wheels/physical ranges/gobos, `.esf3d`/`.esf2` full parser + `a3d.py` scenery mapping, MVR `meshes`/`trusses`/`draperies`/`focus_points` wired into `Lightshow` & `olc-ui`.
-3. **Lot P3 — Console Views Parity (`olc-ui`)**: Live Channels Table/Compact + readout/tracking badges, Cue List inline edit + Parts, Patch Multipatch + Fixture Library dialog, Faders flags/assignment, Effects step editor + live playback, Color Picker CIE gamut.
-4. **Lot P4 — Missing UI Panels & Preferences (`olc-ui`)**: Virtual Console, Settings (OSC/MIDI/DMX), Track Channels, Independents, Channel Time, Undo History, Progress Overlay, Recent Files, `olc-i18n` wiring.
-5. **Lot P5 — Hardware Controllers & Connectivity (`olc-controllers` + `olc-dmx` + `olc-devices`)**: `midir` OS MIDI ports, MIDI Learn, TouchOSC bidirectional loop, OSCQuery + mDNS, Enttec serial auto-discovery, GDTF Share client.
-6. **Lot P6 — Unify `viz-app` 2D/3D CAD Tools into `olc-ui` & Retire Python/GTK3**.
+### Phase 1 (`P1`–`P6`) — Core & Feature Coverage ✅ Completed
+
+1. **Lot P1 — Live/Blind, `UPDATE`, Tracking/MIB & Eos CLI Parity (`olc-core` + `olc-ui`)** ✅: `LIVE`/`BLIND` context, `channel_snapshot`/`UPDATE` preview, `Follow`/`Wait`/`Link` auto-follow, Cue Parts IFCB & `ChannelTime`, timed `SNEAK`, `CHECK`, `MIB`, syntax highlighting & autocomplete in `command_bar.rs`.
+2. **Lot P2 — Full Device/Color/GDTF & `.esf3d` Import (`olc-devices` + `olc-files` + `olc-show`)** ✅: `apply_device_parameter`, CIE gamut multi-emitter solver, GDTF wheels/physical ranges/gobos, `.esf3d`/`.esf2` full parser, MVR `meshes`/`trusses`/`draperies`/`focus_points` wired into `Lightshow` & `olc-ui`.
+3. **Lot P3 — Console Views Parity (`olc-ui`)** ✅: Centralized `FixtureLibrary` + GDTF import, Patch Multipatch, Live Channels views, Cue List inline edit + Parts, Faders flags/assignment, Effects step editor + live playback, Color Picker CIE gamut.
+4. **Lot P4 — Missing UI Panels & Preferences (`olc-ui`)** ✅: Docked `VirtualConsole`, `Settings` (OSC/MIDI/DMX/UI), `TrackChannels`, `Independents`, `ChannelTime`, `Playbacks`, `History`, `UpdateSummary` popover, `ProgressTracker` overlay, Recent Files, `olc-i18n` base wiring.
+5. **Lot P5 — Hardware Controllers & Connectivity (`olc-controllers` + `olc-dmx` + `olc-devices`)** ✅: Extended OSC routes, TouchOSC delta sync, OSCQuery HTTP/JSON server, mDNS advertiser, OS MIDI ports + `MidiLearnState` + `Crossfade`, Enttec USB auto-discovery & wiring, GDTF Share client.
+6. **Lot P6 — Unify 2D/3D CAD Tools & `viz-export` into `olc-ui`** ✅: Full 3D scene/optics/scenery/trusses mapping, 2D CAD tools (`Select/Move` + Snap, `Focus/Aim`, `Measure`), OIP inspector, and `viz-export` PDF/SVG/Focus Notes (legacy `src/` preserved for side-by-side comparison).
+
+### Phase 2 (`P7`–`P10`) — Resolving Remaining `🟡 Partial` Gaps (28 items)
+
+7. **Lot P7 — Playback, Effects & Eos CLI Core Depth (`olc-core`)**:
+   - `PlaybackArbitrator` & `SequenceRunner`: per-cue fade curves, full `Sub` arbitration (`inhibitive`, `solo`, `swop`, `exempt_grand_master`), `DeviceMixer` color-space blending.
+   - `EffectsEngine`: BPM tap/sync, FX Rate/Size masters, automatic cue `effect_refs` start/stop with envelope fades, step-based chaser playback, `single-shot`, `background_level`.
+   - Eos CLI: `RECORD ONLY`, `COPY TO` / `MOVE TO`, `FULL FULL` / `OUT OUT`, `PALETTE` / `PRESET` / `SUB` / `CURVE` / `INDEPENDENT` commands.
+8. **Lot P8 — Console Views Fine Parity (`olc-ui`)**:
+   - `Cue List`: `Link` inline edit, live crossfade progress bars, cue channel preview (`seq_channels_view`).
+   - `Patch`: DMX universe/address matrix view & curve column.
+   - `Faders`: `EXCL` / `GM` flags & `Pause` button.
+   - `Device Inspector`: vector rotary encoders, dynamic IFCB parameter bank for arbitrary GDTF channels, gobo PNG/SVG thumbnails.
+   - `Curves` / `Effects` / `Palettes` / `Groups` / `Color Picker`: curve points coordinate table & built-in presets, BPM tap button, palette spreadsheet editor, inline group rename/reorder, per-fixture color profile.
+9. **Lot P9 — Extended `.olc` Persistence & Advanced Imports (`olc-show` + `olc-files`)**:
+   - `.olc` native format: persist 3D `stage`, `scenery`, `trusses`, `draperies`, `focus_points`, `universe_map`, `home_preset`, and controller bindings.
+   - `.esf3d` / MVR / ASCII: Augment3d scenery meshes (`a3d.py`), channel offset on import, auto stage/rigging/AV detection, `gdtf_matcher` & `$$PersSlot` wheel ranges.
+10. **Lot P10 — DMX-In, Universe Persistence, Built-in Devices & Full i18n (`olc-dmx` + `olc-daemon` + `olc-devices` + `olc-i18n`)**:
+    - DMX-In hardware receive routed into `CoreApp` playback/faders.
+    - Shared per-universe config persistence (`universes.json`) between `olc` and `olcd`.
+    - Full `olc-devices` built-in fixture library, 24-bit fine channels, per-channel Home/Highlight, and complete `olc-i18n` EN/FR wrapping across all remaining views.

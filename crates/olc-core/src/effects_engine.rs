@@ -1,12 +1,65 @@
 //! Live runtime effects engine evaluating active parametric and step-based effects.
 
 use olc_show::{
-    ActiveEffectInstance, DistributeDirection, EffectDefinition, EffectManager, EffectMode,
-    evaluate_waveform,
+    ActiveEffectInstance, DistributeDirection, EffectDefinition, EffectEnvelopeMode, EffectManager,
+    EffectMode, EffectStep, evaluate_waveform,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::playback::ArbitratedOutput;
+
+fn default_one() -> f32 {
+    1.0
+}
+
+/// Interactive BPM tap tracker averaging recent tap intervals (`20..=300` BPM).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BpmTapTracker {
+    timestamps: Vec<f64>,
+    bpm: Option<f32>,
+}
+
+impl BpmTapTracker {
+    /// Record a tap at `now_secs` and return the updated BPM when at least 2 taps exist.
+    pub fn tap(&mut self, now_secs: f64) -> Option<f32> {
+        if let Some(&last) = self.timestamps.last() {
+            let gap = now_secs - last;
+            if gap <= 0.0 {
+                return self.bpm;
+            }
+            if gap > 3.0 {
+                self.timestamps.clear();
+            }
+        }
+        self.timestamps.push(now_secs);
+        if self.timestamps.len() > 5 {
+            let excess = self.timestamps.len() - 5;
+            self.timestamps.drain(..excess);
+        }
+        if self.timestamps.len() >= 2 {
+            let mut sum = 0.0;
+            for w in self.timestamps.windows(2) {
+                sum += w[1] - w[0];
+            }
+            let avg_interval = sum / (self.timestamps.len() - 1) as f64;
+            if avg_interval > 0.0 {
+                self.bpm = Some(((60.0 / avg_interval) as f32).clamp(20.0, 300.0));
+            }
+        }
+        self.bpm
+    }
+
+    /// Return the currently computed BPM, if any.
+    pub fn bpm(&self) -> Option<f32> {
+        self.bpm
+    }
+
+    /// Reset tap history and computed BPM.
+    pub fn reset(&mut self) {
+        self.timestamps.clear();
+        self.bpm = None;
+    }
+}
 
 /// Compute normalized per-channel phase offsets in `[0.0, 1.0)` for `count` channels.
 pub fn compute_channel_phases(
@@ -58,19 +111,46 @@ pub fn compute_channel_phases(
     phases
 }
 
-/// Active running effect instance with current phase and step cursor.
+/// Active running effect instance with current phase, envelope, and step cursor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunningEffect {
     pub instance: ActiveEffectInstance,
     pub phase: f32,
     pub step_index: usize,
     pub step_elapsed: f32,
+    #[serde(default = "default_one")]
+    pub envelope: f32,
+    #[serde(default = "default_one")]
+    pub envelope_target: f32,
+    #[serde(default)]
+    pub envelope_time: f32,
+    #[serde(default)]
+    pub cycles_completed: u32,
+    #[serde(default)]
+    pub from_cue: bool,
 }
 
 /// Evaluates active effects and modulates [`ArbitratedOutput`].
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EffectsEngine {
     running: Vec<RunningEffect>,
+    #[serde(default = "default_one")]
+    pub global_rate_master: f32,
+    #[serde(default = "default_one")]
+    pub global_size_master: f32,
+    #[serde(default)]
+    pub bpm_override: Option<f32>,
+}
+
+impl Default for EffectsEngine {
+    fn default() -> Self {
+        Self {
+            running: Vec::new(),
+            global_rate_master: 1.0,
+            global_size_master: 1.0,
+            bpm_override: None,
+        }
+    }
 }
 
 impl EffectsEngine {
@@ -79,13 +159,25 @@ impl EffectsEngine {
         Self::default()
     }
 
-    /// Start (or restart with new channels) effect `effect_number` on `channels`.
+    /// Start (or restart with new channels) effect `effect_number` on `channels` immediately.
     pub fn start(&mut self, effect_number: u32, channels: Vec<u32>) {
+        self.start_with_envelope(effect_number, channels, 0.0, false);
+    }
+
+    /// Start effect `effect_number` on `channels` with optional `fade_in_secs` envelope.
+    pub fn start_with_envelope(
+        &mut self,
+        effect_number: u32,
+        channels: Vec<u32>,
+        fade_in_secs: f32,
+        from_cue: bool,
+    ) {
         self.running
             .retain(|r| r.instance.effect_number != effect_number);
         if channels.is_empty() {
             return;
         }
+        let fade = fade_in_secs.max(0.0);
         self.running.push(RunningEffect {
             instance: ActiveEffectInstance {
                 effect_number,
@@ -97,15 +189,36 @@ impl EffectsEngine {
             phase: 0.0,
             step_index: 0,
             step_elapsed: 0.0,
+            envelope: if fade <= 0.0 { 1.0 } else { 0.0 },
+            envelope_target: 1.0,
+            envelope_time: fade,
+            cycles_completed: 0,
+            from_cue,
         });
     }
 
-    /// Stop `effect_number`, returning `true` if it was running.
+    /// Stop `effect_number` immediately, returning `true` if it was running.
     pub fn stop(&mut self, effect_number: u32) -> bool {
         let before = self.running.len();
         self.running
             .retain(|r| r.instance.effect_number != effect_number);
         self.running.len() != before
+    }
+
+    /// Fade out `effect_number` over `fade_out_secs` (removes immediately if `<= 0.0`).
+    pub fn stop_with_envelope(&mut self, effect_number: u32, fade_out_secs: f32) -> bool {
+        if fade_out_secs <= 0.0 {
+            return self.stop(effect_number);
+        }
+        let mut found = false;
+        for r in &mut self.running {
+            if r.instance.effect_number == effect_number {
+                r.envelope_target = 0.0;
+                r.envelope_time = fade_out_secs;
+                found = true;
+            }
+        }
+        found
     }
 
     /// Stop all running effects.
@@ -135,13 +248,47 @@ impl EffectsEngine {
         if dt <= 0.0 {
             return;
         }
-        for active in &mut self.running {
+        let global_rate = self.global_rate_master.max(0.0);
+        let bpm_override = self.bpm_override;
+        let mut finished_indices = Vec::new();
+
+        for (idx, active) in self.running.iter_mut().enumerate() {
+            // Advance startup/shutdown envelope
+            if active.envelope_time <= 0.0 {
+                active.envelope = active.envelope_target;
+            } else if (active.envelope - active.envelope_target).abs() > 1e-4 {
+                let step = dt / active.envelope_time;
+                if active.envelope < active.envelope_target {
+                    active.envelope = (active.envelope + step).min(active.envelope_target);
+                } else {
+                    active.envelope = (active.envelope - step).max(active.envelope_target);
+                }
+            }
+            if active.envelope_target <= 0.0 && active.envelope <= 1e-4 {
+                finished_indices.push(idx);
+                continue;
+            }
+
             let Some(def) = effects.get(active.instance.effect_number) else {
                 continue;
             };
-            let cycle = effective_cycle_seconds(def);
-            let rate = active.instance.rate_scale.max(0.0);
-            active.phase = (active.phase + (dt / cycle) * rate).rem_euclid(1.0);
+            let rate_env = match def.envelope_mode {
+                EffectEnvelopeMode::FadeByRate | EffectEnvelopeMode::FadeBySizeAndRate => {
+                    active.envelope
+                }
+                _ => 1.0,
+            };
+            let cycle = effective_cycle_seconds(def, bpm_override);
+            let rate = active.instance.rate_scale.max(0.0) * global_rate * rate_env;
+            let next_phase = active.phase + (dt / cycle) * rate;
+            if next_phase >= 1.0 {
+                active.cycles_completed += next_phase.floor() as u32;
+                if def.single_shot && active.cycles_completed >= 1 {
+                    finished_indices.push(idx);
+                    continue;
+                }
+            }
+            active.phase = next_phase.rem_euclid(1.0);
 
             if !def.steps.is_empty() {
                 active.step_elapsed += dt * rate;
@@ -151,12 +298,20 @@ impl EffectsEngine {
                 if active.step_elapsed >= step_dur {
                     active.step_elapsed -= step_dur;
                     active.step_index = (active.step_index + 1) % def.steps.len();
+                    if def.single_shot && active.step_index == 0 {
+                        finished_indices.push(idx);
+                    }
                 }
             }
         }
+
+        for idx in finished_indices.into_iter().rev() {
+            self.running.remove(idx);
+        }
     }
 
-    /// Apply active effects onto `output`, respecting `grand_master` on intensities.
+    /// Apply active effects onto `output`, respecting `grand_master`, `global_size_master`,
+    /// `background_level`, envelopes, and step fade curves.
     pub fn apply_to_output(
         &self,
         effects: &EffectManager,
@@ -164,6 +319,8 @@ impl EffectsEngine {
         grand_master: f32,
     ) {
         let gm = grand_master.clamp(0.0, 1.0);
+        let global_size = self.global_size_master.max(0.0);
+
         for active in &self.running {
             let Some(def) = effects.get(active.instance.effect_number) else {
                 continue;
@@ -173,10 +330,37 @@ impl EffectsEngine {
                 continue;
             }
 
+            let size_env = match def.envelope_mode {
+                EffectEnvelopeMode::FadeBySize | EffectEnvelopeMode::FadeBySizeAndRate => {
+                    active.envelope
+                }
+                EffectEnvelopeMode::Immediate => 1.0,
+                EffectEnvelopeMode::FadeByRate => {
+                    if active.envelope_target <= 0.0 && active.envelope <= 0.0 {
+                        0.0
+                    } else {
+                        1.0
+                    }
+                }
+            };
+            let eff_size = active.instance.size_scale * global_size * size_env;
+
+            // Optional background floor across participating channels.
+            if let Some(bg) = def.background_level {
+                let floor = (bg.clamp(0.0, 1.0) * gm).clamp(0.0, 1.0);
+                for &ch in channels {
+                    let entry = output.channels.entry(ch).or_insert(0.0);
+                    if floor > *entry {
+                        *entry = floor;
+                    }
+                }
+            }
+
             if !def.steps.is_empty() {
                 let step = &def.steps[active.step_index % def.steps.len()];
+                let step_factor = compute_step_envelope(step, active.step_elapsed);
                 for (&ch, &lvl) in &step.channels {
-                    let scaled = (lvl * active.instance.size_scale * gm).clamp(0.0, 1.0);
+                    let scaled = (lvl * step_factor * eff_size * gm).clamp(0.0, 1.0);
                     let entry = output.channels.entry(ch).or_insert(0.0);
                     if scaled > *entry {
                         *entry = scaled;
@@ -200,7 +384,7 @@ impl EffectsEngine {
                         .rem_euclid(1.0);
                     let wave = evaluate_waveform(layer.waveform, ch_phase, layer.duty_cycle)
                         * layer.size
-                        * active.instance.size_scale;
+                        * eff_size;
 
                     if layer.parameter.eq_ignore_ascii_case("intensity") {
                         let base = output.channels.get(&ch).copied().unwrap_or(0.0);
@@ -231,8 +415,24 @@ impl EffectsEngine {
     }
 }
 
-fn effective_cycle_seconds(def: &EffectDefinition) -> f32 {
-    if let Some(bpm) = def.bpm
+fn compute_step_envelope(step: &EffectStep, elapsed: f32) -> f32 {
+    let t = elapsed.max(0.0);
+    if step.in_time > 0.0 && t < step.in_time {
+        return (t / step.in_time).clamp(0.0, 1.0);
+    }
+    let after_in = t - step.in_time.max(0.0);
+    if after_in <= step.dwell_time.max(0.0) {
+        return 1.0;
+    }
+    let after_dwell = after_in - step.dwell_time.max(0.0);
+    if step.out_time > 0.0 {
+        return (1.0 - after_dwell / step.out_time).clamp(0.0, 1.0);
+    }
+    1.0
+}
+
+fn effective_cycle_seconds(def: &EffectDefinition, bpm_override: Option<f32>) -> f32 {
+    if let Some(bpm) = bpm_override.or(def.bpm)
         && bpm > 0.0
     {
         return (60.0 / bpm).max(0.05);
@@ -242,6 +442,8 @@ fn effective_cycle_seconds(def: &EffectDefinition) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use olc_show::{EffectEnvelopeMode, EffectLayer, WaveformType};
 
     use crate::CoreApp;
@@ -301,5 +503,61 @@ mod tests {
 
         assert!(core.stop_effect(1));
         assert!(!core.effects.has_active());
+    }
+
+    #[test]
+    fn bpm_tap_single_shot_background_and_step_envelopes_work() {
+        let mut tapper = BpmTapTracker::default();
+        assert_eq!(tapper.tap(0.0), None);
+        let bpm = tapper.tap(0.5).expect("120 bpm");
+        assert!((bpm - 120.0).abs() < 1e-3);
+
+        let mut engine = EffectsEngine::new();
+        let mut mgr = EffectManager::new();
+        let mut fx = sample_effect(2, EffectMode::Absolute);
+        fx.single_shot = true;
+        fx.background_level = Some(0.2);
+        fx.cycle_time = 2.0;
+        mgr.insert(fx);
+
+        engine.start(2, vec![5]);
+        assert!(engine.is_running(2));
+        let mut out = ArbitratedOutput::default();
+        engine.apply_to_output(&mgr, &mut out, 1.0);
+        assert!(out.channels[&5] >= 0.2);
+
+        // Advance past 1 full cycle -> single_shot stops automatically
+        engine.tick(2.1, &mgr);
+        assert!(!engine.is_running(2));
+
+        // Step-based chaser with in_time/dwell/out_time
+        let mut chaser = EffectDefinition {
+            number: 3,
+            label: "Chaser".into(),
+            layers: Vec::new(),
+            steps: vec![EffectStep {
+                channels: BTreeMap::from([(10, 1.0)]),
+                in_time: 1.0,
+                dwell_time: 1.0,
+                out_time: 1.0,
+                label: "S1".into(),
+            }],
+            single_shot: false,
+            background_level: None,
+            cycle_time: 3.0,
+            bpm: None,
+            direction: DistributeDirection::Forward,
+            groups: 1,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: EffectEnvelopeMode::FadeBySize,
+        };
+        chaser.envelope_mode = EffectEnvelopeMode::FadeBySize;
+        mgr.insert(chaser);
+        engine.start_with_envelope(3, vec![10], 0.0, false);
+        engine.tick(0.5, &mgr);
+        let mut out2 = ArbitratedOutput::default();
+        engine.apply_to_output(&mgr, &mut out2, 1.0);
+        assert!((out2.channels[&10] - 0.5).abs() < 1e-4);
     }
 }

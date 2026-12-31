@@ -22,7 +22,7 @@ pub use commandline::{
     highlight_command, parse_command,
 };
 pub use edit_context::{EditContext, EditMode};
-pub use effects_engine::{EffectsEngine, RunningEffect, compute_channel_phases};
+pub use effects_engine::{BpmTapTracker, EffectsEngine, RunningEffect, compute_channel_phases};
 pub use history::{BatchAction, HistoryAction, HistoryManager};
 pub use live_state::LiveParameterState;
 pub use playback::{

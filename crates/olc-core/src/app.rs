@@ -71,15 +71,81 @@ impl CoreApp {
 
     /// Advance all active sequence runners, timed sneaks, and running effects by `dt` seconds.
     pub fn tick(&mut self, dt: f32) {
+        let mut triggered_cue: Option<(u32, f64)> = None;
         for (&seq_id, runner) in &mut self.runners {
             if let Some(seq) = self.show.sequences.get(&seq_id) {
-                runner.tick_with_sequence(dt, seq);
+                if let Some(cue) = runner.tick_with_sequence_and_curves(dt, seq, &self.show.curves)
+                {
+                    triggered_cue = Some((seq_id, cue));
+                }
             } else {
-                runner.tick(dt);
+                runner.tick_with_curves(dt, &self.show.curves);
             }
         }
+        if let Some((seq_id, cue_num)) = triggered_cue {
+            self.sync_cue_effects(seq_id, cue_num);
+        }
+
+        // Apply FxMaster faders if present (target_id 1 = Rate, 2 = Size)
+        for fader in self.show.faders.fixed_faders.values() {
+            if fader.fader_type == olc_show::FaderType::FxMaster {
+                match fader.target_id {
+                    Some(1) => self.effects.global_rate_master = fader.level.max(0.0) * 2.0,
+                    Some(2) => self.effects.global_size_master = fader.level.clamp(0.0, 1.0),
+                    _ => {}
+                }
+            }
+        }
+        if let Some(page) = self.show.faders.pages.get(&self.show.faders.active_page) {
+            for fader in page.values() {
+                if fader.fader_type == olc_show::FaderType::FxMaster {
+                    match fader.target_id {
+                        Some(1) => self.effects.global_rate_master = fader.level.max(0.0) * 2.0,
+                        Some(2) => self.effects.global_size_master = fader.level.clamp(0.0, 1.0),
+                        _ => {}
+                    }
+                }
+            }
+        }
+
         self.sneak.tick(dt, &mut self.live);
         self.effects.tick(dt, &self.show.effects);
+    }
+
+    fn sync_cue_effects(&mut self, seq_id: u32, cue_number: f64) {
+        let Some(seq) = self.show.sequences.get(&seq_id) else {
+            return;
+        };
+        let Some(step) = seq.find_cue(cue_number) else {
+            return;
+        };
+        let target_refs = step.cue.effect_refs.clone();
+        let fade_time = step.time_in.min(2.0);
+        let cue_channels: Vec<u32> = if step.cue.channels.is_empty() {
+            self.available_channels()
+        } else {
+            step.cue.channels.keys().copied().collect()
+        };
+
+        // Fade out cue-started effects no longer referenced
+        let active_cue_fx: Vec<u32> = self
+            .effects
+            .active_instances()
+            .iter()
+            .filter(|r| r.from_cue && !target_refs.contains(&r.instance.effect_number))
+            .map(|r| r.instance.effect_number)
+            .collect();
+        for fx_num in active_cue_fx {
+            self.effects.stop_with_envelope(fx_num, fade_time);
+        }
+
+        // Start newly referenced effects
+        for fx_num in target_refs {
+            if !self.effects.is_running(fx_num) && !cue_channels.is_empty() {
+                self.effects
+                    .start_with_envelope(fx_num, cue_channels.clone(), fade_time, true);
+            }
+        }
     }
 
     /// Compute the arbitrated console output across playback, effects, faders, live state, park, and GM.
@@ -102,13 +168,8 @@ impl CoreApp {
         } else {
             self.show.grand_master
         };
-        let mut out = PlaybackArbitrator::arbitrate(
-            &runner_refs,
-            &self.show.faders,
-            &self.live,
-            &self.show.park,
-            effective_gm,
-        );
+        let mut out =
+            PlaybackArbitrator::arbitrate_show(&runner_refs, &self.show, &self.live, effective_gm);
         if self.highlight && !self.blackout {
             for &ch in self.selection.as_slice() {
                 out.channels.insert(ch, effective_gm.clamp(0.0, 1.0));
@@ -167,7 +228,11 @@ impl CoreApp {
             .runners
             .entry(id)
             .or_insert_with(|| SequenceRunner::new(id));
-        runner.go(seq)
+        let cue = runner.go(seq);
+        if let Some(c) = cue {
+            self.sync_cue_effects(id, c);
+        }
+        cue
     }
 
     /// Trigger `BACK` on `sequence_id` (or `self.active_sequence` when `None`).
@@ -178,7 +243,11 @@ impl CoreApp {
             .runners
             .entry(id)
             .or_insert_with(|| SequenceRunner::new(id));
-        runner.back(seq)
+        let cue = runner.back(seq);
+        if let Some(c) = cue {
+            self.sync_cue_effects(id, c);
+        }
+        cue
     }
 
     /// Pause playback on `sequence_id` (or `self.active_sequence` when `None`).
@@ -197,7 +266,11 @@ impl CoreApp {
             .runners
             .entry(id)
             .or_insert_with(|| SequenceRunner::new(id));
-        runner.goto(seq, cue)
+        let reached = runner.goto(seq, cue);
+        if let Some(c) = reached {
+            self.sync_cue_effects(id, c);
+        }
+        reached
     }
 
     /// Set the show Grand Master level (`0.0..=1.0`).

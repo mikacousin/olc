@@ -66,7 +66,9 @@ pub fn highlight_command(input: &str) -> Vec<HighlightSpan> {
                 | TokenKind::Highlight
                 | TokenKind::RemDim
                 | TokenKind::Next
-                | TokenKind::Last => HighlightKind::Verb,
+                | TokenKind::Last
+                | TokenKind::Copy
+                | TokenKind::Move => HighlightKind::Verb,
                 TokenKind::Channel
                 | TokenKind::Address
                 | TokenKind::Group
@@ -79,7 +81,10 @@ pub fn highlight_command(input: &str) -> Vec<HighlightSpan> {
                 | TokenKind::Fp
                 | TokenKind::Cp
                 | TokenKind::Bp
-                | TokenKind::Part => HighlightKind::Target,
+                | TokenKind::Part
+                | TokenKind::Sub
+                | TokenKind::Curve
+                | TokenKind::Independent => HighlightKind::Target,
                 TokenKind::Ident(_) => HighlightKind::Error,
                 _ => HighlightKind::Modifier,
             };

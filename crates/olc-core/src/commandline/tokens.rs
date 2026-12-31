@@ -83,6 +83,13 @@ pub enum TokenKind {
     Mib,
     Next,
     Last,
+    Only,
+    Copy,
+    Move,
+    To,
+    Sub,
+    Curve,
+    Independent,
 
     // Unrecognized identifier
     Ident(String),
