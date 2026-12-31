@@ -8,7 +8,7 @@ use crate::theme::DARK;
 
 const LIVE_STRIP_W: f32 = 92.0;
 const LIVE_SCRIBBLE_H: f32 = 68.0;
-const LIVE_STRIP_H: f32 = 304.0;
+const LIVE_STRIP_H: f32 = 328.0;
 const EDIT_STRIP_W: f32 = 122.0;
 const EDIT_CARD_H: f32 = 148.0;
 
@@ -324,7 +324,7 @@ pub fn show_faders(ui: &mut egui::Ui, core: &mut CoreApp) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.horizontal(|ui| {
+            ui.horizontal_top(|ui| {
                 for slot in 0..count {
                     if edit_mode {
                         render_edit_card(ui, core, page, slot, &mut config_slot);
@@ -382,6 +382,7 @@ fn render_live_strip(
             ui.set_min_size(Vec2::new(LIVE_STRIP_W, LIVE_STRIP_H));
             ui.set_max_size(Vec2::new(LIVE_STRIP_W, LIVE_STRIP_H));
             ui.vertical_centered(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
                 // Fixed-height OLED Scribble Strip (68 px)
                 egui::Frame::new()
                     .fill(DARK.bg_input)
