@@ -12,7 +12,7 @@ use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use olc_devices::builtin::dimmer_definition;
 use olc_devices::{DmxAddress, LightingDevice};
-use olc_show::{Cue, Group, Lightshow, Sequence, Step};
+use olc_show::{Cue, Group, Lightshow, Sequence, ShowDrapery, ShowFocusPoint, ShowTruss, Step};
 use serde_json::{Map, Value};
 
 use crate::error::FileError;
@@ -106,6 +106,7 @@ pub fn read_olc_bytes(bytes: &[u8]) -> Result<OlcDocument, FileError> {
         &mut show,
     );
     parse_python_devices(obj.get("devices"), &mut show);
+    parse_python_extended_sections(obj, &mut show);
 
     let extra = collect_extra(
         obj,
@@ -119,6 +120,17 @@ pub fn read_olc_bytes(bytes: &[u8]) -> Result<OlcDocument, FileError> {
             "sequences",
             "cues",
             "devices",
+            "stage",
+            "focus_points",
+            "trusses",
+            "draperies",
+            "home_preset",
+            "universe_map",
+            "gobo_library",
+            "midi",
+            "osc",
+            "virtual_console",
+            "workspace",
         ],
     );
 
@@ -277,6 +289,136 @@ fn parse_python_devices(devs_val: Option<&Value>, show: &mut Lightshow) {
     }
 }
 
+fn parse_vec3_value(val: Option<&Value>, default: [f32; 3]) -> [f32; 3] {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return default;
+    };
+    if arr.len() < 3 {
+        return default;
+    }
+    [
+        arr[0].as_f64().unwrap_or(f64::from(default[0])) as f32,
+        arr[1].as_f64().unwrap_or(f64::from(default[1])) as f32,
+        arr[2].as_f64().unwrap_or(f64::from(default[2])) as f32,
+    ]
+}
+
+fn parse_python_extended_sections(obj: &Map<String, Value>, show: &mut Lightshow) {
+    if let Some(stage_obj) = obj.get("stage").and_then(Value::as_object) {
+        if let Some(w) = stage_obj.get("width").and_then(Value::as_f64) {
+            show.stage.width = w as f32;
+        }
+        if let Some(d) = stage_obj.get("depth").and_then(Value::as_f64) {
+            show.stage.depth = d as f32;
+        }
+        if let Some(h) = stage_obj.get("height").and_then(Value::as_f64) {
+            show.stage.height = h as f32;
+        }
+    }
+
+    if let Some(hp) = obj.get("home_preset").and_then(Value::as_u64) {
+        show.home_preset = u32::try_from(hp).ok();
+    }
+
+    if let Some(umap) = obj.get("universe_map").and_then(Value::as_object) {
+        for (k, v) in umap {
+            if let Ok(u) = k.parse::<u16>()
+                && let Some(label) = v.as_str()
+            {
+                show.universe_map.insert(u, label.to_string());
+            }
+        }
+    }
+
+    if let Some(glib) = obj.get("gobo_library").and_then(Value::as_object) {
+        for (k, v) in glib {
+            if let Some(val_str) = v.as_str() {
+                show.gobo_library.insert(k.clone(), val_str.to_string());
+            }
+        }
+    }
+
+    if let Some(fps) = obj.get("focus_points").and_then(Value::as_array) {
+        for (idx, fp) in fps.iter().enumerate() {
+            if let Some(fp_obj) = fp.as_object() {
+                show.focus_points.push(ShowFocusPoint {
+                    uuid: fp_obj
+                        .get("uuid")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&format!("fp-{idx}"))
+                        .to_string(),
+                    name: fp_obj
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Focus Point")
+                        .to_string(),
+                    position: parse_vec3_value(fp_obj.get("position"), [0.0, 0.0, 0.0]),
+                });
+            }
+        }
+    }
+
+    if let Some(trusses) = obj.get("trusses").and_then(Value::as_array) {
+        for (idx, tr) in trusses.iter().enumerate() {
+            if let Some(tr_obj) = tr.as_object() {
+                show.trusses.push(ShowTruss {
+                    uuid: tr_obj
+                        .get("uuid")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&format!("truss-{idx}"))
+                        .to_string(),
+                    name: tr_obj
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Truss")
+                        .to_string(),
+                    layer: tr_obj
+                        .get("layer")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Rigging")
+                        .to_string(),
+                    position: parse_vec3_value(tr_obj.get("position"), [0.0, 0.0, 5.0]),
+                    orientation: parse_vec3_value(tr_obj.get("orientation"), [0.0, 0.0, 0.0]),
+                });
+            }
+        }
+    }
+
+    if let Some(drapes) = obj.get("draperies").and_then(Value::as_array) {
+        for dr in drapes {
+            if let Some(dr_obj) = dr.as_object() {
+                show.draperies.push(ShowDrapery {
+                    name: dr_obj
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Curtain")
+                        .to_string(),
+                    layer: dr_obj
+                        .get("layer")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Draperies")
+                        .to_string(),
+                    kind: dr_obj
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or("leg")
+                        .to_string(),
+                    position: parse_vec3_value(dr_obj.get("position"), [0.0, 0.0, 0.0]),
+                    size: parse_vec3_value(dr_obj.get("size"), [1.0, 0.1, 6.0]),
+                    color: parse_vec3_value(dr_obj.get("color"), [0.05, 0.05, 0.06]),
+                });
+            }
+        }
+    }
+
+    for key in ["midi", "osc", "virtual_console", "workspace"] {
+        if let Some(val) = obj.get(key) {
+            show.controller_bindings
+                .insert(key.to_string(), val.clone());
+        }
+    }
+}
+
 /// Encode an [`OlcDocument`] to `.olc` bytes (gzip-compressed when `compressed == true`).
 pub fn write_olc_bytes(doc: &OlcDocument, compressed: bool) -> Result<Vec<u8>, FileError> {
     let mut root = Map::new();
@@ -325,6 +467,13 @@ mod tests {
             channels: vec![1, 2, 3],
         });
         show.park.park_channel(10, 0.5);
+        show.stage.width = 16.0;
+        show.home_preset = Some(99);
+        show.universe_map.insert(1, "sACN".into());
+        show.plot_layers.insert("Trusses".into(), true);
+        show.gobo_library.insert("Leaves".into(), "gobo_01".into());
+        show.controller_bindings
+            .insert("midi".into(), serde_json::json!({ "channel": 1 }));
 
         let mut doc = OlcDocument {
             show,
@@ -368,7 +517,12 @@ mod tests {
             "devices": {
                 "1": { "name": "Front 1", "universe": 1, "address": 1 }
             },
-            "workspace": { "split": 0.5 }
+            "stage": { "width": 18.0, "depth": 12.0, "height": 9.0 },
+            "home_preset": 5,
+            "universe_map": { "1": "Art-Net" },
+            "midi": { "enabled": true },
+            "workspace": { "split": 0.5 },
+            "custom_section": { "note": "preserved" }
         });
 
         let bytes = serde_json::to_vec(&py_json).expect("serialize python json");
@@ -387,6 +541,14 @@ mod tests {
                 .is_some_and(|st| st.cue.text == "Point Cue")
         );
         assert_eq!(doc.show.patch.len(), 1);
-        assert!(doc.extra.contains_key("workspace"));
+        assert_eq!(doc.show.stage.width, 18.0);
+        assert_eq!(doc.show.home_preset, Some(5));
+        assert_eq!(
+            doc.show.universe_map.get(&1).map(String::as_str),
+            Some("Art-Net")
+        );
+        assert!(doc.show.controller_bindings.contains_key("midi"));
+        assert!(doc.show.controller_bindings.contains_key("workspace"));
+        assert!(doc.extra.contains_key("custom_section"));
     }
 }

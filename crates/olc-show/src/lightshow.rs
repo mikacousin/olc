@@ -13,7 +13,7 @@ use crate::independent::IndependentManager;
 use crate::palette::PaletteManager;
 use crate::park::ParkManager;
 use crate::patch::PatchManager;
-use crate::scene::{ShowDrapery, ShowFocusPoint, ShowMesh, ShowTruss, StageConfig};
+use crate::scene::{PlotAnnotation, ShowDrapery, ShowFocusPoint, ShowMesh, ShowTruss, StageConfig};
 
 /// Complete serializable lighting show state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39,6 +39,18 @@ pub struct Lightshow {
     pub trusses: Vec<ShowTruss>,
     #[serde(default)]
     pub draperies: Vec<ShowDrapery>,
+    #[serde(default)]
+    pub home_preset: Option<u32>,
+    #[serde(default)]
+    pub universe_map: BTreeMap<u16, String>,
+    #[serde(default)]
+    pub plot_layers: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub plot_annotations: Vec<PlotAnnotation>,
+    #[serde(default)]
+    pub gobo_library: BTreeMap<String, String>,
+    #[serde(default)]
+    pub controller_bindings: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for Lightshow {
@@ -69,6 +81,12 @@ impl Lightshow {
             focus_points: Vec::new(),
             trusses: Vec::new(),
             draperies: Vec::new(),
+            home_preset: None,
+            universe_map: BTreeMap::new(),
+            plot_layers: BTreeMap::new(),
+            plot_annotations: Vec::new(),
+            gobo_library: BTreeMap::new(),
+            controller_bindings: BTreeMap::new(),
         }
     }
 }
@@ -81,8 +99,41 @@ mod tests {
     fn lightshow_serializes_and_deserializes_roundtrip() {
         let mut show = Lightshow::new("Hamlet Act I");
         show.park.park_channel(1, 0.8);
+        show.home_preset = Some(10);
+        show.universe_map.insert(1, "sACN Front".into());
+        show.plot_layers.insert("Rigging".into(), true);
+        show.plot_annotations.push(PlotAnnotation {
+            text: "LX 1".into(),
+            layer: "Rigging".into(),
+            position: [0.0, 2.5],
+            color: [1.0, 0.9, 0.4],
+        });
+        show.gobo_library
+            .insert("Breakup 1".into(), "gobo_breakup_1".into());
+        show.controller_bindings
+            .insert("osc".into(), serde_json::json!({ "port": 8000 }));
         let json = serde_json::to_string(&show).expect("serialize lightshow");
         let back: Lightshow = serde_json::from_str(&json).expect("deserialize lightshow");
+        assert_eq!(back, show);
+    }
+
+    #[test]
+    fn lightshow_deserializes_without_extended_fields() {
+        let mut show = Lightshow::new("Legacy Minimal");
+        let mut val = serde_json::to_value(&show).expect("to_value");
+        let obj = val.as_object_mut().expect("object");
+        for key in [
+            "home_preset",
+            "universe_map",
+            "plot_layers",
+            "plot_annotations",
+            "gobo_library",
+            "controller_bindings",
+        ] {
+            obj.remove(key);
+        }
+        let back: Lightshow = serde_json::from_value(val).expect("deserialize minimal");
+        show.home_preset = None;
         assert_eq!(back, show);
     }
 }

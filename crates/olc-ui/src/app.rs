@@ -845,21 +845,7 @@ impl OlcApp {
             FileType::Olc => "OLC Show Import",
             FileType::Unknown => "Import Options",
         };
-        let cue_count: usize = staged.show.sequences.values().map(|s| s.steps.len()).sum();
-        let curve_count = staged
-            .show
-            .curves
-            .iter()
-            .filter(|(_, c)| c.editable && c.id != 0)
-            .count();
-        let fader_count: usize = staged
-            .show
-            .faders
-            .pages
-            .values()
-            .map(std::collections::BTreeMap::len)
-            .sum::<usize>()
-            + staged.show.faders.fixed_faders.len();
+        let counts = crate::file_io::count_show_categories(&staged.show);
 
         egui::Window::new(title)
             .open(&mut keep_open)
@@ -875,91 +861,105 @@ impl OlcApp {
                     &mut staged.selection.replace_existing,
                     "Replace existing categories (instead of merge)",
                 );
+                ui.horizontal(|ui| {
+                    ui.label("Channel Offset:");
+                    ui.add(
+                        egui::DragValue::new(&mut staged.selection.channel_offset)
+                            .range(0..=10000)
+                            .speed(1),
+                    );
+                });
                 ui.separator();
 
-                if !staged.show.patch.is_empty() {
+                if counts.fixtures > 0 {
                     ui.checkbox(
                         &mut staged.selection.patch,
-                        format!("Patch / Fixtures ({})", staged.show.patch.len()),
+                        format!("Patch / Fixtures ({})", counts.fixtures),
+                    );
+                    ui.checkbox(
+                        &mut staged.selection.rematch_gdtf,
+                        "Rematch imported fixtures against built-in library",
                     );
                 }
-                if staged.file_type != FileType::Mvr && cue_count > 0 {
+                if staged.file_type != FileType::Mvr && counts.cues > 0 {
                     ui.checkbox(
                         &mut staged.selection.sequences,
                         format!(
                             "Cues & Sequences ({} seq, {} cues)",
-                            staged.show.sequences.len(),
-                            cue_count
+                            counts.sequences, counts.cues
                         ),
                     );
                 }
-                if !staged.show.groups.is_empty() {
+                if counts.groups > 0 {
                     ui.checkbox(
                         &mut staged.selection.groups,
-                        format!("Groups ({})", staged.show.groups.len()),
+                        format!("Groups ({})", counts.groups),
                     );
                 }
-                if !staged.show.palettes.is_empty() {
+                if counts.palettes > 0 {
                     ui.checkbox(
                         &mut staged.selection.palettes,
-                        format!("Palettes & Presets ({})", staged.show.palettes.len()),
+                        format!("Palettes & Presets ({})", counts.palettes),
                     );
                 }
-                if curve_count > 0 {
+                if counts.curves > 0 {
                     ui.checkbox(
                         &mut staged.selection.curves,
-                        format!("Custom Curves ({curve_count})"),
+                        format!("Custom Curves ({})", counts.curves),
                     );
                 }
-                if !staged.show.effects.is_empty() {
+                if counts.effects > 0 {
                     ui.checkbox(
                         &mut staged.selection.effects,
-                        format!("Effects ({})", staged.show.effects.len()),
+                        format!("Effects ({})", counts.effects),
                     );
                 }
-                if fader_count > 0 {
+                if counts.faders > 0 {
                     ui.checkbox(
                         &mut staged.selection.faders,
-                        format!("Faders / Submasters ({fader_count})"),
+                        format!("Faders / Submasters ({})", counts.faders),
                     );
                 }
-                if !staged.show.independents.is_empty() {
+                if counts.independents > 0 {
                     ui.checkbox(
                         &mut staged.selection.independents,
-                        format!("Independents ({})", staged.show.independents.len()),
+                        format!("Independents ({})", counts.independents),
                     );
                 }
 
-                let has_3d = !staged.show.scenery.is_empty()
-                    || !staged.show.trusses.is_empty()
-                    || !staged.show.focus_points.is_empty()
-                    || !staged.show.draperies.is_empty();
+                let has_3d = counts.meshes > 0
+                    || counts.trusses > 0
+                    || counts.focus_points > 0
+                    || counts.draperies > 0;
                 if staged.file_type == FileType::Mvr || has_3d {
                     ui.separator();
                     ui.label(RichText::new("3D Scene / MVR").strong().color(DARK.accent));
-                    if !staged.show.scenery.is_empty() || !staged.show.trusses.is_empty() {
+                    if counts.meshes > 0 || counts.trusses > 0 {
                         ui.checkbox(
                             &mut staged.selection.scenery,
                             format!(
                                 "3D Scenery & Trusses ({} meshes, {} trusses)",
-                                staged.show.scenery.len(),
-                                staged.show.trusses.len()
+                                counts.meshes, counts.trusses
                             ),
                         );
                     }
-                    if !staged.show.focus_points.is_empty() {
+                    if counts.focus_points > 0 {
                         ui.checkbox(
                             &mut staged.selection.focus_points,
-                            format!("Focus Points ({})", staged.show.focus_points.len()),
+                            format!("Focus Points ({})", counts.focus_points),
                         );
                     }
-                    if !staged.show.draperies.is_empty() {
+                    if counts.draperies > 0 {
                         ui.checkbox(
                             &mut staged.selection.draperies,
-                            format!("Detected Drapery ({})", staged.show.draperies.len()),
+                            format!("Detected Drapery ({})", counts.draperies),
                         );
                     }
                     ui.checkbox(&mut staged.selection.recenter_xy, "Recenter XY on stage");
+                    ui.checkbox(
+                        &mut staged.selection.auto_stage_bounds,
+                        "Auto-detect stage bounds",
+                    );
                 }
 
                 if staged.file_type == FileType::Ascii && staged.detected_chasers > 0 {

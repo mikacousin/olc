@@ -26,4 +26,4 @@ pub use lightshow::Lightshow;
 pub use palette::{Palette, PaletteCategory, PaletteManager, PaletteMode};
 pub use park::ParkManager;
 pub use patch::{PatchError, PatchManager};
-pub use scene::{ShowDrapery, ShowFocusPoint, ShowMesh, ShowTruss, StageConfig};
+pub use scene::{PlotAnnotation, ShowDrapery, ShowFocusPoint, ShowMesh, ShowTruss, StageConfig};

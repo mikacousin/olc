@@ -3,20 +3,22 @@
 pub mod chaser_detect;
 pub mod eos_devices;
 pub mod eos_effects;
+pub mod gdtf_matcher;
 pub mod writer;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use olc_devices::builtin::dimmer_definition;
-use olc_devices::{LightingDevice, PatchPart};
+use olc_devices::{ChannelRange, LightingDevice, PatchPart};
 use olc_show::{
-    Cue, CuePart, Curve, CurveKind, Fader, FaderFlags, FaderType, Group, Independent,
+    ChannelTime, Cue, CuePart, Curve, CurveKind, Fader, FaderFlags, FaderType, Group, Independent,
     IndependentType, Lightshow, Palette, PaletteCategory, PaletteMode, Sequence, Step,
 };
 
 use crate::error::FileError;
 
 pub use chaser_detect::{DetectedChaser, convert_chasers_to_effects, detect_ascii_chasers};
+pub use gdtf_matcher::match_fixture_in_library;
 pub use writer::write_ascii;
 
 use eos_devices::{
@@ -197,6 +199,7 @@ struct ParserPending {
     personalities: HashMap<u32, RawPersonality>,
     patch_devices: Vec<RawPatchDevice>,
     cuelist_labels: HashMap<u32, String>,
+    resources: Vec<String>,
 }
 
 impl ParserPending {
@@ -228,6 +231,7 @@ impl ParserPending {
             personalities: HashMap::new(),
             patch_devices: Vec::new(),
             cuelist_labels: HashMap::new(),
+            resources: Vec::new(),
         }
     }
 
@@ -387,6 +391,7 @@ pub struct AsciiParseResult {
     pub show: Lightshow,
     pub dialect: AsciiDialect,
     pub explicit_chaser_seqs: BTreeSet<u32>,
+    pub resources: Vec<String>,
 }
 
 /// Parse a USITT ASCII / ETC Eos / Congo / D::Light / OLC Light Cue text file into a [`Lightshow`].
@@ -469,6 +474,11 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                     pending.section = Section::Personality(pid);
                     pending.personality = Some(RawPersonality::new(pid));
                 }
+            }
+            "$RESOURCE" => {
+                pending.flush(&mut show);
+                pending.section = Section::None;
+                pending.resources.push(rest_args.join(" "));
             }
             "$PATCH" => {
                 pending.flush(&mut show);
@@ -788,6 +798,37 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                     st.wait = Some(w.max(0.0));
                 }
             }
+            "$$PARTTIMECHAN" => {
+                if let Some(st) = &mut pending.step
+                    && rest_args.len() >= 2
+                    && let (Ok(ch), Ok(time_in)) =
+                        (rest_args[0].parse::<u32>(), rest_args[1].parse::<f32>())
+                {
+                    let delay_in = rest_args
+                        .get(2)
+                        .and_then(|s| s.parse::<f32>().ok())
+                        .unwrap_or(0.0)
+                        .max(0.0);
+                    let time_out = rest_args
+                        .get(3)
+                        .and_then(|s| s.parse::<f32>().ok())
+                        .map_or(time_in.max(0.0), |v| v.max(0.0));
+                    let delay_out = rest_args
+                        .get(4)
+                        .and_then(|s| s.parse::<f32>().ok())
+                        .unwrap_or(delay_in)
+                        .max(0.0);
+                    st.cue.channel_times.insert(
+                        ch,
+                        ChannelTime {
+                            delay_in,
+                            time_in: time_in.max(0.0),
+                            delay_out,
+                            time_out,
+                        },
+                    );
+                }
+            }
             "FOLLOW" | "$$FOLLOW" | "FOLLOWON" => {
                 if let Some(st) = &mut pending.step
                     && let Some(f) = rest_args.first().and_then(|s| s.parse::<f32>().ok())
@@ -1079,6 +1120,42 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                     });
                 }
             }
+            "$$PERSSLOT" => {
+                if let Some(pers) = &mut pending.personality
+                    && rest_args.len() >= 4
+                    && let (Ok(pid), Ok(_slot_idx), Ok(dmx_from), Ok(dmx_to)) = (
+                        rest_args[0].parse::<u32>(),
+                        rest_args[1].parse::<u32>(),
+                        rest_args[2].parse::<u8>(),
+                        rest_args[3].parse::<u8>(),
+                    )
+                {
+                    let phys_from = rest_args.get(4).and_then(|s| s.parse::<f32>().ok());
+                    let phys_to = rest_args.get(5).and_then(|s| s.parse::<f32>().ok());
+                    if let Some(ch) = pers.channels.iter_mut().find(|c| c.param_id == pid) {
+                        ch.ranges.push(ChannelRange {
+                            dmx_from,
+                            dmx_to,
+                            name: format!("Slot {}", ch.ranges.len() + 1),
+                            physical_from: phys_from,
+                            physical_to: phys_to,
+                        });
+                    }
+                }
+            }
+            "$$PERSSLTEXT" => {
+                if let Some(pers) = &mut pending.personality
+                    && rest_args.len() >= 2
+                    && let Ok(slot_idx) = rest_args[0].parse::<usize>()
+                {
+                    let label = rest_args[1..].join(" ");
+                    for ch in &mut pers.channels {
+                        if let Some(range) = ch.ranges.get_mut(slot_idx) {
+                            range.name.clone_from(&label);
+                        }
+                    }
+                }
+            }
             "$$PERS" => {
                 if let Some(pd) = &mut pending.patch_device
                     && !rest_args.is_empty()
@@ -1167,6 +1244,7 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
         show,
         dialect: pending.dialect,
         explicit_chaser_seqs: pending.explicit_chaser_seqs,
+        resources: pending.resources,
     })
 }
 
@@ -1482,5 +1560,43 @@ ENDDATA
         let raw = b"$$TITLE Th\xe9\xe2tre \x80\n";
         let decoded = decode_ascii_bytes(raw);
         assert_eq!(decoded, "$$TITLE Théâtre €\n");
+    }
+
+    #[test]
+    fn parses_eos_pers_slots_part_time_chan_and_resources() {
+        let ascii = "\
+IDENT 3:0
+MANUFACTURER ETC
+CONSOLE Eos
+$PERSONALITY 1
+   $$MANUF TestMfr
+   $$MODEL Spot 1
+   $$FOOTPRINT 2
+   $$PERSCHAN 1 1 1 0 0
+   $$PERSCHAN 74 1 2 0 0
+   $$PERSSLOT 74 0 0 25 0.0 0.0
+   $$PERSSLOT 74 1 26 50 1.0 1.0
+   $$PERSSLTEXT 0 Open
+   $$PERSSLTEXT 1 Red
+$PATCH 10 1 1
+$RESOURCE gobo_1.png
+$CUELIST 1
+$CUE 1
+   UP 3
+   $$PARTTIMECHAN 10 5.0 1.0 6.0 2.0
+   CHAN 10@100
+ENDDATA
+";
+        let res = parse_ascii_with_meta(ascii).expect("parse eos slots/parttime/resource");
+        assert_eq!(res.resources, vec!["gobo_1.png".to_string()]);
+        let dev = res.show.patch.get(10).expect("device 10");
+        assert_eq!(dev.channels[1].ranges.len(), 2);
+        assert_eq!(dev.channels[1].ranges[1].name, "Red");
+        let step = res.show.sequences[&1].find_cue(1.0).expect("cue 1");
+        let ct = step.cue.channel_times.get(&10).expect("channel_time 10");
+        assert_eq!(ct.time_in, 5.0);
+        assert_eq!(ct.delay_in, 1.0);
+        assert_eq!(ct.time_out, 6.0);
+        assert_eq!(ct.delay_out, 2.0);
     }
 }

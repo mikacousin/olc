@@ -1,0 +1,312 @@
+//! Augment3d (`working.a3d`) 3D stage and scenery/GLB extractor for ETC Eos `.esf3d` archives.
+
+use olc_show::{Lightshow, ShowMesh};
+use serde_json::Value;
+
+use crate::mvr::glb::{compute_smooth_normals, decode_glb};
+use crate::zip_reader::ZipArchive;
+
+/// Convert Eos Augment3d Z-X-Y Euler degrees `(rx, ry, rz)` to OLC Z-Y-X `(yaw, pitch, roll)` degrees.
+pub fn eos_euler_to_olc(rx: f32, ry: f32, rz: f32) -> [f32; 3] {
+    let rx_r = f64::from(rx).to_radians();
+    let ry_r = f64::from(ry).to_radians();
+    let rz_r = f64::from(rz).to_radians();
+    let (sx, cx) = rx_r.sin_cos();
+    let (sy, cy) = ry_r.sin_cos();
+    let (sz, cz) = rz_r.sin_cos();
+
+    let a00 = cy;
+    let a01 = 0.0;
+    let a10 = sx * sy;
+    let a11 = cx;
+    let a20 = -cx * sy;
+    let a21 = sx;
+    let a22 = cx * cy;
+
+    let r00 = cz * a00 - sz * a10;
+    let r01 = cz * a01 - sz * a11;
+    let r10 = sz * a00 + cz * a10;
+    let r11 = sz * a01 + cz * a11;
+    let r20 = a20;
+    let r21 = a21;
+    let r22 = a22;
+
+    let pitch = (-r20).clamp(-1.0, 1.0).asin();
+    let (yaw, roll) = if pitch.cos().abs() > 1e-6 {
+        (r10.atan2(r00), r21.atan2(r22))
+    } else {
+        ((-r01).atan2(r11), 0.0)
+    };
+    [
+        yaw.to_degrees() as f32,
+        pitch.to_degrees() as f32,
+        roll.to_degrees() as f32,
+    ]
+}
+
+fn json_vec3(val: Option<&Value>, default: [f32; 3]) -> [f32; 3] {
+    let Some(obj) = val.and_then(Value::as_object) else {
+        return default;
+    };
+    [
+        obj.get("x")
+            .and_then(Value::as_f64)
+            .unwrap_or(f64::from(default[0])) as f32,
+        obj.get("y")
+            .and_then(Value::as_f64)
+            .unwrap_or(f64::from(default[1])) as f32,
+        obj.get("z")
+            .and_then(Value::as_f64)
+            .unwrap_or(f64::from(default[2])) as f32,
+    ]
+}
+
+fn is_horizontal_ground(name: &str, world: &Value, lb_size: Option<&Value>) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let pos = json_vec3(world.get("pos").or_else(|| world.get("position")), [0.0; 3]);
+    let scale = json_vec3(world.get("scale"), [1.0, 1.0, 1.0]);
+    let sz = json_vec3(lb_size, [0.0, 0.0, 0.0]);
+    let wx = (sz[0] * scale[0]).abs();
+    let wy = (sz[1] * scale[1]).abs();
+    let wz = (sz[2] * scale[2]).abs();
+    let flat_floor = wx >= 4.0 && wy >= 4.0 && wz <= 0.6 && pos[2].abs() <= 0.5;
+    flat_floor || lower.contains("stage") || lower.contains("floor") || lower.contains("ground")
+}
+
+fn parse_argb_hex(hex: &str) -> [f32; 3] {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() == 8
+        && let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&clean[2..4], 16),
+            u8::from_str_radix(&clean[4..6], 16),
+            u8::from_str_radix(&clean[6..8], 16),
+        )
+    {
+        return [
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+        ];
+    }
+    if clean.len() == 6
+        && let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&clean[0..2], 16),
+            u8::from_str_radix(&clean[2..4], 16),
+            u8::from_str_radix(&clean[4..6], 16),
+        )
+    {
+        return [
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+        ];
+    }
+    [0.45, 0.48, 0.52]
+}
+
+fn build_box_mesh(
+    name: String,
+    layer: String,
+    center: [f32; 3],
+    size: [f32; 3],
+    color: [f32; 3],
+) -> ShowMesh {
+    let hx = (size[0].abs() * 0.5).max(0.05);
+    let hy = (size[1].abs() * 0.5).max(0.05);
+    let hz = (size[2].abs() * 0.5).max(0.05);
+    let [cx, cy, cz] = center;
+
+    let raw_verts = [
+        [cx - hx, cy - hy, cz - hz],
+        [cx + hx, cy - hy, cz - hz],
+        [cx + hx, cy + hy, cz - hz],
+        [cx - hx, cy + hy, cz - hz],
+        [cx - hx, cy - hy, cz + hz],
+        [cx + hx, cy - hy, cz + hz],
+        [cx + hx, cy + hy, cz + hz],
+        [cx - hx, cy + hy, cz + hz],
+    ];
+    let tris: [[usize; 3]; 12] = [
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [2, 3, 7],
+        [2, 7, 6],
+        [1, 2, 6],
+        [1, 6, 5],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    let mut vertices = Vec::with_capacity(36);
+    let mut indices = Vec::with_capacity(36);
+    for (idx, tri) in tris.iter().enumerate() {
+        let base = (idx * 3) as u32;
+        vertices.push(raw_verts[tri[0]]);
+        vertices.push(raw_verts[tri[1]]);
+        vertices.push(raw_verts[tri[2]]);
+        indices.extend_from_slice(&[base, base + 1, base + 2]);
+    }
+    let normals = compute_smooth_normals(&vertices, &indices);
+    ShowMesh {
+        name,
+        layer,
+        color,
+        vertices,
+        normals,
+        indices,
+    }
+}
+
+/// Extract Augment3d stage bounds and scenery meshes from `working.a3d` into `show`.
+pub fn parse_working_a3d(a3d_bytes: &[u8], show: &mut Lightshow, max_triangles: usize) {
+    let Ok(azip) = ZipArchive::from_bytes(a3d_bytes) else {
+        return;
+    };
+    let mut tri_budget = 0usize;
+    let mut stage_detected = false;
+
+    for json_name in ["Scene/Primitive.json", "Scene/Procedural Primitive.json"] {
+        let Ok(json_bytes) = azip.read_entry(json_name) else {
+            continue;
+        };
+        let Ok(payload) = serde_json::from_slice::<Value>(&json_bytes) else {
+            continue;
+        };
+        let Some(items) = payload.get("items").and_then(Value::as_array) else {
+            continue;
+        };
+        for entry in items {
+            if tri_budget >= max_triangles {
+                break;
+            }
+            let Some(obj) = entry.get("obj").and_then(Value::as_object) else {
+                continue;
+            };
+            let name = obj
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("Scenery")
+                .trim()
+                .to_string();
+            let Some(world) = obj.get("world").or_else(|| obj.get("local")) else {
+                continue;
+            };
+            let lb_size = obj.get("local_bounds").and_then(|lb| lb.get("size"));
+
+            let pos = json_vec3(world.get("pos").or_else(|| world.get("position")), [0.0; 3]);
+            let scale = json_vec3(world.get("scale"), [1.0, 1.0, 1.0]);
+            let base_sz = json_vec3(lb_size.or_else(|| obj.get("size")), [1.0, 1.0, 1.0]);
+            let size = [
+                (base_sz[0] * scale[0]).abs(),
+                (base_sz[1] * scale[1]).abs(),
+                (base_sz[2] * scale[2]).abs(),
+            ];
+
+            if !stage_detected && is_horizontal_ground(&name, world, lb_size) {
+                show.stage.width = size[0].clamp(1.0, 100.0);
+                show.stage.depth = size[1].clamp(1.0, 100.0);
+                stage_detected = true;
+            }
+
+            let color = obj
+                .get("color")
+                .and_then(Value::as_str)
+                .map_or([0.45, 0.48, 0.52], parse_argb_hex);
+            let mesh = build_box_mesh(name, "Augment3d".to_string(), pos, size, color);
+            tri_budget += mesh.indices.len() / 3;
+            show.scenery.push(mesh);
+        }
+    }
+
+    // Decode any embedded `.glb` resources from `working.a3d`
+    let glb_names: Vec<String> = azip
+        .entry_names()
+        .into_iter()
+        .filter(|n| n.to_ascii_lowercase().ends_with(".glb"))
+        .map(str::to_string)
+        .collect();
+    for glb_name in glb_names {
+        if tri_budget >= max_triangles {
+            break;
+        }
+        let Ok(glb_bytes) = azip.read_entry(&glb_name) else {
+            continue;
+        };
+        let Ok(meshes) = decode_glb(&glb_bytes) else {
+            continue;
+        };
+        for m in meshes {
+            let tris = m.indices.len() / 3;
+            if tri_budget + tris > max_triangles {
+                break;
+            }
+            tri_budget += tris;
+            show.scenery.push(ShowMesh {
+                name: m.name,
+                layer: "Augment3d".to_string(),
+                color: m.color,
+                vertices: m.vertices,
+                normals: m.normals,
+                indices: m.indices,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::zip_reader::build_test_zip;
+
+    #[test]
+    fn converts_eos_zxy_euler_to_olc_zyx() {
+        let out = eos_euler_to_olc(0.0, 0.0, 90.0);
+        assert!((out[0] - 90.0).abs() < 1e-3);
+        assert!(out[1].abs() < 1e-3);
+        assert!(out[2].abs() < 1e-3);
+    }
+
+    #[test]
+    fn parses_working_a3d_stage_and_primitive_scenery() {
+        let prim_json = serde_json::json!({
+            "items": [
+                {
+                    "obj": {
+                        "name": "Main Stage Floor",
+                        "color": "#FF334455",
+                        "local_bounds": { "size": { "x": 14.0, "y": 9.0, "z": 0.2 } },
+                        "world": {
+                            "pos": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                            "scale": { "x": 1.0, "y": 1.0, "z": 1.0 }
+                        }
+                    }
+                },
+                {
+                    "obj": {
+                        "name": "Back Wall",
+                        "color": "#FFAA5500",
+                        "size": { "x": 10.0, "y": 0.5, "z": 5.0 },
+                        "world": {
+                            "pos": { "x": 0.0, "y": 4.0, "z": 2.5 },
+                            "scale": { "x": 1.0, "y": 1.0, "z": 1.0 }
+                        }
+                    }
+                }
+            ]
+        });
+        let a3d_zip = build_test_zip(&[(
+            "Scene/Primitive.json",
+            serde_json::to_vec(&prim_json).expect("json").as_slice(),
+        )]);
+
+        let mut show = Lightshow::new("A3D Test");
+        parse_working_a3d(&a3d_zip, &mut show, 80_000);
+        assert!((show.stage.width - 14.0).abs() < 1e-3);
+        assert!((show.stage.depth - 9.0).abs() < 1e-3);
+        assert_eq!(show.scenery.len(), 2);
+        assert_eq!(show.scenery[1].name, "Back Wall");
+    }
+}

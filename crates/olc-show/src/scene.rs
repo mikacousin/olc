@@ -59,3 +59,12 @@ pub struct ShowDrapery {
     pub size: [f32; 3],
     pub color: [f32; 3],
 }
+
+/// 2D plot annotation text placed on a named layer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlotAnnotation {
+    pub text: String,
+    pub layer: String,
+    pub position: [f32; 2],
+    pub color: [f32; 3],
+}

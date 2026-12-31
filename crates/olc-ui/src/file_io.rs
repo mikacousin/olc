@@ -3,12 +3,13 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use olc_devices::{LightingDevice, builtin_library};
 use olc_files::{
     FileType, OlcDocument, convert_chasers_to_effects, decode_ascii_bytes, detect_ascii_chasers,
-    detect_from_bytes, detect_from_path, import_mvr_into_show, parse_ascii, parse_esf3d_bytes,
-    parse_mvr_bytes, read_olc_bytes, write_ascii, write_olc_file,
+    detect_from_bytes, detect_from_path, import_mvr_into_show, match_fixture_in_library,
+    parse_ascii, parse_esf3d_bytes, parse_mvr_bytes, read_olc_bytes, write_ascii, write_olc_file,
 };
-use olc_show::{Lightshow, PaletteCategory, PatchManager, Sequence};
+use olc_show::{FaderType, Lightshow, PaletteCategory, PatchManager, Sequence};
 
 /// Category checkboxes for selective show import (matching legacy `import_dialog.py`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +28,9 @@ pub struct ImportSelection {
     pub recenter_xy: bool,
     pub convert_chasers: bool,
     pub replace_existing: bool,
+    pub channel_offset: u32,
+    pub auto_stage_bounds: bool,
+    pub rematch_gdtf: bool,
 }
 
 impl Default for ImportSelection {
@@ -46,6 +50,9 @@ impl Default for ImportSelection {
             recenter_xy: false,
             convert_chasers: false,
             replace_existing: false,
+            channel_offset: 0,
+            auto_stage_bounds: false,
+            rematch_gdtf: false,
         }
     }
 }
@@ -70,7 +77,57 @@ impl ImportSelection {
             recenter_xy: false,
             convert_chasers: false,
             replace_existing: false,
+            channel_offset: 0,
+            auto_stage_bounds: false,
+            rematch_gdtf: false,
         }
+    }
+}
+
+/// Summary counts of importable items in a staged [`Lightshow`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImportCounts {
+    pub fixtures: usize,
+    pub sequences: usize,
+    pub cues: usize,
+    pub groups: usize,
+    pub palettes: usize,
+    pub curves: usize,
+    pub effects: usize,
+    pub faders: usize,
+    pub independents: usize,
+    pub meshes: usize,
+    pub trusses: usize,
+    pub focus_points: usize,
+    pub draperies: usize,
+}
+
+/// Count all importable entities in `show` for the import preview modal.
+pub fn count_show_categories(show: &Lightshow) -> ImportCounts {
+    ImportCounts {
+        fixtures: show.patch.len(),
+        sequences: show.sequences.len(),
+        cues: show.sequences.values().map(|s| s.steps.len()).sum(),
+        groups: show.groups.len(),
+        palettes: show.palettes.len(),
+        curves: show
+            .curves
+            .iter()
+            .filter(|(_, c)| c.editable && c.id != 0)
+            .count(),
+        effects: show.effects.len(),
+        faders: show
+            .faders
+            .pages
+            .values()
+            .map(std::collections::BTreeMap::len)
+            .sum::<usize>()
+            + show.faders.fixed_faders.len(),
+        independents: show.independents.len(),
+        meshes: show.scenery.len(),
+        trusses: show.trusses.len(),
+        focus_points: show.focus_points.len(),
+        draperies: show.draperies.len(),
     }
 }
 
@@ -157,13 +214,44 @@ pub fn merge_show_selective(
 ) -> String {
     let mut parts = Vec::new();
 
+    let off = sel.channel_offset;
+    let lib = if sel.rematch_gdtf {
+        Some(builtin_library())
+    } else {
+        None
+    };
+
     if sel.patch {
         if sel.replace_existing {
             target.patch = PatchManager::new();
         }
         let mut added = 0usize;
         for (_, dev) in source.patch.iter() {
-            if target.patch.add_device(dev.clone()).is_ok() {
+            let mut cloned = dev.clone();
+            cloned.id = cloned.id.saturating_add(off);
+            if let Some(ref library) = lib
+                && let Some((matched_def, mode)) = match_fixture_in_library(
+                    library,
+                    &cloned.manufacturer,
+                    &cloned.model,
+                    Some(&cloned.mode_name),
+                    cloned.channels.len(),
+                )
+                && let Ok(mut rematched) = LightingDevice::from_definition(
+                    cloned.id,
+                    cloned.name.clone(),
+                    matched_def,
+                    Some(&mode),
+                    cloned.primary_address(),
+                )
+            {
+                rematched.position = cloned.position;
+                rematched.orientation = cloned.orientation;
+                rematched.gel.clone_from(&cloned.gel);
+                rematched.parts.clone_from(&cloned.parts);
+                cloned = rematched;
+            }
+            if target.patch.add_device(cloned).is_ok() {
                 added += 1;
             }
         }
@@ -183,7 +271,28 @@ pub fn merge_show_selective(
                 .entry(seq_id)
                 .or_insert_with(|| Sequence::new(seq_id, src_seq.text.clone()));
             for step in &src_seq.steps {
-                dst_seq.insert_step(step.clone());
+                let mut shifted = step.clone();
+                if off > 0 {
+                    shifted.cue.channels = shifted
+                        .cue
+                        .channels
+                        .into_iter()
+                        .map(|(ch, v)| (ch.saturating_add(off), v))
+                        .collect();
+                    shifted.cue.device_values = shifted
+                        .cue
+                        .device_values
+                        .into_iter()
+                        .map(|(ch, v)| (ch.saturating_add(off), v))
+                        .collect();
+                    shifted.cue.channel_times = shifted
+                        .cue
+                        .channel_times
+                        .into_iter()
+                        .map(|(ch, v)| (ch.saturating_add(off), v))
+                        .collect();
+                }
+                dst_seq.insert_step(shifted);
                 cues += 1;
             }
         }
@@ -204,7 +313,13 @@ pub fn merge_show_selective(
         }
         let mut count = 0usize;
         for (_, grp) in source.groups.iter() {
-            target.groups.insert(grp.clone());
+            let mut shifted = grp.clone();
+            if off > 0 {
+                for ch in &mut shifted.channels {
+                    *ch = ch.saturating_add(off);
+                }
+            }
+            target.groups.insert(shifted);
             count += 1;
         }
         if count > 0 {
@@ -225,7 +340,20 @@ pub fn merge_show_selective(
             PaletteCategory::Preset,
         ] {
             for pal in source.palettes.list_category(cat) {
-                target.palettes.insert(pal.clone());
+                let mut shifted = pal.clone();
+                if off > 0 {
+                    shifted.channels = shifted
+                        .channels
+                        .into_iter()
+                        .map(|(ch, v)| (ch.saturating_add(off), v))
+                        .collect();
+                    shifted.device_values = shifted
+                        .device_values
+                        .into_iter()
+                        .map(|(ch, v)| (ch.saturating_add(off), v))
+                        .collect();
+                }
+                target.palettes.insert(shifted);
                 count += 1;
             }
         }
@@ -253,7 +381,17 @@ pub fn merge_show_selective(
         }
         let mut count = 0usize;
         for (_, fx) in source.effects.iter() {
-            target.effects.insert(fx.clone());
+            let mut shifted = fx.clone();
+            if off > 0 {
+                for step in &mut shifted.steps {
+                    step.channels = step
+                        .channels
+                        .iter()
+                        .map(|(&ch, &v)| (ch.saturating_add(off), v))
+                        .collect();
+                }
+            }
+            target.effects.insert(shifted);
             count += 1;
         }
         if count > 0 {
@@ -268,12 +406,26 @@ pub fn merge_show_selective(
         let mut count = 0usize;
         for (&page, slots) in &source.faders.pages {
             for fader in slots.values() {
-                target.faders.set_fader(page, fader.clone());
+                let mut shifted = fader.clone();
+                if off > 0
+                    && shifted.fader_type == FaderType::Channels
+                    && let Some(ch) = shifted.target_id
+                {
+                    shifted.target_id = Some(ch.saturating_add(off));
+                }
+                target.faders.set_fader(page, shifted);
                 count += 1;
             }
         }
         for (&slot, fader) in &source.faders.fixed_faders {
-            target.faders.fix_fader(slot, fader.clone());
+            let mut shifted = fader.clone();
+            if off > 0
+                && shifted.fader_type == FaderType::Channels
+                && let Some(ch) = shifted.target_id
+            {
+                shifted.target_id = Some(ch.saturating_add(off));
+            }
+            target.faders.fix_fader(slot, shifted);
             count += 1;
         }
         if count > 0 {
@@ -287,7 +439,15 @@ pub fn merge_show_selective(
         }
         let mut count = 0usize;
         for (_, inde) in source.independents.iter() {
-            target.independents.insert(inde.clone());
+            let mut shifted = inde.clone();
+            if off > 0 {
+                shifted.channels = shifted
+                    .channels
+                    .into_iter()
+                    .map(|(ch, v)| (ch.saturating_add(off), v))
+                    .collect();
+            }
+            target.independents.insert(shifted);
             count += 1;
         }
         if count > 0 {
@@ -334,6 +494,10 @@ pub fn merge_show_selective(
 
     if sel.recenter_xy {
         recenter_show_xy(target);
+    }
+
+    if sel.auto_stage_bounds {
+        auto_fit_stage_bounds(target);
     }
 
     if parts.is_empty() {
@@ -394,6 +558,39 @@ fn recenter_show_xy(show: &mut Lightshow) {
     for dr in &mut show.draperies {
         dr.position[0] -= cx;
         dr.position[1] -= cy;
+    }
+}
+
+fn auto_fit_stage_bounds(show: &mut Lightshow) {
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut max_z = 0.0_f32;
+    let mut has_pts = false;
+
+    for (_, dev) in show.patch.iter() {
+        min_x = min_x.min(dev.position[0]);
+        max_x = max_x.max(dev.position[0]);
+        min_y = min_y.min(dev.position[1]);
+        max_y = max_y.max(dev.position[1]);
+        max_z = max_z.max(dev.position[2]);
+        has_pts = true;
+    }
+    for m in &show.scenery {
+        for v in &m.vertices {
+            min_x = min_x.min(v[0]);
+            max_x = max_x.max(v[0]);
+            min_y = min_y.min(v[1]);
+            max_y = max_y.max(v[1]);
+            max_z = max_z.max(v[2]);
+            has_pts = true;
+        }
+    }
+    if has_pts {
+        show.stage.width = (max_x - min_x).clamp(4.0, 60.0);
+        show.stage.depth = (max_y - min_y).clamp(4.0, 60.0);
+        show.stage.height = (max_z + 1.0).clamp(4.0, 25.0);
     }
 }
 
@@ -466,10 +663,38 @@ mod tests {
                 recenter_xy: false,
                 convert_chasers: false,
                 replace_existing: false,
+                channel_offset: 0,
+                auto_stage_bounds: false,
+                rematch_gdtf: false,
             },
         );
         assert!(summary.contains("1 cue(s)"));
         assert!(dst.groups.is_empty());
+
+        let counts = count_show_categories(&src);
+        assert_eq!(counts.cues, 1);
+        assert_eq!(counts.groups, 1);
+
+        let mut offset_dst = Lightshow::default();
+        merge_show_selective(
+            &mut offset_dst,
+            &src,
+            &ImportSelection {
+                channel_offset: 100,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            offset_dst.groups.get(1).map(|g| g.channels.as_slice()),
+            Some(&[101, 102][..])
+        );
+        assert_eq!(
+            offset_dst.sequences[&1]
+                .find_cue(1.0)
+                .and_then(|s| s.cue.channels.get(&101))
+                .copied(),
+            Some(0.75)
+        );
 
         let mvr_sel = ImportSelection::for_show(FileType::Mvr, &src);
         assert!(!mvr_sel.sequences);

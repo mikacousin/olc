@@ -19,11 +19,11 @@ This living document tracks **strict, feature-complete parity** between the lega
 | :--- | :---: | :---: | :---: | :---: |
 | 1. DMX Engine & Network | 7 | 2 | 0 | 1 |
 | 2. Devices, Fixtures, Colorimetry & Gobos | 4 | 4 | 0 | 0 |
-| 3. Show Data Model & File I/O | 2 | 6 | 0 | 0 |
+| 3. Show Data Model & File I/O | 8 | 0 | 0 | 0 |
 | 4. Core Engine, Playback & CLI | 13 | 1 | 0 | 0 |
 | 5. Controllers & Daemon | 9 | 1 | 0 | 0 |
 | 6. Unified GUI (`olc-ui` / `viz-app`) | 29 | 2 | 0 | 0 |
-| **Total** | **64** | **16** | **0** | **1** |
+| **Total** | **70** | **10** | **0** | **1** |
 
 ---
 
@@ -64,12 +64,12 @@ This living document tracks **strict, feature-complete parity** between the lega
 | Feature | Status | Legacy Reference | Rust Target | Notes / Remaining Gap |
 | :--- | :---: | :--- | :--- | :--- |
 | Core show primitives (`Sequence`, `Cue`, `Step`, `Group`, `Palette`, `Curve`, `Effect`, `FaderBank`, `Park`, `Independent`) | ✅ | `src/show/` | `crates/olc-show/src/` | Core pure-Rust data model & serde roundtrip |
-| `Lightshow` root model & stage/plot extensions | 🟡 | `src/show/lightshow.py` | `crates/olc-show/src/lightshow.rs`, `scene.rs` | Core show + `StageConfig`, `scenery`, `focus_points`, `trusses`, `draperies` done; missing 2D plot layers/underlays/annotations, `gobo_library`, `home_preset`, `universe_map`, `workspace` |
-| Native `.olc` (gzip + JSON) read & write | 🟡 | `src/files/olc/parser.py`, `writer.py` (501L) | `crates/olc-files/src/olc.rs` (392L) | Compatible for core show; does not yet preserve legacy 3D/plot/MIDI/OSC/VirtualConsole/workspace sections |
-| USITT ASCII (`IDENT 3:0`) multi-console (`Eos`, `Congo`, `D::Light`, `VLC`, `OLC`) | 🟡 | `src/files/ascii/` (5,599L / 6 files) | `crates/olc-files/src/ascii/` (2,622L / 5 files) | Multi-dialect, `$Personality`+`$Patch` 3D, `$ParamType`, `$Effect`, `chaser_detect`, IFCB, By-Type, tracking, `write_ascii` verified on real fixtures; remaining: `gdtf_matcher.py` (720L), `$$PersSlot`/`$$PersSlText` wheel ranges, `$Resource` blobs, Eos 1-cue `Wait` shift, `$$PartTimeChan` per-channel wiring |
-| MVR (DIN SPEC 15801) + embedded GDTF & `.glb`/`.3ds` | 🟡 | `src/files/mvr/` (3,874L / 4 files) | `crates/olc-files/src/mvr/` (1,702L / 4 files) | Hierarchical 4×3 matrices + orientation, `u.ch` + multi-break DMX, `<FocusPoint>`, `<Overwrites>`/`<Color>`, `<AUXData><Symdef>`, `.glb`/`.3ds` decoders, drapery detection, wired into `Lightshow` 3D fields; remaining: `<Alignments>`, `<Network>`/`<Protocol>` universes, `rigging_detect`/`stage_detect`/`av_detect` |
-| ETC Eos `.esf3d` / `.esf2` full show import | 🟡 | `src/files/eos/` (5,077L / 6 files) | `crates/olc-files/src/esf3d.rs`, `eos_wire.rs` | ZIP + `showdat.dat` full patch/3D pos/cues/groups/palettes/curves/effects/subs import verified on `eos_sample_32` & `33`; remaining: `a3d.py` Augment3d scenery meshes, `spectral.py`, `gdtf_enrich.py` |
-| Import pipeline & Selective Import modal | 🟡 | `src/files/import_file.py` (480L), `parsed_data.py` (1,097L), `import_dialog.py` (792L) | `crates/olc-ui/src/file_io.rs` (259L) | Selective modal + Drag & Drop done; missing merge vs replace, channel offset, chaser-to-effect UI toggles, GDTF rematch, preview counts, auto stage/rigging/AV detection |
+| `Lightshow` root model & stage/plot extensions | ✅ | `src/show/lightshow.py` | `crates/olc-show/src/lightshow.rs`, `scene.rs` | Core show + `StageConfig`, `scenery`, `focus_points`, `trusses`, `draperies`, `plot_layers`, `plot_annotations`, `gobo_library`, `home_preset`, `universe_map`, `controller_bindings` |
+| Native `.olc` (gzip + JSON) read & write | ✅ | `src/files/olc/parser.py`, `writer.py` (501L) | `crates/olc-files/src/olc.rs` | Full Rust `Lightshow` roundtrip + legacy Python `.olc` import (`stage`, `focus_points`, `trusses`, `draperies`, `home_preset`, `universe_map`, `midi`/`osc`/`virtual_console`/`workspace`) & unknown section preservation |
+| USITT ASCII (`IDENT 3:0`) multi-console (`Eos`, `Congo`, `D::Light`, `VLC`, `OLC`) | ✅ | `src/files/ascii/` (5,599L / 6 files) | `crates/olc-files/src/ascii/` | Multi-dialect, `$Personality`+`$Patch` 3D, `$$PersSlot`/`$$PersSlText` wheel ranges, `gdtf_matcher`, `$ParamType`, `$Effect`, `chaser_detect`, IFCB, By-Type, tracking, `$$PartTimeChan`, `$Resource`, `write_ascii` |
+| MVR (DIN SPEC 15801) + embedded GDTF & `.glb`/`.3ds` | ✅ | `src/files/mvr/` (3,874L / 4 files) | `crates/olc-files/src/mvr/` | Hierarchical 4×3 matrices + `<Alignments>`, `u.ch` + multi-break DMX, `<FocusPoint>`, `<Overwrites>`/`<Color>`, `<Protocols>`/`<Network>`, `<AUXData><Symdef>`, `.glb`/`.3ds`, `detect_stage_bounds`, rigging/AV/drapery classification |
+| ETC Eos `.esf3d` / `.esf2` full show import | ✅ | `src/files/eos/` (5,077L / 6 files) | `crates/olc-files/src/esf3d.rs`, `eos_wire.rs`, `a3d.rs` | ZIP + `showdat.dat` full show import, Augment3d `working.a3d` stage/scenery/GLB extractor (`eos_euler_to_olc`), and built-in library `gdtf_matcher` enrichment |
+| Import pipeline & Selective Import modal | ✅ | `src/files/import_file.py` (480L), `parsed_data.py` (1,097L), `import_dialog.py` (792L) | `crates/olc-ui/src/file_io.rs`, `app.rs` | Selective modal + Drag & Drop, `ImportCounts` preview, merge/replace, `channel_offset`, chaser-to-effect, `rematch_gdtf`, `auto_stage_bounds` & XY recenter |
 | Recent files history list | ✅ | `src/show/lightshow.py` | `crates/olc-ui/src/storage.rs`, `app.rs` | Up to 10 recent files persisted in `preferences.json` and exposed in `File → Open Recent` |
 
 ---

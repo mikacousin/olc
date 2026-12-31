@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use olc_devices::builtin::dimmer_definition;
 use olc_devices::{DmxAddress, FixtureDefinition, FixtureLibrary, LightingDevice, PatchPart};
-use olc_show::{Lightshow, ShowDrapery, ShowFocusPoint, ShowMesh, ShowTruss};
+use olc_show::{Lightshow, ShowDrapery, ShowFocusPoint, ShowMesh, ShowTruss, StageConfig};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
@@ -83,6 +83,7 @@ pub struct MvrScene {
     pub trusses: Vec<MvrTruss>,
     pub meshes: Vec<MvrMesh>,
     pub draperies: Vec<MvrDrapery>,
+    pub universe_map: BTreeMap<u16, String>,
     pub embedded_gdtfs: BTreeMap<String, FixtureDefinition>,
     /// Internal geometry references `(file_path, world_mat, name, layer)` resolved during [`parse_mvr_bytes`].
     geometry_refs: Vec<GeometryRef>,
@@ -419,7 +420,8 @@ fn walk_scene_node(
         "Fixture" => {
             let uuid = node.attr("uuid").unwrap_or_default().to_string();
             let name = node.attr("name").unwrap_or("Fixture").to_string();
-            let (position, orientation) = matrix_to_pos_ori(world);
+            let align_mat = parse_alignments_matrix(node);
+            let (position, orientation) = matrix_to_pos_ori(mul_mvr_matrix(world, align_mat));
             let addresses = parse_addresses(node);
             let gdtf_spec = node.child_text("GDTFSpec").unwrap_or_default().to_string();
             let gdtf_mode = node.child_text("GDTFMode").unwrap_or_default().to_string();
@@ -480,7 +482,9 @@ fn walk_scene_node(
         "Truss" | "Support" => {
             let uuid = node.attr("uuid").unwrap_or_default().to_string();
             let name = node.attr("name").unwrap_or(&node.tag).to_string();
-            let (position, orientation) = matrix_to_pos_ori(world);
+            let align_mat = parse_alignments_matrix(node);
+            let aligned_world = mul_mvr_matrix(world, align_mat);
+            let (position, orientation) = matrix_to_pos_ori(aligned_world);
             scene.trusses.push(MvrTruss {
                 uuid,
                 name: name.clone(),
@@ -488,7 +492,17 @@ fn walk_scene_node(
                 position,
                 orientation,
             });
-            collect_geometries(node, world, &name, &layer, aux, &mut scene.geometry_refs);
+            collect_geometries(
+                node,
+                aligned_world,
+                &name,
+                &layer,
+                aux,
+                &mut scene.geometry_refs,
+            );
+        }
+        "Protocols" | "Network" => {
+            collect_protocols(node, scene);
         }
         "SceneObject" | "VideoScreen" => {
             let name = node.attr("name").unwrap_or(&node.tag).to_string();
@@ -841,8 +855,126 @@ pub fn import_mvr_into_show(
             color: dr.color,
         });
     }
+    for (&univ, label) in &scene.universe_map {
+        show.universe_map.insert(univ, label.clone());
+    }
+    for layer in &scene.layers {
+        show.plot_layers.entry(layer.clone()).or_insert(true);
+    }
+    for mesh in &scene.meshes {
+        let kind = classify_mesh_layer_kind(&mesh.name, &mesh.layer);
+        show.plot_layers.entry(kind.to_string()).or_insert(true);
+    }
+    if let Some(bounds) = detect_stage_bounds(scene) {
+        show.stage = bounds;
+    }
 
     imported
+}
+
+fn parse_alignments_matrix(node: &XmlNode) -> Mat4x3 {
+    let Some(aligns) = node.child("Alignments") else {
+        return IDENTITY;
+    };
+    let mut combined = IDENTITY;
+    for al in &aligns.children {
+        if al.tag == "Alignment"
+            && let Some(mat_text) = al.child_text("Matrix")
+        {
+            combined = mul_mvr_matrix(combined, parse_mvr_matrix(mat_text));
+        }
+    }
+    combined
+}
+
+fn collect_protocols(node: &XmlNode, scene: &mut MvrScene) {
+    for child in &node.children {
+        if let Some(univ) = child
+            .attr("universe")
+            .or_else(|| child.attr("id"))
+            .or_else(|| child.attr("dmxUniverse"))
+            .and_then(|s| s.parse::<u16>().ok())
+        {
+            let label = child
+                .attr("name")
+                .or_else(|| child.attr("protocol"))
+                .or_else(|| child.attr("type"))
+                .unwrap_or(&child.tag);
+            scene.universe_map.insert(univ, label.to_string());
+        }
+        collect_protocols(child, scene);
+    }
+}
+
+/// Classify an MVR mesh into `"rigging"`, `"av"`, `"stage"`, or `"scenery"`.
+pub fn classify_mesh_layer_kind(name: &str, layer: &str) -> &'static str {
+    let hay = format!("{name} {layer}").to_ascii_lowercase();
+    if hay.contains("truss") || hay.contains("rig") || hay.contains("hoist") || hay.contains("pipe")
+    {
+        "rigging"
+    } else if hay.contains("video")
+        || hay.contains("screen")
+        || hay.contains("led wall")
+        || hay.contains("audio")
+        || hay.contains("speaker")
+    {
+        "av"
+    } else if hay.contains("stage") || hay.contains("floor") || hay.contains("deck") {
+        "stage"
+    } else {
+        "scenery"
+    }
+}
+
+/// Estimate [`StageConfig`] bounding dimensions from MVR stage meshes or fixtures.
+pub fn detect_stage_bounds(scene: &MvrScene) -> Option<StageConfig> {
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut max_z = 0.0_f32;
+    let mut has_pts = false;
+
+    let stage_meshes: Vec<&MvrMesh> = scene
+        .meshes
+        .iter()
+        .filter(|m| classify_mesh_layer_kind(&m.name, &m.layer) == "stage")
+        .collect();
+    let mesh_source: Vec<&MvrMesh> = if stage_meshes.is_empty() {
+        scene.meshes.iter().collect()
+    } else {
+        stage_meshes
+    };
+
+    for mesh in mesh_source {
+        for v in &mesh.vertices {
+            min_x = min_x.min(v[0]);
+            max_x = max_x.max(v[0]);
+            min_y = min_y.min(v[1]);
+            max_y = max_y.max(v[1]);
+            max_z = max_z.max(v[2]);
+            has_pts = true;
+        }
+    }
+
+    for fix in &scene.fixtures {
+        min_x = min_x.min(fix.position[0]);
+        max_x = max_x.max(fix.position[0]);
+        min_y = min_y.min(fix.position[1]);
+        max_y = max_y.max(fix.position[1]);
+        max_z = max_z.max(fix.position[2]);
+        has_pts = true;
+    }
+
+    if !has_pts {
+        return None;
+    }
+
+    Some(StageConfig {
+        width: (max_x - min_x).clamp(4.0, 60.0),
+        depth: (max_y - min_y).clamp(4.0, 60.0),
+        height: (max_z + 1.0).clamp(4.0, 25.0),
+    })
 }
 
 #[cfg(test)]
@@ -906,5 +1038,53 @@ mod tests {
         assert_eq!(count, 1);
         let dev = show.patch.get(10).expect("fixture 10 patched");
         assert_eq!(dev.position, [2.0, -3.0, 5.5]);
+    }
+
+    #[test]
+    fn parses_alignments_protocols_and_detects_stage_bounds() {
+        let mvr_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<GeneralSceneDescription verMajor="1" verMinor="6">
+  <Scene>
+    <Protocols>
+      <Protocol name="sACN Stage" universe="1" />
+      <Protocol name="Art-Net Truss" universe="2" />
+    </Protocols>
+    <Layers>
+      <Layer name="Rigging">
+        <ChildList>
+          <Fixture uuid="f-1" name="Spot 1">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{1000,0,5000}</Matrix>
+            <Alignments>
+              <Alignment><Matrix>{1,0,0}{0,1,0}{0,0,1}{500,2000,0}</Matrix></Alignment>
+            </Alignments>
+            <FixtureID>1</FixtureID>
+            <Addresses><Address break="0">1</Address></Addresses>
+          </Fixture>
+          <Fixture uuid="f-2" name="Spot 2">
+            <Matrix>{1,0,0}{0,1,0}{0,0,1}{-8000,-4000,7000}</Matrix>
+            <FixtureID>2</FixtureID>
+            <Addresses><Address break="0">2</Address></Addresses>
+          </Fixture>
+        </ChildList>
+      </Layer>
+    </Layers>
+  </Scene>
+</GeneralSceneDescription>"#;
+
+        let mvr_zip = build_test_zip(&[("GeneralSceneDescription.xml", mvr_xml.as_bytes())]);
+        let scene = parse_mvr_bytes(&mvr_zip).expect("parse mvr with alignments");
+        assert_eq!(scene.fixtures[0].position, [1.5, 2.0, 5.0]);
+        assert_eq!(
+            scene.universe_map.get(&1).map(String::as_str),
+            Some("sACN Stage")
+        );
+        assert_eq!(
+            scene.universe_map.get(&2).map(String::as_str),
+            Some("Art-Net Truss")
+        );
+        let bounds = detect_stage_bounds(&scene).expect("stage bounds");
+        assert!((bounds.width - 9.5).abs() < 1e-3);
+        assert!((bounds.depth - 6.0).abs() < 1e-3);
+        assert!((bounds.height - 8.0).abs() < 1e-3);
     }
 }

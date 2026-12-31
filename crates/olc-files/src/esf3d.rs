@@ -638,6 +638,46 @@ pub fn parse_esf3d_bytes(bytes: &[u8]) -> Result<Esf3dArchive, FileError> {
     parse_patch_records(&root_values, &personalities, &mut show);
     parse_show_objects(&root_values, &param_table, &mut show);
 
+    // Enrich synthesized Eos devices against built-in fixture library when a strong match exists.
+    let lib = olc_devices::builtin_library();
+    let dev_ids: Vec<u32> = show.patch.iter().map(|(&id, _)| id).collect();
+    for id in dev_ids {
+        if let Some(existing) = show.patch.get(id).cloned()
+            && let Some((matched_def, mode)) = crate::ascii::match_fixture_in_library(
+                &lib,
+                &existing.manufacturer,
+                &existing.model,
+                Some(&existing.mode_name),
+                existing.channels.len(),
+            )
+            && let Ok(mut upgraded) = LightingDevice::from_definition(
+                id,
+                existing.name.clone(),
+                matched_def,
+                Some(&mode),
+                existing.primary_address(),
+            )
+        {
+            upgraded.position = existing.position;
+            upgraded.orientation = existing.orientation;
+            upgraded.gel = existing.gel;
+            upgraded.parts = existing.parts;
+            show.patch.remove_device(id);
+            let _ = show.patch.add_device(upgraded);
+        }
+    }
+
+    // Parse optional Augment3d `working.a3d` embedded ZIP for 3D stage bounds & scenery meshes.
+    if let Some(a3d_name) = zip
+        .entry_names()
+        .into_iter()
+        .find(|n| n.to_ascii_lowercase().ends_with("working.a3d"))
+        .map(str::to_string)
+        && let Ok(a3d_bytes) = zip.read_entry(&a3d_name)
+    {
+        crate::a3d::parse_working_a3d(&a3d_bytes, &mut show, 80_000);
+    }
+
     Ok(Esf3dArchive {
         header_version,
         root_values,
