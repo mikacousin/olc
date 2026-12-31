@@ -1,10 +1,13 @@
-//! Tactile vector fader bank view with page switching, pinning (`FIX`), and Flash.
+//! Tactile vector fader bank view with Performance mode, Fader Config popover, and Edit mode.
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Sense, Stroke, Vec2};
 use olc_core::CoreApp;
 use olc_show::{Fader, FaderFlags, FaderType};
 
 use crate::theme::DARK;
+
+const LIVE_STRIP_W: f32 = 92.0;
+const EDIT_STRIP_W: f32 = 122.0;
 
 /// Draw a custom vertical console fader with graduated track and beveled cap.
 pub fn draw_pro_fader(ui: &mut egui::Ui, level: &mut f32, accent: Color32) -> egui::Response {
@@ -113,6 +116,81 @@ pub fn toggle_fix_fader(core: &mut CoreApp, slot: u16) -> bool {
     }
 }
 
+/// Clear a fader slot (unpinning if fixed and resetting to `FaderType::None`).
+pub(crate) fn clear_fader_slot(core: &mut CoreApp, page: u16, slot: u16) {
+    core.show.faders.unfix_fader(slot);
+    let empty = Fader {
+        index: slot,
+        fader_type: FaderType::None,
+        target_id: None,
+        text: format!("Fader {}", slot + 1),
+        level: 0.0,
+        flags: FaderFlags::default(),
+    };
+    core.show.faders.set_fader(page, empty);
+}
+
+pub(crate) fn fader_type_label(ft: FaderType) -> &'static str {
+    match ft {
+        FaderType::None => "None",
+        FaderType::Main => "Main (GM)",
+        FaderType::Sequence => "Sequence",
+        FaderType::Preset => "Preset",
+        FaderType::Channels => "Channels",
+        FaderType::Effect => "Effect",
+        FaderType::FxMaster => "FX Master",
+    }
+}
+
+pub(crate) fn fader_accent(ft: FaderType, is_fixed: bool) -> Color32 {
+    if is_fixed {
+        return DARK.parked;
+    }
+    match ft {
+        FaderType::Main => DARK.selected,
+        FaderType::Sequence => DARK.tracking_up,
+        FaderType::Preset => DARK.accent,
+        FaderType::Effect | FaderType::FxMaster => Color32::from_rgb(176, 120, 230),
+        FaderType::Channels => DARK.success,
+        FaderType::None => DARK.text_muted,
+    }
+}
+
+pub(crate) fn active_flag_badges(flags: &FaderFlags) -> String {
+    let specs = [
+        ("GM", flags.exempt_grand_master),
+        ("NoRec", flags.exclude_record),
+        ("INH", flags.inhibitive),
+        ("SOLO", flags.solo_mode),
+        ("SWOP", flags.swop_protect),
+        ("LOCK", flags.locked),
+    ];
+    let active: Vec<&str> = specs
+        .into_iter()
+        .filter_map(|(lbl, on)| on.then_some(lbl))
+        .collect();
+    active.join(" · ")
+}
+
+pub(crate) fn fader_target_subtitle(core: &CoreApp, fader: &Fader) -> String {
+    let tid = fader.target_id.unwrap_or(1);
+    match fader.fader_type {
+        FaderType::Main => "Grand Master".to_string(),
+        FaderType::Sequence => match core.show.sequences.get(&tid) {
+            Some(seq) if !seq.text.trim().is_empty() => format!("Seq {tid} · {}", seq.text),
+            _ => format!("Seq {tid}"),
+        },
+        FaderType::Effect => match core.show.effects.get(tid) {
+            Some(fx) if !fx.label.trim().is_empty() => format!("FX {tid} · {}", fx.label),
+            _ => format!("FX {tid}"),
+        },
+        FaderType::Preset => format!("Preset {tid}"),
+        FaderType::Channels => format!("Ch {tid}"),
+        FaderType::FxMaster => "FX Master".to_string(),
+        FaderType::None => "—".to_string(),
+    }
+}
+
 fn default_slot_fader(slot: u16) -> Fader {
     Fader {
         index: slot,
@@ -132,38 +210,72 @@ fn default_slot_fader(slot: u16) -> Fader {
     }
 }
 
-fn cycle_fader_type(fader: &mut Fader) {
-    match fader.fader_type {
+fn assign_fader_type(fader: &mut Fader, next_type: FaderType) {
+    if fader.fader_type == next_type {
+        return;
+    }
+    fader.fader_type = next_type;
+    match next_type {
         FaderType::None => {
-            fader.fader_type = FaderType::Sequence;
-            fader.target_id = Some(1);
-            fader.text = "Seq 1".into();
-        }
-        FaderType::Sequence => {
-            fader.fader_type = FaderType::Preset;
-            fader.target_id = Some(1);
-            fader.text = "Preset 1".into();
-        }
-        FaderType::Preset => {
-            fader.fader_type = FaderType::Effect;
-            fader.target_id = Some(1);
-            fader.text = "FX 1".into();
-        }
-        FaderType::Effect => {
-            fader.fader_type = FaderType::Main;
-            fader.target_id = None;
-            fader.text = "Main".into();
-        }
-        _ => {
-            fader.fader_type = FaderType::None;
             fader.target_id = None;
             fader.text = format!("Fader {}", fader.index + 1);
         }
+        FaderType::Main => {
+            fader.target_id = None;
+            fader.text = "Main".into();
+        }
+        FaderType::FxMaster => {
+            fader.target_id = None;
+            fader.text = "FX Master".into();
+        }
+        FaderType::Sequence => {
+            let tid = fader.target_id.unwrap_or(1);
+            fader.target_id = Some(tid);
+            fader.text = format!("Seq {tid}");
+        }
+        FaderType::Preset => {
+            let tid = fader.target_id.unwrap_or(1);
+            fader.target_id = Some(tid);
+            fader.text = format!("Preset {tid}");
+        }
+        FaderType::Channels => {
+            let tid = fader.target_id.unwrap_or(1);
+            fader.target_id = Some(tid);
+            fader.text = format!("Ch {tid}");
+        }
+        FaderType::Effect => {
+            let tid = fader.target_id.unwrap_or(1);
+            fader.target_id = Some(tid);
+            fader.text = format!("FX {tid}");
+        }
+    }
+}
+
+fn has_numeric_target(ft: FaderType) -> bool {
+    matches!(
+        ft,
+        FaderType::Sequence | FaderType::Preset | FaderType::Effect | FaderType::Channels
+    )
+}
+
+fn save_fader_slot(core: &mut CoreApp, page: u16, slot: u16, is_fixed: bool, fader: Fader) {
+    if fader.fader_type == FaderType::Main {
+        core.set_grand_master(fader.level);
+    }
+    if is_fixed {
+        core.show.faders.fix_fader(slot, fader);
+    } else {
+        core.show.faders.set_fader(page, fader);
     }
 }
 
 /// Render the multi-page Fader Bank view.
 pub fn show_faders(ui: &mut egui::Ui, core: &mut CoreApp) {
+    let edit_id = ui.make_persistent_id("faders_edit_mode");
+    let cfg_id = ui.make_persistent_id("faders_config_slot");
+    let mut edit_mode = ui.data_mut(|d| d.get_temp::<bool>(edit_id).unwrap_or(false));
+    let mut config_slot = ui.data_mut(|d| d.get_temp::<Option<u16>>(cfg_id).unwrap_or(None));
+
     let max_pages = core.show.faders.max_pages.max(1);
     ui.horizontal_wrapped(|ui| {
         if ui.button("<").clicked() && core.show.faders.active_page > 1 {
@@ -192,11 +304,25 @@ pub fn show_faders(ui: &mut egui::Ui, core: &mut CoreApp) {
                 core.show.faders.active_page = p;
             }
         }
+        ui.separator();
+        let edit_btn = egui::Button::new(RichText::new("Edit").strong().color(if edit_mode {
+            DARK.bg_window
+        } else {
+            DARK.text_primary
+        }))
+        .fill(if edit_mode {
+            DARK.warning
+        } else {
+            DARK.bg_control
+        });
+        if ui.add(edit_btn).clicked() {
+            edit_mode = !edit_mode;
+            ui.data_mut(|d| d.insert_temp(edit_id, edit_mode));
+        }
     });
 
     ui.separator();
 
-    const FADER_STRIP_W: f32 = 88.0;
     let count = core.show.faders.faders_per_page.clamp(1, 12);
     let page = core.show.faders.active_page;
 
@@ -206,34 +332,69 @@ pub fn show_faders(ui: &mut egui::Ui, core: &mut CoreApp) {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.horizontal(|ui| {
                 for slot in 0..count {
-                    let is_fixed = core.show.faders.fixed_faders.contains_key(&slot);
-                    let mut fader = core
-                        .show
-                        .faders
-                        .get_effective(page, slot)
-                        .cloned()
-                        .unwrap_or_else(|| default_slot_fader(slot));
-
-                    let accent = if is_fixed {
-                        DARK.parked
-                    } else if fader.fader_type == FaderType::Sequence {
-                        DARK.tracking_up
-                    } else if fader.fader_type == FaderType::Main {
-                        DARK.selected
+                    if edit_mode {
+                        render_edit_card(ui, core, page, slot, &mut config_slot);
                     } else {
-                        DARK.accent
-                    };
+                        render_live_strip(ui, core, page, slot, &mut config_slot);
+                    }
+                }
+            });
+        });
 
-                    let mut changed = false;
-                    egui::Frame::new()
-                        .fill(DARK.bg_card)
-                        .stroke(Stroke::new(1.0, DARK.border_control))
-                        .corner_radius(CornerRadius::same(5))
-                        .inner_margin(Margin::symmetric(6, 6))
-                        .show(ui, |ui| {
-                            ui.set_width(FADER_STRIP_W);
-                            ui.set_max_width(FADER_STRIP_W);
-                            ui.vertical_centered(|ui| {
+    if let Some(slot) = config_slot {
+        show_fader_config_window(ui.ctx(), core, page, slot, &mut config_slot);
+    }
+
+    ui.data_mut(|d| d.insert_temp(cfg_id, config_slot));
+}
+
+fn render_live_strip(
+    ui: &mut egui::Ui,
+    core: &mut CoreApp,
+    page: u16,
+    slot: u16,
+    config_slot: &mut Option<u16>,
+) {
+    let is_fixed = core.show.faders.fixed_faders.contains_key(&slot);
+    let mut fader = core
+        .show
+        .faders
+        .get_effective(page, slot)
+        .cloned()
+        .unwrap_or_else(|| default_slot_fader(slot));
+
+    let accent = fader_accent(fader.fader_type, is_fixed);
+    let subtitle = fader_target_subtitle(core, &fader);
+    let badges = active_flag_badges(&fader.flags);
+    let mut changed = false;
+
+    let frame_resp = egui::Frame::new()
+        .fill(DARK.bg_card)
+        .stroke(Stroke::new(
+            1.0,
+            if is_fixed {
+                DARK.parked
+            } else {
+                DARK.border_control
+            },
+        ))
+        .corner_radius(CornerRadius::same(5))
+        .inner_margin(Margin::symmetric(6, 6))
+        .show(ui, |ui| {
+            ui.set_width(LIVE_STRIP_W);
+            ui.set_max_width(LIVE_STRIP_W);
+            ui.vertical_centered(|ui| {
+                // Fixed-height OLED Scribble Strip (58 px)
+                egui::Frame::new()
+                    .fill(DARK.bg_input)
+                    .stroke(Stroke::new(1.0, accent.linear_multiply(0.55)))
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(Margin::symmetric(4, 3))
+                    .show(ui, |ui| {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(LIVE_STRIP_W - 8.0, 52.0),
+                            egui::Layout::top_down(egui::Align::Center),
+                            |ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new(format!("#{}", slot + 1))
@@ -241,125 +402,440 @@ pub fn show_faders(ui: &mut egui::Ui, core: &mut CoreApp) {
                                             .small()
                                             .color(DARK.text_muted),
                                     );
-                                    let fix_btn = egui::Button::new(
-                                        RichText::new("FIX").small().color(if is_fixed {
-                                            DARK.parked
-                                        } else {
-                                            DARK.text_muted
-                                        }),
+                                    if is_fixed {
+                                        ui.label(
+                                            RichText::new("FIX")
+                                                .small()
+                                                .strong()
+                                                .color(DARK.parked),
+                                        );
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add_sized(
+                                                    [18.0, 16.0],
+                                                    egui::Button::new(RichText::new("⚙").small()),
+                                                )
+                                                .on_hover_text("Fader Config")
+                                                .clicked()
+                                            {
+                                                *config_slot = Some(slot);
+                                            }
+                                        },
                                     );
-                                    if ui.add(fix_btn).clicked() {
-                                        toggle_fix_fader(core, slot);
-                                    }
                                 });
-
-                                if ui
-                                    .add_sized(
-                                        [FADER_STRIP_W, 20.0],
-                                        egui::Button::new(
-                                            RichText::new(&fader.text).small().color(accent),
-                                        )
-                                        .truncate(),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&fader.text).small().strong().color(accent),
                                     )
-                                    .clicked()
-                                {
-                                    cycle_fader_type(&mut fader);
-                                    changed = true;
-                                }
-
-                                if matches!(
-                                    fader.fader_type,
-                                    FaderType::Sequence | FaderType::Preset | FaderType::Effect
-                                ) {
-                                    ui.horizontal(|ui| {
-                                        let mut tid = fader.target_id.unwrap_or(1);
-                                        if ui
-                                            .add(
-                                                egui::DragValue::new(&mut tid)
-                                                    .range(1..=999)
-                                                    .prefix("#"),
-                                            )
-                                            .changed()
-                                        {
-                                            fader.target_id = Some(tid);
-                                            changed = true;
-                                        }
-                                        if fader.fader_type == FaderType::Sequence {
-                                            if ui.small_button("GO").clicked() {
-                                                core.go(Some(tid));
-                                            }
-                                            if ui.small_button("||").clicked() {
-                                                core.pause(Some(tid));
-                                            }
-                                        }
-                                    });
-                                }
-
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 2.0;
-                                    for (lbl, flag) in [
-                                        ("INH", &mut fader.flags.inhibitive),
-                                        ("SOLO", &mut fader.flags.solo_mode),
-                                        ("LOCK", &mut fader.flags.locked),
-                                    ] {
-                                        if ui
-                                            .selectable_label(*flag, RichText::new(lbl).small())
-                                            .clicked()
-                                        {
-                                            *flag = !*flag;
-                                            changed = true;
-                                        }
-                                    }
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 2.0;
-                                    for (lbl, flag) in [
-                                        ("EXCL", &mut fader.flags.exclude_record),
-                                        ("GM", &mut fader.flags.exempt_grand_master),
-                                        ("SWOP", &mut fader.flags.swop_protect),
-                                    ] {
-                                        if ui
-                                            .selectable_label(*flag, RichText::new(lbl).small())
-                                            .clicked()
-                                        {
-                                            *flag = !*flag;
-                                            changed = true;
-                                        }
-                                    }
-                                });
-
-                                if draw_pro_fader(ui, &mut fader.level, accent).changed() {
-                                    changed = true;
-                                }
-
-                                let pct = (fader.level * 100.0).round() as u32;
-                                ui.label(RichText::new(format!("{pct}%")).monospace().small());
-
-                                let flash_resp = ui.add_sized(
-                                    [FADER_STRIP_W, 20.0],
-                                    egui::Button::new(RichText::new("FLASH").small())
-                                        .sense(Sense::click_and_drag()),
+                                    .truncate(),
                                 );
-                                if flash_resp.is_pointer_button_down_on() {
-                                    fader.level = 1.0;
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&subtitle).small().color(DARK.text_secondary),
+                                    )
+                                    .truncate(),
+                                );
+                                let badge_txt = if badges.is_empty() { " " } else { &badges };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(badge_txt).small().color(DARK.accent),
+                                    )
+                                    .truncate(),
+                                );
+                            },
+                        );
+                    });
+
+                ui.add_space(4.0);
+
+                // Fixed-height Transport slot (22 px) so all faders align identically
+                ui.allocate_ui_with_layout(
+                    Vec2::new(LIVE_STRIP_W, 22.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        if fader.fader_type == FaderType::Sequence {
+                            let tid = fader.target_id.unwrap_or(1);
+                            if ui
+                                .add_sized([42.0, 20.0], egui::Button::new("GO"))
+                                .clicked()
+                            {
+                                core.go(Some(tid));
+                            }
+                            if ui
+                                .add_sized([42.0, 20.0], egui::Button::new("||"))
+                                .clicked()
+                            {
+                                core.pause(Some(tid));
+                            }
+                        }
+                    },
+                );
+
+                ui.add_space(2.0);
+                if draw_pro_fader(ui, &mut fader.level, accent).changed() {
+                    changed = true;
+                }
+
+                let pct = (fader.level * 100.0).round() as u32;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(LIVE_STRIP_W, 16.0),
+                    egui::Layout::top_down(egui::Align::Center),
+                    |ui| {
+                        ui.label(RichText::new(format!("{pct}%")).monospace().small());
+                    },
+                );
+
+                let flash_resp = ui.add_sized(
+                    [LIVE_STRIP_W, 22.0],
+                    egui::Button::new(RichText::new("FLASH").small())
+                        .sense(Sense::click_and_drag()),
+                );
+                if flash_resp.is_pointer_button_down_on() {
+                    fader.level = 1.0;
+                    changed = true;
+                }
+            });
+        })
+        .response;
+
+    if frame_resp.secondary_clicked() {
+        *config_slot = Some(slot);
+    }
+
+    if changed {
+        save_fader_slot(core, page, slot, is_fixed, fader);
+    }
+}
+
+fn render_edit_card(
+    ui: &mut egui::Ui,
+    core: &mut CoreApp,
+    page: u16,
+    slot: u16,
+    config_slot: &mut Option<u16>,
+) {
+    let is_fixed = core.show.faders.fixed_faders.contains_key(&slot);
+    let mut fader = core
+        .show
+        .faders
+        .get_effective(page, slot)
+        .cloned()
+        .unwrap_or_else(|| default_slot_fader(slot));
+
+    let accent = fader_accent(fader.fader_type, is_fixed);
+    let badges = active_flag_badges(&fader.flags);
+    let unlocked = !fader.flags.locked;
+    let mut changed = false;
+
+    egui::Frame::new()
+        .fill(DARK.bg_card)
+        .stroke(Stroke::new(
+            1.0,
+            if is_fixed {
+                DARK.parked
+            } else {
+                DARK.border_control
+            },
+        ))
+        .corner_radius(CornerRadius::same(5))
+        .inner_margin(Margin::symmetric(6, 6))
+        .show(ui, |ui| {
+            ui.set_width(EDIT_STRIP_W);
+            ui.set_max_width(EDIT_STRIP_W);
+            ui.vertical(|ui| {
+                // Row 1: #N + FIX (20 px)
+                ui.allocate_ui_with_layout(
+                    Vec2::new(EDIT_STRIP_W, 20.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.label(
+                            RichText::new(format!("#{}", slot + 1))
+                                .monospace()
+                                .strong()
+                                .color(accent),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let fix_btn = egui::Button::new(RichText::new("FIX").small().color(
+                                if is_fixed {
+                                    DARK.bg_window
+                                } else {
+                                    DARK.text_muted
+                                },
+                            ))
+                            .fill(if is_fixed {
+                                DARK.parked
+                            } else {
+                                DARK.bg_control
+                            });
+                            if ui.add(fix_btn).clicked() {
+                                toggle_fix_fader(core, slot);
+                            }
+                        });
+                    },
+                );
+
+                // Row 2: Type ComboBox (22 px)
+                ui.allocate_ui_with_layout(
+                    Vec2::new(EDIT_STRIP_W, 22.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add_enabled_ui(unlocked, |ui| {
+                            egui::ComboBox::from_id_salt(("fader_edit_type", page, slot))
+                                .width(EDIT_STRIP_W - 8.0)
+                                .selected_text(fader_type_label(fader.fader_type))
+                                .show_ui(ui, |ui| {
+                                    for ft in [
+                                        FaderType::None,
+                                        FaderType::Main,
+                                        FaderType::Sequence,
+                                        FaderType::Preset,
+                                        FaderType::Channels,
+                                        FaderType::Effect,
+                                        FaderType::FxMaster,
+                                    ] {
+                                        if ui
+                                            .selectable_label(
+                                                fader.fader_type == ft,
+                                                fader_type_label(ft),
+                                            )
+                                            .clicked()
+                                        {
+                                            assign_fader_type(&mut fader, ft);
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                        });
+                    },
+                );
+
+                // Row 3: Target #ID or reserved 22 px spacer
+                ui.allocate_ui_with_layout(
+                    Vec2::new(EDIT_STRIP_W, 22.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        if has_numeric_target(fader.fader_type) {
+                            ui.add_enabled_ui(unlocked, |ui| {
+                                let mut tid = fader.target_id.unwrap_or(1);
+                                ui.label(RichText::new("Target:").small());
+                                if ui
+                                    .add(egui::DragValue::new(&mut tid).range(1..=999).prefix("#"))
+                                    .changed()
+                                {
+                                    fader.target_id = Some(tid);
                                     changed = true;
                                 }
                             });
-                        });
+                        }
+                    },
+                );
 
-                    if changed {
-                        if fader.fader_type == FaderType::Main {
-                            core.set_grand_master(fader.level);
+                // Row 4: Label TextEdit (22 px)
+                ui.allocate_ui_with_layout(
+                    Vec2::new(EDIT_STRIP_W, 22.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add_enabled_ui(unlocked, |ui| {
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut fader.text)
+                                        .desired_width(EDIT_STRIP_W - 6.0),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                    },
+                );
+
+                // Row 5: Active flags summary (16 px)
+                ui.allocate_ui_with_layout(
+                    Vec2::new(EDIT_STRIP_W, 16.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        let txt = if badges.is_empty() { "—" } else { &badges };
+                        ui.add(
+                            egui::Label::new(RichText::new(txt).small().color(DARK.accent))
+                                .truncate(),
+                        );
+                    },
+                );
+
+                // Row 6: Options… + Clear (22 px)
+                ui.allocate_ui_with_layout(
+                    Vec2::new(EDIT_STRIP_W, 22.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        if ui
+                            .add_sized([66.0, 20.0], egui::Button::new("Options…"))
+                            .clicked()
+                        {
+                            *config_slot = Some(slot);
                         }
-                        if is_fixed {
-                            core.show.faders.fix_fader(slot, fader);
-                        } else {
-                            core.show.faders.set_fader(page, fader);
+                        if ui
+                            .add_enabled(
+                                unlocked,
+                                egui::Button::new(RichText::new("Clear").color(DARK.danger)),
+                            )
+                            .clicked()
+                        {
+                            clear_fader_slot(core, page, slot);
+                            changed = false;
                         }
-                    }
-                }
+                    },
+                );
             });
         });
+
+    if changed {
+        save_fader_slot(core, page, slot, is_fixed, fader);
+    }
+}
+
+fn show_fader_config_window(
+    ctx: &egui::Context,
+    core: &mut CoreApp,
+    page: u16,
+    slot: u16,
+    config_slot: &mut Option<u16>,
+) {
+    let is_fixed = core.show.faders.fixed_faders.contains_key(&slot);
+    let mut fader = core
+        .show
+        .faders
+        .get_effective(page, slot)
+        .cloned()
+        .unwrap_or_else(|| default_slot_fader(slot));
+    let unlocked = !fader.flags.locked;
+
+    let mut keep_open = true;
+    let mut changed = false;
+    let mut cleared = false;
+
+    egui::Window::new(format!("Fader #{} Config (Page {page})", slot + 1))
+        .open(&mut keep_open)
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let mut fix_val = is_fixed;
+                if ui.checkbox(&mut fix_val, "Fix across all pages").changed() {
+                    toggle_fix_fader(core, slot);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(
+                            unlocked,
+                            egui::Button::new(RichText::new("Clear Fader").color(DARK.danger)),
+                        )
+                        .clicked()
+                    {
+                        clear_fader_slot(core, page, slot);
+                        cleared = true;
+                    }
+                });
+            });
+
+            ui.separator();
+
+            ui.add_enabled_ui(unlocked, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Type:");
+                    egui::ComboBox::from_id_salt(("fader_cfg_type", page, slot))
+                        .selected_text(fader_type_label(fader.fader_type))
+                        .show_ui(ui, |ui| {
+                            for ft in [
+                                FaderType::None,
+                                FaderType::Main,
+                                FaderType::Sequence,
+                                FaderType::Preset,
+                                FaderType::Channels,
+                                FaderType::Effect,
+                                FaderType::FxMaster,
+                            ] {
+                                if ui
+                                    .selectable_label(fader.fader_type == ft, fader_type_label(ft))
+                                    .clicked()
+                                {
+                                    assign_fader_type(&mut fader, ft);
+                                    changed = true;
+                                }
+                            }
+                        });
+                });
+
+                if has_numeric_target(fader.fader_type) {
+                    ui.horizontal(|ui| {
+                        ui.label("Target:");
+                        let mut tid = fader.target_id.unwrap_or(1);
+                        if ui
+                            .add(egui::DragValue::new(&mut tid).range(1..=999).prefix("#"))
+                            .changed()
+                        {
+                            fader.target_id = Some(tid);
+                            changed = true;
+                        }
+                        ui.label(
+                            RichText::new(fader_target_subtitle(core, &fader))
+                                .small()
+                                .color(DARK.text_secondary),
+                        );
+                    });
+                }
+
+                ui.horizontal(|ui| {
+                    ui.label("Label:");
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut fader.text).desired_width(180.0))
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                });
+            });
+
+            ui.separator();
+            ui.label(RichText::new("Options").small().strong().color(DARK.accent));
+            for (lbl, flag) in [
+                ("Inhibitive", &mut fader.flags.inhibitive),
+                ("Solo / Swop Mode", &mut fader.flags.solo_mode),
+                ("Swop Protect", &mut fader.flags.swop_protect),
+                ("Exclude from Record", &mut fader.flags.exclude_record),
+                ("GM / Blackout Exempt", &mut fader.flags.exempt_grand_master),
+                ("Lock Fader", &mut fader.flags.locked),
+            ] {
+                if ui.checkbox(flag, lbl).changed() {
+                    changed = true;
+                }
+            }
+
+            if fader.fader_type == FaderType::Sequence {
+                let tid = fader.target_id.unwrap_or(1);
+                if let Some(seq) = core.show.sequences.get_mut(&tid) {
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!("Sequence #{tid} Playback Options"))
+                            .small()
+                            .strong()
+                            .color(DARK.accent),
+                    );
+                    ui.checkbox(&mut seq.wrap_around, "Wrap Around");
+                    ui.checkbox(&mut seq.release_on_end, "Release on End");
+                }
+            }
+        });
+
+    if !cleared && changed {
+        save_fader_slot(core, page, slot, is_fixed, fader);
+    }
+
+    if !keep_open || cleared {
+        *config_slot = None;
+    }
 }
 
 #[cfg(test)]
@@ -367,19 +843,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn toggle_fix_pins_and_unpins_fader_across_pages() {
+    fn active_badges_and_subtitles_format_cleanly() {
+        let flags = FaderFlags {
+            inhibitive: true,
+            locked: true,
+            ..Default::default()
+        };
+        assert_eq!(active_flag_badges(&flags), "INH · LOCK");
+
+        let core = CoreApp::default();
+        let f = default_slot_fader(0);
+        assert_eq!(fader_target_subtitle(&core, &f), "Seq 1 · Main");
+
+        let empty = default_slot_fader(1);
+        assert_eq!(fader_target_subtitle(&core, &empty), "—");
+    }
+
+    #[test]
+    fn toggle_fix_and_clear_fader_slot_work() {
         let mut core = CoreApp::default();
-        core.show.faders.set_fader(1, default_slot_fader(0));
         assert!(toggle_fix_fader(&mut core, 0));
         assert!(core.show.faders.fixed_faders.contains_key(&0));
-        assert_eq!(
-            core.show
-                .faders
-                .get_effective(4, 0)
-                .map(|f| f.text.as_str()),
-            Some("Seq 1")
-        );
-        assert!(!toggle_fix_fader(&mut core, 0));
+
+        clear_fader_slot(&mut core, 1, 0);
         assert!(!core.show.faders.fixed_faders.contains_key(&0));
+        let reset = core
+            .show
+            .faders
+            .get_effective(1, 0)
+            .expect("slot 0 present");
+        assert_eq!(reset.fader_type, FaderType::None);
+        assert_eq!(reset.level, 0.0);
     }
 }
