@@ -19,7 +19,7 @@ fn main() -> ExitCode {
             println!("{}", help_text());
             return ExitCode::SUCCESS;
         }
-        Ok(CliAction::Run(cfg)) => cfg,
+        Ok(CliAction::Run(cfg)) => *cfg,
         Err(err) => {
             eprintln!("olcd: {err}\n\n{}", help_text());
             return ExitCode::FAILURE;

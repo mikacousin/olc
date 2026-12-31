@@ -47,7 +47,7 @@ impl Default for DaemonConfig {
 /// Top-level CLI outcome after parsing `olcd` arguments.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CliAction {
-    Run(DaemonConfig),
+    Run(Box<DaemonConfig>),
     PrintVersion,
     PrintHelp,
 }
@@ -172,7 +172,7 @@ where
         }
     }
 
-    Ok(CliAction::Run(cfg))
+    Ok(CliAction::Run(Box::new(cfg)))
 }
 
 /// Formatted version string (`olcd <version>`).
@@ -206,7 +206,7 @@ mod tests {
     fn parses_defaults_flags_and_version() {
         assert_eq!(
             parse_cli_args::<[&str; 0], &str>([]),
-            Ok(CliAction::Run(DaemonConfig::default()))
+            Ok(CliAction::Run(Box::default()))
         );
         assert_eq!(parse_cli_args(["--version"]), Ok(CliAction::PrintVersion));
 
