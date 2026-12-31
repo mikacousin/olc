@@ -98,6 +98,26 @@ pub fn next_curve_id(curves: &CurveManager) -> u16 {
     curves.iter().map(|(&id, _)| id).max().map_or(1, |m| m + 1)
 }
 
+/// Generate a built-in [`CurveKind`] preset by name.
+pub fn build_curve_preset(name: &str) -> CurveKind {
+    match name {
+        "S-Curve" => CurveKind::Interpolate {
+            points: vec![(0.0, 0.0), (0.25, 0.1), (0.5, 0.5), (0.75, 0.9), (1.0, 1.0)],
+        },
+        "Square Root" => CurveKind::SquareRoot,
+        "Pre-Heat 10%" => CurveKind::Segments {
+            points: vec![(0.0, 0.1), (1.0, 1.0)],
+        },
+        "Non-Dim 50%" => CurveKind::Stepped {
+            points: vec![(0.0, 0.0), (0.5, 1.0), (1.0, 1.0)],
+        },
+        "Inverted" => CurveKind::Segments {
+            points: vec![(0.0, 1.0), (1.0, 0.0)],
+        },
+        _ => CurveKind::Linear,
+    }
+}
+
 /// Render the pro Curves editor view.
 pub fn show_curves_editor(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut CurvesEditorState) {
     ui.horizontal_top(|ui| {
@@ -248,11 +268,108 @@ pub fn show_curves_editor(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Cur
                         if ui.button("Delete").clicked() {
                             delete_requested = true;
                         }
+
+                        if !core.selection.is_empty() && ui.button("Apply to Selection").clicked() {
+                            for &ch in core.selection.as_slice() {
+                                if let Some(dev) = core.show.patch.get_mut(ch) {
+                                    for part in &mut dev.parts {
+                                        part.curve_id = selected_id;
+                                    }
+                                }
+                            }
+                        }
                     }
                 });
 
+                if curve.editable {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Presets:").small().color(DARK.text_secondary));
+                        for preset in [
+                            "Linear",
+                            "S-Curve",
+                            "Square Root",
+                            "Pre-Heat 10%",
+                            "Non-Dim 50%",
+                            "Inverted",
+                        ] {
+                            if ui.small_button(preset).clicked() {
+                                curve.kind = build_curve_preset(preset);
+                            }
+                        }
+                    });
+                }
+
                 ui.add_space(6.0);
-                draw_curve_canvas(ui, curve, state, live_probe);
+                ui.horizontal_top(|ui| {
+                    draw_curve_canvas(ui, curve, state, live_probe);
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.strong("Points & Sampled Monitor");
+                        if curve.editable
+                            && let Some(pts) = curve_points_mut(&mut curve.kind)
+                        {
+                            let mut remove_idx: Option<usize> = None;
+                            egui::Grid::new(("curve_pts_tbl", selected_id))
+                                .striped(true)
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new("#").small().color(DARK.accent));
+                                    ui.label(RichText::new("In %").small().color(DARK.accent));
+                                    ui.label(RichText::new("Out %").small().color(DARK.accent));
+                                    ui.label("");
+                                    ui.end_row();
+                                    let pts_len = pts.len();
+                                    for (i, pt) in pts.iter_mut().enumerate() {
+                                        ui.label(RichText::new(format!("{i}")).monospace().small());
+                                        let mut x_pct = pt.0 * 100.0;
+                                        let mut y_pct = pt.1 * 100.0;
+                                        let x_locked = i == 0 || i + 1 == pts_len;
+                                        if ui
+                                            .add_enabled(
+                                                !x_locked,
+                                                egui::DragValue::new(&mut x_pct)
+                                                    .range(0.0..=100.0)
+                                                    .speed(0.5),
+                                            )
+                                            .changed()
+                                        {
+                                            pt.0 = (x_pct / 100.0).clamp(0.0, 1.0);
+                                        }
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut y_pct)
+                                                    .range(0.0..=100.0)
+                                                    .speed(0.5),
+                                            )
+                                            .changed()
+                                        {
+                                            pt.1 = (y_pct / 100.0).clamp(0.0, 1.0);
+                                        }
+                                        if !x_locked && ui.small_button("×").clicked() {
+                                            remove_idx = Some(i);
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+                            if let Some(i) = remove_idx {
+                                pts.remove(i);
+                            }
+                        }
+                        ui.add_space(6.0);
+                        for pct in [0u8, 25, 50, 75, 100] {
+                            let y = curve.evaluate_normalized(f32::from(pct) / 100.0);
+                            let dmx = (y * 255.0).round() as u8;
+                            ui.label(
+                                RichText::new(format!(
+                                    "{pct:>3}% -> {:>5.1}% (DMX {dmx:>3})",
+                                    y * 100.0
+                                ))
+                                .monospace()
+                                .small()
+                                .color(DARK.text_secondary),
+                            );
+                        }
+                    });
+                });
             } else {
                 ui.label("Select a curve from the list.");
             }
@@ -522,5 +639,14 @@ mod tests {
         let new_idx = move_control_point(&mut pts, 1, (0.85, 0.2));
         assert_eq!(new_idx, 2);
         assert_eq!(pts[2], (0.85, 0.2));
+
+        assert!(matches!(
+            build_curve_preset("S-Curve"),
+            CurveKind::Interpolate { .. }
+        ));
+        assert!(matches!(
+            build_curve_preset("Inverted"),
+            CurveKind::Segments { .. }
+        ));
     }
 }

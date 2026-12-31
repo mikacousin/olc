@@ -284,10 +284,13 @@ pub fn show_faders(ui: &mut egui::Ui, core: &mut CoreApp) {
                                             fader.target_id = Some(tid);
                                             changed = true;
                                         }
-                                        if fader.fader_type == FaderType::Sequence
-                                            && ui.small_button("GO").clicked()
-                                        {
-                                            core.go(Some(tid));
+                                        if fader.fader_type == FaderType::Sequence {
+                                            if ui.small_button("GO").clicked() {
+                                                core.go(Some(tid));
+                                            }
+                                            if ui.small_button("||").clicked() {
+                                                core.pause(Some(tid));
+                                            }
                                         }
                                     });
                                 }
@@ -298,6 +301,22 @@ pub fn show_faders(ui: &mut egui::Ui, core: &mut CoreApp) {
                                         ("INH", &mut fader.flags.inhibitive),
                                         ("SOLO", &mut fader.flags.solo_mode),
                                         ("LOCK", &mut fader.flags.locked),
+                                    ] {
+                                        if ui
+                                            .selectable_label(*flag, RichText::new(lbl).small())
+                                            .clicked()
+                                        {
+                                            *flag = !*flag;
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    for (lbl, flag) in [
+                                        ("EXCL", &mut fader.flags.exclude_record),
+                                        ("GM", &mut fader.flags.exempt_grand_master),
+                                        ("SWOP", &mut fader.flags.swop_protect),
                                     ] {
                                         if ui
                                             .selectable_label(*flag, RichText::new(lbl).small())

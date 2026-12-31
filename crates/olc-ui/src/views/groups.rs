@@ -1,5 +1,7 @@
 //! Ordered channel Groups Direct Select view (`#1..N`, Select, Add, Reverse, Sort).
 
+use std::collections::BTreeMap;
+
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
 use olc_core::CoreApp;
 use olc_show::Group;
@@ -10,6 +12,26 @@ use crate::theme::DARK;
 #[derive(Debug, Clone, Default)]
 pub struct GroupsViewState {
     pub new_label: String,
+    pub edit_bufs: BTreeMap<u32, String>,
+}
+
+/// Parse `"1, 2, 5-8"` into an ordered channel vector.
+pub fn parse_group_channels(raw: &str) -> Vec<u32> {
+    let mut out = Vec::new();
+    for part in raw.split([',', ' ']).filter(|s| !s.is_empty()) {
+        if let Some((a, b)) = part.split_once('-') {
+            if let (Ok(s), Ok(e)) = (a.trim().parse::<u32>(), b.trim().parse::<u32>()) {
+                if s <= e {
+                    out.extend(s..=e.min(s + 512));
+                } else {
+                    out.extend((e..=s.min(e + 512)).rev());
+                }
+            }
+        } else if let Ok(ch) = part.trim().parse::<u32>() {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// Suggest the next unused group number.
@@ -90,8 +112,30 @@ pub fn show_groups(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut GroupsView
                                     .strong()
                                     .color(DARK.accent),
                             );
-                            ui.label(RichText::new(&grp.text).strong());
+                            if let Some(g) = core.show.groups.get_mut(grp.index) {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut g.text).desired_width(110.0),
+                                );
+                            }
                         });
+                        let buf = state.edit_bufs.entry(grp.index).or_insert_with(|| {
+                            grp.channels
+                                .iter()
+                                .map(u32::to_string)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        });
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(buf)
+                                    .desired_width(150.0)
+                                    .hint_text("1, 2, 5-8"),
+                            )
+                            .changed()
+                            && let Some(g) = core.show.groups.get_mut(grp.index)
+                        {
+                            g.channels = parse_group_channels(buf);
+                        }
                         ui.label(
                             RichText::new(ch_preview)
                                 .monospace()
@@ -116,14 +160,37 @@ pub fn show_groups(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut GroupsView
                                 && let Some(g) = core.show.groups.get_mut(grp.index)
                             {
                                 g.reverse();
+                                state.edit_bufs.remove(&grp.index);
                             }
                             if ui.small_button("Sort").clicked()
                                 && let Some(g) = core.show.groups.get_mut(grp.index)
                             {
                                 g.sort();
+                                state.edit_bufs.remove(&grp.index);
+                            }
+                            if ui
+                                .small_button("↑")
+                                .on_hover_text("Rotate channels left")
+                                .clicked()
+                                && let Some(g) = core.show.groups.get_mut(grp.index)
+                                && g.channels.len() > 1
+                            {
+                                g.channels.rotate_left(1);
+                                state.edit_bufs.remove(&grp.index);
+                            }
+                            if ui
+                                .small_button("↓")
+                                .on_hover_text("Rotate channels right")
+                                .clicked()
+                                && let Some(g) = core.show.groups.get_mut(grp.index)
+                                && g.channels.len() > 1
+                            {
+                                g.channels.rotate_right(1);
+                                state.edit_bufs.remove(&grp.index);
                             }
                             if ui.small_button("Del").clicked() {
                                 core.show.groups.remove(grp.index);
+                                state.edit_bufs.remove(&grp.index);
                             }
                         });
                     });

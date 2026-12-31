@@ -3,8 +3,8 @@
 use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Stroke, Vec2};
 use olc_core::CoreApp;
 use olc_devices::{
-    ChannelType, CieXyY, FixtureColorProfile, Hsv, Srgb, cct_to_srgb, cie_gamut_polygon,
-    solve_multi_emitter_xy,
+    ChannelType, CieXyY, EmitterProfile, FixtureColorProfile, Hsv, Srgb, cct_to_srgb,
+    cie_gamut_polygon, solve_multi_emitter_xy,
 };
 use viz_core::gels::{GEL_MANUFACTURERS, filter_gels};
 
@@ -289,8 +289,13 @@ pub fn show_color_picker(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Colo
         ui.separator();
 
         // Right: interactive CIE 1931 (x, y) Gamut Diagram
+        let (profile, profile_label) = fixture_color_profile_for_selected(core);
         ui.vertical(|ui| {
-            ui.label(RichText::new("CIE 1931 Gamut").small().strong());
+            ui.label(
+                RichText::new(format!("CIE 1931 Gamut — {profile_label}"))
+                    .small()
+                    .strong(),
+            );
             let cie_size = 164.0;
             let (cie_rect, cie_resp) =
                 ui.allocate_exact_size(Vec2::splat(cie_size), Sense::click_and_drag());
@@ -310,7 +315,6 @@ pub fn show_color_picker(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Colo
                 )
             };
 
-            let profile = FixtureColorProfile::default_rgbw();
             let poly = cie_gamut_polygon(&profile);
             if poly.len() >= 3 {
                 let pts: Vec<egui::Pos2> = poly.iter().map(|&p| to_screen(p)).collect();
@@ -342,17 +346,19 @@ pub fn show_color_picker(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Colo
                 state.hsv = Hsv::from_srgb(srgb);
                 let targets: Vec<u32> = core.selection.as_slice().to_vec();
                 for ch in targets {
-                    if let Some(&w) = solved.get(&ChannelType::White) {
-                        core.live.set_attr(ch, "white", w);
-                    }
-                    if let Some(&r) = solved.get(&ChannelType::Red) {
-                        core.live.set_attr(ch, "red", r);
-                    }
-                    if let Some(&g) = solved.get(&ChannelType::Green) {
-                        core.live.set_attr(ch, "green", g);
-                    }
-                    if let Some(&b) = solved.get(&ChannelType::Blue) {
-                        core.live.set_attr(ch, "blue", b);
+                    for (ct, attr) in [
+                        (ChannelType::White, "white"),
+                        (ChannelType::Red, "red"),
+                        (ChannelType::Green, "green"),
+                        (ChannelType::Blue, "blue"),
+                        (ChannelType::Amber, "amber"),
+                        (ChannelType::Cyan, "cyan"),
+                        (ChannelType::Magenta, "magenta"),
+                        (ChannelType::Yellow, "yellow"),
+                    ] {
+                        if let Some(&val) = solved.get(&ct) {
+                            core.live.set_attr(ch, attr, val);
+                        }
                     }
                 }
             }
@@ -433,6 +439,101 @@ pub fn show_color_picker(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Colo
     }
 }
 
+/// Build a dynamic [`FixtureColorProfile`] from the primary selected fixture's color channels.
+///
+/// Falls back to [`FixtureColorProfile::default_rgbw`] when no fixture is selected or fewer than
+/// 3 color emitters are present on the patched device.
+pub fn fixture_color_profile_for_selected(core: &CoreApp) -> (FixtureColorProfile, String) {
+    let Some(primary) = core.selection.as_slice().first().copied() else {
+        return (
+            FixtureColorProfile::default_rgbw(),
+            "Default RGBW".to_string(),
+        );
+    };
+    let Some(dev) = core.show.patch.get(primary) else {
+        return (
+            FixtureColorProfile::default_rgbw(),
+            "Default RGBW".to_string(),
+        );
+    };
+
+    let base = FixtureColorProfile::default_rgbw();
+    let mut emitters = Vec::new();
+    for ch in &dev.channels {
+        if emitters
+            .iter()
+            .any(|e: &EmitterProfile| e.channel_type == ch.channel_type)
+        {
+            continue;
+        }
+        if let Some(found) = base
+            .emitters
+            .iter()
+            .find(|e| e.channel_type == ch.channel_type)
+        {
+            emitters.push(found.clone());
+            continue;
+        }
+        let extra = match ch.channel_type {
+            ChannelType::Amber => Some(EmitterProfile {
+                channel_type: ChannelType::Amber,
+                xy: CieXyY {
+                    x: 0.575,
+                    y: 0.415,
+                    big_y: 0.25,
+                },
+                relative_lumen: 0.35,
+            }),
+            ChannelType::Cyan => Some(EmitterProfile {
+                channel_type: ChannelType::Cyan,
+                xy: CieXyY {
+                    x: 0.15,
+                    y: 0.34,
+                    big_y: 0.28,
+                },
+                relative_lumen: 0.40,
+            }),
+            ChannelType::Magenta => Some(EmitterProfile {
+                channel_type: ChannelType::Magenta,
+                xy: CieXyY {
+                    x: 0.38,
+                    y: 0.18,
+                    big_y: 0.18,
+                },
+                relative_lumen: 0.25,
+            }),
+            ChannelType::Yellow => Some(EmitterProfile {
+                channel_type: ChannelType::Yellow,
+                xy: CieXyY {
+                    x: 0.44,
+                    y: 0.51,
+                    big_y: 0.35,
+                },
+                relative_lumen: 0.50,
+            }),
+            _ => None,
+        };
+        if let Some(ep) = extra {
+            emitters.push(ep);
+        }
+    }
+
+    if emitters.len() < 3 {
+        return (
+            FixtureColorProfile::default_rgbw(),
+            "Default RGBW".to_string(),
+        );
+    }
+
+    let model = if dev.model.trim().is_empty() {
+        dev.name.as_str()
+    } else {
+        dev.model.as_str()
+    };
+    let label = format!("{model} ({} ch)", emitters.len());
+    (FixtureColorProfile { emitters }, label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,5 +556,56 @@ mod tests {
         assert_eq!(core.live.attr(3, "red"), Some(1.0));
         assert_eq!(core.live.attr(3, "green"), Some(0.25));
         assert_eq!(core.live.attr(3, "blue"), Some(0.5));
+    }
+
+    #[test]
+    fn dynamic_fixture_color_profile_adapts_to_selected_channels() {
+        use olc_devices::{
+            ChannelDefinition, DmxAddress, DmxModeDefinition, FixtureDefinition, FixtureType,
+            LightingDevice,
+        };
+
+        let mut core = CoreApp::default();
+        let (_, fallback_label) = fixture_color_profile_for_selected(&core);
+        assert_eq!(fallback_label, "Default RGBW");
+
+        let def = FixtureDefinition {
+            manufacturer: "OLC".to_string(),
+            model: "LedWash 5ch".to_string(),
+            fixture_type: FixtureType::LedPar,
+            dmx_modes: vec![DmxModeDefinition {
+                name: "5ch".to_string(),
+                description: String::new(),
+                channels: [
+                    ChannelType::Red,
+                    ChannelType::Green,
+                    ChannelType::Blue,
+                    ChannelType::Amber,
+                    ChannelType::White,
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, ct)| ChannelDefinition::fine16(ct, i as u16 * 2, "Color", 0.0, 1.0))
+                .collect(),
+            }],
+            notes: String::new(),
+            is_builtin: false,
+            default_beam_angle: 25.0,
+            default_beam_ratio: 1.0,
+        };
+        let dev = LightingDevice::from_definition(
+            10,
+            "Wash RGBAW",
+            &def,
+            Some("5ch"),
+            Some(DmxAddress::new(1, 1).expect("valid DMX address")),
+        )
+        .expect("valid device");
+        core.show.patch.add_device(dev).expect("patch device");
+        core.selection.select([10]);
+
+        let (profile, label) = fixture_color_profile_for_selected(&core);
+        assert_eq!(profile.emitters.len(), 5);
+        assert_eq!(label, "LedWash 5ch (5 ch)");
     }
 }

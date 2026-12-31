@@ -1,8 +1,11 @@
 //! Animated vector Effects editor with live oscilloscope waveform and multi-channel
 //! phase distribution meters (`Groups`, `Blocks`, `Wings`, `Direction`).
 
+use std::collections::BTreeMap;
+use std::time::Instant;
+
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, Vec2};
-use olc_core::{CoreApp, compute_channel_phases};
+use olc_core::{BpmTapTracker, CoreApp, compute_channel_phases};
 use olc_show::{
     DistributeDirection, EffectDefinition, EffectEnvelopeMode, EffectLayer, EffectMode, EffectStep,
     WaveformType, evaluate_waveform,
@@ -11,12 +14,15 @@ use olc_show::{
 use crate::theme::DARK;
 
 /// Transient state for the animated Effects editor.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct EffectsEditorState {
     pub selected_effect_id: Option<u32>,
     pub preview_running: bool,
     pub preview_phase: f32,
     pub preview_channels: usize,
+    pub tap_tracker: BpmTapTracker,
+    pub started_at: Instant,
+    pub step_channel_bufs: BTreeMap<usize, String>,
 }
 
 impl Default for EffectsEditorState {
@@ -26,8 +32,34 @@ impl Default for EffectsEditorState {
             preview_running: true,
             preview_phase: 0.0,
             preview_channels: 12,
+            tap_tracker: BpmTapTracker::default(),
+            started_at: Instant::now(),
+            step_channel_bufs: BTreeMap::new(),
         }
     }
+}
+
+/// Parse `"1:100, 2:50"` into normalized `channel -> level` (`0.0..=1.0`).
+pub fn parse_step_channels(raw: &str) -> BTreeMap<u32, f32> {
+    let mut map = BTreeMap::new();
+    for entry in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some((ch_s, lvl_s)) = entry.split_once(':') {
+            if let (Ok(ch), Ok(lvl)) = (ch_s.trim().parse::<u32>(), lvl_s.trim().parse::<f32>()) {
+                map.insert(ch, (lvl / 100.0).clamp(0.0, 1.0));
+            }
+        } else if let Ok(ch) = entry.parse::<u32>() {
+            map.insert(ch, 1.0);
+        }
+    }
+    map
+}
+
+fn format_step_channels(channels: &BTreeMap<u32, f32>) -> String {
+    channels
+        .iter()
+        .map(|(&ch, &lvl)| format!("{ch}:{:.0}", lvl * 100.0))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Create a default Sine intensity [`EffectDefinition`].
@@ -139,6 +171,39 @@ pub fn show_effects_editor(
             let mut delete_fx = false;
             let is_live = core.effects.is_running(sel_id);
             let mut toggle_live: Option<bool> = None;
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Tap BPM").clicked() {
+                    let now = state.started_at.elapsed().as_secs_f64();
+                    if let Some(bpm) = state.tap_tracker.tap(now) {
+                        core.effects.bpm_override = Some(bpm);
+                    }
+                }
+                if let Some(bpm) = core.effects.bpm_override {
+                    ui.label(
+                        RichText::new(format!("Tap: {bpm:.1} BPM"))
+                            .monospace()
+                            .small()
+                            .color(DARK.accent),
+                    );
+                    if ui.small_button("×").clicked() {
+                        core.effects.bpm_override = None;
+                        state.tap_tracker.reset();
+                    }
+                }
+                ui.separator();
+                ui.label("Rate:");
+                ui.add(
+                    egui::DragValue::new(&mut core.effects.global_rate_master)
+                        .range(0.0..=4.0)
+                        .speed(0.05),
+                );
+                ui.label("Size:");
+                ui.add(
+                    egui::DragValue::new(&mut core.effects.global_size_master)
+                        .range(0.0..=2.0)
+                        .speed(0.05),
+                );
+            });
             if let Some(fx) = core.show.effects.get_mut(sel_id) {
                 if fx.layers.is_empty() {
                     fx.layers.push(default_effect(sel_id).layers[0].clone());
@@ -267,6 +332,24 @@ pub fn show_effects_editor(
                     ui.add(egui::DragValue::new(&mut fx.blocks).range(1..=16));
                     ui.label("Wings:");
                     ui.add(egui::DragValue::new(&mut fx.wings).range(1..=4));
+                    ui.checkbox(&mut fx.single_shot, "Single Shot");
+                    let mut has_bg = fx.background_level.is_some();
+                    if ui.checkbox(&mut has_bg, "BG").changed() {
+                        fx.background_level = if has_bg { Some(0.1) } else { None };
+                    }
+                    if let Some(bg) = &mut fx.background_level {
+                        let mut pct = *bg * 100.0;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut pct)
+                                    .range(0.0..=100.0)
+                                    .suffix("%"),
+                            )
+                            .changed()
+                        {
+                            *bg = (pct / 100.0).clamp(0.0, 1.0);
+                        }
+                    }
                 });
 
                 ui.horizontal_wrapped(|ui| {
@@ -341,11 +424,20 @@ pub fn show_effects_editor(
                                     .range(0.0..=30.0)
                                     .suffix("s"),
                             );
-                            ui.label(
-                                RichText::new(format!("({} ch)", st.channels.len()))
-                                    .small()
-                                    .color(DARK.text_muted),
-                            );
+                            let buf = state
+                                .step_channel_bufs
+                                .entry(idx)
+                                .or_insert_with(|| format_step_channels(&st.channels));
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(buf)
+                                        .desired_width(120.0)
+                                        .hint_text("1:100, 2:50"),
+                                )
+                                .changed()
+                            {
+                                st.channels = parse_step_channels(buf);
+                            }
                             if ui.small_button("×").clicked() {
                                 remove_step = Some(idx);
                             }

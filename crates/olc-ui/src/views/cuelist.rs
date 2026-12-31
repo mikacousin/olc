@@ -1,7 +1,7 @@
 //! Cue list view with sequence switcher, MIB/Wrap toggles, inline timing/label editing, and Cue Parts.
 
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
-use olc_core::CoreApp;
+use olc_core::{CoreApp, RunnerStatus, TrackingDisplayState, TrackingEngine};
 
 use crate::theme::DARK;
 
@@ -96,11 +96,26 @@ pub fn show_cuelist(
 
     ui.separator();
 
-    let active_cue = core.show.sequences.get(&seq_id).and_then(|seq| {
-        core.runners
-            .get(&seq_id)
-            .and_then(|r| r.current_cue_number(seq))
-    });
+    let (active_cue, fade_progress, is_fading) = core
+        .show
+        .sequences
+        .get(&seq_id)
+        .and_then(|seq| {
+            core.runners.get(&seq_id).map(|r| {
+                (
+                    r.current_cue_number(seq),
+                    r.transition_progress(),
+                    r.status() == RunnerStatus::Running,
+                )
+            })
+        })
+        .unwrap_or((None, 0.0, false));
+    let curve_ids: Vec<(u16, String)> = core
+        .show
+        .curves
+        .iter()
+        .map(|(&id, c)| (id, c.name.clone()))
+        .collect();
 
     let mut pending_cmd: Option<String> = None;
     let mut pending_goto: Option<f64> = None;
@@ -196,6 +211,37 @@ pub fn show_cuelist(
                         );
                     }
 
+                    let mut has_link = step.link.is_some();
+                    if ui.checkbox(&mut has_link, "Link").changed() {
+                        step.link = if has_link { Some(1.0) } else { None };
+                    }
+                    if let Some(lnk) = &mut step.link {
+                        ui.add(
+                            egui::DragValue::new(lnk)
+                                .speed(0.5)
+                                .range(0.0..=9999.0)
+                                .prefix("Q"),
+                        );
+                    }
+
+                    let cur_curve_lbl = step
+                        .cue
+                        .curve_id
+                        .map_or_else(|| "Linear".into(), |c| format!("C{c}"));
+                    egui::ComboBox::from_id_salt(("cue_curve", seq_id, step.cue.number.to_bits()))
+                        .selected_text(cur_curve_lbl)
+                        .width(66.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut step.cue.curve_id, None, "Linear");
+                            for (cid, cname) in &curve_ids {
+                                ui.selectable_value(
+                                    &mut step.cue.curve_id,
+                                    Some(u32::from(*cid)),
+                                    format!("C{cid}: {cname}"),
+                                );
+                            }
+                        });
+
                     ui.label(
                         RichText::new(format!("({} ch)", step.cue.channels.len()))
                             .small()
@@ -228,6 +274,14 @@ pub fn show_cuelist(
                         }
                     });
                 });
+
+                if is_active && is_fading {
+                    ui.add(
+                        egui::ProgressBar::new(fade_progress)
+                            .desired_height(5.0)
+                            .show_percentage(),
+                    );
+                }
 
                 if !step.cue.parts.is_empty() {
                     for part in &step.cue.parts {
@@ -266,6 +320,46 @@ pub fn show_cuelist(
     }
     if let Some(cmd) = pending_cmd {
         let _ = core.execute(&cmd);
+    }
+
+    if let Some(cue_num) = active_cue
+        && let Some(seq) = core.show.sequences.get(&seq_id)
+    {
+        ui.separator();
+        egui::CollapsingHeader::new(format!("Cue {cue_num} Channels Preview"))
+            .default_open(false)
+            .show(ui, |ui| {
+                let resolved = TrackingEngine::resolve_with_mib(seq, cue_num);
+                if resolved.channels.is_empty() {
+                    ui.label(
+                        RichText::new("No active channels in this cue.")
+                            .small()
+                            .color(DARK.text_muted),
+                    );
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        for (&ch, info) in &resolved.channels {
+                            if info.level <= 0.0 && info.state == TrackingDisplayState::Zero {
+                                continue;
+                            }
+                            let col = match info.state {
+                                TrackingDisplayState::MovedUp => DARK.tracking_up,
+                                TrackingDisplayState::MovedDown => DARK.tracking_down,
+                                TrackingDisplayState::Tracked => DARK.tracking_tracked,
+                                TrackingDisplayState::Blocked => DARK.tracking_blocked,
+                                TrackingDisplayState::Manual => DARK.manual,
+                                TrackingDisplayState::Zero => DARK.text_muted,
+                            };
+                            ui.label(
+                                RichText::new(format!("Ch{ch}:{:.0}%", info.level * 100.0))
+                                    .monospace()
+                                    .small()
+                                    .color(col),
+                            );
+                        }
+                    });
+                }
+            });
     }
 }
 

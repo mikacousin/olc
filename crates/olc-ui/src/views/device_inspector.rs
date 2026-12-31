@@ -1,9 +1,67 @@
 //! Moving-light Device Inspector with vector 2D Pan/Tilt pad, Home/Locate, and IFCB controls.
 
-use eframe::egui::{self, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use olc_core::CoreApp;
+use olc_devices::ChannelType;
 
 use crate::theme::DARK;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum InspectorTab {
+    #[default]
+    All,
+    Focus,
+    Color,
+    Beam,
+    Control,
+}
+
+fn draw_rotary_encoder(ui: &mut egui::Ui, label: &str, value: f32, accent: Color32) -> (f32, bool) {
+    let mut out = value.clamp(0.0, 1.0);
+    let mut changed = false;
+    ui.vertical_centered(|ui| {
+        ui.set_width(72.0);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(46.0), Sense::drag());
+        if resp.dragged() {
+            out = (out - resp.drag_delta().y * 0.005).clamp(0.0, 1.0);
+            changed = true;
+        }
+        let painter = ui.painter_at(rect);
+        let c = rect.center();
+        let r = 18.0;
+        painter.circle_filled(c, r, DARK.bg_card);
+        painter.circle_stroke(c, r, Stroke::new(1.2, DARK.border_control));
+        let start_ang = -std::f32::consts::FRAC_PI_4 * 5.0;
+        let sweep = std::f32::consts::FRAC_PI_2 * 3.0;
+        let steps = 20;
+        let active_steps = ((steps as f32) * out).round() as usize;
+        if active_steps > 0 {
+            let pts: Vec<Pos2> = (0..=active_steps)
+                .map(|i| {
+                    let a = start_ang + sweep * (i as f32 / steps as f32);
+                    Pos2::new(c.x + r * a.cos(), c.y + r * a.sin())
+                })
+                .collect();
+            painter.add(egui::Shape::line(pts, Stroke::new(2.5, accent)));
+        }
+        let ang = start_ang + sweep * out;
+        painter.line_segment(
+            [
+                c,
+                Pos2::new(c.x + (r - 4.0) * ang.cos(), c.y + (r - 4.0) * ang.sin()),
+            ],
+            Stroke::new(2.0, DARK.text_primary),
+        );
+        ui.label(
+            RichText::new(format!("{:.0}%", out * 100.0))
+                .monospace()
+                .small()
+                .color(accent),
+        );
+        ui.label(RichText::new(label).small().color(DARK.text_secondary));
+    });
+    (out, changed)
+}
 
 /// Reset moving-light attributes (`pan`, `tilt`, `zoom`, `focus`, `iris`, `strobe`, `gobo`)
 /// on all currently selected channels.
@@ -228,6 +286,96 @@ pub fn show_device_inspector(ui: &mut egui::Ui, core: &mut CoreApp) {
             });
         });
     });
+
+    // Dynamic IFCB rotary encoder bank for arbitrary patched/GDTF channels
+    if let Some(dev) = core.show.patch.get(primary)
+        && !dev.channels.is_empty()
+    {
+        let dev_channels: Vec<(String, ChannelType)> = dev
+            .channels
+            .iter()
+            .map(|c| (c.label.clone(), c.channel_type))
+            .collect();
+        ui.separator();
+        let tab_id = ui.make_persistent_id("dev_insp_ifcb_tab");
+        let mut tab = ui.data_mut(|d| d.get_temp::<InspectorTab>(tab_id).unwrap_or_default());
+        ui.horizontal(|ui| {
+            ui.strong("IFCB Encoders:");
+            for (t, lbl) in [
+                (InspectorTab::All, "All"),
+                (InspectorTab::Focus, "Focus"),
+                (InspectorTab::Color, "Color"),
+                (InspectorTab::Beam, "Beam"),
+                (InspectorTab::Control, "Control"),
+            ] {
+                ui.selectable_value(&mut tab, t, lbl);
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(tab_id, tab));
+
+        ui.horizontal_wrapped(|ui| {
+            for (lbl, ctype) in dev_channels {
+                let belongs = match tab {
+                    InspectorTab::All => true,
+                    InspectorTab::Focus => matches!(
+                        ctype,
+                        ChannelType::Pan | ChannelType::Tilt | ChannelType::Intensity
+                    ),
+                    InspectorTab::Color => matches!(
+                        ctype,
+                        ChannelType::Red
+                            | ChannelType::Green
+                            | ChannelType::Blue
+                            | ChannelType::White
+                            | ChannelType::Amber
+                            | ChannelType::Lime
+                            | ChannelType::Cyan
+                            | ChannelType::Indigo
+                            | ChannelType::Magenta
+                            | ChannelType::Yellow
+                            | ChannelType::ColorTemp
+                            | ChannelType::ColorWheel
+                    ),
+                    InspectorTab::Beam => matches!(
+                        ctype,
+                        ChannelType::Zoom
+                            | ChannelType::Focus
+                            | ChannelType::Iris
+                            | ChannelType::Strobe
+                            | ChannelType::StrobeDuration
+                            | ChannelType::GoboWheel
+                            | ChannelType::Prism
+                            | ChannelType::Frost
+                    ),
+                    InspectorTab::Control => {
+                        matches!(
+                            ctype,
+                            ChannelType::Macro | ChannelType::Reset | ChannelType::Generic
+                        )
+                    }
+                };
+                if !belongs {
+                    continue;
+                }
+                let key = lbl.to_ascii_lowercase();
+                let cur = if ctype == ChannelType::Intensity {
+                    intensity
+                } else {
+                    attrs.and_then(|m| m.get(&key).copied()).unwrap_or(0.0)
+                };
+                let (next, changed) = draw_rotary_encoder(ui, &lbl, cur, DARK.accent);
+                if changed {
+                    for &ch in &targets {
+                        if ctype == ChannelType::Intensity {
+                            core.live.set_intensity(ch, next);
+                        } else {
+                            core.live.set_attr(ch, &key, next);
+                        }
+                    }
+                }
+            }
+        });
+    }
 }
 
 #[cfg(test)]

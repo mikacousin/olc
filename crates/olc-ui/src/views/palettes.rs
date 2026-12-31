@@ -272,7 +272,11 @@ pub fn show_palettes(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Palettes
                                 );
                             }
                         });
-                        ui.label(RichText::new(&pal.text).color(DARK.text_primary));
+                        if let Some(p_mut) = core.show.palettes.get_mut(pal.category, pal.number) {
+                            ui.text_edit_singleline(&mut p_mut.text);
+                        } else {
+                            ui.label(RichText::new(&pal.text).color(DARK.text_primary));
+                        }
                         ui.horizontal(|ui| {
                             if ui.small_button("Recall").clicked() {
                                 recall_palette_to_selection(core, pal.category, pal.number);
@@ -288,6 +292,57 @@ pub fn show_palettes(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Palettes
                                 core.show.palettes.remove(pal.category, pal.number);
                             }
                         });
+                        if let Some(p_mut) = core.show.palettes.get_mut(pal.category, pal.number)
+                            && (!p_mut.channels.is_empty() || !p_mut.device_values.is_empty())
+                        {
+                            egui::CollapsingHeader::new("Values")
+                                .id_salt(("pal_vals", pal.category as u8, pal.number))
+                                .default_open(false)
+                                .show(ui, |ui| {
+                                    for (&ch, lvl) in &mut p_mut.channels {
+                                        let mut pct = *lvl * 100.0;
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(format!("Ch {ch}"))
+                                                    .small()
+                                                    .monospace(),
+                                            );
+                                            if ui
+                                                .add(
+                                                    egui::DragValue::new(&mut pct)
+                                                        .range(0.0..=100.0)
+                                                        .suffix("%"),
+                                                )
+                                                .changed()
+                                            {
+                                                *lvl = (pct / 100.0).clamp(0.0, 1.0);
+                                            }
+                                        });
+                                    }
+                                    for (&ch, attrs) in &mut p_mut.device_values {
+                                        for (attr, val) in attrs {
+                                            let mut pct = *val * 100.0;
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!("Ch {ch} {attr}"))
+                                                        .small()
+                                                        .monospace(),
+                                                );
+                                                if ui
+                                                    .add(
+                                                        egui::DragValue::new(&mut pct)
+                                                            .range(0.0..=100.0)
+                                                            .suffix("%"),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    *val = (pct / 100.0).clamp(0.0, 1.0);
+                                                }
+                                            });
+                                        }
+                                    }
+                                });
+                        }
                     });
                 });
         }

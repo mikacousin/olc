@@ -18,6 +18,8 @@ pub struct PatchFormState {
     pub multipatch_universe: u16,
     pub multipatch_address: u16,
     pub multipatch_proportion: f32,
+    pub show_matrix: bool,
+    pub matrix_universe: u16,
     pub last_error: Option<String>,
 }
 
@@ -32,9 +34,31 @@ impl Default for PatchFormState {
             multipatch_universe: 1,
             multipatch_address: 100,
             multipatch_proportion: 1.0,
+            show_matrix: false,
+            matrix_universe: 1,
             last_error: None,
         }
     }
+}
+
+/// Build a 512-slot occupancy map `(channel_id, fixture_name)` for DMX `universe`.
+pub fn build_universe_occupancy(core: &CoreApp, universe: u16) -> Vec<Option<(u32, String)>> {
+    let mut slots = vec![None; 512];
+    for (&ch, dev) in core.show.patch.iter() {
+        let fp = dev.footprint().max(1);
+        for part in &dev.parts {
+            if part.address.universe == universe {
+                let start = usize::from(part.address.address.saturating_sub(1));
+                let end = (start + usize::from(fp)).min(512);
+                for slot in &mut slots[start..end] {
+                    if slot.is_none() {
+                        *slot = Some((ch, dev.name.clone()));
+                    }
+                }
+            }
+        }
+    }
+    slots
 }
 
 fn lookup_definition(library: &FixtureLibrary, key: &str) -> FixtureDefinition {
@@ -200,6 +224,13 @@ pub fn show_patch(
                         .speed(0.05)
                         .range(0.0..=1.0),
                 );
+                ui.separator();
+                ui.selectable_value(&mut form.show_matrix, false, "Table");
+                ui.selectable_value(&mut form.show_matrix, true, "DMX Matrix");
+                if form.show_matrix {
+                    ui.label("Mat.U:");
+                    ui.add(egui::DragValue::new(&mut form.matrix_universe).range(1..=512));
+                }
             });
 
             if let Some(err) = &form.last_error {
@@ -208,6 +239,55 @@ pub fn show_patch(
         });
 
     ui.separator();
+
+    if form.show_matrix {
+        let occupancy = build_universe_occupancy(core, form.matrix_universe);
+        ui.label(
+            RichText::new(format!(
+                "DMX Universe {} (512 addresses)",
+                form.matrix_universe
+            ))
+            .strong()
+            .color(DARK.accent),
+        );
+        egui::ScrollArea::both().show(ui, |ui| {
+            egui::Grid::new("patch_dmx_matrix_grid")
+                .spacing(egui::Vec2::new(2.0, 2.0))
+                .show(ui, |ui| {
+                    for row in 0..32 {
+                        for col in 0..16 {
+                            let idx = row * 16 + col;
+                            let addr = idx + 1;
+                            let (txt, fill, tip) = match &occupancy[idx] {
+                                Some((ch, name)) => (
+                                    format!("{ch}"),
+                                    DARK.accent_fill,
+                                    format!("DMX {addr} · Ch {ch} ({name})"),
+                                ),
+                                None => (
+                                    format!("{addr}"),
+                                    DARK.bg_card,
+                                    format!("DMX {addr} · Free"),
+                                ),
+                            };
+                            let btn = egui::Button::new(RichText::new(txt).small().monospace())
+                                .min_size(egui::Vec2::new(34.0, 20.0))
+                                .fill(fill);
+                            ui.add(btn).on_hover_text(tip);
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+        return;
+    }
+
+    let curve_ids: Vec<(u16, String)> = core
+        .show
+        .curves
+        .iter()
+        .map(|(&id, c)| (id, c.name.clone()))
+        .collect();
 
     let devices: Vec<(u32, LightingDevice)> = core
         .show
@@ -279,6 +359,29 @@ pub fn show_patch(
                             .monospace()
                             .small(),
                         );
+                        let mut cur_cid = part.curve_id;
+                        egui::ComboBox::from_id_salt(("patch_part_curve", id, part.part_number))
+                            .selected_text(format!("C{cur_cid}"))
+                            .width(56.0)
+                            .show_ui(ui, |ui| {
+                                for (cid, cname) in &curve_ids {
+                                    if ui
+                                        .selectable_value(
+                                            &mut cur_cid,
+                                            *cid,
+                                            format!("C{cid}: {cname}"),
+                                        )
+                                        .changed()
+                                        && let Some(d) = core.show.patch.get_mut(id)
+                                        && let Some(p_mut) = d
+                                            .parts
+                                            .iter_mut()
+                                            .find(|p| p.part_number == part.part_number)
+                                    {
+                                        p_mut.curve_id = cur_cid;
+                                    }
+                                }
+                            });
                         if dev.parts.len() > 1
                             && ui.small_button("×").clicked()
                             && let Some(d) = core.show.patch.get_mut(id)
@@ -347,5 +450,11 @@ mod tests {
             ..Default::default()
         };
         assert!(patch_fixture(&mut core, &mut conflict, &lib).is_err());
+
+        let occ = build_universe_occupancy(&core, 1);
+        assert_eq!(occ[0].as_ref().map(|(c, _)| *c), Some(1));
+        assert_eq!(occ[2].as_ref().map(|(c, _)| *c), Some(1));
+        assert!(occ[3].is_none());
+        assert_eq!(occ[49].as_ref().map(|(c, _)| *c), Some(1));
     }
 }
