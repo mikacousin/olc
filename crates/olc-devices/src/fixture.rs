@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::channel::{ChannelRange, ChannelType, FixtureType, Resolution};
+use crate::color::FixtureColorProfile;
 
 /// Blueprint for a single logical channel inside a [`DmxModeDefinition`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -88,6 +89,8 @@ pub struct FixtureDefinition {
     pub is_builtin: bool,
     pub default_beam_angle: f32,
     pub default_beam_ratio: f32,
+    #[serde(default)]
+    pub color_profile: Option<FixtureColorProfile>,
 }
 
 impl FixtureDefinition {
@@ -128,6 +131,12 @@ impl FixtureLibrary {
     pub fn get(&self, manufacturer: &str, model: &str) -> Option<&FixtureDefinition> {
         let key = format!("{manufacturer}/{model}");
         self.entries.get(&key)
+    }
+
+    /// Remove and return a definition by exact manufacturer and model.
+    pub fn remove(&mut self, manufacturer: &str, model: &str) -> Option<FixtureDefinition> {
+        let key = format!("{manufacturer}/{model}");
+        self.entries.remove(&key)
     }
 
     /// Case-insensitive substring search across manufacturer and model.
@@ -186,6 +195,7 @@ mod tests {
             is_builtin: false,
             default_beam_angle: 20.0,
             default_beam_ratio: 0.8,
+            color_profile: None,
         };
         let mut lib = FixtureLibrary::new();
         lib.register(def);
@@ -193,5 +203,25 @@ mod tests {
         assert!(lib.get("Generic", "Test Spot").is_some());
         assert_eq!(lib.search("spot").len(), 1);
         assert!(lib.search("wash").is_empty());
+        assert!(lib.remove("Generic", "Test Spot").is_some());
+        assert!(lib.is_empty());
+    }
+
+    #[test]
+    fn json_roundtrip_handles_optional_color_profile() {
+        let def = FixtureDefinition {
+            manufacturer: "Acme".into(),
+            model: "Profile".into(),
+            fixture_type: FixtureType::LedPar,
+            dmx_modes: vec![],
+            notes: String::new(),
+            is_builtin: false,
+            default_beam_angle: 25.0,
+            default_beam_ratio: 0.7,
+            color_profile: Some(FixtureColorProfile::default_rgbw()),
+        };
+        let json = serde_json::to_string(&def).expect("serialize");
+        let parsed: FixtureDefinition = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(parsed, def);
     }
 }

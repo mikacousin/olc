@@ -29,6 +29,82 @@ pub fn olc_config_dir() -> Option<PathBuf> {
     }
 }
 
+/// Return the native per-user data directory for `olc` matching legacy `platformdirs.user_data_dir("olc")`.
+pub fn olc_data_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .or_else(|| std::env::var_os("APPDATA"))
+            .map(|dir| PathBuf::from(dir).join("olc"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join("Library/Application Support/olc"))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME")
+            && !xdg.is_empty()
+        {
+            return Some(PathBuf::from(xdg).join("olc"));
+        }
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share/olc"))
+    }
+}
+
+/// Return the shared user fixtures directory (`<data_dir>/fixtures`).
+pub fn user_fixtures_dir() -> Option<PathBuf> {
+    olc_data_dir().map(|dir| dir.join("fixtures"))
+}
+
+/// Return the shared user GDTF directory (`<data_dir>/fixtures/gdtf`).
+pub fn user_gdtf_dir() -> Option<PathBuf> {
+    user_fixtures_dir().map(|dir| dir.join("gdtf"))
+}
+
+/// Return the legacy GDTF Share credentials JSON path (`<config_dir>/gdtf_share_credentials.json`).
+pub fn gdtf_share_credentials_path() -> Option<PathBuf> {
+    olc_config_dir().map(|dir| dir.join("gdtf_share_credentials.json"))
+}
+
+/// Build a safe filesystem stem from `manufacturer` and `model`.
+pub fn sanitize_fixture_stem(manufacturer: &str, model: &str) -> String {
+    let raw = format!("{manufacturer}_{model}");
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_underscore = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' {
+            out.push(ch);
+            prev_underscore = false;
+        } else if !prev_underscore {
+            out.push('_');
+            prev_underscore = true;
+        }
+    }
+    let trimmed = out.trim_matches('_').to_string();
+    if trimmed.is_empty() {
+        "fixture".to_string()
+    } else {
+        trimmed
+    }
+}
+
+/// Load saved GDTF Share `(username, password)` credentials from [`gdtf_share_credentials_path`].
+pub fn load_gdtf_share_credentials() -> Option<(String, String)> {
+    let path = gdtf_share_credentials_path()?;
+    let bytes = std::fs::read(path).ok()?;
+    let val: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let obj = val.as_object()?;
+    let user = obj
+        .get("username")
+        .or_else(|| obj.get("user"))
+        .and_then(|v| v.as_str())?
+        .to_string();
+    let pass = obj.get("password").and_then(|v| v.as_str())?.to_string();
+    Some((user, pass))
+}
+
 /// Return the workspace profile JSON file path for `mode`.
 pub fn workspace_profile_path(mode: AppMode) -> Option<PathBuf> {
     let filename = match mode {
@@ -175,5 +251,20 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn sanitize_stem_and_data_dir_work() {
+        assert_eq!(
+            sanitize_fixture_stem("Robe / Lighting", "Robin Pointe (2024)"),
+            "Robe_Lighting_Robin_Pointe_2024"
+        );
+        assert_eq!(sanitize_fixture_stem("", "   "), "fixture");
+        if let Some(dir) = user_fixtures_dir() {
+            assert!(dir.ends_with("fixtures"));
+        }
+        if let Some(gdtf_dir) = user_gdtf_dir() {
+            assert!(gdtf_dir.ends_with("fixtures/gdtf"));
+        }
     }
 }

@@ -37,6 +37,7 @@ pub fn dimmer_definition() -> FixtureDefinition {
         is_builtin: true,
         default_beam_angle: 25.0,
         default_beam_ratio: 0.45,
+        color_profile: None,
     }
 }
 
@@ -71,6 +72,7 @@ pub fn rgb_par_definition() -> FixtureDefinition {
         is_builtin: true,
         default_beam_angle: 25.0,
         default_beam_ratio: 0.65,
+        color_profile: None,
     }
 }
 
@@ -107,6 +109,7 @@ pub fn rgbw_par_definition() -> FixtureDefinition {
         is_builtin: true,
         default_beam_angle: 25.0,
         default_beam_ratio: 0.65,
+        color_profile: None,
     }
 }
 
@@ -135,6 +138,7 @@ pub fn moving_head_spot_definition() -> FixtureDefinition {
         is_builtin: true,
         default_beam_angle: 20.0,
         default_beam_ratio: 0.9,
+        color_profile: None,
     }
 }
 
@@ -169,6 +173,7 @@ pub fn fog_machine_definition() -> FixtureDefinition {
         is_builtin: true,
         default_beam_angle: 0.0,
         default_beam_ratio: 1.0,
+        color_profile: None,
     }
 }
 
@@ -190,6 +195,7 @@ pub fn hazer_definition() -> FixtureDefinition {
         is_builtin: true,
         default_beam_angle: 0.0,
         default_beam_ratio: 1.0,
+        color_profile: None,
     }
 }
 
@@ -228,6 +234,7 @@ pub fn rgbaw_par_definition() -> FixtureDefinition {
         is_builtin: true,
         default_beam_angle: 25.0,
         default_beam_ratio: 0.65,
+        color_profile: None,
     }
 }
 
@@ -254,6 +261,7 @@ pub fn rgbaw_uv_par_definition() -> FixtureDefinition {
         is_builtin: true,
         default_beam_angle: 25.0,
         default_beam_ratio: 0.65,
+        color_profile: None,
     }
 }
 
@@ -277,6 +285,7 @@ pub fn cmy_wash_definition() -> FixtureDefinition {
         is_builtin: true,
         default_beam_angle: 30.0,
         default_beam_ratio: 0.75,
+        color_profile: None,
     }
 }
 
@@ -299,6 +308,7 @@ pub fn tunable_white_definition() -> FixtureDefinition {
         is_builtin: true,
         default_beam_angle: 45.0,
         default_beam_ratio: 0.85,
+        color_profile: None,
     }
 }
 
@@ -327,6 +337,7 @@ pub fn moving_head_wash_definition() -> FixtureDefinition {
         is_builtin: true,
         default_beam_angle: 28.0,
         default_beam_ratio: 0.75,
+        color_profile: None,
     }
 }
 
@@ -354,6 +365,7 @@ pub fn moving_head_beam_definition() -> FixtureDefinition {
         is_builtin: true,
         default_beam_angle: 3.5,
         default_beam_ratio: 0.15,
+        color_profile: None,
     }
 }
 
@@ -376,6 +388,7 @@ pub fn strobe_definition() -> FixtureDefinition {
         is_builtin: true,
         default_beam_angle: 90.0,
         default_beam_ratio: 1.0,
+        color_profile: None,
     }
 }
 
@@ -399,6 +412,7 @@ pub fn blinder_definition() -> FixtureDefinition {
         is_builtin: true,
         default_beam_angle: 60.0,
         default_beam_ratio: 0.9,
+        color_profile: None,
     }
 }
 

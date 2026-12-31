@@ -504,6 +504,7 @@ mod tests {
             is_builtin: false,
             default_beam_angle: 30.0,
             default_beam_ratio: 1.0,
+            color_profile: None,
         };
         let addr = DmxAddress::new(1, 1).unwrap();
         let mut dev = LightingDevice::from_definition(1, "LED", &def, None, Some(addr)).unwrap();
@@ -547,6 +548,7 @@ mod tests {
             is_builtin: false,
             default_beam_angle: 20.0,
             default_beam_ratio: 1.0,
+            color_profile: None,
         };
         let addr = DmxAddress::new(1, 1).expect("addr");
         let mut dev = LightingDevice::from_definition(2, "Spot", &def, None, Some(addr))

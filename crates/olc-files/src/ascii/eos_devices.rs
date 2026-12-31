@@ -267,6 +267,7 @@ impl RawPersonality {
             is_builtin: false,
             default_beam_angle: 25.0,
             default_beam_ratio: 1.0,
+            color_profile: None,
         }
     }
 }

@@ -1,27 +1,114 @@
 //! Centralized Fixture Library & GDTF importer view.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
+use olc_core::CoreApp;
 use olc_devices::{
-    ChannelDefinition, ChannelType, CurlHttpTransport, DmxModeDefinition, FixtureDefinition,
-    FixtureLibrary, FixtureType, GdtfShareClient, GdtfShareEntry, Resolution, builtin_library,
+    ChannelDefinition, ChannelRange, ChannelType, CieXyY, CurlHttpTransport, DmxModeDefinition,
+    EmitterProfile, FixtureColorProfile, FixtureDefinition, FixtureLibrary, FixtureType,
+    GdtfShareClient, GdtfShareEntry, Resolution, builtin_library,
 };
 use olc_files::{GdtfWheel, parse_gdtf_full_bytes};
 use olc_i18n::tr;
 
+use crate::storage::{load_gdtf_share_credentials, sanitize_fixture_stem, user_fixtures_dir};
 use crate::theme::DARK;
 
-/// Shared fixture library state (built-in definitions + imported `.gdtf` profiles).
+const ALL_CHANNEL_TYPES: [ChannelType; 26] = [
+    ChannelType::Intensity,
+    ChannelType::Pan,
+    ChannelType::Tilt,
+    ChannelType::Red,
+    ChannelType::Green,
+    ChannelType::Blue,
+    ChannelType::White,
+    ChannelType::Amber,
+    ChannelType::Lime,
+    ChannelType::Cyan,
+    ChannelType::Indigo,
+    ChannelType::Magenta,
+    ChannelType::Yellow,
+    ChannelType::ColorWheel,
+    ChannelType::GoboWheel,
+    ChannelType::Strobe,
+    ChannelType::StrobeDuration,
+    ChannelType::Zoom,
+    ChannelType::Focus,
+    ChannelType::Iris,
+    ChannelType::Prism,
+    ChannelType::Frost,
+    ChannelType::Macro,
+    ChannelType::Reset,
+    ChannelType::ColorTemp,
+    ChannelType::Generic,
+];
+
+const COLOR_EMITTER_TYPES: [ChannelType; 10] = [
+    ChannelType::Red,
+    ChannelType::Green,
+    ChannelType::Blue,
+    ChannelType::White,
+    ChannelType::Amber,
+    ChannelType::Lime,
+    ChannelType::Cyan,
+    ChannelType::Indigo,
+    ChannelType::Magenta,
+    ChannelType::Yellow,
+];
+
+/// Provenance of a fixture definition in [`FixtureLibraryState`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FixtureSource {
+    BuiltIn,
+    Gdtf(PathBuf),
+    UserJson(PathBuf),
+}
+
+impl FixtureSource {
+    /// Human-readable source label for the catalog table.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::BuiltIn => "Built-in",
+            Self::Gdtf(_) => "GDTF",
+            Self::UserJson(_) => "User",
+        }
+    }
+
+    /// Backing file path on disk for non-built-in fixtures, if any.
+    pub fn disk_path(&self) -> Option<&Path> {
+        match self {
+            Self::BuiltIn => None,
+            Self::Gdtf(p) | Self::UserJson(p) if !p.as_os_str().is_empty() => Some(p.as_path()),
+            Self::Gdtf(_) | Self::UserJson(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum EditorTab {
+    #[default]
+    ModesChannels,
+    RangesWheels,
+    ColorProfile,
+}
+
+/// Shared fixture library state (built-in definitions + user `.json` & `.gdtf` profiles).
 pub struct FixtureLibraryState {
     pub library: FixtureLibrary,
     pub wheels_by_key: BTreeMap<String, Vec<GdtfWheel>>,
+    pub sources_by_key: BTreeMap<String, FixtureSource>,
+    pub fixtures_dir: Option<PathBuf>,
     pub search: String,
     pub selected_key: Option<String>,
     pub last_status: Option<String>,
     pub editor_open: bool,
     pub draft: FixtureDefinition,
+    editor_tab: EditorTab,
+    editor_mode_idx: usize,
+    editor_channel_idx: usize,
     pub share_user: String,
     pub share_pass: String,
     pub share_query: String,
@@ -32,27 +119,202 @@ pub struct FixtureLibraryState {
 
 impl Default for FixtureLibraryState {
     fn default() -> Self {
+        let mut state = Self::with_fixtures_dir(user_fixtures_dir());
+        if let Some((user, pass)) = load_gdtf_share_credentials() {
+            state.share_user = user;
+            state.share_pass = pass;
+        }
+        state
+    }
+}
+
+impl FixtureLibraryState {
+    /// Construct a library state backed by `fixtures_dir` (or purely in-memory if `None`).
+    pub fn with_fixtures_dir(fixtures_dir: Option<PathBuf>) -> Self {
         let library = builtin_library();
+        let mut sources_by_key = BTreeMap::new();
+        for def in library.all() {
+            sources_by_key.insert(def.key(), FixtureSource::BuiltIn);
+        }
         let selected_key = library.all().next().map(|d| d.key());
-        Self {
+        let mut state = Self {
             library,
             wheels_by_key: BTreeMap::new(),
+            sources_by_key,
+            fixtures_dir: fixtures_dir.clone(),
             search: String::new(),
             selected_key,
             last_status: None,
             editor_open: false,
             draft: default_custom_draft(),
+            editor_tab: EditorTab::ModesChannels,
+            editor_mode_idx: 0,
+            editor_channel_idx: 0,
             share_user: String::new(),
             share_pass: String::new(),
             share_query: String::new(),
             share_entries: Vec::new(),
             share_list_rx: None,
             share_dl_rx: None,
+        };
+        if let Some(dir) = fixtures_dir {
+            state.load_user_fixtures_from(&dir);
         }
+        state
+    }
+
+    /// Scan `base_dir/gdtf/*.gdtf` and `base_dir/*.json` into `self.library`.
+    pub fn load_user_fixtures_from(&mut self, base_dir: &Path) {
+        let gdtf_dir = base_dir.join("gdtf");
+        if let Ok(entries) = std::fs::read_dir(&gdtf_dir) {
+            let mut paths: Vec<PathBuf> = entries
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.extension()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("gdtf"))
+                })
+                .collect();
+            paths.sort();
+            for path in paths {
+                if let Ok(bytes) = std::fs::read(&path)
+                    && let Ok(parsed) = parse_gdtf_full_bytes(&bytes)
+                {
+                    let key = parsed.definition.key();
+                    if !parsed.wheels.is_empty() {
+                        self.wheels_by_key.insert(key.clone(), parsed.wheels);
+                    }
+                    self.sources_by_key.insert(key, FixtureSource::Gdtf(path));
+                    self.library.register(parsed.definition);
+                }
+            }
+        }
+
+        if let Ok(entries) = std::fs::read_dir(base_dir) {
+            let mut paths: Vec<PathBuf> = entries
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.extension()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                })
+                .collect();
+            paths.sort();
+            for path in paths {
+                if let Ok(bytes) = std::fs::read(&path)
+                    && let Ok(mut def) = serde_json::from_slice::<FixtureDefinition>(&bytes)
+                {
+                    def.is_builtin = false;
+                    let key = def.key();
+                    self.sources_by_key
+                        .insert(key, FixtureSource::UserJson(path));
+                    self.library.register(def);
+                }
+            }
+        }
+    }
+
+    /// Register `self.draft` into `self.library`, persist JSON if `fixtures_dir` is set, and select it.
+    pub fn save_draft_to_library(&mut self) -> String {
+        let mut def = self.draft.clone();
+        if def.manufacturer.trim().is_empty() {
+            def.manufacturer = "Custom".into();
+        }
+        if def.model.trim().is_empty() {
+            def.model = "Unnamed".into();
+        }
+        if def.dmx_modes.is_empty() {
+            def.dmx_modes = default_custom_draft().dmx_modes;
+        }
+        def.is_builtin = false;
+        let key = def.key();
+
+        let saved_path = if let Some(dir) = &self.fixtures_dir {
+            let stem = sanitize_fixture_stem(&def.manufacturer, &def.model);
+            let path = dir.join(format!("{stem}.json"));
+            if let Err(err) = persist_json_definition(&path, &def) {
+                let msg = format!("Saved {key} in memory (disk error: {err})");
+                self.library.register(def);
+                self.sources_by_key
+                    .insert(key.clone(), FixtureSource::UserJson(PathBuf::new()));
+                self.selected_key = Some(key);
+                self.last_status = Some(msg.clone());
+                self.editor_open = false;
+                return msg;
+            }
+            path
+        } else {
+            PathBuf::new()
+        };
+
+        self.library.register(def);
+        self.sources_by_key
+            .insert(key.clone(), FixtureSource::UserJson(saved_path));
+        self.selected_key = Some(key.clone());
+        let msg = format!("Saved {key}");
+        self.last_status = Some(msg.clone());
+        self.editor_open = false;
+        msg
+    }
+
+    /// Delete the currently selected non-built-in fixture from memory and disk.
+    pub fn delete_selected(&mut self, used_count: usize) -> Result<String, String> {
+        let key = self
+            .selected_key
+            .clone()
+            .ok_or_else(|| "No fixture selected.".to_string())?;
+        let (mfr, model) = key
+            .split_once('/')
+            .ok_or_else(|| "Invalid fixture key.".to_string())?;
+        let is_builtin = self.library.get(mfr, model).is_some_and(|d| d.is_builtin)
+            || matches!(self.sources_by_key.get(&key), Some(FixtureSource::BuiltIn));
+        if is_builtin {
+            return Err("Built-in fixtures cannot be deleted.".into());
+        }
+        if used_count > 0 {
+            return Err(format!(
+                "Cannot delete {key}: {used_count} fixture(s) currently patched."
+            ));
+        }
+
+        if let Some(source) = self.sources_by_key.remove(&key)
+            && let Some(path) = source.disk_path()
+            && path.exists()
+            && let Err(err) = std::fs::remove_file(path)
+        {
+            return Err(format!("Failed to delete {}: {err}", path.display()));
+        }
+        self.wheels_by_key.remove(&key);
+        self.library.remove(mfr, model);
+        self.selected_key = self.library.all().next().map(|d| d.key());
+        let msg = format!("Deleted {key}");
+        self.last_status = Some(msg.clone());
+        Ok(msg)
+    }
+
+    fn open_editor_with(&mut self, def: FixtureDefinition) {
+        self.draft = def;
+        if self.draft.dmx_modes.is_empty() {
+            self.draft.dmx_modes = default_custom_draft().dmx_modes;
+        }
+        self.editor_tab = EditorTab::ModesChannels;
+        self.editor_mode_idx = 0;
+        self.editor_channel_idx = 0;
+        self.editor_open = true;
     }
 }
 
-/// Parse a `.gdtf` archive from `bytes` and register it in `state.library`.
+fn persist_json_definition(path: &Path, def: &FixtureDefinition) -> Result<(), std::io::Error> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_vec_pretty(def).map_err(std::io::Error::other)?;
+    std::fs::write(path, json)
+}
+
+/// Parse a `.gdtf` archive from `bytes`, register it in `state.library`, and persist to disk if configured.
 pub fn import_gdtf_bytes_into_library(
     state: &mut FixtureLibraryState,
     bytes: &[u8],
@@ -64,18 +326,217 @@ pub fn import_gdtf_bytes_into_library(
         key,
         parsed.definition.dmx_modes.len()
     );
+
+    let saved_path = if let Some(dir) = &state.fixtures_dir {
+        let gdtf_dir = dir.join("gdtf");
+        let stem = sanitize_fixture_stem(&parsed.definition.manufacturer, &parsed.definition.model);
+        let path = gdtf_dir.join(format!("{stem}.gdtf"));
+        if std::fs::create_dir_all(&gdtf_dir).is_ok() && std::fs::write(&path, bytes).is_ok() {
+            path
+        } else {
+            PathBuf::new()
+        }
+    } else {
+        PathBuf::new()
+    };
+
     if !parsed.wheels.is_empty() {
         state.wheels_by_key.insert(key.clone(), parsed.wheels);
     }
+    state
+        .sources_by_key
+        .insert(key.clone(), FixtureSource::Gdtf(saved_path));
     state.library.register(parsed.definition);
     state.selected_key = Some(key);
     state.last_status = Some(label.clone());
     Ok(label)
 }
 
+fn compute_used_counts(core: &CoreApp) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for (_ch, dev) in core.show.patch.iter() {
+        let key = format!("{}/{}", dev.manufacturer, dev.model);
+        *counts.entry(key).or_insert(0) += 1;
+    }
+    counts
+}
+
 /// Render the Fixture Library & GDTF manager view.
-pub fn show_fixture_library(ui: &mut egui::Ui, state: &mut FixtureLibraryState) {
-    // Poll background GDTF Share catalog/download jobs
+pub fn show_fixture_library(ui: &mut egui::Ui, state: &mut FixtureLibraryState, core: &CoreApp) {
+    poll_gdtf_share_jobs(ui, state);
+
+    let used_counts = compute_used_counts(core);
+    let selected_def = state
+        .selected_key
+        .as_deref()
+        .and_then(|k| k.split_once('/'))
+        .and_then(|(mfr, model)| state.library.get(mfr, model))
+        .cloned();
+    let selected_is_user = selected_def.as_ref().is_some_and(|d| !d.is_builtin);
+    let selected_used = state
+        .selected_key
+        .as_deref()
+        .and_then(|k| used_counts.get(k))
+        .copied()
+        .unwrap_or(0);
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Search:").color(DARK.text_secondary));
+        ui.add(
+            egui::TextEdit::singleline(&mut state.search)
+                .hint_text("Manufacturer or model...")
+                .desired_width(180.0),
+        );
+        if ui.button(tr("+ Import GDTF")).clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .add_filter("GDTF Fixture", &["gdtf"])
+                .pick_file()
+        {
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    if let Err(err) = import_gdtf_bytes_into_library(state, &bytes) {
+                        state.last_status = Some(err);
+                    }
+                }
+                Err(err) => {
+                    state.last_status = Some(format!("Read error: {err}"));
+                }
+            }
+        }
+        if ui.button(tr("+ New")).clicked() {
+            state.open_editor_with(default_custom_draft());
+        }
+        if ui
+            .add_enabled(selected_is_user, egui::Button::new(tr("Edit")))
+            .clicked()
+            && let Some(def) = &selected_def
+        {
+            state.open_editor_with(def.clone());
+        }
+        if ui
+            .add_enabled(selected_def.is_some(), egui::Button::new(tr("Duplicate")))
+            .clicked()
+            && let Some(mut copy) = selected_def.clone()
+        {
+            copy.model = format!("{} (Custom)", copy.model);
+            copy.is_builtin = false;
+            state.open_editor_with(copy);
+        }
+        if ui
+            .add_enabled(selected_is_user, egui::Button::new(tr("Delete")))
+            .clicked()
+        {
+            if let Err(err) = state.delete_selected(selected_used) {
+                state.last_status = Some(err);
+            }
+        }
+        if let Some(status) = &state.last_status {
+            ui.separator();
+            ui.label(RichText::new(status).small().color(DARK.accent));
+        }
+    });
+
+    ui.separator();
+
+    struct CatalogRow {
+        key: String,
+        manufacturer: String,
+        model: String,
+        fixture_type: FixtureType,
+        mode_count: usize,
+        source_label: &'static str,
+        used: usize,
+    }
+
+    let rows: Vec<CatalogRow> = state
+        .library
+        .search(&state.search)
+        .into_iter()
+        .map(|d| {
+            let key = d.key();
+            let source_label = state
+                .sources_by_key
+                .get(&key)
+                .map_or("Built-in", FixtureSource::label);
+            let used = used_counts.get(&key).copied().unwrap_or(0);
+            CatalogRow {
+                key,
+                manufacturer: d.manufacturer.clone(),
+                model: d.model.clone(),
+                fixture_type: d.fixture_type,
+                mode_count: d.dmx_modes.len(),
+                source_label,
+                used,
+            }
+        })
+        .collect();
+
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_min_width(470.0);
+            ui.set_max_width(540.0);
+            egui::ScrollArea::vertical()
+                .id_salt("fixture_lib_catalog")
+                .max_height(460.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("fixture_lib_grid")
+                        .striped(true)
+                        .min_col_width(44.0)
+                        .spacing([10.0, 4.0])
+                        .show(ui, |ui| {
+                            for hdr in ["Manufacturer", "Model", "Type", "Modes", "Source", "Used"]
+                            {
+                                ui.label(
+                                    RichText::new(hdr)
+                                        .strong()
+                                        .small()
+                                        .color(DARK.text_secondary),
+                                );
+                            }
+                            ui.end_row();
+
+                            for row in &rows {
+                                let selected =
+                                    state.selected_key.as_deref() == Some(row.key.as_str());
+                                let mfr_resp = ui.selectable_label(selected, &row.manufacturer);
+                                let model_resp = ui.selectable_label(selected, &row.model);
+                                ui.label(RichText::new(format!("{:?}", row.fixture_type)).small());
+                                ui.label(RichText::new(format!("{}", row.mode_count)).small());
+                                ui.label(RichText::new(row.source_label).small());
+                                let used_text = RichText::new(format!("{}", row.used)).small();
+                                let used_text = if row.used > 0 {
+                                    used_text.strong().color(DARK.accent)
+                                } else {
+                                    used_text.color(DARK.text_muted)
+                                };
+                                ui.label(used_text);
+                                ui.end_row();
+
+                                if mfr_resp.clicked() || model_resp.clicked() {
+                                    state.selected_key = Some(row.key.clone());
+                                }
+                            }
+                        });
+                });
+        });
+
+        ui.separator();
+
+        ui.vertical(|ui| {
+            show_selected_fixture_inspector(ui, state, selected_def.as_ref(), selected_used);
+        });
+    });
+
+    ui.separator();
+    show_gdtf_share_panel(ui, state);
+
+    if state.editor_open {
+        ui.separator();
+        show_custom_fixture_editor(ui, state);
+    }
+}
+
+fn poll_gdtf_share_jobs(ui: &mut egui::Ui, state: &mut FixtureLibraryState) {
     if let Some(rx) = state.share_list_rx.take() {
         match rx.try_recv() {
             Ok(Ok(entries)) => {
@@ -111,108 +572,45 @@ pub fn show_fixture_library(ui: &mut egui::Ui, state: &mut FixtureLibraryState) 
             Err(mpsc::TryRecvError::Disconnected) => {}
         }
     }
+}
 
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Search:").color(DARK.text_secondary));
-        ui.add(
-            egui::TextEdit::singleline(&mut state.search)
-                .hint_text("Manufacturer or model...")
-                .desired_width(200.0),
-        );
-        if ui.button(tr("+ Import GDTF")).clicked()
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter("GDTF Fixture", &["gdtf"])
-                .pick_file()
-        {
-            match std::fs::read(&path) {
-                Ok(bytes) => {
-                    if let Err(err) = import_gdtf_bytes_into_library(state, &bytes) {
-                        state.last_status = Some(err);
-                    }
-                }
-                Err(err) => {
-                    state.last_status = Some(format!("Read error: {err}"));
-                }
-            }
-        }
-        if ui.button(tr("+ New Fixture")).clicked() {
-            state.draft = default_custom_draft();
-            state.editor_open = true;
-        }
-        if ui.button(tr("Edit Copy")).clicked()
-            && let Some(key) = &state.selected_key
-            && let Some((mfr, model)) = key.split_once('/')
-            && let Some(existing) = state.library.get(mfr, model)
-        {
-            let mut copy = existing.clone();
-            copy.model = format!("{} (Custom)", copy.model);
-            copy.is_builtin = false;
-            state.draft = copy;
-            state.editor_open = true;
-        }
-        if let Some(status) = &state.last_status {
-            ui.separator();
-            ui.label(RichText::new(status).small().color(DARK.accent));
-        }
-    });
+fn show_selected_fixture_inspector(
+    ui: &mut egui::Ui,
+    state: &FixtureLibraryState,
+    selected_def: Option<&FixtureDefinition>,
+    used_count: usize,
+) {
+    let Some(def) = selected_def else {
+        ui.label(RichText::new("Select a fixture definition.").color(DARK.text_muted));
+        return;
+    };
 
+    let source_label = state
+        .sources_by_key
+        .get(&def.key())
+        .map_or("Built-in", FixtureSource::label);
+    ui.heading(format!("{} — {}", def.manufacturer, def.model));
+    ui.label(
+        RichText::new(format!(
+            "Type: {:?}  |  Source: {}  |  Used: {}  |  Beam: {:.1}° (ratio {:.2})",
+            def.fixture_type,
+            source_label,
+            used_count,
+            def.default_beam_angle,
+            def.default_beam_ratio
+        ))
+        .small()
+        .color(DARK.text_secondary),
+    );
+    if !def.notes.trim().is_empty() {
+        ui.label(RichText::new(&def.notes).small().color(DARK.text_muted));
+    }
     ui.separator();
 
-    let matches: Vec<(String, String, String, usize)> = state
-        .library
-        .search(&state.search)
-        .into_iter()
-        .map(|d| {
-            (
-                d.key(),
-                d.manufacturer.clone(),
-                d.model.clone(),
-                d.dmx_modes.len(),
-            )
-        })
-        .collect();
-
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(240.0);
-            egui::ScrollArea::vertical()
-                .id_salt("fixture_lib_list")
-                .max_height(460.0)
-                .show(ui, |ui| {
-                    for (key, mfr, model, mode_count) in &matches {
-                        let selected = state.selected_key.as_deref() == Some(key.as_str());
-                        let text = format!("{mfr} / {model} ({mode_count}m)");
-                        if ui.selectable_label(selected, text).clicked() {
-                            state.selected_key = Some(key.clone());
-                        }
-                    }
-                });
-        });
-
-        ui.separator();
-
-        ui.vertical(|ui| {
-            let selected_def = state
-                .selected_key
-                .as_deref()
-                .and_then(|k| k.split_once('/'))
-                .and_then(|(mfr, model)| state.library.get(mfr, model));
-            let Some(def) = selected_def else {
-                ui.label(RichText::new("Select a fixture definition.").color(DARK.text_muted));
-                return;
-            };
-
-            ui.heading(format!("{} — {}", def.manufacturer, def.model));
-            ui.label(
-                RichText::new(format!(
-                    "Type: {:?}  |  Beam: {:.1}°  |  Built-in: {}",
-                    def.fixture_type, def.default_beam_angle, def.is_builtin
-                ))
-                .small()
-                .color(DARK.text_secondary),
-            );
-            ui.separator();
-
+    egui::ScrollArea::vertical()
+        .id_salt("fixture_lib_inspector")
+        .max_height(400.0)
+        .show(ui, |ui| {
             for mode in &def.dmx_modes {
                 egui::Frame::new()
                     .fill(DARK.bg_card)
@@ -227,11 +625,13 @@ pub fn show_fixture_library(ui: &mut egui::Ui, state: &mut FixtureLibraryState) 
                         for ch in &mode.channels {
                             ui.label(
                                 RichText::new(format!(
-                                    "  +{:<2}  {:?}  ({})  {:?}",
+                                    "  +{:<2}  {:?}  ({})  {:?}  def={} hi={}",
                                     ch.offset + 1,
                                     ch.channel_type,
                                     ch.label,
-                                    ch.resolution
+                                    ch.resolution,
+                                    norm_to_u8(ch.default_value),
+                                    norm_to_u8(ch.highlight_value),
                                 ))
                                 .monospace()
                                 .small(),
@@ -249,10 +649,28 @@ pub fn show_fixture_library(ui: &mut egui::Ui, state: &mut FixtureLibraryState) 
                     );
                 }
             }
-        });
-    });
 
-    ui.separator();
+            if let Some(profile) = &def.color_profile {
+                ui.separator();
+                ui.strong(format!(
+                    "Color Profile ({} emitters)",
+                    profile.emitters.len()
+                ));
+                for em in &profile.emitters {
+                    ui.label(
+                        RichText::new(format!(
+                            "• {:?}: xy=({:.3}, {:.3}) Y={:.3} lm={:.3}",
+                            em.channel_type, em.xy.x, em.xy.y, em.xy.big_y, em.relative_lumen
+                        ))
+                        .monospace()
+                        .small(),
+                    );
+                }
+            }
+        });
+}
+
+fn show_gdtf_share_panel(ui: &mut egui::Ui, state: &mut FixtureLibraryState) {
     egui::CollapsingHeader::new("GDTF Share Online")
         .default_open(false)
         .show(ui, |ui| {
@@ -338,11 +756,6 @@ pub fn show_fixture_library(ui: &mut egui::Ui, state: &mut FixtureLibraryState) 
                 }
             }
         });
-
-    if state.editor_open {
-        ui.separator();
-        show_custom_fixture_editor(ui, state);
-    }
 }
 
 fn default_custom_draft() -> FixtureDefinition {
@@ -365,30 +778,22 @@ fn default_custom_draft() -> FixtureDefinition {
         is_builtin: false,
         default_beam_angle: 25.0,
         default_beam_ratio: 0.7,
+        color_profile: None,
     }
 }
 
-impl FixtureLibraryState {
-    /// Register `self.draft` into `self.library` and select it.
-    pub fn save_draft_to_library(&mut self) -> String {
-        let mut def = self.draft.clone();
-        if def.manufacturer.trim().is_empty() {
-            def.manufacturer = "Custom".into();
-        }
-        if def.model.trim().is_empty() {
-            def.model = "Unnamed".into();
-        }
-        let key = def.key();
-        self.library.register(def);
-        self.selected_key = Some(key.clone());
-        let msg = format!("Saved {key}");
-        self.last_status = Some(msg.clone());
-        self.editor_open = false;
-        msg
-    }
+fn norm_to_u8(val: f32) -> u8 {
+    (val.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 fn show_custom_fixture_editor(ui: &mut egui::Ui, state: &mut FixtureLibraryState) {
+    if state.draft.dmx_modes.is_empty() {
+        state.draft.dmx_modes = default_custom_draft().dmx_modes;
+    }
+    if state.editor_mode_idx >= state.draft.dmx_modes.len() {
+        state.editor_mode_idx = 0;
+    }
+
     egui::Frame::new()
         .fill(DARK.bg_card)
         .stroke(Stroke::new(1.0, DARK.accent))
@@ -440,50 +845,149 @@ fn show_custom_fixture_editor(ui: &mut egui::Ui, state: &mut FixtureLibraryState
                 ui.label("Beam °:");
                 ui.add(
                     egui::DragValue::new(&mut state.draft.default_beam_angle)
-                        .range(1.0..=170.0)
+                        .range(0.0..=170.0)
                         .speed(0.5),
                 );
+                ui.label("Ratio:");
+                ui.add(
+                    egui::DragValue::new(&mut state.draft.default_beam_ratio)
+                        .range(0.05..=1.0)
+                        .speed(0.02),
+                );
+                ui.label("Notes:");
+                ui.add(egui::TextEdit::singleline(&mut state.draft.notes).desired_width(160.0));
             });
 
-            if let Some(mode) = state.draft.dmx_modes.first_mut() {
-                ui.horizontal(|ui| {
-                    ui.label("Mode:");
-                    ui.add(egui::TextEdit::singleline(&mut mode.name).desired_width(120.0));
-                    if ui.small_button("+ Ch").clicked() {
-                        let next_off = mode.footprint();
-                        mode.channels.push(ChannelDefinition::simple(
-                            ChannelType::Generic,
-                            next_off,
-                            format!("Ch {}", next_off + 1),
-                            0,
-                            255,
-                        ));
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.selectable_value(
+                    &mut state.editor_tab,
+                    EditorTab::ModesChannels,
+                    "Modes & Channels",
+                );
+                ui.selectable_value(
+                    &mut state.editor_tab,
+                    EditorTab::RangesWheels,
+                    "Ranges / Wheels",
+                );
+                ui.selectable_value(
+                    &mut state.editor_tab,
+                    EditorTab::ColorProfile,
+                    "Color Profile",
+                );
+            });
+            ui.separator();
+
+            match state.editor_tab {
+                EditorTab::ModesChannels => show_editor_modes_tab(ui, state),
+                EditorTab::RangesWheels => show_editor_ranges_tab(ui, state),
+                EditorTab::ColorProfile => show_editor_color_tab(ui, state),
+            }
+        });
+}
+
+fn show_editor_modes_tab(ui: &mut egui::Ui, state: &mut FixtureLibraryState) {
+    let mode_count = state.draft.dmx_modes.len();
+    let mode_idx = state.editor_mode_idx.min(mode_count - 1);
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Active Mode:");
+        let active_name = state.draft.dmx_modes[mode_idx].name.clone();
+        egui::ComboBox::from_id_salt("editor_active_mode")
+            .selected_text(format!(
+                "{active_name} ({} ch)",
+                state.draft.dmx_modes[mode_idx].footprint()
+            ))
+            .show_ui(ui, |ui| {
+                for (i, m) in state.draft.dmx_modes.iter().enumerate() {
+                    ui.selectable_value(
+                        &mut state.editor_mode_idx,
+                        i,
+                        format!("{} ({} ch)", m.name, m.footprint()),
+                    );
+                }
+            });
+        if ui.small_button("+ Mode").clicked() {
+            let idx = state.draft.dmx_modes.len() + 1;
+            state.draft.dmx_modes.push(DmxModeDefinition {
+                name: format!("Mode {idx}"),
+                description: String::new(),
+                channels: vec![ChannelDefinition::simple(
+                    ChannelType::Intensity,
+                    0,
+                    "Dimmer",
+                    0,
+                    255,
+                )],
+            });
+            state.editor_mode_idx = state.draft.dmx_modes.len() - 1;
+        }
+        if ui.small_button("Duplicate Mode").clicked() {
+            let mut copy = state.draft.dmx_modes[mode_idx].clone();
+            copy.name = format!("{} (Copy)", copy.name);
+            state.draft.dmx_modes.push(copy);
+            state.editor_mode_idx = state.draft.dmx_modes.len() - 1;
+        }
+        if ui
+            .add_enabled(mode_count > 1, egui::Button::new("Delete Mode").small())
+            .clicked()
+        {
+            state.draft.dmx_modes.remove(mode_idx);
+            state.editor_mode_idx = state.editor_mode_idx.min(state.draft.dmx_modes.len() - 1);
+        }
+    });
+
+    let mode_idx = state.editor_mode_idx.min(state.draft.dmx_modes.len() - 1);
+    let mode = &mut state.draft.dmx_modes[mode_idx];
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Mode Name:");
+        ui.add(egui::TextEdit::singleline(&mut mode.name).desired_width(130.0));
+        ui.label("Description:");
+        ui.add(egui::TextEdit::singleline(&mut mode.description).desired_width(200.0));
+        ui.label(RichText::new(format!("Footprint: {} ch", mode.footprint())).small());
+        if ui.small_button("+ Channel").clicked() {
+            let next_off = mode.footprint();
+            mode.channels.push(ChannelDefinition::simple(
+                ChannelType::Generic,
+                next_off,
+                format!("Ch {}", next_off + 1),
+                0,
+                255,
+            ));
+        }
+    });
+
+    let mut remove_idx = None;
+    egui::ScrollArea::vertical()
+        .id_salt("editor_channels_scroll")
+        .max_height(220.0)
+        .show(ui, |ui| {
+            egui::Grid::new("editor_channels_grid")
+                .striped(true)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    for hdr in [
+                        "#",
+                        "Offset",
+                        "Label",
+                        "Type",
+                        "Res",
+                        "Default",
+                        "Highlight",
+                        "",
+                    ] {
+                        ui.label(RichText::new(hdr).small().strong());
                     }
-                });
-                let mut remove_idx = None;
-                for (i, ch) in mode.channels.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
+                    ui.end_row();
+
+                    for (i, ch) in mode.channels.iter_mut().enumerate() {
                         ui.label(RichText::new(format!("#{}", i + 1)).monospace().small());
-                        ui.add(egui::TextEdit::singleline(&mut ch.label).desired_width(90.0));
-                        ui.label("Off:");
                         ui.add(egui::DragValue::new(&mut ch.offset).range(0..=511));
-                        egui::ComboBox::from_id_salt(("custom_ch_type", i))
+                        ui.add(egui::TextEdit::singleline(&mut ch.label).desired_width(95.0));
+                        egui::ComboBox::from_id_salt(("custom_ch_type", mode_idx, i))
                             .selected_text(format!("{:?}", ch.channel_type))
                             .show_ui(ui, |ui| {
-                                for ct in [
-                                    ChannelType::Intensity,
-                                    ChannelType::Pan,
-                                    ChannelType::Tilt,
-                                    ChannelType::Red,
-                                    ChannelType::Green,
-                                    ChannelType::Blue,
-                                    ChannelType::White,
-                                    ChannelType::Amber,
-                                    ChannelType::Zoom,
-                                    ChannelType::Focus,
-                                    ChannelType::Strobe,
-                                    ChannelType::Generic,
-                                ] {
+                                for ct in ALL_CHANNEL_TYPES {
                                     ui.selectable_value(
                                         &mut ch.channel_type,
                                         ct,
@@ -491,7 +995,7 @@ fn show_custom_fixture_editor(ui: &mut egui::Ui, state: &mut FixtureLibraryState
                                     );
                                 }
                             });
-                        egui::ComboBox::from_id_salt(("custom_ch_res", i))
+                        egui::ComboBox::from_id_salt(("custom_ch_res", mode_idx, i))
                             .selected_text(format!("{:?}", ch.resolution))
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(&mut ch.resolution, Resolution::Bits8, "8-bit");
@@ -506,27 +1010,234 @@ fn show_custom_fixture_editor(ui: &mut egui::Ui, state: &mut FixtureLibraryState
                                     "24-bit",
                                 );
                             });
+                        let mut def_u8 = norm_to_u8(ch.default_value);
+                        if ui
+                            .add(egui::DragValue::new(&mut def_u8).range(0..=255))
+                            .changed()
+                        {
+                            ch.default_value = f32::from(def_u8) / 255.0;
+                        }
+                        let mut hi_u8 = norm_to_u8(ch.highlight_value);
+                        if ui
+                            .add(egui::DragValue::new(&mut hi_u8).range(0..=255))
+                            .changed()
+                        {
+                            ch.highlight_value = f32::from(hi_u8) / 255.0;
+                        }
                         if ui.small_button("×").clicked() {
                             remove_idx = Some(i);
                         }
+                        ui.end_row();
+                    }
+                });
+        });
+
+    if let Some(idx) = remove_idx
+        && mode.channels.len() > 1
+    {
+        mode.channels.remove(idx);
+    }
+}
+
+fn show_editor_ranges_tab(ui: &mut egui::Ui, state: &mut FixtureLibraryState) {
+    let mode_idx = state.editor_mode_idx.min(state.draft.dmx_modes.len() - 1);
+    let ch_count = state.draft.dmx_modes[mode_idx].channels.len();
+
+    if ch_count == 0 {
+        ui.label(RichText::new("No channels in active mode.").color(DARK.text_muted));
+    } else {
+        if state.editor_channel_idx >= ch_count {
+            state.editor_channel_idx = 0;
+        }
+        let mode = &mut state.draft.dmx_modes[mode_idx];
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Channel:");
+            let cur_ch = &mode.channels[state.editor_channel_idx];
+            egui::ComboBox::from_id_salt("editor_range_channel")
+                .selected_text(format!(
+                    "+{} {} ({:?})",
+                    cur_ch.offset + 1,
+                    cur_ch.label,
+                    cur_ch.channel_type
+                ))
+                .show_ui(ui, |ui| {
+                    for (i, ch) in mode.channels.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut state.editor_channel_idx,
+                            i,
+                            format!("+{} {} ({:?})", ch.offset + 1, ch.label, ch.channel_type),
+                        );
+                    }
+                });
+            if ui.small_button("+ Add Range").clicked() {
+                mode.channels[state.editor_channel_idx]
+                    .ranges
+                    .push(ChannelRange {
+                        dmx_from: 0,
+                        dmx_to: 255,
+                        name: "Range".into(),
+                        physical_from: None,
+                        physical_to: None,
                     });
-                }
-                if let Some(idx) = remove_idx
-                    && mode.channels.len() > 1
-                {
-                    mode.channels.remove(idx);
-                }
             }
         });
+
+        let ch = &mut mode.channels[state.editor_channel_idx];
+        let mut remove_idx = None;
+        egui::Grid::new("editor_ranges_grid")
+            .striped(true)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                for hdr in ["DMX From", "DMX To", "Name", "Phys From", "Phys To", ""] {
+                    ui.label(RichText::new(hdr).small().strong());
+                }
+                ui.end_row();
+
+                for (i, r) in ch.ranges.iter_mut().enumerate() {
+                    ui.add(egui::DragValue::new(&mut r.dmx_from).range(0..=255));
+                    ui.add(egui::DragValue::new(&mut r.dmx_to).range(0..=255));
+                    ui.add(egui::TextEdit::singleline(&mut r.name).desired_width(130.0));
+
+                    let mut has_pf = r.physical_from.is_some();
+                    ui.horizontal(|ui| {
+                        if ui.checkbox(&mut has_pf, "").changed() {
+                            r.physical_from = has_pf.then_some(0.0);
+                        }
+                        if let Some(pf) = &mut r.physical_from {
+                            ui.add(egui::DragValue::new(pf).speed(0.1));
+                        }
+                    });
+
+                    let mut has_pt = r.physical_to.is_some();
+                    ui.horizontal(|ui| {
+                        if ui.checkbox(&mut has_pt, "").changed() {
+                            r.physical_to = has_pt.then_some(1.0);
+                        }
+                        if let Some(pt) = &mut r.physical_to {
+                            ui.add(egui::DragValue::new(pt).speed(0.1));
+                        }
+                    });
+
+                    if ui.small_button("×").clicked() {
+                        remove_idx = Some(i);
+                    }
+                    ui.end_row();
+                }
+            });
+        if let Some(idx) = remove_idx {
+            ch.ranges.remove(idx);
+        }
+    }
+
+    if let Some(wheels) = state.wheels_by_key.get(&state.draft.key()) {
+        ui.separator();
+        ui.strong(format!("GDTF Wheels ({})", wheels.len()));
+        for w in wheels {
+            ui.label(RichText::new(format!("• {} ({} slots)", w.name, w.slots.len())).small());
+        }
+    }
+}
+
+fn show_editor_color_tab(ui: &mut egui::Ui, state: &mut FixtureLibraryState) {
+    if state.draft.color_profile.is_none() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("No custom color profile defined.").color(DARK.text_muted));
+            if ui.small_button("+ Default RGBW Profile").clicked() {
+                state.draft.color_profile = Some(FixtureColorProfile::default_rgbw());
+            }
+            if ui.small_button("+ Empty Profile").clicked() {
+                state.draft.color_profile = Some(FixtureColorProfile::default());
+            }
+        });
+        return;
+    }
+
+    let mut clear_profile = false;
+    if let Some(profile) = &mut state.draft.color_profile {
+        ui.horizontal(|ui| {
+            if ui.small_button("+ Emitter").clicked() {
+                profile.emitters.push(EmitterProfile {
+                    channel_type: ChannelType::Red,
+                    xy: CieXyY {
+                        x: 0.64,
+                        y: 0.33,
+                        big_y: 0.2126,
+                    },
+                    relative_lumen: 1.0,
+                });
+            }
+            if ui.small_button("Clear Profile").clicked() {
+                clear_profile = true;
+            }
+        });
+
+        let mut remove_idx = None;
+        egui::Grid::new("editor_color_profile_grid")
+            .striped(true)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                for hdr in ["Emitter", "CIE x", "CIE y", "CIE Y", "Rel. Lumen", ""] {
+                    ui.label(RichText::new(hdr).small().strong());
+                }
+                ui.end_row();
+
+                for (i, em) in profile.emitters.iter_mut().enumerate() {
+                    egui::ComboBox::from_id_salt(("editor_emitter_ct", i))
+                        .selected_text(format!("{:?}", em.channel_type))
+                        .show_ui(ui, |ui| {
+                            for ct in COLOR_EMITTER_TYPES {
+                                ui.selectable_value(&mut em.channel_type, ct, format!("{ct:?}"));
+                            }
+                        });
+                    ui.add(
+                        egui::DragValue::new(&mut em.xy.x)
+                            .range(0.0..=1.0)
+                            .speed(0.005),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut em.xy.y)
+                            .range(0.0..=1.0)
+                            .speed(0.005),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut em.xy.big_y)
+                            .range(0.0..=1.0)
+                            .speed(0.005),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut em.relative_lumen)
+                            .range(0.0..=10.0)
+                            .speed(0.05),
+                    );
+                    if ui.small_button("×").clicked() {
+                        remove_idx = Some(i);
+                    }
+                    ui.end_row();
+                }
+            });
+        if let Some(idx) = remove_idx {
+            profile.emitters.remove(idx);
+        }
+    }
+    if clear_profile {
+        state.draft.color_profile = None;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn temp_fixtures_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("olc_fixlib_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp fixtures dir");
+        dir
+    }
+
     #[test]
     fn imports_gdtf_fixture_into_shared_library() {
-        let mut state = FixtureLibraryState::default();
+        let mut state = FixtureLibraryState::with_fixtures_dir(None);
         let initial_len = state.library.len();
         let bytes = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -540,7 +1251,7 @@ mod tests {
 
     #[test]
     fn creates_and_saves_custom_fixture_definition() {
-        let mut state = FixtureLibraryState::default();
+        let mut state = FixtureLibraryState::with_fixtures_dir(None);
         let initial_len = state.library.len();
         state.draft.manufacturer = "Acme".into();
         state.draft.model = "Custom Wash".into();
@@ -548,5 +1259,82 @@ mod tests {
         assert!(msg.contains("Acme/Custom Wash"));
         assert_eq!(state.library.len(), initial_len + 1);
         assert!(state.library.get("Acme", "Custom Wash").is_some());
+    }
+
+    #[test]
+    fn loads_persists_and_deletes_user_and_gdtf_fixtures_on_disk() {
+        let dir = temp_fixtures_dir("persist_delete");
+        let gdtf_bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test/data/sample_moving_head_gobos.gdtf"
+        ))
+        .expect("read sample gdtf");
+
+        let mut state = FixtureLibraryState::with_fixtures_dir(Some(dir.clone()));
+        import_gdtf_bytes_into_library(&mut state, &gdtf_bytes).expect("import gdtf");
+
+        state.draft = default_custom_draft();
+        state.draft.manufacturer = "Acme".into();
+        state.draft.model = "MultiMode Spot".into();
+        state.draft.dmx_modes.push(DmxModeDefinition {
+            name: "Extended".into(),
+            description: "With range".into(),
+            channels: vec![ChannelDefinition {
+                channel_type: ChannelType::Strobe,
+                offset: 0,
+                label: "Shutter".into(),
+                resolution: Resolution::Bits8,
+                default_value: 0.0,
+                highlight_value: 1.0,
+                ranges: vec![ChannelRange {
+                    dmx_from: 0,
+                    dmx_to: 10,
+                    name: "Open".into(),
+                    physical_from: Some(0.0),
+                    physical_to: Some(0.0),
+                }],
+            }],
+        });
+        state.draft.color_profile = Some(FixtureColorProfile::default_rgbw());
+        state.save_draft_to_library();
+
+        // Reload from the same directory to verify auto-loading of both .gdtf and .json.
+        let mut reloaded = FixtureLibraryState::with_fixtures_dir(Some(dir.clone()));
+        let custom = reloaded
+            .library
+            .get("Acme", "MultiMode Spot")
+            .expect("reloaded custom fixture");
+        assert_eq!(custom.dmx_modes.len(), 2);
+        assert_eq!(custom.dmx_modes[1].channels[0].ranges.len(), 1);
+        assert!(custom.color_profile.is_some());
+        assert_eq!(
+            reloaded
+                .sources_by_key
+                .get("Acme/MultiMode Spot")
+                .map(FixtureSource::label),
+            Some("User")
+        );
+
+        // Built-in cannot be deleted.
+        reloaded.selected_key = Some("Generic/Dimmer".into());
+        assert!(reloaded.delete_selected(0).is_err());
+
+        // Patched user fixture cannot be deleted while used > 0.
+        reloaded.selected_key = Some("Acme/MultiMode Spot".into());
+        assert!(reloaded.delete_selected(2).is_err());
+
+        // Deleting when unused removes from memory and disk.
+        let json_path = reloaded
+            .sources_by_key
+            .get("Acme/MultiMode Spot")
+            .and_then(FixtureSource::disk_path)
+            .expect("json path")
+            .to_path_buf();
+        assert!(json_path.exists());
+        reloaded.delete_selected(0).expect("delete unused");
+        assert!(!json_path.exists());
+        assert!(reloaded.library.get("Acme", "MultiMode Spot").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

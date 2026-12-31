@@ -1247,7 +1247,7 @@ fn render_pane_body(
             &mut views.patch_form,
             &views.fixture_library.library,
         ),
-        PaneKind::FixtureLibrary => show_fixture_library(ui, &mut views.fixture_library),
+        PaneKind::FixtureLibrary => show_fixture_library(ui, &mut views.fixture_library, core),
         PaneKind::Palettes => show_palettes(ui, core, &mut views.palettes),
         PaneKind::Groups => show_groups(ui, core, &mut views.groups),
         PaneKind::DeviceInspector => show_device_inspector(ui, core),

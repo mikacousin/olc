@@ -433,6 +433,7 @@ pub fn parse_gdtf_full_xml(xml: &str) -> Result<GdtfParsed, FileError> {
             is_builtin: false,
             default_beam_angle: beam_angle.unwrap_or(25.0),
             default_beam_ratio: 0.7,
+            color_profile: None,
         },
         wheels,
         media_files: BTreeMap::new(),
