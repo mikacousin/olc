@@ -19,7 +19,10 @@ pub use effect::{
     ActiveEffectInstance, DistributeDirection, EffectDefinition, EffectEnvelopeMode, EffectLayer,
     EffectManager, EffectMode, EffectStep, WaveformType, evaluate_waveform,
 };
-pub use fader::{Fader, FaderBank, FaderFlags, FaderType};
+pub use fader::{
+    EffectFaderMode, Fader, FaderBank, FaderFlags, FaderType, fader_level_to_centered_scale,
+    fader_level_to_rate_scale,
+};
 pub use group::{Group, GroupManager};
 pub use independent::{Independent, IndependentManager, IndependentType};
 pub use lightshow::Lightshow;

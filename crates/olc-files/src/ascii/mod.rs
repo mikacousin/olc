@@ -616,6 +616,7 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                             text: format!("Sub {slot}"),
                             level: 0.0,
                             flags: FaderFlags::default(),
+                            ..Default::default()
                         },
                         false,
                         Some(Palette::new(
@@ -643,6 +644,7 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                             text: format!("Fader {fader_num}"),
                             level: 0.0,
                             flags: FaderFlags::default(),
+                            ..Default::default()
                         },
                     ));
                 }
@@ -680,6 +682,7 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                             text: format!("Fader {slot}"),
                             level: 0.0,
                             flags: FaderFlags::default(),
+                            ..Default::default()
                         },
                     ));
                 }

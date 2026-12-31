@@ -29,8 +29,26 @@ pub struct FaderFlags {
     pub locked: bool,
 }
 
+/// Control mode for a [`FaderType::Effect`] fader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectFaderMode {
+    #[default]
+    Size,
+    Rate,
+    Both,
+}
+
+fn default_max_scale() -> f32 {
+    4.0
+}
+
+fn default_one() -> f32 {
+    1.0
+}
+
 /// Single assignable fader slot.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Fader {
     pub index: u16,
     pub fader_type: FaderType,
@@ -38,6 +56,57 @@ pub struct Fader {
     pub text: String,
     pub level: f32,
     pub flags: FaderFlags,
+    #[serde(default)]
+    pub effect_mode: EffectFaderMode,
+    #[serde(default)]
+    pub modifier_only: bool,
+    #[serde(default)]
+    pub effect_channels: Vec<u32>,
+    #[serde(default)]
+    pub min_scale: f32,
+    #[serde(default = "default_max_scale")]
+    pub max_scale: f32,
+    #[serde(default = "default_one")]
+    pub base_size_scale: f32,
+    #[serde(default = "default_one")]
+    pub base_rate_scale: f32,
+}
+
+impl Default for Fader {
+    fn default() -> Self {
+        Self {
+            index: 0,
+            fader_type: FaderType::None,
+            target_id: None,
+            text: String::new(),
+            level: 0.0,
+            flags: FaderFlags::default(),
+            effect_mode: EffectFaderMode::Size,
+            modifier_only: false,
+            effect_channels: Vec::new(),
+            min_scale: 0.0,
+            max_scale: 4.0,
+            base_size_scale: 1.0,
+            base_rate_scale: 1.0,
+        }
+    }
+}
+
+/// Map a centered modifier fader level (`0.5 == 1.0x`) onto `[min_scale, max_scale]`.
+pub fn fader_level_to_centered_scale(level: f32, min_scale: f32, max_scale: f32) -> f32 {
+    let lvl = level.clamp(0.0, 1.0);
+    let min_s = min_scale.max(0.0);
+    let max_s = max_scale.max(1.0);
+    if lvl <= 0.5 {
+        min_s + (1.0 - min_s) * (lvl / 0.5)
+    } else {
+        1.0 + (max_s - 1.0) * ((lvl - 0.5) / 0.5)
+    }
+}
+
+/// Map a `[0.0, 1.0]` fader level to an effect rate multiplier (`0.5 == 1.0x`, `1.0 == 4.0x`).
+pub fn fader_level_to_rate_scale(level: f32) -> f32 {
+    fader_level_to_centered_scale(level, 0.0, 4.0)
 }
 
 /// Multi-page fader bank supporting pinned (`fixed`) faders across all pages.
@@ -129,6 +198,71 @@ impl FaderBank {
         self.active_page = self.next_page(step);
         self.active_page
     }
+
+    /// Compose `(rate_scale, size_scale)` from all linked effect faders sharing
+    /// `(effect_id, channels)` across fixed faders and all pages.
+    pub fn resolve_linked_effect_scales(&self, effect_id: u32, channels: &[u32]) -> (f32, f32) {
+        let mut linked: Vec<&Fader> = Vec::new();
+        for f in self.fixed_faders.values() {
+            if f.fader_type == FaderType::Effect
+                && f.target_id == Some(effect_id)
+                && f.effect_channels == channels
+            {
+                linked.push(f);
+            }
+        }
+        for page_map in self.pages.values() {
+            for (&slot, f) in page_map {
+                if self.fixed_faders.contains_key(&slot) {
+                    continue;
+                }
+                if f.fader_type == FaderType::Effect
+                    && f.target_id == Some(effect_id)
+                    && f.effect_channels == channels
+                {
+                    linked.push(f);
+                }
+            }
+        }
+
+        let (mut rate_scale, mut size_scale) =
+            if let Some(master) = linked.iter().copied().find(|f| !f.modifier_only) {
+                let s = if master.effect_mode == EffectFaderMode::Rate {
+                    1.0
+                } else {
+                    master.level.clamp(0.0, 1.0)
+                } * master.base_size_scale.max(0.0);
+                let r = if matches!(
+                    master.effect_mode,
+                    EffectFaderMode::Rate | EffectFaderMode::Both
+                ) {
+                    fader_level_to_rate_scale(master.level)
+                } else {
+                    1.0
+                } * master.base_rate_scale.max(0.0);
+                (r, s)
+            } else {
+                (1.0, 1.0)
+            };
+
+        for mod_fader in linked.into_iter().filter(|f| f.modifier_only) {
+            let factor = fader_level_to_centered_scale(
+                mod_fader.level,
+                mod_fader.min_scale,
+                mod_fader.max_scale,
+            );
+            match mod_fader.effect_mode {
+                EffectFaderMode::Rate => rate_scale *= factor,
+                EffectFaderMode::Size => size_scale *= factor,
+                EffectFaderMode::Both => {
+                    rate_scale *= factor;
+                    size_scale *= factor;
+                }
+            }
+        }
+
+        (rate_scale, size_scale)
+    }
 }
 
 #[cfg(test)]
@@ -147,6 +281,7 @@ mod tests {
                 text: "Seq 1".into(),
                 level: 0.5,
                 flags: FaderFlags::default(),
+                ..Default::default()
             },
         );
         assert_eq!(
@@ -163,6 +298,7 @@ mod tests {
                 text: "Master".into(),
                 level: 1.0,
                 flags: FaderFlags::default(),
+                ..Default::default()
             },
         );
         assert_eq!(
@@ -196,6 +332,7 @@ mod tests {
                 text: "Seq 1".into(),
                 level: 1.0,
                 flags: FaderFlags::default(),
+                ..Default::default()
             },
         );
         bank.set_fader(
@@ -207,6 +344,7 @@ mod tests {
                 text: "Preset 2".into(),
                 level: 0.0,
                 flags: FaderFlags::default(),
+                ..Default::default()
             },
         );
 
@@ -215,5 +353,49 @@ mod tests {
         bank.skip_empty_pages = true;
         assert_eq!(bank.step_page(1), 4);
         assert_eq!(bank.step_page(-1), 1);
+    }
+
+    #[test]
+    fn resolves_linked_effect_faders_for_size_and_modifier_rate() {
+        let mut bank = FaderBank::default();
+        bank.set_fader(
+            1,
+            Fader {
+                index: 0,
+                fader_type: FaderType::Effect,
+                target_id: Some(3),
+                text: "FX 3 Size".into(),
+                level: 0.8,
+                effect_mode: EffectFaderMode::Size,
+                modifier_only: false,
+                effect_channels: vec![1, 2],
+                ..Default::default()
+            },
+        );
+        bank.set_fader(
+            1,
+            Fader {
+                index: 1,
+                fader_type: FaderType::Effect,
+                target_id: Some(3),
+                text: "FX 3 Rate".into(),
+                level: 0.5,
+                effect_mode: EffectFaderMode::Rate,
+                modifier_only: true,
+                effect_channels: vec![1, 2],
+                ..Default::default()
+            },
+        );
+
+        let (rate_50, size_50) = bank.resolve_linked_effect_scales(3, &[1, 2]);
+        assert!((rate_50 - 1.0).abs() < 1e-5);
+        assert!((size_50 - 0.8).abs() < 1e-5);
+
+        if let Some(mod_f) = bank.pages.get_mut(&1).and_then(|p| p.get_mut(&1)) {
+            mod_f.level = 1.0;
+        }
+        let (rate_100, size_100) = bank.resolve_linked_effect_scales(3, &[1, 2]);
+        assert!((rate_100 - 4.0).abs() < 1e-5);
+        assert!((size_100 - 0.8).abs() < 1e-5);
     }
 }

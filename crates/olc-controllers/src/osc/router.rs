@@ -290,6 +290,7 @@ pub(crate) fn set_page_fader_level(app: &mut CoreApp, page: u16, slot: u16, leve
                 text: format!("Fader {}", slot + 1),
                 level: clamped,
                 flags: FaderFlags::default(),
+                ..Default::default()
             },
         );
     }
@@ -365,6 +366,7 @@ pub(crate) fn set_effective_fader_level(app: &mut CoreApp, slot: u16, level: f32
                 text: format!("Fader {}", slot + 1),
                 level: clamped,
                 flags: FaderFlags::default(),
+                ..Default::default()
             },
         );
     }

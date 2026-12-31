@@ -142,6 +142,7 @@ mod tests {
                 text: "Front".into(),
                 level: 1.0,
                 flags: FaderFlags::default(),
+                ..Default::default()
             },
         );
         let msgs = MackieLcd::encode_fader_bank(&bank);

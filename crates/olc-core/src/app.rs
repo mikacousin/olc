@@ -223,6 +223,46 @@ impl CoreApp {
         self.effects.stop_all();
     }
 
+    /// Synchronize an effect fader at `(page, slot)` (and its linked modifiers) with [`EffectsEngine`].
+    pub fn sync_effect_fader(&mut self, page: u16, slot: u16) {
+        let Some(fader) = self.show.faders.get_effective(page, slot).cloned() else {
+            return;
+        };
+        if fader.fader_type != olc_show::FaderType::Effect {
+            return;
+        }
+        let Some(eid) = fader.target_id else {
+            return;
+        };
+
+        let (rate_scale, size_scale) = self
+            .show
+            .faders
+            .resolve_linked_effect_scales(eid, &fader.effect_channels);
+
+        if !fader.modifier_only {
+            if fader.level > 0.0 {
+                if !self.effects.is_running(eid) {
+                    let channels = if !fader.effect_channels.is_empty() {
+                        fader.effect_channels.clone()
+                    } else if !self.selection.is_empty() {
+                        self.selection.as_slice().to_vec()
+                    } else {
+                        self.available_channels()
+                    };
+                    self.start_effect(eid, channels);
+                }
+                self.effects
+                    .set_instance_scales(eid, rate_scale, size_scale);
+            } else {
+                self.stop_effect(eid);
+            }
+        } else if self.effects.is_running(eid) {
+            self.effects
+                .set_instance_scales(eid, rate_scale, size_scale);
+        }
+    }
+
     /// Trigger `GO` on `sequence_id` (or `self.active_sequence` when `None`).
     pub fn go(&mut self, sequence_id: Option<u32>) -> Option<f64> {
         let id = sequence_id.unwrap_or(self.active_sequence);
@@ -505,5 +545,82 @@ mod tests {
         app.set_blackout(true);
         let out = app.arbitrate();
         assert!((out.channels[&10] - 0.4).abs() < 1e-5);
+    }
+
+    #[test]
+    fn linked_effect_faders_start_and_modulate_running_effect() {
+        use olc_show::{
+            DistributeDirection, EffectDefinition, EffectEnvelopeMode, EffectFaderMode, Fader,
+            FaderType,
+        };
+
+        let mut app = CoreApp::default();
+        app.show.effects.insert(EffectDefinition {
+            number: 1,
+            label: "Pulse".into(),
+            layers: Vec::new(),
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 2.0,
+            bpm: None,
+            direction: DistributeDirection::Forward,
+            groups: 0,
+            blocks: 0,
+            wings: 0,
+            envelope_mode: EffectEnvelopeMode::default(),
+        });
+        app.show.faders.set_fader(
+            1,
+            Fader {
+                index: 0,
+                fader_type: FaderType::Effect,
+                target_id: Some(1),
+                text: "FX 1 Size".into(),
+                level: 0.8,
+                effect_mode: EffectFaderMode::Size,
+                modifier_only: false,
+                effect_channels: vec![1, 2],
+                ..Default::default()
+            },
+        );
+        app.show.faders.set_fader(
+            1,
+            Fader {
+                index: 1,
+                fader_type: FaderType::Effect,
+                target_id: Some(1),
+                text: "FX 1 Rate".into(),
+                level: 1.0,
+                effect_mode: EffectFaderMode::Rate,
+                modifier_only: true,
+                effect_channels: vec![1, 2],
+                ..Default::default()
+            },
+        );
+
+        // Moving modifier alone does not start the effect
+        app.sync_effect_fader(1, 1);
+        assert!(!app.effects.is_running(1));
+
+        // Moving primary starts effect with composed (rate_scale = 4.0, size_scale = 0.8)
+        app.sync_effect_fader(1, 0);
+        assert!(app.effects.is_running(1));
+        let inst = &app.effects.active_instances()[0].instance;
+        assert!((inst.rate_scale - 4.0).abs() < 1e-5);
+        assert!((inst.size_scale - 0.8).abs() < 1e-5);
+
+        // Dropping primary to 0 stops the effect
+        if let Some(f) = app
+            .show
+            .faders
+            .pages
+            .get_mut(&1)
+            .and_then(|p| p.get_mut(&0))
+        {
+            f.level = 0.0;
+        }
+        app.sync_effect_fader(1, 0);
+        assert!(!app.effects.is_running(1));
     }
 }

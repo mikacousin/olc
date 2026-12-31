@@ -609,6 +609,7 @@ fn parse_show_objects(
                     },
                     level: 0.0,
                     flags: FaderFlags::default(),
+                    ..Default::default()
                 },
             );
             next_fader_slot += 1;

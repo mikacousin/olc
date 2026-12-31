@@ -956,6 +956,7 @@ pub fn execute_command(app: &mut CoreApp, input: &str) -> Result<CommandOutcome,
                             text: format!("Sub {number}"),
                             level: next,
                             flags: FaderFlags::default(),
+                            ..Default::default()
                         },
                     );
                 }

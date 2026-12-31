@@ -929,6 +929,7 @@ mod tests {
                 text: "Seq 2".into(),
                 level: 0.5,
                 flags: FaderFlags::default(),
+                ..Default::default()
             },
         );
 
@@ -1005,6 +1006,7 @@ mod tests {
                     exempt_grand_master: true,
                     ..Default::default()
                 },
+                ..Default::default()
             },
         );
         show.faders.set_fader(
@@ -1019,6 +1021,7 @@ mod tests {
                     swop_protect: true,
                     ..Default::default()
                 },
+                ..Default::default()
             },
         );
         show.faders.set_fader(
@@ -1033,6 +1036,7 @@ mod tests {
                     inhibitive: true,
                     ..Default::default()
                 },
+                ..Default::default()
             },
         );
 

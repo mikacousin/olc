@@ -233,6 +233,24 @@ impl EffectsEngine {
             .any(|r| r.instance.effect_number == effect_number)
     }
 
+    /// Update `(rate_scale, size_scale)` on all active instances of `effect_number`.
+    pub fn set_instance_scales(
+        &mut self,
+        effect_number: u32,
+        rate_scale: f32,
+        size_scale: f32,
+    ) -> bool {
+        let mut updated = false;
+        for r in &mut self.running {
+            if r.instance.effect_number == effect_number {
+                r.instance.rate_scale = rate_scale.max(0.0);
+                r.instance.size_scale = size_scale.max(0.0);
+                updated = true;
+            }
+        }
+        updated
+    }
+
     /// Return `true` if any effect is currently running.
     pub fn has_active(&self) -> bool {
         !self.running.is_empty()

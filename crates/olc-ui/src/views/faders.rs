@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Sense, Stroke, Vec2};
 use olc_core::CoreApp;
-use olc_show::{Fader, FaderFlags, FaderType};
+use olc_show::{EffectFaderMode, Fader, FaderFlags, FaderType, fader_level_to_centered_scale};
 
 use crate::theme::DARK;
 
@@ -129,6 +129,7 @@ pub(crate) fn clear_fader_slot(core: &mut CoreApp, page: u16, slot: u16) {
         text: format!("Fader {}", slot + 1),
         level: 0.0,
         flags: FaderFlags::default(),
+        ..Default::default()
     };
     core.show.faders.set_fader(page, empty);
 }
@@ -183,10 +184,20 @@ pub(crate) fn fader_target_subtitle(core: &CoreApp, fader: &Fader) -> String {
             Some(seq) if !seq.text.trim().is_empty() => format!("Seq {tid} · {}", seq.text),
             _ => format!("Seq {tid}"),
         },
-        FaderType::Effect => match core.show.effects.get(tid) {
-            Some(fx) if !fx.label.trim().is_empty() => format!("FX {tid} · {}", fx.label),
-            _ => format!("FX {tid}"),
-        },
+        FaderType::Effect => {
+            let mode_str = match fader.effect_mode {
+                EffectFaderMode::Size => "Size",
+                EffectFaderMode::Rate => "Rate",
+                EffectFaderMode::Both => "Size+Rate",
+            };
+            let mod_tag = if fader.modifier_only { " (MOD)" } else { "" };
+            match core.show.effects.get(tid) {
+                Some(fx) if !fx.label.trim().is_empty() => {
+                    format!("FX {tid} · {}{mod_tag}", fx.label)
+                }
+                _ => format!("FX {tid} · {mode_str}{mod_tag}"),
+            }
+        }
         FaderType::Preset => format!("Preset {tid}"),
         FaderType::Channels => format!("Ch {tid}"),
         FaderType::FxMaster => "FX Master".to_string(),
@@ -202,6 +213,7 @@ fn default_slot_fader(slot: u16) -> Fader {
         text: format!("Fader {}", slot + 1),
         level: 0.0,
         flags: FaderFlags::default(),
+        ..Default::default()
     }
 }
 
@@ -255,6 +267,7 @@ fn has_numeric_target(ft: FaderType) -> bool {
 }
 
 fn save_fader_slot(core: &mut CoreApp, page: u16, slot: u16, is_fixed: bool, fader: Fader) {
+    let is_effect = fader.fader_type == FaderType::Effect;
     if fader.fader_type == FaderType::Main {
         core.set_grand_master(fader.level);
     }
@@ -262,6 +275,9 @@ fn save_fader_slot(core: &mut CoreApp, page: u16, slot: u16, is_fixed: bool, fad
         core.show.faders.fix_fader(slot, fader);
     } else {
         core.show.faders.set_fader(page, fader);
+    }
+    if is_effect {
+        core.sync_effect_fader(page, slot);
     }
 }
 
@@ -448,24 +464,48 @@ fn render_live_strip(
                     changed = true;
                 }
 
-                let pct = (fader.level * 100.0).round() as u32;
+                let readout = if fader.fader_type == FaderType::Effect && fader.modifier_only {
+                    let mult = fader_level_to_centered_scale(
+                        fader.level,
+                        fader.min_scale,
+                        fader.max_scale,
+                    );
+                    format!("{mult:.2}x")
+                } else {
+                    let pct = (fader.level * 100.0).round() as u32;
+                    format!("{pct}%")
+                };
                 ui.allocate_ui_with_layout(
                     Vec2::new(LIVE_STRIP_W, 16.0),
                     egui::Layout::top_down(egui::Align::Center),
                     |ui| {
                         ui.set_min_size(Vec2::new(LIVE_STRIP_W, 16.0));
-                        ui.label(RichText::new(format!("{pct}%")).monospace().small());
+                        ui.label(RichText::new(readout).monospace().small());
                     },
                 );
 
-                let flash_resp = ui.add_sized(
-                    [LIVE_STRIP_W, 22.0],
-                    egui::Button::new(RichText::new("FLASH").small())
-                        .sense(Sense::click_and_drag()),
-                );
-                if flash_resp.is_pointer_button_down_on() {
-                    fader.level = 1.0;
-                    changed = true;
+                if fader.fader_type == FaderType::Effect && fader.modifier_only {
+                    if ui
+                        .add_sized(
+                            [LIVE_STRIP_W, 22.0],
+                            egui::Button::new(RichText::new("1.0x").small()),
+                        )
+                        .on_hover_text("Reset modifier to 50% (1.0x)")
+                        .clicked()
+                    {
+                        fader.level = 0.5;
+                        changed = true;
+                    }
+                } else {
+                    let flash_resp = ui.add_sized(
+                        [LIVE_STRIP_W, 22.0],
+                        egui::Button::new(RichText::new("FLASH").small())
+                            .sense(Sense::click_and_drag()),
+                    );
+                    if flash_resp.is_pointer_button_down_on() {
+                        fader.level = 1.0;
+                        changed = true;
+                    }
                 }
 
                 // Fixed-height Transport slot below FLASH (22 px) so all faders align identically
@@ -821,6 +861,119 @@ fn show_fader_config_window(
                 if ui.checkbox(flag, lbl).changed() {
                     changed = true;
                 }
+            }
+
+            if fader.fader_type == FaderType::Effect {
+                ui.separator();
+                ui.label(
+                    RichText::new("Effect Fader Options")
+                        .small()
+                        .strong()
+                        .color(DARK.accent),
+                );
+                ui.add_enabled_ui(unlocked, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Mode:");
+                        let mode_lbl = match fader.effect_mode {
+                            EffectFaderMode::Size => "Size",
+                            EffectFaderMode::Rate => "Rate",
+                            EffectFaderMode::Both => "Size + Rate",
+                        };
+                        egui::ComboBox::from_id_salt(("fader_fx_mode", page, slot))
+                            .selected_text(mode_lbl)
+                            .show_ui(ui, |ui| {
+                                for (m, lbl) in [
+                                    (EffectFaderMode::Size, "Size"),
+                                    (EffectFaderMode::Rate, "Rate"),
+                                    (EffectFaderMode::Both, "Size + Rate"),
+                                ] {
+                                    if ui.selectable_label(fader.effect_mode == m, lbl).clicked() {
+                                        fader.effect_mode = m;
+                                        changed = true;
+                                    }
+                                }
+                            });
+                    });
+
+                    if ui
+                        .checkbox(&mut fader.modifier_only, "Modifier Only (50% = 1.0x)")
+                        .changed()
+                    {
+                        if fader.modifier_only && fader.level <= 0.0 {
+                            fader.level = 0.5;
+                        }
+                        changed = true;
+                    }
+
+                    if fader.modifier_only {
+                        ui.horizontal(|ui| {
+                            ui.label("Min:");
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut fader.min_scale)
+                                        .range(0.0..=1.0)
+                                        .speed(0.05),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                            ui.label("Max:");
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut fader.max_scale)
+                                        .range(1.0..=8.0)
+                                        .speed(0.1),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.label("Base Size:");
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut fader.base_size_scale)
+                                        .range(0.0..=4.0)
+                                        .speed(0.05),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                            ui.label("Rate:");
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut fader.base_rate_scale)
+                                        .range(0.0..=4.0)
+                                        .speed(0.05),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                    }
+
+                    ui.horizontal(|ui| {
+                        let ch_txt = if fader.effect_channels.is_empty() {
+                            "Auto (Sel)".to_string()
+                        } else {
+                            format!("{} ch", fader.effect_channels.len())
+                        };
+                        ui.label(format!("Channels: {ch_txt}"));
+                        if ui.small_button("Capture Sel").clicked() {
+                            fader.effect_channels = core.selection.as_slice().to_vec();
+                            changed = true;
+                        }
+                        if ui.small_button("Auto").clicked() {
+                            fader.effect_channels.clear();
+                            changed = true;
+                        }
+                    });
+                });
             }
 
             if fader.fader_type == FaderType::Sequence {
