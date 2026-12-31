@@ -1177,9 +1177,9 @@ fn show_visualizer_panel(
     };
 
     if show_2d {
-        draw_pan_tilt_2d(ui, fx, state.preview_phase);
+        draw_pan_tilt_2d(ui, fx, state.preview_phase, meter_count);
     } else {
-        draw_oscilloscope_multi(ui, &fx.layers, state.preview_phase);
+        draw_oscilloscope_multi(ui, fx, state.preview_phase, meter_count);
     }
     ui.add_space(4.0);
     draw_phase_meters(ui, fx, state.preview_phase, meter_count);
@@ -1517,7 +1517,12 @@ fn eval_layer_at(layer: &EffectLayer, phase: f32) -> f32 {
     evaluate_waveform(layer.waveform, p, layer.duty_cycle) * layer.size
 }
 
-fn draw_oscilloscope_multi(ui: &mut egui::Ui, layers: &[EffectLayer], playhead: f32) {
+fn draw_oscilloscope_multi(
+    ui: &mut egui::Ui,
+    fx: &EffectDefinition,
+    playhead: f32,
+    channel_count: usize,
+) {
     let width = ui.available_width().max(240.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 130.0), Sense::hover());
     let painter = ui.painter();
@@ -1549,7 +1554,7 @@ fn draw_oscilloscope_multi(ui: &mut egui::Ui, layers: &[EffectLayer], playhead: 
     );
 
     let samples = 140usize;
-    for (idx, layer) in layers.iter().enumerate() {
+    for (idx, layer) in fx.layers.iter().enumerate() {
         let color = LAYER_COLORS[idx % LAYER_COLORS.len()];
         let mut pts = Vec::with_capacity(samples + 1);
         for i in 0..=samples {
@@ -1573,10 +1578,27 @@ fn draw_oscilloscope_multi(ui: &mut egui::Ui, layers: &[EffectLayer], playhead: 
             }
         }
         painter.add(egui::Shape::line(pts, Stroke::new(2.0, color)));
+    }
 
-        let px = rect.left() + playhead * rect.width();
-        let py = mid_y - eval_layer_at(layer, playhead) * amp_h;
-        painter.circle_filled(egui::pos2(px, py), 4.0, color);
+    // Animated per-channel markers along the first layer (matching legacy EffectPreviewArea)
+    if let Some(layer) = fx.layers.first() {
+        let offsets =
+            compute_channel_phases(channel_count, fx.groups, fx.blocks, fx.wings, fx.direction);
+        let stroke_col = LAYER_COLORS[0];
+        for offset in offsets {
+            let ch_phase = (playhead - offset).rem_euclid(1.0);
+            let layer_x_phase =
+                (ch_phase * layer.freq_mult + layer.phase_offset_deg / 360.0).rem_euclid(1.0);
+            let val = eval_layer_at(layer, ch_phase);
+            let mx = rect.left() + layer_x_phase * rect.width();
+            let my = mid_y - val * amp_h;
+            painter.circle(
+                egui::pos2(mx, my),
+                4.0,
+                Color32::WHITE,
+                Stroke::new(1.5, stroke_col),
+            );
+        }
     }
 
     let px = rect.left() + playhead * rect.width();
@@ -1585,8 +1607,9 @@ fn draw_oscilloscope_multi(ui: &mut egui::Ui, layers: &[EffectLayer], playhead: 
         Stroke::new(1.2, DARK.selected),
     );
 
-    if !layers.is_empty() {
-        let legend = layers
+    if !fx.layers.is_empty() {
+        let legend = fx
+            .layers
             .iter()
             .enumerate()
             .map(|(i, l)| format!("L{}:{}", i + 1, l.parameter))
@@ -1602,7 +1625,7 @@ fn draw_oscilloscope_multi(ui: &mut egui::Ui, layers: &[EffectLayer], playhead: 
     }
 }
 
-fn draw_pan_tilt_2d(ui: &mut egui::Ui, fx: &EffectDefinition, playhead: f32) {
+fn draw_pan_tilt_2d(ui: &mut egui::Ui, fx: &EffectDefinition, playhead: f32, channel_count: usize) {
     let width = ui.available_width().max(240.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 130.0), Sense::hover());
     let painter = ui.painter();
@@ -1631,6 +1654,7 @@ fn draw_pan_tilt_2d(ui: &mut egui::Ui, fx: &EffectDefinition, playhead: f32) {
         ],
         Stroke::new(1.0, DARK.border_subtle),
     );
+    painter.circle_stroke(center, side, Stroke::new(1.0, DARK.border_subtle));
 
     let pan_layer = fx
         .layers
@@ -1651,13 +1675,22 @@ fn draw_pan_tilt_2d(ui: &mut egui::Ui, fx: &EffectDefinition, playhead: f32) {
     }
     painter.add(egui::Shape::line(pts, Stroke::new(2.0, DARK.accent)));
 
-    let cur_x = pan_layer.map_or(0.0, |l| eval_layer_at(l, playhead));
-    let cur_y = tilt_layer.map_or(0.0, |l| eval_layer_at(l, playhead));
-    painter.circle_filled(
-        egui::pos2(center.x + cur_x * side, center.y - cur_y * side),
-        5.0,
-        DARK.selected,
-    );
+    // Animated per-channel fixture markers along the 2D trajectory
+    let offsets =
+        compute_channel_phases(channel_count, fx.groups, fx.blocks, fx.wings, fx.direction);
+    let marker_fill = Color32::from_rgb(64, 230, 250);
+    for offset in offsets {
+        let ch_phase = (playhead - offset).rem_euclid(1.0);
+        let cur_x = pan_layer.map_or(0.0, |l| eval_layer_at(l, ch_phase));
+        let cur_y = tilt_layer.map_or(0.0, |l| eval_layer_at(l, ch_phase));
+        painter.circle(
+            egui::pos2(center.x + cur_x * side, center.y - cur_y * side),
+            4.5,
+            marker_fill,
+            Stroke::new(1.2, Color32::WHITE),
+        );
+    }
+
     painter.text(
         rect.left_top() + Vec2::new(6.0, 4.0),
         egui::Align2::LEFT_TOP,
