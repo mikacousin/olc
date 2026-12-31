@@ -1,6 +1,6 @@
 //! Dockable Virtual Console physical desk surface (no separate OS window, no fader pages).
 
-use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, Pos2, RichText, Sense, Stroke, Vec2};
 use olc_core::{CoreApp, EditMode, RunnerStatus};
 use olc_i18n::tr;
 
@@ -47,98 +47,85 @@ fn render_section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::U
 }
 
 fn render_playback_master(ui: &mut egui::Ui, core: &mut CoreApp, cmd: &mut CommandBarState) {
-    ui.horizontal_top(|ui| {
-        // Vector Grand Master vertical fader
-        let gm = core.show.grand_master;
-        let new_gm = draw_vertical_fader(ui, "GM", gm, DARK.warning);
-        if (new_gm - gm).abs() > 1e-4 {
-            core.set_grand_master(new_gm);
+    ui.vertical(|ui| {
+        let bo = core.blackout;
+        let bo_btn = egui::Button::new(RichText::new("BLACKOUT").strong().color(if bo {
+            DARK.bg_window
+        } else {
+            DARK.danger
+        }))
+        .min_size(Vec2::new(112.0, 30.0))
+        .fill(if bo { DARK.danger } else { DARK.bg_card });
+        if ui.add(bo_btn).clicked() {
+            core.set_blackout(!bo);
         }
 
-        ui.vertical(|ui| {
-            let bo = core.blackout;
-            let bo_btn = egui::Button::new(RichText::new("BLACKOUT").strong().color(if bo {
-                DARK.bg_window
-            } else {
-                DARK.danger
-            }))
-            .min_size(Vec2::new(112.0, 30.0))
-            .fill(if bo { DARK.danger } else { DARK.bg_card });
-            if ui.add(bo_btn).clicked() {
-                core.set_blackout(!bo);
-            }
+        ui.add_space(4.0);
+        let is_blind = core.edit_context.is_blind();
+        let mode_lbl = match &core.edit_context.mode {
+            EditMode::Live => "LIVE",
+            EditMode::BlindCue { .. } => "BLIND CUE",
+            EditMode::BlindPalette { .. } => "BLIND PAL",
+        };
+        let mode_btn = egui::Button::new(RichText::new(mode_lbl).strong().color(if is_blind {
+            DARK.bg_window
+        } else {
+            DARK.success
+        }))
+        .min_size(Vec2::new(112.0, 26.0))
+        .fill(if is_blind { DARK.warning } else { DARK.bg_card });
+        if ui.add(mode_btn).clicked() {
+            let target = if is_blind { "LIVE" } else { "BLIND" };
+            run_cmd(core, cmd, target);
+        }
 
-            ui.add_space(4.0);
-            let is_blind = core.edit_context.is_blind();
-            let mode_lbl = match &core.edit_context.mode {
-                EditMode::Live => "LIVE",
-                EditMode::BlindCue { .. } => "BLIND CUE",
-                EditMode::BlindPalette { .. } => "BLIND PAL",
-            };
-            let mode_btn = egui::Button::new(RichText::new(mode_lbl).strong().color(if is_blind {
-                DARK.bg_window
-            } else {
-                DARK.success
-            }))
-            .min_size(Vec2::new(112.0, 26.0))
-            .fill(if is_blind { DARK.warning } else { DARK.bg_card });
-            if ui.add(mode_btn).clicked() {
-                let target = if is_blind { "LIVE" } else { "BLIND" };
-                run_cmd(core, cmd, target);
-            }
-
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new("MAIN GO").strong().color(DARK.bg_window))
-                            .min_size(Vec2::new(72.0, 32.0))
-                            .fill(DARK.success),
-                    )
-                    .clicked()
-                {
-                    core.go(None);
-                }
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new("||").strong())
-                            .min_size(Vec2::new(34.0, 32.0)),
-                    )
-                    .clicked()
-                {
-                    core.pause(None);
-                }
-            });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
             if ui
                 .add(
-                    egui::Button::new(RichText::new("BACK").strong())
-                        .min_size(Vec2::new(112.0, 26.0)),
+                    egui::Button::new(RichText::new("MAIN GO").strong().color(DARK.bg_window))
+                        .min_size(Vec2::new(72.0, 32.0))
+                        .fill(DARK.success),
                 )
                 .clicked()
             {
-                core.back(None);
+                core.go(None);
             }
-
-            // Active crossfade bar
-            let (progress, status_txt) = if let Some(r) = core.runners.get(&core.active_sequence) {
-                let p = r.transition_progress();
-                let s = match r.status() {
-                    RunnerStatus::Idle => "Idle",
-                    RunnerStatus::Running => "Running",
-                    RunnerStatus::Paused => "Paused",
-                    RunnerStatus::Complete => "Complete",
-                };
-                (p, s)
-            } else {
-                (0.0, "Idle")
-            };
-            ui.add_space(4.0);
-            ui.add(
-                egui::ProgressBar::new(progress)
-                    .desired_width(112.0)
-                    .text(status_txt),
-            );
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("||").strong()).min_size(Vec2::new(34.0, 32.0)),
+                )
+                .clicked()
+            {
+                core.pause(None);
+            }
         });
+        if ui
+            .add(egui::Button::new(RichText::new("BACK").strong()).min_size(Vec2::new(112.0, 26.0)))
+            .clicked()
+        {
+            core.back(None);
+        }
+
+        // Active crossfade bar
+        let (progress, status_txt) = if let Some(r) = core.runners.get(&core.active_sequence) {
+            let p = r.transition_progress();
+            let s = match r.status() {
+                RunnerStatus::Idle => "Idle",
+                RunnerStatus::Running => "Running",
+                RunnerStatus::Paused => "Paused",
+                RunnerStatus::Complete => "Complete",
+            };
+            (p, s)
+        } else {
+            (0.0, "Idle")
+        };
+        ui.add_space(4.0);
+        ui.add(
+            egui::ProgressBar::new(progress)
+                .desired_width(112.0)
+                .text(status_txt),
+        );
     });
 }
 
@@ -384,43 +371,6 @@ fn render_targets(ui: &mut egui::Ui, cmd: &mut CommandBarState) {
             }
         });
     }
-}
-
-fn draw_vertical_fader(ui: &mut egui::Ui, label: &str, value: f32, accent: Color32) -> f32 {
-    let mut out = value.clamp(0.0, 1.0);
-    ui.vertical(|ui| {
-        ui.label(
-            RichText::new(format!("{:.0}%", out * 100.0))
-                .small()
-                .monospace()
-                .color(accent),
-        );
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(32.0, 114.0), Sense::click_and_drag());
-        if resp.dragged() || resp.clicked() {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                let t = 1.0 - ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
-                out = t;
-            }
-        }
-        let painter = ui.painter_at(rect);
-        let track = Rect::from_center_size(rect.center(), Vec2::new(8.0, rect.height() - 10.0));
-        painter.rect_filled(track, CornerRadius::same(4), DARK.bg_card);
-        let fill_h = track.height() * out;
-        let fill_rect =
-            Rect::from_min_max(Pos2::new(track.left(), track.bottom() - fill_h), track.max);
-        painter.rect_filled(fill_rect, CornerRadius::same(4), accent);
-        let knob_y = track.bottom() - fill_h;
-        let knob =
-            Rect::from_center_size(Pos2::new(rect.center().x, knob_y), Vec2::new(26.0, 10.0));
-        painter.rect_filled(knob, CornerRadius::same(3), DARK.text_primary);
-        ui.label(
-            RichText::new(label)
-                .small()
-                .strong()
-                .color(DARK.text_secondary),
-        );
-    });
-    out
 }
 
 fn nudge_selected_intensity(core: &mut CoreApp, delta: f32) {

@@ -330,19 +330,6 @@ impl OlcApp {
                             if ui.add(bo_btn).clicked() {
                                 self.core.set_blackout(!bo);
                             }
-
-                            let mut gm_pct = self.core.show.grand_master * 100.0;
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut gm_pct, 0.0..=100.0)
-                                        .text("GM")
-                                        .fixed_decimals(0)
-                                        .suffix("%"),
-                                )
-                                .changed()
-                            {
-                                self.core.set_grand_master(gm_pct / 100.0);
-                            }
                         }
 
                         let locked = self.workspaces.locked;
