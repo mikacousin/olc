@@ -47,7 +47,8 @@ fn main() -> ExitCode {
         viewport: egui::ViewportBuilder::default()
             .with_title(title.clone())
             .with_inner_size([1360.0, 820.0])
-            .with_min_inner_size([800.0, 540.0]),
+            .with_min_inner_size([800.0, 540.0])
+            .with_maximized(true),
         ..Default::default()
     };
 
