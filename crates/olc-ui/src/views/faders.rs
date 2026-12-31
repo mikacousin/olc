@@ -7,7 +7,10 @@ use olc_show::{Fader, FaderFlags, FaderType};
 use crate::theme::DARK;
 
 const LIVE_STRIP_W: f32 = 92.0;
+const LIVE_SCRIBBLE_H: f32 = 68.0;
+const LIVE_STRIP_H: f32 = 304.0;
 const EDIT_STRIP_W: f32 = 122.0;
+const EDIT_CARD_H: f32 = 148.0;
 
 /// Draw a custom vertical console fader with graduated track and beveled cap.
 pub fn draw_pro_fader(ui: &mut egui::Ui, level: &mut f32, accent: Color32) -> egui::Response {
@@ -133,7 +136,7 @@ pub(crate) fn clear_fader_slot(core: &mut CoreApp, page: u16, slot: u16) {
 pub(crate) fn fader_type_label(ft: FaderType) -> &'static str {
     match ft {
         FaderType::None => "None",
-        FaderType::Main => "Main (GM)",
+        FaderType::Main => "Main Fader",
         FaderType::Sequence => "Sequence",
         FaderType::Preset => "Preset",
         FaderType::Channels => "Channels",
@@ -175,7 +178,7 @@ pub(crate) fn active_flag_badges(flags: &FaderFlags) -> String {
 pub(crate) fn fader_target_subtitle(core: &CoreApp, fader: &Fader) -> String {
     let tid = fader.target_id.unwrap_or(1);
     match fader.fader_type {
-        FaderType::Main => "Grand Master".to_string(),
+        FaderType::Main => "Main Fader".to_string(),
         FaderType::Sequence => match core.show.sequences.get(&tid) {
             Some(seq) if !seq.text.trim().is_empty() => format!("Seq {tid} · {}", seq.text),
             _ => format!("Seq {tid}"),
@@ -210,7 +213,7 @@ fn default_slot_fader(slot: u16) -> Fader {
     }
 }
 
-fn assign_fader_type(fader: &mut Fader, next_type: FaderType) {
+fn assign_fader_type(fader: &mut Fader, next_type: FaderType, current_main_level: f32) {
     if fader.fader_type == next_type {
         return;
     }
@@ -222,7 +225,8 @@ fn assign_fader_type(fader: &mut Fader, next_type: FaderType) {
         }
         FaderType::Main => {
             fader.target_id = None;
-            fader.text = "Main".into();
+            fader.text = "Main Fader".into();
+            fader.level = current_main_level.clamp(0.0, 1.0);
         }
         FaderType::FxMaster => {
             fader.target_id = None;
@@ -353,6 +357,10 @@ fn render_live_strip(
         .cloned()
         .unwrap_or_else(|| default_slot_fader(slot));
 
+    if fader.fader_type == FaderType::Main {
+        fader.level = core.show.grand_master;
+    }
+
     let accent = fader_accent(fader.fader_type, is_fixed);
     let subtitle = fader_target_subtitle(core, &fader);
     let badges = active_flag_badges(&fader.flags);
@@ -371,10 +379,10 @@ fn render_live_strip(
         .corner_radius(CornerRadius::same(5))
         .inner_margin(Margin::symmetric(6, 6))
         .show(ui, |ui| {
-            ui.set_width(LIVE_STRIP_W);
-            ui.set_max_width(LIVE_STRIP_W);
+            ui.set_min_size(Vec2::new(LIVE_STRIP_W, LIVE_STRIP_H));
+            ui.set_max_size(Vec2::new(LIVE_STRIP_W, LIVE_STRIP_H));
             ui.vertical_centered(|ui| {
-                // Fixed-height OLED Scribble Strip (56 px)
+                // Fixed-height OLED Scribble Strip (68 px)
                 egui::Frame::new()
                     .fill(DARK.bg_input)
                     .stroke(Stroke::new(1.0, accent.linear_multiply(0.55)))
@@ -382,10 +390,12 @@ fn render_live_strip(
                     .inner_margin(Margin::symmetric(4, 3))
                     .show(ui, |ui| {
                         ui.allocate_ui_with_layout(
-                            Vec2::new(LIVE_STRIP_W - 8.0, 56.0),
+                            Vec2::new(LIVE_STRIP_W - 8.0, LIVE_SCRIBBLE_H),
                             egui::Layout::top_down(egui::Align::Center),
                             |ui| {
-                                ui.set_min_size(Vec2::new(LIVE_STRIP_W - 8.0, 56.0));
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.set_min_size(Vec2::new(LIVE_STRIP_W - 8.0, LIVE_SCRIBBLE_H));
+                                ui.set_max_size(Vec2::new(LIVE_STRIP_W - 8.0, LIVE_SCRIBBLE_H));
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new(format!("#{}", slot + 1))
@@ -470,17 +480,19 @@ fn render_live_strip(
                     Vec2::new(LIVE_STRIP_W, 22.0),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
                         ui.set_min_size(Vec2::new(LIVE_STRIP_W, 22.0));
+                        ui.set_max_size(Vec2::new(LIVE_STRIP_W, 22.0));
                         if fader.fader_type == FaderType::Sequence {
                             let tid = fader.target_id.unwrap_or(1);
                             if ui
-                                .add_sized([44.0, 20.0], egui::Button::new("GO"))
+                                .add_sized([42.0, 20.0], egui::Button::new("GO"))
                                 .clicked()
                             {
                                 core.go(Some(tid));
                             }
                             if ui
-                                .add_sized([44.0, 20.0], egui::Button::new("||"))
+                                .add_sized([42.0, 20.0], egui::Button::new("||"))
                                 .clicked()
                             {
                                 core.pause(Some(tid));
@@ -534,8 +546,8 @@ fn render_edit_card(
         .corner_radius(CornerRadius::same(5))
         .inner_margin(Margin::symmetric(6, 6))
         .show(ui, |ui| {
-            ui.set_width(EDIT_STRIP_W);
-            ui.set_max_width(EDIT_STRIP_W);
+            ui.set_min_size(Vec2::new(EDIT_STRIP_W, EDIT_CARD_H));
+            ui.set_max_size(Vec2::new(EDIT_STRIP_W, EDIT_CARD_H));
             ui.vertical(|ui| {
                 // Row 1: #N + FIX (20 px)
                 ui.allocate_ui_with_layout(
@@ -594,7 +606,11 @@ fn render_edit_card(
                                             )
                                             .clicked()
                                         {
-                                            assign_fader_type(&mut fader, ft);
+                                            assign_fader_type(
+                                                &mut fader,
+                                                ft,
+                                                core.show.grand_master,
+                                            );
                                             changed = true;
                                         }
                                     }
@@ -753,7 +769,7 @@ fn show_fader_config_window(
                                     .selectable_label(fader.fader_type == ft, fader_type_label(ft))
                                     .clicked()
                                 {
-                                    assign_fader_type(&mut fader, ft);
+                                    assign_fader_type(&mut fader, ft, core.show.grand_master);
                                     changed = true;
                                 }
                             }
@@ -797,7 +813,10 @@ fn show_fader_config_window(
                 ("Solo / Swop Mode", &mut fader.flags.solo_mode),
                 ("Swop Protect", &mut fader.flags.swop_protect),
                 ("Exclude from Record", &mut fader.flags.exclude_record),
-                ("GM / Blackout Exempt", &mut fader.flags.exempt_grand_master),
+                (
+                    "Main Fader / Blackout Exempt",
+                    &mut fader.flags.exempt_grand_master,
+                ),
                 ("Lock Fader", &mut fader.flags.locked),
             ] {
                 if ui.checkbox(flag, lbl).changed() {
@@ -866,5 +885,16 @@ mod tests {
             .expect("slot 0 present");
         assert_eq!(reset.fader_type, FaderType::None);
         assert_eq!(reset.level, 0.0);
+    }
+
+    #[test]
+    fn assigning_main_fader_preserves_100_percent_level() {
+        let core = CoreApp::default();
+        let mut f = default_slot_fader(2);
+        assert_eq!(f.level, 0.0);
+        assign_fader_type(&mut f, FaderType::Main, core.show.grand_master);
+        assert_eq!(f.fader_type, FaderType::Main);
+        assert_eq!(f.text, "Main Fader");
+        assert_eq!(f.level, 1.0);
     }
 }

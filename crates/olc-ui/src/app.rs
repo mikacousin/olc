@@ -330,6 +330,24 @@ impl OlcApp {
                             if ui.add(bo_btn).clicked() {
                                 self.core.set_blackout(!bo);
                             }
+
+                            let main_pct = (self.core.show.grand_master * 100.0).round() as u32;
+                            if main_pct < 100 {
+                                egui::Frame::new()
+                                    .fill(DARK.warning)
+                                    .corner_radius(egui::CornerRadius::same(4))
+                                    .inner_margin(egui::Margin::symmetric(8, 3))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(format!("MAIN {main_pct}%"))
+                                                .small()
+                                                .strong()
+                                                .color(DARK.bg_window),
+                                        );
+                                    })
+                                    .response
+                                    .on_hover_text("Main Fader is below 100%");
+                            }
                         }
 
                         let locked = self.workspaces.locked;
