@@ -174,9 +174,6 @@ impl EffectsEngine {
     ) {
         self.running
             .retain(|r| r.instance.effect_number != effect_number);
-        if channels.is_empty() {
-            return;
-        }
         let fade = fade_in_secs.max(0.0);
         self.running.push(RunningEffect {
             instance: ActiveEffectInstance {
@@ -298,10 +295,11 @@ impl EffectsEngine {
             };
             let cycle = effective_cycle_seconds(def, bpm_override);
             let rate = active.instance.rate_scale.max(0.0) * global_rate * rate_env;
+            let is_step_only = !def.steps.is_empty() && def.layers.is_empty();
             let next_phase = active.phase + (dt / cycle) * rate;
             if next_phase >= 1.0 {
                 active.cycles_completed += next_phase.floor() as u32;
-                if def.single_shot && active.cycles_completed >= 1 {
+                if def.single_shot && !is_step_only && active.cycles_completed >= 1 {
                     finished_indices.push(idx);
                     continue;
                 }
@@ -309,15 +307,29 @@ impl EffectsEngine {
             active.phase = next_phase.rem_euclid(1.0);
 
             if !def.steps.is_empty() {
+                let step_count = def.steps.len();
+                let pass_len = if def.direction == DistributeDirection::Bounce && step_count > 1 {
+                    2 * (step_count - 1)
+                } else {
+                    step_count
+                };
                 active.step_elapsed += dt * rate;
-                let cur_step = &def.steps[active.step_index % def.steps.len()];
-                let step_dur =
-                    (cur_step.in_time + cur_step.dwell_time + cur_step.out_time).max(0.05);
+                let cur_idx = resolve_step_order_index(
+                    active.step_index,
+                    step_count,
+                    def.direction,
+                    active.cycles_completed,
+                );
+                let step_dur = step_duration_secs(def, &def.steps[cur_idx], bpm_override);
                 if active.step_elapsed >= step_dur {
                     active.step_elapsed -= step_dur;
-                    active.step_index = (active.step_index + 1) % def.steps.len();
-                    if def.single_shot && active.step_index == 0 {
-                        finished_indices.push(idx);
+                    active.step_index += 1;
+                    if active.step_index >= pass_len {
+                        active.step_index = 0;
+                        active.cycles_completed += 1;
+                        if def.single_shot {
+                            finished_indices.push(idx);
+                        }
                     }
                 }
             }
@@ -344,7 +356,7 @@ impl EffectsEngine {
                 continue;
             };
             let channels = &active.instance.channels;
-            if channels.is_empty() {
+            if channels.is_empty() && def.steps.is_empty() {
                 continue;
             }
 
@@ -363,7 +375,7 @@ impl EffectsEngine {
             };
             let eff_size = active.instance.size_scale * global_size * size_env;
 
-            // Optional background floor across participating channels.
+            // Optional background floor across participating channels and step channels.
             if let Some(bg) = def.background_level {
                 let floor = (bg.clamp(0.0, 1.0) * gm).clamp(0.0, 1.0);
                 for &ch in channels {
@@ -372,11 +384,29 @@ impl EffectsEngine {
                         *entry = floor;
                     }
                 }
+                for st in &def.steps {
+                    for &ch in st.channels.keys() {
+                        let entry = output.channels.entry(ch).or_insert(0.0);
+                        if floor > *entry {
+                            *entry = floor;
+                        }
+                    }
+                }
             }
 
             if !def.steps.is_empty() {
-                let step = &def.steps[active.step_index % def.steps.len()];
-                let step_factor = compute_step_envelope(step, active.step_elapsed);
+                let step_idx = resolve_step_order_index(
+                    active.step_index,
+                    def.steps.len(),
+                    def.direction,
+                    active.cycles_completed,
+                );
+                let step = &def.steps[step_idx];
+                let step_factor = if self.bpm_override.or(def.bpm).is_some_and(|b| b > 0.0) {
+                    1.0
+                } else {
+                    compute_step_envelope(step, active.step_elapsed)
+                };
                 for (&ch, &lvl) in &step.channels {
                     let scaled = (lvl * step_factor * eff_size * gm).clamp(0.0, 1.0);
                     let entry = output.channels.entry(ch).or_insert(0.0);
@@ -384,6 +414,10 @@ impl EffectsEngine {
                         *entry = scaled;
                     }
                 }
+            }
+
+            if channels.is_empty() || def.layers.is_empty() {
+                continue;
             }
 
             let offsets = compute_channel_phases(
@@ -435,6 +469,41 @@ impl EffectsEngine {
                     }
                 }
             }
+        }
+    }
+}
+
+fn step_duration_secs(def: &EffectDefinition, step: &EffectStep, bpm_override: Option<f32>) -> f32 {
+    if let Some(bpm) = bpm_override.or(def.bpm)
+        && bpm > 0.0
+    {
+        return (60.0 / bpm).max(0.05);
+    }
+    (step.in_time + step.dwell_time + step.out_time).max(0.05)
+}
+
+fn resolve_step_order_index(
+    step_cursor: usize,
+    step_count: usize,
+    direction: DistributeDirection,
+    cycle_seed: u32,
+) -> usize {
+    if step_count <= 1 {
+        return 0;
+    }
+    match direction {
+        DistributeDirection::Forward => step_cursor % step_count,
+        DistributeDirection::Backward => (step_count - 1) - (step_cursor % step_count),
+        DistributeDirection::Bounce => {
+            let period = 2 * (step_count - 1);
+            let pos = step_cursor % period;
+            if pos < step_count { pos } else { period - pos }
+        }
+        DistributeDirection::Random => {
+            let h = (step_cursor as u32)
+                .wrapping_mul(2_654_435_761)
+                .wrapping_add(cycle_seed.wrapping_mul(0x9E37_79B9));
+            ((h >> 16) as usize) % step_count
         }
     }
 }
@@ -583,5 +652,71 @@ mod tests {
         let mut out2 = ArbitratedOutput::default();
         engine.apply_to_output(&mgr, &mut out2, 1.0);
         assert!((out2.channels[&10] - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn step_fx_supports_bpm_direction_and_empty_selection_with_bg() {
+        let mut engine = EffectsEngine::new();
+        let mut mgr = EffectManager::new();
+        let chaser = EffectDefinition {
+            number: 4,
+            label: "3-Step".into(),
+            layers: Vec::new(),
+            steps: vec![
+                EffectStep {
+                    channels: BTreeMap::from([(1, 1.0)]),
+                    in_time: 0.0,
+                    dwell_time: 5.0,
+                    out_time: 0.0,
+                    label: "S1".into(),
+                },
+                EffectStep {
+                    channels: BTreeMap::from([(2, 1.0)]),
+                    in_time: 0.0,
+                    dwell_time: 5.0,
+                    out_time: 0.0,
+                    label: "S2".into(),
+                },
+                EffectStep {
+                    channels: BTreeMap::from([(3, 1.0)]),
+                    in_time: 0.0,
+                    dwell_time: 5.0,
+                    out_time: 0.0,
+                    label: "S3".into(),
+                },
+            ],
+            single_shot: false,
+            background_level: Some(0.15),
+            cycle_time: 2.0,
+            bpm: Some(120.0), // 0.5s per step regardless of 5s dwell_time
+            direction: DistributeDirection::Backward,
+            groups: 1,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: EffectEnvelopeMode::Immediate,
+        };
+        mgr.insert(chaser);
+
+        // Start with empty selection: step FX still outputs and applies BG floor
+        engine.start(4, Vec::new());
+        let mut out = ArbitratedOutput::default();
+        engine.apply_to_output(&mgr, &mut out, 1.0);
+        // Backward starts at step 2 (ch 3)
+        assert!((out.channels[&3] - 1.0).abs() < 1e-4);
+        assert!((out.channels[&1] - 0.15).abs() < 1e-4);
+
+        // Advance 0.55s at 120 BPM -> moves to step 1 (ch 2)
+        engine.tick(0.55, &mgr);
+        let mut out2 = ArbitratedOutput::default();
+        engine.apply_to_output(&mgr, &mut out2, 1.0);
+        assert!((out2.channels[&2] - 1.0).abs() < 1e-4);
+
+        // Verify Bounce order on 3 steps: 0, 1, 2, 1, 0
+        assert_eq!(
+            (0..5)
+                .map(|i| resolve_step_order_index(i, 3, DistributeDirection::Bounce, 0))
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2, 1, 0]
+        );
     }
 }

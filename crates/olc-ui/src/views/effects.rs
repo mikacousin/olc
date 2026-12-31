@@ -152,26 +152,35 @@ impl Default for EffectsEditorState {
     }
 }
 
-/// Parse `"1:100, 2:50"` into normalized `channel -> level` (`0.0..=1.0`).
+/// Parse `"1@100, 2@50"` or `"1:100; 2:50%"` into normalized `channel -> level` (`0.0..=1.0`).
 pub fn parse_step_channels(raw: &str) -> BTreeMap<u32, f32> {
     let mut map = BTreeMap::new();
-    for entry in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some((ch_s, lvl_s)) = entry.split_once(':') {
-            if let (Ok(ch), Ok(lvl)) = (ch_s.trim().parse::<u32>(), lvl_s.trim().parse::<f32>()) {
+    for entry in raw
+        .split([',', ';'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some((ch_s, lvl_s)) = entry.split_once('@').or_else(|| entry.split_once(':')) {
+            let lvl_clean = lvl_s.trim().trim_end_matches('%').trim();
+            if let (Ok(ch), Ok(lvl)) = (ch_s.trim().parse::<u32>(), lvl_clean.parse::<f32>())
+                && ch >= 1
+            {
                 map.insert(ch, (lvl / 100.0).clamp(0.0, 1.0));
             }
-        } else if let Ok(ch) = entry.parse::<u32>() {
+        } else if let Ok(ch) = entry.parse::<u32>()
+            && ch >= 1
+        {
             map.insert(ch, 1.0);
         }
     }
     map
 }
 
-/// Format normalized `channel -> level` into `"1:100, 2:50"`.
+/// Format normalized `channel -> level` into `"1@100, 2@50"`.
 pub fn format_step_channels(channels: &BTreeMap<u32, f32>) -> String {
     channels
         .iter()
-        .map(|(&ch, &lvl)| format!("{ch}:{:.0}", lvl * 100.0))
+        .map(|(&ch, &lvl)| format!("{ch}@{:.0}", lvl * 100.0))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -975,8 +984,13 @@ fn show_right_editor_panel(
         return;
     };
 
-    if state.preview_running && fx.cycle_time > 0.05 {
-        let next = state.preview_phase + dt / fx.cycle_time;
+    let preview_period = if !fx.steps.is_empty() && fx.layers.is_empty() {
+        step_preview_total_duration(fx)
+    } else {
+        fx.cycle_time
+    };
+    if state.preview_running && preview_period > 0.05 {
+        let next = state.preview_phase + dt / preview_period;
         if next >= 1.0 {
             state.preview_cycle = state.preview_cycle.wrapping_add(next.floor() as u32);
         }
@@ -1102,17 +1116,27 @@ fn show_global_properties_grid(ui: &mut egui::Ui, fx: &mut EffectDefinition, sel
                         ui.selectable_value(&mut fx.direction, dir, format!("{dir:?}"));
                     }
                 });
+            let is_step_only = !fx.steps.is_empty() && fx.layers.is_empty();
             ui.horizontal(|ui| {
                 ui.label("Grp:");
-                ui.add(egui::DragValue::new(&mut fx.groups).range(1..=64));
+                ui.add_enabled(
+                    !is_step_only,
+                    egui::DragValue::new(&mut fx.groups).range(1..=64),
+                );
             });
             ui.end_row();
 
             ui.label("Blocks:");
-            ui.add(egui::DragValue::new(&mut fx.blocks).range(1..=64));
+            ui.add_enabled(
+                !is_step_only,
+                egui::DragValue::new(&mut fx.blocks).range(1..=64),
+            );
             ui.horizontal(|ui| {
                 ui.label("Wings:");
-                ui.add(egui::DragValue::new(&mut fx.wings).range(1..=16));
+                ui.add_enabled(
+                    !is_step_only,
+                    egui::DragValue::new(&mut fx.wings).range(1..=16),
+                );
             });
             ui.end_row();
 
@@ -1159,6 +1183,12 @@ fn show_visualizer_panel(
     state: &mut EffectsEditorState,
     meter_count: usize,
 ) {
+    let is_step_only = !fx.steps.is_empty() && fx.layers.is_empty();
+    if is_step_only {
+        draw_step_based_visualizer(ui, fx, state.preview_phase);
+        return;
+    }
+
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Visualizer:")
@@ -1516,7 +1546,7 @@ fn show_steps_table(
                             .add(
                                 egui::TextEdit::singleline(buf)
                                     .desired_width(200.0)
-                                    .hint_text("1:100, 2:50"),
+                                    .hint_text("1@100, 2@50"),
                             )
                             .changed()
                         {
@@ -1822,6 +1852,195 @@ fn draw_phase_meters(
     }
 }
 
+fn step_preview_total_duration(fx: &EffectDefinition) -> f32 {
+    if fx.steps.is_empty() {
+        return fx.cycle_time.max(0.05);
+    }
+    if let Some(bpm) = fx.bpm
+        && bpm > 0.0
+    {
+        return (fx.steps.len() as f32 * (60.0 / bpm)).max(0.05);
+    }
+    fx.steps
+        .iter()
+        .map(|st| (st.in_time + st.dwell_time + st.out_time).max(0.05))
+        .sum::<f32>()
+        .max(0.05)
+}
+
+fn draw_step_based_visualizer(ui: &mut egui::Ui, fx: &EffectDefinition, playhead: f32) {
+    let width = ui.available_width().max(240.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 206.0), Sense::hover());
+    let painter = ui.painter();
+
+    painter.rect(
+        rect,
+        CornerRadius::same(5),
+        DARK.bg_input,
+        Stroke::new(1.0, DARK.border_control),
+        egui::StrokeKind::Inside,
+    );
+
+    let rate_str = if let Some(bpm) = fx.bpm {
+        format!("{bpm:.0} BPM")
+    } else {
+        format!("{:.2}s", step_preview_total_duration(fx))
+    };
+    let shot_str = if fx.single_shot { " · 1-shot" } else { "" };
+    let hdr = format!(
+        "Step-Based · {} steps · {rate_str} · {:?}{shot_str}",
+        fx.steps.len(),
+        fx.direction
+    );
+    painter.text(
+        rect.left_top() + Vec2::new(8.0, 6.0),
+        egui::Align2::LEFT_TOP,
+        hdr,
+        egui::FontId::monospace(10.5),
+        DARK.text_secondary,
+    );
+
+    // Collect up to 16 unique channels across all steps
+    let mut channels: Vec<u32> = fx
+        .steps
+        .iter()
+        .flat_map(|s| s.channels.keys().copied())
+        .collect();
+    channels.sort_unstable();
+    channels.dedup();
+    channels.truncate(16);
+
+    let n_steps = fx.steps.len();
+    let durs: Vec<f32> = if fx.bpm.is_some() {
+        vec![1.0; n_steps]
+    } else {
+        fx.steps
+            .iter()
+            .map(|st| (st.in_time + st.dwell_time + st.out_time).max(0.05))
+            .collect()
+    };
+    let total_dur: f32 = durs.iter().sum::<f32>().max(0.05);
+    let target_t = playhead.rem_euclid(1.0) * total_dur;
+
+    let mut active_slot = 0usize;
+    let mut local_t = 0.0f32;
+    let mut acc = 0.0f32;
+    for (i, &d) in durs.iter().enumerate() {
+        if target_t < acc + d || i + 1 == n_steps {
+            active_slot = i;
+            local_t = (target_t - acc).max(0.0);
+            break;
+        }
+        acc += d;
+    }
+
+    let mapped_step_idx = match fx.direction {
+        DistributeDirection::Backward => n_steps.saturating_sub(1 + active_slot),
+        _ => active_slot,
+    };
+    let active_step = &fx.steps[mapped_step_idx];
+    let step_factor = if fx.bpm.is_some() {
+        1.0
+    } else if active_step.in_time > 0.0 && local_t < active_step.in_time {
+        (local_t / active_step.in_time).clamp(0.0, 1.0)
+    } else {
+        let after_in = local_t - active_step.in_time.max(0.0);
+        if after_in <= active_step.dwell_time.max(0.0) {
+            1.0
+        } else if active_step.out_time > 0.0 {
+            let after_dwell = after_in - active_step.dwell_time.max(0.0);
+            (1.0 - after_dwell / active_step.out_time).clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    };
+
+    let bg_floor = fx.background_level.unwrap_or(0.0).clamp(0.0, 1.0);
+    let pad_l = rect.left() + 10.0;
+    let pad_r = rect.right() - 10.0;
+    let bars_top = rect.top() + 26.0;
+    let strip_h = 22.0;
+    let strip_y = rect.bottom() - 8.0 - strip_h;
+    let bars_bottom = strip_y - 20.0;
+    let plot_w = (pad_r - pad_l).max(40.0);
+
+    if !channels.is_empty() && bars_bottom > bars_top + 12.0 {
+        let slot_w = plot_w / channels.len() as f32;
+        let bar_w = (slot_w * 0.65).clamp(8.0, 32.0);
+        let bar_fill_col = Color32::from_rgb(242, 184, 46);
+        for (idx, &ch) in channels.iter().enumerate() {
+            let step_lvl = active_step.channels.get(&ch).copied().unwrap_or(0.0) * step_factor;
+            let lvl = step_lvl.max(bg_floor).clamp(0.0, 1.0);
+            let bx = pad_l + idx as f32 * slot_w + (slot_w - bar_w) * 0.5;
+            let track = Rect::from_min_max(
+                egui::pos2(bx, bars_top),
+                egui::pos2(bx + bar_w, bars_bottom),
+            );
+            painter.rect_filled(track, 2.0, DARK.bg_surface);
+            if lvl > 0.005 {
+                let fh = track.height() * lvl;
+                let fill = Rect::from_min_max(
+                    egui::pos2(bx, bars_bottom - fh),
+                    egui::pos2(bx + bar_w, bars_bottom),
+                );
+                painter.rect_filled(fill, 2.0, bar_fill_col);
+            }
+            painter.text(
+                egui::pos2(bx + bar_w * 0.5, bars_bottom + 3.0),
+                egui::Align2::CENTER_TOP,
+                format!("{ch}"),
+                egui::FontId::monospace(9.5),
+                DARK.text_secondary,
+            );
+        }
+    }
+
+    // Step timeline strip at bottom
+    let mut x_acc = 0.0f32;
+    for (i, &d) in durs.iter().enumerate() {
+        let sx = pad_l + (x_acc / total_dur) * plot_w;
+        let sw = ((d / total_dur) * plot_w - 2.0).max(4.0);
+        let is_cur = i == active_slot;
+        let s_rect = Rect::from_min_size(egui::pos2(sx, strip_y), Vec2::new(sw, strip_h));
+        painter.rect_filled(
+            s_rect,
+            2.0,
+            if is_cur {
+                DARK.accent_fill
+            } else {
+                DARK.bg_surface
+            },
+        );
+        if sw >= 14.0 {
+            let step_num = match fx.direction {
+                DistributeDirection::Backward => n_steps - i,
+                _ => i + 1,
+            };
+            painter.text(
+                s_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                format!("{step_num}"),
+                egui::FontId::monospace(10.0),
+                if is_cur {
+                    DARK.text_primary
+                } else {
+                    DARK.text_secondary
+                },
+            );
+        }
+        x_acc += d;
+    }
+
+    let px = pad_l + playhead.rem_euclid(1.0) * plot_w;
+    painter.line_segment(
+        [
+            egui::pos2(px, strip_y - 2.0),
+            egui::pos2(px, strip_y + strip_h + 2.0),
+        ],
+        Stroke::new(2.0, DARK.selected),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1886,11 +2105,12 @@ mod tests {
 
     #[test]
     fn parses_and_formats_step_channels_roundtrip() {
-        let parsed = parse_step_channels("1:100, 3:50, 4");
-        assert_eq!(parsed.len(), 3);
+        let parsed = parse_step_channels("1@100, 2@50%; 3:75, 4");
+        assert_eq!(parsed.len(), 4);
         assert!((parsed[&1] - 1.0).abs() < 1e-4);
-        assert!((parsed[&3] - 0.5).abs() < 1e-4);
+        assert!((parsed[&2] - 0.5).abs() < 1e-4);
+        assert!((parsed[&3] - 0.75).abs() < 1e-4);
         assert!((parsed[&4] - 1.0).abs() < 1e-4);
-        assert_eq!(format_step_channels(&parsed), "1:100, 3:50, 4:100");
+        assert_eq!(format_step_channels(&parsed), "1@100, 2@50, 3@75, 4@100");
     }
 }
