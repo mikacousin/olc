@@ -197,18 +197,10 @@ pub(crate) fn fader_target_subtitle(core: &CoreApp, fader: &Fader) -> String {
 fn default_slot_fader(slot: u16) -> Fader {
     Fader {
         index: slot,
-        fader_type: if slot == 0 {
-            FaderType::Sequence
-        } else {
-            FaderType::None
-        },
-        target_id: if slot == 0 { Some(1) } else { None },
-        text: if slot == 0 {
-            "Seq 1".into()
-        } else {
-            format!("Fader {}", slot + 1)
-        },
-        level: if slot == 0 { 1.0 } else { 0.0 },
+        fader_type: FaderType::None,
+        target_id: None,
+        text: format!("Fader {}", slot + 1),
+        level: 0.0,
         flags: FaderFlags::default(),
     }
 }
@@ -479,7 +471,7 @@ fn render_live_strip(
                 // Fixed-height Transport slot below FLASH (22 px) so all faders align identically
                 ui.allocate_ui_with_layout(
                     Vec2::new(LIVE_STRIP_W, 22.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
+                    egui::Layout::left_to_right(egui::Align::Min),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         ui.set_min_size(Vec2::new(LIVE_STRIP_W, 22.0));
@@ -487,13 +479,19 @@ fn render_live_strip(
                         if fader.fader_type == FaderType::Sequence {
                             let tid = fader.target_id.unwrap_or(1);
                             if ui
-                                .add_sized([42.0, 20.0], egui::Button::new("GO"))
+                                .add(
+                                    egui::Button::new(RichText::new("GO").small())
+                                        .min_size(Vec2::new(44.0, 20.0)),
+                                )
                                 .clicked()
                             {
                                 core.go(Some(tid));
                             }
                             if ui
-                                .add_sized([42.0, 20.0], egui::Button::new("||"))
+                                .add(
+                                    egui::Button::new(RichText::new("||").small())
+                                        .min_size(Vec2::new(44.0, 20.0)),
+                                )
                                 .clicked()
                             {
                                 core.pause(Some(tid));
@@ -864,8 +862,10 @@ mod tests {
         assert_eq!(active_flag_badges(&flags), "INH · LOCK");
 
         let core = CoreApp::default();
-        let f = default_slot_fader(0);
-        assert_eq!(fader_target_subtitle(&core, &f), "Seq 1 · Main");
+        let mut seq_fader = default_slot_fader(0);
+        assert_eq!(fader_target_subtitle(&core, &seq_fader), "—");
+        assign_fader_type(&mut seq_fader, FaderType::Sequence, core.show.grand_master);
+        assert_eq!(fader_target_subtitle(&core, &seq_fader), "Seq 1 · Main");
 
         let empty = default_slot_fader(1);
         assert_eq!(fader_target_subtitle(&core, &empty), "—");
