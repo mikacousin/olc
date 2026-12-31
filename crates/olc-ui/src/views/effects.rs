@@ -997,17 +997,23 @@ fn show_right_editor_panel(
         state.preview_phase = next.rem_euclid(1.0);
     }
 
-    // Top split: Properties (left) | Visualizer (right)
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(335.0);
-            show_global_properties_grid(ui, fx, sel_id);
-        });
-        ui.separator();
-        ui.vertical(|ui| {
-            show_visualizer_panel(ui, fx, state, meter_count);
-        });
-    });
+    // Top split: Properties (left) | Visualizer (right), strictly bounded in height
+    // so the vertical separator never stretches across the entire pane.
+    let top_row_w = ui.available_width();
+    ui.allocate_ui_with_layout(
+        Vec2::new(top_row_w, 218.0),
+        egui::Layout::left_to_right(egui::Align::Min),
+        |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(335.0);
+                show_global_properties_grid(ui, fx, sel_id);
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                show_visualizer_panel(ui, fx, state, meter_count);
+            });
+        },
+    );
 
     ui.separator();
 
