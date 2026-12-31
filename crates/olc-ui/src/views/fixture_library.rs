@@ -105,7 +105,9 @@ pub struct FixtureLibraryState {
     pub selected_key: Option<String>,
     pub last_status: Option<String>,
     pub editor_open: bool,
+    pub share_window_open: bool,
     pub draft: FixtureDefinition,
+    inspector_tab: EditorTab,
     editor_tab: EditorTab,
     editor_mode_idx: usize,
     editor_channel_idx: usize,
@@ -146,7 +148,9 @@ impl FixtureLibraryState {
             selected_key,
             last_status: None,
             editor_open: false,
+            share_window_open: false,
             draft: default_custom_draft(),
+            inspector_tab: EditorTab::ModesChannels,
             editor_tab: EditorTab::ModesChannels,
             editor_mode_idx: 0,
             editor_channel_idx: 0,
@@ -611,6 +615,12 @@ pub fn show_fixture_library(ui: &mut egui::Ui, state: &mut FixtureLibraryState, 
                 state.last_status = Some(err);
             }
         }
+        if ui
+            .selectable_label(state.share_window_open, tr("GDTF Share…"))
+            .clicked()
+        {
+            state.share_window_open = !state.share_window_open;
+        }
         if let Some(status) = &state.last_status {
             ui.separator();
             ui.label(RichText::new(status).small().color(DARK.accent));
@@ -652,69 +662,79 @@ pub fn show_fixture_library(ui: &mut egui::Ui, state: &mut FixtureLibraryState, 
         })
         .collect();
 
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_min_width(470.0);
-            ui.set_max_width(540.0);
-            egui::ScrollArea::vertical()
-                .id_salt("fixture_lib_catalog")
-                .max_height(460.0)
-                .show(ui, |ui| {
-                    egui::Grid::new("fixture_lib_grid")
-                        .striped(true)
-                        .min_col_width(44.0)
-                        .spacing([10.0, 4.0])
-                        .show(ui, |ui| {
-                            for hdr in ["Manufacturer", "Model", "Type", "Modes", "Source", "Used"]
-                            {
-                                ui.label(
-                                    RichText::new(hdr)
-                                        .strong()
-                                        .small()
-                                        .color(DARK.text_secondary),
-                                );
-                            }
-                            ui.end_row();
+    let avail = ui.available_size();
+    let left_w = (avail.x * 0.42)
+        .clamp(360.0, 640.0)
+        .min((avail.x - 280.0).max(240.0));
+    let pane_h = avail.y.max(240.0);
 
-                            for row in &rows {
-                                let selected =
-                                    state.selected_key.as_deref() == Some(row.key.as_str());
-                                let mfr_resp = ui.selectable_label(selected, &row.manufacturer);
-                                let model_resp = ui.selectable_label(selected, &row.model);
-                                ui.label(RichText::new(format!("{:?}", row.fixture_type)).small());
-                                ui.label(RichText::new(format!("{}", row.mode_count)).small());
-                                ui.label(RichText::new(row.source_label).small());
-                                let used_text = RichText::new(format!("{}", row.used)).small();
-                                let used_text = if row.used > 0 {
-                                    used_text.strong().color(DARK.accent)
-                                } else {
-                                    used_text.color(DARK.text_muted)
-                                };
-                                ui.label(used_text);
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(left_w, pane_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                egui::ScrollArea::both()
+                    .id_salt("fixture_lib_catalog")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        egui::Grid::new("fixture_lib_grid")
+                            .striped(true)
+                            .min_col_width(44.0)
+                            .spacing([10.0, 4.0])
+                            .show(ui, |ui| {
+                                for hdr in
+                                    ["Manufacturer", "Model", "Type", "Modes", "Source", "Used"]
+                                {
+                                    ui.label(
+                                        RichText::new(hdr)
+                                            .strong()
+                                            .small()
+                                            .color(DARK.text_secondary),
+                                    );
+                                }
                                 ui.end_row();
 
-                                if mfr_resp.clicked() || model_resp.clicked() {
-                                    state.selected_key = Some(row.key.clone());
+                                for row in &rows {
+                                    let selected =
+                                        state.selected_key.as_deref() == Some(row.key.as_str());
+                                    let mfr_resp = ui.selectable_label(selected, &row.manufacturer);
+                                    let model_resp = ui.selectable_label(selected, &row.model);
+                                    ui.label(
+                                        RichText::new(format!("{:?}", row.fixture_type)).small(),
+                                    );
+                                    ui.label(RichText::new(format!("{}", row.mode_count)).small());
+                                    ui.label(RichText::new(row.source_label).small());
+                                    let used_text = RichText::new(format!("{}", row.used)).small();
+                                    let used_text = if row.used > 0 {
+                                        used_text.strong().color(DARK.accent)
+                                    } else {
+                                        used_text.color(DARK.text_muted)
+                                    };
+                                    ui.label(used_text);
+                                    ui.end_row();
+
+                                    if mfr_resp.clicked() || model_resp.clicked() {
+                                        state.selected_key = Some(row.key.clone());
+                                    }
                                 }
-                            }
-                        });
-                });
-        });
+                            });
+                    });
+            },
+        );
 
         ui.separator();
 
         ui.vertical(|ui| {
-            show_selected_fixture_inspector(ui, state, selected_def.as_ref(), selected_used);
+            ui.set_min_height(pane_h);
+            if state.editor_open {
+                show_custom_fixture_editor(ui, state);
+            } else {
+                show_selected_fixture_inspector(ui, state, selected_def.as_ref(), selected_used);
+            }
         });
     });
 
-    ui.separator();
-    show_gdtf_share_panel(ui, state);
-
-    if state.editor_open {
-        ui.separator();
-        show_custom_fixture_editor(ui, state);
-    }
+    show_gdtf_share_window(ui.ctx(), state);
 }
 
 fn poll_gdtf_share_jobs(ui: &mut egui::Ui, state: &mut FixtureLibraryState) {
@@ -757,7 +777,7 @@ fn poll_gdtf_share_jobs(ui: &mut egui::Ui, state: &mut FixtureLibraryState) {
 
 fn show_selected_fixture_inspector(
     ui: &mut egui::Ui,
-    state: &FixtureLibraryState,
+    state: &mut FixtureLibraryState,
     selected_def: Option<&FixtureDefinition>,
     used_count: usize,
 ) {
@@ -788,73 +808,140 @@ fn show_selected_fixture_inspector(
     }
     ui.separator();
 
+    ui.horizontal(|ui| {
+        ui.selectable_value(
+            &mut state.inspector_tab,
+            EditorTab::ModesChannels,
+            "Modes & Channels",
+        );
+        ui.selectable_value(
+            &mut state.inspector_tab,
+            EditorTab::RangesWheels,
+            "Ranges / Wheels",
+        );
+        ui.selectable_value(
+            &mut state.inspector_tab,
+            EditorTab::ColorProfile,
+            "Color Profile",
+        );
+    });
+    ui.separator();
+
     egui::ScrollArea::vertical()
         .id_salt("fixture_lib_inspector")
-        .max_height(400.0)
-        .show(ui, |ui| {
-            for mode in &def.dmx_modes {
-                egui::Frame::new()
-                    .fill(DARK.bg_card)
-                    .stroke(Stroke::new(1.0, DARK.border_subtle))
-                    .corner_radius(CornerRadius::same(4))
-                    .inner_margin(Margin::symmetric(8, 6))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(format!("Mode: {} ({} ch)", mode.name, mode.footprint()))
-                                .strong(),
-                        );
-                        for ch in &mode.channels {
+        .auto_shrink([false, false])
+        .show(ui, |ui| match state.inspector_tab {
+            EditorTab::ModesChannels => {
+                for mode in &def.dmx_modes {
+                    egui::Frame::new()
+                        .fill(DARK.bg_card)
+                        .stroke(Stroke::new(1.0, DARK.border_subtle))
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
                             ui.label(
                                 RichText::new(format!(
-                                    "  +{:<2}  {:?}  ({})  {:?}  def={} hi={}",
-                                    ch.offset + 1,
-                                    ch.channel_type,
-                                    ch.label,
-                                    ch.resolution,
-                                    norm_to_u8(ch.default_value),
-                                    norm_to_u8(ch.highlight_value),
+                                    "Mode: {} ({} ch)",
+                                    mode.name,
+                                    mode.footprint()
+                                ))
+                                .strong(),
+                            );
+                            for ch in &mode.channels {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "  +{:<2}  {:?}  ({})  {:?}  def={} hi={}",
+                                        ch.offset + 1,
+                                        ch.channel_type,
+                                        ch.label,
+                                        ch.resolution,
+                                        norm_to_u8(ch.default_value),
+                                        norm_to_u8(ch.highlight_value),
+                                    ))
+                                    .monospace()
+                                    .small(),
+                                );
+                            }
+                        });
+                }
+            }
+            EditorTab::RangesWheels => {
+                let mut any_range = false;
+                for mode in &def.dmx_modes {
+                    for ch in &mode.channels {
+                        if ch.ranges.is_empty() {
+                            continue;
+                        }
+                        any_range = true;
+                        ui.strong(format!(
+                            "{} · +{} {} ({:?})",
+                            mode.name,
+                            ch.offset + 1,
+                            ch.label,
+                            ch.channel_type
+                        ));
+                        for r in &ch.ranges {
+                            ui.label(
+                                RichText::new(format!(
+                                    "  DMX {:>3}..={:<3}  {}",
+                                    r.dmx_from, r.dmx_to, r.name
                                 ))
                                 .monospace()
                                 .small(),
                             );
                         }
-                    });
-            }
-
-            if let Some(wheels) = state.wheels_by_key.get(&def.key()) {
-                ui.separator();
-                ui.strong(format!("Wheels ({})", wheels.len()));
-                for w in wheels {
-                    ui.label(
-                        RichText::new(format!("• {} ({} slots)", w.name, w.slots.len())).small(),
-                    );
+                    }
+                }
+                if !any_range {
+                    ui.label(RichText::new("No channel ranges defined.").color(DARK.text_muted));
+                }
+                if let Some(wheels) = state.wheels_by_key.get(&def.key()) {
+                    ui.separator();
+                    ui.strong(format!("Wheels ({})", wheels.len()));
+                    for w in wheels {
+                        ui.label(
+                            RichText::new(format!("• {} ({} slots)", w.name, w.slots.len()))
+                                .small(),
+                        );
+                    }
                 }
             }
-
-            if let Some(profile) = &def.color_profile {
-                ui.separator();
-                ui.strong(format!(
-                    "Color Profile ({} emitters)",
-                    profile.emitters.len()
-                ));
-                for em in &profile.emitters {
+            EditorTab::ColorProfile => {
+                if let Some(profile) = &def.color_profile {
+                    ui.strong(format!(
+                        "Color Profile ({} emitters)",
+                        profile.emitters.len()
+                    ));
+                    for em in &profile.emitters {
+                        ui.label(
+                            RichText::new(format!(
+                                "• {:?}: xy=({:.3}, {:.3}) Y={:.3} lm={:.3}",
+                                em.channel_type, em.xy.x, em.xy.y, em.xy.big_y, em.relative_lumen
+                            ))
+                            .monospace()
+                            .small(),
+                        );
+                    }
+                } else {
                     ui.label(
-                        RichText::new(format!(
-                            "• {:?}: xy=({:.3}, {:.3}) Y={:.3} lm={:.3}",
-                            em.channel_type, em.xy.x, em.xy.y, em.xy.big_y, em.relative_lumen
-                        ))
-                        .monospace()
-                        .small(),
+                        RichText::new("No custom color profile (uses default RGBW).")
+                            .color(DARK.text_muted),
                     );
                 }
             }
         });
 }
 
-fn show_gdtf_share_panel(ui: &mut egui::Ui, state: &mut FixtureLibraryState) {
-    egui::CollapsingHeader::new("GDTF Share Online")
-        .default_open(false)
-        .show(ui, |ui| {
+fn show_gdtf_share_window(ctx: &egui::Context, state: &mut FixtureLibraryState) {
+    if !state.share_window_open {
+        return;
+    }
+    let mut open = state.share_window_open;
+    egui::Window::new("GDTF Share Online")
+        .open(&mut open)
+        .resizable(true)
+        .default_size([540.0, 420.0])
+        .show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("User:");
                 ui.add(egui::TextEdit::singleline(&mut state.share_user).desired_width(120.0));
@@ -937,6 +1024,7 @@ fn show_gdtf_share_panel(ui: &mut egui::Ui, state: &mut FixtureLibraryState) {
                 }
             }
         });
+    state.share_window_open = open;
 }
 
 fn default_custom_draft() -> FixtureDefinition {
@@ -988,7 +1076,7 @@ fn show_custom_fixture_editor(ui: &mut egui::Ui, state: &mut FixtureLibraryState
                         .color(DARK.accent),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(tr("Close")).clicked() {
+                    if ui.button(tr("Cancel")).clicked() {
                         state.editor_open = false;
                     }
                     if ui.button(tr("Save to Library")).clicked() {
@@ -1141,7 +1229,7 @@ fn show_editor_modes_tab(ui: &mut egui::Ui, state: &mut FixtureLibraryState) {
     let mut remove_idx = None;
     egui::ScrollArea::vertical()
         .id_salt("editor_channels_scroll")
-        .max_height(220.0)
+        .auto_shrink([false, false])
         .show(ui, |ui| {
             egui::Grid::new("editor_channels_grid")
                 .striped(true)
