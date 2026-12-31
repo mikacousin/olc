@@ -278,8 +278,8 @@ pub fn show_faders(ui: &mut egui::Ui, core: &mut CoreApp) {
 
     let max_pages = core.show.faders.max_pages.max(1);
     ui.horizontal_wrapped(|ui| {
-        if ui.button("<").clicked() && core.show.faders.active_page > 1 {
-            core.show.faders.active_page -= 1;
+        if ui.button("<").clicked() {
+            core.show.faders.step_page(-1);
         }
         ui.label(
             RichText::new(format!(
@@ -289,21 +289,11 @@ pub fn show_faders(ui: &mut egui::Ui, core: &mut CoreApp) {
             .monospace()
             .strong(),
         );
-        if ui.button(">").clicked() && core.show.faders.active_page < max_pages {
-            core.show.faders.active_page += 1;
+        if ui.button(">").clicked() {
+            core.show.faders.step_page(1);
         }
         ui.separator();
-        for p in 1..=max_pages.min(5) {
-            let active = core.show.faders.active_page == p;
-            let btn = egui::Button::new(format!("P{p}")).fill(if active {
-                DARK.accent_fill
-            } else {
-                DARK.bg_control
-            });
-            if ui.add(btn).clicked() {
-                core.show.faders.active_page = p;
-            }
-        }
+        ui.checkbox(&mut core.show.faders.skip_empty_pages, "Skip Empty");
         ui.separator();
         let edit_btn = egui::Button::new(RichText::new("Edit").strong().color(if edit_mode {
             DARK.bg_window
@@ -384,7 +374,7 @@ fn render_live_strip(
             ui.set_width(LIVE_STRIP_W);
             ui.set_max_width(LIVE_STRIP_W);
             ui.vertical_centered(|ui| {
-                // Fixed-height OLED Scribble Strip (58 px)
+                // Fixed-height OLED Scribble Strip (56 px)
                 egui::Frame::new()
                     .fill(DARK.bg_input)
                     .stroke(Stroke::new(1.0, accent.linear_multiply(0.55)))
@@ -392,9 +382,10 @@ fn render_live_strip(
                     .inner_margin(Margin::symmetric(4, 3))
                     .show(ui, |ui| {
                         ui.allocate_ui_with_layout(
-                            Vec2::new(LIVE_STRIP_W - 8.0, 52.0),
+                            Vec2::new(LIVE_STRIP_W - 8.0, 56.0),
                             egui::Layout::top_down(egui::Align::Center),
                             |ui| {
+                                ui.set_min_size(Vec2::new(LIVE_STRIP_W - 8.0, 56.0));
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new(format!("#{}", slot + 1))
@@ -450,31 +441,6 @@ fn render_live_strip(
                     });
 
                 ui.add_space(4.0);
-
-                // Fixed-height Transport slot (22 px) so all faders align identically
-                ui.allocate_ui_with_layout(
-                    Vec2::new(LIVE_STRIP_W, 22.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        if fader.fader_type == FaderType::Sequence {
-                            let tid = fader.target_id.unwrap_or(1);
-                            if ui
-                                .add_sized([42.0, 20.0], egui::Button::new("GO"))
-                                .clicked()
-                            {
-                                core.go(Some(tid));
-                            }
-                            if ui
-                                .add_sized([42.0, 20.0], egui::Button::new("||"))
-                                .clicked()
-                            {
-                                core.pause(Some(tid));
-                            }
-                        }
-                    },
-                );
-
-                ui.add_space(2.0);
                 if draw_pro_fader(ui, &mut fader.level, accent).changed() {
                     changed = true;
                 }
@@ -484,6 +450,7 @@ fn render_live_strip(
                     Vec2::new(LIVE_STRIP_W, 16.0),
                     egui::Layout::top_down(egui::Align::Center),
                     |ui| {
+                        ui.set_min_size(Vec2::new(LIVE_STRIP_W, 16.0));
                         ui.label(RichText::new(format!("{pct}%")).monospace().small());
                     },
                 );
@@ -497,6 +464,30 @@ fn render_live_strip(
                     fader.level = 1.0;
                     changed = true;
                 }
+
+                // Fixed-height Transport slot below FLASH (22 px) so all faders align identically
+                ui.allocate_ui_with_layout(
+                    Vec2::new(LIVE_STRIP_W, 22.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_size(Vec2::new(LIVE_STRIP_W, 22.0));
+                        if fader.fader_type == FaderType::Sequence {
+                            let tid = fader.target_id.unwrap_or(1);
+                            if ui
+                                .add_sized([44.0, 20.0], egui::Button::new("GO"))
+                                .clicked()
+                            {
+                                core.go(Some(tid));
+                            }
+                            if ui
+                                .add_sized([44.0, 20.0], egui::Button::new("||"))
+                                .clicked()
+                            {
+                                core.pause(Some(tid));
+                            }
+                        }
+                    },
+                );
             });
         })
         .response;
@@ -617,6 +608,7 @@ fn render_edit_card(
                     Vec2::new(EDIT_STRIP_W, 22.0),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
+                        ui.set_min_size(Vec2::new(EDIT_STRIP_W, 22.0));
                         if has_numeric_target(fader.fader_type) {
                             ui.add_enabled_ui(unlocked, |ui| {
                                 let mut tid = fader.target_id.unwrap_or(1);

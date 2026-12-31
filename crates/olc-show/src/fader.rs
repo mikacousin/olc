@@ -46,6 +46,8 @@ pub struct FaderBank {
     pub active_page: u16,
     pub max_pages: u16,
     pub faders_per_page: u16,
+    #[serde(default)]
+    pub skip_empty_pages: bool,
     pub pages: BTreeMap<u16, BTreeMap<u16, Fader>>,
     pub fixed_faders: BTreeMap<u16, Fader>,
 }
@@ -56,6 +58,7 @@ impl Default for FaderBank {
             active_page: 1,
             max_pages: 10,
             faders_per_page: 10,
+            skip_empty_pages: false,
             pages: BTreeMap::new(),
             fixed_faders: BTreeMap::new(),
         }
@@ -87,6 +90,44 @@ impl FaderBank {
         self.fixed_faders
             .get(&slot)
             .or_else(|| self.pages.get(&page).and_then(|p| p.get(&slot)))
+    }
+
+    /// Return `true` when `page` has at least one non-fixed assigned fader.
+    pub fn page_has_content(&self, page: u16) -> bool {
+        if page == 1 && self.pages.is_empty() {
+            return true;
+        }
+        self.pages.get(&page).is_some_and(|slots| {
+            slots.iter().any(|(slot, f)| {
+                !self.fixed_faders.contains_key(slot) && f.fader_type != FaderType::None
+            })
+        })
+    }
+
+    /// Compute the target page for `step` (`+1` or `-1`), respecting `skip_empty_pages`.
+    pub fn next_page(&self, step: i32) -> u16 {
+        let total = i32::from(self.max_pages.max(1));
+        let cur = i32::from(self.active_page.clamp(1, self.max_pages.max(1)));
+        let dir = if step < 0 { -1 } else { 1 };
+
+        if !self.skip_empty_pages {
+            let next = ((cur - 1 + dir).rem_euclid(total)) + 1;
+            return next as u16;
+        }
+
+        for offset in 1..=total {
+            let candidate = (((cur - 1 + dir * offset).rem_euclid(total)) + 1) as u16;
+            if self.page_has_content(candidate) {
+                return candidate;
+            }
+        }
+        self.active_page
+    }
+
+    /// Advance `active_page` by `step` (`+1` or `-1`), respecting `skip_empty_pages`.
+    pub fn step_page(&mut self, step: i32) -> u16 {
+        self.active_page = self.next_page(step);
+        self.active_page
     }
 }
 
@@ -137,5 +178,42 @@ mod tests {
             bank.get_effective(1, 0).map(|f| f.text.as_str()),
             Some("Seq 1")
         );
+    }
+
+    #[test]
+    fn skip_empty_pages_jumps_to_populated_pages() {
+        let mut bank = FaderBank {
+            max_pages: 5,
+            skip_empty_pages: false,
+            ..Default::default()
+        };
+        bank.set_fader(
+            1,
+            Fader {
+                index: 0,
+                fader_type: FaderType::Sequence,
+                target_id: Some(1),
+                text: "Seq 1".into(),
+                level: 1.0,
+                flags: FaderFlags::default(),
+            },
+        );
+        bank.set_fader(
+            4,
+            Fader {
+                index: 0,
+                fader_type: FaderType::Preset,
+                target_id: Some(2),
+                text: "Preset 2".into(),
+                level: 0.0,
+                flags: FaderFlags::default(),
+            },
+        );
+
+        assert_eq!(bank.step_page(1), 2);
+        bank.active_page = 1;
+        bank.skip_empty_pages = true;
+        assert_eq!(bank.step_page(1), 4);
+        assert_eq!(bank.step_page(-1), 1);
     }
 }
