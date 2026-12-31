@@ -19,8 +19,9 @@ pub mod update_preview;
 pub use app::CoreApp;
 pub use check::{CheckMode, CheckState};
 pub use commandline::{
-    CommandError, CommandOutcome, HighlightKind, HighlightSpan, complete_command,
-    complete_command_for_show, format_channels_for_commandline, highlight_command, parse_command,
+    CommandError, CommandOutcome, ExpectedTokenKind, HighlightKind, HighlightSpan,
+    complete_command, complete_command_for_show, expected_tokens_for_input,
+    format_channels_for_commandline, highlight_command, parse_command,
 };
 pub use dmx_in::{DmxInAction, DmxInMapping, DmxInRouter};
 pub use edit_context::{EditContext, EditMode};

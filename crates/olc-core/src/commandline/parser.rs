@@ -1,10 +1,12 @@
 //! Recursive-descent parser for Eos-style lighting commands.
 
+use std::collections::BTreeSet;
+
 use olc_show::{PaletteCategory, PaletteMode};
 use thiserror::Error;
 
 use crate::commandline::lexer::{LexerError, normalize_label_command, tokenize};
-use crate::commandline::tokens::{Token, TokenKind};
+use crate::commandline::tokens::{ExpectedTokenKind, Token, TokenKind};
 
 /// Error produced while parsing command tokens.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -1569,6 +1571,253 @@ fn single_channel_from_selection(sel: &SelectionExpr) -> Option<u32> {
     None
 }
 
+/// Compute the set of [`ExpectedTokenKind`]s valid as the next token for `input`.
+///
+/// This function is the single source of truth shared by CLI autocompletion and
+/// Virtual Console button sensitivity.
+pub fn expected_tokens_for_input(input: &str) -> BTreeSet<ExpectedTokenKind> {
+    use ExpectedTokenKind as E;
+
+    let trimmed = input.trim_start();
+    if trimmed.is_empty() {
+        return BTreeSet::from([
+            E::Number,
+            E::Channel,
+            E::Address,
+            E::Group,
+            E::Cue,
+            E::Sequence,
+            E::Independent,
+            E::Sub,
+            E::Effect,
+            E::Curve,
+            E::Ip,
+            E::Fp,
+            E::Cp,
+            E::Bp,
+            E::Preset,
+            E::Palette,
+            E::Record,
+            E::Update,
+            E::Goto,
+            E::Delete,
+            E::Sneak,
+            E::Park,
+            E::Unpark,
+            E::Patch,
+            E::Check,
+            E::Block,
+            E::Unblock,
+            E::Assert,
+            E::Release,
+            E::Stop,
+            E::Label,
+            E::Highlight,
+            E::RemDim,
+            E::Mib,
+            E::Live,
+            E::Blind,
+            E::Copy,
+            E::Move,
+            E::Full,
+            E::Out,
+            E::All,
+            E::Odd,
+            E::Even,
+            E::Last,
+            E::Next,
+            E::Invert,
+            E::Home,
+            E::Locate,
+            E::Clear,
+        ]);
+    }
+
+    let trailing_ws = input.ends_with(char::is_whitespace);
+    let tokens: Vec<Token> = match tokenize(trimmed) {
+        Ok(toks) => {
+            if !trailing_ws && matches!(toks.last().map(|t| &t.kind), Some(TokenKind::Ident(_))) {
+                toks[..toks.len().saturating_sub(1)].to_vec()
+            } else {
+                toks
+            }
+        }
+        Err(_) => {
+            let prefix = trimmed
+                .rsplit_once(char::is_whitespace)
+                .map_or("", |(p, _)| p);
+            tokenize(prefix).unwrap_or_default()
+        }
+    };
+
+    if tokens.is_empty() {
+        return expected_tokens_for_input("");
+    }
+
+    let last_kind = &tokens[tokens.len() - 1].kind;
+    let prev_kind = tokens.len().checked_sub(2).map(|i| &tokens[i].kind);
+
+    match last_kind {
+        TokenKind::At => BTreeSet::from([
+            E::Number,
+            E::Full,
+            E::Out,
+            E::Ip,
+            E::Fp,
+            E::Cp,
+            E::Bp,
+            E::Preset,
+            E::Palette,
+            E::Intensity,
+            E::Position,
+            E::Focus,
+            E::Color,
+            E::Beam,
+            E::Home,
+            E::Locate,
+            E::Clear,
+        ]),
+        TokenKind::Channel
+        | TokenKind::Address
+        | TokenKind::Group
+        | TokenKind::Thru
+        | TokenKind::Plus
+        | TokenKind::Minus
+        | TokenKind::Slash
+        | TokenKind::Part
+        | TokenKind::Sequence
+        | TokenKind::Independent
+        | TokenKind::Sub
+        | TokenKind::Curve
+        | TokenKind::Ip
+        | TokenKind::Fp
+        | TokenKind::Cp
+        | TokenKind::Bp
+        | TokenKind::Preset
+        | TokenKind::Palette
+        | TokenKind::Goto
+        | TokenKind::Time
+        | TokenKind::Delay
+        | TokenKind::Wait
+        | TokenKind::Follow
+        | TokenKind::Link => BTreeSet::from([E::Number, E::Clear]),
+        TokenKind::Cue => BTreeSet::from([
+            E::Number,
+            E::Time,
+            E::Delay,
+            E::Wait,
+            E::Follow,
+            E::Link,
+            E::Part,
+            E::Label,
+            E::Clear,
+        ]),
+        TokenKind::Park | TokenKind::Unpark | TokenKind::Check => {
+            BTreeSet::from([E::Number, E::All, E::Clear])
+        }
+        TokenKind::Record | TokenKind::Update | TokenKind::Delete => BTreeSet::from([
+            E::Cue,
+            E::Group,
+            E::Sub,
+            E::Effect,
+            E::Curve,
+            E::Ip,
+            E::Fp,
+            E::Cp,
+            E::Bp,
+            E::Preset,
+            E::Palette,
+            E::Part,
+            E::CueOnly,
+            E::Number,
+            E::Clear,
+        ]),
+        TokenKind::Release => BTreeSet::from([E::Effect, E::Sequence, E::Cue, E::Number, E::Clear]),
+        TokenKind::Effect => BTreeSet::from([E::Number, E::Clear]),
+        TokenKind::Sneak => BTreeSet::from([E::Time, E::Number, E::Clear]),
+        TokenKind::Blind => {
+            BTreeSet::from([E::Cue, E::Ip, E::Fp, E::Cp, E::Bp, E::Preset, E::Clear])
+        }
+        TokenKind::Number(_) if matches!(prev_kind, Some(TokenKind::Cue)) => BTreeSet::from([
+            E::Number,
+            E::Plus,
+            E::Minus,
+            E::Thru,
+            E::Slash,
+            E::Time,
+            E::Delay,
+            E::Wait,
+            E::Follow,
+            E::Link,
+            E::Part,
+            E::Label,
+            E::Block,
+            E::Unblock,
+            E::Assert,
+            E::Release,
+            E::CueOnly,
+            E::Mib,
+            E::Curve,
+            E::Delete,
+            E::Copy,
+            E::Move,
+            E::Clear,
+        ]),
+        _ => BTreeSet::from([
+            E::Number,
+            E::Thru,
+            E::Plus,
+            E::Minus,
+            E::Slash,
+            E::At,
+            E::Full,
+            E::Out,
+            E::Sneak,
+            E::Park,
+            E::Unpark,
+            E::Patch,
+            E::Record,
+            E::Update,
+            E::Copy,
+            E::Move,
+            E::Curve,
+            E::Effect,
+            E::Ip,
+            E::Fp,
+            E::Cp,
+            E::Bp,
+            E::Preset,
+            E::Palette,
+            E::Intensity,
+            E::Position,
+            E::Focus,
+            E::Color,
+            E::Beam,
+            E::Odd,
+            E::Even,
+            E::Invert,
+            E::Home,
+            E::Locate,
+            E::Label,
+            E::Time,
+            E::Delay,
+            E::Wait,
+            E::Follow,
+            E::Link,
+            E::Part,
+            E::CueOnly,
+            E::Mib,
+            E::Block,
+            E::Unblock,
+            E::Assert,
+            E::Release,
+            E::Highlight,
+            E::RemDim,
+            E::Clear,
+        ]),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1653,5 +1902,45 @@ mod tests {
                 address: 15,
             }
         );
+    }
+
+    #[test]
+    fn expected_tokens_single_source_of_truth_matches_eos_grammar() {
+        let empty = expected_tokens_for_input("");
+        assert!(empty.contains(&ExpectedTokenKind::Number));
+        assert!(empty.contains(&ExpectedTokenKind::Cue));
+        assert!(empty.contains(&ExpectedTokenKind::Record));
+        assert!(empty.contains(&ExpectedTokenKind::Stop));
+        assert!(!empty.contains(&ExpectedTokenKind::Thru));
+        assert!(!empty.contains(&ExpectedTokenKind::At));
+
+        let sel = expected_tokens_for_input("1 THRU 4");
+        assert!(sel.contains(&ExpectedTokenKind::At));
+        assert!(sel.contains(&ExpectedTokenKind::Thru));
+        assert!(sel.contains(&ExpectedTokenKind::Full));
+        assert!(sel.contains(&ExpectedTokenKind::Out));
+        assert!(sel.contains(&ExpectedTokenKind::Record));
+
+        let after_at = expected_tokens_for_input("1 @");
+        assert!(after_at.contains(&ExpectedTokenKind::Number));
+        assert!(after_at.contains(&ExpectedTokenKind::Full));
+        assert!(after_at.contains(&ExpectedTokenKind::Out));
+        assert!(!after_at.contains(&ExpectedTokenKind::Thru));
+
+        let after_cue = expected_tokens_for_input("CUE 1 ");
+        assert!(after_cue.contains(&ExpectedTokenKind::Time));
+        assert!(after_cue.contains(&ExpectedTokenKind::Delay));
+        assert!(after_cue.contains(&ExpectedTokenKind::Follow));
+        assert!(after_cue.contains(&ExpectedTokenKind::Wait));
+        assert!(after_cue.contains(&ExpectedTokenKind::Block));
+
+        let after_rec = expected_tokens_for_input("RECORD ");
+        assert!(after_rec.contains(&ExpectedTokenKind::Cue));
+        assert!(after_rec.contains(&ExpectedTokenKind::Group));
+        assert!(after_rec.contains(&ExpectedTokenKind::CueOnly));
+
+        let after_stop = expected_tokens_for_input("STOP ");
+        assert!(after_stop.contains(&ExpectedTokenKind::Effect));
+        assert!(after_stop.contains(&ExpectedTokenKind::Sequence));
     }
 }

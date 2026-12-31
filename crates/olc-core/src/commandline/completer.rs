@@ -1,5 +1,7 @@
 //! Context-aware Eos command-line keyword autocompletion.
 
+use crate::commandline::parser::expected_tokens_for_input;
+
 const EOS_KEYWORDS: &[&str] = &[
     "ADDRESS",
     "ALL",
@@ -141,11 +143,19 @@ pub fn complete_command(input: &str) -> Vec<String> {
         return Vec::new();
     }
 
-    EOS_KEYWORDS
+    let expected = expected_tokens_for_input(input);
+    let mut matches: Vec<String> = expected
         .iter()
-        .filter(|kw| kw.starts_with(&partial) && **kw != partial)
-        .map(|kw| (*kw).to_string())
-        .collect()
+        .filter_map(|e| e.keyword_str())
+        .filter(|kw| kw.starts_with(&partial) && *kw != partial)
+        .map(str::to_string)
+        .collect();
+    for kw in EOS_KEYWORDS {
+        if kw.starts_with(&partial) && *kw != partial && !matches.iter().any(|m| m == kw) {
+            matches.push((*kw).to_string());
+        }
+    }
+    matches
 }
 
 /// Context-aware completion combining static keywords with dynamic IDs from `show`.

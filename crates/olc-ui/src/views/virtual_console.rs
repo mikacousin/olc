@@ -1,7 +1,9 @@
 //! Dockable Virtual Console physical desk surface (no separate OS window, no fader pages).
 
+use std::collections::BTreeSet;
+
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use olc_core::{CoreApp, EditMode, RunnerStatus};
+use olc_core::{CoreApp, EditMode, ExpectedTokenKind, RunnerStatus, expected_tokens_for_input};
 use olc_i18n::tr;
 
 use crate::command_bar::{CommandBarState, CommandStatus};
@@ -10,6 +12,14 @@ use crate::theme::DARK;
 const DIGIT_BG: Color32 = Color32::from_rgb(44, 48, 56);
 const CROSSFADE_A_COLOR: Color32 = Color32::from_rgb(76, 120, 210);
 const CROSSFADE_B_COLOR: Color32 = Color32::from_rgb(205, 76, 76);
+
+type VcKeySpec<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    Color32,
+    Option<ExpectedTokenKind>,
+);
 
 /// Render the Virtual Console panel inside the workspace split/tab tree.
 pub fn show_virtual_console(ui: &mut egui::Ui, core: &mut CoreApp, cmd: &mut CommandBarState) {
@@ -69,6 +79,8 @@ pub fn show_virtual_console(ui: &mut egui::Ui, core: &mut CoreApp, cmd: &mut Com
 
     let show_sc = toggle_sc || f1_held;
     let wide = ui.available_width() >= 1120.0;
+    let expected = expected_tokens_for_input(&cmd.buffer);
+    let has_input = !cmd.buffer.trim().is_empty();
 
     egui::ScrollArea::both()
         .auto_shrink([false, false])
@@ -80,16 +92,16 @@ pub fn show_virtual_console(ui: &mut egui::Ui, core: &mut CoreApp, cmd: &mut Com
                         render_playback(ui, core, show_sc);
                     });
                     render_section(ui, tr("CUE & SYSTEM"), |ui| {
-                        render_cue_system(ui, core, cmd, show_sc);
+                        render_cue_system(ui, core, cmd, &expected, show_sc);
                     });
                     render_section(ui, tr("KEYPAD & INTENSITY"), |ui| {
-                        render_keypad(ui, core, cmd, show_sc);
+                        render_keypad(ui, core, cmd, &expected, has_input, show_sc);
                     });
                     render_section(ui, tr("LEVEL & NAV"), |ui| {
-                        render_level_nav(ui, core, cmd, show_sc);
+                        render_level_nav(ui, core, cmd, &expected, show_sc);
                     });
                     render_section(ui, tr("ATTRIBUTES & PALETTES"), |ui| {
-                        render_attributes_palettes(ui, core, cmd, show_sc);
+                        render_attributes_palettes(ui, core, cmd, &expected, show_sc);
                     });
                 });
             } else {
@@ -97,10 +109,10 @@ pub fn show_virtual_console(ui: &mut egui::Ui, core: &mut CoreApp, cmd: &mut Com
                 ui.vertical(|ui| {
                     ui.horizontal_top(|ui| {
                         render_section(ui, tr("CUE & SYSTEM"), |ui| {
-                            render_cue_system(ui, core, cmd, show_sc);
+                            render_cue_system(ui, core, cmd, &expected, show_sc);
                         });
                         render_section(ui, tr("ATTRIBUTES & PALETTES"), |ui| {
-                            render_attributes_palettes(ui, core, cmd, show_sc);
+                            render_attributes_palettes(ui, core, cmd, &expected, show_sc);
                         });
                     });
                     ui.horizontal_top(|ui| {
@@ -108,10 +120,10 @@ pub fn show_virtual_console(ui: &mut egui::Ui, core: &mut CoreApp, cmd: &mut Com
                             render_playback(ui, core, show_sc);
                         });
                         render_section(ui, tr("KEYPAD & INTENSITY"), |ui| {
-                            render_keypad(ui, core, cmd, show_sc);
+                            render_keypad(ui, core, cmd, &expected, has_input, show_sc);
                         });
                         render_section(ui, tr("LEVEL & NAV"), |ui| {
-                            render_level_nav(ui, core, cmd, show_sc);
+                            render_level_nav(ui, core, cmd, &expected, show_sc);
                         });
                     });
                 });
@@ -134,6 +146,7 @@ fn render_section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::U
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn vc_key(
     ui: &mut egui::Ui,
     label: &str,
@@ -141,29 +154,38 @@ fn vc_key(
     size: Vec2,
     fill: Color32,
     fg: Color32,
+    enabled: bool,
     show_sc: bool,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let bg = if resp.is_pointer_button_down_on() {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let bg = if !enabled {
+        DARK.bg_window
+    } else if resp.is_pointer_button_down_on() {
         fill.linear_multiply(1.25)
     } else if resp.hovered() {
         fill.linear_multiply(1.12)
     } else {
         fill
     };
+    let text_color = if enabled { fg } else { DARK.text_muted };
+    let border_color = if !enabled {
+        DARK.border_subtle
+    } else if resp.hovered() {
+        DARK.accent
+    } else {
+        DARK.border_control
+    };
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, CornerRadius::same(4), bg);
     painter.rect_stroke(
         rect,
         CornerRadius::same(4),
-        Stroke::new(
-            1.0,
-            if resp.hovered() {
-                DARK.accent
-            } else {
-                DARK.border_control
-            },
-        ),
+        Stroke::new(1.0, border_color),
         egui::StrokeKind::Inside,
     );
     painter.text(
@@ -171,7 +193,7 @@ fn vc_key(
         egui::Align2::CENTER_CENTER,
         label,
         egui::FontId::proportional(11.0),
-        fg,
+        text_color,
     );
     if show_sc && !shortcut.is_empty() {
         painter.text(
@@ -246,6 +268,7 @@ fn render_playback(ui: &mut egui::Ui, core: &mut CoreApp, show_sc: bool) {
                     Vec2::new(50.0, 26.0),
                     DARK.bg_card,
                     DARK.text_primary,
+                    true,
                     show_sc,
                 )
                 .clicked()
@@ -260,6 +283,7 @@ fn render_playback(ui: &mut egui::Ui, core: &mut CoreApp, show_sc: bool) {
                     Vec2::new(50.0, 26.0),
                     DARK.bg_card,
                     DARK.text_primary,
+                    true,
                     show_sc,
                 )
                 .clicked()
@@ -276,6 +300,7 @@ fn render_playback(ui: &mut egui::Ui, core: &mut CoreApp, show_sc: bool) {
                     Vec2::new(50.0, 26.0),
                     DARK.bg_card,
                     DARK.warning,
+                    true,
                     show_sc,
                 )
                 .clicked()
@@ -289,6 +314,7 @@ fn render_playback(ui: &mut egui::Ui, core: &mut CoreApp, show_sc: bool) {
                     Vec2::new(50.0, 26.0),
                     DARK.bg_card,
                     DARK.text_primary,
+                    true,
                     show_sc,
                 )
                 .clicked()
@@ -304,6 +330,7 @@ fn render_playback(ui: &mut egui::Ui, core: &mut CoreApp, show_sc: bool) {
                 Vec2::new(103.0, 42.0),
                 DARK.success,
                 DARK.bg_window,
+                true,
                 show_sc,
             )
             .clicked()
@@ -324,62 +351,86 @@ fn render_cue_system(
     ui: &mut egui::Ui,
     core: &mut CoreApp,
     cmd: &mut CommandBarState,
+    expected: &BTreeSet<ExpectedTokenKind>,
     show_sc: bool,
 ) {
+    use ExpectedTokenKind as E;
     let sz = Vec2::new(58.0, 24.0);
-    let rows: [&[(&str, &str, &str, Color32)]; 7] = [
+    let rows: [&[VcKeySpec<'_>]; 7] = [
         &[
-            ("CUE", "CUE", "Q", DARK.accent),
-            ("PART", "PART", "Alt+Q", DARK.accent),
-            ("SEQ", "SEQUENCE", "S", DARK.accent),
-            ("INDE", "INDEPENDENT", "Alt+N", DARK.accent),
+            ("CUE", "CUE", "Q", DARK.accent, Some(E::Cue)),
+            ("PART", "PART", "Alt+Q", DARK.accent, Some(E::Part)),
+            ("SEQ", "SEQUENCE", "S", DARK.accent, Some(E::Sequence)),
+            (
+                "INDE",
+                "INDEPENDENT",
+                "Alt+N",
+                DARK.accent,
+                Some(E::Independent),
+            ),
         ],
         &[
-            ("RECORD", "RECORD", "R", DARK.danger),
-            ("UPDATE", "UPDATE", "U", DARK.warning),
-            ("GOTO", "GOTO", "⇧Q", DARK.text_primary),
-            ("DELETE", "DELETE", "D", DARK.danger),
+            ("RECORD", "RECORD", "R", DARK.danger, Some(E::Record)),
+            ("UPDATE", "UPDATE", "U", DARK.warning, Some(E::Update)),
+            ("GOTO", "GOTO", "⇧Q", DARK.text_primary, Some(E::Goto)),
+            ("DELETE", "DELETE", "D", DARK.danger, Some(E::Delete)),
         ],
         &[
-            ("TIME", "TIME", "I", DARK.accent),
-            ("DELAY", "DELAY", "Y", DARK.accent),
-            ("WAIT", "WAIT", "Alt+W", DARK.accent),
-            ("SNEAK", "SNEAK", "N", DARK.text_primary),
+            ("TIME", "TIME", "I", DARK.accent, Some(E::Time)),
+            ("DELAY", "DELAY", "Y", DARK.accent, Some(E::Delay)),
+            ("WAIT", "WAIT", "Alt+W", DARK.accent, Some(E::Wait)),
+            ("SNEAK", "SNEAK", "N", DARK.text_primary, Some(E::Sneak)),
         ],
         &[
-            ("BLOCK", "BLOCK", "B", DARK.text_primary),
-            ("UNBLOCK", "UNBLOCK", "", DARK.text_primary),
-            ("ASSERT", "ASSERT", "", DARK.text_primary),
-            ("RELEASE", "RELEASE", "", DARK.text_primary),
+            ("BLOCK", "BLOCK", "B", DARK.text_primary, Some(E::Block)),
+            (
+                "UNBLOCK",
+                "UNBLOCK",
+                "",
+                DARK.text_primary,
+                Some(E::Unblock),
+            ),
+            ("ASSERT", "ASSERT", "", DARK.text_primary, Some(E::Assert)),
+            (
+                "RELEASE",
+                "RELEASE",
+                "",
+                DARK.text_primary,
+                Some(E::Release),
+            ),
         ],
         &[
-            ("PARK", "PARK", "⇧P", DARK.warning),
-            ("UNPARK", "UNPARK", "", DARK.text_primary),
-            ("PATCH", "PATCH", "P", DARK.text_primary),
-            ("CHECK", "CHECK", "⇧K", DARK.text_primary),
+            ("PARK", "PARK", "⇧P", DARK.warning, Some(E::Park)),
+            ("UNPARK", "UNPARK", "", DARK.text_primary, Some(E::Unpark)),
+            ("PATCH", "PATCH", "P", DARK.text_primary, Some(E::Patch)),
+            ("CHECK", "CHECK", "⇧K", DARK.text_primary, Some(E::Check)),
         ],
         &[
-            ("FOLLOW", "FOLLOW", "", DARK.accent),
-            ("LINK", "LINK", "", DARK.text_primary),
-            ("MIB", "MIB", "", DARK.text_primary),
-            ("QONLY", "QONLY", "", DARK.text_primary),
+            ("FOLLOW", "FOLLOW", "", DARK.accent, Some(E::Follow)),
+            ("LINK", "LINK", "", DARK.text_primary, Some(E::Link)),
+            ("MIB", "MIB", "", DARK.text_primary, Some(E::Mib)),
+            ("QONLY", "QONLY", "", DARK.text_primary, Some(E::CueOnly)),
         ],
         &[
-            ("HIGHLIGHT", "HIGHLIGHT", "H", DARK.warning),
-            ("REMDIM", "REMDIM", "", DARK.text_primary),
-            ("UNDO", "__UNDO__", "^Z", DARK.text_secondary),
-            ("REDO", "__REDO__", "⇧^Z", DARK.text_secondary),
+            ("STOP", "STOP", "Alt+S", DARK.danger, Some(E::Stop)),
+            ("LABEL", "LABEL", "^L", DARK.text_primary, Some(E::Label)),
+            ("UNDO", "__UNDO__", "^Z", DARK.text_secondary, None),
+            ("REDO", "__REDO__", "⇧^Z", DARK.text_secondary, None),
         ],
     ];
 
     for row in rows {
         ui.horizontal(|ui| {
-            for &(label, token, sc, color) in row {
-                let active = (label == "HIGHLIGHT" && core.highlight)
-                    || (label == "CHECK" && core.check.active.is_some());
+            for &(label, token, sc, color, kind_opt) in row {
+                let enabled = match token {
+                    "__UNDO__" => core.can_undo(),
+                    "__REDO__" => core.can_redo(),
+                    _ => kind_opt.is_none_or(|k| expected.contains(&k)),
+                };
+                let active = label == "CHECK" && core.check.active.is_some();
                 let fill = if active { color } else { DARK.bg_card };
                 let fg = if active { DARK.bg_window } else { color };
-                if vc_key(ui, label, sc, sz, fill, fg, show_sc).clicked() {
+                if vc_key(ui, label, sc, sz, fill, fg, enabled, show_sc).clicked() {
                     match token {
                         "__UNDO__" => {
                             if let Some(d) = core.undo() {
@@ -391,7 +442,7 @@ fn render_cue_system(
                                 cmd.status = CommandStatus::Info(format!("Redo: {d}"));
                             }
                         }
-                        "HIGHLIGHT" | "REMDIM" | "MIB" => run_cmd(core, cmd, token),
+                        "MIB" => run_cmd(core, cmd, token),
                         "UPDATE" => {
                             cmd.update_popover_open = !cmd.update_popover_open;
                         }
@@ -403,58 +454,67 @@ fn render_cue_system(
     }
 }
 
-fn render_keypad(ui: &mut egui::Ui, core: &mut CoreApp, cmd: &mut CommandBarState, show_sc: bool) {
+fn render_keypad(
+    ui: &mut egui::Ui,
+    core: &mut CoreApp,
+    cmd: &mut CommandBarState,
+    expected: &BTreeSet<ExpectedTokenKind>,
+    has_input: bool,
+    show_sc: bool,
+) {
+    use ExpectedTokenKind as E;
     let sz = Vec2::new(46.0, 24.0);
     let dbl_w = sz.x * 2.0 + 3.0;
     let dbl = Vec2::new(dbl_w, sz.y);
 
-    let rows: [&[(&str, &str, bool)]; 5] = [
+    let rows: [&[(&str, &str, Option<E>)]; 5] = [
         &[
-            ("CHAN", "C", false),
-            ("GROUP", "G", false),
-            ("ADDR", "⇧D", false),
-            ("THRU", "T", false),
+            ("CHAN", "C", Some(E::Channel)),
+            ("GROUP", "G", Some(E::Group)),
+            ("ADDR", "⇧D", Some(E::Address)),
+            ("THRU", "T", Some(E::Thru)),
         ],
         &[
-            ("7", "7", false),
-            ("8", "8", false),
-            ("9", "9", false),
-            ("+", "+", false),
+            ("7", "7", Some(E::Number)),
+            ("8", "8", Some(E::Number)),
+            ("9", "9", Some(E::Number)),
+            ("+", "+", Some(E::Plus)),
         ],
         &[
-            ("4", "4", false),
-            ("5", "5", false),
-            ("6", "6", false),
-            ("-", "-", false),
+            ("4", "4", Some(E::Number)),
+            ("5", "5", Some(E::Number)),
+            ("6", "6", Some(E::Number)),
+            ("-", "-", Some(E::Minus)),
         ],
         &[
-            ("1", "1", false),
-            ("2", "2", false),
-            ("3", "3", false),
-            ("@", "A", false),
+            ("1", "1", Some(E::Number)),
+            ("2", "2", Some(E::Number)),
+            ("3", "3", Some(E::Number)),
+            ("@", "A", Some(E::At)),
         ],
         &[
-            ("CLEAR", "Esc", false),
-            ("0", "0", false),
-            (".", ".", false),
-            ("/", "/", false),
+            ("CLEAR", "Esc", None),
+            ("0", "0", Some(E::Number)),
+            (".", ".", Some(E::Number)),
+            ("/", "/", Some(E::Slash)),
         ],
     ];
 
     for row in rows {
         ui.horizontal(|ui| {
-            for &(lbl, sc, _) in row {
+            for &(lbl, sc, kind_opt) in row {
                 let is_digit = matches!(
                     lbl,
                     "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
                 );
+                let enabled = kind_opt.is_none_or(|k| expected.contains(&k));
                 let fill = if is_digit { DIGIT_BG } else { DARK.bg_card };
                 let fg = match lbl {
                     "CLEAR" => DARK.danger,
                     "CHAN" | "GROUP" | "ADDR" => DARK.accent,
                     _ => DARK.text_primary,
                 };
-                if vc_key(ui, lbl, sc, sz, fill, fg, show_sc).clicked() {
+                if vc_key(ui, lbl, sc, sz, fill, fg, enabled, show_sc).clicked() {
                     handle_keypad_token(core, cmd, lbl);
                 }
             }
@@ -463,26 +523,93 @@ fn render_keypad(ui: &mut egui::Ui, core: &mut CoreApp, cmd: &mut CommandBarStat
 
     // Row 6: Backspace | FULL | ENTER (double width)
     ui.horizontal(|ui| {
-        if vc_key(ui, "⌫", "⌫", sz, DARK.bg_card, DARK.danger, show_sc).clicked() {
+        if vc_key(
+            ui,
+            "⌫",
+            "⌫",
+            sz,
+            DARK.bg_card,
+            DARK.danger,
+            has_input,
+            show_sc,
+        )
+        .clicked()
+        {
             cmd.buffer.pop();
         }
-        if vc_key(ui, "FULL", "F", sz, DARK.success, DARK.bg_window, show_sc).clicked() {
+        if vc_key(
+            ui,
+            "FULL",
+            "F",
+            sz,
+            DARK.success,
+            DARK.bg_window,
+            expected.contains(&E::Full),
+            show_sc,
+        )
+        .clicked()
+        {
             handle_keypad_token(core, cmd, "FULL");
         }
-        if vc_key(ui, "ENTER", "↵", dbl, DARK.accent, DARK.bg_window, show_sc).clicked() {
+        if vc_key(
+            ui,
+            "ENTER",
+            "↵",
+            dbl,
+            DARK.accent,
+            DARK.bg_window,
+            has_input,
+            show_sc,
+        )
+        .clicked()
+        {
             handle_keypad_token(core, cmd, "ENTER");
         }
     });
 
     // Row 7: OUT (double width, red) | +% | -%
+    let can_at = expected.contains(&E::At);
     ui.horizontal(|ui| {
-        if vc_key(ui, "OUT", "O", dbl, DARK.danger, DARK.bg_window, show_sc).clicked() {
+        if vc_key(
+            ui,
+            "OUT",
+            "O",
+            dbl,
+            DARK.danger,
+            DARK.bg_window,
+            expected.contains(&E::Out),
+            show_sc,
+        )
+        .clicked()
+        {
             handle_keypad_token(core, cmd, "OUT");
         }
-        if vc_key(ui, "+%", "^↑", sz, DARK.bg_card, DARK.text_primary, show_sc).clicked() {
+        if vc_key(
+            ui,
+            "+%",
+            "^↑",
+            sz,
+            DARK.bg_card,
+            DARK.text_primary,
+            can_at,
+            show_sc,
+        )
+        .clicked()
+        {
             nudge_selected_intensity(core, 0.10);
         }
-        if vc_key(ui, "-%", "^↓", sz, DARK.bg_card, DARK.text_primary, show_sc).clicked() {
+        if vc_key(
+            ui,
+            "-%",
+            "^↓",
+            sz,
+            DARK.bg_card,
+            DARK.text_primary,
+            can_at,
+            show_sc,
+        )
+        .clicked()
+        {
             nudge_selected_intensity(core, -0.10);
         }
     });
@@ -522,8 +649,10 @@ fn render_level_nav(
     ui: &mut egui::Ui,
     core: &mut CoreApp,
     cmd: &mut CommandBarState,
+    expected: &BTreeSet<ExpectedTokenKind>,
     show_sc: bool,
 ) {
+    use ExpectedTokenKind as E;
     ui.horizontal_top(|ui| {
         // Custom vector Level Wheel
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(36.0, 146.0), Sense::drag());
@@ -569,6 +698,7 @@ fn render_level_nav(
                     nav_sz,
                     DARK.bg_card,
                     DARK.text_primary,
+                    true,
                     show_sc,
                 )
                 .clicked()
@@ -584,6 +714,7 @@ fn render_level_nav(
                     nav_sz,
                     DARK.bg_card,
                     DARK.text_primary,
+                    true,
                     show_sc,
                 )
                 .clicked()
@@ -597,6 +728,7 @@ fn render_level_nav(
                     nav_sz,
                     DARK.bg_card,
                     DARK.text_primary,
+                    true,
                     show_sc,
                 )
                 .clicked()
@@ -610,6 +742,7 @@ fn render_level_nav(
                     nav_sz,
                     DARK.bg_card,
                     DARK.text_primary,
+                    true,
                     show_sc,
                 )
                 .clicked()
@@ -628,6 +761,7 @@ fn render_level_nav(
                     sel_sz,
                     DARK.bg_card,
                     DARK.text_primary,
+                    expected.contains(&E::All),
                     show_sc,
                 )
                 .clicked()
@@ -641,6 +775,7 @@ fn render_level_nav(
                     sel_sz,
                     DARK.bg_card,
                     DARK.text_primary,
+                    expected.contains(&E::Invert),
                     show_sc,
                 )
                 .clicked()
@@ -656,6 +791,7 @@ fn render_level_nav(
                     sel_sz,
                     DARK.bg_card,
                     DARK.text_primary,
+                    expected.contains(&E::Odd),
                     show_sc,
                 )
                 .clicked()
@@ -669,6 +805,7 @@ fn render_level_nav(
                     sel_sz,
                     DARK.bg_card,
                     DARK.text_primary,
+                    expected.contains(&E::Even),
                     show_sc,
                 )
                 .clicked()
@@ -684,49 +821,85 @@ fn render_attributes_palettes(
     ui: &mut egui::Ui,
     core: &mut CoreApp,
     cmd: &mut CommandBarState,
+    expected: &BTreeSet<ExpectedTokenKind>,
     show_sc: bool,
 ) {
+    use ExpectedTokenKind as E;
     let sz = Vec2::new(58.0, 24.0);
-    let rows: [&[(&str, &str, &str, Color32)]; 5] = [
+    let rows: [&[VcKeySpec<'_>]; 6] = [
         &[
-            ("INT", "INTENSITY", "Alt+I", DARK.text_primary),
-            ("POS", "POSITION", "⇧Alt+P", DARK.text_primary),
-            ("FOC", "FOCUS", "Alt+F", DARK.text_primary),
-            ("COL", "COLOR", "Alt+C", DARK.text_primary),
+            (
+                "INT",
+                "INTENSITY",
+                "Alt+I",
+                DARK.text_primary,
+                Some(E::Intensity),
+            ),
+            (
+                "POS",
+                "POSITION",
+                "⇧Alt+P",
+                DARK.text_primary,
+                Some(E::Position),
+            ),
+            ("FOC", "FOCUS", "Alt+F", DARK.text_primary, Some(E::Focus)),
+            ("COL", "COLOR", "Alt+C", DARK.text_primary, Some(E::Color)),
         ],
         &[
-            ("BEAM", "BEAM", "Alt+M", DARK.text_primary),
-            ("EFFECT", "EFFECT", "Alt+E", DARK.text_primary),
-            ("SUB", "SUB", "", DARK.accent),
-            ("CURVE", "CURVE", "", DARK.accent),
+            ("BEAM", "BEAM", "Alt+M", DARK.text_primary, Some(E::Beam)),
+            (
+                "EFFECT",
+                "EFFECT",
+                "Alt+E",
+                DARK.text_primary,
+                Some(E::Effect),
+            ),
+            ("SUB", "SUB", "", DARK.accent, Some(E::Sub)),
+            ("CURVE", "CURVE", "", DARK.accent, Some(E::Curve)),
         ],
         &[
-            ("IP", "IP", "", DARK.accent),
-            ("FP", "FP", "", DARK.accent),
-            ("CP", "CP", "", DARK.accent),
-            ("BP", "BP", "", DARK.accent),
+            ("IP", "IP", "", DARK.accent, Some(E::Ip)),
+            ("FP", "FP", "", DARK.accent, Some(E::Fp)),
+            ("CP", "CP", "", DARK.accent, Some(E::Cp)),
+            ("BP", "BP", "", DARK.accent, Some(E::Bp)),
         ],
         &[
-            ("PRESET", "PRESET", "Alt+R", DARK.accent),
-            ("LABEL", "LABEL", "^L", DARK.text_primary),
-            ("COPY TO", "COPY TO", "", DARK.text_primary),
-            ("MOVE TO", "MOVE TO", "", DARK.text_primary),
+            ("PRESET", "PRESET", "Alt+R", DARK.accent, Some(E::Preset)),
+            ("PALETTE", "PALETTE", "Alt+L", DARK.accent, Some(E::Palette)),
+            ("COPY TO", "COPY TO", "", DARK.text_primary, Some(E::Copy)),
+            ("MOVE TO", "MOVE TO", "", DARK.text_primary, Some(E::Move)),
         ],
         &[
-            ("HOME", "__HOME__", "H", DARK.warning),
-            ("LOCATE", "__LOCATE__", "L", DARK.success),
-            ("LAST", "__LAST__", "←", DARK.text_primary),
-            ("NEXT", "__NEXT__", "→", DARK.text_primary),
+            ("HOME", "__HOME__", "H", DARK.warning, Some(E::Home)),
+            ("LOCATE", "__LOCATE__", "L", DARK.success, Some(E::Locate)),
+            ("HIGHLIGHT", "__HL__", "H", DARK.warning, Some(E::Highlight)),
+            (
+                "REMDIM",
+                "__REMDIM__",
+                "",
+                DARK.text_primary,
+                Some(E::RemDim),
+            ),
+        ],
+        &[
+            ("LAST", "__LAST__", "←", DARK.text_primary, None),
+            ("NEXT", "__NEXT__", "→", DARK.text_primary, None),
         ],
     ];
 
     for row in rows {
         ui.horizontal(|ui| {
-            for &(label, token, sc, color) in row {
-                if vc_key(ui, label, sc, sz, DARK.bg_card, color, show_sc).clicked() {
+            for &(label, token, sc, color, kind_opt) in row {
+                let enabled = kind_opt.is_none_or(|k| expected.contains(&k));
+                let active = token == "__HL__" && core.highlight;
+                let fill = if active { color } else { DARK.bg_card };
+                let fg = if active { DARK.bg_window } else { color };
+                if vc_key(ui, label, sc, sz, fill, fg, enabled, show_sc).clicked() {
                     match token {
                         "__HOME__" => home_selected(core),
                         "__LOCATE__" => locate_selected(core),
+                        "__HL__" => run_cmd(core, cmd, "HIGHLIGHT"),
+                        "__REMDIM__" => run_cmd(core, cmd, "REMDIM"),
                         "__LAST__" => run_cmd(core, cmd, "LAST"),
                         "__NEXT__" => run_cmd(core, cmd, "NEXT"),
                         _ => cmd.append_token(token, true),
