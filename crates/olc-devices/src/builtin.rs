@@ -416,14 +416,221 @@ pub fn blinder_definition() -> FixtureDefinition {
     }
 }
 
+fn conventional_dimmer_definition(
+    model: &str,
+    beam_angle: f32,
+    beam_ratio: f32,
+    notes: &str,
+) -> FixtureDefinition {
+    FixtureDefinition {
+        manufacturer: "Generic".into(),
+        model: model.into(),
+        fixture_type: FixtureType::Dimmer,
+        dmx_modes: vec![DmxModeDefinition {
+            name: "8-bit".into(),
+            description: format!("{notes} — 1-channel 8-bit dimmer"),
+            channels: vec![ChannelDefinition::simple(
+                ChannelType::Intensity,
+                0,
+                "Dimmer",
+                0,
+                255,
+            )],
+        }],
+        notes: notes.into(),
+        is_builtin: true,
+        default_beam_angle: beam_angle,
+        default_beam_ratio: beam_ratio,
+        color_profile: None,
+    }
+}
+
+/// Built-in RGBA LED PAR definition (4-ch RGBA and 5-ch Dim+RGBA).
+pub fn rgba_par_definition() -> FixtureDefinition {
+    FixtureDefinition {
+        manufacturer: "Generic".into(),
+        model: "RGBA PAR".into(),
+        fixture_type: FixtureType::LedPar,
+        dmx_modes: vec![
+            DmxModeDefinition {
+                name: "4-ch (RGBA)".into(),
+                description: "Red, Green, Blue, Amber".into(),
+                channels: vec![
+                    ChannelDefinition::simple(ChannelType::Red, 0, "Red", 0, 255),
+                    ChannelDefinition::simple(ChannelType::Green, 1, "Green", 0, 255),
+                    ChannelDefinition::simple(ChannelType::Blue, 2, "Blue", 0, 255),
+                    ChannelDefinition::simple(ChannelType::Amber, 3, "Amber", 0, 255),
+                ],
+            },
+            DmxModeDefinition {
+                name: "5-ch (Dim+RGBA)".into(),
+                description: "Dimmer + RGBA".into(),
+                channels: vec![
+                    ChannelDefinition::simple(ChannelType::Intensity, 0, "Dimmer", 0, 255),
+                    ChannelDefinition::simple(ChannelType::Red, 1, "Red", 0, 255),
+                    ChannelDefinition::simple(ChannelType::Green, 2, "Green", 0, 255),
+                    ChannelDefinition::simple(ChannelType::Blue, 3, "Blue", 0, 255),
+                    ChannelDefinition::simple(ChannelType::Amber, 4, "Amber", 0, 255),
+                ],
+            },
+        ],
+        notes: "Generic RGBA LED PAR".into(),
+        is_builtin: true,
+        default_beam_angle: 25.0,
+        default_beam_ratio: 0.65,
+        color_profile: None,
+    }
+}
+
+/// Built-in 4-cell RGB LED Bar definition (12-ch 4x RGB).
+pub fn led_bar_4cell_definition() -> FixtureDefinition {
+    let mut channels = Vec::with_capacity(12);
+    for cell in 0..4u16 {
+        let base = cell * 3;
+        let idx = cell + 1;
+        channels.push(ChannelDefinition::simple(
+            ChannelType::Red,
+            base,
+            format!("Cell {idx} Red"),
+            0,
+            255,
+        ));
+        channels.push(ChannelDefinition::simple(
+            ChannelType::Green,
+            base + 1,
+            format!("Cell {idx} Green"),
+            0,
+            255,
+        ));
+        channels.push(ChannelDefinition::simple(
+            ChannelType::Blue,
+            base + 2,
+            format!("Cell {idx} Blue"),
+            0,
+            255,
+        ));
+    }
+    FixtureDefinition {
+        manufacturer: "Generic".into(),
+        model: "LED Bar 4-Cell".into(),
+        fixture_type: FixtureType::LedPar,
+        dmx_modes: vec![DmxModeDefinition {
+            name: "12-ch (4x RGB)".into(),
+            description: "4 independent RGB cells".into(),
+            channels,
+        }],
+        notes: "Generic 4-cell RGB LED Bar".into(),
+        is_builtin: true,
+        default_beam_angle: 30.0,
+        default_beam_ratio: 1.0,
+        color_profile: None,
+    }
+}
+
+const LEGACY_CONVENTIONALS: [(&str, f32, f32, &str); 16] = [
+    (
+        "PAR 64 CP60",
+        10.0,
+        1.0,
+        "PAR 64 1000W CP60 Very Narrow Spot",
+    ),
+    ("PAR 64 CP61", 14.0, 1.0, "PAR 64 1000W CP61 Narrow Spot"),
+    ("PAR 64 CP62", 24.0, 1.0, "PAR 64 1000W CP62 Medium Flood"),
+    (
+        "PAR 64 CP95",
+        50.0,
+        1.0,
+        "PAR 64 1000W CP95 Extra Wide Flood",
+    ),
+    (
+        "PC 500W",
+        24.0,
+        1.0,
+        "500W Plano-Convex compact theatrical spotlight (10°–55°)",
+    ),
+    (
+        "PC 1kW",
+        26.0,
+        1.0,
+        "1000W Plano-Convex theatrical spotlight (10°–55°)",
+    ),
+    (
+        "PC 2kW",
+        28.0,
+        1.0,
+        "2000W Plano-Convex theatrical spotlight (8°–60°)",
+    ),
+    (
+        "Fresnel 1kW",
+        36.0,
+        1.0,
+        "1000W Fresnel soft-edge theatrical spotlight (12°–60°)",
+    ),
+    (
+        "Fresnel 5kW",
+        38.0,
+        1.0,
+        "5000W Fresnel studio/theatrical spotlight Ø300mm (12°–62°)",
+    ),
+    (
+        "Cycliode ACP 1001",
+        85.0,
+        1.5,
+        "1000W R7s asymmetric cyclorama flood (ADB ACP 1001 style)",
+    ),
+    (
+        "Profile 613SX",
+        38.0,
+        1.0,
+        "1000W Ellipsoidal / Profile short-throw zoom (28°–54°)",
+    ),
+    (
+        "Profile 614SX",
+        22.0,
+        1.0,
+        "1000W Ellipsoidal / Profile zoom (16°–35°)",
+    ),
+    (
+        "Profile 713SX",
+        38.0,
+        1.0,
+        "2000W Ellipsoidal / Profile short-throw zoom (29°–50°)",
+    ),
+    (
+        "Profile 714SX",
+        24.0,
+        1.0,
+        "2000W Ellipsoidal / Profile long-throw zoom (16°–35°)",
+    ),
+    (
+        "F1 (PAR 36)",
+        6.0,
+        1.0,
+        "PAR 36 Pinspot 6V/30W narrow-beam spotlight (6°)",
+    ),
+    (
+        "BT 250W",
+        10.0,
+        1.0,
+        "24V/250W parabolic beamlight (6°–26°)",
+    ),
+];
+
 /// Populate a [`FixtureLibrary`] with all built-in generic fixture definitions.
 pub fn builtin_library() -> FixtureLibrary {
     let mut lib = FixtureLibrary::new();
     lib.register(dimmer_definition());
+    for (model, beam_angle, beam_ratio, notes) in LEGACY_CONVENTIONALS {
+        lib.register(conventional_dimmer_definition(
+            model, beam_angle, beam_ratio, notes,
+        ));
+    }
     lib.register(rgb_par_definition());
     lib.register(rgbw_par_definition());
+    lib.register(rgba_par_definition());
     lib.register(rgbaw_par_definition());
     lib.register(rgbaw_uv_par_definition());
+    lib.register(led_bar_4cell_definition());
     lib.register(cmy_wash_definition());
     lib.register(tunable_white_definition());
     lib.register(moving_head_spot_definition());
@@ -443,12 +650,17 @@ mod tests {
     #[test]
     fn builtin_library_contains_all_standard_generics() {
         let lib = builtin_library();
-        assert_eq!(lib.len(), 14);
+        assert_eq!(lib.len(), 32);
         assert!(lib.get("Generic", "Dimmer").is_some());
+        assert!(lib.get("Generic", "PAR 64 CP62").is_some());
+        assert!(lib.get("Generic", "Fresnel 1kW").is_some());
+        assert!(lib.get("Generic", "Profile 614SX").is_some());
         assert!(lib.get("Generic", "RGB PAR").is_some());
         assert!(lib.get("Generic", "RGBW PAR").is_some());
+        assert!(lib.get("Generic", "RGBA PAR").is_some());
         assert!(lib.get("Generic", "RGBAW PAR").is_some());
         assert!(lib.get("Generic", "RGBAW-UV PAR").is_some());
+        assert!(lib.get("Generic", "LED Bar 4-Cell").is_some());
         assert!(lib.get("Generic", "CMY Wash").is_some());
         assert!(lib.get("Generic", "Tunable White").is_some());
         assert!(lib.get("Generic", "Moving Head Spot").is_some());

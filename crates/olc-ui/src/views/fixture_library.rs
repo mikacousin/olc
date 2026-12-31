@@ -165,6 +165,9 @@ impl FixtureLibraryState {
 
     /// Scan `base_dir/gdtf/*.gdtf` and `base_dir/*.json` into `self.library`.
     pub fn load_user_fixtures_from(&mut self, base_dir: &Path) {
+        let mut loaded = 0usize;
+        let mut skipped = 0usize;
+
         let gdtf_dir = base_dir.join("gdtf");
         if let Ok(entries) = std::fs::read_dir(&gdtf_dir) {
             let mut paths: Vec<PathBuf> = entries
@@ -187,6 +190,9 @@ impl FixtureLibraryState {
                     }
                     self.sources_by_key.insert(key, FixtureSource::Gdtf(path));
                     self.library.register(parsed.definition);
+                    loaded += 1;
+                } else {
+                    skipped += 1;
                 }
             }
         }
@@ -204,15 +210,26 @@ impl FixtureLibraryState {
             paths.sort();
             for path in paths {
                 if let Ok(bytes) = std::fs::read(&path)
-                    && let Ok(mut def) = serde_json::from_slice::<FixtureDefinition>(&bytes)
+                    && let Some(mut def) = parse_fixture_json_bytes(&bytes)
                 {
                     def.is_builtin = false;
                     let key = def.key();
                     self.sources_by_key
                         .insert(key, FixtureSource::UserJson(path));
                     self.library.register(def);
+                    loaded += 1;
+                } else {
+                    skipped += 1;
                 }
             }
+        }
+
+        if loaded > 0 || skipped > 0 {
+            self.last_status = Some(if skipped > 0 {
+                format!("Loaded {loaded} user/GDTF fixture(s) ({skipped} skipped)")
+            } else {
+                format!("Loaded {loaded} user/GDTF fixture(s)")
+            });
         }
     }
 
@@ -312,6 +329,170 @@ fn persist_json_definition(path: &Path, def: &FixtureDefinition) -> Result<(), s
     }
     let json = serde_json::to_vec_pretty(def).map_err(std::io::Error::other)?;
     std::fs::write(path, json)
+}
+
+#[derive(serde::Deserialize)]
+struct LegacyFixtureJson {
+    #[serde(default)]
+    manufacturer: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    fixture_type: Option<String>,
+    #[serde(default)]
+    dmx_modes: Vec<LegacyModeJson>,
+    #[serde(default)]
+    notes: String,
+    #[serde(default = "legacy_default_beam_angle")]
+    default_beam_angle: f32,
+    #[serde(default = "legacy_default_beam_ratio")]
+    default_beam_ratio: f32,
+}
+
+fn legacy_default_beam_angle() -> f32 {
+    25.0
+}
+
+fn legacy_default_beam_ratio() -> f32 {
+    1.0
+}
+
+#[derive(serde::Deserialize)]
+struct LegacyModeJson {
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    channel_defs: Vec<LegacyChannelJson>,
+}
+
+#[derive(serde::Deserialize)]
+struct LegacyChannelJson {
+    channel_type: String,
+    offset: u16,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    default_value: f64,
+    #[serde(default)]
+    highlight_value: Option<f64>,
+    #[serde(default)]
+    fine_offset: Option<u16>,
+    #[serde(default)]
+    ultra_fine_offset: Option<u16>,
+    #[serde(default)]
+    ranges: Vec<LegacyRangeJson>,
+}
+
+#[derive(serde::Deserialize)]
+struct LegacyRangeJson {
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    value_min: u8,
+    #[serde(default)]
+    value_max: u8,
+    #[serde(default)]
+    physical_min: Option<f32>,
+    #[serde(default)]
+    physical_max: Option<f32>,
+}
+
+/// Parse a fixture `.json` file in either Rust native format or legacy Python format.
+pub fn parse_fixture_json_bytes(bytes: &[u8]) -> Option<FixtureDefinition> {
+    if let Ok(def) = serde_json::from_slice::<FixtureDefinition>(bytes) {
+        return Some(def);
+    }
+
+    let legacy: LegacyFixtureJson = serde_json::from_slice(bytes).ok()?;
+    if legacy.manufacturer.trim().is_empty() && legacy.model.trim().is_empty() {
+        return None;
+    }
+
+    let fixture_type = legacy
+        .fixture_type
+        .as_deref()
+        .and_then(|s| {
+            serde_json::from_value::<FixtureType>(serde_json::Value::String(s.into())).ok()
+        })
+        .unwrap_or(FixtureType::Generic);
+
+    let dmx_modes = legacy
+        .dmx_modes
+        .into_iter()
+        .map(|m| {
+            let channels = m
+                .channel_defs
+                .into_iter()
+                .map(|c| {
+                    let channel_type = serde_json::from_value::<ChannelType>(
+                        serde_json::Value::String(c.channel_type),
+                    )
+                    .unwrap_or(ChannelType::Generic);
+                    let resolution = if c.ultra_fine_offset.is_some() {
+                        Resolution::Bits24
+                    } else if c.fine_offset.is_some() {
+                        Resolution::Bits16
+                    } else {
+                        Resolution::Bits8
+                    };
+                    let max_dmx = match resolution {
+                        Resolution::Bits8 => 255.0,
+                        Resolution::Bits16 => 65_535.0,
+                        Resolution::Bits24 => 16_777_215.0,
+                    };
+                    let default_value = (c.default_value / max_dmx).clamp(0.0, 1.0) as f32;
+                    let highlight_value = c.highlight_value.map_or_else(
+                        || {
+                            if channel_type == ChannelType::Intensity {
+                                1.0
+                            } else {
+                                default_value
+                            }
+                        },
+                        |hv| (hv / max_dmx).clamp(0.0, 1.0) as f32,
+                    );
+                    let ranges = c
+                        .ranges
+                        .into_iter()
+                        .map(|r| ChannelRange {
+                            dmx_from: r.value_min,
+                            dmx_to: r.value_max,
+                            name: r.label,
+                            physical_from: r.physical_min,
+                            physical_to: r.physical_max,
+                        })
+                        .collect();
+                    ChannelDefinition {
+                        channel_type,
+                        offset: c.offset,
+                        label: c.label,
+                        resolution,
+                        default_value,
+                        highlight_value,
+                        ranges,
+                    }
+                })
+                .collect();
+            DmxModeDefinition {
+                name: m.name,
+                description: m.description,
+                channels,
+            }
+        })
+        .collect();
+
+    Some(FixtureDefinition {
+        manufacturer: legacy.manufacturer,
+        model: legacy.model,
+        fixture_type,
+        dmx_modes,
+        notes: legacy.notes,
+        is_builtin: false,
+        default_beam_angle: legacy.default_beam_angle,
+        default_beam_ratio: legacy.default_beam_ratio,
+        color_profile: None,
+    })
 }
 
 /// Parse a `.gdtf` archive from `bytes`, register it in `state.library`, and persist to disk if configured.
@@ -1334,6 +1515,74 @@ mod tests {
         reloaded.delete_selected(0).expect("delete unused");
         assert!(!json_path.exists());
         assert!(reloaded.library.get("Acme", "MultiMode Spot").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loads_legacy_python_json_and_reports_skipped_files() {
+        let dir = temp_fixtures_dir("legacy_json");
+        let legacy_json = r#"{
+  "manufacturer": "Robe",
+  "model": "Legacy Spot",
+  "fixture_type": "moving_head",
+  "notes": "From Python",
+  "is_builtin": false,
+  "default_beam_angle": 18.0,
+  "default_beam_ratio": 1.2,
+  "dmx_modes": [
+    {
+      "name": "Mode 1",
+      "description": "16-bit pan",
+      "channel_defs": [
+        {
+          "channel_type": "pan",
+          "offset": 0,
+          "label": "Pan",
+          "default_value": 32768,
+          "highlight_value": null,
+          "fine_offset": 1,
+          "ultra_fine_offset": null,
+          "ranges": [
+            {
+              "label": "Pan Range",
+              "value_min": 0,
+              "value_max": 255,
+              "physical_min": -270.0,
+              "physical_max": 270.0
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}"#;
+        std::fs::write(dir.join("Robe__Legacy_Spot.json"), legacy_json).expect("write legacy json");
+        std::fs::write(dir.join("broken.json"), b"{not valid json").expect("write broken json");
+
+        let state = FixtureLibraryState::with_fixtures_dir(Some(dir.clone()));
+        let def = state
+            .library
+            .get("Robe", "Legacy Spot")
+            .expect("legacy fixture loaded");
+        assert_eq!(def.fixture_type, FixtureType::MovingHead);
+        assert_eq!(def.dmx_modes.len(), 1);
+        let ch = &def.dmx_modes[0].channels[0];
+        assert_eq!(ch.resolution, Resolution::Bits16);
+        assert!((ch.default_value - 0.5).abs() < 0.01);
+        assert_eq!(ch.ranges.len(), 1);
+        assert_eq!(ch.ranges[0].name, "Pan Range");
+        assert_eq!(
+            state
+                .sources_by_key
+                .get("Robe/Legacy Spot")
+                .map(FixtureSource::label),
+            Some("User")
+        );
+        assert_eq!(
+            state.last_status.as_deref(),
+            Some("Loaded 1 user/GDTF fixture(s) (1 skipped)")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
