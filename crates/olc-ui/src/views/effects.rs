@@ -8,7 +8,7 @@ use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, V
 use olc_core::{BpmTapTracker, CoreApp, compute_channel_phases};
 use olc_show::{
     DistributeDirection, EffectDefinition, EffectEnvelopeMode, EffectLayer, EffectMode, EffectStep,
-    WaveformType, evaluate_waveform,
+    WaveformType, evaluate_waveform_shaped,
 };
 
 use crate::theme::DARK;
@@ -120,6 +120,7 @@ pub struct EffectsEditorState {
     pub selected_effect_id: Option<u32>,
     pub preview_running: bool,
     pub preview_phase: f32,
+    pub preview_cycle: u32,
     pub preview_channels: usize,
     pub preview_mode: PreviewMode,
     pub selected_template: EffectTemplate,
@@ -137,6 +138,7 @@ impl Default for EffectsEditorState {
             selected_effect_id: Some(1),
             preview_running: true,
             preview_phase: 0.0,
+            preview_cycle: 0,
             preview_channels: 12,
             preview_mode: PreviewMode::Auto,
             selected_template: EffectTemplate::DimmerSine,
@@ -270,40 +272,46 @@ pub fn effect_from_template(number: u32, template: EffectTemplate) -> EffectDefi
             fx.label = "Dimmer Sine".into();
             fx
         }
-        EffectTemplate::ChaseCanCan => EffectDefinition {
-            number,
-            label: "Chase Can-Can".into(),
-            layers: vec![make_layer(
+        EffectTemplate::ChaseCanCan => {
+            let mut layer = make_layer(
                 "intensity",
                 WaveformType::Pulse,
-                EffectMode::Relative,
+                EffectMode::Absolute,
                 1.0,
                 0.0,
                 1.0,
                 0.25,
-            )],
-            steps: Vec::new(),
-            single_shot: false,
-            background_level: None,
-            cycle_time: 2.0,
-            bpm: None,
-            direction: DistributeDirection::Forward,
-            groups: 4,
-            blocks: 1,
-            wings: 1,
-            envelope_mode: EffectEnvelopeMode::Immediate,
-        },
+            );
+            layer.softness = 0.2;
+            layer.low_value = Some(0.0);
+            layer.high_value = Some(1.0);
+            EffectDefinition {
+                number,
+                label: "Chase Can-Can".into(),
+                layers: vec![layer],
+                steps: Vec::new(),
+                single_shot: false,
+                background_level: None,
+                cycle_time: 1.5,
+                bpm: None,
+                direction: DistributeDirection::Forward,
+                groups: 4,
+                blocks: 1,
+                wings: 1,
+                envelope_mode: EffectEnvelopeMode::Immediate,
+            }
+        }
         EffectTemplate::CandleFlicker => {
             let mut layer = make_layer(
                 "intensity",
                 WaveformType::Random,
                 EffectMode::Relative,
-                0.35,
+                0.25,
                 0.0,
                 1.0,
                 0.5,
             );
-            layer.softness = 0.3;
+            layer.softness = 0.8;
             EffectDefinition {
                 number,
                 label: "Candle Flicker".into(),
@@ -311,9 +319,9 @@ pub fn effect_from_template(number: u32, template: EffectTemplate) -> EffectDefi
                 steps: Vec::new(),
                 single_shot: false,
                 background_level: None,
-                cycle_time: 0.6,
+                cycle_time: 0.4,
                 bpm: None,
-                direction: DistributeDirection::Forward,
+                direction: DistributeDirection::Random,
                 groups: 1,
                 blocks: 1,
                 wings: 1,
@@ -343,40 +351,46 @@ pub fn effect_from_template(number: u32, template: EffectTemplate) -> EffectDefi
             wings: 2,
             envelope_mode: EffectEnvelopeMode::Immediate,
         },
-        EffectTemplate::FlyInOut => EffectDefinition {
-            number,
-            label: "Fly-In / Fly-Out".into(),
-            layers: vec![
-                make_layer(
-                    "tilt",
-                    WaveformType::SawUp,
-                    EffectMode::Relative,
-                    0.5,
-                    0.0,
-                    1.0,
-                    0.5,
-                ),
-                make_layer(
-                    "intensity",
-                    WaveformType::Pulse,
-                    EffectMode::Absolute,
-                    1.0,
-                    0.0,
-                    1.0,
-                    0.5,
-                ),
-            ],
-            steps: Vec::new(),
-            single_shot: false,
-            background_level: None,
-            cycle_time: 3.0,
-            bpm: None,
-            direction: DistributeDirection::Forward,
-            groups: 1,
-            blocks: 1,
-            wings: 1,
-            envelope_mode: EffectEnvelopeMode::Immediate,
-        },
+        EffectTemplate::FlyInOut => {
+            let mut int_layer = make_layer(
+                "intensity",
+                WaveformType::Pulse,
+                EffectMode::Absolute,
+                1.0,
+                90.0,
+                1.0,
+                0.5,
+            );
+            int_layer.softness = 0.5;
+            int_layer.low_value = Some(0.0);
+            int_layer.high_value = Some(1.0);
+            EffectDefinition {
+                number,
+                label: "Fly-In / Fly-Out".into(),
+                layers: vec![
+                    make_layer(
+                        "tilt",
+                        WaveformType::SawUp,
+                        EffectMode::Relative,
+                        0.5,
+                        0.0,
+                        1.0,
+                        0.5,
+                    ),
+                    int_layer,
+                ],
+                steps: Vec::new(),
+                single_shot: false,
+                background_level: None,
+                cycle_time: 4.0,
+                bpm: None,
+                direction: DistributeDirection::Forward,
+                groups: 1,
+                blocks: 1,
+                wings: 1,
+                envelope_mode: EffectEnvelopeMode::Immediate,
+            }
+        }
         EffectTemplate::TwoColorChase => EffectDefinition {
             number,
             label: "Two-Color Chase".into(),
@@ -426,7 +440,7 @@ pub fn effect_from_template(number: u32, template: EffectTemplate) -> EffectDefi
             steps: Vec::new(),
             single_shot: false,
             background_level: None,
-            cycle_time: 3.0,
+            cycle_time: 2.5,
             bpm: None,
             direction: DistributeDirection::Forward,
             groups: 1,
@@ -449,10 +463,10 @@ pub fn effect_from_template(number: u32, template: EffectTemplate) -> EffectDefi
                 ),
                 make_layer(
                     "tilt",
-                    WaveformType::Sine,
+                    WaveformType::Cosine,
                     EffectMode::Relative,
                     0.5,
-                    90.0,
+                    0.0,
                     1.0,
                     0.5,
                 ),
@@ -494,7 +508,7 @@ pub fn effect_from_template(number: u32, template: EffectTemplate) -> EffectDefi
             steps: Vec::new(),
             single_shot: false,
             background_level: None,
-            cycle_time: 4.0,
+            cycle_time: 5.0,
             bpm: None,
             direction: DistributeDirection::Forward,
             groups: 1,
@@ -962,7 +976,11 @@ fn show_right_editor_panel(
     };
 
     if state.preview_running && fx.cycle_time > 0.05 {
-        state.preview_phase = (state.preview_phase + dt / fx.cycle_time).rem_euclid(1.0);
+        let next = state.preview_phase + dt / fx.cycle_time;
+        if next >= 1.0 {
+            state.preview_cycle = state.preview_cycle.wrapping_add(next.floor() as u32);
+        }
+        state.preview_phase = next.rem_euclid(1.0);
     }
 
     // Top split: Properties (left) | Visualizer (right)
@@ -1177,12 +1195,30 @@ fn show_visualizer_panel(
     };
 
     if show_2d {
-        draw_pan_tilt_2d(ui, fx, state.preview_phase, meter_count);
+        draw_pan_tilt_2d(
+            ui,
+            fx,
+            state.preview_phase,
+            state.preview_cycle,
+            meter_count,
+        );
     } else {
-        draw_oscilloscope_multi(ui, fx, state.preview_phase, meter_count);
+        draw_oscilloscope_multi(
+            ui,
+            fx,
+            state.preview_phase,
+            state.preview_cycle,
+            meter_count,
+        );
     }
     ui.add_space(4.0);
-    draw_phase_meters(ui, fx, state.preview_phase, meter_count);
+    draw_phase_meters(
+        ui,
+        fx,
+        state.preview_phase,
+        state.preview_cycle,
+        meter_count,
+    );
 }
 
 fn show_layers_table(ui: &mut egui::Ui, fx: &mut EffectDefinition, sel_id: u32) {
@@ -1512,15 +1548,35 @@ fn show_steps_table(
     live_action
 }
 
-fn eval_layer_at(layer: &EffectLayer, phase: f32) -> f32 {
+fn eval_layer_at(layer: &EffectLayer, phase: f32, cycle_index: u32, channel_seed: u32) -> f32 {
+    if layer.waveform == WaveformType::Random {
+        let seg = (phase.rem_euclid(1.0) * 8.0).floor() as u32;
+        let local_p = (phase.rem_euclid(1.0) * 8.0).fract();
+        return evaluate_waveform_shaped(
+            WaveformType::Random,
+            local_p,
+            layer.duty_cycle,
+            layer.softness,
+            cycle_index.wrapping_add(seg),
+            channel_seed,
+        ) * layer.size;
+    }
     let p = (phase * layer.freq_mult + layer.phase_offset_deg / 360.0).rem_euclid(1.0);
-    evaluate_waveform(layer.waveform, p, layer.duty_cycle) * layer.size
+    evaluate_waveform_shaped(
+        layer.waveform,
+        p,
+        layer.duty_cycle,
+        layer.softness,
+        cycle_index,
+        channel_seed,
+    ) * layer.size
 }
 
 fn draw_oscilloscope_multi(
     ui: &mut egui::Ui,
     fx: &EffectDefinition,
     playhead: f32,
+    preview_cycle: u32,
     channel_count: usize,
 ) {
     let width = ui.available_width().max(240.0);
@@ -1559,7 +1615,7 @@ fn draw_oscilloscope_multi(
         let mut pts = Vec::with_capacity(samples + 1);
         for i in 0..=samples {
             let phase = i as f32 / samples as f32;
-            let val = eval_layer_at(layer, phase);
+            let val = eval_layer_at(layer, phase, preview_cycle, 1);
             let x = rect.left() + phase * rect.width();
             let y = mid_y - val * amp_h;
             pts.push(egui::pos2(x, y));
@@ -1585,11 +1641,14 @@ fn draw_oscilloscope_multi(
         let offsets =
             compute_channel_phases(channel_count, fx.groups, fx.blocks, fx.wings, fx.direction);
         let stroke_col = LAYER_COLORS[0];
-        for offset in offsets {
+        for (idx, offset) in offsets.into_iter().enumerate() {
             let ch_phase = (playhead - offset).rem_euclid(1.0);
-            let layer_x_phase =
-                (ch_phase * layer.freq_mult + layer.phase_offset_deg / 360.0).rem_euclid(1.0);
-            let val = eval_layer_at(layer, ch_phase);
+            let layer_x_phase = if layer.waveform == WaveformType::Random {
+                ch_phase
+            } else {
+                (ch_phase * layer.freq_mult + layer.phase_offset_deg / 360.0).rem_euclid(1.0)
+            };
+            let val = eval_layer_at(layer, ch_phase, preview_cycle, (idx as u32) + 1);
             let mx = rect.left() + layer_x_phase * rect.width();
             let my = mid_y - val * amp_h;
             painter.circle(
@@ -1625,7 +1684,13 @@ fn draw_oscilloscope_multi(
     }
 }
 
-fn draw_pan_tilt_2d(ui: &mut egui::Ui, fx: &EffectDefinition, playhead: f32, channel_count: usize) {
+fn draw_pan_tilt_2d(
+    ui: &mut egui::Ui,
+    fx: &EffectDefinition,
+    playhead: f32,
+    preview_cycle: u32,
+    channel_count: usize,
+) {
     let width = ui.available_width().max(240.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 130.0), Sense::hover());
     let painter = ui.painter();
@@ -1669,8 +1734,8 @@ fn draw_pan_tilt_2d(ui: &mut egui::Ui, fx: &EffectDefinition, playhead: f32, cha
     let mut pts = Vec::with_capacity(samples + 1);
     for i in 0..=samples {
         let phase = i as f32 / samples as f32;
-        let x_val = pan_layer.map_or(0.0, |l| eval_layer_at(l, phase));
-        let y_val = tilt_layer.map_or(0.0, |l| eval_layer_at(l, phase));
+        let x_val = pan_layer.map_or(0.0, |l| eval_layer_at(l, phase, preview_cycle, 1));
+        let y_val = tilt_layer.map_or(0.0, |l| eval_layer_at(l, phase, preview_cycle, 1));
         pts.push(egui::pos2(center.x + x_val * side, center.y - y_val * side));
     }
     painter.add(egui::Shape::line(pts, Stroke::new(2.0, DARK.accent)));
@@ -1679,10 +1744,11 @@ fn draw_pan_tilt_2d(ui: &mut egui::Ui, fx: &EffectDefinition, playhead: f32, cha
     let offsets =
         compute_channel_phases(channel_count, fx.groups, fx.blocks, fx.wings, fx.direction);
     let marker_fill = Color32::from_rgb(64, 230, 250);
-    for offset in offsets {
+    for (idx, offset) in offsets.into_iter().enumerate() {
         let ch_phase = (playhead - offset).rem_euclid(1.0);
-        let cur_x = pan_layer.map_or(0.0, |l| eval_layer_at(l, ch_phase));
-        let cur_y = tilt_layer.map_or(0.0, |l| eval_layer_at(l, ch_phase));
+        let seed = (idx as u32) + 1;
+        let cur_x = pan_layer.map_or(0.0, |l| eval_layer_at(l, ch_phase, preview_cycle, seed));
+        let cur_y = tilt_layer.map_or(0.0, |l| eval_layer_at(l, ch_phase, preview_cycle, seed));
         painter.circle(
             egui::pos2(center.x + cur_x * side, center.y - cur_y * side),
             4.5,
@@ -1704,6 +1770,7 @@ fn draw_phase_meters(
     ui: &mut egui::Ui,
     fx: &EffectDefinition,
     base_phase: f32,
+    preview_cycle: u32,
     channel_count: usize,
 ) {
     let width = ui.available_width().max(240.0);
@@ -1735,7 +1802,7 @@ fn draw_phase_meters(
 
     for (idx, offset) in offsets.into_iter().enumerate() {
         let phase = (base_phase + offset).rem_euclid(1.0);
-        let raw = eval_layer_at(layer, phase);
+        let raw = eval_layer_at(layer, phase, preview_cycle, (idx as u32) + 1);
         let norm = (raw * 0.5 + 0.5).clamp(0.0, 1.0);
 
         let bar_rect = Rect::from_min_max(

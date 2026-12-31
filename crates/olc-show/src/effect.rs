@@ -1,7 +1,7 @@
 //! Parametric and step-based lighting effects with pure waveform evaluation.
 
 use std::collections::BTreeMap;
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use serde::{Deserialize, Serialize};
 
@@ -154,12 +154,32 @@ impl EffectManager {
     }
 }
 
-/// Evaluate a bipolar waveform in `[-1.0, 1.0]` for normalized `phase` (`0.0..1.0`).
-pub fn evaluate_waveform(waveform: WaveformType, phase: f32, duty_cycle: f32) -> f32 {
+fn det_hash_unit(cycle_index: u32, channel_seed: u32) -> f32 {
+    let mut x = cycle_index
+        .wrapping_mul(0x9E37_79B9)
+        .wrapping_add(channel_seed.wrapping_mul(0x85EB_CA6B))
+        ^ 0xC2B2_AE35;
+    x = (x ^ (x >> 16)).wrapping_mul(0x7FEB_352D);
+    x = (x ^ (x >> 15)).wrapping_mul(0x846C_A68B);
+    x ^= x >> 16;
+    (x as f32) / (u32::MAX as f32)
+}
+
+/// Evaluate a bipolar waveform in `[-1.0, 1.0]` with `softness` (`0.0..=1.0`) and
+/// deterministic per-channel/per-cycle `Random` flicker.
+pub fn evaluate_waveform_shaped(
+    waveform: WaveformType,
+    phase: f32,
+    duty_cycle: f32,
+    softness: f32,
+    cycle_index: u32,
+    channel_seed: u32,
+) -> f32 {
     let p = phase.rem_euclid(1.0);
     let duty = duty_cycle.clamp(0.01, 0.99);
+    let soft = softness.clamp(0.0, 1.0);
     match waveform {
-        WaveformType::Sine | WaveformType::Rainbow => (p * TAU).sin(),
+        WaveformType::Sine => (p * TAU).sin(),
         WaveformType::Cosine => (p * TAU).cos(),
         WaveformType::Triangle => {
             if p < 0.25 {
@@ -170,17 +190,49 @@ pub fn evaluate_waveform(waveform: WaveformType, phase: f32, duty_cycle: f32) ->
                 p * 4.0 - 4.0
             }
         }
-        WaveformType::Square | WaveformType::Pulse => {
+        WaveformType::Square => {
             if p < duty {
                 1.0
             } else {
                 -1.0
             }
         }
-        WaveformType::SawUp => 2.0 * p - 1.0,
+        WaveformType::Pulse => {
+            let u = if p >= duty {
+                0.0
+            } else if soft <= 1e-5 {
+                1.0
+            } else {
+                let edge = (0.5 * soft * duty).max(1e-5);
+                if p < edge {
+                    0.5 - 0.5 * (PI * (p / edge)).cos()
+                } else if p > duty - edge {
+                    0.5 - 0.5 * (PI * ((duty - p).max(0.0) / edge)).cos()
+                } else {
+                    1.0
+                }
+            };
+            2.0 * u - 1.0
+        }
+        WaveformType::SawUp | WaveformType::Rainbow | WaveformType::Curve => 2.0 * p - 1.0,
         WaveformType::SawDown => 1.0 - 2.0 * p,
-        WaveformType::Random | WaveformType::Curve => (p * TAU).sin(),
+        WaveformType::Random => {
+            let v0 = det_hash_unit(cycle_index, channel_seed);
+            let v1 = det_hash_unit(cycle_index.wrapping_add(1), channel_seed);
+            let u = if soft <= 1e-5 {
+                v0
+            } else {
+                let blend = 0.5 - 0.5 * (PI * p).cos();
+                v0 + (v1 - v0) * (soft * blend)
+            };
+            (2.0 * u - 1.0).clamp(-1.0, 1.0)
+        }
     }
+}
+
+/// Evaluate a bipolar waveform in `[-1.0, 1.0]` for normalized `phase` (`0.0..1.0`).
+pub fn evaluate_waveform(waveform: WaveformType, phase: f32, duty_cycle: f32) -> f32 {
+    evaluate_waveform_shaped(waveform, phase, duty_cycle, 0.0, 0, 1)
 }
 
 #[cfg(test)]
@@ -195,5 +247,18 @@ mod tests {
         assert!((evaluate_waveform(WaveformType::Square, 0.1, 0.5) - 1.0).abs() < 1e-5);
         assert!((evaluate_waveform(WaveformType::Square, 0.8, 0.5) + 1.0).abs() < 1e-5);
         assert!((evaluate_waveform(WaveformType::SawUp, 0.0, 0.5) + 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn random_and_soft_pulse_waveforms_behave_organically() {
+        let r_ch1 = evaluate_waveform_shaped(WaveformType::Random, 0.25, 0.5, 0.8, 3, 1);
+        let r_ch2 = evaluate_waveform_shaped(WaveformType::Random, 0.25, 0.5, 0.8, 3, 2);
+        let r_next = evaluate_waveform_shaped(WaveformType::Random, 0.25, 0.5, 0.8, 4, 1);
+        assert!((-1.0..=1.0).contains(&r_ch1));
+        assert!((-1.0..=1.0).contains(&r_ch2));
+        assert!((r_ch1 - r_ch2).abs() > 1e-4 || (r_ch1 - r_next).abs() > 1e-4);
+
+        let pulse_edge = evaluate_waveform_shaped(WaveformType::Pulse, 0.05, 0.5, 0.5, 0, 1);
+        assert!(pulse_edge > -1.0 && pulse_edge < 1.0);
     }
 }

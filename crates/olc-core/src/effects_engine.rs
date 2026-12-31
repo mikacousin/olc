@@ -2,7 +2,7 @@
 
 use olc_show::{
     ActiveEffectInstance, DistributeDirection, EffectDefinition, EffectEnvelopeMode, EffectManager,
-    EffectMode, EffectStep, evaluate_waveform,
+    EffectMode, EffectStep, evaluate_waveform_shaped,
 };
 use serde::{Deserialize, Serialize};
 
@@ -400,8 +400,14 @@ impl EffectsEngine {
                 for (idx, &ch) in channels.iter().enumerate() {
                     let ch_phase = (active.phase * layer.freq_mult + offsets[idx] + extra_phase)
                         .rem_euclid(1.0);
-                    let wave = evaluate_waveform(layer.waveform, ch_phase, layer.duty_cycle)
-                        * layer.size
+                    let wave = evaluate_waveform_shaped(
+                        layer.waveform,
+                        ch_phase,
+                        layer.duty_cycle,
+                        layer.softness,
+                        active.cycles_completed,
+                        ch,
+                    ) * layer.size
                         * eff_size;
 
                     if layer.parameter.eq_ignore_ascii_case("intensity") {
