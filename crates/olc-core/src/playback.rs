@@ -642,7 +642,8 @@ impl PlaybackArbitrator {
             match fader.fader_type {
                 FaderType::Preset => {
                     if let Some(tid) = fader.target_id
-                        && let Some(pal) = show.palettes.get(PaletteCategory::Preset, tid)
+                        && let Some(pal) =
+                            show.palettes.get(PaletteCategory::Preset, f64::from(tid))
                     {
                         for (&ch, &val) in &pal.channels {
                             let scaled = (val * flvl).clamp(0.0, 1.0);
@@ -984,12 +985,12 @@ mod tests {
         assert_eq!(runner.status(), RunnerStatus::Idle);
 
         // Test FaderFlags: inhibitive, solo_mode, swop_protect, exempt_grand_master
-        let mut pal = Palette::new(PaletteCategory::Preset, 1, "Sub1");
+        let mut pal = Palette::new(PaletteCategory::Preset, 1.0, "Sub1");
         pal.channels.insert(1, 1.0);
         pal.channels.insert(2, 1.0);
         show.palettes.insert(pal);
 
-        let mut pal2 = Palette::new(PaletteCategory::Preset, 2, "Sub2");
+        let mut pal2 = Palette::new(PaletteCategory::Preset, 2.0, "Sub2");
         pal2.channels.insert(3, 1.0);
         show.palettes.insert(pal2);
 

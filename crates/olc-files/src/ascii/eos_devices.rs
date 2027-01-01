@@ -38,7 +38,7 @@ impl EosParamTable {
 ///
 /// Handles standard numbers, gel/library prefixed values (`GL106#65535`),
 /// tracked/by-type prefixes (`t255`, `u255`), and palette refs (`IP1`, `FP2`, `CP3`, `BP4`, `PR5`).
-pub(crate) fn parse_eos_param_token(token: &str) -> (Option<f32>, Option<(PaletteCategory, u32)>) {
+pub(crate) fn parse_eos_param_token(token: &str) -> (Option<f32>, Option<(PaletteCategory, f64)>) {
     let tok = token.trim();
     if tok.is_empty() {
         return (None, None);
@@ -54,7 +54,7 @@ pub(crate) fn parse_eos_param_token(token: &str) -> (Option<f32>, Option<(Palett
         if let Some(rest) = lower.strip_prefix(prefix)
             && let Ok(num) = rest.parse::<f64>()
         {
-            return (None, Some((cat, num.round().max(1.0) as u32)));
+            return (None, Some((cat, num.max(0.0))));
         }
     }
     if let Some((_, raw_part)) = lower.rsplit_once('#') {
@@ -220,6 +220,7 @@ impl RawPersonality {
             channels.push(ChannelDefinition {
                 channel_type: ctype,
                 offset: ch.coarse_offset_1based.saturating_sub(1),
+                fine_offset: None,
                 label: attr,
                 resolution,
                 default_value,

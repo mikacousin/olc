@@ -228,11 +228,14 @@ fn extract_target_header(val: &EosValue) -> Option<(u32, String)> {
     Some((id, label))
 }
 
-fn extract_palette_ref(v_node_fields: &[EosValue]) -> Option<(PaletteCategory, u32)> {
+fn extract_palette_ref(v_node_fields: &[EosValue]) -> Option<(PaletteCategory, f64)> {
     let ref_kind = v_node_fields.get(2).and_then(as_int)?;
     let (_, ref_obj) = v_node_fields.get(5).and_then(as_obj_fields)?;
     let raw_num = ref_obj.first().and_then(as_int)?;
-    let num = u32::try_from((raw_num / 10_000).max(1)).ok()?;
+    if raw_num <= 0 {
+        return None;
+    }
+    let num = raw_num as f64 / 10_000.0;
     match ref_kind {
         4 => Some((PaletteCategory::Preset, num)),
         3 => {
@@ -259,7 +262,7 @@ struct ParamDecodeCtx<'a> {
 struct DecodedChannelTarget<'a> {
     channels: &'a mut BTreeMap<u32, f32>,
     device_values: &'a mut BTreeMap<u32, BTreeMap<String, f32>>,
-    palette_refs: Option<&'a mut BTreeMap<u32, Vec<(PaletteCategory, u32)>>>,
+    palette_refs: Option<&'a mut BTreeMap<u32, Vec<(PaletteCategory, f64)>>>,
 }
 
 fn decode_param_value(ctx: &ParamDecodeCtx<'_>, ch: u32, pid: u32, raw: f32) -> f32 {
@@ -612,6 +615,7 @@ fn default_layer(parameter: &str, waveform: WaveformType, phase_offset_deg: f32)
         softness: 0.0,
         low_value: None,
         high_value: None,
+        curve_id: None,
     }
 }
 
@@ -696,6 +700,8 @@ fn decode_esf3d_effect(
                     .map_or_else(|| format!("Step {}", steps.len() + 1), str::to_string);
                 steps.push(EffectStep {
                     channels,
+                    device_values: BTreeMap::new(),
+                    palette_refs: BTreeMap::new(),
                     in_time,
                     dwell_time,
                     out_time: 0.0,
@@ -725,7 +731,9 @@ fn decode_esf3d_effect(
                     .collect(),
             };
             curves.insert(curve);
-            layers.push(default_layer("intensity", WaveformType::Curve, 0.0));
+            let mut layer = default_layer("intensity", WaveformType::Curve, 0.0);
+            layer.curve_id = Some(cid);
+            layers.push(layer);
         } else {
             let lower = resolved_label.to_ascii_lowercase();
             let mut pids = Vec::new();
@@ -951,7 +959,7 @@ fn parse_show_objects(
             && matches!(fields[2], EosValue::Null)
             && let Some((raw_id, label)) = extract_target_header(&fields[3])
         {
-            let pid = (raw_id / 10_000).max(1);
+            let pid = (raw_id as f64 / 10_000.0).max(0.0001);
             let mut channels = BTreeMap::new();
             let mut device_values = BTreeMap::new();
             let mut out = DecodedChannelTarget {
@@ -1140,7 +1148,7 @@ fn parse_show_objects(
             };
             let mut pal = Palette::new(
                 PaletteCategory::Preset,
-                10_000 + sub_id,
+                f64::from(10_000 + sub_id),
                 resolved_label.clone(),
             );
             let mut out = DecodedChannelTarget {

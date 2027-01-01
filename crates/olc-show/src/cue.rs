@@ -40,7 +40,7 @@ pub struct Cue {
     pub text: String,
     pub channels: BTreeMap<u32, f32>,
     pub device_values: BTreeMap<u32, BTreeMap<String, f32>>,
-    pub palette_refs: BTreeMap<u32, Vec<(PaletteCategory, u32)>>,
+    pub palette_refs: BTreeMap<u32, Vec<(PaletteCategory, f64)>>,
     pub effect_refs: Vec<u32>,
     pub parts: Vec<CuePart>,
     pub is_block: bool,

@@ -79,7 +79,7 @@ pub fn record_palette_from_selection(
         .palettes
         .list_category(cat)
         .into_iter()
-        .map(|p| p.number)
+        .map(|p| p.number.floor() as u32)
         .max()
         .map_or(1, |m| m + 1);
 
@@ -89,7 +89,7 @@ pub fn record_palette_from_selection(
         label.trim().to_string()
     };
 
-    let mut pal = Palette::new(cat, next_num, title);
+    let mut pal = Palette::new(cat, f64::from(next_num), title);
     pal.mode = mode;
 
     let out = core.arbitrate();
@@ -122,7 +122,7 @@ pub fn record_palette_from_selection(
 }
 
 /// Recall palette `(cat, number)` onto selected channels (or all channels in the palette).
-pub fn recall_palette_to_selection(core: &mut CoreApp, cat: PaletteCategory, number: u32) -> usize {
+pub fn recall_palette_to_selection(core: &mut CoreApp, cat: PaletteCategory, number: f64) -> usize {
     let Some(pal) = core.show.palettes.get(cat, number).cloned() else {
         return 0;
     };
@@ -296,7 +296,7 @@ pub fn show_palettes(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Palettes
                             && (!p_mut.channels.is_empty() || !p_mut.device_values.is_empty())
                         {
                             egui::CollapsingHeader::new("Values")
-                                .id_salt(("pal_vals", pal.category as u8, pal.number))
+                                .id_salt(("pal_vals", pal.category as u8, pal.number.to_bits()))
                                 .default_open(false)
                                 .show(ui, |ui| {
                                     for (&ch, lvl) in &mut p_mut.channels {
@@ -370,7 +370,7 @@ mod tests {
         assert_eq!(num, 1);
 
         core.selection.select([5]);
-        let applied = recall_palette_to_selection(&mut core, PaletteCategory::Color, 1);
+        let applied = recall_palette_to_selection(&mut core, PaletteCategory::Color, 1.0);
         assert_eq!(applied, 1);
         assert_eq!(core.live.attr(5, "red"), Some(1.0));
         assert_eq!(core.live.attr(5, "blue"), Some(0.25));

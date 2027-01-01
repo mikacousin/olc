@@ -117,23 +117,61 @@ impl PatchManager {
     pub fn render_universe_frames(&self, curves: &CurveManager) -> HashMap<u16, [u8; 512]> {
         let mut frames: HashMap<u16, [u8; 512]> = HashMap::new();
         for dev in self.devices.values() {
+            let pan_val = dev
+                .channel_by_type(ChannelType::Pan)
+                .map(|c| c.normalized());
+            let tilt_val = dev
+                .channel_by_type(ChannelType::Tilt)
+                .map(|c| c.normalized());
             for part in &dev.parts {
                 let prop = part.proportion.clamp(0.0, 1.0);
                 for ch in &dev.channels {
+                    let mut norm = match ch.channel_type {
+                        ChannelType::Pan if dev.swap_pan_tilt => {
+                            tilt_val.unwrap_or_else(|| ch.normalized())
+                        }
+                        ChannelType::Tilt if dev.swap_pan_tilt => {
+                            pan_val.unwrap_or_else(|| ch.normalized())
+                        }
+                        _ => ch.normalized(),
+                    };
+                    if (ch.channel_type == ChannelType::Pan && dev.invert_pan)
+                        || (ch.channel_type == ChannelType::Tilt && dev.invert_tilt)
+                    {
+                        norm = 1.0 - norm;
+                    }
                     let bytes = if ch.channel_type == ChannelType::Intensity {
-                        let curved = curves.evaluate(part.curve_id, ch.normalized());
+                        let curved = curves.evaluate(part.curve_id, norm);
                         let mut scaled = ch.clone();
                         scaled.set_normalized(curved * prop);
+                        scaled.to_dmx_bytes()
+                    } else if (norm - ch.normalized()).abs() > 1e-6 {
+                        let mut scaled = ch.clone();
+                        scaled.set_normalized(norm);
                         scaled.to_dmx_bytes()
                     } else {
                         ch.to_dmx_bytes()
                     };
-                    for (byte_idx, byte_val) in bytes.into_iter().enumerate() {
-                        if let Ok(addr) = part.address.offset(ch.offset + byte_idx as u16) {
-                            let buf = frames.entry(addr.universe).or_insert([0u8; 512]);
-                            let slot = addr.zero_based_slot();
-                            if byte_val > buf[slot] {
-                                buf[slot] = byte_val;
+                    if let Some(fine_off) = ch.fine_offset
+                        && bytes.len() >= 2
+                    {
+                        for (off, byte_val) in [(ch.offset, bytes[0]), (fine_off, bytes[1])] {
+                            if let Ok(addr) = part.address.offset(off) {
+                                let buf = frames.entry(addr.universe).or_insert([0u8; 512]);
+                                let slot = addr.zero_based_slot();
+                                if byte_val > buf[slot] {
+                                    buf[slot] = byte_val;
+                                }
+                            }
+                        }
+                    } else {
+                        for (byte_idx, byte_val) in bytes.into_iter().enumerate() {
+                            if let Ok(addr) = part.address.offset(ch.offset + byte_idx as u16) {
+                                let buf = frames.entry(addr.universe).or_insert([0u8; 512]);
+                                let slot = addr.zero_based_slot();
+                                if byte_val > buf[slot] {
+                                    buf[slot] = byte_val;
+                                }
                             }
                         }
                     }

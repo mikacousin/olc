@@ -47,6 +47,10 @@ fn default_one() -> f32 {
     1.0
 }
 
+fn default_one_u8() -> u8 {
+    1
+}
+
 /// Single assignable fader slot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Fader {
@@ -56,6 +60,10 @@ pub struct Fader {
     pub text: String,
     pub level: f32,
     pub flags: FaderFlags,
+    #[serde(default = "default_one_u8")]
+    pub width: u8,
+    #[serde(default)]
+    pub base_channels: BTreeMap<u32, f32>,
     #[serde(default)]
     pub effect_mode: EffectFaderMode,
     #[serde(default)]
@@ -81,6 +89,8 @@ impl Default for Fader {
             text: String::new(),
             level: 0.0,
             flags: FaderFlags::default(),
+            width: 1,
+            base_channels: BTreeMap::new(),
             effect_mode: EffectFaderMode::Size,
             modifier_only: false,
             effect_channels: Vec::new(),

@@ -465,7 +465,7 @@ pub fn record_color_palette_from_picker(core: &mut CoreApp, rgb: Srgb, label: Op
         .palettes
         .list_category(PaletteCategory::Color)
         .into_iter()
-        .map(|p| p.number)
+        .map(|p| p.number.floor() as u32)
         .max()
         .map_or(1, |m| m + 1);
     let u = rgb.to_u8();
@@ -473,7 +473,7 @@ pub fn record_color_palette_from_picker(core: &mut CoreApp, rgb: Srgb, label: Op
         || format!("#{:02X}{:02X}{:02X}", u[0], u[1], u[2]),
         str::to_string,
     );
-    let mut palette = Palette::new(PaletteCategory::Color, next_num, pal_label);
+    let mut palette = Palette::new(PaletteCategory::Color, f64::from(next_num), pal_label);
 
     if core.selection.is_empty() {
         palette.universal_values.insert("red".into(), rgb.r);
@@ -1918,7 +1918,7 @@ mod tests {
         let pal = core
             .show
             .palettes
-            .get(PaletteCategory::Color, 1)
+            .get(PaletteCategory::Color, 1.0)
             .expect("color palette recorded");
         assert_eq!(pal.text, "Amber");
 

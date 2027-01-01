@@ -78,7 +78,7 @@ enum Section {
     FaderDef(u16, u16),
     Fader(u16, u16),
     Independent(u32),
-    Palette(PaletteCategory, u32),
+    Palette(PaletteCategory, f64),
     Curve(u16),
     Effect(u32),
     Personality(u32),
@@ -185,7 +185,7 @@ struct ParserPending {
     independent: Option<Independent>,
     palette: Option<Palette>,
     by_type_channels: Vec<u32>,
-    by_type_palettes: Vec<(PaletteCategory, u32, Vec<u32>)>,
+    by_type_palettes: Vec<(PaletteCategory, f64, Vec<u32>)>,
     curve: Option<Curve>,
     curve_points: Vec<(f32, f32)>,
     curve_data_points: Vec<(f32, f32)>,
@@ -258,7 +258,7 @@ impl ParserPending {
                         && (!pal.channels.is_empty() || !pal.device_values.is_empty())
                     {
                         fader.fader_type = FaderType::Preset;
-                        fader.target_id = Some(pal.number);
+                        fader.target_id = Some(pal.number.round().max(0.0) as u32);
                         show.palettes.insert(pal);
                     }
                     if fixed {
@@ -545,10 +545,10 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                     ) || (pending.dialect == AsciiDialect::Congo
                         && pending.manufacturer.eq_ignore_ascii_case("avab"));
                     if as_preset {
-                        pending.section = Section::Palette(PaletteCategory::Preset, gid);
+                        pending.section = Section::Palette(PaletteCategory::Preset, f64::from(gid));
                         pending.palette = Some(Palette::new(
                             PaletteCategory::Preset,
-                            gid,
+                            f64::from(gid),
                             format!("Preset {gid}"),
                         ));
                     } else {
@@ -621,7 +621,7 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                         false,
                         Some(Palette::new(
                             PaletteCategory::Preset,
-                            preset_num,
+                            f64::from(preset_num),
                             format!("Sub {slot}"),
                         )),
                     ));
@@ -711,7 +711,7 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                     _ => PaletteCategory::Preset,
                 };
                 if let Some(num) = rest_args.first().and_then(|s| s.parse::<f64>().ok()) {
-                    let pid = num.round().max(1.0) as u32;
+                    let pid = num.max(0.0);
                     pending.section = Section::Palette(cat, pid);
                     pending.palette = Some(Palette::new(cat, pid, format!("Palette {pid}")));
                     pending.by_type_channels.clear();
@@ -1340,7 +1340,7 @@ fn parse_patch_token(token: &str, dim_def: &olc_devices::FixtureDefinition, show
 
 fn promote_by_type_palettes(
     show: &mut Lightshow,
-    by_type_palettes: &[(PaletteCategory, u32, Vec<u32>)],
+    by_type_palettes: &[(PaletteCategory, f64, Vec<u32>)],
 ) {
     for (cat, pid, type_chans) in by_type_palettes {
         let mut additions: Vec<(String, BTreeMap<String, f32>)> = Vec::new();
@@ -1510,7 +1510,7 @@ ENDDATA
         let preset = res
             .show
             .palettes
-            .get(PaletteCategory::Preset, 5)
+            .get(PaletteCategory::Preset, 5.0)
             .expect("preset 5");
         assert_eq!(preset.text, "Warm Wash");
         assert!((preset.channels[&2] - 0.8).abs() < 1e-5);
@@ -1553,7 +1553,7 @@ ENDDATA
             vlc_res
                 .show
                 .palettes
-                .get(PaletteCategory::Preset, 2)
+                .get(PaletteCategory::Preset, 2.0)
                 .is_some()
         );
     }

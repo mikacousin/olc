@@ -513,6 +513,7 @@ pub fn parse_personalities(
                 channels.push(ChannelDefinition {
                     channel_type: ct,
                     offset,
+                    fine_offset: pdef.fine_offset,
                     label: pdef.name.clone(),
                     resolution,
                     default_value: default_val,

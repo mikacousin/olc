@@ -19,7 +19,7 @@ pub enum UpdateTarget {
     },
     Palette {
         category: PaletteCategory,
-        number: u32,
+        number: f64,
     },
 }
 

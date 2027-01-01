@@ -301,6 +301,7 @@ pub fn parse_gdtf_full_xml(xml: &str) -> Result<GdtfParsed, FileError> {
                     cur_chan = Some(ChannelDefinition {
                         channel_type: ChannelType::Generic,
                         offset,
+                        fine_offset: None,
                         label: String::new(),
                         resolution,
                         default_value: f32::from(default_u8) / 255.0,
@@ -353,6 +354,7 @@ pub fn parse_gdtf_full_xml(xml: &str) -> Result<GdtfParsed, FileError> {
                         mode.channels.push(ChannelDefinition {
                             channel_type: ChannelType::Generic,
                             offset,
+                            fine_offset: None,
                             label: format!("Ch {}", offset + 1),
                             resolution,
                             default_value: f32::from(default_u8) / 255.0,

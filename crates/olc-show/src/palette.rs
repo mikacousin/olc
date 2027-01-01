@@ -25,11 +25,16 @@ pub enum PaletteMode {
     Universal,
 }
 
+/// Canonical integer key (`0.0001` precision) for indexing decimal palette numbers in a `BTreeMap`.
+pub fn palette_num_key(number: f64) -> u64 {
+    (number.max(0.0) * 10_000.0).round() as u64
+}
+
 /// Stored palette or preset supporting Selective, By-Type, and Universal fallbacks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Palette {
     pub category: PaletteCategory,
-    pub number: u32,
+    pub number: f64,
     pub text: String,
     pub mode: PaletteMode,
     pub locked: bool,
@@ -39,12 +44,12 @@ pub struct Palette {
     pub by_type_values: BTreeMap<String, BTreeMap<String, f32>>,
     pub universal_intensity: Option<f32>,
     pub universal_values: BTreeMap<String, f32>,
-    pub palette_refs: BTreeMap<u32, (PaletteCategory, u32)>,
+    pub palette_refs: BTreeMap<u32, (PaletteCategory, f64)>,
 }
 
 impl Palette {
     /// Construct a new empty palette in `category` at `number`.
-    pub fn new(category: PaletteCategory, number: u32, text: impl Into<String>) -> Self {
+    pub fn new(category: PaletteCategory, number: f64, text: impl Into<String>) -> Self {
         Self {
             category,
             number,
@@ -101,10 +106,10 @@ impl Palette {
     }
 }
 
-/// Registry of [`Palette`] entries indexed by `(PaletteCategory, number)`.
+/// Registry of [`Palette`] entries indexed by `(PaletteCategory, palette_num_key(number))`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct PaletteManager {
-    palettes: BTreeMap<(PaletteCategory, u32), Palette>,
+    palettes: BTreeMap<(PaletteCategory, u64), Palette>,
 }
 
 impl PaletteManager {
@@ -116,22 +121,22 @@ impl PaletteManager {
     /// Insert or replace a palette.
     pub fn insert(&mut self, palette: Palette) -> Option<Palette> {
         self.palettes
-            .insert((palette.category, palette.number), palette)
+            .insert((palette.category, palette_num_key(palette.number)), palette)
     }
 
     /// Retrieve a palette by category and number.
-    pub fn get(&self, category: PaletteCategory, number: u32) -> Option<&Palette> {
-        self.palettes.get(&(category, number))
+    pub fn get(&self, category: PaletteCategory, number: f64) -> Option<&Palette> {
+        self.palettes.get(&(category, palette_num_key(number)))
     }
 
     /// Mutably retrieve a palette by category and number.
-    pub fn get_mut(&mut self, category: PaletteCategory, number: u32) -> Option<&mut Palette> {
-        self.palettes.get_mut(&(category, number))
+    pub fn get_mut(&mut self, category: PaletteCategory, number: f64) -> Option<&mut Palette> {
+        self.palettes.get_mut(&(category, palette_num_key(number)))
     }
 
     /// Remove a palette by category and number.
-    pub fn remove(&mut self, category: PaletteCategory, number: u32) -> Option<Palette> {
-        self.palettes.remove(&(category, number))
+    pub fn remove(&mut self, category: PaletteCategory, number: f64) -> Option<Palette> {
+        self.palettes.remove(&(category, palette_num_key(number)))
     }
 
     /// List all palettes in `category` ordered by number.
@@ -152,8 +157,8 @@ impl PaletteManager {
         self.palettes.is_empty()
     }
 
-    /// Iterate over all stored palettes in `(category, number)` order.
-    pub fn iter(&self) -> impl Iterator<Item = (&(PaletteCategory, u32), &Palette)> {
+    /// Iterate over all stored palettes in `(category, palette_num_key)` order.
+    pub fn iter(&self) -> impl Iterator<Item = (&(PaletteCategory, u64), &Palette)> {
         self.palettes.iter()
     }
 }
@@ -164,7 +169,7 @@ mod tests {
 
     #[test]
     fn palette_resolves_selective_by_type_and_universal_cascade() {
-        let mut p = Palette::new(PaletteCategory::Color, 1, "Red");
+        let mut p = Palette::new(PaletteCategory::Color, 1.0, "Red");
         p.mode = PaletteMode::Universal;
         p.universal_values.insert("red".into(), 0.8);
         p.universal_values.insert("blue".into(), 0.0);
@@ -183,5 +188,22 @@ mod tests {
 
         let resolved_99 = p.resolve_values(99, "Other/Spot");
         assert_eq!(resolved_99.get("red"), Some(&0.8));
+    }
+
+    #[test]
+    fn supports_decimal_palette_numbers() {
+        let mut mgr = PaletteManager::new();
+        mgr.insert(Palette::new(PaletteCategory::Color, 1.0, "One"));
+        mgr.insert(Palette::new(PaletteCategory::Color, 1.5, "One Point Five"));
+        mgr.insert(Palette::new(PaletteCategory::Color, 2.25, "Two Two Five"));
+
+        assert_eq!(
+            mgr.get(PaletteCategory::Color, 1.5)
+                .map(|p| p.text.as_str()),
+            Some("One Point Five")
+        );
+        let list = mgr.list_category(PaletteCategory::Color);
+        assert_eq!(list.len(), 3);
+        assert!((list[1].number - 1.5).abs() < 1e-6);
     }
 }

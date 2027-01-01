@@ -179,8 +179,12 @@ impl CoreApp {
             }
         }
         if self.effects.has_active() {
-            self.effects
-                .apply_to_output(&self.show.effects, &mut out, effective_gm);
+            self.effects.apply_to_output_with_curves(
+                &self.show.effects,
+                Some(&self.show.curves),
+                &mut out,
+                effective_gm,
+            );
             // Re-apply Park overrides so parked channels/attributes stay immune to effects.
             for (ch, level) in self.show.park.parked_channels() {
                 out.channels.insert(ch, level.clamp(0.0, 1.0));

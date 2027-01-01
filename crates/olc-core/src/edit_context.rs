@@ -15,7 +15,7 @@ pub enum EditMode {
     },
     BlindPalette {
         category: PaletteCategory,
-        number: u32,
+        number: f64,
     },
 }
 
@@ -61,7 +61,7 @@ impl EditContext {
     }
 
     /// Enter `BLIND` palette editing for `(category, number)`.
-    pub fn enter_blind_palette(&mut self, category: PaletteCategory, number: u32) {
+    pub fn enter_blind_palette(&mut self, category: PaletteCategory, number: f64) {
         self.mode = EditMode::BlindPalette { category, number };
     }
 }
@@ -80,7 +80,7 @@ mod tests {
         assert!(ctx.is_blind());
         assert_eq!(ctx.badge_label(), "BLIND CUE 2.5");
 
-        ctx.enter_blind_palette(PaletteCategory::Color, 4);
+        ctx.enter_blind_palette(PaletteCategory::Color, 4.0);
         assert_eq!(ctx.badge_label(), "BLIND CP 4");
 
         ctx.enter_live();

@@ -57,6 +57,16 @@ pub struct LightingDevice {
     pub virtual_intensity: f32,
     #[serde(default)]
     pub color_profile: Option<FixtureColorProfile>,
+    #[serde(default)]
+    pub invert_pan: bool,
+    #[serde(default)]
+    pub invert_tilt: bool,
+    #[serde(default)]
+    pub swap_pan_tilt: bool,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub gdtf_id: String,
 }
 
 fn default_beam_angle() -> f32 {
@@ -93,7 +103,7 @@ impl LightingDevice {
             .channels
             .iter()
             .map(|cd| {
-                Channel::new(
+                let mut ch = Channel::new(
                     cd.channel_type,
                     cd.label.clone(),
                     cd.offset,
@@ -101,7 +111,9 @@ impl LightingDevice {
                     cd.default_value,
                     cd.highlight_value,
                     cd.ranges.clone(),
-                )
+                );
+                ch.fine_offset = cd.fine_offset;
+                ch
             })
             .collect();
 
@@ -128,6 +140,11 @@ impl LightingDevice {
             focus_point: None,
             virtual_intensity: 1.0,
             color_profile: None,
+            invert_pan: false,
+            invert_tilt: false,
+            swap_pan_tilt: false,
+            notes: String::new(),
+            gdtf_id: String::new(),
         })
     }
 
@@ -161,7 +178,12 @@ impl LightingDevice {
     pub fn footprint(&self) -> u16 {
         self.channels
             .iter()
-            .map(|c| c.offset.saturating_add(c.resolution.byte_count() as u16))
+            .map(|c| {
+                c.fine_offset.map_or_else(
+                    || c.offset.saturating_add(c.resolution.byte_count() as u16),
+                    |f| c.offset.saturating_add(1).max(f.saturating_add(1)),
+                )
+            })
             .max()
             .unwrap_or(0)
     }
@@ -293,10 +315,30 @@ impl LightingDevice {
     pub fn render_dmx_slots(&self) -> Vec<(DmxAddress, u8)> {
         let has_hw_dimmer = self.channel_by_type(ChannelType::Intensity).is_some();
         let virt = self.virtual_intensity.clamp(0.0, 1.0);
+        let pan_val = self
+            .channel_by_type(ChannelType::Pan)
+            .map(Channel::normalized);
+        let tilt_val = self
+            .channel_by_type(ChannelType::Tilt)
+            .map(Channel::normalized);
         let mut out = Vec::with_capacity(self.parts.len() * self.footprint() as usize);
         for part in &self.parts {
             let prop = part.proportion.clamp(0.0, 1.0);
             for ch in &self.channels {
+                let mut norm = match ch.channel_type {
+                    ChannelType::Pan if self.swap_pan_tilt => {
+                        tilt_val.unwrap_or_else(|| ch.normalized())
+                    }
+                    ChannelType::Tilt if self.swap_pan_tilt => {
+                        pan_val.unwrap_or_else(|| ch.normalized())
+                    }
+                    _ => ch.normalized(),
+                };
+                if (ch.channel_type == ChannelType::Pan && self.invert_pan)
+                    || (ch.channel_type == ChannelType::Tilt && self.invert_tilt)
+                {
+                    norm = 1.0 - norm;
+                }
                 let scale = if ch.channel_type == ChannelType::Intensity {
                     prop
                 } else if !has_hw_dimmer && ch.channel_type.is_color() {
@@ -304,16 +346,33 @@ impl LightingDevice {
                 } else {
                     1.0
                 };
-                let bytes = if (scale - 1.0).abs() > 1e-6 {
+                let effective = (norm * scale).clamp(0.0, 1.0);
+                let bytes = if (effective - ch.normalized()).abs() > 1e-6 {
                     let mut scaled = ch.clone();
-                    scaled.set_normalized(ch.normalized() * scale);
+                    scaled.set_normalized(effective);
                     scaled.to_dmx_bytes()
                 } else {
                     ch.to_dmx_bytes()
                 };
-                for (byte_idx, byte_val) in bytes.into_iter().enumerate() {
-                    if let Ok(addr) = part.address.offset(ch.offset + byte_idx as u16) {
-                        out.push((addr, byte_val));
+                if let Some(fine_off) = ch.fine_offset
+                    && bytes.len() >= 2
+                {
+                    if let Ok(addr) = part.address.offset(ch.offset) {
+                        out.push((addr, bytes[0]));
+                    }
+                    if let Ok(addr) = part.address.offset(fine_off) {
+                        out.push((addr, bytes[1]));
+                    }
+                    for (idx, &b) in bytes.iter().enumerate().skip(2) {
+                        if let Ok(addr) = part.address.offset(fine_off + (idx as u16 - 1)) {
+                            out.push((addr, b));
+                        }
+                    }
+                } else {
+                    for (byte_idx, byte_val) in bytes.into_iter().enumerate() {
+                        if let Ok(addr) = part.address.offset(ch.offset + byte_idx as u16) {
+                            out.push((addr, byte_val));
+                        }
                     }
                 }
             }
@@ -492,6 +551,7 @@ mod tests {
                     ChannelDefinition {
                         channel_type: ChannelType::Generic,
                         offset: 3,
+                        fine_offset: None,
                         label: "PrismRot".into(),
                         resolution: crate::channel::Resolution::Bits8,
                         default_value: 0.0,
@@ -533,6 +593,7 @@ mod tests {
                     ChannelDefinition {
                         channel_type: ChannelType::Pan,
                         offset: 0,
+                        fine_offset: None,
                         label: "Pan".into(),
                         resolution: Resolution::Bits24,
                         default_value: 0.5,
@@ -568,5 +629,59 @@ mod tests {
 
         let prof = dev.effective_color_profile();
         assert_eq!(prof.emitters.len(), 3);
+    }
+
+    #[test]
+    fn renders_non_contiguous_fine_offset_and_pan_tilt_invert_swap() {
+        use crate::channel::Resolution;
+        use crate::fixture::{ChannelDefinition, DmxModeDefinition};
+
+        let def = FixtureDefinition {
+            manufacturer: "Test".into(),
+            model: "NonContig".into(),
+            fixture_type: FixtureType::MovingHead,
+            dmx_modes: vec![DmxModeDefinition {
+                name: "Std".into(),
+                description: String::new(),
+                channels: vec![
+                    ChannelDefinition {
+                        channel_type: ChannelType::Pan,
+                        offset: 0,
+                        fine_offset: Some(5),
+                        label: "Pan".into(),
+                        resolution: Resolution::Bits16,
+                        default_value: 0.0,
+                        highlight_value: 0.5,
+                        ranges: Vec::new(),
+                    },
+                    ChannelDefinition::simple(ChannelType::Tilt, 1, "Tilt", 0, 255),
+                ],
+            }],
+            notes: String::new(),
+            is_builtin: false,
+            default_beam_angle: 20.0,
+            default_beam_ratio: 1.0,
+            color_profile: None,
+        };
+        let addr = DmxAddress::new(1, 1).expect("addr");
+        let mut dev = LightingDevice::from_definition(1, "Spot", &def, None, Some(addr)).unwrap();
+        assert_eq!(dev.footprint(), 6);
+        dev.channels[0].set_normalized(1.0); // Pan = 1.0
+        dev.channels[1].set_normalized(0.0); // Tilt = 0.0
+        dev.swap_pan_tilt = true;
+        dev.invert_tilt = true;
+        let slots = dev.render_dmx_slots();
+        // Swapped: Pan channel receives Tilt (0.0 -> 0x0000 at slots 0 and 5)
+        // Tilt channel receives Pan (1.0), inverted (0.0 -> 0 at slot 1)
+        assert!(slots.contains(&(DmxAddress::new(1, 1).unwrap(), 0)));
+        assert!(slots.contains(&(DmxAddress::new(1, 6).unwrap(), 0)));
+        assert!(slots.contains(&(DmxAddress::new(1, 2).unwrap(), 0)));
+
+        dev.swap_pan_tilt = false;
+        dev.invert_pan = true;
+        dev.channels[0].set_normalized(0.0); // inverted -> 1.0 -> 0xFFFF at 0 and 5
+        let slots2 = dev.render_dmx_slots();
+        assert!(slots2.contains(&(DmxAddress::new(1, 1).unwrap(), 255)));
+        assert!(slots2.contains(&(DmxAddress::new(1, 6).unwrap(), 255)));
     }
 }

@@ -191,7 +191,7 @@ pub enum Command {
     },
     DeletePalette {
         category: PaletteCategory,
-        number: u32,
+        number: f64,
     },
     DeleteCuePart {
         sequence: Option<u32>,
@@ -239,13 +239,13 @@ pub enum Command {
     },
     CopyPalette {
         category: PaletteCategory,
-        from: u32,
-        to: u32,
+        from: f64,
+        to: f64,
     },
     MovePalette {
         category: PaletteCategory,
-        from: u32,
-        to: u32,
+        from: f64,
+        to: f64,
     },
     FullFull {
         selection: Option<SelectionExpr>,
@@ -255,14 +255,14 @@ pub enum Command {
     },
     RecordPalette {
         category: PaletteCategory,
-        number: u32,
+        number: f64,
         mode: PaletteMode,
         label: Option<String>,
     },
     RecallPalette {
         selection: Option<SelectionExpr>,
         category: PaletteCategory,
-        number: u32,
+        number: f64,
     },
     SubLevel {
         number: u16,
@@ -477,12 +477,12 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Ip | TokenKind::Fp | TokenKind::Cp | TokenKind::Bp | TokenKind::Preset => {
                 let category = self.parse_palette_category()?;
-                let number = self.expect_u32("palette number")?;
+                let (number, _) = self.expect_number("palette number")?;
                 match self.peek_kind() {
                     Some(TokenKind::Copy) => {
                         self.next();
                         self.expect_to()?;
-                        let to = self.expect_u32("target palette number")?;
+                        let (to, _) = self.expect_number("target palette number")?;
                         Ok(Command::CopyPalette {
                             category,
                             from: number,
@@ -492,7 +492,7 @@ impl<'a> Parser<'a> {
                     Some(TokenKind::Move) => {
                         self.next();
                         self.expect_to()?;
-                        let to = self.expect_u32("target palette number")?;
+                        let (to, _) = self.expect_number("target palette number")?;
                         Ok(Command::MovePalette {
                             category,
                             from: number,
@@ -821,7 +821,7 @@ impl<'a> Parser<'a> {
             Some(TokenKind::Ip | TokenKind::Fp | TokenKind::Cp | TokenKind::Bp | TokenKind::Preset)
         ) {
             let category = self.parse_palette_category()?;
-            let number = self.expect_u32("palette number")?;
+            let (number, _) = self.expect_number("palette number")?;
             let mut mode = PaletteMode::Selective;
             let mut label = None;
             loop {
@@ -1036,7 +1036,7 @@ impl<'a> Parser<'a> {
             Some(TokenKind::Ip | TokenKind::Fp | TokenKind::Cp | TokenKind::Bp | TokenKind::Preset)
         ) {
             let category = self.parse_palette_category()?;
-            let number = self.expect_u32("palette number")?;
+            let (number, _) = self.expect_number("palette number")?;
             return Ok(Command::DeletePalette { category, number });
         }
         let sequence = self.parse_optional_sequence_ref()?;
@@ -1296,7 +1296,7 @@ impl<'a> Parser<'a> {
                 TokenKind::Ip | TokenKind::Fp | TokenKind::Cp | TokenKind::Bp | TokenKind::Preset,
             ) => {
                 let category = self.parse_palette_category()?;
-                let number = self.expect_u32("palette number")?;
+                let (number, _) = self.expect_number("palette number")?;
                 Ok(Command::RecallPalette {
                     selection: Some(selection),
                     category,

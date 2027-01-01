@@ -8,7 +8,7 @@ use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, V
 use olc_core::{BpmTapTracker, CoreApp, compute_channel_phases};
 use olc_show::{
     DistributeDirection, EffectDefinition, EffectEnvelopeMode, EffectLayer, EffectMode, EffectStep,
-    WaveformType, evaluate_waveform_shaped,
+    WaveformType, evaluate_layer_waveform, evaluate_waveform_shaped,
 };
 
 use crate::theme::DARK;
@@ -205,6 +205,7 @@ fn make_layer(
         softness: 0.0,
         low_value: None,
         high_value: None,
+        curve_id: None,
     }
 }
 
@@ -252,6 +253,7 @@ pub fn default_step_effect(number: u32) -> EffectDefinition {
                 dwell_time: 0.45,
                 out_time: 0.05,
                 label: "Step 1".into(),
+                ..Default::default()
             },
             EffectStep {
                 channels: ch2,
@@ -259,6 +261,7 @@ pub fn default_step_effect(number: u32) -> EffectDefinition {
                 dwell_time: 0.45,
                 out_time: 0.05,
                 label: "Step 2".into(),
+                ..Default::default()
             },
         ],
         single_shot: false,
@@ -602,6 +605,7 @@ pub fn effect_from_template(number: u32, template: EffectTemplate) -> EffectDefi
                         dwell_time: 0.4,
                         out_time: 0.05,
                         label: format!("Step {ch}"),
+                        ..Default::default()
                     }
                 })
                 .collect();
@@ -1042,6 +1046,7 @@ fn show_right_editor_panel(
                         dwell_time: 0.5,
                         out_time: 0.1,
                         label: format!("Step {next_num}"),
+                        ..Default::default()
                     });
                     state.selected_step_idx = Some(fx.steps.len() - 1);
                     state.step_channel_bufs.clear();
@@ -1458,6 +1463,7 @@ fn show_steps_table(
                 dwell_time: 0.5,
                 out_time: 0.1,
                 label: format!("Step {next_num}"),
+                ..Default::default()
             });
             state.selected_step_idx = Some(fx.steps.len() - 1);
             state.step_channel_bufs.clear();
@@ -1611,14 +1617,7 @@ fn eval_layer_at(layer: &EffectLayer, phase: f32, cycle_index: u32, channel_seed
         ) * layer.size;
     }
     let p = (phase * layer.freq_mult + layer.phase_offset_deg / 360.0).rem_euclid(1.0);
-    evaluate_waveform_shaped(
-        layer.waveform,
-        p,
-        layer.duty_cycle,
-        layer.softness,
-        cycle_index,
-        channel_seed,
-    ) * layer.size
+    evaluate_layer_waveform(layer, p, cycle_index, channel_seed, None) * layer.size
 }
 
 fn draw_oscilloscope_multi(

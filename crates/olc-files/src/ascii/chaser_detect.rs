@@ -122,6 +122,8 @@ pub fn convert_chasers_to_effects(
                     .filter(|&(_, &lvl)| lvl > 0.0)
                     .map(|(&ch, &lvl)| (ch, lvl))
                     .collect(),
+                device_values: std::collections::BTreeMap::new(),
+                palette_refs: std::collections::BTreeMap::new(),
                 in_time: st.time_in,
                 dwell_time: st.follow.or(st.wait).unwrap_or(0.5),
                 out_time: st.time_out,

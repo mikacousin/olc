@@ -12,6 +12,7 @@ use crate::color::FixtureColorProfile;
 pub struct ChannelDefinition {
     pub channel_type: ChannelType,
     pub offset: u16,
+    pub fine_offset: Option<u16>,
     pub label: String,
     pub resolution: Resolution,
     pub default_value: f32,
@@ -31,6 +32,7 @@ impl ChannelDefinition {
         Self {
             channel_type,
             offset,
+            fine_offset: None,
             label: label.into(),
             resolution: Resolution::Bits8,
             default_value: f32::from(default_u8) / 255.0,
@@ -50,6 +52,7 @@ impl ChannelDefinition {
         Self {
             channel_type,
             offset,
+            fine_offset: None,
             label: label.into(),
             resolution: Resolution::Bits16,
             default_value: default_norm.clamp(0.0, 1.0),
@@ -72,7 +75,12 @@ impl DmxModeDefinition {
     pub fn footprint(&self) -> u16 {
         self.channels
             .iter()
-            .map(|c| c.offset.saturating_add(c.resolution.byte_count() as u16))
+            .map(|c| {
+                c.fine_offset.map_or_else(
+                    || c.offset.saturating_add(c.resolution.byte_count() as u16),
+                    |f| c.offset.saturating_add(1).max(f.saturating_add(1)),
+                )
+            })
             .max()
             .unwrap_or(0)
     }

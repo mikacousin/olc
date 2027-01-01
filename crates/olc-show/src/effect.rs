@@ -5,6 +5,9 @@ use std::f32::consts::{PI, TAU};
 
 use serde::{Deserialize, Serialize};
 
+use crate::curve::CurveManager;
+use crate::palette::PaletteCategory;
+
 /// Whether an effect modulates around the base value or outputs absolute levels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -57,6 +60,10 @@ pub enum EffectEnvelopeMode {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct EffectStep {
     pub channels: BTreeMap<u32, f32>,
+    #[serde(default)]
+    pub device_values: BTreeMap<u32, BTreeMap<String, f32>>,
+    #[serde(default)]
+    pub palette_refs: BTreeMap<u32, Vec<(PaletteCategory, f64)>>,
     pub in_time: f32,
     pub dwell_time: f32,
     pub out_time: f32,
@@ -76,6 +83,8 @@ pub struct EffectLayer {
     pub softness: f32,
     pub low_value: Option<f32>,
     pub high_value: Option<f32>,
+    #[serde(default)]
+    pub curve_id: Option<u16>,
 }
 
 /// Reusable parametric or step-based effect definition.
@@ -235,6 +244,32 @@ pub fn evaluate_waveform(waveform: WaveformType, phase: f32, duty_cycle: f32) ->
     evaluate_waveform_shaped(waveform, phase, duty_cycle, 0.0, 0, 1)
 }
 
+/// Evaluate an [`EffectLayer`] waveform in `[-1.0, 1.0]`, resolving [`WaveformType::Curve`]
+/// against `curves` when `layer.curve_id` is set.
+pub fn evaluate_layer_waveform(
+    layer: &EffectLayer,
+    phase: f32,
+    cycle_index: u32,
+    channel_seed: u32,
+    curves: Option<&CurveManager>,
+) -> f32 {
+    if layer.waveform == WaveformType::Curve
+        && let Some(cid) = layer.curve_id
+        && let Some(cm) = curves
+    {
+        let p = phase.rem_euclid(1.0);
+        return (cm.evaluate(cid, p) * 2.0 - 1.0).clamp(-1.0, 1.0);
+    }
+    evaluate_waveform_shaped(
+        layer.waveform,
+        phase,
+        layer.duty_cycle,
+        layer.softness,
+        cycle_index,
+        channel_seed,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,5 +295,34 @@ mod tests {
 
         let pulse_edge = evaluate_waveform_shaped(WaveformType::Pulse, 0.05, 0.5, 0.5, 0, 1);
         assert!(pulse_edge > -1.0 && pulse_edge < 1.0);
+    }
+
+    #[test]
+    fn curve_waveform_evaluates_custom_curve_from_manager() {
+        use crate::curve::{Curve, CurveKind};
+
+        let mut cm = CurveManager::with_defaults();
+        let mut c = Curve::linear(1000, "HalfFlat", true);
+        c.kind = CurveKind::Interpolate {
+            points: vec![(0.0, 0.0), (1.0, 1.0)],
+        };
+        cm.insert(c);
+
+        let layer = EffectLayer {
+            parameter: "intensity".into(),
+            waveform: WaveformType::Curve,
+            mode: EffectMode::Absolute,
+            size: 1.0,
+            phase_offset_deg: 0.0,
+            freq_mult: 1.0,
+            duty_cycle: 0.5,
+            softness: 0.0,
+            low_value: None,
+            high_value: None,
+            curve_id: Some(1000),
+        };
+        assert!((evaluate_layer_waveform(&layer, 0.0, 0, 1, Some(&cm)) + 1.0).abs() < 1e-4);
+        assert!((evaluate_layer_waveform(&layer, 0.5, 0, 1, Some(&cm))).abs() < 1e-4);
+        assert!((evaluate_layer_waveform(&layer, 1.0 - 1e-5, 0, 1, Some(&cm)) - 1.0).abs() < 1e-3);
     }
 }

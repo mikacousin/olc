@@ -189,6 +189,8 @@ impl RawEosEffect {
                 }
                 EffectStep {
                     channels,
+                    device_values: BTreeMap::new(),
+                    palette_refs: BTreeMap::new(),
                     in_time: raw_st.in_time,
                     dwell_time: raw_st.dwell_time,
                     out_time: raw_st.out_time,
@@ -235,6 +237,7 @@ impl RawEosEffect {
                     softness: 0.0,
                     low_value: None,
                     high_value: None,
+                    curve_id: None,
                 })
                 .collect()
         } else {

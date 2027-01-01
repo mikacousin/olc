@@ -1728,15 +1728,15 @@ mod tests {
         assert_eq!(
             app.show
                 .palettes
-                .get(PaletteCategory::Color, 5)
+                .get(PaletteCategory::Color, 5.0)
                 .unwrap()
                 .mode,
             olc_show::PaletteMode::ByType
         );
         app.execute("DELETE CP 5").expect("del cp 5");
-        assert!(app.show.palettes.get(PaletteCategory::Color, 5).is_none());
+        assert!(app.show.palettes.get(PaletteCategory::Color, 5.0).is_none());
         app.undo();
-        assert!(app.show.palettes.get(PaletteCategory::Color, 5).is_some());
+        assert!(app.show.palettes.get(PaletteCategory::Color, 5.0).is_some());
 
         app.execute("RECORD CUE 1 PART 1").expect("rec part 1");
         assert_eq!(

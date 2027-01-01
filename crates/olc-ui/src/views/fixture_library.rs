@@ -472,6 +472,7 @@ pub fn parse_fixture_json_bytes(bytes: &[u8]) -> Option<FixtureDefinition> {
                     ChannelDefinition {
                         channel_type,
                         offset: c.offset,
+                        fine_offset: None,
                         label: c.label,
                         resolution,
                         default_value,
@@ -1569,6 +1570,7 @@ mod tests {
             channels: vec![ChannelDefinition {
                 channel_type: ChannelType::Strobe,
                 offset: 0,
+                fine_offset: None,
                 label: "Shutter".into(),
                 resolution: Resolution::Bits8,
                 default_value: 0.0,

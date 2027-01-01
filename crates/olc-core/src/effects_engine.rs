@@ -1,8 +1,8 @@
 //! Live runtime effects engine evaluating active parametric and step-based effects.
 
 use olc_show::{
-    ActiveEffectInstance, DistributeDirection, EffectDefinition, EffectEnvelopeMode, EffectManager,
-    EffectMode, EffectStep, evaluate_waveform_shaped,
+    ActiveEffectInstance, CurveManager, DistributeDirection, EffectDefinition, EffectEnvelopeMode,
+    EffectManager, EffectMode, EffectStep, evaluate_layer_waveform,
 };
 use serde::{Deserialize, Serialize};
 
@@ -348,6 +348,17 @@ impl EffectsEngine {
         output: &mut ArbitratedOutput,
         grand_master: f32,
     ) {
+        self.apply_to_output_with_curves(effects, None, output, grand_master);
+    }
+
+    /// Apply active effects onto `output` with optional `curves` for [`WaveformType::Curve`] layers.
+    pub fn apply_to_output_with_curves(
+        &self,
+        effects: &EffectManager,
+        curves: Option<&CurveManager>,
+        output: &mut ArbitratedOutput,
+        grand_master: f32,
+    ) {
         let gm = grand_master.clamp(0.0, 1.0);
         let global_size = self.global_size_master.max(0.0);
 
@@ -434,13 +445,12 @@ impl EffectsEngine {
                 for (idx, &ch) in channels.iter().enumerate() {
                     let ch_phase = (active.phase * layer.freq_mult + offsets[idx] + extra_phase)
                         .rem_euclid(1.0);
-                    let wave = evaluate_waveform_shaped(
-                        layer.waveform,
+                    let wave = evaluate_layer_waveform(
+                        layer,
                         ch_phase,
-                        layer.duty_cycle,
-                        layer.softness,
                         active.cycles_completed,
                         ch,
+                        curves,
                     ) * layer.size
                         * eff_size;
 
@@ -558,6 +568,7 @@ mod tests {
                 softness: 0.0,
                 low_value: None,
                 high_value: None,
+                curve_id: None,
             }],
             steps: Vec::new(),
             single_shot: false,
@@ -630,6 +641,8 @@ mod tests {
             layers: Vec::new(),
             steps: vec![EffectStep {
                 channels: BTreeMap::from([(10, 1.0)]),
+                device_values: BTreeMap::new(),
+                palette_refs: BTreeMap::new(),
                 in_time: 1.0,
                 dwell_time: 1.0,
                 out_time: 1.0,
@@ -665,6 +678,8 @@ mod tests {
             steps: vec![
                 EffectStep {
                     channels: BTreeMap::from([(1, 1.0)]),
+                    device_values: BTreeMap::new(),
+                    palette_refs: BTreeMap::new(),
                     in_time: 0.0,
                     dwell_time: 5.0,
                     out_time: 0.0,
@@ -672,6 +687,8 @@ mod tests {
                 },
                 EffectStep {
                     channels: BTreeMap::from([(2, 1.0)]),
+                    device_values: BTreeMap::new(),
+                    palette_refs: BTreeMap::new(),
                     in_time: 0.0,
                     dwell_time: 5.0,
                     out_time: 0.0,
@@ -679,6 +696,8 @@ mod tests {
                 },
                 EffectStep {
                     channels: BTreeMap::from([(3, 1.0)]),
+                    device_values: BTreeMap::new(),
+                    palette_refs: BTreeMap::new(),
                     in_time: 0.0,
                     dwell_time: 5.0,
                     out_time: 0.0,
