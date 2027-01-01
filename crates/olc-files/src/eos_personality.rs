@@ -377,6 +377,7 @@ fn build_channel_ranges(param: &EosParamDef) -> Vec<ChannelRange> {
             name: sr.label.clone(),
             physical_from: Some(sr.user_min),
             physical_to: Some(sr.user_max),
+            ..Default::default()
         });
     }
     sanitize_channel_ranges(out)

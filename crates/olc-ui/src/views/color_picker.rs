@@ -1721,6 +1721,7 @@ pub fn fixture_color_profile_for_selected(core: &CoreApp) -> (FixtureColorProfil
                     big_y: 0.25,
                 },
                 relative_lumen: 0.35,
+                spectrum: None,
             }),
             ChannelType::Lime => Some(EmitterProfile {
                 channel_type: ChannelType::Lime,
@@ -1730,6 +1731,7 @@ pub fn fixture_color_profile_for_selected(core: &CoreApp) -> (FixtureColorProfil
                     big_y: 0.65,
                 },
                 relative_lumen: 0.65,
+                spectrum: None,
             }),
             ChannelType::Cyan => Some(EmitterProfile {
                 channel_type: ChannelType::Cyan,
@@ -1739,6 +1741,7 @@ pub fn fixture_color_profile_for_selected(core: &CoreApp) -> (FixtureColorProfil
                     big_y: 0.28,
                 },
                 relative_lumen: 0.40,
+                spectrum: None,
             }),
             ChannelType::Magenta => Some(EmitterProfile {
                 channel_type: ChannelType::Magenta,
@@ -1748,6 +1751,7 @@ pub fn fixture_color_profile_for_selected(core: &CoreApp) -> (FixtureColorProfil
                     big_y: 0.18,
                 },
                 relative_lumen: 0.25,
+                spectrum: None,
             }),
             ChannelType::Yellow => Some(EmitterProfile {
                 channel_type: ChannelType::Yellow,
@@ -1757,6 +1761,7 @@ pub fn fixture_color_profile_for_selected(core: &CoreApp) -> (FixtureColorProfil
                     big_y: 0.35,
                 },
                 relative_lumen: 0.50,
+                spectrum: None,
             }),
             _ => None,
         };
@@ -1778,7 +1783,13 @@ pub fn fixture_color_profile_for_selected(core: &CoreApp) -> (FixtureColorProfil
         dev.model.as_str()
     };
     let label = format!("{model} ({} ch)", emitters.len());
-    (FixtureColorProfile { emitters }, label)
+    (
+        FixtureColorProfile {
+            emitters,
+            native_white: None,
+        },
+        label,
+    )
 }
 
 #[cfg(test)]

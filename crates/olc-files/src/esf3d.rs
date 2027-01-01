@@ -1232,6 +1232,12 @@ fn parse_show_objects(
             let mut delay_in = 0.0_f32;
             let mut time_out = None;
             let mut delay_out = None;
+            let mut time_pos = None;
+            let mut delay_pos = None;
+            let mut time_col = None;
+            let mut delay_col = None;
+            let mut time_bm = None;
+            let mut delay_bm = None;
             if let Some((_, tfields)) = as_obj_fields(&fields[17]) {
                 if let Some((t_up, d_up)) = tfields.get(1).and_then(extract_ms_time_pair) {
                     time_in = t_up;
@@ -1246,6 +1252,20 @@ fn parse_show_objects(
                 } else if let Some((t_dn, d_dn)) = tfields.get(2).and_then(extract_ms_time_pair) {
                     time_out = Some(t_dn);
                     delay_out = Some(d_dn);
+                }
+                if tfields.len() > 5 {
+                    if let Some((t, d)) = tfields.get(3).and_then(extract_ms_time_pair) {
+                        time_pos = Some(t);
+                        delay_pos = Some(d);
+                    }
+                    if let Some((t, d)) = tfields.get(4).and_then(extract_ms_time_pair) {
+                        time_col = Some(t);
+                        delay_col = Some(d);
+                    }
+                    if let Some((t, d)) = tfields.get(5).and_then(extract_ms_time_pair) {
+                        time_bm = Some(t);
+                        delay_bm = Some(d);
+                    }
                 }
             }
             let mut cue = Cue::new(
@@ -1268,6 +1288,27 @@ fn parse_show_objects(
                 cue.notes = notes.to_string();
             }
             cue.parts = parse_cue_parts_from_obj(fields.get(23), time_in);
+            if (time_pos.is_some() || time_col.is_some() || time_bm.is_some())
+                && !cue.parts.iter().any(|p| p.part_number == 1)
+            {
+                cue.parts.insert(
+                    0,
+                    CuePart {
+                        part_number: 1,
+                        label: String::new(),
+                        time_in,
+                        time_out: time_out.unwrap_or(time_in),
+                        delay_in,
+                        delay_out: delay_out.unwrap_or(delay_in),
+                        time_position: time_pos,
+                        delay_position: delay_pos,
+                        time_color: time_col,
+                        delay_color: delay_col,
+                        time_beam: time_bm,
+                        delay_beam: delay_bm,
+                    },
+                );
+            }
             cue.effect_refs = parse_cue_effect_refs(fields.get(21));
             for extra_eid in parse_cue_effect_refs(fields.get(24)) {
                 if !cue.effect_refs.contains(&extra_eid) {

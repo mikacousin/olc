@@ -467,6 +467,7 @@ pub fn parse_fixture_json_bytes(bytes: &[u8]) -> Option<FixtureDefinition> {
                             name: r.label,
                             physical_from: r.physical_min,
                             physical_to: r.physical_max,
+                            ..Default::default()
                         })
                         .collect();
                     ChannelDefinition {
@@ -1366,6 +1367,7 @@ fn show_editor_ranges_tab(ui: &mut egui::Ui, state: &mut FixtureLibraryState) {
                         name: "Range".into(),
                         physical_from: None,
                         physical_to: None,
+                        ..Default::default()
                     });
             }
         });
@@ -1452,6 +1454,7 @@ fn show_editor_color_tab(ui: &mut egui::Ui, state: &mut FixtureLibraryState) {
                         big_y: 0.2126,
                     },
                     relative_lumen: 1.0,
+                    spectrum: None,
                 });
             }
             if ui.small_button("Clear Profile").clicked() {
@@ -1581,6 +1584,7 @@ mod tests {
                     name: "Open".into(),
                     physical_from: Some(0.0),
                     physical_to: Some(0.0),
+                    ..Default::default()
                 }],
             }],
         });

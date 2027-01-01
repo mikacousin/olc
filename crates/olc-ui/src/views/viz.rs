@@ -1163,6 +1163,7 @@ mod tests {
             vertices: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
             normals: vec![[0.0, -1.0, 0.0]; 3],
             indices: vec![0, 1, 2],
+            ..Default::default()
         });
         core.execute("1 PATCH 1 / 1").expect("patch");
         core.execute("1 AT 50").expect("level");

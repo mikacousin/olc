@@ -1142,6 +1142,7 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                             name: format!("Slot {}", ch.ranges.len() + 1),
                             physical_from: phys_from,
                             physical_to: phys_to,
+                            ..Default::default()
                         });
                     }
                 }

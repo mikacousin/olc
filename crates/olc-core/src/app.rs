@@ -123,12 +123,20 @@ impl CoreApp {
             return;
         };
         let target_refs = step.cue.effect_refs.clone();
+        let effect_channels = step.cue.effect_channels.clone();
+        let effect_scales = step.cue.effect_scales.clone();
+        let stopped_effects = step.cue.stopped_effects.clone();
         let fade_time = step.time_in.min(2.0);
         let cue_channels: Vec<u32> = if step.cue.channels.is_empty() {
             self.available_channels()
         } else {
             step.cue.channels.keys().copied().collect()
         };
+
+        // Explicitly stop effects listed in stopped_effects
+        for fx_num in stopped_effects {
+            self.effects.stop_with_envelope(fx_num, fade_time);
+        }
 
         // Fade out cue-started effects no longer referenced
         let active_cue_fx: Vec<u32> = self
@@ -142,11 +150,19 @@ impl CoreApp {
             self.effects.stop_with_envelope(fx_num, fade_time);
         }
 
-        // Start newly referenced effects
+        // Start newly referenced effects and apply per-cue channels & scales
         for fx_num in target_refs {
-            if !self.effects.is_running(fx_num) && !cue_channels.is_empty() {
+            let chans = effect_channels
+                .get(&fx_num)
+                .filter(|c| !c.is_empty())
+                .cloned()
+                .unwrap_or_else(|| cue_channels.clone());
+            if !self.effects.is_running(fx_num) && !chans.is_empty() {
                 self.effects
-                    .start_with_envelope(fx_num, cue_channels.clone(), fade_time, true);
+                    .start_with_envelope(fx_num, chans, fade_time, true);
+            }
+            if let Some(&(sz, rt)) = effect_scales.get(&fx_num) {
+                self.effects.set_instance_scales(fx_num, rt, sz);
             }
         }
     }
@@ -626,5 +642,49 @@ mod tests {
         }
         app.sync_effect_fader(1, 0);
         assert!(!app.effects.is_running(1));
+    }
+
+    #[test]
+    fn sync_cue_effects_applies_channels_scales_and_stopped_effects() {
+        use olc_show::{Cue, EffectDefinition, Sequence, Step};
+
+        let mut app = CoreApp::default();
+        app.show.effects.insert(EffectDefinition {
+            number: 1,
+            label: "Fx 1".into(),
+            layers: Vec::new(),
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 2.0,
+            bpm: None,
+            direction: olc_show::DistributeDirection::Forward,
+            groups: 1,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: olc_show::EffectEnvelopeMode::Immediate,
+        });
+        app.effects.start_with_envelope(2, vec![1], 0.0, false);
+        assert!(app.effects.is_running(2));
+
+        let mut cue = Cue::new(1, 1.0, "Cue 1");
+        cue.effect_refs.push(1);
+        cue.effect_channels.insert(1, vec![10, 11]);
+        cue.effect_scales.insert(1, (1.5, 2.0));
+        cue.stopped_effects.push(2);
+
+        let mut seq = Sequence::new(1, "Seq 1");
+        seq.insert_step(Step::new(cue, 0.0, 0.0));
+        app.show.sequences.insert(1, seq);
+
+        app.sync_cue_effects(1, 1.0);
+        app.tick(0.05);
+
+        assert!(!app.effects.is_running(2));
+        assert!(app.effects.is_running(1));
+        let inst = &app.effects.active_instances()[0].instance;
+        assert_eq!(inst.channels, vec![10, 11]);
+        assert!((inst.size_scale - 1.5).abs() < 1e-5);
+        assert!((inst.rate_scale - 2.0).abs() < 1e-5);
     }
 }

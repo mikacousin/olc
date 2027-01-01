@@ -174,13 +174,19 @@ impl Resolution {
 }
 
 /// Named DMX sub-range within a channel (e.g. Open, Strobe, Gobo slot).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ChannelRange {
     pub dmx_from: u8,
     pub dmx_to: u8,
     pub name: String,
     pub physical_from: Option<f32>,
     pub physical_to: Option<f32>,
+    #[serde(default)]
+    pub wheel_slot: Option<u16>,
+    #[serde(default)]
+    pub color_hex: Option<String>,
+    #[serde(default)]
+    pub gobo_name: Option<String>,
 }
 
 impl ChannelRange {

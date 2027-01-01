@@ -20,8 +20,16 @@ impl Default for StageConfig {
     }
 }
 
+fn default_roughness() -> f32 {
+    0.75
+}
+
+fn default_opacity() -> f32 {
+    1.0
+}
+
 /// 3D scenery triangle mesh (imported from MVR `.glb`/`.3ds` or `.esf3d` Augment3d).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShowMesh {
     pub name: String,
     pub layer: String,
@@ -29,6 +37,31 @@ pub struct ShowMesh {
     pub vertices: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub indices: Vec<u32>,
+    #[serde(default = "default_roughness")]
+    pub roughness: f32,
+    #[serde(default)]
+    pub metallic: f32,
+    #[serde(default = "default_opacity")]
+    pub opacity: f32,
+    #[serde(default)]
+    pub emissive: [f32; 3],
+}
+
+impl Default for ShowMesh {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            layer: String::new(),
+            color: [0.0; 3],
+            vertices: Vec::new(),
+            normals: Vec::new(),
+            indices: Vec::new(),
+            roughness: default_roughness(),
+            metallic: 0.0,
+            opacity: default_opacity(),
+            emissive: [0.0; 3],
+        }
+    }
 }
 
 /// Named 3D focus target point in meters.

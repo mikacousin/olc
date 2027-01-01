@@ -160,6 +160,7 @@ fn build_box_mesh(
         vertices,
         normals,
         indices,
+        ..Default::default()
     }
 }
 
@@ -303,6 +304,55 @@ fn extract_pbr_color(obj: &serde_json::Map<String, Value>) -> [f32; 3] {
     [0.45, 0.48, 0.52]
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PbrMaterial {
+    color: [f32; 3],
+    roughness: f32,
+    metallic: f32,
+    opacity: f32,
+    emissive: [f32; 3],
+}
+
+fn extract_pbr_material(obj: &serde_json::Map<String, Value>) -> PbrMaterial {
+    let color = extract_pbr_color(obj);
+    let mat = obj.get("material").and_then(Value::as_object);
+    let roughness = mat
+        .and_then(|m| m.get("roughness").or_else(|| m.get("roughnessFactor")))
+        .or_else(|| obj.get("roughness"))
+        .and_then(Value::as_f64)
+        .map_or(0.75, |v| (v as f32).clamp(0.0, 1.0));
+    let metallic = mat
+        .and_then(|m| m.get("metallic").or_else(|| m.get("metallicFactor")))
+        .or_else(|| obj.get("metallic"))
+        .and_then(Value::as_f64)
+        .map_or(0.0, |v| (v as f32).clamp(0.0, 1.0));
+    let opacity = mat
+        .and_then(|m| m.get("opacity").or_else(|| m.get("alpha")))
+        .or_else(|| obj.get("opacity"))
+        .and_then(Value::as_f64)
+        .map_or(1.0, |v| (v as f32).clamp(0.0, 1.0));
+    let emissive = mat
+        .and_then(|m| m.get("emissive").or_else(|| m.get("emissiveFactor")))
+        .or_else(|| obj.get("emissive"))
+        .and_then(Value::as_array)
+        .filter(|a| a.len() >= 3)
+        .and_then(|a| {
+            Some([
+                a[0].as_f64()?.clamp(0.0, 1.0) as f32,
+                a[1].as_f64()?.clamp(0.0, 1.0) as f32,
+                a[2].as_f64()?.clamp(0.0, 1.0) as f32,
+            ])
+        })
+        .unwrap_or([0.0; 3]);
+    PbrMaterial {
+        color,
+        roughness,
+        metallic,
+        opacity,
+        emissive,
+    }
+}
+
 fn is_drapery_primitive(name: &str, size: [f32; 3], color: [f32; 3]) -> bool {
     let lower = name.to_ascii_lowercase();
     let name_hint = lower.contains("drape")
@@ -371,18 +421,22 @@ pub fn parse_working_a3d(a3d_bytes: &[u8], show: &mut Lightshow, max_triangles: 
                 stage_detected = true;
             }
 
-            let color = extract_pbr_color(obj);
-            if is_drapery_primitive(&name, size, color) {
+            let pbr = extract_pbr_material(obj);
+            if is_drapery_primitive(&name, size, pbr.color) {
                 show.draperies.push(ShowDrapery {
                     name: name.clone(),
                     layer: "Augment3d".to_string(),
                     kind: "Curtain".to_string(),
                     position: pos,
                     size,
-                    color,
+                    color: pbr.color,
                 });
             }
-            let mesh = build_box_mesh(name, "Augment3d".to_string(), pos, size, color);
+            let mut mesh = build_box_mesh(name, "Augment3d".to_string(), pos, size, pbr.color);
+            mesh.roughness = pbr.roughness;
+            mesh.metallic = pbr.metallic;
+            mesh.opacity = pbr.opacity;
+            mesh.emissive = pbr.emissive;
             tri_budget += mesh.indices.len() / 3;
             show.scenery.push(mesh);
         }
@@ -418,6 +472,7 @@ pub fn parse_working_a3d(a3d_bytes: &[u8], show: &mut Lightshow, max_triangles: 
                 vertices: m.vertices,
                 normals: m.normals,
                 indices: m.indices,
+                ..Default::default()
             });
         }
     }
@@ -526,5 +581,36 @@ mod tests {
         assert!((updated.orientation[0] - 90.0).abs() < 1e-3);
         assert!(updated.orientation[1].abs() < 1e-3);
         assert!(updated.orientation[2].abs() < 1e-3);
+    }
+
+    #[test]
+    fn extracts_pbr_material_properties_into_show_mesh() {
+        let prim_json = serde_json::json!({
+            "items": [{
+                "obj": {
+                    "name": "ChromePanel",
+                    "world": { "pos": { "x": 0.0, "y": 0.0, "z": 1.0 } },
+                    "material": {
+                        "baseColorFactor": [0.8, 0.2, 0.1],
+                        "roughnessFactor": 0.25,
+                        "metallicFactor": 0.9,
+                        "opacity": 0.6,
+                        "emissiveFactor": [0.1, 0.2, 0.3]
+                    }
+                }
+            }]
+        });
+        let a3d_zip = build_test_zip(&[(
+            "Scene/Primitive.json",
+            serde_json::to_vec(&prim_json).expect("json").as_slice(),
+        )]);
+        let mut show = Lightshow::new("PBR");
+        parse_working_a3d(&a3d_zip, &mut show, 10_000);
+        assert_eq!(show.scenery.len(), 1);
+        let mesh = &show.scenery[0];
+        assert!((mesh.roughness - 0.25).abs() < 1e-4);
+        assert!((mesh.metallic - 0.9).abs() < 1e-4);
+        assert!((mesh.opacity - 0.6).abs() < 1e-4);
+        assert!((mesh.emissive[2] - 0.3).abs() < 1e-4);
     }
 }

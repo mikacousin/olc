@@ -112,14 +112,72 @@ fn extract_xyz(spec: &Value) -> Option<[f64; 3]> {
     (x + y + z > 0.0).then_some([x, y, z])
 }
 
+fn resample_spectrum_81(wavelengths: &[f64], values: &[f64]) -> Option<Vec<f32>> {
+    if wavelengths.len() < 2 || wavelengths.len() != values.len() {
+        return None;
+    }
+    let mut pairs: Vec<(f64, f64)> = wavelengths
+        .iter()
+        .copied()
+        .zip(values.iter().map(|v| v.max(0.0)))
+        .collect();
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut out = Vec::with_capacity(81);
+    for i in 0..81 {
+        let wl = 380.0 + (i as f64) * 5.0;
+        let val = if wl <= pairs[0].0 {
+            pairs[0].1
+        } else if wl >= pairs[pairs.len() - 1].0 {
+            pairs[pairs.len() - 1].1
+        } else {
+            let pos = pairs.partition_point(|&(w, _)| w < wl);
+            let (w0, v0) = pairs[pos - 1];
+            let (w1, v1) = pairs[pos];
+            let span = (w1 - w0).max(1e-9);
+            let t = ((wl - w0) / span).clamp(0.0, 1.0);
+            v0 + (v1 - v0) * t
+        };
+        out.push(val as f32);
+    }
+    Some(out)
+}
+
+fn extract_spectrum_81(spec: &Value, root_wavelengths: Option<&[f64]>) -> Option<Vec<f32>> {
+    let sp = spec.get("spectral_power")?.as_array()?;
+    let values: Option<Vec<f64>> = sp.iter().map(Value::as_f64).collect();
+    let values = values?;
+    if let Some(local_wls) = spec.get("wavelengths").and_then(Value::as_array) {
+        let wls: Option<Vec<f64>> = local_wls.iter().map(Value::as_f64).collect();
+        if let Some(wls) = wls
+            && let Some(res) = resample_spectrum_81(&wls, &values)
+        {
+            return Some(res);
+        }
+    }
+    root_wavelengths.and_then(|wls| resample_spectrum_81(wls, &values))
+}
+
 /// Build a [`FixtureColorProfile`] from decoded Eos SPD JSON.
 pub fn build_color_profile_from_eos_spd(
     _fixture_name: &str,
     spd: &Value,
 ) -> Option<FixtureColorProfile> {
     let channels = spd.get("channels")?.as_array()?;
-    let mut raw_emitters: Vec<(ChannelType, String, [f64; 3])> = Vec::new();
+    let root_wls: Option<Vec<f64>> = spd
+        .get("wavelengths")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().map(Value::as_f64).collect());
+
+    type RawEmitter = (ChannelType, String, [f64; 3], Option<Vec<f32>>);
+    let mut raw_emitters: Vec<RawEmitter> = Vec::new();
     let mut ref_y = 0.0_f64;
+    let mut white_xyz: Option<[f64; 3]> = spd
+        .get("white_point")
+        .and_then(|wp| wp.get("tristimulus_xyz").or(Some(wp)))
+        .and_then(Value::as_array)
+        .filter(|a| a.len() == 3)
+        .and_then(|a| Some([a[0].as_f64()?, a[1].as_f64()?, a[2].as_f64()?]));
 
     for ch in channels {
         let name = ch.get("name").and_then(Value::as_str).unwrap_or("");
@@ -132,8 +190,12 @@ pub fn build_color_profile_from_eos_spd(
         let Some(xyz) = extract_xyz(spec) else {
             continue;
         };
+        if ctype == ChannelType::White && white_xyz.is_none() {
+            white_xyz = Some(xyz);
+        }
+        let spectrum = extract_spectrum_81(spec, root_wls.as_deref());
         ref_y = ref_y.max(xyz[1]);
-        raw_emitters.push((ctype, name.to_string(), xyz));
+        raw_emitters.push((ctype, name.to_string(), xyz, spectrum));
     }
 
     if raw_emitters.is_empty() {
@@ -141,7 +203,7 @@ pub fn build_color_profile_from_eos_spd(
     }
 
     let mut emitters = Vec::with_capacity(raw_emitters.len());
-    for (channel_type, _name, [x, y, z]) in raw_emitters {
+    for (channel_type, _name, [x, y, z], spectrum) in raw_emitters {
         let total = x + y + z;
         let (xy, relative_lumen) = if total <= 1e-12 {
             (
@@ -171,10 +233,23 @@ pub fn build_color_profile_from_eos_spd(
             channel_type,
             xy,
             relative_lumen,
+            spectrum,
         });
     }
 
-    Some(FixtureColorProfile { emitters })
+    let native_white = white_xyz.and_then(|[x, y, z]| {
+        let total = x + y + z;
+        (total > 1e-12).then_some(CieXyY {
+            x: (x / total) as f32,
+            y: (y / total) as f32,
+            big_y: 100.0,
+        })
+    });
+
+    Some(FixtureColorProfile {
+        emitters,
+        native_white,
+    })
 }
 
 #[cfg(test)]
@@ -184,10 +259,15 @@ mod tests {
     #[test]
     fn decodes_eos_spd_base64_to_color_profile() {
         let spd_json = serde_json::json!({
+            "wavelengths": [380.0, 580.0, 780.0],
             "channels": [
                 {
                     "name": "Red",
-                    "spectra": [{ "intensity": 1.0, "tristimulus_xyz": [40.0, 20.0, 1.0] }]
+                    "spectra": [{
+                        "intensity": 1.0,
+                        "tristimulus_xyz": [40.0, 20.0, 1.0],
+                        "spectral_power": [0.0, 0.2, 1.0]
+                    }]
                 },
                 {
                     "name": "Green",
@@ -196,6 +276,10 @@ mod tests {
                 {
                     "name": "Blue",
                     "spectra": [{ "intensity": 1.0, "tristimulus_xyz": [15.0, 5.0, 80.0] }]
+                },
+                {
+                    "name": "White",
+                    "spectra": [{ "intensity": 1.0, "tristimulus_xyz": [95.0, 100.0, 108.9] }]
                 }
             ]
         })
@@ -235,8 +319,13 @@ mod tests {
 
         let decoded = decode_eos_spd_blob(&pers_fields).expect("decode spd");
         let profile = build_color_profile_from_eos_spd("Test LED", &decoded).expect("profile");
-        assert_eq!(profile.emitters.len(), 3);
+        assert_eq!(profile.emitters.len(), 4);
         assert_eq!(profile.emitters[0].channel_type, ChannelType::Red);
+        assert_eq!(
+            profile.emitters[0].spectrum.as_ref().map(Vec::len),
+            Some(81)
+        );
+        assert!(profile.native_white.is_some());
         assert_eq!(profile.emitters[1].channel_type, ChannelType::Green);
         assert_eq!(profile.emitters[2].channel_type, ChannelType::Blue);
     }

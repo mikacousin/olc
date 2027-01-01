@@ -827,6 +827,7 @@ pub fn import_mvr_into_show(
             vertices: mesh.vertices.clone(),
             normals: mesh.normals.clone(),
             indices: mesh.indices.clone(),
+            ..Default::default()
         });
     }
     for fp in &scene.focus_points {

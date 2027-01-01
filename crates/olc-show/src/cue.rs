@@ -52,6 +52,12 @@ pub struct Cue {
     pub channel_times: BTreeMap<u32, ChannelTime>,
     #[serde(default)]
     pub curve_id: Option<u32>,
+    #[serde(default)]
+    pub effect_channels: BTreeMap<u32, Vec<u32>>,
+    #[serde(default)]
+    pub effect_scales: BTreeMap<u32, (f32, f32)>,
+    #[serde(default)]
+    pub stopped_effects: Vec<u32>,
 }
 
 impl Cue {
@@ -73,6 +79,9 @@ impl Cue {
             execute_preset: None,
             channel_times: BTreeMap::new(),
             curve_id: None,
+            effect_channels: BTreeMap::new(),
+            effect_scales: BTreeMap::new(),
+            stopped_effects: Vec::new(),
         }
     }
 }

@@ -230,6 +230,7 @@ pub fn parse_gdtf_full_xml(xml: &str) -> Result<GdtfParsed, FileError> {
             name,
             physical_from,
             physical_to,
+            ..Default::default()
         });
     };
 

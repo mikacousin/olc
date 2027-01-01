@@ -441,6 +441,7 @@ impl LightingDevice {
                         big_y: 0.25,
                     },
                     relative_lumen: 0.35,
+                    spectrum: None,
                 }),
                 ChannelType::Cyan => Some(EmitterProfile {
                     channel_type: ChannelType::Cyan,
@@ -450,6 +451,7 @@ impl LightingDevice {
                         big_y: 0.28,
                     },
                     relative_lumen: 0.40,
+                    spectrum: None,
                 }),
                 ChannelType::Magenta => Some(EmitterProfile {
                     channel_type: ChannelType::Magenta,
@@ -459,6 +461,7 @@ impl LightingDevice {
                         big_y: 0.18,
                     },
                     relative_lumen: 0.25,
+                    spectrum: None,
                 }),
                 ChannelType::Yellow => Some(EmitterProfile {
                     channel_type: ChannelType::Yellow,
@@ -468,6 +471,7 @@ impl LightingDevice {
                         big_y: 0.35,
                     },
                     relative_lumen: 0.50,
+                    spectrum: None,
                 }),
                 _ => None,
             };
@@ -476,7 +480,10 @@ impl LightingDevice {
             }
         }
         if emitters.len() >= 3 {
-            FixtureColorProfile { emitters }
+            FixtureColorProfile {
+                emitters,
+                native_white: None,
+            }
         } else {
             base
         }

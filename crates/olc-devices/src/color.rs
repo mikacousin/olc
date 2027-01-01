@@ -237,12 +237,16 @@ pub struct EmitterProfile {
     pub channel_type: ChannelType,
     pub xy: CieXyY,
     pub relative_lumen: f32,
+    #[serde(default)]
+    pub spectrum: Option<Vec<f32>>,
 }
 
 /// Fixture color emitter profile supporting RGB, RGBW, RGBWA, and CMY mixing.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct FixtureColorProfile {
     pub emitters: Vec<EmitterProfile>,
+    #[serde(default)]
+    pub native_white: Option<CieXyY>,
 }
 
 impl FixtureColorProfile {
@@ -258,6 +262,7 @@ impl FixtureColorProfile {
                         big_y: 0.2126,
                     },
                     relative_lumen: 0.2126,
+                    spectrum: None,
                 },
                 EmitterProfile {
                     channel_type: ChannelType::Green,
@@ -267,6 +272,7 @@ impl FixtureColorProfile {
                         big_y: 0.7152,
                     },
                     relative_lumen: 0.7152,
+                    spectrum: None,
                 },
                 EmitterProfile {
                     channel_type: ChannelType::Blue,
@@ -276,6 +282,7 @@ impl FixtureColorProfile {
                         big_y: 0.0722,
                     },
                     relative_lumen: 0.0722,
+                    spectrum: None,
                 },
                 EmitterProfile {
                     channel_type: ChannelType::White,
@@ -285,8 +292,10 @@ impl FixtureColorProfile {
                         big_y: 1.0,
                     },
                     relative_lumen: 1.0,
+                    spectrum: None,
                 },
             ],
+            native_white: None,
         }
     }
 
