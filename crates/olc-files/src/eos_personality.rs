@@ -444,53 +444,89 @@ pub fn parse_personalities(
         if pf.len() < 7 {
             continue;
         }
-        let Some(guid) = as_str(&pf[0]) else {
+
+        let (guid, manufacturer, model, mode_name, footprint, param_slice) = if pf.len() >= 17
+            && let Some((_, ddef)) = as_obj_fields(&pf[0])
+            && ddef.len() >= 9
+            && let Some(g) = as_str(&ddef[0])
+        {
+            let mfr = as_str(&ddef[3]).unwrap_or("Generic").to_string();
+            let mdl = as_str(&ddef[4]).unwrap_or("Dimmer").to_string();
+            let disp = ddef
+                .get(16)
+                .and_then(as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&mdl);
+            let mode = if disp == mdl {
+                "Standard".to_string()
+            } else {
+                disp.to_string()
+            };
+            let fp = pf
+                .get(1)
+                .and_then(as_int)
+                .and_then(|v| u16::try_from(v).ok())
+                .unwrap_or(0);
+            let pslice = ddef
+                .get(8)
+                .and_then(as_obj_fields)
+                .and_then(|(_, f)| f.get(1))
+                .and_then(as_obj_fields)
+                .and_then(|(_, f)| f.get(1..))
+                .unwrap_or(&[]);
+            (g, mfr, mdl, mode, fp, pslice)
+        } else if let Some(g) = as_str(&pf[0]) {
+            let mfr = as_str(&pf[3]).unwrap_or("Generic").to_string();
+            let mdl = as_str(&pf[4]).unwrap_or("Dimmer").to_string();
+            let mode = as_str(&pf[5])
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Standard")
+                .to_string();
+            let pslice = pf
+                .get(16)
+                .or_else(|| pf.get(8))
+                .and_then(as_obj_fields)
+                .map_or(&[][..], |(_, cf)| cf);
+            (g, mfr, mdl, mode, 0u16, pslice)
+        } else {
             continue;
         };
-        let manufacturer = as_str(&pf[3]).unwrap_or("Generic").to_string();
-        let model = as_str(&pf[4]).unwrap_or("Dimmer").to_string();
-        let mode_name = as_str(&pf[5])
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Standard")
-            .to_string();
 
         let mut params_map = HashMap::new();
         let mut channels = Vec::new();
-        let chan_container = pf.get(16).or_else(|| pf.get(8));
-        if let Some((_, cf)) = chan_container.and_then(as_obj_fields) {
-            for (idx, cval) in cf.iter().enumerate() {
-                if let Some(pdef) = parse_param_entry(cval, param_names) {
-                    let offset = pdef.offset.unwrap_or(idx as u16);
-                    let resolution = if pdef.num_bytes >= 2 {
-                        Resolution::Bits16
+        for (idx, cval) in param_slice.iter().enumerate() {
+            if let Some(pdef) = parse_param_entry(cval, param_names) {
+                let offset = pdef.offset.unwrap_or(idx as u16);
+                let resolution = if pdef.num_bytes >= 2 {
+                    Resolution::Bits16
+                } else {
+                    Resolution::Bits8
+                };
+                let denom = if resolution == Resolution::Bits16 {
+                    65535.0
+                } else {
+                    255.0
+                };
+                let default_val = (pdef.home_dmx as f32 / denom).clamp(0.0, 1.0);
+                let ct = attr_to_channel_type(&pdef.name);
+                let ranges = build_channel_ranges(&pdef);
+                channels.push(ChannelDefinition {
+                    channel_type: ct,
+                    offset,
+                    label: pdef.name.clone(),
+                    resolution,
+                    default_value: default_val,
+                    highlight_value: if ct == ChannelType::Intensity {
+                        1.0
                     } else {
-                        Resolution::Bits8
-                    };
-                    let denom = if resolution == Resolution::Bits16 {
-                        65535.0
-                    } else {
-                        255.0
-                    };
-                    let default_val = (pdef.home_dmx as f32 / denom).clamp(0.0, 1.0);
-                    let ct = attr_to_channel_type(&pdef.name);
-                    let ranges = build_channel_ranges(&pdef);
-                    channels.push(ChannelDefinition {
-                        channel_type: ct,
-                        offset,
-                        label: pdef.name.clone(),
-                        resolution,
-                        default_value: default_val,
-                        highlight_value: if ct == ChannelType::Intensity {
-                            1.0
-                        } else {
-                            default_val
-                        },
-                        ranges,
-                    });
-                    params_map.insert(pdef.param_id, pdef);
-                }
+                        default_val
+                    },
+                    ranges,
+                });
+                params_map.insert(pdef.param_id, pdef);
             }
         }
+        channels.sort_by_key(|c| c.offset);
 
         if channels.is_empty() {
             channels.push(ChannelDefinition::simple(
@@ -502,7 +538,9 @@ pub fn parse_personalities(
             ));
         }
 
-        let is_dimmer = channels.len() == 1 && channels[0].channel_type == ChannelType::Intensity;
+        let is_dimmer = channels.len() == 1
+            && channels[0].channel_type == ChannelType::Intensity
+            && footprint <= 1;
         let fixture_type = if channels
             .iter()
             .any(|c| matches!(c.channel_type, ChannelType::Pan | ChannelType::Tilt))

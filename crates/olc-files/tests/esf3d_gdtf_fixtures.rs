@@ -55,6 +55,52 @@ fn parses_real_eos_esf3d_32_and_33_fixtures() {
 }
 
 #[test]
+fn parses_nocturne_cergy_if_present() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../work/Conduites Eos/Nocturne Cergy 2026-12-17 11-19-42.esf3d");
+    if !path.exists() {
+        return;
+    }
+    let bytes = std::fs::read(&path).expect("read Nocturne Cergy");
+    let parsed = parse_esf3d_bytes(&bytes).expect("parse Nocturne Cergy");
+    let show = &parsed.show;
+
+    eprintln!(
+        "Nocturne Cergy -> patch: {}, seqs: {}, cues(seq1): {}, groups: {}, palettes: {}, effects: {}, curves: {}, faders: {}",
+        show.patch.len(),
+        show.sequences.len(),
+        show.sequences.get(&1).map_or(0, |s| s.steps.len()),
+        show.groups.len(),
+        show.palettes.len(),
+        show.effects.len(),
+        show.curves.len(),
+        show.faders.pages.len(),
+    );
+    assert!(
+        show.patch.len() >= 102,
+        "expected >= 102 channels in patch, got {}",
+        show.patch.len()
+    );
+    let ch1 = show.patch.get(1).expect("ch 1");
+    assert_eq!(ch1.manufacturer, "Ayrton");
+    assert!(ch1.model.contains("Ghibli"), "ch1 model={}", ch1.model);
+    assert!(
+        ch1.channels.len() >= 40,
+        "ch1 channels={}",
+        ch1.channels.len()
+    );
+    let addr1 = ch1.primary_address().expect("ch1 addr");
+    assert_eq!((addr1.universe, addr1.address), (2, 59));
+
+    let ch3 = show.patch.get(3).expect("ch 3");
+    let addr3 = ch3.primary_address().expect("ch3 addr");
+    assert_eq!((addr3.universe, addr3.address), (2, 1));
+
+    let ch6 = show.patch.get(6).expect("ch 6 unpatched");
+    assert!(ch6.primary_address().is_none());
+}
+
+#[test]
 fn parses_real_gdtf_fixtures_with_wheels_ranges_and_rgbl() {
     let gobo_bytes =
         std::fs::read(test_data_path("sample_moving_head_gobos.gdtf")).expect("read gobo gdtf");

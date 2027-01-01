@@ -1006,11 +1006,13 @@ fn parse_show_objects(
             continue;
         }
 
-        // Effect record: len >= 23 with header at fields[0], nulls at 1..=21, and payload at fields[22]
+        // Effect record: real Eos len == 25 (Python 27) with fields[22] len >= 10, or synthetic nulls at 1..=21
         if fields.len() >= 23
             && let Some((raw_id, label)) = extract_target_header(&fields[0])
-            && fields[1..22].iter().all(|v| matches!(v, EosValue::Null))
-            && as_obj_fields(&fields[22]).is_some()
+            && raw_id > 0
+            && let Some((_, efields)) = as_obj_fields(&fields[22])
+            && ((fields.len() == 25 && efields.len() >= 10)
+                || fields[1..22].iter().all(|v| matches!(v, EosValue::Null)))
         {
             let eid = (raw_id / 10_000).max(1);
             let eff = decode_esf3d_effect(eid, label, fields, &mut show.curves);
@@ -1018,14 +1020,18 @@ fn parse_show_objects(
             continue;
         }
 
-        // Cue record: fields.len() >= 19, fields[0] = header, fields[17] = timings Obj
-        if fields.len() >= 19
+        // Cue record: real Eos len 28..=29 (Python 30..=31) or synthetic len >= 19 with timings Obj at fields[17]
+        if (fields.len() == 28 || fields.len() == 29 || fields.len() >= 19)
             && let Some((raw_id, label)) = extract_target_header(&fields[0])
+            && raw_id > 0
             && as_obj_fields(&fields[17]).is_some()
         {
             let cuelist_id = fields
-                .get(1)
+                .get(18)
+                .and_then(as_obj_fields)
+                .and_then(|(_, cf)| cf.get(1))
                 .and_then(as_int)
+                .or_else(|| fields.get(1).and_then(as_int))
                 .and_then(|v| u32::try_from(v).ok())
                 .filter(|&v| v > 0)
                 .unwrap_or(1);
@@ -1083,8 +1089,12 @@ fn parse_show_objects(
                     device_values: &mut cue.device_values,
                     palette_refs: Some(&mut cue.palette_refs),
                 };
-                for extra in fields.iter().skip(18) {
-                    extract_channel_params_from_obj(extra, &ctx, &mut out);
+                if let Some(ch_obj) = fields.get(20).filter(|v| as_obj_fields(v).is_some()) {
+                    extract_channel_params_from_obj(ch_obj, &ctx, &mut out);
+                } else {
+                    for extra in fields.iter().skip(18) {
+                        extract_channel_params_from_obj(extra, &ctx, &mut out);
+                    }
                 }
             }
 
@@ -1111,12 +1121,18 @@ fn parse_show_objects(
             continue;
         }
 
-        // Submaster record: fields.len() >= 15, fields[0] = header, nulls at 1..=13, sub data Obj at fields[14]
+        // Submaster record: real Eos len == 19 (Python 21), or synthetic len >= 15 with nulls at 1..=13
         if fields.len() >= 15
-            && let Some((sub_id, label)) = extract_target_header(&fields[0])
-            && fields[1..14].iter().all(|v| matches!(v, EosValue::Null))
-            && as_obj_fields(&fields[14]).is_some()
+            && let Some((raw_id, label)) = extract_target_header(&fields[0])
+            && raw_id > 0
+            && (fields.len() == 19 || fields[1..14].iter().all(|v| matches!(v, EosValue::Null)))
         {
+            let sub_id = if raw_id >= 10_000 {
+                raw_id / 10_000
+            } else {
+                raw_id
+            }
+            .max(1);
             let resolved_label = if label.is_empty() {
                 format!("Sub {sub_id}")
             } else {
@@ -1132,7 +1148,13 @@ fn parse_show_objects(
                 device_values: &mut pal.device_values,
                 palette_refs: None,
             };
-            extract_channel_params_from_obj(&fields[14], &ctx, &mut out);
+            if let Some(sub_obj) = fields
+                .get(14)
+                .filter(|v| as_obj_fields(v).is_some())
+                .or_else(|| fields.get(15).filter(|v| as_obj_fields(v).is_some()))
+            {
+                extract_channel_params_from_obj(sub_obj, &ctx, &mut out);
+            }
             show.palettes.insert(pal);
             submaster_faders_fallback.push((sub_id, resolved_label));
         }
