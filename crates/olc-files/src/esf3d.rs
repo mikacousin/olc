@@ -1509,6 +1509,55 @@ pub fn parse_esf3d_bytes(bytes: &[u8]) -> Result<Esf3dArchive, FileError> {
     parse_esf3d_bytes_with_library(bytes, None)
 }
 
+/// Enrich `existing` from `matched_def` / `mode`, preserving Eos DMX offsets when footprints differ.
+pub fn enrich_device_from_matched_def(
+    existing: &LightingDevice,
+    matched_def: &olc_devices::FixtureDefinition,
+    mode: &str,
+) -> Option<LightingDevice> {
+    let matched_mode = matched_def.mode(mode)?;
+    if matched_mode.footprint() == existing.footprint() {
+        let mut upgraded = LightingDevice::from_definition(
+            existing.id,
+            existing.name.clone(),
+            matched_def,
+            Some(mode),
+            existing.primary_address(),
+        )
+        .ok()?;
+        upgraded.position = existing.position;
+        upgraded.orientation = existing.orientation;
+        upgraded.gel.clone_from(&existing.gel);
+        upgraded.parts.clone_from(&existing.parts);
+        upgraded.invert_pan = existing.invert_pan;
+        upgraded.invert_tilt = existing.invert_tilt;
+        upgraded.swap_pan_tilt = existing.swap_pan_tilt;
+        upgraded.notes.clone_from(&existing.notes);
+        upgraded.beam_angle = existing.beam_angle;
+        if upgraded.color_profile.is_none() {
+            upgraded.color_profile.clone_from(&existing.color_profile);
+        }
+        Some(upgraded)
+    } else {
+        // Footprint differs: preserve Eos DMX channels & footprint, enrich ranges and color_profile.
+        let mut enriched = existing.clone();
+        if enriched.color_profile.is_none() {
+            enriched
+                .color_profile
+                .clone_from(&matched_def.color_profile);
+        }
+        for ch in &mut enriched.channels {
+            if ch.ranges.is_empty()
+                && let Some(src_ch) = matched_mode.channels.iter().find(|c| c.offset == ch.offset)
+                && !src_ch.ranges.is_empty()
+            {
+                ch.ranges.clone_from(&src_ch.ranges);
+            }
+        }
+        Some(enriched)
+    }
+}
+
 /// Parse an ETC Eos `.esf3d` / `.esf2` ZIP archive, enriching fixtures from `extra_library` first.
 pub fn parse_esf3d_bytes_with_library(
     bytes: &[u8],
@@ -1566,6 +1615,7 @@ pub fn parse_esf3d_bytes_with_library(
     let dev_ids: Vec<u32> = show.patch.iter().map(|(&id, _)| id).collect();
     for id in dev_ids {
         if let Some(existing) = show.patch.get(id).cloned() {
+            let fp = usize::from(existing.footprint());
             let matched = extra_library
                 .and_then(|lib| {
                     crate::ascii::match_fixture_in_library(
@@ -1573,7 +1623,7 @@ pub fn parse_esf3d_bytes_with_library(
                         &existing.manufacturer,
                         &existing.model,
                         Some(&existing.mode_name),
-                        existing.channels.len(),
+                        fp,
                     )
                 })
                 .or_else(|| {
@@ -1582,30 +1632,13 @@ pub fn parse_esf3d_bytes_with_library(
                         &existing.manufacturer,
                         &existing.model,
                         Some(&existing.mode_name),
-                        existing.channels.len(),
+                        fp,
                     )
                 });
             if let Some((matched_def, mode)) = matched
-                && let Ok(mut upgraded) = LightingDevice::from_definition(
-                    id,
-                    existing.name.clone(),
-                    matched_def,
-                    Some(&mode),
-                    existing.primary_address(),
-                )
+                && let Some(upgraded) =
+                    enrich_device_from_matched_def(&existing, matched_def, &mode)
             {
-                upgraded.position = existing.position;
-                upgraded.orientation = existing.orientation;
-                upgraded.gel.clone_from(&existing.gel);
-                upgraded.parts.clone_from(&existing.parts);
-                upgraded.invert_pan = existing.invert_pan;
-                upgraded.invert_tilt = existing.invert_tilt;
-                upgraded.swap_pan_tilt = existing.swap_pan_tilt;
-                upgraded.notes.clone_from(&existing.notes);
-                upgraded.beam_angle = existing.beam_angle;
-                if upgraded.color_profile.is_none() {
-                    upgraded.color_profile.clone_from(&existing.color_profile);
-                }
                 show.patch.remove_device(id);
                 if show.patch.add_device(upgraded).is_err() {
                     let _ = show.patch.add_device(existing);

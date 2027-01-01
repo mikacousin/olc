@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use olc_devices::{FixtureLibrary, LightingDevice, builtin_library};
+use olc_devices::{FixtureLibrary, builtin_library};
 use olc_files::{
     FileType, OlcDocument, convert_chasers_to_effects, decode_ascii_bytes, detect_ascii_chasers,
     detect_from_bytes, detect_from_path, import_mvr_into_show, match_fixture_in_library,
@@ -235,6 +235,7 @@ pub fn merge_show_selective(
             target.patch = PatchManager::new();
         }
         let mut added = 0usize;
+        let mut skipped_collisions = Vec::new();
         for (_, dev) in source.patch.iter() {
             let mut cloned = dev.clone();
             cloned.id = cloned.id.saturating_add(off);
@@ -244,36 +245,29 @@ pub fn merge_show_selective(
                     &cloned.manufacturer,
                     &cloned.model,
                     Some(&cloned.mode_name),
-                    cloned.channels.len(),
+                    usize::from(cloned.footprint()),
                 )
-                && let Ok(mut rematched) = LightingDevice::from_definition(
-                    cloned.id,
-                    cloned.name.clone(),
-                    matched_def,
-                    Some(&mode),
-                    cloned.primary_address(),
-                )
+                && let Some(rematched) =
+                    olc_files::esf3d::enrich_device_from_matched_def(&cloned, matched_def, &mode)
             {
-                rematched.position = cloned.position;
-                rematched.orientation = cloned.orientation;
-                rematched.gel.clone_from(&cloned.gel);
-                rematched.parts.clone_from(&cloned.parts);
-                rematched.invert_pan = cloned.invert_pan;
-                rematched.invert_tilt = cloned.invert_tilt;
-                rematched.swap_pan_tilt = cloned.swap_pan_tilt;
-                rematched.notes.clone_from(&cloned.notes);
-                rematched.beam_angle = cloned.beam_angle;
-                if rematched.color_profile.is_none() {
-                    rematched.color_profile.clone_from(&cloned.color_profile);
-                }
                 cloned = rematched;
             }
+            let ch_id = cloned.id;
             if target.patch.add_device(cloned).is_ok() {
                 added += 1;
+            } else {
+                skipped_collisions.push(ch_id);
             }
         }
         if added > 0 {
             parts.push(format!("{added} fixture(s)"));
+        }
+        if !skipped_collisions.is_empty() {
+            parts.push(format!(
+                "{} skipped (DMX collision on ch {:?})",
+                skipped_collisions.len(),
+                skipped_collisions
+            ));
         }
     }
 
@@ -720,5 +714,105 @@ mod tests {
         let _ = std::fs::remove_file(&olc_path);
         let _ = std::fs::remove_file(&asc_path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn mismatched_gdtf_footprint_does_not_drop_adjacent_channel_and_collisions_are_reported() {
+        use olc_devices::{
+            ChannelDefinition, ChannelType, DmxAddress, DmxModeDefinition, FixtureDefinition,
+            FixtureLibrary, FixtureType, LightingDevice,
+        };
+        use olc_files::esf3d::enrich_device_from_matched_def;
+
+        let eos_58 = FixtureDefinition {
+            manufacturer: "Ayrton".into(),
+            model: "Ghibli_Extended".into(),
+            fixture_type: FixtureType::MovingHead,
+            dmx_modes: vec![DmxModeDefinition {
+                name: "Standard".into(),
+                description: String::new(),
+                channels: vec![
+                    ChannelDefinition::simple(ChannelType::Intensity, 0, "intensity", 0, 255),
+                    ChannelDefinition::simple(ChannelType::Generic, 57, "macros", 0, 255),
+                ],
+            }],
+            notes: String::new(),
+            is_builtin: false,
+            default_beam_angle: 25.0,
+            default_beam_ratio: 1.0,
+            color_profile: None,
+        };
+        let gdtf_60 = FixtureDefinition {
+            manufacturer: "Ayrton".into(),
+            model: "Ghibli_Extended".into(),
+            fixture_type: FixtureType::MovingHead,
+            dmx_modes: vec![DmxModeDefinition {
+                name: "60ch".into(),
+                description: String::new(),
+                channels: vec![ChannelDefinition::simple(
+                    ChannelType::Generic,
+                    59,
+                    "extra",
+                    0,
+                    255,
+                )],
+            }],
+            notes: String::new(),
+            is_builtin: false,
+            default_beam_angle: 25.0,
+            default_beam_ratio: 1.0,
+            color_profile: None,
+        };
+        let mut lib = FixtureLibrary::default();
+        lib.register(gdtf_60.clone());
+
+        let d1 = LightingDevice::from_definition(
+            1,
+            "Ch 1",
+            &eos_58,
+            None,
+            Some(DmxAddress::new(2, 59).unwrap()),
+        )
+        .unwrap();
+        let d2 = LightingDevice::from_definition(
+            2,
+            "Ch 2",
+            &eos_58,
+            None,
+            Some(DmxAddress::new(2, 117).unwrap()),
+        )
+        .unwrap();
+
+        let (_, mode) = match_fixture_in_library(
+            &lib,
+            "Ayrton",
+            "Ghibli_Extended",
+            None,
+            usize::from(d1.footprint()),
+        )
+        .unwrap();
+        let enriched1 = enrich_device_from_matched_def(&d1, &gdtf_60, &mode).unwrap();
+        assert_eq!(enriched1.footprint(), 58);
+
+        let mut src = Lightshow::default();
+        src.patch.add_device(enriched1).unwrap();
+        src.patch.add_device(d2).unwrap();
+
+        let mut dst = Lightshow::default();
+        let summary = merge_show_selective(&mut dst, &src, &ImportSelection::default());
+        assert!(summary.contains("2 fixture(s)"));
+        assert!(dst.patch.get(1).is_some());
+        assert!(dst.patch.get(2).is_some());
+
+        // Genuine collision is reported explicitly in summary
+        let summary_dup = merge_show_selective(
+            &mut dst,
+            &src,
+            &ImportSelection {
+                channel_offset: 100,
+                ..Default::default()
+            },
+        );
+        assert!(summary_dup.contains("DMX collision"));
     }
 }
