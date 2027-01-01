@@ -165,6 +165,21 @@ pub fn parse_hex_srgb(raw: &str) -> Option<Srgb> {
     Some(Srgb::from_u8(r, g, b))
 }
 
+/// Convert CIE 1931 `(x, y)` chromaticity directly to vivid, max-brightness [`Srgb`],
+/// preserving exact chromaticity for all points inside the sRGB gamut.
+pub fn xy_to_vivid_srgb(x: f32, y: f32) -> Srgb {
+    let z = (1.0 - x - y).max(0.0);
+    let lr = (3.240_454_2 * x - 1.537_138_5 * y - 0.498_531_4 * z).max(0.0);
+    let lg = (-0.969_266 * x + 1.876_010_8 * y + 0.041_556_0 * z).max(0.0);
+    let lb = (0.055_643_4 * x - 0.204_025_9 * y + 1.057_225_2 * z).max(0.0);
+    let max_c = lr.max(lg).max(lb);
+    if max_c <= 1e-6 {
+        Srgb::new(1.0, 1.0, 1.0)
+    } else {
+        Srgb::from_linear([lr / max_c, lg / max_c, lb / max_c])
+    }
+}
+
 /// Compute sRGB from CCT Kelvin (`2000..=10000`) and Tint `duv` (`-0.05..=0.05`).
 pub fn cct_duv_to_srgb(kelvin: f32, duv: f32) -> Srgb {
     let base = cct_to_srgb(kelvin);
@@ -174,7 +189,7 @@ pub fn cct_duv_to_srgb(kelvin: f32, duv: f32) -> Srgb {
     let mut xyy = base.to_xyz().to_xyy();
     xyy.x = (xyy.x - duv * 0.4).clamp(0.05, 0.78);
     xyy.y = (xyy.y + duv * 1.5).clamp(0.05, 0.82);
-    Srgb::from_xyz(xyy.to_xyz())
+    xy_to_vivid_srgb(xyy.x, xyy.y)
 }
 
 /// Ray-casting point-in-polygon check for CIE `(x, y)` gamut membership.
@@ -1068,7 +1083,7 @@ fn draw_interactive_cie_diagram(
     }
     painter.add(egui::Shape::line(
         planck_pts,
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(245, 220, 175, 160)),
+        Stroke::new(1.4, Color32::from_rgba_unmultiplied(20, 20, 25, 210)),
     ));
 
     let poly = cie_gamut_polygon(profile);
@@ -1076,28 +1091,29 @@ fn draw_interactive_cie_diagram(
         let pts: Vec<egui::Pos2> = poly.iter().map(|&p| to_screen(p)).collect();
         painter.add(egui::Shape::convex_polygon(
             pts,
-            Color32::from_rgba_unmultiplied(65, 130, 210, 40),
-            Stroke::new(1.4, DARK.accent),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 18),
+            Stroke::new(1.6, Color32::WHITE),
         ));
     }
 
     let d65 = to_screen([0.3127, 0.3290]);
-    painter.circle_stroke(d65, 3.5, Stroke::new(1.0, DARK.text_muted));
+    painter.circle_stroke(
+        d65,
+        3.5,
+        Stroke::new(1.2, Color32::from_rgba_unmultiplied(20, 20, 25, 200)),
+    );
 
     if (cie_resp.clicked() || cie_resp.dragged())
         && let Some(pos) = cie_resp.interact_pointer_pos()
     {
-        let tx = ((pos.x - cie_rect.left()) / cie_rect.width() * 0.85).clamp(0.05, 0.80);
-        let ty = ((cie_rect.bottom() - pos.y) / cie_rect.height() * 0.85).clamp(0.05, 0.80);
-        let srgb = Srgb::from_xyz(
-            CieXyY {
-                x: tx,
-                y: ty,
-                big_y: 1.0,
-            }
-            .to_xyz(),
-        );
-        state.hsv = Hsv::from_srgb(srgb);
+        let tx = ((pos.x - cie_rect.left()) / cie_rect.width() * 0.85).clamp(0.005, 0.74);
+        let ty = ((cie_rect.bottom() - pos.y) / cie_rect.height() * 0.85).clamp(0.005, 0.835);
+        let srgb = xy_to_vivid_srgb(tx, ty);
+        let mut next_hsv = Hsv::from_srgb(srgb);
+        if state.hsv.v > 0.05 {
+            next_hsv.v = state.hsv.v;
+        }
+        state.hsv = next_hsv;
         state.last_gel_label = None;
         changed = true;
     }
@@ -1227,39 +1243,56 @@ fn draw_bar_fader(
 
 fn draw_cie_locus_mesh(painter: &egui::Painter, to_screen: &dyn Fn([f32; 2]) -> egui::Pos2) {
     let mut mesh = Mesh::default();
-    let d65_pos = to_screen([0.3127, 0.3290]);
-    mesh.colored_vertex(d65_pos, Color32::from_rgba_unmultiplied(230, 230, 230, 170));
+    let d65_xy = [0.3127, 0.3290];
+    let d65_pos = to_screen(d65_xy);
+    mesh.colored_vertex(d65_pos, Color32::WHITE);
 
-    let mut locus_pts = Vec::with_capacity(SPECTRAL_LOCUS_XY.len());
-    for &xy in &SPECTRAL_LOCUS_XY {
-        let p = to_screen(xy);
-        locus_pts.push(p);
-        let c = Srgb::from_xyz(
-            CieXyY {
-                x: xy[0],
-                y: xy[1],
-                big_y: 1.0,
+    let rings = 14usize;
+    let n = SPECTRAL_LOCUS_XY.len();
+    let mut outer_pts = Vec::with_capacity(n);
+
+    for ring in 1..=rings {
+        let t = ring as f32 / rings as f32;
+        for &xy in &SPECTRAL_LOCUS_XY {
+            let px = d65_xy[0] + (xy[0] - d65_xy[0]) * t;
+            let py = d65_xy[1] + (xy[1] - d65_xy[1]) * t;
+            let p = to_screen([px, py]);
+            if ring == rings {
+                outer_pts.push(p);
             }
-            .to_xyz(),
-        )
-        .to_u8();
-        mesh.colored_vertex(p, Color32::from_rgba_unmultiplied(c[0], c[1], c[2], 185));
+            let c = xy_to_vivid_srgb(px, py).to_u8();
+            mesh.colored_vertex(p, Color32::from_rgb(c[0], c[1], c[2]));
+        }
     }
 
-    let n = SPECTRAL_LOCUS_XY.len() as u32;
-    for i in 1..=n {
-        let next = if i == n { 1 } else { i + 1 };
-        mesh.add_triangle(0, i, next);
+    for i in 0..n {
+        let next = (i + 1) % n;
+        mesh.add_triangle(0, (1 + i) as u32, (1 + next) as u32);
     }
+
+    for ring in 1..rings {
+        let base0 = 1 + (ring - 1) * n;
+        let base1 = 1 + ring * n;
+        for i in 0..n {
+            let next = (i + 1) % n;
+            let i00 = (base0 + i) as u32;
+            let i01 = (base0 + next) as u32;
+            let i10 = (base1 + i) as u32;
+            let i11 = (base1 + next) as u32;
+            mesh.add_triangle(i00, i10, i11);
+            mesh.add_triangle(i00, i11, i01);
+        }
+    }
+
     painter.add(egui::Shape::mesh(mesh));
     painter.add(egui::Shape::line(
-        locus_pts.clone(),
-        Stroke::new(1.0, DARK.border_control),
+        outer_pts.clone(),
+        Stroke::new(1.2, Color32::from_rgba_unmultiplied(220, 225, 235, 200)),
     ));
-    if let (Some(&first), Some(&last)) = (locus_pts.first(), locus_pts.last()) {
+    if let (Some(&first), Some(&last)) = (outer_pts.first(), outer_pts.last()) {
         painter.line_segment(
             [last, first],
-            Stroke::new(1.0, Color32::from_rgb(135, 75, 165)),
+            Stroke::new(1.2, Color32::from_rgb(175, 95, 215)),
         );
     }
 }
@@ -1475,6 +1508,19 @@ mod tests {
         let poly = cie_gamut_polygon(&FixtureColorProfile::default_rgbw());
         assert!(point_in_gamut([0.3127, 0.3290], &poly));
         assert!(!point_in_gamut([0.01, 0.01], &poly));
+    }
+
+    #[test]
+    fn xy_to_vivid_srgb_preserves_in_gamut_chromaticity() {
+        for [tx, ty] in [[0.3127, 0.3290], [0.45, 0.35], [0.30, 0.45], [0.20, 0.15]] {
+            let out = xy_to_vivid_srgb(tx, ty).to_xyz().to_xyy();
+            assert!(
+                (out.x - tx).abs() < 0.003 && (out.y - ty).abs() < 0.003,
+                "chromaticity mismatch for ({tx}, {ty}): got ({}, {})",
+                out.x,
+                out.y
+            );
+        }
     }
 
     #[test]
