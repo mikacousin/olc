@@ -4,16 +4,17 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use olc_devices::builtin::dimmer_definition;
-use olc_devices::{
-    ChannelDefinition, ChannelType, DmxAddress, DmxModeDefinition, FixtureDefinition, FixtureType,
-    LightingDevice,
-};
+use olc_devices::{DmxAddress, FixtureLibrary, LightingDevice, PatchPart};
 use olc_show::{
-    Cue, Curve, CurveKind, EffectDefinition, EffectEnvelopeMode, EffectLayer, EffectMode,
-    EffectStep, Fader, FaderFlags, FaderType, Group, Lightshow, Palette, PaletteCategory, Sequence,
-    Step, WaveformType,
+    ChannelTime, Cue, CuePart, Curve, CurveKind, EffectDefinition, EffectEnvelopeMode, EffectLayer,
+    EffectMode, EffectStep, Fader, FaderFlags, FaderType, Group, Lightshow, Palette,
+    PaletteCategory, PaletteMode, Sequence, Step, WaveformType,
 };
 
+use crate::eos_personality::{
+    EosPersonality, evaluate_eos_param_to_dmx, parse_param_categories, parse_param_types,
+    parse_personalities,
+};
 use crate::eos_wire::{EosValue, decode_showdat};
 use crate::error::FileError;
 use crate::zip_reader::ZipArchive;
@@ -26,6 +27,14 @@ pub struct Esf3dArchive {
     pub show: Lightshow,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct TreeLayout {
+    pers: usize,
+    params: usize,
+    patch: usize,
+    objects: usize,
+}
+
 fn as_obj_fields(val: &EosValue) -> Option<(u8, &[EosValue])> {
     match val {
         EosValue::Obj { version, fields } => Some((*version, fields.as_slice())),
@@ -35,18 +44,18 @@ fn as_obj_fields(val: &EosValue) -> Option<(u8, &[EosValue])> {
 
 fn as_int(val: &EosValue) -> Option<i64> {
     match val {
-        EosValue::Uint(u) => i64::try_from(*u).ok(),
-        EosValue::Int(s) => Some(*s),
+        EosValue::Int(v) => Some(*v),
+        EosValue::Uint(v) => i64::try_from(*v).ok(),
         _ => None,
     }
 }
 
 fn as_f32(val: &EosValue) -> Option<f32> {
     match val {
-        EosValue::F32(f) => Some(*f),
-        EosValue::F64(f) => Some(*f as f32),
-        EosValue::Uint(u) => Some(*u as f32),
-        EosValue::Int(s) => Some(*s as f32),
+        EosValue::F32(v) => Some(*v),
+        EosValue::F64(v) => Some(*v as f32),
+        EosValue::Int(v) => Some(*v as f32),
+        EosValue::Uint(v) => Some(*v as f32),
         _ => None,
     }
 }
@@ -58,174 +67,61 @@ fn as_str(val: &EosValue) -> Option<&str> {
     }
 }
 
+fn has_patch_rows(node: Option<&EosValue>) -> bool {
+    let Some((_, rows)) = node.and_then(as_obj_fields) else {
+        return false;
+    };
+    rows.iter().any(|row| {
+        as_obj_fields(row).is_some_and(|(_, pf)| {
+            pf.len() >= 10 && as_int(&pf[1]).is_some_and(|v| v > 0) && as_str(&pf[3]).is_some()
+        })
+    })
+}
+
+fn detect_tree_layout(header: u32, root_values: &[EosValue]) -> TreeLayout {
+    const MODERN: TreeLayout = TreeLayout {
+        pers: 2,
+        params: 3,
+        patch: 5,
+        objects: 6,
+    };
+    const LEGACY: TreeLayout = TreeLayout {
+        pers: 1,
+        params: 2,
+        patch: 3,
+        objects: 4,
+    };
+    if header <= 107 {
+        return LEGACY;
+    }
+    if root_values.len() > 5
+        && has_patch_rows(root_values.get(3))
+        && !has_patch_rows(root_values.get(5))
+    {
+        return LEGACY;
+    }
+    MODERN
+}
+
 fn address_from_linear(linear_1_based: i64) -> Option<DmxAddress> {
     if linear_1_based <= 0 {
         return None;
     }
-    let zero = (linear_1_based - 1) as u32;
-    let universe = u16::try_from(zero / 512 + 1).ok()?;
-    let addr = u16::try_from(zero % 512 + 1).ok()?;
-    DmxAddress::new(universe, addr).ok()
-}
-
-fn normalize_param_name(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "intens" | "intensity" => "intensity".into(),
-        "pan" => "pan".into(),
-        "tilt" => "tilt".into(),
-        "red" => "red".into(),
-        "green" => "green".into(),
-        "blue" => "blue".into(),
-        "white" => "white".into(),
-        "amber" => "amber".into(),
-        "lime" => "lime".into(),
-        "cyan" => "cyan".into(),
-        "magenta" => "magenta".into(),
-        "yellow" => "yellow".into(),
-        "zoom" => "zoom".into(),
-        "edge" | "focus" => "focus".into(),
-        "iris" => "iris".into(),
-        "shutter_strobe" | "strobe" => "strobe".into(),
-        other => other.replace(' ', "_"),
-    }
-}
-
-fn attr_to_channel_type(attr: &str) -> ChannelType {
-    match attr {
-        "intensity" => ChannelType::Intensity,
-        "pan" => ChannelType::Pan,
-        "tilt" => ChannelType::Tilt,
-        "red" => ChannelType::Red,
-        "green" => ChannelType::Green,
-        "blue" => ChannelType::Blue,
-        "white" => ChannelType::White,
-        "amber" => ChannelType::Amber,
-        "lime" => ChannelType::Lime,
-        "cyan" => ChannelType::Cyan,
-        "magenta" => ChannelType::Magenta,
-        "yellow" => ChannelType::Yellow,
-        "zoom" => ChannelType::Zoom,
-        "focus" => ChannelType::Focus,
-        "iris" => ChannelType::Iris,
-        "strobe" => ChannelType::Strobe,
-        _ => ChannelType::Generic,
-    }
-}
-
-fn parse_param_table(root_values: &[EosValue]) -> HashMap<u32, String> {
-    let mut map = HashMap::new();
-    let Some((_, fields)) = root_values.get(3).and_then(as_obj_fields) else {
-        return map;
-    };
-    for item in fields {
-        if let Some((_, pf)) = as_obj_fields(item)
-            && pf.len() >= 4
-            && let (Some(short), Some(pid)) = (
-                as_str(&pf[1]).or_else(|| as_str(&pf[0])),
-                as_int(&pf[3]).and_then(|v| u32::try_from(v).ok()),
-            )
-        {
-            map.insert(pid, normalize_param_name(short));
-        }
-    }
-    map
-}
-
-fn parse_personalities(
-    root_values: &[EosValue],
-    param_table: &HashMap<u32, String>,
-) -> HashMap<String, FixtureDefinition> {
-    let mut defs = HashMap::new();
-    let Some((_, top_fields)) = root_values.get(2).and_then(as_obj_fields) else {
-        return defs;
-    };
-    let Some(list_val) = top_fields.get(1) else {
-        return defs;
-    };
-    let Some((_, entries)) = as_obj_fields(list_val) else {
-        return defs;
-    };
-
-    for entry in entries {
-        let Some((_, pf)) = as_obj_fields(entry) else {
-            continue;
-        };
-        if pf.len() < 7 {
-            continue;
-        }
-        let Some(uuid) = as_str(&pf[0]) else {
-            continue;
-        };
-        let manufacturer = as_str(&pf[3]).unwrap_or("Generic").to_string();
-        let model = as_str(&pf[4]).unwrap_or("Dimmer").to_string();
-        let mut channels = Vec::new();
-        if let Some(chan_container) = pf.get(8)
-            && let Some((_, cf)) = as_obj_fields(chan_container)
-        {
-            for (idx, cval) in cf.iter().enumerate() {
-                if let Some((_, cfields)) = as_obj_fields(cval)
-                    && let Some(pid) = cfields
-                        .first()
-                        .and_then(as_int)
-                        .and_then(|v| u32::try_from(v).ok())
-                {
-                    let attr = param_table
-                        .get(&pid)
-                        .cloned()
-                        .unwrap_or_else(|| format!("param_{pid}"));
-                    let ct = attr_to_channel_type(&attr);
-                    channels.push(ChannelDefinition::simple(ct, idx as u16, attr, 0, 255));
-                }
-            }
-        }
-        if channels.is_empty() {
-            channels.push(ChannelDefinition::simple(
-                ChannelType::Intensity,
-                0,
-                "intensity",
-                0,
-                255,
-            ));
-        }
-        let fixture_type = if channels
-            .iter()
-            .any(|c| matches!(c.channel_type, ChannelType::Pan | ChannelType::Tilt))
-        {
-            FixtureType::MovingHead
-        } else if channels.iter().any(|c| c.channel_type.is_color()) {
-            FixtureType::LedPar
-        } else {
-            FixtureType::Dimmer
-        };
-        defs.insert(
-            uuid.to_string(),
-            FixtureDefinition {
-                manufacturer,
-                model,
-                fixture_type,
-                dmx_modes: vec![DmxModeDefinition {
-                    name: "Standard".into(),
-                    description: "Imported from Eos".into(),
-                    channels,
-                }],
-                notes: String::new(),
-                is_builtin: false,
-                default_beam_angle: 25.0,
-                default_beam_ratio: 1.0,
-                color_profile: None,
-            },
-        );
-    }
-    defs
+    let zero = u32::try_from(linear_1_based - 1).ok()?;
+    let universe = u16::try_from((zero / 512) + 1).ok()?;
+    let address = u16::try_from((zero % 512) + 1).ok()?;
+    DmxAddress::new(universe, address).ok()
 }
 
 fn parse_patch_records(
     root_values: &[EosValue],
-    personalities: &HashMap<String, FixtureDefinition>,
+    patch_idx: usize,
+    personalities: &HashMap<String, EosPersonality>,
     show: &mut Lightshow,
-) {
-    let Some((_, patch_entries)) = root_values.get(5).and_then(as_obj_fields) else {
-        return;
+) -> HashMap<u32, String> {
+    let mut ch_pers_guid = HashMap::new();
+    let Some((_, patch_entries)) = root_values.get(patch_idx).and_then(as_obj_fields) else {
+        return ch_pers_guid;
     };
     let fallback = dimmer_definition();
 
@@ -239,17 +135,62 @@ fn parse_patch_records(
         let Some(ch) = as_int(&pf[1]).and_then(|v| u32::try_from(v).ok()) else {
             continue;
         };
-        let label = as_str(&pf[2])
-            .filter(|s| !s.is_empty())
-            .map_or_else(|| format!("Ch {ch}"), str::to_string);
-        let pers_uuid = as_str(&pf[3]).unwrap_or_default();
-        let dmx_linear = as_int(&pf[4]).unwrap_or(0);
-        let Some(addr) = address_from_linear(dmx_linear) else {
+        if ch == 0 {
             continue;
-        };
-        let def = personalities.get(pers_uuid).unwrap_or(&fallback);
+        }
 
-        if let Ok(mut dev) = LightingDevice::from_definition(ch, label, def, None, Some(addr)) {
+        let text1 = pf
+            .get(54)
+            .and_then(as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let raw_label = as_str(&pf[2]).map(str::trim).filter(|s| !s.is_empty());
+        let label = raw_label
+            .or(text1)
+            .map_or_else(|| format!("Ch {ch}"), str::to_string);
+
+        let pers_uuid = as_str(&pf[3]).unwrap_or_default();
+        if !pers_uuid.is_empty() {
+            ch_pers_guid
+                .entry(ch)
+                .or_insert_with(|| pers_uuid.to_string());
+        }
+
+        let dmx_linear = as_int(&pf[4]).unwrap_or(0);
+        let addr = address_from_linear(dmx_linear);
+
+        let curve_id = pf
+            .get(25)
+            .and_then(as_int)
+            .filter(|&v| v > 0)
+            .and_then(|v| u16::try_from((v as f64 / 10_000.0).round() as i64).ok())
+            .unwrap_or(0);
+        let proportion = pf
+            .get(11)
+            .and_then(as_f32)
+            .filter(|&v| (0.0..=200.0).contains(&v))
+            .map_or(1.0, |v| (v / 100.0).clamp(0.0, 2.0));
+
+        // Multi-part channel: append new PatchPart if device already exists
+        if let Some(existing) = show.patch.get_mut(ch) {
+            if let Some(a) = addr {
+                let mut part = PatchPart::new(existing.parts.len() as u16 + 1, a);
+                part.curve_id = curve_id;
+                part.proportion = proportion;
+                existing.parts.push(part);
+            }
+            continue;
+        }
+
+        let pers = personalities.get(pers_uuid);
+        let def = pers.map_or(&fallback, |p| &p.definition);
+        let mode_name = pers.map(|p| p.mode_name.as_str());
+
+        if let Ok(mut dev) = LightingDevice::from_definition(ch, label, def, mode_name, addr) {
+            if let Some(first_part) = dev.parts.first_mut() {
+                first_part.curve_id = curve_id;
+                first_part.proportion = proportion;
+            }
             if let Some(gel) = pf.get(17).and_then(as_str) {
                 dev.gel = gel.to_string();
             }
@@ -273,6 +214,8 @@ fn parse_patch_records(
             let _ = show.patch.add_device(dev);
         }
     }
+
+    ch_pers_guid
 }
 
 fn extract_target_header(val: &EosValue) -> Option<(u32, String)> {
@@ -285,41 +228,145 @@ fn extract_target_header(val: &EosValue) -> Option<(u32, String)> {
     Some((id, label))
 }
 
+fn extract_palette_ref(v_node_fields: &[EosValue]) -> Option<(PaletteCategory, u32)> {
+    let ref_kind = v_node_fields.get(2).and_then(as_int)?;
+    let (_, ref_obj) = v_node_fields.get(5).and_then(as_obj_fields)?;
+    let raw_num = ref_obj.first().and_then(as_int)?;
+    let num = u32::try_from((raw_num / 10_000).max(1)).ok()?;
+    match ref_kind {
+        4 => Some((PaletteCategory::Preset, num)),
+        3 => {
+            let cat_id = ref_obj.get(1).and_then(as_int)?;
+            let cat = match cat_id {
+                1 => PaletteCategory::Intensity,
+                2 => PaletteCategory::Focus,
+                3 => PaletteCategory::Color,
+                4..=6 => PaletteCategory::Beam,
+                _ => return None,
+            };
+            Some((cat, num))
+        }
+        _ => None,
+    }
+}
+
+struct ParamDecodeCtx<'a> {
+    param_table: &'a HashMap<u32, String>,
+    personalities: &'a HashMap<String, EosPersonality>,
+    ch_pers_guid: &'a HashMap<u32, String>,
+}
+
+struct DecodedChannelTarget<'a> {
+    channels: &'a mut BTreeMap<u32, f32>,
+    device_values: &'a mut BTreeMap<u32, BTreeMap<String, f32>>,
+    palette_refs: Option<&'a mut BTreeMap<u32, Vec<(PaletteCategory, u32)>>>,
+}
+
+fn decode_param_value(ctx: &ParamDecodeCtx<'_>, ch: u32, pid: u32, raw: f32) -> f32 {
+    if let Some(guid) = ctx.ch_pers_guid.get(&ch)
+        && let Some(pers) = ctx.personalities.get(guid)
+        && let Some(pdef) = pers.params.get(&pid)
+    {
+        return evaluate_eos_param_to_dmx(pdef, raw);
+    }
+    if raw > 100.0 {
+        (raw / 65535.0).clamp(0.0, 1.0)
+    } else if pid == 1 {
+        (raw / 100.0).clamp(0.0, 1.0)
+    } else {
+        (raw / 255.0).clamp(0.0, 1.0)
+    }
+}
+
+fn insert_param_value(
+    ctx: &ParamDecodeCtx<'_>,
+    out: &mut DecodedChannelTarget<'_>,
+    ch: u32,
+    pid: u32,
+    raw: f32,
+) {
+    let norm = decode_param_value(ctx, ch, pid, raw);
+    if pid == 1 {
+        out.channels.insert(ch, norm);
+    } else {
+        let attr = ctx
+            .param_table
+            .get(&pid)
+            .cloned()
+            .unwrap_or_else(|| format!("param_{pid}"));
+        out.device_values.entry(ch).or_default().insert(attr, norm);
+    }
+}
+
 fn apply_channel_pfields(
     ch: u32,
     pfields: &[EosValue],
-    param_table: &HashMap<u32, String>,
-    channels: &mut BTreeMap<u32, f32>,
-    device_values: &mut BTreeMap<u32, BTreeMap<String, f32>>,
+    ctx: &ParamDecodeCtx<'_>,
+    out: &mut DecodedChannelTarget<'_>,
 ) {
     let mut pidx = 0usize;
     while pidx + 1 < pfields.len() {
-        if let Some(pid) = as_int(&pfields[pidx]).and_then(|v| u32::try_from(v).ok())
-            && let Some(raw) = match &pfields[pidx + 1] {
+        // Stop at trailing channel footer Obj(1, ...)
+        if let Some((1, _)) = as_obj_fields(&pfields[pidx]) {
+            break;
+        }
+        if let Some(pid) = as_int(&pfields[pidx]).and_then(|v| u32::try_from(v).ok()) {
+            // Check complex Eos v_node inside pfields[pidx + 1]
+            if let Some((_, val_obj)) = as_obj_fields(&pfields[pidx + 1])
+                && let Some((_, v2)) = val_obj.first().and_then(as_obj_fields)
+            {
+                let v_node = v2
+                    .get(8)
+                    .and_then(as_obj_fields)
+                    .or_else(|| v2.first().and_then(as_obj_fields));
+                if let Some((_, vn_fields)) = v_node
+                    && let Some(raw) = vn_fields.first().and_then(as_f32)
+                {
+                    insert_param_value(ctx, out, ch, pid, raw);
+                    if let Some(pref) = extract_palette_ref(vn_fields)
+                        && let Some(refs_map) = out.palette_refs.as_deref_mut()
+                    {
+                        let list = refs_map.entry(ch).or_default();
+                        if !list.contains(&pref) {
+                            list.push(pref);
+                        }
+                    }
+                    pidx += 2;
+                    // Optional trailing flat_count + flat pairs
+                    if let Some(flat_cnt) = pfields
+                        .get(pidx)
+                        .and_then(as_int)
+                        .and_then(|v| usize::try_from(v).ok())
+                    {
+                        pidx += 1;
+                        for _ in 0..flat_cnt {
+                            if pidx + 1 < pfields.len()
+                                && let Some(f_pid) =
+                                    as_int(&pfields[pidx]).and_then(|v| u32::try_from(v).ok())
+                                && let Some(f_raw) = as_f32(&pfields[pidx + 1])
+                            {
+                                insert_param_value(ctx, out, ch, f_pid, f_raw);
+                                pidx += 2;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+
+            // Compact (pid, f32/f64/Obj-wrap) — do not match bare Int/Uint (e.g. header count + pid)
+            if let Some(raw) = match &pfields[pidx + 1] {
                 EosValue::F32(v) => Some(*v),
                 EosValue::F64(v) => Some(*v as f32),
                 EosValue::Obj { fields: vwrap, .. } => find_first_float(vwrap),
-                _ => None,
+                EosValue::Int(_) | EosValue::Uint(_) | EosValue::Str(_) | EosValue::Null => None,
+            } {
+                insert_param_value(ctx, out, ch, pid, raw);
+                pidx += 2;
+                continue;
             }
-        {
-            let norm = if raw > 100.0 {
-                (raw / 65535.0).clamp(0.0, 1.0)
-            } else if pid == 1 {
-                (raw / 100.0).clamp(0.0, 1.0)
-            } else {
-                (raw / 255.0).clamp(0.0, 1.0)
-            };
-            if pid == 1 {
-                channels.insert(ch, norm);
-            } else {
-                let attr = param_table
-                    .get(&pid)
-                    .cloned()
-                    .unwrap_or_else(|| format!("param_{pid}"));
-                device_values.entry(ch).or_default().insert(attr, norm);
-            }
-            pidx += 2;
-            continue;
         }
         pidx += 1;
     }
@@ -327,9 +374,8 @@ fn apply_channel_pfields(
 
 fn extract_channel_params_from_obj(
     val: &EosValue,
-    param_table: &HashMap<u32, String>,
-    channels: &mut BTreeMap<u32, f32>,
-    device_values: &mut BTreeMap<u32, BTreeMap<String, f32>>,
+    ctx: &ParamDecodeCtx<'_>,
+    out: &mut DecodedChannelTarget<'_>,
 ) {
     let Some((_, fields)) = as_obj_fields(val) else {
         return;
@@ -342,7 +388,7 @@ fn extract_channel_params_from_obj(
             && let Some(obj_val) = fields.get(idx + 2)
             && let Some((_, pfields)) = as_obj_fields(obj_val)
         {
-            apply_channel_pfields(ch, pfields, param_table, channels, device_values);
+            apply_channel_pfields(ch, pfields, ctx, out);
             if let Some(clone_cnt) = fields
                 .get(idx + 3)
                 .and_then(as_int)
@@ -354,13 +400,7 @@ fn extract_channel_params_from_obj(
                         .and_then(as_int)
                         .and_then(|v| u32::try_from(v).ok())
                     {
-                        apply_channel_pfields(
-                            clone_ch,
-                            pfields,
-                            param_table,
-                            channels,
-                            device_values,
-                        );
+                        apply_channel_pfields(clone_ch, pfields, ctx, out);
                     }
                 }
                 idx = (idx + 4 + clone_cnt).min(fields.len());
@@ -375,11 +415,11 @@ fn extract_channel_params_from_obj(
             && let Some(next) = fields.get(idx + 1)
             && let Some((_, pfields)) = as_obj_fields(next)
         {
-            apply_channel_pfields(ch, pfields, param_table, channels, device_values);
+            apply_channel_pfields(ch, pfields, ctx, out);
             idx += 2;
             continue;
         }
-        extract_channel_params_from_obj(&fields[idx], param_table, channels, device_values);
+        extract_channel_params_from_obj(&fields[idx], ctx, out);
         idx += 1;
     }
 }
@@ -407,6 +447,159 @@ fn extract_ms_time_pair(val: &EosValue) -> Option<(f32, f32)> {
     Some(((time_ms / 1000.0).max(0.0), (delay_ms / 1000.0).max(0.0)))
 }
 
+fn parse_cue_parts_from_obj(cue25: Option<&EosValue>, default_time: f32) -> Vec<CuePart> {
+    let mut parts = Vec::new();
+    let Some((_, pf)) = cue25.and_then(as_obj_fields) else {
+        return parts;
+    };
+    let count = pf.first().and_then(as_int).unwrap_or(0);
+    if count <= 1 {
+        return parts;
+    }
+    let mut i = 1usize;
+    while i + 1 < pf.len() {
+        if let Some(pnum) = as_int(&pf[i]).and_then(|v| u16::try_from(v).ok())
+            && pnum >= 1
+            && let Some((_, p_obj)) = as_obj_fields(&pf[i + 1])
+            && let Some((_, t_block)) = p_obj.get(6).and_then(as_obj_fields)
+        {
+            let (time_in, delay_in) = t_block
+                .get(1)
+                .and_then(extract_ms_time_pair)
+                .unwrap_or((default_time, 0.0));
+            let (time_out, delay_out) = t_block
+                .get(2)
+                .and_then(extract_ms_time_pair)
+                .unwrap_or((time_in, delay_in));
+            let (time_pos, delay_pos) = t_block
+                .get(3)
+                .and_then(extract_ms_time_pair)
+                .map_or((None, None), |(t, d)| (Some(t), Some(d)));
+            let (time_col, delay_col) = t_block
+                .get(4)
+                .and_then(extract_ms_time_pair)
+                .map_or((None, None), |(t, d)| (Some(t), Some(d)));
+            let (time_bm, delay_bm) = t_block
+                .get(5)
+                .and_then(extract_ms_time_pair)
+                .map_or((None, None), |(t, d)| (Some(t), Some(d)));
+            let label = p_obj
+                .get(7)
+                .and_then(as_obj_fields)
+                .and_then(|(_, lf)| lf.get(1))
+                .and_then(as_str)
+                .unwrap_or_default()
+                .to_string();
+            parts.push(CuePart {
+                part_number: pnum,
+                label,
+                time_in,
+                time_out,
+                delay_in,
+                delay_out,
+                time_position: time_pos,
+                delay_position: delay_pos,
+                time_color: time_col,
+                delay_color: delay_col,
+                time_beam: time_bm,
+                delay_beam: delay_bm,
+            });
+        }
+        i += 2;
+    }
+    parts
+}
+
+fn parse_cue_hang_sec(cue21: Option<&EosValue>) -> Option<f32> {
+    let (_, cf) = cue21.and_then(as_obj_fields)?;
+    if cf.first().and_then(as_int).unwrap_or(0) < 1 {
+        return None;
+    }
+    for act in cf.iter().skip(1) {
+        if let Some((_, af)) = as_obj_fields(act)
+            && af.get(3).and_then(as_int) == Some(1)
+            && let Some(ms) = af.get(1).and_then(as_f32)
+        {
+            return Some((ms / 1000.0).max(0.0));
+        }
+    }
+    None
+}
+
+fn parse_cue_effect_refs(val: Option<&EosValue>) -> Vec<u32> {
+    let mut refs = Vec::new();
+    let Some((_, ef)) = val.and_then(as_obj_fields) else {
+        return refs;
+    };
+    for node in ef {
+        if let Some(eid) = as_int(node).and_then(|v| u32::try_from(v / 10_000).ok())
+            && eid > 0
+            && !refs.contains(&eid)
+        {
+            refs.push(eid);
+        } else if let Some((_, inner)) = as_obj_fields(node)
+            && let Some(eid) = inner
+                .first()
+                .and_then(as_int)
+                .and_then(|v| u32::try_from(v / 10_000).ok())
+            && eid > 0
+            && !refs.contains(&eid)
+        {
+            refs.push(eid);
+        }
+    }
+    refs
+}
+
+fn parse_fader_config(fields: &[EosValue]) -> Option<Vec<(u16, u16, u32, u32)>> {
+    if fields.len() < 33 || as_int(&fields[0]) != Some(30) {
+        return None;
+    }
+    let (_, f1) = as_obj_fields(fields.get(1)?)?;
+    if f1.len() < 11 || as_int(&f1[0]) != Some(10) {
+        return None;
+    }
+    let (_, tbl) = as_obj_fields(fields.last()?)?;
+    if tbl.len() < 11 || as_int(&tbl[0]).unwrap_or(0) <= 0 {
+        return None;
+    }
+    let mut slots = Vec::new();
+    let mut k = 8usize;
+    while k + 2 < tbl.len() {
+        let meta_obj = &tbl[k + 1];
+        let target_obj = &tbl[k + 2];
+        k += 3;
+        if let Some((_, mf)) = as_obj_fields(meta_obj)
+            && let Some((_, m0)) = mf.first().and_then(as_obj_fields)
+            && let Some(raw_num) = m0.first().and_then(as_int)
+            && let Some((_, tf)) = as_obj_fields(target_obj)
+            && let Some(raw_kind) = tf.first().and_then(as_int)
+        {
+            let fader_num = raw_num + 1;
+            if fader_num < 1 {
+                continue;
+            }
+            let page = (((fader_num - 1) / 10) + 1) as u16;
+            let slot = ((fader_num - 1) % 10) as u16;
+            let tid = tf
+                .get(5)
+                .and_then(as_obj_fields)
+                .and_then(|(_, rf)| rf.first())
+                .and_then(as_int)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(0);
+            if raw_kind == 2 && tid > 0 {
+                slots.push((page, slot, tid, 8));
+            } else if raw_kind == 7 && tid > 0 {
+                slots.push((page, slot, tid, 7));
+            } else if raw_kind == 30 {
+                slots.push((page, slot, tid.max(1), 30));
+            }
+        }
+    }
+    Some(slots)
+}
+
 fn default_layer(parameter: &str, waveform: WaveformType, phase_offset_deg: f32) -> EffectLayer {
     EffectLayer {
         parameter: parameter.to_string(),
@@ -422,7 +615,30 @@ fn default_layer(parameter: &str, waveform: WaveformType, phase_offset_deg: f32)
     }
 }
 
-fn decode_esf3d_effect(eid: u32, label: String, fields: &[EosValue]) -> EffectDefinition {
+fn extract_effect_curve_points(curve_obj: &EosValue) -> Vec<(f32, f32)> {
+    let mut pts = Vec::new();
+    let Some((_, cf)) = as_obj_fields(curve_obj) else {
+        return pts;
+    };
+    for node in cf {
+        if let Some((_, pf)) = as_obj_fields(node)
+            && pf.len() >= 2
+            && let (Some(x), Some(y)) = (as_f32(&pf[0]), as_f32(&pf[1]))
+            && (0.0..=1.0).contains(&x)
+            && (-1.0..=1.0).contains(&y)
+        {
+            pts.push((x, y));
+        }
+    }
+    pts
+}
+
+fn decode_esf3d_effect(
+    eid: u32,
+    label: String,
+    fields: &[EosValue],
+    curves: &mut olc_show::CurveManager,
+) -> EffectDefinition {
     let resolved_label = if label.is_empty() {
         format!("Effect {eid}")
     } else {
@@ -473,12 +689,17 @@ fn decode_esf3d_effect(eid: u32, label: String, fields: &[EosValue]) -> EffectDe
                         channels.insert(ch, norm_val);
                     }
                 }
+                let step_label = st
+                    .get(1)
+                    .and_then(as_str)
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| format!("Step {}", steps.len() + 1), str::to_string);
                 steps.push(EffectStep {
                     channels,
                     in_time,
                     dwell_time,
                     out_time: 0.0,
-                    label: format!("Step {}", steps.len() + 1),
+                    label: step_label,
                 });
             }
             si += 2;
@@ -487,33 +708,53 @@ fn decode_esf3d_effect(eid: u32, label: String, fields: &[EosValue]) -> EffectDe
 
     let mut layers = Vec::new();
     if steps.is_empty() {
-        let lower = resolved_label.to_ascii_lowercase();
-        let mut pids = Vec::new();
-        if let Some((_, efields)) = fields.get(22).and_then(as_obj_fields) {
-            for val in efields {
-                if let Some(pid) = as_int(val).and_then(|v| u32::try_from(v).ok()) {
-                    pids.push(pid);
+        let curve_pts = fields
+            .get(23)
+            .map(extract_effect_curve_points)
+            .unwrap_or_default();
+        if curve_pts.len() >= 2 {
+            let mut cid = 1000u16;
+            while curves.get(cid).is_some() && cid < u16::MAX {
+                cid += 1;
+            }
+            let mut curve = Curve::linear(cid, format!("{resolved_label} Curve"), true);
+            curve.kind = CurveKind::Interpolate {
+                points: curve_pts
+                    .into_iter()
+                    .map(|(x, y)| (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)))
+                    .collect(),
+            };
+            curves.insert(curve);
+            layers.push(default_layer("intensity", WaveformType::Curve, 0.0));
+        } else {
+            let lower = resolved_label.to_ascii_lowercase();
+            let mut pids = Vec::new();
+            if let Some((_, efields)) = fields.get(22).and_then(as_obj_fields) {
+                for val in efields {
+                    if let Some(pid) = as_int(val).and_then(|v| u32::try_from(v).ok()) {
+                        pids.push(pid);
+                    }
                 }
             }
-        }
-        let is_focus = pids.iter().any(|&p| p == 2 || p == 3)
-            || lower.contains("circle")
-            || lower.contains("pan")
-            || lower.contains("tilt")
-            || lower.contains("focus");
-        let is_color = pids.iter().any(|&p| (9..=14).contains(&p))
-            || lower.contains("rainbow")
-            || lower.contains("color")
-            || lower.contains("rgb");
-        if is_focus {
-            layers.push(default_layer("pan", WaveformType::Sine, 0.0));
-            layers.push(default_layer("tilt", WaveformType::Cosine, 0.0));
-        } else if is_color {
-            layers.push(default_layer("red", WaveformType::Sine, 0.0));
-            layers.push(default_layer("green", WaveformType::Sine, 120.0));
-            layers.push(default_layer("blue", WaveformType::Sine, 240.0));
-        } else {
-            layers.push(default_layer("intensity", WaveformType::Sine, 0.0));
+            let is_focus = pids.iter().any(|&p| p == 2 || p == 3)
+                || lower.contains("circle")
+                || lower.contains("pan")
+                || lower.contains("tilt")
+                || lower.contains("focus");
+            let is_color = pids.iter().any(|&p| (9..=14).contains(&p))
+                || lower.contains("rainbow")
+                || lower.contains("color")
+                || lower.contains("rgb");
+            if is_focus {
+                layers.push(default_layer("pan", WaveformType::Sine, 0.0));
+                layers.push(default_layer("tilt", WaveformType::Cosine, 0.0));
+            } else if is_color {
+                layers.push(default_layer("red", WaveformType::Sine, 0.0));
+                layers.push(default_layer("green", WaveformType::Sine, 120.0));
+                layers.push(default_layer("blue", WaveformType::Sine, 240.0));
+            } else {
+                layers.push(default_layer("intensity", WaveformType::Sine, 0.0));
+            }
         }
     }
 
@@ -534,25 +775,92 @@ fn decode_esf3d_effect(eid: u32, label: String, fields: &[EosValue]) -> EffectDe
     }
 }
 
+fn classify_palette_category(
+    param_categories: &HashMap<u32, u32>,
+    channels: &BTreeMap<u32, f32>,
+    device_values: &BTreeMap<u32, BTreeMap<String, f32>>,
+    param_table: &HashMap<u32, String>,
+) -> PaletteCategory {
+    let mut has_pos = false;
+    let mut has_col = false;
+    let mut has_beam = false;
+    let has_int = !channels.is_empty();
+
+    for attr_map in device_values.values() {
+        for attr in attr_map.keys() {
+            if let Some((&pid, _)) = param_table.iter().find(|(_, name)| *name == attr)
+                && let Some(&cat) = param_categories.get(&pid)
+            {
+                match cat {
+                    2 => has_pos = true,
+                    3 => has_col = true,
+                    4..=6 => has_beam = true,
+                    _ => {}
+                }
+            }
+            if attr == "pan" || attr == "tilt" {
+                has_pos = true;
+            } else if matches!(
+                attr.as_str(),
+                "red" | "green" | "blue" | "cyan" | "magenta" | "yellow" | "white" | "amber"
+            ) {
+                has_col = true;
+            } else if matches!(attr.as_str(), "zoom" | "focus" | "iris" | "prism" | "frost") {
+                has_beam = true;
+            }
+        }
+    }
+    let kinds = u8::from(has_pos) + u8::from(has_col) + u8::from(has_beam) + u8::from(has_int);
+    if kinds > 1 {
+        PaletteCategory::Preset
+    } else if has_pos {
+        PaletteCategory::Focus
+    } else if has_col {
+        PaletteCategory::Color
+    } else if has_beam {
+        PaletteCategory::Beam
+    } else if has_int {
+        PaletteCategory::Intensity
+    } else {
+        PaletteCategory::Preset
+    }
+}
+
 fn parse_show_objects(
     root_values: &[EosValue],
+    objects_idx: usize,
     param_table: &HashMap<u32, String>,
+    param_categories: &HashMap<u32, u32>,
+    personalities: &HashMap<String, EosPersonality>,
+    ch_pers_guid: &HashMap<u32, String>,
     show: &mut Lightshow,
 ) {
-    let mut next_fader_slot = 0u16;
+    let ctx = ParamDecodeCtx {
+        param_table,
+        personalities,
+        ch_pers_guid,
+    };
+    let mut fader_slots_from_config = Vec::new();
+    let mut submaster_faders_fallback = Vec::new();
 
-    for item in root_values.iter().skip(6) {
+    for item in root_values.iter().skip(objects_idx) {
         let Some((ver, fields)) = as_obj_fields(item) else {
             continue;
         };
 
         // Show Metadata record
         if ver == 1
-            && fields.len() >= 5
+            && fields.len() == 9
             && let Some(title) = as_str(&fields[3])
-            && !title.trim().is_empty()
+            && !title.is_empty()
         {
-            show.name = title.trim().to_string();
+            show.name = title.to_string();
+            continue;
+        }
+
+        // FaderConfig record
+        if let Some(slots) = parse_fader_config(fields) {
+            fader_slots_from_config.extend(slots);
             continue;
         }
 
@@ -579,58 +887,60 @@ fn parse_show_objects(
             && let Some((_, gfields)) = as_obj_fields(&fields[1])
         {
             let gid = (raw_id / 10_000).max(1);
-            let channels: Vec<u32> = gfields
-                .iter()
-                .skip(5)
-                .filter_map(|v| as_int(v).and_then(|n| u32::try_from(n).ok()))
-                .filter(|&c| c >= 1)
-                .collect();
-            show.groups.insert(Group {
+            let mut chans = Vec::new();
+            for v in gfields.iter().skip(1) {
+                if let Some(ch) = as_int(v).and_then(|n| u32::try_from(n).ok())
+                    && ch > 0
+                    && !chans.contains(&ch)
+                {
+                    chans.push(ch);
+                }
+            }
+            let grp = Group {
                 index: gid,
                 text: if label.is_empty() {
                     format!("Group {gid}")
                 } else {
                     label
                 },
-                channels,
-            });
+                channels: chans,
+            };
+            show.groups.insert(grp);
             continue;
         }
 
         // Curve record: [0, Obj(1, id*10000, label...), Obj(...)]
         if fields.len() >= 3
-            && as_int(&fields[0]).is_some()
+            && as_int(&fields[0]) == Some(0)
             && let Some((raw_id, label)) = extract_target_header(&fields[1])
         {
-            let cid = u16::try_from((raw_id / 10_000).max(1)).unwrap_or(901);
-            let mut pts = Vec::new();
+            let cid = ((raw_id / 10_000).max(1)).min(u32::from(u16::MAX)) as u16;
+            let mut points = Vec::new();
             if let Some((_, cfields)) = as_obj_fields(&fields[2]) {
-                let mut i = 9usize;
-                while i + 1 < cfields.len() {
-                    if let (Some(x), Some((_, yobj))) =
-                        (as_f32(&cfields[i]), as_obj_fields(&cfields[i + 1]))
-                        && let Some(y) = yobj.first().and_then(as_f32)
+                for node in cfields {
+                    if let Some((_, pf)) = as_obj_fields(node)
+                        && pf.len() >= 2
+                        && let (Some(x), Some(y)) = (as_f32(&pf[0]), as_f32(&pf[1]))
+                        && (0.0..=1.0).contains(&x)
+                        && (0.0..=1.0).contains(&y)
                     {
-                        pts.push(((x / 100.0).clamp(0.0, 1.0), (y / 100.0).clamp(0.0, 1.0)));
+                        points.push((x, y));
                     }
-                    i += 2;
                 }
             }
-            let kind = if pts.is_empty() {
-                CurveKind::Linear
-            } else {
-                CurveKind::Interpolate { points: pts }
-            };
-            show.curves.insert(Curve {
-                id: cid,
-                name: if label.is_empty() {
+            let mut curve = Curve::linear(
+                cid,
+                if label.is_empty() {
                     format!("Curve {cid}")
                 } else {
                     label
                 },
-                kind,
-                editable: true,
-            });
+                true,
+            );
+            if !points.is_empty() {
+                curve.kind = CurveKind::Interpolate { points };
+            }
+            show.curves.insert(curve);
             continue;
         }
 
@@ -644,33 +954,17 @@ fn parse_show_objects(
             let pid = (raw_id / 10_000).max(1);
             let mut channels = BTreeMap::new();
             let mut device_values = BTreeMap::new();
-            extract_channel_params_from_obj(
-                &fields[4],
-                param_table,
-                &mut channels,
-                &mut device_values,
-            );
-            // Infer category from recorded attributes (Focus: pan/tilt, Color: rgb/cmy, else Preset)
-            let has_pos = device_values
-                .values()
-                .any(|m| m.contains_key("pan") || m.contains_key("tilt"));
-            let has_col = device_values.values().any(|m| {
-                m.contains_key("red")
-                    || m.contains_key("green")
-                    || m.contains_key("blue")
-                    || m.contains_key("cyan")
-                    || m.contains_key("magenta")
-                    || m.contains_key("yellow")
-            });
-            let cat = if has_pos && !has_col {
-                PaletteCategory::Focus
-            } else if has_col && !has_pos {
-                PaletteCategory::Color
-            } else {
-                PaletteCategory::Preset
+            let mut out = DecodedChannelTarget {
+                channels: &mut channels,
+                device_values: &mut device_values,
+                palette_refs: None,
             };
+            extract_channel_params_from_obj(&fields[4], &ctx, &mut out);
+            let category =
+                classify_palette_category(param_categories, &channels, &device_values, param_table);
+
             let mut pal = Palette::new(
-                cat,
+                category,
                 pid,
                 if label.is_empty() {
                     format!("Palette {pid}")
@@ -678,6 +972,34 @@ fn parse_show_objects(
                     label
                 },
             );
+
+            // Optional By-Type channels at fields[5] (Python pal[7])
+            if let Some(bt_val) = fields.get(5) {
+                let mut bt_ch = BTreeMap::new();
+                let mut bt_dev = BTreeMap::new();
+                let mut bt_out = DecodedChannelTarget {
+                    channels: &mut bt_ch,
+                    device_values: &mut bt_dev,
+                    palette_refs: None,
+                };
+                extract_channel_params_from_obj(bt_val, &ctx, &mut bt_out);
+                if !bt_ch.is_empty() || !bt_dev.is_empty() {
+                    pal.mode = PaletteMode::ByType;
+                    for (ch, lvl) in bt_ch {
+                        if let Some(dev) = show.patch.get(ch) {
+                            let tk = format!("{}/{}", dev.manufacturer, dev.model);
+                            pal.by_type_channels.insert(tk, lvl);
+                        }
+                    }
+                    for (ch, vals) in bt_dev {
+                        if let Some(dev) = show.patch.get(ch) {
+                            let tk = format!("{}/{}", dev.manufacturer, dev.model);
+                            pal.by_type_values.entry(tk).or_default().extend(vals);
+                        }
+                    }
+                }
+            }
+
             pal.channels = channels;
             pal.device_values = device_values;
             show.palettes.insert(pal);
@@ -691,7 +1013,8 @@ fn parse_show_objects(
             && as_obj_fields(&fields[22]).is_some()
         {
             let eid = (raw_id / 10_000).max(1);
-            show.effects.insert(decode_esf3d_effect(eid, label, fields));
+            let eff = decode_esf3d_effect(eid, label, fields, &mut show.curves);
+            show.effects.insert(eff);
             continue;
         }
 
@@ -736,17 +1059,46 @@ fn parse_show_objects(
                     label
                 },
             );
-            if let Some(notes) = fields.get(15).and_then(as_str) {
+            cue.is_int_block = !matches!(fields.get(10), None | Some(EosValue::Null));
+            cue.is_block = !matches!(fields.get(11), None | Some(EosValue::Null));
+            cue.is_assert = !matches!(fields.get(12), None | Some(EosValue::Null));
+            if let Some(notes) = fields
+                .get(14)
+                .and_then(as_str)
+                .or_else(|| fields.get(15).and_then(as_str))
+            {
                 cue.notes = notes.to_string();
             }
-            for extra in fields.iter().skip(18) {
-                extract_channel_params_from_obj(
-                    extra,
-                    param_table,
-                    &mut cue.channels,
-                    &mut cue.device_values,
-                );
+            cue.parts = parse_cue_parts_from_obj(fields.get(23), time_in);
+            cue.effect_refs = parse_cue_effect_refs(fields.get(21));
+            for extra_eid in parse_cue_effect_refs(fields.get(24)) {
+                if !cue.effect_refs.contains(&extra_eid) {
+                    cue.effect_refs.push(extra_eid);
+                }
             }
+
+            {
+                let mut out = DecodedChannelTarget {
+                    channels: &mut cue.channels,
+                    device_values: &mut cue.device_values,
+                    palette_refs: Some(&mut cue.palette_refs),
+                };
+                for extra in fields.iter().skip(18) {
+                    extract_channel_params_from_obj(extra, &ctx, &mut out);
+                }
+            }
+
+            if !cue.channels.is_empty() && delay_in > 0.0 {
+                for &ch in cue.channels.keys() {
+                    cue.channel_times.entry(ch).or_insert(ChannelTime {
+                        delay_in,
+                        time_in,
+                        delay_out: delay_out.unwrap_or(delay_in),
+                        time_out: time_out.unwrap_or(time_in),
+                    });
+                }
+            }
+
             let seq = show
                 .sequences
                 .entry(cuelist_id)
@@ -754,6 +1106,7 @@ fn parse_show_objects(
             let mut step = Step::new(cue, time_in, time_out.unwrap_or(time_in));
             step.delay_in = delay_in;
             step.delay_out = delay_out.unwrap_or(delay_in);
+            step.follow = parse_cue_hang_sec(fields.get(19));
             seq.insert_step(step);
             continue;
         }
@@ -764,45 +1117,80 @@ fn parse_show_objects(
             && fields[1..14].iter().all(|v| matches!(v, EosValue::Null))
             && as_obj_fields(&fields[14]).is_some()
         {
+            let resolved_label = if label.is_empty() {
+                format!("Sub {sub_id}")
+            } else {
+                label
+            };
             let mut pal = Palette::new(
                 PaletteCategory::Preset,
                 10_000 + sub_id,
-                if label.is_empty() {
-                    format!("Sub {sub_id}")
-                } else {
-                    label.clone()
-                },
+                resolved_label.clone(),
             );
-            extract_channel_params_from_obj(
-                &fields[14],
-                param_table,
-                &mut pal.channels,
-                &mut pal.device_values,
-            );
+            let mut out = DecodedChannelTarget {
+                channels: &mut pal.channels,
+                device_values: &mut pal.device_values,
+                palette_refs: None,
+            };
+            extract_channel_params_from_obj(&fields[14], &ctx, &mut out);
             show.palettes.insert(pal);
+            submaster_faders_fallback.push((sub_id, resolved_label));
+        }
+    }
+
+    if fader_slots_from_config.is_empty() {
+        for (slot, (sub_id, label)) in submaster_faders_fallback.into_iter().enumerate() {
             show.faders.set_fader(
                 1,
                 Fader {
-                    index: next_fader_slot,
+                    index: slot as u16,
                     fader_type: FaderType::Preset,
                     target_id: Some(10_000 + sub_id),
-                    text: if label.is_empty() {
-                        format!("Sub {sub_id}")
-                    } else {
-                        label
-                    },
+                    text: label,
                     level: 0.0,
                     flags: FaderFlags::default(),
                     ..Default::default()
                 },
             );
-            next_fader_slot += 1;
+        }
+    } else {
+        for (page, slot, tid, ttype) in fader_slots_from_config {
+            let (fader_type, target_id, text) = match ttype {
+                7 => (FaderType::Sequence, Some(tid), format!("CueList {tid}")),
+                8 => (FaderType::Preset, Some(10_000 + tid), format!("Sub {tid}")),
+                30 => (FaderType::Main, None, "Main".to_string()),
+                _ => continue,
+            };
+            show.faders.set_fader(
+                page,
+                Fader {
+                    index: slot,
+                    fader_type,
+                    target_id,
+                    text,
+                    level: if fader_type == FaderType::Main {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                    flags: FaderFlags::default(),
+                    ..Default::default()
+                },
+            );
         }
     }
 }
 
 /// Parse an ETC Eos `.esf3d` / `.esf2` ZIP archive from raw bytes into a full [`Lightshow`].
 pub fn parse_esf3d_bytes(bytes: &[u8]) -> Result<Esf3dArchive, FileError> {
+    parse_esf3d_bytes_with_library(bytes, None)
+}
+
+/// Parse an ETC Eos `.esf3d` / `.esf2` ZIP archive, enriching fixtures from `extra_library` first.
+pub fn parse_esf3d_bytes_with_library(
+    bytes: &[u8],
+    extra_library: Option<&FixtureLibrary>,
+) -> Result<Esf3dArchive, FileError> {
     let zip = ZipArchive::from_bytes(bytes)?;
     let showdat_name = zip
         .entry_names()
@@ -818,37 +1206,61 @@ pub fn parse_esf3d_bytes(bytes: &[u8]) -> Result<Esf3dArchive, FileError> {
     let title = extract_first_label(&root_values).unwrap_or_else(|| "ETC Eos Show".to_string());
     let mut show = Lightshow::new(title);
 
-    let param_table = parse_param_table(&root_values);
-    let personalities = parse_personalities(&root_values, &param_table);
-    parse_patch_records(&root_values, &personalities, &mut show);
-    parse_show_objects(&root_values, &param_table, &mut show);
+    let layout = detect_tree_layout(header_version, &root_values);
+    let param_table = parse_param_types(root_values.get(layout.params));
+    let param_categories = parse_param_categories(root_values.get(layout.params));
+    let personalities = parse_personalities(root_values.get(layout.pers), &param_table);
+    let ch_pers_guid = parse_patch_records(&root_values, layout.patch, &personalities, &mut show);
+    parse_show_objects(
+        &root_values,
+        layout.objects,
+        &param_table,
+        &param_categories,
+        &personalities,
+        &ch_pers_guid,
+        &mut show,
+    );
 
-    // Enrich synthesized Eos devices against built-in fixture library when a strong match exists.
-    let lib = olc_devices::builtin_library();
+    // Enrich synthesized Eos devices against user GDTF library first, then built-in library.
+    let builtin_lib = olc_devices::builtin_library();
     let dev_ids: Vec<u32> = show.patch.iter().map(|(&id, _)| id).collect();
     for id in dev_ids {
-        if let Some(existing) = show.patch.get(id).cloned()
-            && let Some((matched_def, mode)) = crate::ascii::match_fixture_in_library(
-                &lib,
-                &existing.manufacturer,
-                &existing.model,
-                Some(&existing.mode_name),
-                existing.channels.len(),
-            )
-            && let Ok(mut upgraded) = LightingDevice::from_definition(
-                id,
-                existing.name.clone(),
-                matched_def,
-                Some(&mode),
-                existing.primary_address(),
-            )
-        {
-            upgraded.position = existing.position;
-            upgraded.orientation = existing.orientation;
-            upgraded.gel = existing.gel;
-            upgraded.parts = existing.parts;
-            show.patch.remove_device(id);
-            let _ = show.patch.add_device(upgraded);
+        if let Some(existing) = show.patch.get(id).cloned() {
+            let matched = extra_library
+                .and_then(|lib| {
+                    crate::ascii::match_fixture_in_library(
+                        lib,
+                        &existing.manufacturer,
+                        &existing.model,
+                        Some(&existing.mode_name),
+                        existing.channels.len(),
+                    )
+                })
+                .or_else(|| {
+                    crate::ascii::match_fixture_in_library(
+                        &builtin_lib,
+                        &existing.manufacturer,
+                        &existing.model,
+                        Some(&existing.mode_name),
+                        existing.channels.len(),
+                    )
+                });
+            if let Some((matched_def, mode)) = matched
+                && let Ok(mut upgraded) = LightingDevice::from_definition(
+                    id,
+                    existing.name.clone(),
+                    matched_def,
+                    Some(&mode),
+                    existing.primary_address(),
+                )
+            {
+                upgraded.position = existing.position;
+                upgraded.orientation = existing.orientation;
+                upgraded.gel = existing.gel;
+                upgraded.parts = existing.parts;
+                show.patch.remove_device(id);
+                let _ = show.patch.add_device(upgraded);
+            }
         }
     }
 
@@ -872,8 +1284,16 @@ pub fn parse_esf3d_bytes(bytes: &[u8]) -> Result<Esf3dArchive, FileError> {
 
 /// Read and parse an ETC Eos `.esf3d` / `.esf2` file from disk.
 pub fn read_esf3d_file(path: &Path) -> Result<Esf3dArchive, FileError> {
+    read_esf3d_file_with_library(path, None)
+}
+
+/// Read and parse an ETC Eos `.esf3d` / `.esf2` file from disk using `extra_library` first.
+pub fn read_esf3d_file_with_library(
+    path: &Path,
+    extra_library: Option<&FixtureLibrary>,
+) -> Result<Esf3dArchive, FileError> {
     let bytes = std::fs::read(path)?;
-    let mut archive = parse_esf3d_bytes(&bytes)?;
+    let mut archive = parse_esf3d_bytes_with_library(&bytes, extra_library)?;
     if archive.show.name == "ETC Eos Show"
         && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
     {
@@ -920,10 +1340,66 @@ mod tests {
     }
 
     #[test]
+    fn detects_legacy_eos_3_0_layout_and_unpatched_multipart_channels() {
+        let mut patch_row = vec![EosValue::Null; 12];
+        patch_row[1] = EosValue::Uint(5);
+        patch_row[2] = EosValue::Str("Front Wash".into());
+        patch_row[3] = EosValue::Str(String::new());
+        patch_row[4] = EosValue::Uint(0); // Unpatched virtual channel
+
+        let mut patched_part = vec![EosValue::Null; 26];
+        patched_part[1] = EosValue::Uint(5);
+        patched_part[3] = EosValue::Str(String::new());
+        patched_part[4] = EosValue::Uint(10);
+        patched_part[11] = EosValue::F32(50.0); // 50% proportion
+        patched_part[25] = EosValue::Uint(20_000); // Curve 2
+
+        let root = vec![
+            EosValue::Null,
+            EosValue::Obj {
+                version: 1,
+                fields: vec![],
+            },
+            EosValue::Obj {
+                version: 1,
+                fields: vec![],
+            },
+            EosValue::Obj {
+                version: 1,
+                fields: vec![
+                    EosValue::Obj {
+                        version: 1,
+                        fields: patch_row,
+                    },
+                    EosValue::Obj {
+                        version: 1,
+                        fields: patched_part,
+                    },
+                ],
+            },
+        ];
+        let showdat = encode_showdat(100, &root);
+        let zip = build_test_zip(&[("showdat.dat", &showdat)]);
+        let parsed = parse_esf3d_bytes(&zip).expect("parse legacy layout");
+        let dev = parsed.show.patch.get(5).expect("channel 5");
+        assert_eq!(dev.name, "Front Wash");
+        assert_eq!(dev.parts.len(), 1);
+        assert_eq!(dev.parts[0].curve_id, 2);
+        assert!((dev.parts[0].proportion - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
     fn extracts_cloned_channel_blocks_and_timings_and_effects() {
         let mut channels = BTreeMap::new();
         let mut dev_vals = BTreeMap::new();
         let param_table = HashMap::new();
+        let personalities = HashMap::new();
+        let ch_pers = HashMap::new();
+        let ctx = ParamDecodeCtx {
+            param_table: &param_table,
+            personalities: &personalities,
+            ch_pers_guid: &ch_pers,
+        };
 
         let block = EosValue::Obj {
             version: 1,
@@ -939,7 +1415,12 @@ mod tests {
                 EosValue::Uint(3),
             ],
         };
-        extract_channel_params_from_obj(&block, &param_table, &mut channels, &mut dev_vals);
+        let mut out = DecodedChannelTarget {
+            channels: &mut channels,
+            device_values: &mut dev_vals,
+            palette_refs: None,
+        };
+        extract_channel_params_from_obj(&block, &ctx, &mut out);
         assert!((channels[&1] - 0.75).abs() < 1e-4);
         assert!((channels[&2] - 0.75).abs() < 1e-4);
         assert!((channels[&3] - 0.75).abs() < 1e-4);
@@ -959,7 +1440,8 @@ mod tests {
             version: 1,
             fields: curve_fields,
         });
-        let eff = decode_esf3d_effect(1, "Circle".to_string(), &eff_fields);
+        let mut curves = olc_show::CurveManager::with_defaults();
+        let eff = decode_esf3d_effect(1, "Circle".to_string(), &eff_fields, &mut curves);
         assert!((eff.cycle_time - 4.0).abs() < 1e-4);
         assert_eq!(eff.layers.len(), 2);
         assert_eq!(eff.layers[0].parameter, "pan");

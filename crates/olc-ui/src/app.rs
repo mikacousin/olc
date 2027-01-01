@@ -12,7 +12,8 @@ use olc_show::Lightshow;
 use crate::command_bar::{CommandBarState, CommandStatus};
 use crate::config::{AppMode, LaunchConfig};
 use crate::file_io::{
-    PendingImport, export_show_ascii, load_show_from_path, merge_show_selective, save_show_olc,
+    PendingImport, export_show_ascii, load_show_from_path_with_library, merge_show_selective,
+    save_show_olc,
 };
 use crate::storage::{
     AppPreferences, load_preferences, load_workspace_profile, preferences_path, save_preferences,
@@ -713,8 +714,9 @@ impl OlcApp {
         self.progress
             .update("Parsing file on background thread...", None);
         let tracker = self.progress.clone();
+        let user_library = self.views.fixture_library.library.clone();
         std::thread::spawn(move || {
-            let res = load_show_from_path(&thread_path);
+            let res = load_show_from_path_with_library(&thread_path, Some(&user_library));
             tracker.finish();
             let _ = tx.send(res);
         });

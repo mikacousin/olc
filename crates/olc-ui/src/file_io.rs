@@ -3,11 +3,12 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use olc_devices::{LightingDevice, builtin_library};
+use olc_devices::{FixtureLibrary, LightingDevice, builtin_library};
 use olc_files::{
     FileType, OlcDocument, convert_chasers_to_effects, decode_ascii_bytes, detect_ascii_chasers,
     detect_from_bytes, detect_from_path, import_mvr_into_show, match_fixture_in_library,
-    parse_ascii, parse_esf3d_bytes, parse_mvr_bytes, read_olc_bytes, write_ascii, write_olc_file,
+    parse_ascii, parse_esf3d_bytes_with_library, parse_mvr_bytes, read_olc_bytes, write_ascii,
+    write_olc_file,
 };
 use olc_show::{FaderType, Lightshow, PaletteCategory, PatchManager, Sequence};
 
@@ -162,6 +163,14 @@ impl PendingImport {
 
 /// Load a [`Lightshow`] from `.olc`, `.mvr`, `.asc`/`.txt`, or `.esf3d`/`.esf2`.
 pub fn load_show_from_path(path: &Path) -> Result<(Lightshow, FileType), String> {
+    load_show_from_path_with_library(path, None)
+}
+
+/// Load a [`Lightshow`] from disk, passing `extra_library` for Eos GDTF enrichment.
+pub fn load_show_from_path_with_library(
+    path: &Path,
+    extra_library: Option<&FixtureLibrary>,
+) -> Result<(Lightshow, FileType), String> {
     let bytes = std::fs::read(path).map_err(|err| format!("Failed to read file: {err}"))?;
     let mut ftype = detect_from_path(path);
     if ftype == FileType::Unknown {
@@ -191,7 +200,7 @@ pub fn load_show_from_path(path: &Path) -> Result<(Lightshow, FileType), String>
             show
         }
         FileType::EosEsf3d => {
-            let mut archive = parse_esf3d_bytes(&bytes)
+            let mut archive = parse_esf3d_bytes_with_library(&bytes, extra_library)
                 .map_err(|err| format!("Invalid ETC Eos archive: {err}"))?;
             if archive.show.name == "ETC Eos Show" {
                 archive.show.name = stem;

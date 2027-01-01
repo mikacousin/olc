@@ -1,6 +1,6 @@
 //! Augment3d (`working.a3d`) 3D stage and scenery/GLB extractor for ETC Eos `.esf3d` archives.
 
-use olc_show::{Lightshow, ShowMesh};
+use olc_show::{Lightshow, ShowDrapery, ShowMesh};
 use serde_json::Value;
 
 use crate::mvr::glb::{compute_smooth_normals, decode_glb};
@@ -199,6 +199,86 @@ pub fn parse_working_a3d_patch(azip: &ZipArchive, show: &mut Lightshow) {
     }
 }
 
+fn parse_working_a3d_scene_info(azip: &ZipArchive, show: &mut Lightshow) -> bool {
+    let Ok(json_bytes) = azip.read_entry("Scene/Scene Info.json") else {
+        return false;
+    };
+    let Ok(payload) = serde_json::from_slice::<Value>(&json_bytes) else {
+        return false;
+    };
+    let obj = payload
+        .get("items")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|entry| entry.get("obj"))
+        .and_then(Value::as_object)
+        .or_else(|| payload.as_object());
+    let Some(obj) = obj else {
+        return false;
+    };
+    let mut detected = false;
+    if let Some(w) = obj.get("width").and_then(Value::as_f64)
+        && w > 0.5
+    {
+        show.stage.width = (w as f32).clamp(1.0, 100.0);
+        detected = true;
+    }
+    if let Some(d) = obj.get("depth").and_then(Value::as_f64)
+        && d > 0.5
+    {
+        show.stage.depth = (d as f32).clamp(1.0, 100.0);
+        detected = true;
+    }
+    if let Some(h) = obj.get("height").and_then(Value::as_f64)
+        && h > 0.5
+    {
+        show.stage.height = (h as f32).clamp(1.0, 40.0);
+        detected = true;
+    }
+    detected
+}
+
+fn extract_pbr_color(obj: &serde_json::Map<String, Value>) -> [f32; 3] {
+    if let Some(hex) = obj.get("color").and_then(Value::as_str) {
+        return parse_argb_hex(hex);
+    }
+    if let Some(hex) = obj.get("baseColor").and_then(Value::as_str) {
+        return parse_argb_hex(hex);
+    }
+    if let Some(mat) = obj.get("material").and_then(Value::as_object) {
+        if let Some(hex) = mat.get("color").and_then(Value::as_str) {
+            return parse_argb_hex(hex);
+        }
+        if let Some(arr) = mat.get("baseColorFactor").and_then(Value::as_array)
+            && arr.len() >= 3
+            && let (Some(r), Some(g), Some(b)) = (arr[0].as_f64(), arr[1].as_f64(), arr[2].as_f64())
+        {
+            return [
+                r.clamp(0.0, 1.0) as f32,
+                g.clamp(0.0, 1.0) as f32,
+                b.clamp(0.0, 1.0) as f32,
+            ];
+        }
+    }
+    [0.45, 0.48, 0.52]
+}
+
+fn is_drapery_primitive(name: &str, size: [f32; 3], color: [f32; 3]) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let name_hint = lower.contains("drape")
+        || lower.contains("curtain")
+        || lower.contains("leg")
+        || lower.contains("border")
+        || lower.contains("backdrop")
+        || lower.contains("cyc")
+        || lower.contains("pendrillon")
+        || lower.contains("rideau");
+    let thin_xy = size[0].min(size[1]) <= 0.45 && size[0].max(size[1]) >= 1.2;
+    let tall = size[2] >= 2.0;
+    let dark = (color[0] + color[1] + color[2]) / 3.0 <= 0.25;
+    name_hint || (thin_xy && tall && dark)
+}
+
 /// Extract Augment3d stage bounds and scenery meshes from `working.a3d` into `show`.
 pub fn parse_working_a3d(a3d_bytes: &[u8], show: &mut Lightshow, max_triangles: usize) {
     let Ok(azip) = ZipArchive::from_bytes(a3d_bytes) else {
@@ -206,7 +286,7 @@ pub fn parse_working_a3d(a3d_bytes: &[u8], show: &mut Lightshow, max_triangles: 
     };
     parse_working_a3d_patch(&azip, show);
     let mut tri_budget = 0usize;
-    let mut stage_detected = false;
+    let mut stage_detected = parse_working_a3d_scene_info(&azip, show);
 
     for json_name in ["Scene/Primitive.json", "Scene/Procedural Primitive.json"] {
         let Ok(json_bytes) = azip.read_entry(json_name) else {
@@ -251,10 +331,17 @@ pub fn parse_working_a3d(a3d_bytes: &[u8], show: &mut Lightshow, max_triangles: 
                 stage_detected = true;
             }
 
-            let color = obj
-                .get("color")
-                .and_then(Value::as_str)
-                .map_or([0.45, 0.48, 0.52], parse_argb_hex);
+            let color = extract_pbr_color(obj);
+            if is_drapery_primitive(&name, size, color) {
+                show.draperies.push(ShowDrapery {
+                    name: name.clone(),
+                    layer: "Augment3d".to_string(),
+                    kind: "Curtain".to_string(),
+                    position: pos,
+                    size,
+                    color,
+                });
+            }
             let mesh = build_box_mesh(name, "Augment3d".to_string(), pos, size, color);
             tri_budget += mesh.indices.len() / 3;
             show.scenery.push(mesh);

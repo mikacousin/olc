@@ -112,15 +112,12 @@ pub fn decode_showdat(data: &[u8]) -> Result<(u32, Vec<EosValue>), FileError> {
                 let size = usize::from(0xF9 - tag);
                 let b = ensure_bytes(data, pos, size)?;
                 pos += size;
-                let sign_byte = if (b[size - 1] & 0x80) != 0 {
-                    0xFF
-                } else {
-                    0x00
-                };
-                let mut buf = [sign_byte; 8];
+                let mut buf = [0u8; 8];
                 buf[..size].copy_from_slice(b);
+                let mag = u64::from_le_bytes(buf);
+                let val = -(mag as i64);
                 if let Some(top) = stack.last_mut() {
-                    top.1.push(EosValue::Int(i64::from_le_bytes(buf)));
+                    top.1.push(EosValue::Int(val));
                 }
             }
             other => {
@@ -151,15 +148,21 @@ fn encode_value(val: &EosValue, out: &mut Vec<u8>) {
             out.extend_from_slice(&bytes[..used]);
         }
         EosValue::Int(i) => {
-            let bytes = i.to_le_bytes();
-            let pad = if *i < 0 { 0xFF } else { 0x00 };
-            let mut used = 8;
-            while used > 1 && bytes[used - 1] == pad && ((bytes[used - 2] & 0x80) != 0) == (*i < 0)
-            {
-                used -= 1;
+            if *i < 0 {
+                let mag = i.unsigned_abs();
+                let bytes = mag.to_le_bytes();
+                let used = (8 - bytes.iter().rev().take_while(|&&b| b == 0).count()).max(1);
+                out.push(0xF9 - used as u8);
+                out.extend_from_slice(&bytes[..used]);
+            } else if *i == 0 {
+                out.push(0x00);
+            } else {
+                let mag = *i as u64;
+                let bytes = mag.to_le_bytes();
+                let used = (8 - bytes.iter().rev().take_while(|&&b| b == 0).count()).max(1);
+                out.push(0x07 + used as u8);
+                out.extend_from_slice(&bytes[..used]);
             }
-            out.push(0xF9 - used as u8);
-            out.extend_from_slice(&bytes[..used]);
         }
         EosValue::F32(f) => {
             out.push(0x05);
@@ -210,7 +213,9 @@ mod tests {
             fields: vec![
                 EosValue::Uint(0),
                 EosValue::Uint(42),
-                EosValue::Int(-1500),
+                EosValue::Int(-5),
+                EosValue::Int(-300),
+                EosValue::Int(-70_000),
                 EosValue::F32(1.5),
                 EosValue::F64(3.25),
                 EosValue::Str("Cue élève 1".into()),

@@ -3,6 +3,8 @@
 
 pub mod a3d;
 pub mod ascii;
+pub mod eos_personality;
+pub mod eos_spectral;
 pub mod eos_wire;
 pub mod error;
 pub mod esf3d;
@@ -20,7 +22,10 @@ pub use ascii::{
 };
 pub use eos_wire::{EosValue, decode_showdat, encode_showdat};
 pub use error::FileError;
-pub use esf3d::{Esf3dArchive, parse_esf3d_bytes, read_esf3d_file};
+pub use esf3d::{
+    Esf3dArchive, parse_esf3d_bytes, parse_esf3d_bytes_with_library, read_esf3d_file,
+    read_esf3d_file_with_library,
+};
 pub use file_type::{FileType, detect_from_bytes, detect_from_path};
 pub use gdtf::{
     GdtfParsed, GdtfWheel, GdtfWheelSlot, map_gdtf_attribute, parse_gdtf_bytes,
