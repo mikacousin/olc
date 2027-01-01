@@ -974,11 +974,7 @@ fn show_right_editor_panel(
     ui.separator();
 
     let live_step_channels = capture_live_step_channels(core);
-    let meter_count = core
-        .selection
-        .len()
-        .max(state.preview_channels)
-        .clamp(4, 24);
+    let selected_channels: Vec<u32> = core.selection.as_slice().to_vec();
 
     let Some(fx) = core.show.effects.get_mut(sel_id) else {
         return;
@@ -1001,7 +997,7 @@ fn show_right_editor_panel(
     // so the vertical separator never stretches across the entire pane.
     let top_row_w = ui.available_width();
     ui.allocate_ui_with_layout(
-        Vec2::new(top_row_w, 218.0),
+        Vec2::new(top_row_w, 234.0),
         egui::Layout::left_to_right(egui::Align::Min),
         |ui| {
             ui.vertical(|ui| {
@@ -1010,7 +1006,7 @@ fn show_right_editor_panel(
             });
             ui.separator();
             ui.vertical(|ui| {
-                show_visualizer_panel(ui, fx, state, meter_count);
+                show_visualizer_panel(ui, fx, state, &selected_channels);
             });
         },
     );
@@ -1187,13 +1183,20 @@ fn show_visualizer_panel(
     ui: &mut egui::Ui,
     fx: &EffectDefinition,
     state: &mut EffectsEditorState,
-    meter_count: usize,
+    selected_channels: &[u32],
 ) {
     let is_step_only = !fx.steps.is_empty() && fx.layers.is_empty();
     if is_step_only {
         draw_step_based_visualizer(ui, fx, state.preview_phase);
         return;
     }
+
+    let using_selection = !selected_channels.is_empty();
+    let meter_count = if using_selection {
+        selected_channels.len().clamp(1, 24)
+    } else {
+        state.preview_channels.clamp(4, 24)
+    };
 
     ui.horizontal(|ui| {
         ui.label(
@@ -1212,8 +1215,17 @@ fn show_visualizer_panel(
                     ui.selectable_value(&mut state.preview_mode, mode, mode.label());
                 }
             });
-        ui.label(RichText::new("Ch:").small().color(DARK.text_secondary));
-        ui.add(egui::DragValue::new(&mut state.preview_channels).range(4..=24));
+        ui.label(
+            RichText::new("Preview Ch:")
+                .small()
+                .color(DARK.text_secondary),
+        )
+        .on_hover_text("Number of simulated channels when no fixtures are selected");
+        ui.add_enabled(
+            !using_selection,
+            egui::DragValue::new(&mut state.preview_channels).range(4..=24),
+        )
+        .on_hover_text("Number of simulated channels when no fixtures are selected");
     });
 
     let has_pan = fx
@@ -1253,6 +1265,7 @@ fn show_visualizer_panel(
         fx,
         state.preview_phase,
         state.preview_cycle,
+        selected_channels,
         meter_count,
     );
 }
@@ -1807,10 +1820,14 @@ fn draw_phase_meters(
     fx: &EffectDefinition,
     base_phase: f32,
     preview_cycle: u32,
+    selected_channels: &[u32],
     channel_count: usize,
 ) {
     let width = ui.available_width().max(240.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 52.0), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 68.0), Sense::hover());
+    resp.on_hover_text(
+        "Live per-channel output preview showing how Groups, Blocks, Wings, and Direction distribute phase across fixtures.",
+    );
     let painter = ui.painter();
 
     painter.rect(
@@ -1819,6 +1836,23 @@ fn draw_phase_meters(
         DARK.bg_surface,
         Stroke::new(1.0, DARK.border_subtle),
         egui::StrokeKind::Inside,
+    );
+
+    let src = if selected_channels.is_empty() {
+        "preview"
+    } else {
+        "selected"
+    };
+    let header = format!(
+        "Phase Spread ({channel_count} {src} ch · G:{} B:{} W:{} {:?})",
+        fx.groups, fx.blocks, fx.wings, fx.direction
+    );
+    painter.text(
+        rect.left_top() + Vec2::new(6.0, 3.0),
+        egui::Align2::LEFT_TOP,
+        header,
+        egui::FontId::monospace(9.5),
+        DARK.text_secondary,
     );
 
     let Some(layer) = fx.layers.first() else {
@@ -1835,6 +1869,8 @@ fn draw_phase_meters(
     let offsets =
         compute_channel_phases(channel_count, fx.groups, fx.blocks, fx.wings, fx.direction);
     let slot_w = rect.width() / (channel_count.max(1) as f32);
+    let bars_top = rect.top() + 18.0;
+    let bars_bottom = rect.bottom() - 14.0;
 
     for (idx, offset) in offsets.into_iter().enumerate() {
         let phase = (base_phase + offset).rem_euclid(1.0);
@@ -1842,11 +1878,8 @@ fn draw_phase_meters(
         let norm = (raw * 0.5 + 0.5).clamp(0.0, 1.0);
 
         let bar_rect = Rect::from_min_max(
-            egui::pos2(rect.left() + idx as f32 * slot_w + 3.0, rect.top() + 5.0),
-            egui::pos2(
-                rect.left() + (idx + 1) as f32 * slot_w - 3.0,
-                rect.bottom() - 5.0,
-            ),
+            egui::pos2(rect.left() + idx as f32 * slot_w + 3.0, bars_top),
+            egui::pos2(rect.left() + (idx + 1) as f32 * slot_w - 3.0, bars_bottom),
         );
         painter.rect_filled(bar_rect, 2.0, DARK.bg_input);
         let fill_h = bar_rect.height() * norm;
@@ -1855,6 +1888,19 @@ fn draw_phase_meters(
             bar_rect.right_bottom(),
         );
         painter.rect_filled(fill_rect, 2.0, DARK.tracking_up);
+
+        if slot_w >= 12.0 {
+            let ch_label = selected_channels
+                .get(idx)
+                .map_or_else(|| format!("{}", idx + 1), |ch| format!("{ch}"));
+            painter.text(
+                egui::pos2(bar_rect.center().x, bars_bottom + 2.0),
+                egui::Align2::CENTER_TOP,
+                ch_label,
+                egui::FontId::monospace(8.5),
+                DARK.text_muted,
+            );
+        }
     }
 }
 
