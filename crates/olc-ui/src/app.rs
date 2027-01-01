@@ -1250,7 +1250,7 @@ fn render_pane_body(
         PaneKind::FixtureLibrary => show_fixture_library(ui, &mut views.fixture_library, core),
         PaneKind::Palettes => show_palettes(ui, core, &mut views.palettes),
         PaneKind::Groups => show_groups(ui, core, &mut views.groups),
-        PaneKind::DeviceInspector => show_device_inspector(ui, core),
+        PaneKind::DeviceInspector => show_device_inspector(ui, core, &mut views.device_inspector),
         PaneKind::Faders => show_faders(ui, core),
         PaneKind::Curves => show_curves_editor(ui, core, &mut views.curves),
         PaneKind::Effects => show_effects_editor(ui, core, &mut views.effects, dt),
