@@ -160,11 +160,51 @@ fn build_box_mesh(
     }
 }
 
+/// Extract Augment3d fixture positions and orientations from `Scene/Patch.json`.
+pub fn parse_working_a3d_patch(azip: &ZipArchive, show: &mut Lightshow) {
+    let Ok(json_bytes) = azip.read_entry("Scene/Patch.json") else {
+        return;
+    };
+    let Ok(payload) = serde_json::from_slice::<Value>(&json_bytes) else {
+        return;
+    };
+    let Some(items) = payload.get("items").and_then(Value::as_array) else {
+        return;
+    };
+    for entry in items {
+        let Some(obj) = entry.get("obj").and_then(Value::as_object) else {
+            continue;
+        };
+        let Some(ch) = obj
+            .get("console_data")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+        else {
+            continue;
+        };
+        if ch == 0 {
+            continue;
+        }
+        let Some(dev) = show.patch.get_mut(ch) else {
+            continue;
+        };
+        let Some(loc) = obj.get("local").or_else(|| obj.get("world")) else {
+            continue;
+        };
+        dev.position = json_vec3(loc.get("pos").or_else(|| loc.get("position")), dev.position);
+        if let Some(eulers) = loc.get("eulers") {
+            let rot = json_vec3(Some(eulers), [0.0; 3]);
+            dev.orientation = eos_euler_to_olc(rot[0], rot[1], rot[2]);
+        }
+    }
+}
+
 /// Extract Augment3d stage bounds and scenery meshes from `working.a3d` into `show`.
 pub fn parse_working_a3d(a3d_bytes: &[u8], show: &mut Lightshow, max_triangles: usize) {
     let Ok(azip) = ZipArchive::from_bytes(a3d_bytes) else {
         return;
     };
+    parse_working_a3d_patch(&azip, show);
     let mut tri_budget = 0usize;
     let mut stage_detected = false;
 
@@ -308,5 +348,56 @@ mod tests {
         assert!((show.stage.depth - 9.0).abs() < 1e-3);
         assert_eq!(show.scenery.len(), 2);
         assert_eq!(show.scenery[1].name, "Back Wall");
+    }
+
+    #[test]
+    fn parses_working_a3d_patch_positions_and_orientations() {
+        use olc_devices::builtin::dimmer_definition;
+        use olc_devices::{DmxAddress, LightingDevice};
+
+        let patch_json = serde_json::json!({
+            "items": [
+                {
+                    "obj": {
+                        "console_data": 1,
+                        "local": {
+                            "pos": { "x": 1.5, "y": 4.2, "z": -2.0 },
+                            "eulers": { "x": 0.0, "y": 0.0, "z": 90.0 }
+                        }
+                    }
+                },
+                {
+                    "obj": {
+                        "console_data": 99,
+                        "local": {
+                            "pos": { "x": 9.0, "y": 9.0, "z": 9.0 }
+                        }
+                    }
+                }
+            ]
+        })
+        .to_string();
+        let a3d = build_test_zip(&[("Scene/Patch.json", patch_json.as_bytes())]);
+        let mut show = Lightshow::default();
+        let def = dimmer_definition();
+        let dev = LightingDevice::from_definition(
+            1,
+            "Ch 1",
+            &def,
+            None,
+            Some(DmxAddress::new(1, 1).expect("addr")),
+        )
+        .expect("device");
+        show.patch.add_device(dev).expect("add device");
+
+        parse_working_a3d(&a3d, &mut show, 10_000);
+
+        let updated = show.patch.get(1).expect("ch 1");
+        assert!((updated.position[0] - 1.5).abs() < 1e-4);
+        assert!((updated.position[1] - 4.2).abs() < 1e-4);
+        assert!((updated.position[2] + 2.0).abs() < 1e-4);
+        assert!((updated.orientation[0] - 90.0).abs() < 1e-3);
+        assert!(updated.orientation[1].abs() < 1e-3);
+        assert!(updated.orientation[2].abs() < 1e-3);
     }
 }

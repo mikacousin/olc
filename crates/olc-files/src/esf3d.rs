@@ -9,8 +9,9 @@ use olc_devices::{
     LightingDevice,
 };
 use olc_show::{
-    Cue, Curve, CurveKind, EffectDefinition, EffectEnvelopeMode, Fader, FaderFlags, FaderType,
-    Group, Lightshow, Palette, PaletteCategory, Sequence, Step,
+    Cue, Curve, CurveKind, EffectDefinition, EffectEnvelopeMode, EffectLayer, EffectMode,
+    EffectStep, Fader, FaderFlags, FaderType, Group, Lightshow, Palette, PaletteCategory, Sequence,
+    Step, WaveformType,
 };
 
 use crate::eos_wire::{EosValue, decode_showdat};
@@ -284,6 +285,46 @@ fn extract_target_header(val: &EosValue) -> Option<(u32, String)> {
     Some((id, label))
 }
 
+fn apply_channel_pfields(
+    ch: u32,
+    pfields: &[EosValue],
+    param_table: &HashMap<u32, String>,
+    channels: &mut BTreeMap<u32, f32>,
+    device_values: &mut BTreeMap<u32, BTreeMap<String, f32>>,
+) {
+    let mut pidx = 0usize;
+    while pidx + 1 < pfields.len() {
+        if let Some(pid) = as_int(&pfields[pidx]).and_then(|v| u32::try_from(v).ok())
+            && let Some(raw) = match &pfields[pidx + 1] {
+                EosValue::F32(v) => Some(*v),
+                EosValue::F64(v) => Some(*v as f32),
+                EosValue::Obj { fields: vwrap, .. } => find_first_float(vwrap),
+                _ => None,
+            }
+        {
+            let norm = if raw > 100.0 {
+                (raw / 65535.0).clamp(0.0, 1.0)
+            } else if pid == 1 {
+                (raw / 100.0).clamp(0.0, 1.0)
+            } else {
+                (raw / 255.0).clamp(0.0, 1.0)
+            };
+            if pid == 1 {
+                channels.insert(ch, norm);
+            } else {
+                let attr = param_table
+                    .get(&pid)
+                    .cloned()
+                    .unwrap_or_else(|| format!("param_{pid}"));
+                device_values.entry(ch).or_default().insert(attr, norm);
+            }
+            pidx += 2;
+            continue;
+        }
+        pidx += 1;
+    }
+}
+
 fn extract_channel_params_from_obj(
     val: &EosValue,
     param_table: &HashMap<u32, String>,
@@ -295,41 +336,46 @@ fn extract_channel_params_from_obj(
     };
     let mut idx = 0usize;
     while idx < fields.len() {
+        // Real Eos cloned channel block: ch, 0, ch_obj, clone_count, [clone_ch_1, ...]
+        if let Some(ch) = as_int(&fields[idx]).and_then(|v| u32::try_from(v).ok())
+            && fields.get(idx + 1).and_then(as_int) == Some(0)
+            && let Some(obj_val) = fields.get(idx + 2)
+            && let Some((_, pfields)) = as_obj_fields(obj_val)
+        {
+            apply_channel_pfields(ch, pfields, param_table, channels, device_values);
+            if let Some(clone_cnt) = fields
+                .get(idx + 3)
+                .and_then(as_int)
+                .and_then(|v| usize::try_from(v).ok())
+            {
+                for offset in 0..clone_cnt {
+                    if let Some(clone_ch) = fields
+                        .get(idx + 4 + offset)
+                        .and_then(as_int)
+                        .and_then(|v| u32::try_from(v).ok())
+                    {
+                        apply_channel_pfields(
+                            clone_ch,
+                            pfields,
+                            param_table,
+                            channels,
+                            device_values,
+                        );
+                    }
+                }
+                idx = (idx + 4 + clone_cnt).min(fields.len());
+            } else {
+                idx += 3;
+            }
+            continue;
+        }
+
+        // Compact (ch, Obj) format
         if let Some(ch) = as_int(&fields[idx]).and_then(|v| u32::try_from(v).ok())
             && let Some(next) = fields.get(idx + 1)
             && let Some((_, pfields)) = as_obj_fields(next)
         {
-            let mut pidx = 0usize;
-            while pidx + 1 < pfields.len() {
-                if let Some(pid) = as_int(&pfields[pidx]).and_then(|v| u32::try_from(v).ok())
-                    && let Some(raw) = match &pfields[pidx + 1] {
-                        EosValue::F32(v) => Some(*v),
-                        EosValue::F64(v) => Some(*v as f32),
-                        EosValue::Obj { fields: vwrap, .. } => find_first_float(vwrap),
-                        _ => None,
-                    }
-                {
-                    let norm = if raw > 100.0 {
-                        (raw / 65535.0).clamp(0.0, 1.0)
-                    } else if pid == 1 {
-                        (raw / 100.0).clamp(0.0, 1.0)
-                    } else {
-                        (raw / 255.0).clamp(0.0, 1.0)
-                    };
-                    if pid == 1 {
-                        channels.insert(ch, norm);
-                    } else {
-                        let attr = param_table
-                            .get(&pid)
-                            .cloned()
-                            .unwrap_or_else(|| format!("param_{pid}"));
-                        device_values.entry(ch).or_default().insert(attr, norm);
-                    }
-                    pidx += 2;
-                    continue;
-                }
-                pidx += 1;
-            }
+            apply_channel_pfields(ch, pfields, param_table, channels, device_values);
             idx += 2;
             continue;
         }
@@ -352,6 +398,140 @@ fn find_first_float(fields: &[EosValue]) -> Option<f32> {
         }
     }
     None
+}
+
+fn extract_ms_time_pair(val: &EosValue) -> Option<(f32, f32)> {
+    let (_, tf) = as_obj_fields(val)?;
+    let time_ms = tf.first().and_then(as_f32)?;
+    let delay_ms = tf.get(2).and_then(as_f32).unwrap_or(0.0);
+    Some(((time_ms / 1000.0).max(0.0), (delay_ms / 1000.0).max(0.0)))
+}
+
+fn default_layer(parameter: &str, waveform: WaveformType, phase_offset_deg: f32) -> EffectLayer {
+    EffectLayer {
+        parameter: parameter.to_string(),
+        waveform,
+        mode: EffectMode::Relative,
+        size: 0.5,
+        phase_offset_deg,
+        freq_mult: 1.0,
+        duty_cycle: 0.5,
+        softness: 0.0,
+        low_value: None,
+        high_value: None,
+    }
+}
+
+fn decode_esf3d_effect(eid: u32, label: String, fields: &[EosValue]) -> EffectDefinition {
+    let resolved_label = if label.is_empty() {
+        format!("Effect {eid}")
+    } else {
+        label
+    };
+    let mut cycle_time = 2.0_f32;
+    if let Some((_, cfields)) = fields.get(23).and_then(as_obj_fields)
+        && let Some(ms) = cfields.get(8).and_then(as_f32)
+        && ms > 0.0
+    {
+        cycle_time = (ms / 1000.0).clamp(0.05, 3600.0);
+    } else if let Some((_, efields)) = fields.get(22).and_then(as_obj_fields)
+        && let Some(ms) = efields.get(8).and_then(as_f32)
+        && ms > 0.0
+    {
+        cycle_time = (ms / 1000.0).clamp(0.05, 3600.0);
+    }
+
+    let mut steps = Vec::new();
+    if let Some((_, sfields)) = fields.get(24).and_then(as_obj_fields)
+        && let Some(step_count) = sfields.get(2).and_then(as_int)
+        && (1..=64).contains(&step_count)
+    {
+        let mut si = 10usize;
+        while si + 1 < sfields.len() {
+            if let Some((_, st)) = as_obj_fields(&sfields[si + 1])
+                && st.len() >= 9
+            {
+                let raw_val = st.get(3).and_then(as_f32).unwrap_or(100.0);
+                let norm_val = if raw_val > 1.0 {
+                    (raw_val / 100.0).clamp(0.0, 1.0)
+                } else {
+                    raw_val.clamp(0.0, 1.0)
+                };
+                let in_time = st
+                    .get(6)
+                    .and_then(as_f32)
+                    .map_or(0.0, |ms| (ms / 1000.0).max(0.0));
+                let dwell_time = st
+                    .get(8)
+                    .and_then(as_f32)
+                    .map_or(0.5, |ms| (ms / 1000.0).max(0.05));
+                let mut channels = BTreeMap::new();
+                for ch_val in st.iter().skip(10) {
+                    if let Some(ch) = as_int(ch_val).and_then(|v| u32::try_from(v).ok())
+                        && (1..=32_768).contains(&ch)
+                    {
+                        channels.insert(ch, norm_val);
+                    }
+                }
+                steps.push(EffectStep {
+                    channels,
+                    in_time,
+                    dwell_time,
+                    out_time: 0.0,
+                    label: format!("Step {}", steps.len() + 1),
+                });
+            }
+            si += 2;
+        }
+    }
+
+    let mut layers = Vec::new();
+    if steps.is_empty() {
+        let lower = resolved_label.to_ascii_lowercase();
+        let mut pids = Vec::new();
+        if let Some((_, efields)) = fields.get(22).and_then(as_obj_fields) {
+            for val in efields {
+                if let Some(pid) = as_int(val).and_then(|v| u32::try_from(v).ok()) {
+                    pids.push(pid);
+                }
+            }
+        }
+        let is_focus = pids.iter().any(|&p| p == 2 || p == 3)
+            || lower.contains("circle")
+            || lower.contains("pan")
+            || lower.contains("tilt")
+            || lower.contains("focus");
+        let is_color = pids.iter().any(|&p| (9..=14).contains(&p))
+            || lower.contains("rainbow")
+            || lower.contains("color")
+            || lower.contains("rgb");
+        if is_focus {
+            layers.push(default_layer("pan", WaveformType::Sine, 0.0));
+            layers.push(default_layer("tilt", WaveformType::Cosine, 0.0));
+        } else if is_color {
+            layers.push(default_layer("red", WaveformType::Sine, 0.0));
+            layers.push(default_layer("green", WaveformType::Sine, 120.0));
+            layers.push(default_layer("blue", WaveformType::Sine, 240.0));
+        } else {
+            layers.push(default_layer("intensity", WaveformType::Sine, 0.0));
+        }
+    }
+
+    EffectDefinition {
+        number: eid,
+        label: resolved_label,
+        layers,
+        steps,
+        single_shot: false,
+        background_level: None,
+        cycle_time,
+        bpm: None,
+        direction: olc_show::DistributeDirection::Forward,
+        groups: 1,
+        blocks: 1,
+        wings: 1,
+        envelope_mode: EffectEnvelopeMode::FadeBySize,
+    }
 }
 
 fn parse_show_objects(
@@ -511,25 +691,7 @@ fn parse_show_objects(
             && as_obj_fields(&fields[22]).is_some()
         {
             let eid = (raw_id / 10_000).max(1);
-            show.effects.insert(EffectDefinition {
-                number: eid,
-                label: if label.is_empty() {
-                    format!("Effect {eid}")
-                } else {
-                    label
-                },
-                layers: Vec::new(),
-                steps: Vec::new(),
-                single_shot: false,
-                background_level: None,
-                cycle_time: 2.0,
-                bpm: None,
-                direction: olc_show::DistributeDirection::Forward,
-                groups: 1,
-                blocks: 1,
-                wings: 1,
-                envelope_mode: EffectEnvelopeMode::FadeBySize,
-            });
+            show.effects.insert(decode_esf3d_effect(eid, label, fields));
             continue;
         }
 
@@ -538,17 +700,35 @@ fn parse_show_objects(
             && let Some((raw_id, label)) = extract_target_header(&fields[0])
             && as_obj_fields(&fields[17]).is_some()
         {
+            let cuelist_id = fields
+                .get(1)
+                .and_then(as_int)
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|&v| v > 0)
+                .unwrap_or(1);
             let cue_num = f64::from(raw_id) / 10_000.0;
             let mut time_in = 5.0_f32;
-            if let Some((_, tfields)) = as_obj_fields(&fields[17])
-                && let Some(t_obj) = tfields.get(1)
-                && let Some((_, tf)) = as_obj_fields(t_obj)
-                && let Some(ms) = tf.first().and_then(as_f32)
-            {
-                time_in = (ms / 1000.0).max(0.0);
+            let mut delay_in = 0.0_f32;
+            let mut time_out = None;
+            let mut delay_out = None;
+            if let Some((_, tfields)) = as_obj_fields(&fields[17]) {
+                if let Some((t_up, d_up)) = tfields.get(1).and_then(extract_ms_time_pair) {
+                    time_in = t_up;
+                    delay_in = d_up;
+                } else if let Some((t_up, d_up)) = tfields.get(3).and_then(extract_ms_time_pair) {
+                    time_in = t_up;
+                    delay_in = d_up;
+                }
+                if let Some((t_dn, d_dn)) = tfields.get(4).and_then(extract_ms_time_pair) {
+                    time_out = Some(t_dn);
+                    delay_out = Some(d_dn);
+                } else if let Some((t_dn, d_dn)) = tfields.get(2).and_then(extract_ms_time_pair) {
+                    time_out = Some(t_dn);
+                    delay_out = Some(d_dn);
+                }
             }
             let mut cue = Cue::new(
-                1,
+                cuelist_id,
                 cue_num,
                 if label.is_empty() {
                     format!("Cue {cue_num}")
@@ -569,9 +749,12 @@ fn parse_show_objects(
             }
             let seq = show
                 .sequences
-                .entry(1)
-                .or_insert_with(|| Sequence::new(1, "CueList 1"));
-            seq.insert_step(Step::new(cue, time_in, time_in));
+                .entry(cuelist_id)
+                .or_insert_with(|| Sequence::new(cuelist_id, format!("CueList {cuelist_id}")));
+            let mut step = Step::new(cue, time_in, time_out.unwrap_or(time_in));
+            step.delay_in = delay_in;
+            step.delay_out = delay_out.unwrap_or(delay_in);
+            seq.insert_step(step);
             continue;
         }
 
@@ -734,5 +917,52 @@ mod tests {
         let parsed = parse_esf3d_bytes(&zip).expect("parse esf3d");
         assert_eq!(parsed.header_version, 42);
         assert_eq!(parsed.show.name, "Hamlet Eos");
+    }
+
+    #[test]
+    fn extracts_cloned_channel_blocks_and_timings_and_effects() {
+        let mut channels = BTreeMap::new();
+        let mut dev_vals = BTreeMap::new();
+        let param_table = HashMap::new();
+
+        let block = EosValue::Obj {
+            version: 1,
+            fields: vec![
+                EosValue::Uint(1),
+                EosValue::Uint(0),
+                EosValue::Obj {
+                    version: 1,
+                    fields: vec![EosValue::Uint(1), EosValue::F32(75.0)],
+                },
+                EosValue::Uint(2),
+                EosValue::Uint(2),
+                EosValue::Uint(3),
+            ],
+        };
+        extract_channel_params_from_obj(&block, &param_table, &mut channels, &mut dev_vals);
+        assert!((channels[&1] - 0.75).abs() < 1e-4);
+        assert!((channels[&2] - 0.75).abs() < 1e-4);
+        assert!((channels[&3] - 0.75).abs() < 1e-4);
+
+        let mut eff_fields = vec![EosValue::Obj {
+            version: 1,
+            fields: vec![EosValue::Uint(10_000), EosValue::Str("Circle".into())],
+        }];
+        eff_fields.extend(std::iter::repeat_n(EosValue::Null, 21));
+        eff_fields.push(EosValue::Obj {
+            version: 1,
+            fields: vec![EosValue::Uint(2)],
+        });
+        let mut curve_fields = vec![EosValue::Null; 9];
+        curve_fields[8] = EosValue::F32(4000.0);
+        eff_fields.push(EosValue::Obj {
+            version: 1,
+            fields: curve_fields,
+        });
+        let eff = decode_esf3d_effect(1, "Circle".to_string(), &eff_fields);
+        assert!((eff.cycle_time - 4.0).abs() < 1e-4);
+        assert_eq!(eff.layers.len(), 2);
+        assert_eq!(eff.layers[0].parameter, "pan");
+        assert_eq!(eff.layers[1].parameter, "tilt");
     }
 }
