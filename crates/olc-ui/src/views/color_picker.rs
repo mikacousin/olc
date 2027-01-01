@@ -1,8 +1,8 @@
-//! Vector HSV color wheel (smooth mesh), CIE 1931 spectral locus & gamut diagram,
-//! CCT Kelvin + Tint (Duv) strips, editable #Hex, dynamic physical emitter faders,
-//! Color Wheel slots, and full-catalog gel swatchbooks.
+//! Pro-console Color Picker: HS Wheel / CIE 1931 spectral locus switcher,
+//! unified CCT + Tint (Duv) gradient faders, colored 0-100% physical emitter faders,
+//! editable #Hex + ΔE fidelity badge, Color Wheel slots, and full-color gel swatch tiles.
 
-use eframe::egui::{self, Color32, CornerRadius, Mesh, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, Mesh, Rect, RichText, Sense, Stroke, Vec2};
 use olc_core::CoreApp;
 use olc_devices::{
     ChannelType, CieXyY, CieXyz, EmitterProfile, FixtureColorProfile, Hsv, Srgb, cct_to_srgb,
@@ -58,6 +58,15 @@ const QUICK_GEL_CODES: [&str; 18] = [
     "L181", "L195", "R02", "R26", "R54", "R80",
 ];
 
+/// Active 2D color space surface shown in the left picker column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ColorSpaceView {
+    #[default]
+    HsWheel,
+    Cie1931,
+    Both,
+}
+
 /// Multi-emitter color mixing strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MixingStrategy {
@@ -92,6 +101,7 @@ pub struct ColorPickerState {
     pub cct_kelvin: f32,
     pub tint_duv: f32,
     pub hex_buf: String,
+    pub space_view: ColorSpaceView,
     pub strategy: MixingStrategy,
     pub gel_manufacturer: String,
     pub gel_query: String,
@@ -113,6 +123,7 @@ impl Default for ColorPickerState {
             cct_kelvin: 3200.0,
             tint_duv: 0.0,
             hex_buf: format!("#{:02X}{:02X}{:02X}", u[0], u[1], u[2]),
+            space_view: ColorSpaceView::HsWheel,
             strategy: MixingStrategy::Spectral,
             gel_manufacturer: "All".into(),
             gel_query: String::new(),
@@ -188,6 +199,16 @@ pub fn point_in_gamut(pt: [f32; 2], poly: &[[f32; 2]]) -> bool {
     inside
 }
 
+/// Return high-contrast dark or light text color for a given sRGB background.
+pub fn contrast_text_color(rgb: [u8; 3]) -> Color32 {
+    let luma = 0.299 * f32::from(rgb[0]) + 0.587 * f32::from(rgb[1]) + 0.114 * f32::from(rgb[2]);
+    if luma > 145.0 {
+        Color32::from_rgb(18, 18, 22)
+    } else {
+        Color32::from_rgb(245, 245, 248)
+    }
+}
+
 fn emitter_attr_spec(ct: ChannelType) -> Option<(&'static str, &'static str)> {
     match ct {
         ChannelType::Red => Some(("red", "R")),
@@ -201,6 +222,22 @@ fn emitter_attr_spec(ct: ChannelType) -> Option<(&'static str, &'static str)> {
         ChannelType::Yellow => Some(("yellow", "Y")),
         ChannelType::ColorTemp => Some(("color_temp", "CTO")),
         _ => None,
+    }
+}
+
+fn emitter_bar_color(ct: ChannelType) -> Color32 {
+    match ct {
+        ChannelType::Red => Color32::from_rgb(225, 64, 64),
+        ChannelType::Green => Color32::from_rgb(68, 200, 92),
+        ChannelType::Blue => Color32::from_rgb(68, 130, 240),
+        ChannelType::White => Color32::from_rgb(235, 232, 224),
+        ChannelType::Amber => Color32::from_rgb(245, 165, 36),
+        ChannelType::Lime => Color32::from_rgb(165, 225, 55),
+        ChannelType::Cyan => Color32::from_rgb(48, 210, 230),
+        ChannelType::Magenta => Color32::from_rgb(225, 72, 195),
+        ChannelType::Yellow => Color32::from_rgb(240, 225, 56),
+        ChannelType::ColorTemp => Color32::from_rgb(255, 205, 140),
+        _ => DARK.accent,
     }
 }
 
@@ -391,14 +428,12 @@ fn sync_hex_from_hsv(state: &mut ColorPickerState) {
     state.hex_buf = format!("#{:02X}{:02X}{:02X}", u[0], u[1], u[2]);
 }
 
-/// Render the Color Picker view with smooth HS wheel, CIE 1931 locus, CCT + Tint,
-/// dynamic emitter faders, Color Wheel slots, and full gel swatchbooks.
+/// Render the Color Picker view in a pro-console 2-column full-height layout.
 pub fn show_color_picker(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut ColorPickerState) {
     let mut changed = false;
     let (profile, profile_label) = fixture_color_profile_for_selected(core);
     let emitters = selected_emitter_types(core);
     let wheel_slots = selected_color_wheel_slots(core);
-
     let fixture_srgbs: Vec<Srgb> = core
         .selection
         .as_slice()
@@ -411,456 +446,157 @@ pub fn show_color_picker(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Colo
         })
         .collect();
 
-    ui.horizontal_top(|ui| {
-        // Left: smooth mesh vector HSV wheel + multi-fixture points
-        ui.vertical(|ui| {
-            let wheel_size = 196.0;
-            let radius = wheel_size * 0.5 - 6.0;
-            let (rect, resp) =
-                ui.allocate_exact_size(Vec2::splat(wheel_size), Sense::click_and_drag());
-            let center = rect.center();
+    let rgb = state.hsv.to_srgb();
+    let u8_rgb = rgb.to_u8();
+    let xyy = rgb.to_xyz().to_xyy();
+    let poly = cie_gamut_polygon(&profile);
+    let in_gamut = point_in_gamut([xyy.x, xyy.y], &poly);
+    let delta_e = compute_color_match_delta_e([xyy.x, xyy.y], &profile);
+    let (match_lbl, match_col) = if !in_gamut {
+        ("Out of Gamut", Color32::from_rgb(235, 160, 48))
+    } else if delta_e < 1.5 {
+        ("Exact", DARK.success)
+    } else if delta_e < 4.0 {
+        ("Close", DARK.success)
+    } else {
+        ("Approx", Color32::from_rgb(235, 195, 64))
+    };
 
-            if (resp.clicked() || resp.dragged())
-                && let Some(pos) = resp.interact_pointer_pos()
-            {
-                let (h, s) = wheel_offset_to_hs(pos - center, radius);
-                state.hsv.h = h;
-                state.hsv.s = s;
-                state.last_gel_label = None;
-                changed = true;
+    // 1. Dedicated Console Top Header Bar
+    ui.horizontal_wrapped(|ui| {
+        let (swatch_rect, _) = ui.allocate_exact_size(Vec2::new(38.0, 24.0), Sense::hover());
+        ui.painter().rect(
+            swatch_rect,
+            CornerRadius::same(4),
+            Color32::from_rgb(u8_rgb[0], u8_rgb[1], u8_rgb[2]),
+            Stroke::new(1.0, DARK.border_hover),
+            egui::StrokeKind::Inside,
+        );
+
+        let hex_resp = ui.add(
+            egui::TextEdit::singleline(&mut state.hex_buf)
+                .desired_width(68.0)
+                .font(egui::TextStyle::Monospace),
+        );
+        if (hex_resp.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            && let Some(parsed) = parse_hex_srgb(&state.hex_buf)
+        {
+            state.hsv = Hsv::from_srgb(parsed);
+            state.last_gel_label = None;
+            changed = true;
+        }
+        if !hex_resp.has_focus() && !changed {
+            let expected = format!("#{:02X}{:02X}{:02X}", u8_rgb[0], u8_rgb[1], u8_rgb[2]);
+            if state.hex_buf != expected {
+                state.hex_buf = expected;
             }
+        }
 
-            draw_hs_wheel_mesh(ui.painter(), center, radius, state.hsv.v);
+        ui.label(RichText::new(match_lbl).small().strong().color(match_col))
+            .on_hover_text(format!("ΔE ≈ {delta_e:.1}"));
 
-            for &f_rgb in &fixture_srgbs {
-                let f_pt = center + hsv_to_wheel_offset(Hsv::from_srgb(f_rgb), radius);
-                ui.painter().circle(
-                    f_pt,
-                    3.0,
-                    Color32::from_rgb(64, 230, 250),
-                    Stroke::new(1.0, Color32::WHITE),
-                );
-            }
+        ui.separator();
+        ui.label(RichText::new("Mix:").small().color(DARK.text_secondary));
+        let prev_strat = state.strategy;
+        egui::ComboBox::from_id_salt("color_mix_strategy")
+            .selected_text(state.strategy.label())
+            .width(92.0)
+            .show_ui(ui, |ui| {
+                for st in [
+                    MixingStrategy::Spectral,
+                    MixingStrategy::MaxPunch,
+                    MixingStrategy::RgbOnly,
+                ] {
+                    ui.selectable_value(&mut state.strategy, st, st.label());
+                }
+            });
+        if state.strategy != prev_strat {
+            changed = true;
+        }
 
-            let reticle = center + hsv_to_wheel_offset(state.hsv, radius);
-            ui.painter()
-                .circle_stroke(reticle, 6.0, Stroke::new(2.0, Color32::WHITE));
-            ui.painter()
-                .circle_stroke(reticle, 4.0, Stroke::new(1.0, Color32::BLACK));
-        });
+        if ui.small_button("Home Color").clicked() {
+            state.hsv = Hsv {
+                h: 0.0,
+                s: 0.0,
+                v: 1.0,
+            };
+            state.cct_kelvin = 5600.0;
+            state.tint_duv = 0.0;
+            state.last_gel_label = None;
+            changed = true;
+        }
+        if ui.small_button("+ Palette").clicked() {
+            let cp_id = record_color_palette_from_picker(
+                core,
+                state.hsv.to_srgb(),
+                state.last_gel_label.as_deref(),
+            );
+            state.status_msg = Some(format!("Saved CP {cp_id}"));
+        }
+        if let Some(msg) = &state.status_msg {
+            ui.label(RichText::new(msg).small().color(DARK.accent));
+        }
 
-        ui.add_space(10.0);
-
-        // Middle: Swatch, editable #Hex, Value, CCT, Tint, dynamic emitter faders, presets, wheel slots
-        ui.vertical(|ui| {
-            ui.set_min_width(270.0);
-            let rgb = state.hsv.to_srgb();
-            let u8_rgb = rgb.to_u8();
-            let xyy = rgb.to_xyz().to_xyy();
-            let poly = cie_gamut_polygon(&profile);
-            let in_gamut = point_in_gamut([xyy.x, xyy.y], &poly);
-            let delta_e = compute_color_match_delta_e([xyy.x, xyy.y], &profile);
-            let (match_lbl, match_col) = if !in_gamut {
-                ("Out of Gamut", Color32::from_rgb(235, 160, 48))
-            } else if delta_e < 1.5 {
-                ("Exact", DARK.success)
-            } else if delta_e < 4.0 {
-                ("Close", DARK.success)
+        ui.separator();
+        let sel_count = core.selection.len();
+        ui.label(
+            RichText::new(if sel_count == 0 {
+                "No selection".to_string()
             } else {
-                ("Approx", Color32::from_rgb(235, 195, 64))
-            };
+                format!("{sel_count} sel")
+            })
+            .small()
+            .color(if sel_count == 0 {
+                DARK.text_muted
+            } else {
+                DARK.accent
+            }),
+        );
+    });
 
-            ui.horizontal(|ui| {
-                let (swatch_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(54.0, 40.0), Sense::hover());
-                ui.painter().rect(
-                    swatch_rect,
-                    CornerRadius::same(5),
-                    Color32::from_rgb(u8_rgb[0], u8_rgb[1], u8_rgb[2]),
-                    Stroke::new(1.0, DARK.border_hover),
-                    egui::StrokeKind::Inside,
-                );
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        let hex_resp = ui.add(
-                            egui::TextEdit::singleline(&mut state.hex_buf)
-                                .desired_width(68.0)
-                                .font(egui::TextStyle::Monospace),
+    ui.separator();
+
+    // 2. Main 2-Column Full-Height Layout: Left = Picker & Faders, Right = Swatchbooks
+    let avail = ui.available_size();
+    let left_w = (avail.x * 0.45).clamp(310.0, 500.0);
+    let pane_h = avail.y.max(260.0);
+
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            Vec2::new(left_w, pane_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("color_left_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        changed |= show_left_picker_column(
+                            ui,
+                            core,
+                            state,
+                            &profile,
+                            &profile_label,
+                            &emitters,
+                            &fixture_srgbs,
+                            left_w,
                         );
-                        if (hex_resp.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                            && let Some(parsed) = parse_hex_srgb(&state.hex_buf)
-                        {
-                            state.hsv = Hsv::from_srgb(parsed);
-                            state.last_gel_label = None;
-                            changed = true;
-                        }
-                        if !hex_resp.has_focus() && !changed {
-                            let expected =
-                                format!("#{:02X}{:02X}{:02X}", u8_rgb[0], u8_rgb[1], u8_rgb[2]);
-                            if state.hex_buf != expected {
-                                state.hex_buf = expected;
-                            }
-                        }
-                        ui.label(RichText::new(match_lbl).small().strong().color(match_col))
-                            .on_hover_text(format!("ΔE ≈ {delta_e:.1}"));
                     });
-                    ui.label(
-                        RichText::new(format!(
-                            "RGB({},{},{})  HSV({:.0}°,{:.0}%,{:.0}%)  xy({:.3},{:.3})",
-                            u8_rgb[0],
-                            u8_rgb[1],
-                            u8_rgb[2],
-                            state.hsv.h,
-                            state.hsv.s * 100.0,
-                            state.hsv.v * 100.0,
-                            xyy.x,
-                            xyy.y
-                        ))
-                        .monospace()
-                        .small()
-                        .color(DARK.text_secondary),
-                    );
-                });
-            });
+            },
+        );
 
-            ui.add_space(4.0);
-            if ui
-                .add(egui::Slider::new(&mut state.hsv.v, 0.0..=1.0).text("Value"))
-                .changed()
-            {
-                changed = true;
-            }
+        ui.separator();
 
-            // CCT Kelvin gradient strip + slider
-            let (cct_rect, cct_resp) =
-                ui.allocate_exact_size(Vec2::new(240.0, 14.0), Sense::click_and_drag());
-            let steps = 24usize;
-            for i in 0..steps {
-                let t0 = i as f32 / steps as f32;
-                let t1 = (i + 1) as f32 / steps as f32;
-                let k = 2000.0 + t0 * 8000.0;
-                let c = cct_to_srgb(k).to_u8();
-                let seg = egui::Rect::from_min_max(
-                    egui::pos2(cct_rect.left() + t0 * cct_rect.width(), cct_rect.top()),
-                    egui::pos2(cct_rect.left() + t1 * cct_rect.width(), cct_rect.bottom()),
-                );
-                ui.painter()
-                    .rect_filled(seg, 0.0, Color32::from_rgb(c[0], c[1], c[2]));
-            }
-            ui.painter().rect_stroke(
-                cct_rect,
-                CornerRadius::same(2),
-                Stroke::new(1.0, DARK.border_control),
-                egui::StrokeKind::Inside,
-            );
-            if (cct_resp.clicked() || cct_resp.dragged())
-                && let Some(pos) = cct_resp.interact_pointer_pos()
-            {
-                let frac = ((pos.x - cct_rect.left()) / cct_rect.width()).clamp(0.0, 1.0);
-                state.cct_kelvin = 2000.0 + frac * 8000.0;
-                state.hsv = Hsv::from_srgb(cct_duv_to_srgb(state.cct_kelvin, state.tint_duv));
-                changed = true;
-            }
-            if ui
-                .add(
-                    egui::Slider::new(&mut state.cct_kelvin, 2000.0..=10_000.0)
-                        .text("CCT")
-                        .suffix(" K")
-                        .fixed_decimals(0),
-                )
-                .changed()
-            {
-                state.hsv = Hsv::from_srgb(cct_duv_to_srgb(state.cct_kelvin, state.tint_duv));
-                changed = true;
-            }
-
-            // Tint (Δuv) green <-> magenta strip + slider
-            let (tint_rect, tint_resp) =
-                ui.allocate_exact_size(Vec2::new(240.0, 12.0), Sense::click_and_drag());
-            for i in 0..steps {
-                let t0 = i as f32 / steps as f32;
-                let t1 = (i + 1) as f32 / steps as f32;
-                let duv = -0.05 + t0 * 0.10;
-                let c = cct_duv_to_srgb(state.cct_kelvin, duv).to_u8();
-                let seg = egui::Rect::from_min_max(
-                    egui::pos2(tint_rect.left() + t0 * tint_rect.width(), tint_rect.top()),
-                    egui::pos2(
-                        tint_rect.left() + t1 * tint_rect.width(),
-                        tint_rect.bottom(),
-                    ),
-                );
-                ui.painter()
-                    .rect_filled(seg, 0.0, Color32::from_rgb(c[0], c[1], c[2]));
-            }
-            ui.painter().rect_stroke(
-                tint_rect,
-                CornerRadius::same(2),
-                Stroke::new(1.0, DARK.border_control),
-                egui::StrokeKind::Inside,
-            );
-            if (tint_resp.clicked() || tint_resp.dragged())
-                && let Some(pos) = tint_resp.interact_pointer_pos()
-            {
-                let frac = ((pos.x - tint_rect.left()) / tint_rect.width()).clamp(0.0, 1.0);
-                state.tint_duv = -0.05 + frac * 0.10;
-                state.hsv = Hsv::from_srgb(cct_duv_to_srgb(state.cct_kelvin, state.tint_duv));
-                changed = true;
-            }
-            if ui
-                .add(
-                    egui::Slider::new(&mut state.tint_duv, -0.05..=0.05)
-                        .text("Tint Δuv")
-                        .fixed_decimals(3),
-                )
-                .changed()
-            {
-                state.hsv = Hsv::from_srgb(cct_duv_to_srgb(state.cct_kelvin, state.tint_duv));
-                changed = true;
-            }
-
-            // Dynamic physical emitter faders matching selected fixture(s)
-            ui.add_space(4.0);
-            let mut rgb_edit = rgb;
-            let mut rgb_slider_changed = false;
-            let primary = core.selection.as_slice().first().copied();
-            for ct in emitters {
-                let Some((attr_key, short_lbl)) = emitter_attr_spec(ct) else {
-                    continue;
-                };
-                let fallback = match ct {
-                    ChannelType::Red => rgb_edit.r,
-                    ChannelType::Green => rgb_edit.g,
-                    ChannelType::Blue => rgb_edit.b,
-                    ChannelType::Cyan => 1.0 - rgb_edit.r,
-                    ChannelType::Magenta => 1.0 - rgb_edit.g,
-                    ChannelType::Yellow => 1.0 - rgb_edit.b,
-                    _ => 0.0,
-                };
-                let mut val = primary
-                    .and_then(|ch| core.live.attr(ch, attr_key))
-                    .unwrap_or(fallback);
-                if ui
-                    .add(egui::Slider::new(&mut val, 0.0..=1.0).text(short_lbl))
-                    .changed()
-                {
-                    for &ch in core.selection.as_slice() {
-                        core.live.set_attr(ch, attr_key, val);
-                    }
-                    match ct {
-                        ChannelType::Red => {
-                            rgb_edit.r = val;
-                            rgb_slider_changed = true;
-                        }
-                        ChannelType::Green => {
-                            rgb_edit.g = val;
-                            rgb_slider_changed = true;
-                        }
-                        ChannelType::Blue => {
-                            rgb_edit.b = val;
-                            rgb_slider_changed = true;
-                        }
-                        ChannelType::Cyan => {
-                            rgb_edit.r = 1.0 - val;
-                            rgb_slider_changed = true;
-                        }
-                        ChannelType::Magenta => {
-                            rgb_edit.g = 1.0 - val;
-                            rgb_slider_changed = true;
-                        }
-                        ChannelType::Yellow => {
-                            rgb_edit.b = 1.0 - val;
-                            rgb_slider_changed = true;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            if rgb_slider_changed {
-                state.hsv = Hsv::from_srgb(rgb_edit);
-                sync_hex_from_hsv(state);
-            }
-
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                const PRESETS: [(&str, [u8; 3]); 8] = [
-                    ("3200K", [255, 187, 120]),
-                    ("5600K", [255, 243, 239]),
-                    ("Red", [255, 0, 0]),
-                    ("Green", [0, 255, 0]),
-                    ("Blue", [0, 0, 255]),
-                    ("Congo", [48, 0, 210]),
-                    ("Amber", [255, 150, 0]),
-                    ("Cyan", [0, 220, 255]),
-                ];
-                for (name, [r, g, b]) in PRESETS {
-                    let btn = egui::Button::new(RichText::new(name).small()).fill(DARK.bg_control);
-                    if ui.add(btn).clicked() {
-                        state.hsv = Hsv::from_srgb(Srgb::from_u8(r, g, b));
-                        changed = true;
-                    }
-                }
-            });
-
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Mix:").small().color(DARK.text_secondary));
-                let prev_strat = state.strategy;
-                egui::ComboBox::from_id_salt("color_mix_strategy")
-                    .selected_text(state.strategy.label())
-                    .width(96.0)
-                    .show_ui(ui, |ui| {
-                        for st in [
-                            MixingStrategy::Spectral,
-                            MixingStrategy::MaxPunch,
-                            MixingStrategy::RgbOnly,
-                        ] {
-                            ui.selectable_value(&mut state.strategy, st, st.label());
-                        }
-                    });
-                if state.strategy != prev_strat {
-                    changed = true;
-                }
-                if ui.small_button("Home Color").clicked() {
-                    state.hsv = Hsv {
-                        h: 0.0,
-                        s: 0.0,
-                        v: 1.0,
-                    };
-                    state.cct_kelvin = 5600.0;
-                    state.tint_duv = 0.0;
-                    state.last_gel_label = None;
-                    changed = true;
-                }
-                if ui.small_button("+ Palette").clicked() {
-                    let cp_id = record_color_palette_from_picker(
-                        core,
-                        state.hsv.to_srgb(),
-                        state.last_gel_label.as_deref(),
-                    );
-                    state.status_msg = Some(format!("Saved CP {cp_id}"));
-                }
-                if let Some(msg) = &state.status_msg {
-                    ui.label(RichText::new(msg).small().color(DARK.accent));
-                }
-            });
-
-            if !wheel_slots.is_empty() {
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Wheel:").small().color(DARK.text_secondary));
-                    for (slot_name, mid_val) in wheel_slots {
-                        if ui.small_button(&slot_name).clicked() {
-                            for &ch in core.selection.as_slice() {
-                                core.live.set_attr(ch, "color_wheel", mid_val);
-                            }
-                        }
-                    }
-                });
-            }
-
-            let sel_count = core.selection.len();
-            ui.label(
-                RichText::new(if sel_count == 0 {
-                    "Select channels to apply color attributes live.".to_string()
-                } else {
-                    format!("Applying live color to {sel_count} selected channel(s).")
-                })
-                .small()
-                .color(DARK.text_muted),
-            );
-        });
-
-        ui.add_space(10.0);
-
-        // Right: interactive CIE 1931 (x, y) Spectral Locus & Gamut Diagram
         ui.vertical(|ui| {
-            ui.label(
-                RichText::new(format!("CIE 1931 Gamut — {profile_label}"))
-                    .small()
-                    .strong(),
+            ui.set_min_height(pane_h);
+            show_right_swatchbook_column(
+                ui,
+                core,
+                state,
+                &profile,
+                &poly,
+                &wheel_slots,
+                &mut changed,
             );
-            let cie_size = 186.0;
-            let (cie_rect, cie_resp) =
-                ui.allocate_exact_size(Vec2::splat(cie_size), Sense::click_and_drag());
-            let painter = ui.painter();
-            painter.rect(
-                cie_rect,
-                CornerRadius::same(4),
-                DARK.bg_input,
-                Stroke::new(1.0, DARK.border_control),
-                egui::StrokeKind::Inside,
-            );
-
-            let to_screen = |xy: [f32; 2]| -> egui::Pos2 {
-                egui::pos2(
-                    cie_rect.left() + (xy[0] / 0.85).clamp(0.0, 1.0) * cie_rect.width(),
-                    cie_rect.bottom() - (xy[1] / 0.85).clamp(0.0, 1.0) * cie_rect.height(),
-                )
-            };
-
-            // Colored CIE 1931 spectral locus horseshoe mesh
-            draw_cie_locus_mesh(painter, &to_screen);
-
-            // Planckian blackbody curve (2000 K .. 10000 K)
-            let mut planck_pts = Vec::with_capacity(17);
-            for i in 0..=16 {
-                let k = 2000.0 + (i as f32 / 16.0) * 8000.0;
-                let k_xy = cct_to_srgb(k).to_xyz().to_xyy();
-                planck_pts.push(to_screen([k_xy.x, k_xy.y]));
-            }
-            painter.add(egui::Shape::line(
-                planck_pts,
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(245, 220, 175, 160)),
-            ));
-
-            // Fixture gamut polygon
-            let poly = cie_gamut_polygon(&profile);
-            if poly.len() >= 3 {
-                let pts: Vec<egui::Pos2> = poly.iter().map(|&p| to_screen(p)).collect();
-                painter.add(egui::Shape::convex_polygon(
-                    pts,
-                    Color32::from_rgba_unmultiplied(65, 130, 210, 40),
-                    Stroke::new(1.4, DARK.accent),
-                ));
-            }
-
-            // D65 white crosshair
-            let d65 = to_screen([0.3127, 0.3290]);
-            painter.circle_stroke(d65, 3.5, Stroke::new(1.0, DARK.text_muted));
-
-            if (cie_resp.clicked() || cie_resp.dragged())
-                && let Some(pos) = cie_resp.interact_pointer_pos()
-            {
-                let tx = ((pos.x - cie_rect.left()) / cie_rect.width() * 0.85).clamp(0.05, 0.80);
-                let ty = ((cie_rect.bottom() - pos.y) / cie_rect.height() * 0.85).clamp(0.05, 0.80);
-                let srgb = Srgb::from_xyz(
-                    CieXyY {
-                        x: tx,
-                        y: ty,
-                        big_y: 1.0,
-                    }
-                    .to_xyz(),
-                );
-                state.hsv = Hsv::from_srgb(srgb);
-                state.last_gel_label = None;
-                changed = true;
-            }
-
-            // Multi-fixture live chromaticity points
-            for &f_rgb in &fixture_srgbs {
-                let f_xy = f_rgb.to_xyz().to_xyy();
-                painter.circle(
-                    to_screen([f_xy.x, f_xy.y]),
-                    3.0,
-                    Color32::from_rgb(64, 230, 250),
-                    Stroke::new(1.0, Color32::WHITE),
-                );
-            }
-
-            let cur_xy = state.hsv.to_srgb().to_xyz().to_xyy();
-            let cur_pt = to_screen([cur_xy.x, cur_xy.y]);
-            painter.circle_filled(cur_pt, 4.5, Color32::WHITE);
-            painter.circle_stroke(cur_pt, 5.5, Stroke::new(1.5, Color32::BLACK));
         });
     });
 
@@ -868,8 +604,264 @@ pub fn show_color_picker(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Colo
         sync_hex_from_hsv(state);
         apply_color_to_selection(core, state.hsv.to_srgb(), &profile, state.strategy);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_left_picker_column(
+    ui: &mut egui::Ui,
+    core: &mut CoreApp,
+    state: &mut ColorPickerState,
+    profile: &FixtureColorProfile,
+    profile_label: &str,
+    emitters: &[ChannelType],
+    fixture_srgbs: &[Srgb],
+    left_w: f32,
+) -> bool {
+    let mut changed = false;
+
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut state.space_view, ColorSpaceView::HsWheel, "HS Wheel");
+        ui.selectable_value(&mut state.space_view, ColorSpaceView::Cie1931, "CIE 1931");
+        ui.selectable_value(&mut state.space_view, ColorSpaceView::Both, "Both");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(profile_label).small().color(DARK.text_muted));
+        });
+    });
+    ui.add_space(4.0);
+
+    match state.space_view {
+        ColorSpaceView::HsWheel => {
+            let sz = (left_w - 32.0).clamp(190.0, 250.0);
+            ui.horizontal(|ui| {
+                let pad = ((left_w - sz) * 0.5 - 8.0).max(0.0);
+                if pad > 0.0 {
+                    ui.add_space(pad);
+                }
+                if draw_interactive_hs_wheel(ui, state, fixture_srgbs, sz) {
+                    changed = true;
+                }
+            });
+        }
+        ColorSpaceView::Cie1931 => {
+            let sz = (left_w - 32.0).clamp(190.0, 250.0);
+            ui.horizontal(|ui| {
+                let pad = ((left_w - sz) * 0.5 - 8.0).max(0.0);
+                if pad > 0.0 {
+                    ui.add_space(pad);
+                }
+                if draw_interactive_cie_diagram(ui, state, profile, fixture_srgbs, sz) {
+                    changed = true;
+                }
+            });
+        }
+        ColorSpaceView::Both => {
+            let sz = ((left_w - 28.0) * 0.5).clamp(130.0, 200.0);
+            ui.horizontal(|ui| {
+                if draw_interactive_hs_wheel(ui, state, fixture_srgbs, sz) {
+                    changed = true;
+                }
+                ui.add_space(6.0);
+                if draw_interactive_cie_diagram(ui, state, profile, fixture_srgbs, sz) {
+                    changed = true;
+                }
+            });
+        }
+    }
+
+    let rgb = state.hsv.to_srgb();
+    let u8_rgb = rgb.to_u8();
+    let xyy = rgb.to_xyz().to_xyy();
+    ui.label(
+        RichText::new(format!(
+            "RGB({},{},{}) · HSV({:.0}°,{:.0}%,{:.0}%) · xy({:.3},{:.3})",
+            u8_rgb[0],
+            u8_rgb[1],
+            u8_rgb[2],
+            state.hsv.h,
+            state.hsv.s * 100.0,
+            state.hsv.v * 100.0,
+            xyy.x,
+            xyy.y
+        ))
+        .monospace()
+        .small()
+        .color(DARK.text_secondary),
+    );
+    ui.add_space(4.0);
+
+    // Unified single-row console faders: CCT, Tint, Value
+    let mut cct_norm = ((state.cct_kelvin - 2000.0) / 8000.0).clamp(0.0, 1.0);
+    if draw_gradient_fader(
+        ui,
+        "CCT",
+        &mut cct_norm,
+        &format!("{:.0} K", state.cct_kelvin),
+        |t| {
+            let c = cct_to_srgb(2000.0 + t * 8000.0).to_u8();
+            Color32::from_rgb(c[0], c[1], c[2])
+        },
+        false,
+    ) {
+        state.cct_kelvin = 2000.0 + cct_norm * 8000.0;
+        state.hsv = Hsv::from_srgb(cct_duv_to_srgb(state.cct_kelvin, state.tint_duv));
+        state.last_gel_label = None;
+        changed = true;
+    }
+
+    let mut tint_norm = ((state.tint_duv + 0.05) / 0.10).clamp(0.0, 1.0);
+    let cur_k = state.cct_kelvin;
+    if draw_gradient_fader(
+        ui,
+        "Tint",
+        &mut tint_norm,
+        &format!("{:+.3}", state.tint_duv),
+        |t| {
+            let c = cct_duv_to_srgb(cur_k, -0.05 + t * 0.10).to_u8();
+            Color32::from_rgb(c[0], c[1], c[2])
+        },
+        true,
+    ) {
+        state.tint_duv = -0.05 + tint_norm * 0.10;
+        state.hsv = Hsv::from_srgb(cct_duv_to_srgb(state.cct_kelvin, state.tint_duv));
+        state.last_gel_label = None;
+        changed = true;
+    }
+
+    let val_label = format!("{:.0}%", state.hsv.v * 100.0);
+    if draw_bar_fader(
+        ui,
+        "Value",
+        &mut state.hsv.v,
+        &val_label,
+        Color32::from_rgb(220, 224, 232),
+    ) {
+        state.last_gel_label = None;
+        changed = true;
+    }
 
     ui.separator();
+    ui.label(
+        RichText::new("Emitters")
+            .small()
+            .strong()
+            .color(DARK.text_secondary),
+    );
+
+    let mut rgb_edit = rgb;
+    let mut rgb_slider_changed = false;
+    let primary = core.selection.as_slice().first().copied();
+    for &ct in emitters {
+        let Some((attr_key, short_lbl)) = emitter_attr_spec(ct) else {
+            continue;
+        };
+        let fallback = match ct {
+            ChannelType::Red => rgb_edit.r,
+            ChannelType::Green => rgb_edit.g,
+            ChannelType::Blue => rgb_edit.b,
+            ChannelType::Cyan => 1.0 - rgb_edit.r,
+            ChannelType::Magenta => 1.0 - rgb_edit.g,
+            ChannelType::Yellow => 1.0 - rgb_edit.b,
+            _ => 0.0,
+        };
+        let mut val = primary
+            .and_then(|ch| core.live.attr(ch, attr_key))
+            .unwrap_or(fallback);
+        let em_label = format!("{:.0}%", val * 100.0);
+        if draw_bar_fader(ui, short_lbl, &mut val, &em_label, emitter_bar_color(ct)) {
+            for &ch in core.selection.as_slice() {
+                core.live.set_attr(ch, attr_key, val);
+            }
+            match ct {
+                ChannelType::Red => {
+                    rgb_edit.r = val;
+                    rgb_slider_changed = true;
+                }
+                ChannelType::Green => {
+                    rgb_edit.g = val;
+                    rgb_slider_changed = true;
+                }
+                ChannelType::Blue => {
+                    rgb_edit.b = val;
+                    rgb_slider_changed = true;
+                }
+                ChannelType::Cyan => {
+                    rgb_edit.r = 1.0 - val;
+                    rgb_slider_changed = true;
+                }
+                ChannelType::Magenta => {
+                    rgb_edit.g = 1.0 - val;
+                    rgb_slider_changed = true;
+                }
+                ChannelType::Yellow => {
+                    rgb_edit.b = 1.0 - val;
+                    rgb_slider_changed = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if rgb_slider_changed {
+        state.hsv = Hsv::from_srgb(rgb_edit);
+        state.last_gel_label = None;
+        sync_hex_from_hsv(state);
+    }
+
+    changed
+}
+
+fn show_right_swatchbook_column(
+    ui: &mut egui::Ui,
+    core: &mut CoreApp,
+    state: &mut ColorPickerState,
+    profile: &FixtureColorProfile,
+    poly: &[[f32; 2]],
+    wheel_slots: &[(String, f32)],
+    changed: &mut bool,
+) {
+    if !wheel_slots.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("Color Wheel:")
+                    .small()
+                    .strong()
+                    .color(DARK.text_secondary),
+            );
+            for (slot_name, mid_val) in wheel_slots {
+                if ui.small_button(slot_name).clicked() {
+                    for &ch in core.selection.as_slice() {
+                        core.live.set_attr(ch, "color_wheel", *mid_val);
+                    }
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+
+    ui.horizontal_wrapped(|ui| {
+        const PRESETS: [(&str, [u8; 3]); 8] = [
+            ("3200K", [255, 187, 120]),
+            ("5600K", [255, 243, 239]),
+            ("Red", [255, 0, 0]),
+            ("Green", [0, 255, 0]),
+            ("Blue", [0, 0, 255]),
+            ("Congo", [48, 0, 210]),
+            ("Amber", [255, 150, 0]),
+            ("Cyan", [0, 220, 255]),
+        ];
+        for (name, [r, g, b]) in PRESETS {
+            let text_col = contrast_text_color([r, g, b]);
+            let btn = egui::Button::new(RichText::new(name).small().color(text_col))
+                .fill(Color32::from_rgb(r, g, b));
+            if ui.add(btn).clicked() {
+                state.hsv = Hsv::from_srgb(Srgb::from_u8(r, g, b));
+                state.last_gel_label = Some(name.into());
+                *changed = true;
+            }
+        }
+    });
+
+    ui.separator();
+
     let mut gels = if state.gel_manufacturer == "Quick" {
         let mut quick: Vec<_> = filter_gels(&state.gel_query, "All")
             .into_iter()
@@ -896,13 +888,10 @@ pub fn show_color_picker(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Colo
             ha.total_cmp(&hb)
         });
     }
+
     ui.horizontal_wrapped(|ui| {
-        ui.strong(format!(
-            "Gel Swatchbooks (Lee / Rosco / GAM / Apollo) — {} gels",
-            gels.len()
-        ));
-    });
-    ui.horizontal_wrapped(|ui| {
+        ui.strong(format!("Gel Swatchbooks — {} gels", gels.len()));
+        ui.separator();
         for mfg in ["Quick", "All"]
             .into_iter()
             .chain(GEL_MANUFACTURERS.iter().copied())
@@ -922,12 +911,11 @@ pub fn show_color_picker(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Colo
         ui.selectable_value(&mut state.gel_sort, GelSortMode::ByHue, "By Hue");
         ui.add(
             egui::TextEdit::singleline(&mut state.gel_query)
-                .hint_text("Filter code or name (e.g. L201, R02, Congo)")
-                .desired_width(180.0),
+                .hint_text("L201, R02, Congo...")
+                .desired_width(140.0),
         );
     });
 
-    let poly_for_gels = cie_gamut_polygon(&profile);
     let mut gel_picked: Option<(Srgb, String)> = None;
     egui::ScrollArea::vertical()
         .id_salt("gel_swatch_scroll")
@@ -937,8 +925,9 @@ pub fn show_color_picker(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Colo
                 for gel in gels {
                     let srgb_g = Srgb::from_u8(gel.rgb[0], gel.rgb[1], gel.rgb[2]);
                     let chip_color = Color32::from_rgb(gel.rgb[0], gel.rgb[1], gel.rgb[2]);
+                    let txt_col = contrast_text_color(gel.rgb);
                     let (rect, resp) =
-                        ui.allocate_exact_size(Vec2::new(112.0, 26.0), Sense::click());
+                        ui.allocate_exact_size(Vec2::new(92.0, 38.0), Sense::click());
                     if resp.clicked() {
                         gel_picked = Some((srgb_g, format!("{} {}", gel.code, gel.name)));
                     }
@@ -946,39 +935,46 @@ pub fn show_color_picker(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Colo
                     painter.rect(
                         rect,
                         CornerRadius::same(4),
-                        DARK.bg_card,
+                        chip_color,
                         Stroke::new(
-                            1.0,
+                            if resp.hovered() { 2.0 } else { 1.0 },
                             if resp.hovered() {
-                                DARK.accent
+                                Color32::WHITE
                             } else {
                                 DARK.border_subtle
                             },
                         ),
                         egui::StrokeKind::Inside,
                     );
-                    let swatch = egui::Rect::from_min_size(
-                        egui::pos2(rect.left() + 4.0, rect.top() + 4.0),
-                        Vec2::new(14.0, 18.0),
-                    );
-                    painter.rect_filled(swatch, 2.0, chip_color);
+
                     painter.text(
-                        egui::pos2(rect.left() + 23.0, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        format!("{} {}", gel.code, gel.name),
-                        egui::FontId::proportional(10.5),
-                        DARK.text_primary,
+                        egui::pos2(rect.left() + 6.0, rect.top() + 5.0),
+                        egui::Align2::LEFT_TOP,
+                        &gel.code,
+                        egui::FontId::monospace(10.5),
+                        txt_col,
                     );
+
+                    let short_name: String = gel.name.chars().take(13).collect();
+                    painter.text(
+                        egui::pos2(rect.left() + 6.0, rect.bottom() - 5.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        short_name,
+                        egui::FontId::proportional(9.5),
+                        txt_col,
+                    );
+
                     let g_xy = srgb_g.to_xyz().to_xyy();
-                    let g_ok = point_in_gamut([g_xy.x, g_xy.y], &poly_for_gels);
-                    painter.circle_filled(
-                        egui::pos2(rect.right() - 5.0, rect.top() + 5.0),
-                        2.5,
+                    let g_ok = point_in_gamut([g_xy.x, g_xy.y], poly);
+                    painter.circle(
+                        egui::pos2(rect.right() - 6.0, rect.top() + 6.0),
+                        2.8,
                         if g_ok {
                             DARK.success
                         } else {
                             Color32::from_rgb(235, 160, 48)
                         },
+                        Stroke::new(0.8, Color32::from_rgba_unmultiplied(0, 0, 0, 160)),
                     );
                     resp.on_hover_text(format!(
                         "{} — {} ({})",
@@ -992,8 +988,241 @@ pub fn show_color_picker(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Colo
         state.hsv = Hsv::from_srgb(gel_rgb);
         state.last_gel_label = Some(gel_label);
         sync_hex_from_hsv(state);
-        apply_color_to_selection(core, gel_rgb, &profile, state.strategy);
+        apply_color_to_selection(core, gel_rgb, profile, state.strategy);
     }
+}
+
+fn draw_interactive_hs_wheel(
+    ui: &mut egui::Ui,
+    state: &mut ColorPickerState,
+    fixture_srgbs: &[Srgb],
+    size: f32,
+) -> bool {
+    let mut changed = false;
+    let radius = size * 0.5 - 6.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
+    let center = rect.center();
+
+    if (resp.clicked() || resp.dragged())
+        && let Some(pos) = resp.interact_pointer_pos()
+    {
+        let (h, s) = wheel_offset_to_hs(pos - center, radius);
+        state.hsv.h = h;
+        state.hsv.s = s;
+        state.last_gel_label = None;
+        changed = true;
+    }
+
+    draw_hs_wheel_mesh(ui.painter(), center, radius, state.hsv.v);
+
+    for &f_rgb in fixture_srgbs {
+        let f_pt = center + hsv_to_wheel_offset(Hsv::from_srgb(f_rgb), radius);
+        ui.painter().circle(
+            f_pt,
+            3.0,
+            Color32::from_rgb(64, 230, 250),
+            Stroke::new(1.0, Color32::WHITE),
+        );
+    }
+
+    let reticle = center + hsv_to_wheel_offset(state.hsv, radius);
+    ui.painter()
+        .circle_stroke(reticle, 6.0, Stroke::new(2.0, Color32::WHITE));
+    ui.painter()
+        .circle_stroke(reticle, 4.0, Stroke::new(1.0, Color32::BLACK));
+    changed
+}
+
+fn draw_interactive_cie_diagram(
+    ui: &mut egui::Ui,
+    state: &mut ColorPickerState,
+    profile: &FixtureColorProfile,
+    fixture_srgbs: &[Srgb],
+    size: f32,
+) -> bool {
+    let mut changed = false;
+    let (cie_rect, cie_resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
+    let painter = ui.painter();
+    painter.rect(
+        cie_rect,
+        CornerRadius::same(4),
+        DARK.bg_input,
+        Stroke::new(1.0, DARK.border_control),
+        egui::StrokeKind::Inside,
+    );
+
+    let to_screen = |xy: [f32; 2]| -> egui::Pos2 {
+        egui::pos2(
+            cie_rect.left() + (xy[0] / 0.85).clamp(0.0, 1.0) * cie_rect.width(),
+            cie_rect.bottom() - (xy[1] / 0.85).clamp(0.0, 1.0) * cie_rect.height(),
+        )
+    };
+
+    draw_cie_locus_mesh(painter, &to_screen);
+
+    let mut planck_pts = Vec::with_capacity(17);
+    for i in 0..=16 {
+        let k = 2000.0 + (i as f32 / 16.0) * 8000.0;
+        let k_xy = cct_to_srgb(k).to_xyz().to_xyy();
+        planck_pts.push(to_screen([k_xy.x, k_xy.y]));
+    }
+    painter.add(egui::Shape::line(
+        planck_pts,
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(245, 220, 175, 160)),
+    ));
+
+    let poly = cie_gamut_polygon(profile);
+    if poly.len() >= 3 {
+        let pts: Vec<egui::Pos2> = poly.iter().map(|&p| to_screen(p)).collect();
+        painter.add(egui::Shape::convex_polygon(
+            pts,
+            Color32::from_rgba_unmultiplied(65, 130, 210, 40),
+            Stroke::new(1.4, DARK.accent),
+        ));
+    }
+
+    let d65 = to_screen([0.3127, 0.3290]);
+    painter.circle_stroke(d65, 3.5, Stroke::new(1.0, DARK.text_muted));
+
+    if (cie_resp.clicked() || cie_resp.dragged())
+        && let Some(pos) = cie_resp.interact_pointer_pos()
+    {
+        let tx = ((pos.x - cie_rect.left()) / cie_rect.width() * 0.85).clamp(0.05, 0.80);
+        let ty = ((cie_rect.bottom() - pos.y) / cie_rect.height() * 0.85).clamp(0.05, 0.80);
+        let srgb = Srgb::from_xyz(
+            CieXyY {
+                x: tx,
+                y: ty,
+                big_y: 1.0,
+            }
+            .to_xyz(),
+        );
+        state.hsv = Hsv::from_srgb(srgb);
+        state.last_gel_label = None;
+        changed = true;
+    }
+
+    for &f_rgb in fixture_srgbs {
+        let f_xy = f_rgb.to_xyz().to_xyy();
+        painter.circle(
+            to_screen([f_xy.x, f_xy.y]),
+            3.0,
+            Color32::from_rgb(64, 230, 250),
+            Stroke::new(1.0, Color32::WHITE),
+        );
+    }
+
+    let cur_xy = state.hsv.to_srgb().to_xyz().to_xyy();
+    let cur_pt = to_screen([cur_xy.x, cur_xy.y]);
+    painter.circle_filled(cur_pt, 4.5, Color32::WHITE);
+    painter.circle_stroke(cur_pt, 5.5, Stroke::new(1.5, Color32::BLACK));
+    changed
+}
+
+fn draw_gradient_fader(
+    ui: &mut egui::Ui,
+    label: &str,
+    norm: &mut f32,
+    readout: &str,
+    color_at: impl Fn(f32) -> Color32,
+    center_mark: bool,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.allocate_ui(Vec2::new(42.0, 18.0), |ui| {
+            ui.label(RichText::new(label).small().color(DARK.text_secondary));
+        });
+        let bar_w = (ui.available_width() - 62.0).max(90.0);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(bar_w, 16.0), Sense::click_and_drag());
+        if (resp.clicked() || resp.dragged())
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            *norm = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+            changed = true;
+        }
+        let painter = ui.painter();
+        let steps = 24usize;
+        for i in 0..steps {
+            let t0 = i as f32 / steps as f32;
+            let t1 = (i + 1) as f32 / steps as f32;
+            let seg = Rect::from_min_max(
+                egui::pos2(rect.left() + t0 * rect.width(), rect.top()),
+                egui::pos2(rect.left() + t1 * rect.width(), rect.bottom()),
+            );
+            painter.rect_filled(seg, 0.0, color_at(t0));
+        }
+        if center_mark {
+            let cx = rect.center().x;
+            painter.line_segment(
+                [egui::pos2(cx, rect.top()), egui::pos2(cx, rect.bottom())],
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 160)),
+            );
+        }
+        let tx = rect.left() + norm.clamp(0.0, 1.0) * rect.width();
+        painter.line_segment(
+            [
+                egui::pos2(tx, rect.top() - 1.0),
+                egui::pos2(tx, rect.bottom() + 1.0),
+            ],
+            Stroke::new(2.5, Color32::WHITE),
+        );
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(2),
+            Stroke::new(1.0, DARK.border_control),
+            egui::StrokeKind::Inside,
+        );
+        ui.label(
+            RichText::new(readout)
+                .monospace()
+                .small()
+                .color(DARK.text_primary),
+        );
+    });
+    changed
+}
+
+fn draw_bar_fader(
+    ui: &mut egui::Ui,
+    label: &str,
+    norm: &mut f32,
+    readout: &str,
+    fill_color: Color32,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.allocate_ui(Vec2::new(42.0, 18.0), |ui| {
+            ui.label(RichText::new(label).small().strong().color(fill_color));
+        });
+        let bar_w = (ui.available_width() - 62.0).max(90.0);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(bar_w, 16.0), Sense::click_and_drag());
+        if (resp.clicked() || resp.dragged())
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            *norm = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+            changed = true;
+        }
+        let painter = ui.painter();
+        painter.rect_filled(rect, 2.0, DARK.bg_input);
+        let fill_w = norm.clamp(0.0, 1.0) * rect.width();
+        if fill_w > 1.0 {
+            let fill_rect = Rect::from_min_size(rect.left_top(), Vec2::new(fill_w, rect.height()));
+            painter.rect_filled(fill_rect, 2.0, fill_color);
+        }
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(2),
+            Stroke::new(1.0, DARK.border_control),
+            egui::StrokeKind::Inside,
+        );
+        ui.label(
+            RichText::new(readout)
+                .monospace()
+                .small()
+                .color(DARK.text_primary),
+        );
+    });
+    changed
 }
 
 fn draw_cie_locus_mesh(painter: &egui::Painter, to_screen: &dyn Fn([f32; 2]) -> egui::Pos2) {
@@ -1073,13 +1302,11 @@ fn draw_hs_wheel_mesh(painter: &egui::Painter, center: egui::Pos2, radius: f32, 
         }
     }
 
-    // Innermost ring fan from center vertex 0
     for sec in 0..sectors {
         let next = (sec + 1) % sectors;
         mesh.add_triangle(0, 1 + sec as u32, 1 + next as u32);
     }
 
-    // Outer rings quads
     for ring in 1..rings {
         let base0 = 1 + (ring - 1) * sectors;
         let base1 = 1 + ring * sectors;
@@ -1226,7 +1453,7 @@ mod tests {
     }
 
     #[test]
-    fn hex_parsing_tint_duv_and_gamut_check_work() {
+    fn hex_parsing_tint_duv_contrast_and_gamut_check_work() {
         assert_eq!(parse_hex_srgb("#FF8000"), Some(Srgb::from_u8(255, 128, 0)));
         assert_eq!(parse_hex_srgb("00ff80"), Some(Srgb::from_u8(0, 255, 128)));
         assert_eq!(parse_hex_srgb("#XYZ"), None);
@@ -1235,6 +1462,15 @@ mod tests {
         let pos = cct_duv_to_srgb(5600.0, 0.04);
         let neg = cct_duv_to_srgb(5600.0, -0.04);
         assert!(pos.g > neg.g);
+
+        assert_eq!(
+            contrast_text_color([10, 10, 160]),
+            Color32::from_rgb(245, 245, 248)
+        );
+        assert_eq!(
+            contrast_text_color([255, 240, 120]),
+            Color32::from_rgb(18, 18, 22)
+        );
 
         let poly = cie_gamut_polygon(&FixtureColorProfile::default_rgbw());
         assert!(point_in_gamut([0.3127, 0.3290], &poly));
