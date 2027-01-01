@@ -70,7 +70,10 @@ fn is_horizontal_ground(name: &str, world: &Value, lb_size: Option<&Value>) -> b
     let wy = (sz[1] * scale[1]).abs();
     let wz = (sz[2] * scale[2]).abs();
     let flat_floor = wx >= 4.0 && wy >= 4.0 && wz <= 0.6 && pos[2].abs() <= 0.5;
-    flat_floor || lower.contains("stage") || lower.contains("floor") || lower.contains("ground")
+    let named_floor = wx >= 4.0
+        && wy >= 4.0
+        && (lower.contains("stage") || lower.contains("floor") || lower.contains("ground"));
+    flat_floor || named_floor
 }
 
 fn parse_argb_hex(hex: &str) -> [f32; 3] {
@@ -160,6 +163,46 @@ fn build_box_mesh(
     }
 }
 
+fn json_channel_id(val: Option<&Value>) -> Option<u32> {
+    let v = val?;
+    if let Some(n) = v.as_u64() {
+        u32::try_from(n).ok().filter(|&c| c > 0)
+    } else if let Some(f) = v.as_f64() {
+        (f >= 1.0 && f <= f64::from(u32::MAX)).then_some(f.round() as u32)
+    } else if let Some(s) = v.as_str() {
+        s.trim().parse::<u32>().ok().filter(|&c| c > 0)
+    } else {
+        None
+    }
+}
+
+/// Return the set of channel IDs present in `working.a3d`'s `Scene/Patch.json`.
+pub fn working_a3d_patch_channels(a3d_bytes: &[u8]) -> std::collections::HashSet<u32> {
+    let mut set = std::collections::HashSet::new();
+    let Ok(azip) = ZipArchive::from_bytes(a3d_bytes) else {
+        return set;
+    };
+    let Ok(json_bytes) = azip.read_entry("Scene/Patch.json") else {
+        return set;
+    };
+    let Ok(payload) = serde_json::from_slice::<Value>(&json_bytes) else {
+        return set;
+    };
+    let Some(items) = payload
+        .get("items")
+        .and_then(Value::as_array)
+        .or_else(|| payload.as_array())
+    else {
+        return set;
+    };
+    for entry in items {
+        if let Some(ch) = json_channel_id(entry.get("obj").and_then(|o| o.get("console_data"))) {
+            set.insert(ch);
+        }
+    }
+    set
+}
+
 /// Extract Augment3d fixture positions and orientations from `Scene/Patch.json`.
 pub fn parse_working_a3d_patch(azip: &ZipArchive, show: &mut Lightshow) {
     let Ok(json_bytes) = azip.read_entry("Scene/Patch.json") else {
@@ -168,23 +211,20 @@ pub fn parse_working_a3d_patch(azip: &ZipArchive, show: &mut Lightshow) {
     let Ok(payload) = serde_json::from_slice::<Value>(&json_bytes) else {
         return;
     };
-    let Some(items) = payload.get("items").and_then(Value::as_array) else {
+    let Some(items) = payload
+        .get("items")
+        .and_then(Value::as_array)
+        .or_else(|| payload.as_array())
+    else {
         return;
     };
     for entry in items {
         let Some(obj) = entry.get("obj").and_then(Value::as_object) else {
             continue;
         };
-        let Some(ch) = obj
-            .get("console_data")
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-        else {
+        let Some(ch) = json_channel_id(obj.get("console_data")) else {
             continue;
         };
-        if ch == 0 {
-            continue;
-        }
         let Some(dev) = show.patch.get_mut(ch) else {
             continue;
         };

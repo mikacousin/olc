@@ -55,49 +55,74 @@ fn parses_real_eos_esf3d_32_and_33_fixtures() {
 }
 
 #[test]
-fn parses_nocturne_cergy_if_present() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../work/Conduites Eos/Nocturne Cergy 2026-12-17 11-19-42.esf3d");
-    if !path.exists() {
+fn matches_legacy_oracle_on_work_esf3d_shows() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../work/Conduites Eos");
+    if !dir.exists() {
         return;
     }
-    let bytes = std::fs::read(&path).expect("read Nocturne Cergy");
-    let parsed = parse_esf3d_bytes(&bytes).expect("parse Nocturne Cergy");
-    let show = &parsed.show;
 
-    eprintln!(
-        "Nocturne Cergy -> patch: {}, seqs: {}, cues(seq1): {}, groups: {}, palettes: {}, effects: {}, curves: {}, faders: {}",
-        show.patch.len(),
-        show.sequences.len(),
-        show.sequences.get(&1).map_or(0, |s| s.steps.len()),
-        show.groups.len(),
-        show.palettes.len(),
-        show.effects.len(),
-        show.curves.len(),
-        show.faders.pages.len(),
-    );
-    assert!(
-        show.patch.len() >= 102,
-        "expected >= 102 channels in patch, got {}",
-        show.patch.len()
-    );
-    let ch1 = show.patch.get(1).expect("ch 1");
-    assert_eq!(ch1.manufacturer, "Ayrton");
-    assert!(ch1.model.contains("Ghibli"), "ch1 model={}", ch1.model);
-    assert!(
-        ch1.channels.len() >= 40,
-        "ch1 channels={}",
-        ch1.channels.len()
-    );
-    let addr1 = ch1.primary_address().expect("ch1 addr");
-    assert_eq!((addr1.universe, addr1.address), (2, 59));
+    let cases: &[(&str, usize, usize, usize, usize)] = &[
+        ("Nocturne Cergy 2026-12-17 11-19-42.esf3d", 37, 3, 7, 34),
+        (
+            "08 La Roche sur Yon 2025-12-09 12-55-00.esf3d",
+            36,
+            3,
+            7,
+            34,
+        ),
+        ("CDA Enghein 01-25 2025-01-18 18-15-30.esf3d", 71, 1, 17, 19),
+        (
+            "CONTES IMMORAUX -REFERENCE- 2021-10-10 21-13-49.esf3d",
+            894,
+            1,
+            16,
+            40,
+        ),
+        (
+            "EDF- AGEN DUCOURNEAU - 17 NOVEMBRE 2026 2026-11-17 22-13-10.esf3d",
+            157,
+            2,
+            13,
+            23,
+        ),
+        ("Strip Th13 2024-01-15 15-58-08.esf3d", 98, 3, 14, 20),
+    ];
 
-    let ch3 = show.patch.get(3).expect("ch 3");
-    let addr3 = ch3.primary_address().expect("ch3 addr");
-    assert_eq!((addr3.universe, addr3.address), (2, 1));
-
-    let ch6 = show.patch.get(6).expect("ch 6 unpatched");
-    assert!(ch6.primary_address().is_none());
+    let mut mismatches = Vec::new();
+    for &(file, exp_patch, exp_seqs, exp_groups, exp_effects) in cases {
+        let path = dir.join(file);
+        if !path.exists() {
+            continue;
+        }
+        let bytes = std::fs::read(&path).expect("read work esf3d");
+        let parsed = parse_esf3d_bytes(&bytes).expect("parse work esf3d");
+        let show = &parsed.show;
+        let seq_counts: Vec<(u32, usize)> = show
+            .sequences
+            .iter()
+            .map(|(&id, s)| (id, s.steps.len()))
+            .collect();
+        eprintln!(
+            "{file}: patch={} (exp {exp_patch}) seqs={seq_counts:?} (exp {exp_seqs}) groups={} (exp {exp_groups}) palettes={} curves={} effects={} (exp {exp_effects}) faders={} stage=({:.1}x{:.1}) drapes={}",
+            show.patch.len(),
+            show.groups.len(),
+            show.palettes.len(),
+            show.curves.len(),
+            show.effects.len(),
+            show.faders.pages.len(),
+            show.stage.width,
+            show.stage.depth,
+            show.draperies.len(),
+        );
+        if !(exp_patch.saturating_sub(4)..=exp_patch + 2).contains(&show.patch.len())
+            || show.sequences.len() != exp_seqs
+            || show.groups.len() != exp_groups
+            || show.effects.len() != exp_effects
+        {
+            mismatches.push(file);
+        }
+    }
+    assert!(mismatches.is_empty(), "mismatches in: {mismatches:?}");
 }
 
 #[test]

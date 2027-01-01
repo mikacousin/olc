@@ -445,13 +445,15 @@ pub fn parse_personalities(
             continue;
         }
 
-        let (guid, manufacturer, model, mode_name, footprint, param_slice) = if pf.len() >= 17
+        let (guid, manufacturer, model, mode_name, category, footprint, param_slice) = if pf.len()
+            >= 17
             && let Some((_, ddef)) = as_obj_fields(&pf[0])
             && ddef.len() >= 9
             && let Some(g) = as_str(&ddef[0])
         {
             let mfr = as_str(&ddef[3]).unwrap_or("Generic").to_string();
             let mdl = as_str(&ddef[4]).unwrap_or("Dimmer").to_string();
+            let cat = as_str(&ddef[5]).unwrap_or("").to_string();
             let disp = ddef
                 .get(16)
                 .and_then(as_str)
@@ -474,7 +476,7 @@ pub fn parse_personalities(
                 .and_then(as_obj_fields)
                 .and_then(|(_, f)| f.get(1..))
                 .unwrap_or(&[]);
-            (g, mfr, mdl, mode, fp, pslice)
+            (g, mfr, mdl, mode, cat, fp, pslice)
         } else if let Some(g) = as_str(&pf[0]) {
             let mfr = as_str(&pf[3]).unwrap_or("Generic").to_string();
             let mdl = as_str(&pf[4]).unwrap_or("Dimmer").to_string();
@@ -487,7 +489,7 @@ pub fn parse_personalities(
                 .or_else(|| pf.get(8))
                 .and_then(as_obj_fields)
                 .map_or(&[][..], |(_, cf)| cf);
-            (g, mfr, mdl, mode, 0u16, pslice)
+            (g, mfr, mdl, mode, String::new(), 0u16, pslice)
         } else {
             continue;
         };
@@ -529,6 +531,12 @@ pub fn parse_personalities(
         }
         channels.sort_by_key(|c| c.offset);
 
+        let phys_params: Vec<&EosParamDef> =
+            params_map.values().filter(|p| p.offset.is_some()).collect();
+        let is_dimmer = (category.to_ascii_lowercase().contains("dimmer")
+            && phys_params.len() <= 1)
+            || (phys_params.len() == 1 && phys_params[0].name == "intensity");
+
         if channels.is_empty() {
             channels.push(ChannelDefinition::simple(
                 ChannelType::Intensity,
@@ -539,9 +547,7 @@ pub fn parse_personalities(
             ));
         }
 
-        let is_dimmer = channels.len() == 1
-            && channels[0].channel_type == ChannelType::Intensity
-            && footprint <= 1;
+        let _ = footprint;
         let fixture_type = if channels
             .iter()
             .any(|c| matches!(c.channel_type, ChannelType::Pan | ChannelType::Tilt))

@@ -117,6 +117,7 @@ fn parse_patch_records(
     root_values: &[EosValue],
     patch_idx: usize,
     personalities: &HashMap<String, EosPersonality>,
+    a3d_patch_chs: &std::collections::HashSet<u32>,
     show: &mut Lightshow,
 ) -> HashMap<u32, String> {
     let mut ch_pers_guid = HashMap::new();
@@ -139,15 +140,19 @@ fn parse_patch_records(
             continue;
         }
 
+        let raw_label = as_str(&pf[2]).map(str::trim).filter(|s| !s.is_empty());
         let text1 = pf
             .get(54)
             .and_then(as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let raw_label = as_str(&pf[2]).map(str::trim).filter(|s| !s.is_empty());
         let label = raw_label
             .or(text1)
             .map_or_else(|| format!("Ch {ch}"), str::to_string);
+        let notes = match (raw_label, text1) {
+            (Some(l), Some(t)) if t != l => t.to_string(),
+            _ => String::new(),
+        };
 
         let pers_uuid = as_str(&pf[3]).unwrap_or_default();
         if !pers_uuid.is_empty() {
@@ -158,6 +163,7 @@ fn parse_patch_records(
 
         let dmx_linear = as_int(&pf[4]).unwrap_or(0);
         let addr = address_from_linear(dmx_linear);
+        let has_dmx = addr.is_some();
 
         let curve_id = pf
             .get(25)
@@ -170,30 +176,47 @@ fn parse_patch_records(
             .and_then(as_f32)
             .filter(|&v| (0.0..=200.0).contains(&v))
             .map_or(1.0, |v| (v / 100.0).clamp(0.0, 2.0));
+        let opts_mask = pf.get(13).and_then(as_int).unwrap_or(0);
+        let invert_pan = (opts_mask & 1) != 0;
+        let invert_tilt = (opts_mask & 2) != 0;
+        let swap_pan_tilt = (opts_mask & 4) != 0;
+        let beam_angle = pf
+            .get(62)
+            .and_then(as_f32)
+            .filter(|v| (1.0..=180.0).contains(v));
 
-        // Multi-part channel: append new PatchPart if device already exists
-        if let Some(existing) = show.patch.get_mut(ch) {
-            if let Some(a) = addr {
-                let mut part = PatchPart::new(existing.parts.len() as u16 + 1, a);
-                part.curve_id = curve_id;
-                part.proportion = proportion;
-                existing.parts.push(part);
+        let mut gel = String::new();
+        for g_idx in [17usize, 18, 19] {
+            if let Some(g) = pf
+                .get(g_idx)
+                .and_then(as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                gel = g.to_string();
+                break;
             }
-            continue;
         }
 
-        let pers = personalities.get(pers_uuid);
-        let def = pers.map_or(&fallback, |p| &p.definition);
-        let mode_name = pers.map(|p| p.mode_name.as_str());
-
-        if let Ok(mut dev) = LightingDevice::from_definition(ch, label, def, mode_name, addr) {
-            if let Some(first_part) = dev.parts.first_mut() {
-                first_part.curve_id = curve_id;
-                first_part.proportion = proportion;
-            }
-            if let Some(gel) = pf.get(17).and_then(as_str) {
-                dev.gel = gel.to_string();
-            }
+        let mut position = [0.0_f32; 3];
+        let mut orientation = [0.0_f32; 3];
+        let mut has_transform = false;
+        if let Some((_, tf)) = pf.get(64).and_then(as_obj_fields)
+            && tf.len() >= 6
+            && let (Some(x), Some(y), Some(z), Some(rx), Some(ry), Some(rz)) = (
+                as_f32(&tf[0]),
+                as_f32(&tf[1]),
+                as_f32(&tf[2]),
+                as_f32(&tf[3]),
+                as_f32(&tf[4]),
+                as_f32(&tf[5]),
+            )
+            && [x, y, z, rx, ry, rz].iter().any(|&v| v != 0.0)
+        {
+            position = [x, y, z];
+            orientation = crate::a3d::eos_euler_to_olc(rx, ry, rz);
+            has_transform = true;
+        } else {
             for item in pf.iter().skip(18) {
                 if let Some((_, tf)) = as_obj_fields(item)
                     && tf.len() >= 6
@@ -206,12 +229,66 @@ fn parse_patch_records(
                         as_f32(&tf[5]),
                     )
                 {
-                    dev.position = [x, y, z];
-                    dev.orientation = [rx, ry, rz];
+                    position = [x, y, z];
+                    orientation = [rx, ry, rz];
+                    has_transform = [x, y, z, rx, ry, rz].iter().any(|&v| v != 0.0);
                     break;
                 }
             }
-            let _ = show.patch.add_device(dev);
+        }
+
+        // Multi-part channel: append new PatchPart if device already exists
+        if let Some(existing) = show.patch.get_mut(ch) {
+            if let Some(a) = addr
+                && !existing.parts.iter().any(|p| p.address == a)
+            {
+                let mut part = PatchPart::new(existing.parts.len() as u16 + 1, a);
+                part.curve_id = curve_id;
+                part.proportion = proportion;
+                existing.parts.push(part);
+            }
+            continue;
+        }
+
+        let pers = personalities.get(pers_uuid);
+        let is_non_dimmer = pers.is_some_and(|p| !p.is_dimmer);
+        let in_a3d_patch = a3d_patch_chs.contains(&ch);
+        let keep_unpatched = is_non_dimmer
+            || in_a3d_patch
+            || raw_label.is_some()
+            || text1.is_some()
+            || !gel.is_empty()
+            || has_transform
+            || beam_angle.is_some()
+            || curve_id > 0
+            || (proportion - 1.0).abs() > 1e-3;
+        if !has_dmx && !keep_unpatched {
+            continue;
+        }
+
+        let def = pers.map_or(&fallback, |p| &p.definition);
+        let mode_name = pers.map(|p| p.mode_name.as_str());
+
+        if let Ok(mut dev) = LightingDevice::from_definition(ch, label, def, mode_name, addr) {
+            if let Some(first_part) = dev.parts.first_mut() {
+                first_part.curve_id = curve_id;
+                first_part.proportion = proportion;
+            }
+            dev.invert_pan = invert_pan;
+            dev.invert_tilt = invert_tilt;
+            dev.swap_pan_tilt = swap_pan_tilt;
+            dev.notes = notes;
+            dev.gel = gel;
+            dev.position = position;
+            dev.orientation = orientation;
+            dev.color_profile.clone_from(&def.color_profile);
+            if let Some(ba) = beam_angle {
+                dev.beam_angle = ba;
+            }
+            if show.patch.add_device(dev.clone()).is_err() {
+                dev.parts.clear();
+                let _ = show.patch.add_device(dev);
+            }
         }
     }
 
@@ -554,7 +631,9 @@ fn parse_cue_effect_refs(val: Option<&EosValue>) -> Vec<u32> {
     refs
 }
 
-fn parse_fader_config(fields: &[EosValue]) -> Option<Vec<(u16, u16, u32, u32)>> {
+type FaderConfigSlot = (u16, u16, u32, u32, u8);
+
+fn parse_fader_config(fields: &[EosValue]) -> Option<Vec<FaderConfigSlot>> {
     if fields.len() < 33 || as_int(&fields[0]) != Some(30) {
         return None;
     }
@@ -562,41 +641,75 @@ fn parse_fader_config(fields: &[EosValue]) -> Option<Vec<(u16, u16, u32, u32)>> 
     if f1.len() < 11 || as_int(&f1[0]) != Some(10) {
         return None;
     }
-    let (_, tbl) = as_obj_fields(fields.last()?)?;
-    if tbl.len() < 11 || as_int(&tbl[0]).unwrap_or(0) <= 0 {
-        return None;
-    }
-    let mut slots = Vec::new();
-    let mut k = 8usize;
-    while k + 2 < tbl.len() {
-        let meta_obj = &tbl[k + 1];
-        let target_obj = &tbl[k + 2];
-        k += 3;
-        if let Some((_, mf)) = as_obj_fields(meta_obj)
-            && let Some((_, m0)) = mf.first().and_then(as_obj_fields)
-            && let Some(raw_num) = m0.first().and_then(as_int)
-            && let Some((_, tf)) = as_obj_fields(target_obj)
-            && let Some(raw_kind) = tf.first().and_then(as_int)
-        {
-            let fader_num = raw_num + 1;
-            if fader_num < 1 {
-                continue;
+    if let Some((_, tbl)) = fields.last().and_then(as_obj_fields)
+        && tbl.len() >= 11
+        && as_int(&tbl[0]).unwrap_or(0) > 0
+    {
+        let mut slots = Vec::new();
+        let mut k = 8usize;
+        while k + 2 < tbl.len() {
+            let meta_obj = &tbl[k + 1];
+            let target_obj = &tbl[k + 2];
+            k += 3;
+            if let Some((_, mf)) = as_obj_fields(meta_obj)
+                && let Some((_, m0)) = mf.first().and_then(as_obj_fields)
+                && let Some(raw_num) = m0.first().and_then(as_int)
+                && let Some((_, tf)) = as_obj_fields(target_obj)
+                && let Some(raw_kind) = tf.first().and_then(as_int)
+            {
+                let fader_num = raw_num + 1;
+                if fader_num < 1 {
+                    continue;
+                }
+                let page = (((fader_num - 1) / 10) + 1) as u16;
+                let slot = ((fader_num - 1) % 10) as u16;
+                let width = mf
+                    .get(17)
+                    .and_then(as_obj_fields)
+                    .and_then(|(_, m17)| m17.get(17))
+                    .and_then(as_obj_fields)
+                    .and_then(|(_, m19)| m19.get(1))
+                    .and_then(as_int)
+                    .and_then(|w| u8::try_from(w).ok())
+                    .filter(|&w| w >= 1)
+                    .unwrap_or(1);
+                let tid = tf
+                    .get(5)
+                    .and_then(as_obj_fields)
+                    .and_then(|(_, rf)| rf.first())
+                    .and_then(as_int)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(0);
+                if raw_kind == 2 && tid > 0 {
+                    slots.push((page, slot, tid, 8, width));
+                } else if raw_kind == 7 && tid > 0 {
+                    slots.push((page, slot, tid, 7, width));
+                } else if raw_kind == 30 {
+                    slots.push((page, slot, tid.max(1), 30, width));
+                }
             }
-            let page = (((fader_num - 1) / 10) + 1) as u16;
-            let slot = ((fader_num - 1) % 10) as u16;
-            let tid = tf
-                .get(5)
-                .and_then(as_obj_fields)
-                .and_then(|(_, rf)| rf.first())
-                .and_then(as_int)
-                .and_then(|v| u32::try_from(v).ok())
-                .unwrap_or(0);
-            if raw_kind == 2 && tid > 0 {
-                slots.push((page, slot, tid, 8));
-            } else if raw_kind == 7 && tid > 0 {
-                slots.push((page, slot, tid, 7));
-            } else if raw_kind == 30 {
-                slots.push((page, slot, tid.max(1), 30));
+        }
+        return Some(slots);
+    }
+
+    let mut slots = Vec::new();
+    for (p_idx, page_val) in fields.iter().skip(1).take(30).enumerate() {
+        let Some((_, page)) = as_obj_fields(page_val) else {
+            continue;
+        };
+        if page.len() < 11 {
+            continue;
+        }
+        for (f_idx, slot_val) in page.iter().skip(1).take(10).enumerate() {
+            if let Some((_, sf)) = as_obj_fields(slot_val)
+                && sf.len() >= 2
+                && let (Some(tid), Some(ttype)) = (
+                    as_int(&sf[0]).and_then(|v| u32::try_from(v).ok()),
+                    as_int(&sf[1]).and_then(|v| u32::try_from(v).ok()),
+                )
+                && tid > 0
+            {
+                slots.push(((p_idx + 1) as u16, f_idx as u16, tid, ttype, 1));
             }
         }
     }
@@ -834,6 +947,10 @@ fn classify_palette_category(
     }
 }
 
+fn cue_num_key(cue_num: f64) -> u64 {
+    (cue_num.max(0.0) * 10_000.0).round() as u64
+}
+
 fn parse_show_objects(
     root_values: &[EosValue],
     objects_idx: usize,
@@ -848,6 +965,10 @@ fn parse_show_objects(
         personalities,
         ch_pers_guid,
     };
+    let mut cuelist_order: Vec<u32> = Vec::new();
+    let mut cuelist_labels: HashMap<u32, String> = HashMap::new();
+    let mut cuelist_start_cues: HashMap<u64, u32> = HashMap::new();
+    let mut raw_cues: Vec<(Option<u32>, f64, Step)> = Vec::new();
     let mut fader_slots_from_config = Vec::new();
     let mut submaster_faders_fallback = Vec::new();
 
@@ -872,7 +993,22 @@ fn parse_show_objects(
             continue;
         }
 
-        // CueList record
+        // Playback start-cue record: Python len == 8 -> fields.len() == 6
+        if fields.len() == 6
+            && let Some((_, f0)) = as_obj_fields(&fields[0])
+            && let (Some(raw_cue), Some(cl_id)) = (
+                f0.first().and_then(as_int).filter(|&v| v > 0),
+                f0.get(1)
+                    .and_then(as_int)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .filter(|&v| v > 0),
+            )
+        {
+            cuelist_start_cues.insert(cue_num_key(raw_cue as f64 / 10_000.0), cl_id);
+            continue;
+        }
+
+        // CueList record: Python len == 27 -> fields.len() == 25
         if fields.len() == 25
             && let Some(cl_id) = as_int(&fields[0]).and_then(|v| u32::try_from(v).ok())
             && cl_id > 0
@@ -882,6 +1018,10 @@ fn parse_show_objects(
                 .and_then(as_str)
                 .filter(|s| !s.is_empty())
                 .map_or_else(|| format!("CueList {cl_id}"), str::to_string);
+            if !cuelist_order.contains(&cl_id) {
+                cuelist_order.push(cl_id);
+            }
+            cuelist_labels.insert(cl_id, label.clone());
             show.sequences
                 .entry(cl_id)
                 .and_modify(|s| s.text.clone_from(&label))
@@ -896,7 +1036,8 @@ fn parse_show_objects(
         {
             let gid = (raw_id / 10_000).max(1);
             let mut chans = Vec::new();
-            for v in gfields.iter().skip(1) {
+            let skip_n = if gfields.len() >= 4 { 4 } else { 1 };
+            for v in gfields.iter().skip(skip_n) {
                 if let Some(ch) = as_int(v).and_then(|n| u32::try_from(n).ok())
                     && ch > 0
                     && !chans.contains(&ch)
@@ -904,27 +1045,46 @@ fn parse_show_objects(
                     chans.push(ch);
                 }
             }
-            let grp = Group {
-                index: gid,
-                text: if label.is_empty() {
-                    format!("Group {gid}")
-                } else {
-                    label
-                },
-                channels: chans,
-            };
-            show.groups.insert(grp);
+            if !chans.is_empty() {
+                let grp = Group {
+                    index: gid,
+                    text: if label.is_empty() {
+                        format!("Group {gid}")
+                    } else {
+                        label
+                    },
+                    channels: chans,
+                };
+                show.groups.insert(grp);
+            }
             continue;
         }
 
-        // Curve record: [0, Obj(1, id*10000, label...), Obj(...)]
+        // Curve record: real Eos len == 3 (Python 5) with cfields.len() > 8, or synthetic
         if fields.len() >= 3
-            && as_int(&fields[0]) == Some(0)
             && let Some((raw_id, label)) = extract_target_header(&fields[1])
+            && raw_id > 0
+            && let Some((_, cfields)) = as_obj_fields(&fields[2])
         {
             let cid = ((raw_id / 10_000).max(1)).min(u32::from(u16::MAX)) as u16;
+            let is_stepped = matches!(fields[0], EosValue::Null);
             let mut points = Vec::new();
-            if let Some((_, cfields)) = as_obj_fields(&fields[2]) {
+            if fields.len() == 3 && cfields.len() > 8 {
+                let pts_raw = &cfields[8..];
+                let mut idx_p = 0usize;
+                while idx_p + 1 < pts_raw.len() {
+                    if let Some(x_val) = as_f32(&pts_raw[idx_p])
+                        && let Some((_, y_obj)) = as_obj_fields(&pts_raw[idx_p + 1])
+                        && let Some(y_val) = y_obj.first().and_then(as_f32)
+                    {
+                        points.push((
+                            (x_val / 100.0).clamp(0.0, 1.0),
+                            (y_val / 100.0).clamp(0.0, 1.0),
+                        ));
+                    }
+                    idx_p += 2;
+                }
+            } else if as_int(&fields[0]) == Some(0) {
                 for node in cfields {
                     if let Some((_, pf)) = as_obj_fields(node)
                         && pf.len() >= 2
@@ -936,28 +1096,49 @@ fn parse_show_objects(
                     }
                 }
             }
-            let mut curve = Curve::linear(
-                cid,
-                if label.is_empty() {
-                    format!("Curve {cid}")
-                } else {
-                    label
-                },
-                true,
-            );
-            if !points.is_empty() {
-                curve.kind = CurveKind::Interpolate { points };
+            if !points.is_empty() || as_int(&fields[0]) == Some(0) {
+                let mut curve = Curve::linear(
+                    cid,
+                    if label.is_empty() {
+                        format!("Curve {cid}")
+                    } else {
+                        label
+                    },
+                    true,
+                );
+                if !points.is_empty() {
+                    curve.kind = if is_stepped {
+                        CurveKind::Stepped { points }
+                    } else {
+                        CurveKind::Interpolate { points }
+                    };
+                }
+                show.curves.insert(curve);
+                continue;
             }
-            show.curves.insert(curve);
-            continue;
         }
 
-        // Palette record: [None, None, None, Obj(1, id*10000, label...), Obj(cat, ...)]
-        if fields.len() >= 5
+        // Palette / Preset record:
+        // Real Eos len == 7 or 8 (Python 9 or 10) with hdr_idx = fields.len() - 5,
+        // or synthetic [None, None, None, Obj(hdr), Obj(ch)]
+        let pal_indices = if (fields.len() == 7 || fields.len() == 8)
+            && extract_target_header(&fields[fields.len() - 5]).is_some()
+            && as_obj_fields(&fields[fields.len() - 4]).is_some_and(|(_, cf)| cf.len() >= 3)
+        {
+            Some(fields.len() - 5)
+        } else if fields.len() >= 5
             && matches!(fields[0], EosValue::Null)
             && matches!(fields[1], EosValue::Null)
             && matches!(fields[2], EosValue::Null)
-            && let Some((raw_id, label)) = extract_target_header(&fields[3])
+            && extract_target_header(&fields[3]).is_some()
+        {
+            Some(3)
+        } else {
+            None
+        };
+
+        if let Some(hdr_idx) = pal_indices
+            && let Some((raw_id, label)) = extract_target_header(&fields[hdr_idx])
         {
             let pid = (raw_id as f64 / 10_000.0).max(0.0001);
             let mut channels = BTreeMap::new();
@@ -967,7 +1148,10 @@ fn parse_show_objects(
                 device_values: &mut device_values,
                 palette_refs: None,
             };
-            extract_channel_params_from_obj(&fields[4], &ctx, &mut out);
+            extract_channel_params_from_obj(&fields[hdr_idx + 1], &ctx, &mut out);
+            if channels.is_empty() && device_values.is_empty() {
+                continue;
+            }
             let category =
                 classify_palette_category(param_categories, &channels, &device_values, param_table);
 
@@ -981,8 +1165,7 @@ fn parse_show_objects(
                 },
             );
 
-            // Optional By-Type channels at fields[5] (Python pal[7])
-            if let Some(bt_val) = fields.get(5) {
+            if let Some(bt_val) = fields.get(hdr_idx + 2) {
                 let mut bt_ch = BTreeMap::new();
                 let mut bt_dev = BTreeMap::new();
                 let mut bt_out = DecodedChannelTarget {
@@ -1028,21 +1211,22 @@ fn parse_show_objects(
             continue;
         }
 
-        // Cue record: real Eos len 28..=29 (Python 30..=31) or synthetic len >= 19 with timings Obj at fields[17]
-        if (fields.len() == 28 || fields.len() == 29 || fields.len() >= 19)
+        // Cue record: real Eos len 28..=29 (Python 30..=31) or synthetic len == 19 with nulls at 1..=16
+        if (fields.len() == 28
+            || fields.len() == 29
+            || (fields.len() == 19 && fields[1..17].iter().all(|v| matches!(v, EosValue::Null))))
             && let Some((raw_id, label)) = extract_target_header(&fields[0])
             && raw_id > 0
             && as_obj_fields(&fields[17]).is_some()
         {
-            let cuelist_id = fields
+            let explicit_cl = fields
                 .get(18)
                 .and_then(as_obj_fields)
                 .and_then(|(_, cf)| cf.get(1))
                 .and_then(as_int)
                 .or_else(|| fields.get(1).and_then(as_int))
                 .and_then(|v| u32::try_from(v).ok())
-                .filter(|&v| v > 0)
-                .unwrap_or(1);
+                .filter(|&v| v > 0 && (cuelist_order.is_empty() || cuelist_order.contains(&v)));
             let cue_num = f64::from(raw_id) / 10_000.0;
             let mut time_in = 5.0_f32;
             let mut delay_in = 0.0_f32;
@@ -1065,7 +1249,7 @@ fn parse_show_objects(
                 }
             }
             let mut cue = Cue::new(
-                cuelist_id,
+                explicit_cl.unwrap_or(1),
                 cue_num,
                 if label.is_empty() {
                     format!("Cue {cue_num}")
@@ -1117,15 +1301,11 @@ fn parse_show_objects(
                 }
             }
 
-            let seq = show
-                .sequences
-                .entry(cuelist_id)
-                .or_insert_with(|| Sequence::new(cuelist_id, format!("CueList {cuelist_id}")));
             let mut step = Step::new(cue, time_in, time_out.unwrap_or(time_in));
             step.delay_in = delay_in;
             step.delay_out = delay_out.unwrap_or(delay_in);
             step.follow = parse_cue_hang_sec(fields.get(19));
-            seq.insert_step(step);
+            raw_cues.push((explicit_cl, cue_num, step));
             continue;
         }
 
@@ -1148,7 +1328,7 @@ fn parse_show_objects(
             };
             let mut pal = Palette::new(
                 PaletteCategory::Preset,
-                f64::from(10_000 + sub_id),
+                f64::from(sub_id),
                 resolved_label.clone(),
             );
             let mut out = DecodedChannelTarget {
@@ -1163,9 +1343,80 @@ fn parse_show_objects(
             {
                 extract_channel_params_from_obj(sub_obj, &ctx, &mut out);
             }
-            show.palettes.insert(pal);
+            if show
+                .palettes
+                .get(PaletteCategory::Preset, f64::from(sub_id))
+                .is_none()
+            {
+                show.palettes.insert(pal);
+            }
             submaster_faders_fallback.push((sub_id, resolved_label));
         }
+    }
+
+    // Two-pass CueList assignment matching legacy `src/files/eos/parser.py`
+    let mut used_nums: HashMap<u32, std::collections::HashSet<u64>> = HashMap::new();
+    let mut explicit_anchors: Vec<(f64, u32)> = Vec::new();
+    let mut deferred_cues: Vec<(f64, Step)> = Vec::new();
+
+    for (explicit_cl, cue_num, mut step) in raw_cues {
+        if let Some(cl) = explicit_cl {
+            step.cue.sequence = cl;
+            used_nums
+                .entry(cl)
+                .or_default()
+                .insert(cue_num_key(cue_num));
+            explicit_anchors.push((cue_num, cl));
+            let cl_label = cuelist_labels
+                .get(&cl)
+                .cloned()
+                .unwrap_or_else(|| format!("CueList {cl}"));
+            let seq = show
+                .sequences
+                .entry(cl)
+                .or_insert_with(|| Sequence::new(cl, cl_label));
+            seq.insert_step(step);
+        } else {
+            deferred_cues.push((cue_num, step));
+        }
+    }
+
+    if cuelist_order.is_empty() {
+        cuelist_order.push(1);
+    }
+
+    for (cue_num, mut step) in deferred_cues {
+        let key = cue_num_key(cue_num);
+        let target_cl = if let Some(&start_cl) = cuelist_start_cues.get(&key)
+            && !used_nums.get(&start_cl).is_some_and(|s| s.contains(&key))
+        {
+            start_cl
+        } else if !explicit_anchors.is_empty() {
+            let mut candidates = explicit_anchors.clone();
+            candidates.sort_by(|a, b| (a.0 - cue_num).abs().total_cmp(&(b.0 - cue_num).abs()));
+            candidates
+                .iter()
+                .find(|&&(_, cl)| !used_nums.get(&cl).is_some_and(|s| s.contains(&key)))
+                .map_or(candidates[0].1, |&(_, cl)| cl)
+        } else {
+            cuelist_order
+                .iter()
+                .copied()
+                .find(|&cl| !used_nums.get(&cl).is_some_and(|s| s.contains(&key)))
+                .unwrap_or(cuelist_order[0])
+        };
+
+        used_nums.entry(target_cl).or_default().insert(key);
+        step.cue.sequence = target_cl;
+        let cl_label = cuelist_labels
+            .get(&target_cl)
+            .cloned()
+            .unwrap_or_else(|| format!("CueList {target_cl}"));
+        let seq = show
+            .sequences
+            .entry(target_cl)
+            .or_insert_with(|| Sequence::new(target_cl, cl_label));
+        seq.insert_step(step);
     }
 
     if fader_slots_from_config.is_empty() {
@@ -1175,7 +1426,7 @@ fn parse_show_objects(
                 Fader {
                     index: slot as u16,
                     fader_type: FaderType::Preset,
-                    target_id: Some(10_000 + sub_id),
+                    target_id: Some(sub_id),
                     text: label,
                     level: 0.0,
                     flags: FaderFlags::default(),
@@ -1184,10 +1435,10 @@ fn parse_show_objects(
             );
         }
     } else {
-        for (page, slot, tid, ttype) in fader_slots_from_config {
+        for (page, slot, tid, ttype, width) in fader_slots_from_config {
             let (fader_type, target_id, text) = match ttype {
                 7 => (FaderType::Sequence, Some(tid), format!("CueList {tid}")),
-                8 => (FaderType::Preset, Some(10_000 + tid), format!("Sub {tid}")),
+                8 => (FaderType::Preset, Some(tid), format!("Sub {tid}")),
                 30 => (FaderType::Main, None, "Main".to_string()),
                 _ => continue,
             };
@@ -1204,6 +1455,7 @@ fn parse_show_objects(
                         0.0
                     },
                     flags: FaderFlags::default(),
+                    width,
                     ..Default::default()
                 },
             );
@@ -1236,11 +1488,28 @@ pub fn parse_esf3d_bytes_with_library(
     let title = extract_first_label(&root_values).unwrap_or_else(|| "ETC Eos Show".to_string());
     let mut show = Lightshow::new(title);
 
+    let a3d_bytes_opt = zip
+        .entry_names()
+        .into_iter()
+        .find(|n| n.to_ascii_lowercase().ends_with("working.a3d"))
+        .map(str::to_string)
+        .and_then(|name| zip.read_entry(&name).ok());
+    let a3d_patch_chs = a3d_bytes_opt
+        .as_deref()
+        .map(crate::a3d::working_a3d_patch_channels)
+        .unwrap_or_default();
+
     let layout = detect_tree_layout(header_version, &root_values);
     let param_table = parse_param_types(root_values.get(layout.params));
     let param_categories = parse_param_categories(root_values.get(layout.params));
     let personalities = parse_personalities(root_values.get(layout.pers), &param_table);
-    let ch_pers_guid = parse_patch_records(&root_values, layout.patch, &personalities, &mut show);
+    let ch_pers_guid = parse_patch_records(
+        &root_values,
+        layout.patch,
+        &personalities,
+        &a3d_patch_chs,
+        &mut show,
+    );
     parse_show_objects(
         &root_values,
         layout.objects,
@@ -1286,22 +1555,26 @@ pub fn parse_esf3d_bytes_with_library(
             {
                 upgraded.position = existing.position;
                 upgraded.orientation = existing.orientation;
-                upgraded.gel = existing.gel;
-                upgraded.parts = existing.parts;
+                upgraded.gel.clone_from(&existing.gel);
+                upgraded.parts.clone_from(&existing.parts);
+                upgraded.invert_pan = existing.invert_pan;
+                upgraded.invert_tilt = existing.invert_tilt;
+                upgraded.swap_pan_tilt = existing.swap_pan_tilt;
+                upgraded.notes.clone_from(&existing.notes);
+                upgraded.beam_angle = existing.beam_angle;
+                if upgraded.color_profile.is_none() {
+                    upgraded.color_profile.clone_from(&existing.color_profile);
+                }
                 show.patch.remove_device(id);
-                let _ = show.patch.add_device(upgraded);
+                if show.patch.add_device(upgraded).is_err() {
+                    let _ = show.patch.add_device(existing);
+                }
             }
         }
     }
 
     // Parse optional Augment3d `working.a3d` embedded ZIP for 3D stage bounds & scenery meshes.
-    if let Some(a3d_name) = zip
-        .entry_names()
-        .into_iter()
-        .find(|n| n.to_ascii_lowercase().ends_with("working.a3d"))
-        .map(str::to_string)
-        && let Ok(a3d_bytes) = zip.read_entry(&a3d_name)
-    {
+    if let Some(a3d_bytes) = a3d_bytes_opt {
         crate::a3d::parse_working_a3d(&a3d_bytes, &mut show, 80_000);
     }
 
