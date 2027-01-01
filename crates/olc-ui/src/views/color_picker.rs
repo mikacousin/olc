@@ -108,6 +108,10 @@ pub struct ColorPickerState {
     pub gel_sort: GelSortMode,
     pub last_gel_label: Option<String>,
     pub status_msg: Option<String>,
+    pub fan_color_a: Srgb,
+    pub fan_color_b: Srgb,
+    pub fan_symmetric: bool,
+    pub recent_colors: Vec<Srgb>,
 }
 
 impl Default for ColorPickerState {
@@ -130,6 +134,10 @@ impl Default for ColorPickerState {
             gel_sort: GelSortMode::ByCode,
             last_gel_label: None,
             status_msg: None,
+            fan_color_a: Srgb::from_u8(30, 80, 255),
+            fan_color_b: Srgb::from_u8(255, 165, 30),
+            fan_symmetric: false,
+            recent_colors: Vec::new(),
         }
     }
 }
@@ -266,9 +274,8 @@ pub fn apply_srgb_to_selection(core: &mut CoreApp, rgb: Srgb) {
     }
 }
 
-/// Compute perceptual CIE 1976 (u', v') match error (approx ΔE scale) between `target_xy`
-/// and the chromaticity reproduced by `profile`.
-pub fn compute_color_match_delta_e(target_xy: [f32; 2], profile: &FixtureColorProfile) -> f32 {
+/// Reconstruct the actual CIE `(x, y)` chromaticity produced by `profile` for `target_xy`.
+pub fn reproduced_xy_for_target(target_xy: [f32; 2], profile: &FixtureColorProfile) -> [f32; 2] {
     let solved = solve_multi_emitter_xy(target_xy, profile);
     let mut sum_x = 0.0f32;
     let mut sum_y = 0.0f32;
@@ -288,19 +295,37 @@ pub fn compute_color_match_delta_e(target_xy: [f32; 2], profile: &FixtureColorPr
         z: sum_z,
     }
     .to_xyy();
+    [out_xy.x, out_xy.y]
+}
 
+/// Compute perceptual CIE 1976 (u', v') match error (approx ΔE scale) between `target_xy`
+/// and the chromaticity reproduced by `profile`.
+pub fn compute_color_match_delta_e(target_xy: [f32; 2], profile: &FixtureColorProfile) -> f32 {
+    let out_xy = reproduced_xy_for_target(target_xy, profile);
     let to_uv = |x: f32, y: f32| -> (f32, f32) {
         let denom = (-2.0 * x + 12.0 * y + 3.0).max(1e-4);
         ((4.0 * x) / denom, (9.0 * y) / denom)
     };
     let (u1, v1) = to_uv(target_xy[0], target_xy[1]);
-    let (u2, v2) = to_uv(out_xy.x, out_xy.y);
+    let (u2, v2) = to_uv(out_xy[0], out_xy[1]);
     ((u1 - u2).powi(2) + (v1 - v2).powi(2)).sqrt() * 1000.0
 }
 
-/// Apply `rgb` to selected channels using `strategy` (`Spectral`, `MaxPunch`, or `RgbOnly`).
-pub fn apply_color_to_selection(
+/// Push `rgb` into `state.recent_colors`, deduplicating near-identical colors and capping at 10.
+pub fn push_recent_color(state: &mut ColorPickerState, rgb: Srgb) {
+    state.recent_colors.retain(|c| {
+        let dr = c.r - rgb.r;
+        let dg = c.g - rgb.g;
+        let db = c.b - rgb.b;
+        (dr * dr + dg * dg + db * db).sqrt() > 0.04
+    });
+    state.recent_colors.insert(0, rgb);
+    state.recent_colors.truncate(10);
+}
+
+fn apply_color_to_channel(
     core: &mut CoreApp,
+    ch: u32,
     rgb: Srgb,
     profile: &FixtureColorProfile,
     strategy: MixingStrategy,
@@ -321,36 +346,115 @@ pub fn apply_color_to_selection(
         1.0
     };
 
-    let targets: Vec<u32> = core.selection.as_slice().to_vec();
-    for ch in targets {
-        core.live
-            .set_attr(ch, "red", (rgb.r * punch_scale).clamp(0.0, 1.0));
-        core.live
-            .set_attr(ch, "green", (rgb.g * punch_scale).clamp(0.0, 1.0));
-        core.live
-            .set_attr(ch, "blue", (rgb.b * punch_scale).clamp(0.0, 1.0));
-        if let Some(dev) = core.show.patch.get(ch) {
-            for dev_ch in &dev.channels {
-                if matches!(
-                    dev_ch.channel_type,
-                    ChannelType::White
-                        | ChannelType::Amber
-                        | ChannelType::Lime
-                        | ChannelType::Cyan
-                        | ChannelType::Magenta
-                        | ChannelType::Yellow
-                ) && let Some((attr, _)) = emitter_attr_spec(dev_ch.channel_type)
-                {
-                    let val = if strategy == MixingStrategy::RgbOnly {
-                        0.0
-                    } else {
-                        (solved.get(&dev_ch.channel_type).copied().unwrap_or(0.0) * punch_scale)
-                            .clamp(0.0, 1.0)
-                    };
-                    core.live.set_attr(ch, attr, val);
-                }
+    core.live
+        .set_attr(ch, "red", (rgb.r * punch_scale).clamp(0.0, 1.0));
+    core.live
+        .set_attr(ch, "green", (rgb.g * punch_scale).clamp(0.0, 1.0));
+    core.live
+        .set_attr(ch, "blue", (rgb.b * punch_scale).clamp(0.0, 1.0));
+    if let Some(dev) = core.show.patch.get(ch) {
+        for dev_ch in &dev.channels {
+            if matches!(
+                dev_ch.channel_type,
+                ChannelType::White
+                    | ChannelType::Amber
+                    | ChannelType::Lime
+                    | ChannelType::Cyan
+                    | ChannelType::Magenta
+                    | ChannelType::Yellow
+            ) && let Some((attr, _)) = emitter_attr_spec(dev_ch.channel_type)
+            {
+                let val = if strategy == MixingStrategy::RgbOnly {
+                    0.0
+                } else {
+                    (solved.get(&dev_ch.channel_type).copied().unwrap_or(0.0) * punch_scale)
+                        .clamp(0.0, 1.0)
+                };
+                core.live.set_attr(ch, attr, val);
             }
         }
+    }
+}
+
+/// Apply `rgb` to selected channels using `strategy` (`Spectral`, `MaxPunch`, or `RgbOnly`).
+pub fn apply_color_to_selection(
+    core: &mut CoreApp,
+    rgb: Srgb,
+    profile: &FixtureColorProfile,
+    strategy: MixingStrategy,
+) {
+    let targets: Vec<u32> = core.selection.as_slice().to_vec();
+    for ch in targets {
+        apply_color_to_channel(core, ch, rgb, profile, strategy);
+    }
+}
+
+/// Fan a color gradient between `color_a` and `color_b` across the current selection.
+pub fn apply_color_fan_to_selection(
+    core: &mut CoreApp,
+    color_a: Srgb,
+    color_b: Srgb,
+    symmetric: bool,
+    profile: &FixtureColorProfile,
+    strategy: MixingStrategy,
+) -> usize {
+    let targets: Vec<u32> = core.selection.as_slice().to_vec();
+    let count = targets.len();
+    if count == 0 {
+        return 0;
+    }
+    let la = color_a.to_linear();
+    let lb = color_b.to_linear();
+    for (i, &ch) in targets.iter().enumerate() {
+        let t = if count == 1 {
+            0.0
+        } else {
+            let u = i as f32 / (count - 1) as f32;
+            if symmetric {
+                1.0 - (2.0 * u - 1.0).abs()
+            } else {
+                u
+            }
+        };
+        let mixed = Srgb::from_linear([
+            la[0] + (lb[0] - la[0]) * t,
+            la[1] + (lb[1] - la[1]) * t,
+            la[2] + (lb[2] - la[2]) * t,
+        ]);
+        apply_color_to_channel(core, ch, mixed, profile, strategy);
+    }
+    count
+}
+
+/// Infer a representative swatch sRGB color from a GDTF / fixture Color Wheel slot name.
+pub fn infer_color_wheel_slot_rgb(name: &str) -> [u8; 3] {
+    let n = name.to_ascii_lowercase();
+    if n.contains("open") || n.contains("white") {
+        [245, 245, 245]
+    } else if n.contains("red") {
+        [230, 40, 40]
+    } else if n.contains("orange") || n.contains("amber") {
+        [255, 145, 20]
+    } else if n.contains("yellow") {
+        [250, 225, 40]
+    } else if n.contains("green") || n.contains("lime") {
+        [45, 210, 75]
+    } else if n.contains("cyan") || n.contains("aqua") || n.contains("teal") {
+        [30, 215, 235]
+    } else if n.contains("congo") || n.contains("uv") || n.contains("indigo") {
+        [55, 15, 195]
+    } else if n.contains("blue") {
+        [35, 95, 240]
+    } else if n.contains("magenta") || n.contains("pink") {
+        [235, 55, 185]
+    } else if n.contains("lavender") || n.contains("purple") || n.contains("violet") {
+        [155, 95, 235]
+    } else if n.contains("cto") || n.contains("warm") {
+        [255, 195, 125]
+    } else if n.contains("ctb") || n.contains("cool") {
+        [175, 215, 255]
+    } else {
+        [140, 145, 155]
     }
 }
 
@@ -616,8 +720,10 @@ pub fn show_color_picker(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Colo
     });
 
     if changed {
+        let applied_rgb = state.hsv.to_srgb();
         sync_hex_from_hsv(state);
-        apply_color_to_selection(core, state.hsv.to_srgb(), &profile, state.strategy);
+        push_recent_color(state, applied_rgb);
+        apply_color_to_selection(core, applied_rgb, &profile, state.strategy);
     }
 }
 
@@ -652,7 +758,7 @@ fn show_left_picker_column(
                 if pad > 0.0 {
                     ui.add_space(pad);
                 }
-                if draw_interactive_hs_wheel(ui, state, fixture_srgbs, sz) {
+                if draw_interactive_hs_wheel(ui, state, profile, fixture_srgbs, sz) {
                     changed = true;
                 }
             });
@@ -672,7 +778,7 @@ fn show_left_picker_column(
         ColorSpaceView::Both => {
             let sz = ((left_w - 28.0) * 0.5).clamp(130.0, 200.0);
             ui.horizontal(|ui| {
-                if draw_interactive_hs_wheel(ui, state, fixture_srgbs, sz) {
+                if draw_interactive_hs_wheel(ui, state, profile, fixture_srgbs, sz) {
                     changed = true;
                 }
                 ui.add_space(6.0);
@@ -704,7 +810,33 @@ fn show_left_picker_column(
     );
     ui.add_space(4.0);
 
-    // Unified single-row console faders: CCT, Tint, Value
+    // Quick white Kelvin presets + Tint 0 reset
+    ui.horizontal_wrapped(|ui| {
+        for k in [2700.0f32, 3200.0, 4000.0, 5600.0, 6500.0] {
+            let c = cct_to_srgb(k).to_u8();
+            let txt = contrast_text_color(c);
+            let btn = egui::Button::new(RichText::new(format!("{k:.0}K")).small().color(txt))
+                .fill(Color32::from_rgb(c[0], c[1], c[2]));
+            if ui.add(btn).clicked() {
+                state.cct_kelvin = k;
+                state.hsv = Hsv::from_srgb(cct_duv_to_srgb(k, state.tint_duv));
+                state.last_gel_label = Some(format!("{k:.0}K"));
+                changed = true;
+            }
+        }
+        if ui
+            .small_button("Tint 0")
+            .on_hover_text("Reset Tint Δuv to 0.000")
+            .clicked()
+        {
+            state.tint_duv = 0.0;
+            state.hsv = Hsv::from_srgb(cct_duv_to_srgb(state.cct_kelvin, 0.0));
+            state.last_gel_label = None;
+            changed = true;
+        }
+    });
+
+    // Unified single-row console faders: CCT, Tint, Value (Shift+drag = fine, double-click = reset)
     let mut cct_norm = ((state.cct_kelvin - 2000.0) / 8000.0).clamp(0.0, 1.0);
     if draw_gradient_fader(
         ui,
@@ -716,6 +848,7 @@ fn show_left_picker_column(
             Color32::from_rgb(c[0], c[1], c[2])
         },
         false,
+        None,
     ) {
         state.cct_kelvin = 2000.0 + cct_norm * 8000.0;
         state.hsv = Hsv::from_srgb(cct_duv_to_srgb(state.cct_kelvin, state.tint_duv));
@@ -735,6 +868,7 @@ fn show_left_picker_column(
             Color32::from_rgb(c[0], c[1], c[2])
         },
         true,
+        Some(0.5),
     ) {
         state.tint_duv = -0.05 + tint_norm * 0.10;
         state.hsv = Hsv::from_srgb(cct_duv_to_srgb(state.cct_kelvin, state.tint_duv));
@@ -749,6 +883,7 @@ fn show_left_picker_column(
         &mut state.hsv.v,
         &val_label,
         Color32::from_rgb(220, 224, 232),
+        Some(1.0),
     ) {
         state.last_gel_label = None;
         changed = true;
@@ -782,7 +917,15 @@ fn show_left_picker_column(
             .and_then(|ch| core.live.attr(ch, attr_key))
             .unwrap_or(fallback);
         let em_label = format!("{:.0}%", val * 100.0);
-        if draw_bar_fader(ui, short_lbl, &mut val, &em_label, emitter_bar_color(ct)) {
+        let toggle_target = if val < 0.5 { 1.0 } else { 0.0 };
+        if draw_bar_fader(
+            ui,
+            short_lbl,
+            &mut val,
+            &em_label,
+            emitter_bar_color(ct),
+            Some(toggle_target),
+        ) {
             for &ch in core.selection.as_slice() {
                 core.live.set_attr(ch, attr_key, val);
             }
@@ -842,7 +985,11 @@ fn show_right_swatchbook_column(
                     .color(DARK.text_secondary),
             );
             for (slot_name, mid_val) in wheel_slots {
-                if ui.small_button(slot_name).clicked() {
+                let c = infer_color_wheel_slot_rgb(slot_name);
+                let txt = contrast_text_color(c);
+                let btn = egui::Button::new(RichText::new(slot_name).small().color(txt))
+                    .fill(Color32::from_rgb(c[0], c[1], c[2]));
+                if ui.add(btn).clicked() {
                     for &ch in core.selection.as_slice() {
                         core.live.set_attr(ch, "color_wheel", *mid_val);
                     }
@@ -851,6 +998,92 @@ fn show_right_swatchbook_column(
         });
         ui.add_space(4.0);
     }
+
+    // Recent Colors strip
+    if !state.recent_colors.is_empty() {
+        let mut picked_recent: Option<Srgb> = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Recent:").small().color(DARK.text_secondary));
+            for &r_rgb in &state.recent_colors {
+                let u = r_rgb.to_u8();
+                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+                if resp.clicked() {
+                    picked_recent = Some(r_rgb);
+                }
+                ui.painter().rect(
+                    rect,
+                    CornerRadius::same(3),
+                    Color32::from_rgb(u[0], u[1], u[2]),
+                    Stroke::new(
+                        if resp.hovered() { 1.5 } else { 1.0 },
+                        if resp.hovered() {
+                            Color32::WHITE
+                        } else {
+                            DARK.border_control
+                        },
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                resp.on_hover_text(format!("#{:02X}{:02X}{:02X}", u[0], u[1], u[2]));
+            }
+        });
+        if let Some(r_rgb) = picked_recent {
+            state.hsv = Hsv::from_srgb(r_rgb);
+            state.last_gel_label = None;
+            *changed = true;
+        }
+        ui.add_space(2.0);
+    }
+
+    // Compact Color Fan bar (gradient across selected channels)
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new("Fan:")
+                .small()
+                .strong()
+                .color(DARK.text_secondary),
+        );
+        let ua = state.fan_color_a.to_u8();
+        let (ra, _) = ui.allocate_exact_size(Vec2::new(18.0, 16.0), Sense::hover());
+        ui.painter().rect(
+            ra,
+            CornerRadius::same(3),
+            Color32::from_rgb(ua[0], ua[1], ua[2]),
+            Stroke::new(1.0, DARK.border_control),
+            egui::StrokeKind::Inside,
+        );
+        if ui.small_button("Set A").clicked() {
+            state.fan_color_a = state.hsv.to_srgb();
+        }
+        let ub = state.fan_color_b.to_u8();
+        let (rb, _) = ui.allocate_exact_size(Vec2::new(18.0, 16.0), Sense::hover());
+        ui.painter().rect(
+            rb,
+            CornerRadius::same(3),
+            Color32::from_rgb(ub[0], ub[1], ub[2]),
+            Stroke::new(1.0, DARK.border_control),
+            egui::StrokeKind::Inside,
+        );
+        if ui.small_button("Set B").clicked() {
+            state.fan_color_b = state.hsv.to_srgb();
+        }
+        ui.checkbox(&mut state.fan_symmetric, "Sym");
+        let can_fan = core.selection.len() >= 2;
+        if ui
+            .add_enabled(can_fan, egui::Button::new("Apply Fan").small())
+            .clicked()
+        {
+            let n = apply_color_fan_to_selection(
+                core,
+                state.fan_color_a,
+                state.fan_color_b,
+                state.fan_symmetric,
+                profile,
+                state.strategy,
+            );
+            state.status_msg = Some(format!("Fanned {n} ch"));
+        }
+    });
 
     ui.horizontal_wrapped(|ui| {
         const PRESETS: [(&str, [u8; 3]); 8] = [
@@ -1003,6 +1236,7 @@ fn show_right_swatchbook_column(
         state.hsv = Hsv::from_srgb(gel_rgb);
         state.last_gel_label = Some(gel_label);
         sync_hex_from_hsv(state);
+        push_recent_color(state, gel_rgb);
         apply_color_to_selection(core, gel_rgb, profile, state.strategy);
     }
 }
@@ -1010,6 +1244,7 @@ fn show_right_swatchbook_column(
 fn draw_interactive_hs_wheel(
     ui: &mut egui::Ui,
     state: &mut ColorPickerState,
+    profile: &FixtureColorProfile,
     fixture_srgbs: &[Srgb],
     size: f32,
 ) -> bool {
@@ -1018,7 +1253,15 @@ fn draw_interactive_hs_wheel(
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
     let center = rect.center();
 
-    if (resp.clicked() || resp.dragged())
+    let fine = ui.input(|i| i.modifiers.shift);
+    if fine && resp.dragged() {
+        let cur_offset = hsv_to_wheel_offset(state.hsv, radius) + resp.drag_delta() * 0.2;
+        let (h, s) = wheel_offset_to_hs(cur_offset, radius);
+        state.hsv.h = h;
+        state.hsv.s = s;
+        state.last_gel_label = None;
+        changed = true;
+    } else if (resp.clicked() || resp.dragged())
         && let Some(pos) = resp.interact_pointer_pos()
     {
         let (h, s) = wheel_offset_to_hs(pos - center, radius);
@@ -1029,6 +1272,25 @@ fn draw_interactive_hs_wheel(
     }
 
     draw_hs_wheel_mesh(ui.painter(), center, radius, state.hsv.v);
+
+    // Projected fixture gamut polygon on HS wheel
+    let poly = cie_gamut_polygon(profile);
+    if poly.len() >= 3 {
+        let mut hs_pts: Vec<egui::Pos2> = poly
+            .iter()
+            .map(|&xy| {
+                let hsv = Hsv::from_srgb(xy_to_vivid_srgb(xy[0], xy[1]));
+                center + hsv_to_wheel_offset(hsv, radius)
+            })
+            .collect();
+        if let Some(&first) = hs_pts.first() {
+            hs_pts.push(first);
+        }
+        ui.painter().add(egui::Shape::line(
+            hs_pts,
+            Stroke::new(1.2, Color32::from_rgba_unmultiplied(255, 255, 255, 175)),
+        ));
+    }
 
     for &f_rgb in fixture_srgbs {
         let f_pt = center + hsv_to_wheel_offset(Hsv::from_srgb(f_rgb), radius);
@@ -1086,6 +1348,18 @@ fn draw_interactive_cie_diagram(
         Stroke::new(1.4, Color32::from_rgba_unmultiplied(20, 20, 25, 210)),
     ));
 
+    // Kelvin markers along Planckian locus
+    for (k, lbl) in [(2700.0f32, "2.7k"), (3200.0, "3.2k"), (5600.0, "5.6k")] {
+        let k_xy = cct_to_srgb(k).to_xyz().to_xyy();
+        painter.text(
+            to_screen([k_xy.x, k_xy.y]) + Vec2::new(3.0, -3.0),
+            egui::Align2::LEFT_BOTTOM,
+            lbl,
+            egui::FontId::monospace(8.5),
+            Color32::from_rgba_unmultiplied(20, 20, 25, 210),
+        );
+    }
+
     let poly = cie_gamut_polygon(profile);
     if poly.len() >= 3 {
         let pts: Vec<egui::Pos2> = poly.iter().map(|&p| to_screen(p)).collect();
@@ -1103,13 +1377,25 @@ fn draw_interactive_cie_diagram(
         Stroke::new(1.2, Color32::from_rgba_unmultiplied(20, 20, 25, 200)),
     );
 
-    if (cie_resp.clicked() || cie_resp.dragged())
+    let fine = ui.input(|i| i.modifiers.shift);
+    if fine && cie_resp.dragged() {
+        let cur = state.hsv.to_srgb().to_xyz().to_xyy();
+        let d = cie_resp.drag_delta();
+        let tx = (cur.x + (d.x / cie_rect.width()) * 0.85 * 0.2).clamp(0.005, 0.74);
+        let ty = (cur.y - (d.y / cie_rect.height()) * 0.85 * 0.2).clamp(0.005, 0.835);
+        let mut next_hsv = Hsv::from_srgb(xy_to_vivid_srgb(tx, ty));
+        if state.hsv.v > 0.05 {
+            next_hsv.v = state.hsv.v;
+        }
+        state.hsv = next_hsv;
+        state.last_gel_label = None;
+        changed = true;
+    } else if (cie_resp.clicked() || cie_resp.dragged())
         && let Some(pos) = cie_resp.interact_pointer_pos()
     {
         let tx = ((pos.x - cie_rect.left()) / cie_rect.width() * 0.85).clamp(0.005, 0.74);
         let ty = ((cie_rect.bottom() - pos.y) / cie_rect.height() * 0.85).clamp(0.005, 0.835);
-        let srgb = xy_to_vivid_srgb(tx, ty);
-        let mut next_hsv = Hsv::from_srgb(srgb);
+        let mut next_hsv = Hsv::from_srgb(xy_to_vivid_srgb(tx, ty));
         if state.hsv.v > 0.05 {
             next_hsv.v = state.hsv.v;
         }
@@ -1130,6 +1416,20 @@ fn draw_interactive_cie_diagram(
 
     let cur_xy = state.hsv.to_srgb().to_xyz().to_xyy();
     let cur_pt = to_screen([cur_xy.x, cur_xy.y]);
+    if !point_in_gamut([cur_xy.x, cur_xy.y], &poly) {
+        let repro = reproduced_xy_for_target([cur_xy.x, cur_xy.y], profile);
+        let repro_pt = to_screen(repro);
+        painter.line_segment(
+            [cur_pt, repro_pt],
+            Stroke::new(1.4, Color32::from_rgb(235, 160, 48)),
+        );
+        painter.circle(
+            repro_pt,
+            3.5,
+            Color32::from_rgb(235, 160, 48),
+            Stroke::new(1.0, Color32::BLACK),
+        );
+    }
     painter.circle_filled(cur_pt, 4.5, Color32::WHITE);
     painter.circle_stroke(cur_pt, 5.5, Stroke::new(1.5, Color32::BLACK));
     changed
@@ -1142,6 +1442,7 @@ fn draw_gradient_fader(
     readout: &str,
     color_at: impl Fn(f32) -> Color32,
     center_mark: bool,
+    double_click_reset: Option<f32>,
 ) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -1150,7 +1451,16 @@ fn draw_gradient_fader(
         });
         let bar_w = (ui.available_width() - 62.0).max(90.0);
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(bar_w, 16.0), Sense::click_and_drag());
-        if (resp.clicked() || resp.dragged())
+        let fine = ui.input(|i| i.modifiers.shift);
+        if resp.double_clicked()
+            && let Some(reset) = double_click_reset
+        {
+            *norm = reset.clamp(0.0, 1.0);
+            changed = true;
+        } else if fine && resp.dragged() {
+            *norm = (*norm + resp.drag_delta().x / rect.width() * 0.2).clamp(0.0, 1.0);
+            changed = true;
+        } else if (resp.clicked() || resp.dragged())
             && let Some(pos) = resp.interact_pointer_pos()
         {
             *norm = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
@@ -1204,6 +1514,7 @@ fn draw_bar_fader(
     norm: &mut f32,
     readout: &str,
     fill_color: Color32,
+    double_click_reset: Option<f32>,
 ) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -1212,7 +1523,16 @@ fn draw_bar_fader(
         });
         let bar_w = (ui.available_width() - 62.0).max(90.0);
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(bar_w, 16.0), Sense::click_and_drag());
-        if (resp.clicked() || resp.dragged())
+        let fine = ui.input(|i| i.modifiers.shift);
+        if resp.double_clicked()
+            && let Some(reset) = double_click_reset
+        {
+            *norm = reset.clamp(0.0, 1.0);
+            changed = true;
+        } else if fine && resp.dragged() {
+            *norm = (*norm + resp.drag_delta().x / rect.width() * 0.2).clamp(0.0, 1.0);
+            changed = true;
+        } else if (resp.clicked() || resp.dragged())
             && let Some(pos) = resp.interact_pointer_pos()
         {
             *norm = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
@@ -1607,5 +1927,45 @@ mod tests {
         let de_out =
             compute_color_match_delta_e([0.01, 0.01], &FixtureColorProfile::default_rgbw());
         assert!(de_d65 < de_out);
+    }
+
+    #[test]
+    fn color_fan_recent_colors_and_wheel_slot_inference_work() {
+        let mut core = CoreApp::default();
+        core.selection.select([1, 2, 3, 4]);
+        let profile = FixtureColorProfile::default_rgbw();
+        let a = Srgb::new(1.0, 0.0, 0.0);
+        let b = Srgb::new(0.0, 0.0, 1.0);
+
+        let n = apply_color_fan_to_selection(
+            &mut core,
+            a,
+            b,
+            false,
+            &profile,
+            MixingStrategy::Spectral,
+        );
+        assert_eq!(n, 4);
+        assert!((core.live.attr(1, "red").unwrap_or(0.0) - 1.0).abs() < 1e-4);
+        assert!((core.live.attr(4, "blue").unwrap_or(0.0) - 1.0).abs() < 1e-4);
+
+        apply_color_fan_to_selection(&mut core, a, b, true, &profile, MixingStrategy::Spectral);
+        assert!((core.live.attr(1, "red").unwrap_or(0.0) - 1.0).abs() < 1e-4);
+        assert!((core.live.attr(4, "red").unwrap_or(0.0) - 1.0).abs() < 1e-4);
+
+        let mut state = ColorPickerState::default();
+        for i in 0..12 {
+            push_recent_color(&mut state, Srgb::new((i as f32) / 12.0, 0.5, 0.5));
+        }
+        assert_eq!(state.recent_colors.len(), 10);
+        push_recent_color(&mut state, Srgb::new(11.0 / 12.0, 0.5, 0.5));
+        assert_eq!(state.recent_colors.len(), 10);
+
+        assert_eq!(infer_color_wheel_slot_rgb("Deep Red"), [230, 40, 40]);
+        assert_eq!(infer_color_wheel_slot_rgb("Congo Blue"), [55, 15, 195]);
+        assert_eq!(infer_color_wheel_slot_rgb("Open"), [245, 245, 245]);
+
+        let repro = reproduced_xy_for_target([0.01, 0.01], &profile);
+        assert!(repro[0] > 0.05 && repro[1] > 0.03);
     }
 }
