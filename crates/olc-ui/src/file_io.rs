@@ -258,6 +258,14 @@ pub fn merge_show_selective(
                 rematched.orientation = cloned.orientation;
                 rematched.gel.clone_from(&cloned.gel);
                 rematched.parts.clone_from(&cloned.parts);
+                rematched.invert_pan = cloned.invert_pan;
+                rematched.invert_tilt = cloned.invert_tilt;
+                rematched.swap_pan_tilt = cloned.swap_pan_tilt;
+                rematched.notes.clone_from(&cloned.notes);
+                rematched.beam_angle = cloned.beam_angle;
+                if rematched.color_profile.is_none() {
+                    rematched.color_profile.clone_from(&cloned.color_profile);
+                }
                 cloned = rematched;
             }
             if target.patch.add_device(cloned).is_ok() {

@@ -495,40 +495,52 @@ pub fn parse_personalities(
             continue;
         };
 
+        let mut parsed_params = Vec::new();
         let mut params_map = HashMap::new();
-        let mut channels = Vec::new();
-        for (idx, cval) in param_slice.iter().enumerate() {
+        for cval in param_slice {
             if let Some(pdef) = parse_param_entry(cval, param_names) {
-                let offset = pdef.offset.unwrap_or(idx as u16);
-                let resolution = if pdef.num_bytes >= 2 {
-                    Resolution::Bits16
-                } else {
-                    Resolution::Bits8
-                };
-                let denom = if resolution == Resolution::Bits16 {
-                    65535.0
-                } else {
-                    255.0
-                };
-                let default_val = (pdef.home_dmx as f32 / denom).clamp(0.0, 1.0);
-                let ct = attr_to_channel_type(&pdef.name);
-                let ranges = build_channel_ranges(&pdef);
-                channels.push(ChannelDefinition {
-                    channel_type: ct,
-                    offset,
-                    fine_offset: pdef.fine_offset,
-                    label: pdef.name.clone(),
-                    resolution,
-                    default_value: default_val,
-                    highlight_value: if ct == ChannelType::Intensity {
-                        1.0
-                    } else {
-                        default_val
-                    },
-                    ranges,
-                });
-                params_map.insert(pdef.param_id, pdef);
+                params_map.insert(pdef.param_id, pdef.clone());
+                parsed_params.push(pdef);
             }
+        }
+        let has_physical = parsed_params.iter().any(|p| p.offset.is_some());
+        let mut channels = Vec::new();
+        for (idx, pdef) in parsed_params.iter().enumerate() {
+            let offset = if has_physical {
+                let Some(off) = pdef.offset else {
+                    continue;
+                };
+                off
+            } else {
+                idx as u16
+            };
+            let resolution = if pdef.num_bytes >= 2 {
+                Resolution::Bits16
+            } else {
+                Resolution::Bits8
+            };
+            let denom = if resolution == Resolution::Bits16 {
+                65535.0
+            } else {
+                255.0
+            };
+            let default_val = (pdef.home_dmx as f32 / denom).clamp(0.0, 1.0);
+            let ct = attr_to_channel_type(&pdef.name);
+            let ranges = build_channel_ranges(pdef);
+            channels.push(ChannelDefinition {
+                channel_type: ct,
+                offset,
+                fine_offset: pdef.fine_offset,
+                label: pdef.name.clone(),
+                resolution,
+                default_value: default_val,
+                highlight_value: if ct == ChannelType::Intensity {
+                    1.0
+                } else {
+                    default_val
+                },
+                ranges,
+            });
         }
         channels.sort_by_key(|c| c.offset);
 

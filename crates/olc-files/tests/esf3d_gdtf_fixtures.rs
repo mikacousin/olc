@@ -123,6 +123,37 @@ fn matches_legacy_oracle_on_work_esf3d_shows() {
         }
     }
     assert!(mismatches.is_empty(), "mismatches in: {mismatches:?}");
+
+    let cergy_path = dir.join("Nocturne Cergy 2026-12-17 11-19-42.esf3d");
+    if cergy_path.exists() {
+        let bytes = std::fs::read(&cergy_path).expect("read Cergy");
+        let show = parse_esf3d_bytes(&bytes).expect("parse Cergy").show;
+        let addressed = show
+            .patch
+            .iter()
+            .filter(|(_, d)| d.primary_address().is_some())
+            .count();
+        assert_eq!(addressed, 30, "expected all 30 DMX-addressed channels");
+
+        for (ch, exp_univ, exp_dmx, exp_fp) in [
+            (1, 2, 59, 58),
+            (2, 2, 117, 58),
+            (3, 2, 1, 58),
+            (4, 2, 231, 56),
+            (5, 2, 175, 56),
+        ] {
+            let dev = show.patch.get(ch).unwrap_or_else(|| panic!("ch {ch}"));
+            let addr = dev
+                .primary_address()
+                .unwrap_or_else(|| panic!("ch {ch} addr"));
+            assert_eq!(
+                (addr.universe, addr.address),
+                (exp_univ, exp_dmx),
+                "ch {ch}"
+            );
+            assert_eq!(dev.footprint(), exp_fp, "ch {ch} footprint");
+        }
+    }
 }
 
 #[test]
