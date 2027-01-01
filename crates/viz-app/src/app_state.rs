@@ -113,6 +113,12 @@ impl Default for NavPanelState {
     }
 }
 
+pub(crate) enum DwgMappingsIoResult {
+    Imported(crate::dwg_rules::UserCatalogMappings),
+    Exported(Result<PathBuf, String>),
+    Cancelled,
+}
+
 /// CAD/PDF underlay runtime, calibration, section extraction, and DWG discovery dialogs.
 pub(crate) struct UnderlayUiState {
     pub(crate) rt: UnderlayRuntime,
@@ -126,6 +132,7 @@ pub(crate) struct UnderlayUiState {
     pub(crate) section_extract_dialog: Option<SectionExtractDialogState>,
     pub(crate) dwg_discovery_dialog: Option<dwg_detect::DwgDiscoveryState>,
     pub(crate) dwg_mappings_dialog: Option<DwgMappingsDialogState>,
+    pub(crate) dwg_mappings_io_rx: Option<mpsc::Receiver<DwgMappingsIoResult>>,
     pub(crate) dxf_layer_filter: String,
 }
 
@@ -143,6 +150,7 @@ impl Default for UnderlayUiState {
             section_extract_dialog: None,
             dwg_discovery_dialog: None,
             dwg_mappings_dialog: None,
+            dwg_mappings_io_rx: None,
             dxf_layer_filter: String::new(),
         }
     }

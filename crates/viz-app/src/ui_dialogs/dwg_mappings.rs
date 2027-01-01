@@ -12,6 +12,28 @@ impl VizApp {
         let mut close_now = false;
         let mut changed = false;
 
+        if let Some(rx) = self.underlay.dwg_mappings_io_rx.take() {
+            match rx.try_recv() {
+                Ok(DwgMappingsIoResult::Imported(imported)) => {
+                    let n = imported.by_name.len() + imported.by_shape.len();
+                    dlg.mappings.merge_from(imported);
+                    dlg.status_msg = format!("Imported {n} mapping(s).");
+                    changed = true;
+                }
+                Ok(DwgMappingsIoResult::Exported(Ok(path))) => {
+                    dlg.status_msg = format!("Exported to {}", path.display());
+                }
+                Ok(DwgMappingsIoResult::Exported(Err(e))) => {
+                    dlg.status_msg = format!("Export failed: {e}");
+                }
+                Ok(DwgMappingsIoResult::Cancelled) | Err(mpsc::TryRecvError::Disconnected) => {}
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.underlay.dwg_mappings_io_rx = Some(rx);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+            }
+        }
+
         egui::Window::new(crate::tr("Saved DWG Mappings"))
             .collapsible(true)
             .resizable(true)
@@ -271,34 +293,50 @@ impl VizApp {
 
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button(crate::tr("Import JSON…")).clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("JSON", &["json"])
-                            .pick_file()
-                        {
-                            let imported =
-                                crate::dwg_rules::UserCatalogMappings::load_from_path(&path);
-                            let n = imported.by_name.len() + imported.by_shape.len();
-                            dlg.mappings.merge_from(imported);
-                            dlg.status_msg = format!("Imported {n} mapping(s).");
-                            changed = true;
-                        }
+                    if ui.button(crate::tr("Import JSON…")).clicked()
+                        && self.underlay.dwg_mappings_io_rx.is_none()
+                    {
+                        let (tx, rx) = mpsc::channel();
+                        self.underlay.dwg_mappings_io_rx = Some(rx);
+                        let repaint_ctx = ctx.clone();
+                        std::thread::spawn(move || {
+                            let res = match rfd::FileDialog::new()
+                                .add_filter("JSON", &["json"])
+                                .pick_file()
+                            {
+                                Some(path) => DwgMappingsIoResult::Imported(
+                                    crate::dwg_rules::UserCatalogMappings::load_from_path(&path),
+                                ),
+                                None => DwgMappingsIoResult::Cancelled,
+                            };
+                            let _ = tx.send(res);
+                            repaint_ctx.request_repaint();
+                        });
                     }
-                    if ui.button(crate::tr("Export JSON…")).clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .set_file_name("dwg_mappings.json")
-                            .add_filter("JSON", &["json"])
-                            .save_file()
-                        {
-                            match dlg.mappings.save_to_path(&path) {
-                                Ok(()) => {
-                                    dlg.status_msg = format!("Exported to {}", path.display());
-                                }
-                                Err(e) => {
-                                    dlg.status_msg = format!("Export failed: {e}");
-                                }
-                            }
-                        }
+                    if ui.button(crate::tr("Export JSON…")).clicked()
+                        && self.underlay.dwg_mappings_io_rx.is_none()
+                    {
+                        let mappings_snapshot = dlg.mappings.clone();
+                        let (tx, rx) = mpsc::channel();
+                        self.underlay.dwg_mappings_io_rx = Some(rx);
+                        let repaint_ctx = ctx.clone();
+                        std::thread::spawn(move || {
+                            let res = match rfd::FileDialog::new()
+                                .set_file_name("dwg_mappings.json")
+                                .add_filter("JSON", &["json"])
+                                .save_file()
+                            {
+                                Some(path) => DwgMappingsIoResult::Exported(
+                                    mappings_snapshot
+                                        .save_to_path(&path)
+                                        .map(|()| path)
+                                        .map_err(|e| e.to_string()),
+                                ),
+                                None => DwgMappingsIoResult::Cancelled,
+                            };
+                            let _ = tx.send(res);
+                            repaint_ctx.request_repaint();
+                        });
                     }
                     if dlg.confirm_clear {
                         if ui

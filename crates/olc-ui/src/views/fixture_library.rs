@@ -117,6 +117,7 @@ pub struct FixtureLibraryState {
     pub share_entries: Vec<GdtfShareEntry>,
     share_list_rx: Option<mpsc::Receiver<Result<Vec<GdtfShareEntry>, String>>>,
     share_dl_rx: Option<mpsc::Receiver<Result<Vec<u8>, String>>>,
+    gdtf_pick_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
 }
 
 impl Default for FixtureLibraryState {
@@ -160,6 +161,7 @@ impl FixtureLibraryState {
             share_entries: Vec::new(),
             share_list_rx: None,
             share_dl_rx: None,
+            gdtf_pick_rx: None,
         };
         if let Some(dir) = fixtures_dir {
             state.load_user_fixtures_from(&dir);
@@ -549,6 +551,26 @@ fn compute_used_counts(core: &CoreApp) -> BTreeMap<String, usize> {
 /// Render the Fixture Library & GDTF manager view.
 pub fn show_fixture_library(ui: &mut egui::Ui, state: &mut FixtureLibraryState, core: &CoreApp) {
     poll_gdtf_share_jobs(ui, state);
+    if let Some(rx) = state.gdtf_pick_rx.take() {
+        match rx.try_recv() {
+            Ok(Some(path)) => match std::fs::read(&path) {
+                Ok(bytes) => {
+                    if let Err(err) = import_gdtf_bytes_into_library(state, &bytes) {
+                        state.last_status = Some(err);
+                    }
+                }
+                Err(err) => {
+                    state.last_status = Some(format!("Read error: {err}"));
+                }
+            },
+            Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {}
+            Err(mpsc::TryRecvError::Empty) => {
+                state.gdtf_pick_rx = Some(rx);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
+    }
 
     let used_counts = compute_used_counts(core);
     let selected_def = state
@@ -572,21 +594,17 @@ pub fn show_fixture_library(ui: &mut egui::Ui, state: &mut FixtureLibraryState, 
                 .hint_text("Manufacturer or model...")
                 .desired_width(180.0),
         );
-        if ui.button(tr("+ Import GDTF")).clicked()
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter("GDTF Fixture", &["gdtf"])
-                .pick_file()
-        {
-            match std::fs::read(&path) {
-                Ok(bytes) => {
-                    if let Err(err) = import_gdtf_bytes_into_library(state, &bytes) {
-                        state.last_status = Some(err);
-                    }
-                }
-                Err(err) => {
-                    state.last_status = Some(format!("Read error: {err}"));
-                }
-            }
+        if ui.button(tr("+ Import GDTF")).clicked() && state.gdtf_pick_rx.is_none() {
+            let (tx, rx) = mpsc::channel();
+            state.gdtf_pick_rx = Some(rx);
+            let repaint_ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let picked = rfd::FileDialog::new()
+                    .add_filter("GDTF Fixture", &["gdtf"])
+                    .pick_file();
+                let _ = tx.send(picked);
+                repaint_ctx.request_repaint();
+            });
         }
         if ui.button(tr("+ New")).clicked() {
             state.open_editor_with(default_custom_draft());

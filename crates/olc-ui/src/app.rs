@@ -70,6 +70,19 @@ struct BgLoadJob {
     rx: std::sync::mpsc::Receiver<Result<(Lightshow, FileType), String>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileDialogKind {
+    OpenShow,
+    SaveShowAs,
+    ImportShow,
+    ExportAscii,
+}
+
+struct PendingFileDialog {
+    kind: FileDialogKind,
+    rx: std::sync::mpsc::Receiver<Option<PathBuf>>,
+}
+
 /// Unified OpenLightingConsole `egui` / `wgpu` application shell.
 pub struct OlcApp {
     pub core: CoreApp,
@@ -83,6 +96,7 @@ pub struct OlcApp {
     pub current_file: Option<PathBuf>,
     pending_import: Option<PendingImport>,
     bg_load: Option<BgLoadJob>,
+    pending_dialog: Option<PendingFileDialog>,
     last_frame: Instant,
     next_snapshot_idx: u32,
 }
@@ -125,6 +139,7 @@ impl OlcApp {
             current_file,
             pending_import: None,
             bg_load: None,
+            pending_dialog: None,
             last_frame: Instant::now(),
             next_snapshot_idx: 4,
         }
@@ -218,7 +233,8 @@ impl OlcApp {
                                 ui.close();
                             }
                             if ui.button(tr("Open... (Ctrl+O)")).clicked() {
-                                self.action_open_dialog();
+                                let ctx = ui.ctx().clone();
+                                self.action_open_dialog(&ctx);
                                 ui.close();
                             }
                             let recent = self.prefs.recent_files.clone();
@@ -253,11 +269,13 @@ impl OlcApp {
                                 }
                             });
                             if ui.button(tr("Save (Ctrl+S)")).clicked() {
-                                self.action_save();
+                                let ctx = ui.ctx().clone();
+                                self.action_save(&ctx);
                                 ui.close();
                             }
                             if ui.button(tr("Save As... (Ctrl+Shift+S)")).clicked() {
-                                self.action_save_as_dialog();
+                                let ctx = ui.ctx().clone();
+                                self.action_save_as_dialog(&ctx);
                                 ui.close();
                             }
                             ui.separator();
@@ -265,11 +283,13 @@ impl OlcApp {
                                 .button(tr("Import (MVR / ASCII / Eos / OLC)..."))
                                 .clicked()
                             {
-                                self.action_import_dialog();
+                                let ctx = ui.ctx().clone();
+                                self.action_import_dialog(&ctx);
                                 ui.close();
                             }
                             if ui.button(tr("Export USITT ASCII...")).clicked() {
-                                self.action_export_ascii_dialog();
+                                let ctx = ui.ctx().clone();
+                                self.action_export_ascii_dialog(&ctx);
                                 ui.close();
                             }
                         });
@@ -477,6 +497,7 @@ impl OlcApp {
 impl eframe::App for OlcApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_bg_load(ui.ctx());
+        self.poll_file_dialog(ui.ctx());
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
@@ -713,19 +734,98 @@ impl OlcApp {
         self.start_bg_load(path, true);
     }
 
-    fn action_open_dialog(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Show files", &["olc", "mvr", "esf3d", "esf2"])
-            .add_filter("OLC Show", &["olc"])
-            .add_filter("MVR", &["mvr"])
-            .add_filter("ETC Eos", &["esf3d", "esf2"])
-            .pick_file()
-        {
-            self.open_path(&path);
+    fn spawn_file_dialog(&mut self, ctx: &egui::Context, kind: FileDialogKind) {
+        if self.pending_dialog.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending_dialog = Some(PendingFileDialog { kind, rx });
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let picked = match kind {
+                FileDialogKind::OpenShow => rfd::FileDialog::new()
+                    .add_filter("Show files", &["olc", "mvr", "esf3d", "esf2"])
+                    .add_filter("OLC Show", &["olc"])
+                    .add_filter("MVR", &["mvr"])
+                    .add_filter("ETC Eos", &["esf3d", "esf2"])
+                    .pick_file(),
+                FileDialogKind::SaveShowAs => rfd::FileDialog::new()
+                    .add_filter("OLC Show", &["olc"])
+                    .set_file_name("show.olc")
+                    .save_file(),
+                FileDialogKind::ImportShow => rfd::FileDialog::new()
+                    .add_filter("Importable shows", &["mvr", "olc", "asc", "esf3d", "esf2"])
+                    .add_filter("MVR", &["mvr"])
+                    .add_filter("USITT ASCII", &["asc", "txt"])
+                    .add_filter("ETC Eos", &["esf3d", "esf2"])
+                    .add_filter("OLC Show", &["olc"])
+                    .pick_file(),
+                FileDialogKind::ExportAscii => rfd::FileDialog::new()
+                    .add_filter("USITT ASCII", &["asc"])
+                    .set_file_name("show.asc")
+                    .save_file(),
+            };
+            let _ = tx.send(picked);
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn poll_file_dialog(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_dialog.take() else {
+            return;
+        };
+        match pending.rx.try_recv() {
+            Ok(Some(mut path)) => match pending.kind {
+                FileDialogKind::OpenShow => {
+                    self.open_path(&path);
+                }
+                FileDialogKind::SaveShowAs => {
+                    if path.extension().is_none() {
+                        path.set_extension("olc");
+                    }
+                    match save_show_olc(&path, &self.core.show) {
+                        Ok(()) => {
+                            self.current_file = Some(path.clone());
+                            self.record_recent_file(&path);
+                            self.command_bar.status =
+                                CommandStatus::Success(format!("Saved {}", path.display()));
+                        }
+                        Err(err) => {
+                            self.command_bar.status = CommandStatus::Error(err);
+                        }
+                    }
+                }
+                FileDialogKind::ImportShow => {
+                    self.stage_import_path(&path);
+                }
+                FileDialogKind::ExportAscii => {
+                    if path.extension().is_none() {
+                        path.set_extension("asc");
+                    }
+                    match export_show_ascii(&path, &self.core.show) {
+                        Ok(()) => {
+                            self.command_bar.status =
+                                CommandStatus::Success(format!("Exported {}", path.display()));
+                        }
+                        Err(err) => {
+                            self.command_bar.status = CommandStatus::Error(err);
+                        }
+                    }
+                }
+            },
+            Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.pending_dialog = Some(pending);
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
         }
     }
 
-    fn action_save(&mut self) {
+    fn action_open_dialog(&mut self, ctx: &egui::Context) {
+        self.spawn_file_dialog(ctx, FileDialogKind::OpenShow);
+    }
+
+    fn action_save(&mut self, ctx: &egui::Context) {
         if let Some(path) = self.current_file.clone() {
             match save_show_olc(&path, &self.core.show) {
                 Ok(()) => {
@@ -737,65 +837,20 @@ impl OlcApp {
                 }
             }
         } else {
-            self.action_save_as_dialog();
+            self.action_save_as_dialog(ctx);
         }
     }
 
-    fn action_save_as_dialog(&mut self) {
-        if let Some(mut path) = rfd::FileDialog::new()
-            .add_filter("OLC Show", &["olc"])
-            .set_file_name("show.olc")
-            .save_file()
-        {
-            if path.extension().is_none() {
-                path.set_extension("olc");
-            }
-            match save_show_olc(&path, &self.core.show) {
-                Ok(()) => {
-                    self.current_file = Some(path.clone());
-                    self.record_recent_file(&path);
-                    self.command_bar.status =
-                        CommandStatus::Success(format!("Saved {}", path.display()));
-                }
-                Err(err) => {
-                    self.command_bar.status = CommandStatus::Error(err);
-                }
-            }
-        }
+    fn action_save_as_dialog(&mut self, ctx: &egui::Context) {
+        self.spawn_file_dialog(ctx, FileDialogKind::SaveShowAs);
     }
 
-    fn action_import_dialog(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Importable shows", &["mvr", "olc", "asc", "esf3d", "esf2"])
-            .add_filter("MVR", &["mvr"])
-            .add_filter("USITT ASCII", &["asc", "txt"])
-            .add_filter("ETC Eos", &["esf3d", "esf2"])
-            .add_filter("OLC Show", &["olc"])
-            .pick_file()
-        {
-            self.stage_import_path(&path);
-        }
+    fn action_import_dialog(&mut self, ctx: &egui::Context) {
+        self.spawn_file_dialog(ctx, FileDialogKind::ImportShow);
     }
 
-    fn action_export_ascii_dialog(&mut self) {
-        if let Some(mut path) = rfd::FileDialog::new()
-            .add_filter("USITT ASCII", &["asc"])
-            .set_file_name("show.asc")
-            .save_file()
-        {
-            if path.extension().is_none() {
-                path.set_extension("asc");
-            }
-            match export_show_ascii(&path, &self.core.show) {
-                Ok(()) => {
-                    self.command_bar.status =
-                        CommandStatus::Success(format!("Exported {}", path.display()));
-                }
-                Err(err) => {
-                    self.command_bar.status = CommandStatus::Error(err);
-                }
-            }
-        }
+    fn action_export_ascii_dialog(&mut self, ctx: &egui::Context) {
+        self.spawn_file_dialog(ctx, FileDialogKind::ExportAscii);
     }
 
     fn handle_file_shortcuts_and_drop(&mut self, ctx: &egui::Context) {
@@ -813,11 +868,11 @@ impl OlcApp {
         if new_p {
             self.action_new_show();
         } else if open_p {
-            self.action_open_dialog();
+            self.action_open_dialog(ctx);
         } else if save_p {
-            self.action_save();
+            self.action_save(ctx);
         } else if save_as_p {
-            self.action_save_as_dialog();
+            self.action_save_as_dialog(ctx);
         }
 
         for file in dropped {

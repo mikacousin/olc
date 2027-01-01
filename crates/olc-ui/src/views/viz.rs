@@ -55,6 +55,7 @@ pub struct VizViewState {
     pub measure_start: Option<[f32; 2]>,
     pub measure_end: Option<[f32; 2]>,
     pub export_status: Option<String>,
+    export_save_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
     scenery_cache_key: (usize, usize),
     scenery_cache: Arc<Vec<SceneryMesh>>,
     started_at: Instant,
@@ -82,6 +83,7 @@ impl Default for VizViewState {
             measure_start: None,
             measure_end: None,
             export_status: None,
+            export_save_rx: None,
             scenery_cache_key: (usize::MAX, usize::MAX),
             scenery_cache: Arc::new(Vec::new()),
             started_at: Instant::now(),
@@ -542,6 +544,36 @@ pub fn show_viz_3d(
     ui.painter().add(paint_callback(rect, scene));
 }
 
+fn spawn_viz_export_dialog(
+    state: &mut VizViewState,
+    ctx: &egui::Context,
+    filter_name: &'static str,
+    ext: &'static str,
+    default_name: &'static str,
+    bytes: Vec<u8>,
+) {
+    if state.export_save_rx.is_some() {
+        return;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    state.export_save_rx = Some(rx);
+    let repaint_ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let status = rfd::FileDialog::new()
+            .add_filter(filter_name, &[ext])
+            .set_file_name(default_name)
+            .save_file()
+            .map(|mut p| {
+                if p.extension().is_none() {
+                    p.set_extension(ext);
+                }
+                write_export_bytes(&p, &bytes)
+            });
+        let _ = tx.send(status);
+        repaint_ctx.request_repaint();
+    });
+}
+
 /// Render the interactive 2D stage plot, CAD tools, OIP inspector, and `viz-export` actions.
 pub fn show_viz_2d(
     ui: &mut egui::Ui,
@@ -550,6 +582,19 @@ pub fn show_viz_2d(
     config: &LaunchConfig,
 ) {
     state.ensure_remote_connected(config);
+    if let Some(rx) = state.export_save_rx.take() {
+        match rx.try_recv() {
+            Ok(Some(status)) => {
+                state.export_status = Some(status);
+            }
+            Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                state.export_save_rx = Some(rx);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
+    }
 
     let (patch, _) = build_viz_patch_and_frames(core);
     let scenery_vec = state.cached_scenery(core);
@@ -590,68 +635,46 @@ pub fn show_viz_2d(
         ui.separator();
         ui.menu_button("Export ▾", |ui| {
             if ui.button("Light Plot PDF (A3)...").clicked() {
-                if let Some(mut p) = rfd::FileDialog::new()
-                    .add_filter("PDF", &["pdf"])
-                    .set_file_name("light_plot.pdf")
-                    .save_file()
-                {
-                    if p.extension().is_none() {
-                        p.set_extension("pdf");
-                    }
-                    let mut opts = ExportOptions::default();
-                    opts.title_block.title.clone_from(&core.show.name);
-                    let bytes = render_plan_pdf(&patch, &scenery_vec, &opts);
-                    state.export_status = Some(write_export_bytes(&p, &bytes));
-                }
+                let mut opts = ExportOptions::default();
+                opts.title_block.title.clone_from(&core.show.name);
+                let bytes = render_plan_pdf(&patch, &scenery_vec, &opts);
+                spawn_viz_export_dialog(state, ui.ctx(), "PDF", "pdf", "light_plot.pdf", bytes);
                 ui.close();
             }
             if ui.button("Light Plot SVG...").clicked() {
-                if let Some(mut p) = rfd::FileDialog::new()
-                    .add_filter("SVG", &["svg"])
-                    .set_file_name("light_plot.svg")
-                    .save_file()
-                {
-                    if p.extension().is_none() {
-                        p.set_extension("svg");
-                    }
-                    let mut opts = ExportOptions::default();
-                    opts.title_block.title.clone_from(&core.show.name);
-                    let svg = render_plan_svg(&patch, &scenery_vec, &opts);
-                    state.export_status = Some(write_export_bytes(&p, svg.as_bytes()));
-                }
+                let mut opts = ExportOptions::default();
+                opts.title_block.title.clone_from(&core.show.name);
+                let svg = render_plan_svg(&patch, &scenery_vec, &opts);
+                spawn_viz_export_dialog(
+                    state,
+                    ui.ctx(),
+                    "SVG",
+                    "svg",
+                    "light_plot.svg",
+                    svg.into_bytes(),
+                );
                 ui.close();
             }
             if ui.button("Focus Notes PDF...").clicked() {
-                if let Some(mut p) = rfd::FileDialog::new()
-                    .add_filter("PDF", &["pdf"])
-                    .set_file_name("focus_notes.pdf")
-                    .save_file()
-                {
-                    if p.extension().is_none() {
-                        p.set_extension("pdf");
-                    }
-                    let opts = FocusNotesOptions {
-                        title: format!("{} — Focus Notes", core.show.name),
-                        ..Default::default()
-                    };
-                    let bytes = render_focus_notes_table_pdf(&patch, &opts);
-                    state.export_status = Some(write_export_bytes(&p, &bytes));
-                }
+                let opts = FocusNotesOptions {
+                    title: format!("{} — Focus Notes", core.show.name),
+                    ..Default::default()
+                };
+                let bytes = render_focus_notes_table_pdf(&patch, &opts);
+                spawn_viz_export_dialog(state, ui.ctx(), "PDF", "pdf", "focus_notes.pdf", bytes);
                 ui.close();
             }
             if ui.button("Focus Notes CSV...").clicked() {
-                if let Some(mut p) = rfd::FileDialog::new()
-                    .add_filter("CSV", &["csv"])
-                    .set_file_name("focus_notes.csv")
-                    .save_file()
-                {
-                    if p.extension().is_none() {
-                        p.set_extension("csv");
-                    }
-                    let opts = FocusNotesOptions::default();
-                    let csv = render_focus_notes_csv(&patch, &opts);
-                    state.export_status = Some(write_export_bytes(&p, csv.as_bytes()));
-                }
+                let opts = FocusNotesOptions::default();
+                let csv = render_focus_notes_csv(&patch, &opts);
+                spawn_viz_export_dialog(
+                    state,
+                    ui.ctx(),
+                    "CSV",
+                    "csv",
+                    "focus_notes.csv",
+                    csv.into_bytes(),
+                );
                 ui.close();
             }
         });
