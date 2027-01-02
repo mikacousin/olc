@@ -22,9 +22,10 @@ pub struct DmxInMapping {
 }
 
 /// Stateful DMX-In router with rising-edge detection for trigger actions.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmxInRouter {
     mappings: Vec<DmxInMapping>,
+    #[serde(skip)]
     prev_values: BTreeMap<(u16, u16), u8>,
 }
 
@@ -32,6 +33,14 @@ impl DmxInRouter {
     /// Create an empty DMX-In router.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Replace all DMX-In mappings (preserving edge-detection state only for matching keys).
+    pub fn replace_mappings(&mut self, mappings: Vec<DmxInMapping>) {
+        self.mappings = mappings
+            .into_iter()
+            .filter(|m| (1..=512).contains(&m.address))
+            .collect();
     }
 
     /// Add or replace a mapping for `(universe, address)`.
@@ -144,5 +153,24 @@ mod tests {
 
         // Second identical frame should not re-trigger GoSequence
         assert_eq!(core.apply_dmx_in_frame(1, &frame), 0);
+    }
+
+    #[test]
+    fn dmx_in_router_replace_mappings_filters_invalid_addresses() {
+        let mut router = DmxInRouter::new();
+        router.replace_mappings(vec![
+            DmxInMapping {
+                universe: 2,
+                address: 0,
+                action: DmxInAction::GrandMaster,
+            },
+            DmxInMapping {
+                universe: 2,
+                address: 15,
+                action: DmxInAction::Fader { page: 1, slot: 3 },
+            },
+        ]);
+        assert_eq!(router.mappings().len(), 1);
+        assert_eq!(router.mappings()[0].address, 15);
     }
 }

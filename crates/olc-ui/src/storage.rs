@@ -226,6 +226,8 @@ pub struct AppPreferences {
     pub midi_out_port: String,
     pub recent_files: Vec<PathBuf>,
     pub cuelist_columns: CueListColumnWidths,
+    #[serde(default)]
+    pub dmx_in_mappings: Vec<olc_core::DmxInMapping>,
 }
 
 impl Default for AppPreferences {
@@ -244,6 +246,7 @@ impl Default for AppPreferences {
             midi_out_port: String::new(),
             recent_files: Vec::new(),
             cuelist_columns: CueListColumnWidths::default(),
+            dmx_in_mappings: Vec::new(),
         }
     }
 }

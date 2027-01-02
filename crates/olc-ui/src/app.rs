@@ -129,7 +129,10 @@ impl OlcApp {
         views.viz.ensure_remote_connected(&config);
         let current_file = config.show_path.clone();
 
-        let core = CoreApp::new(show);
+        let mut core = CoreApp::new(show);
+        if !prefs.dmx_in_mappings.is_empty() {
+            core.dmx_in.replace_mappings(prefs.dmx_in_mappings.clone());
+        }
         views.dmx_outputs.ensure_patch_universes(
             core.show
                 .patch
@@ -1392,7 +1395,14 @@ fn render_pane_body(
                     *acc.entry(uid).or_insert(0) += 1;
                     acc
                 });
+            let prev_mappings = core.dmx_in.mappings().to_vec();
             show_dmx_outputs(ui, &mut views.dmx_outputs, &patched_counts, core);
+            if core.dmx_in.mappings() != prev_mappings.as_slice() {
+                prefs.dmx_in_mappings = core.dmx_in.mappings().to_vec();
+                if let Some(p) = preferences_path() {
+                    let _ = save_preferences(&p, prefs);
+                }
+            }
         }
         PaneKind::DmxMonitor => {
             let prev_sel = core.selection.as_slice().to_vec();

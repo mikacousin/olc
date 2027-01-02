@@ -1,13 +1,14 @@
 //! Async ZeroMQ PUB/REP server and OSC polling loop for `olcd`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use olc_controllers::{OscRouter, OscUdpEndpoint};
 use olc_core::CoreApp;
 use olc_dmx::{
-    DmxOutput, EnttecOutput, TransportError, UdpArtNetOutput, UdpSacnOutput, discover_enttec_ports,
-    open_enttec_serial, resolve_port_name,
+    DmxOutput, EnttecOutput, SharedSerialWriter, TransportError, UdpArtNetOutput, UdpSacnOutput,
+    UniverseMap, discover_enttec_ports, open_enttec_serial, resolve_port_name,
 };
 use parking_lot::Mutex;
 use serde_json::json;
@@ -242,6 +243,7 @@ pub struct BoundDaemon {
     rep_socket: RepSocket,
     osc_socket: Option<OscUdpEndpoint>,
     dmx_outputs: Vec<Box<dyn DmxOutput>>,
+    universe_map: Option<UniverseMap>,
 }
 
 impl BoundDaemon {
@@ -262,8 +264,7 @@ impl BoundDaemon {
 
         let mut enable_sacn = config.enable_sacn;
         let mut artnet_target = config.artnet_target;
-        let mut enttec_port = config.enttec_port.clone();
-        let mut enttec_universe = config.enttec_universe;
+        let mut enttec_targets: Vec<(u16, String, u8)> = Vec::new();
 
         let mut loaded_umap = None;
         if let Some(uni_path) = &config.universes_config {
@@ -278,15 +279,14 @@ impl BoundDaemon {
                         {
                             artnet_target = "255.255.255.255:6454".parse().ok();
                         }
-                        if ucfg.protocols().contains(&olc_dmx::Protocol::DmxUsbPro)
-                            && enttec_port.is_none()
-                        {
-                            enttec_port = Some(if ucfg.dmx_usb_pro.port.is_empty() {
+                        if ucfg.protocols().contains(&olc_dmx::Protocol::DmxUsbPro) {
+                            let port = if ucfg.dmx_usb_pro.port.is_empty() {
                                 "auto".to_string()
                             } else {
                                 ucfg.dmx_usb_pro.port.clone()
-                            });
-                            enttec_universe = uid;
+                            };
+                            let port_index = ucfg.dmx_usb_pro.port_index.clamp(1, 2);
+                            enttec_targets.push((uid, port, port_index));
                         }
                     }
                     loaded_umap = Some(umap);
@@ -295,6 +295,11 @@ impl BoundDaemon {
                     eprintln!("olcd: failed to load {}: {err}", uni_path.display());
                 }
             }
+        }
+        if enttec_targets.is_empty()
+            && let Some(port_cfg) = &config.enttec_port
+        {
+            enttec_targets.push((config.enttec_universe, port_cfg.clone(), 1));
         }
 
         let mut dmx_outputs: Vec<Box<dyn DmxOutput>> = Vec::new();
@@ -315,27 +320,40 @@ impl BoundDaemon {
             }
             dmx_outputs.push(Box::new(artnet));
         }
-        if let Some(port_cfg) = &enttec_port {
-            let query = if port_cfg.eq_ignore_ascii_case("auto") {
-                "Auto-detect"
-            } else {
-                port_cfg.as_str()
-            };
+        if !enttec_targets.is_empty() {
             let detected = discover_enttec_ports();
-            if let Some(resolved) = resolve_port_name(query, &detected) {
-                let is_mk2 = detected
-                    .iter()
-                    .any(|p| p.port_name == resolved && p.is_mk2());
-                match open_enttec_serial(&resolved, is_mk2) {
-                    Ok(writer) => {
-                        dmx_outputs.push(Box::new(EnttecOutput::new(enttec_universe, 1, writer)));
+            let mut opened_writers: HashMap<String, SharedSerialWriter> = HashMap::new();
+            for (uid, port_cfg, port_index) in enttec_targets {
+                let query = if port_cfg.eq_ignore_ascii_case("auto") {
+                    "Auto-detect"
+                } else {
+                    port_cfg.as_str()
+                };
+                if let Some(resolved) = resolve_port_name(query, &detected) {
+                    if let Some(writer) = opened_writers.get(&resolved) {
+                        dmx_outputs.push(Box::new(EnttecOutput::new(
+                            uid,
+                            port_index,
+                            writer.clone(),
+                        )));
+                    } else {
+                        let is_mk2 = detected
+                            .iter()
+                            .any(|p| p.port_name == resolved && p.is_mk2());
+                        match open_enttec_serial(&resolved, is_mk2) {
+                            Ok(writer) => {
+                                opened_writers.insert(resolved, writer.clone());
+                                dmx_outputs
+                                    .push(Box::new(EnttecOutput::new(uid, port_index, writer)));
+                            }
+                            Err(err) => {
+                                eprintln!("olcd: failed to open Enttec port {resolved}: {err}");
+                            }
+                        }
                     }
-                    Err(err) => {
-                        eprintln!("olcd: failed to open Enttec port {resolved}: {err}");
-                    }
+                } else {
+                    eprintln!("olcd: no matching Enttec DMX USB Pro port found for '{port_cfg}'");
                 }
-            } else {
-                eprintln!("olcd: no matching Enttec DMX USB Pro port found for '{port_cfg}'");
             }
         }
 
@@ -348,6 +366,7 @@ impl BoundDaemon {
             rep_socket,
             osc_socket,
             dmx_outputs,
+            universe_map: loaded_umap,
         })
     }
 
@@ -376,8 +395,19 @@ impl BoundDaemon {
                         let mut encoded = Vec::with_capacity(frames.len());
                         for &u in &active_universes {
                             if let Some(buf) = frames.get(&u) {
+                                let allowed = self
+                                    .universe_map
+                                    .as_ref()
+                                    .and_then(|m| m.get(u))
+                                    .map(|c| c.protocols());
                                 for out in &mut self.dmx_outputs {
-                                    let _ = out.send_frame(u, buf);
+                                    let send_ok = match (allowed, out.protocol()) {
+                                        (Some(protos), Some(p)) => protos.contains(&p),
+                                        _ => true,
+                                    };
+                                    if send_ok {
+                                        let _ = out.send_frame(u, buf);
+                                    }
                                 }
                                 encoded.push(encode_pub_frame(
                                     u,
@@ -388,6 +418,9 @@ impl BoundDaemon {
                                     guard.patch_version,
                                 ));
                             }
+                        }
+                        for out in &mut self.dmx_outputs {
+                            let _ = out.flush_sync();
                         }
                         encoded
                     };
@@ -420,6 +453,9 @@ impl BoundDaemon {
             }
         }
 
+        for out in &mut self.dmx_outputs {
+            out.shutdown();
+        }
         let _ = self.pub_socket.send(encode_shutdown_frame()).await;
         Ok(())
     }
@@ -540,5 +576,113 @@ mod tests {
         });
         assert_eq!(state.app.show.trusses.len(), 1);
         assert_eq!(state.patch_version, base_ver + 4);
+    }
+
+    #[tokio::test]
+    async fn daemon_filters_by_universe_map_and_calls_flush_sync_and_shutdown() {
+        use olc_dmx::{DmxFrame, Protocol, UniverseConfig};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct MockOutput {
+            proto: Protocol,
+            sent: Arc<Mutex<Vec<u16>>>,
+            syncs: Arc<AtomicUsize>,
+            shutdown: Arc<AtomicBool>,
+        }
+        impl DmxOutput for MockOutput {
+            fn protocol(&self) -> Option<Protocol> {
+                Some(self.proto)
+            }
+            fn send_frame(
+                &mut self,
+                universe: u16,
+                _frame: &DmxFrame,
+            ) -> Result<(), TransportError> {
+                self.sent.lock().push(universe);
+                Ok(())
+            }
+            fn flush_sync(&mut self) -> Result<(), TransportError> {
+                self.syncs.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            fn shutdown(&mut self) {
+                self.shutdown.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let mut app = CoreApp::default();
+        app.live.set_intensity(1, 0.5);
+        app.live.set_intensity(2, 0.5);
+        // Patch ch 1 on U1, ch 2 on U2
+        let dim = olc_devices::builtin::dimmer_definition();
+        let _ = app.show.patch.add_device(
+            olc_devices::LightingDevice::from_definition(
+                1,
+                "D1",
+                &dim,
+                None,
+                Some(olc_devices::DmxAddress::new(1, 1).unwrap()),
+            )
+            .unwrap(),
+        );
+        let _ = app.show.patch.add_device(
+            olc_devices::LightingDevice::from_definition(
+                2,
+                "D2",
+                &dim,
+                None,
+                Some(olc_devices::DmxAddress::new(2, 1).unwrap()),
+            )
+            .unwrap(),
+        );
+
+        let mut umap = UniverseMap::new();
+        let mut u1 = UniverseConfig::new(1);
+        u1.enable(Protocol::Sacn).unwrap();
+        let mut u2 = UniverseConfig::new(2);
+        u2.enable(Protocol::ArtNet).unwrap();
+        umap.insert(u1);
+        umap.insert(u2);
+
+        let sacn_sent = Arc::new(Mutex::new(Vec::new()));
+        let sacn_syncs = Arc::new(AtomicUsize::new(0));
+        let sacn_down = Arc::new(AtomicBool::new(false));
+        let art_sent = Arc::new(Mutex::new(Vec::new()));
+
+        let cfg = DaemonConfig {
+            pub_endpoint: "tcp://127.0.0.1:0".into(),
+            rep_endpoint: "tcp://127.0.0.1:0".into(),
+            fps: 44.0,
+            ..Default::default()
+        };
+        let mut daemon = BoundDaemon::bind(cfg, app).await.expect("bind daemon");
+        daemon.universe_map = Some(umap);
+        daemon.dmx_outputs = vec![
+            Box::new(MockOutput {
+                proto: Protocol::Sacn,
+                sent: Arc::clone(&sacn_sent),
+                syncs: Arc::clone(&sacn_syncs),
+                shutdown: Arc::clone(&sacn_down),
+            }),
+            Box::new(MockOutput {
+                proto: Protocol::ArtNet,
+                sent: Arc::clone(&art_sent),
+                syncs: Arc::new(AtomicUsize::new(0)),
+                shutdown: Arc::new(AtomicBool::new(false)),
+            }),
+        ];
+
+        let (tx, rx) = watch::channel(false);
+        let handle = tokio::spawn(async move { daemon.run(rx).await });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let _ = tx.send(true);
+        handle.await.expect("join").expect("run ok");
+
+        assert!(sacn_sent.lock().iter().all(|&u| u == 1));
+        assert!(!sacn_sent.lock().is_empty());
+        assert!(art_sent.lock().iter().all(|&u| u == 2));
+        assert!(!art_sent.lock().is_empty());
+        assert!(sacn_syncs.load(Ordering::SeqCst) > 0);
+        assert!(sacn_down.load(Ordering::SeqCst));
     }
 }

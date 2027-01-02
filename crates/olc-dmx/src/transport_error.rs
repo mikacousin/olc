@@ -28,6 +28,8 @@ pub(crate) fn bind_std_udp_reusable(
         Some(socket2::Protocol::UDP),
     )?;
     sock.set_reuse_address(true)?;
+    #[cfg(all(unix, not(target_os = "solaris"), not(target_os = "illumos")))]
+    let _ = sock.set_reuse_port(true);
     if broadcast {
         sock.set_broadcast(true)?;
     }

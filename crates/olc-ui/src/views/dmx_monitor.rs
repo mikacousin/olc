@@ -98,11 +98,11 @@ pub fn build_address_index(core: &CoreApp) -> HashMap<(u16, u16), AddressCellMet
         for part in &dev.parts {
             let curve_id = part.curve_id;
             let curve_all_zero = curve_id != 0
-                && core
-                    .show
-                    .curves
-                    .get(curve_id)
-                    .is_some_and(|c| c.evaluate_normalized(1.0) <= 0.0001);
+                && core.show.curves.get(curve_id).is_some_and(|c| {
+                    [0.0_f32, 0.25, 0.5, 0.75, 1.0]
+                        .into_iter()
+                        .all(|x| c.evaluate_normalized(x) <= 0.0001)
+                });
             let base_addr = part.address.address;
             let uni = part.address.universe;
 
