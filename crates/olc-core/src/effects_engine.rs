@@ -2,7 +2,7 @@
 
 use olc_show::{
     ActiveEffectInstance, CurveManager, DistributeDirection, EffectDefinition, EffectEnvelopeMode,
-    EffectManager, EffectMode, EffectStep, evaluate_layer_waveform,
+    EffectManager, EffectMode, EffectStep, WaveformType, evaluate_layer_waveform,
 };
 use serde::{Deserialize, Serialize};
 
@@ -72,32 +72,47 @@ pub fn compute_channel_phases(
     if count == 0 {
         return Vec::new();
     }
+    if groups == 1 {
+        return vec![0.0; count];
+    }
     let blocks = blocks.max(1) as usize;
-    let groups = groups.max(1) as usize;
     let wings = wings.max(1) as usize;
 
     let block_count = count.div_ceil(blocks);
-    let wing_span = block_count.div_ceil(wings).max(1);
+    let wing_span = if wings == 2 {
+        block_count.div_ceil(2).max(1)
+    } else {
+        block_count.div_ceil(wings).max(1)
+    };
 
     let mut phases = Vec::with_capacity(count);
     for ch in 0..count {
         let block_idx = ch / blocks;
-        let wing_idx = block_idx / wing_span;
-        let pos_in_wing = block_idx % wing_span;
-        let mirrored = if wing_idx % 2 == 1 {
-            wing_span.saturating_sub(1 + pos_in_wing)
+        let mirrored = if wings == 2 {
+            block_idx.min(block_count.saturating_sub(1 + block_idx))
         } else {
-            pos_in_wing
+            let wing_idx = block_idx / wing_span;
+            let pos_in_wing = block_idx % wing_span;
+            if wing_idx % 2 == 1 {
+                wing_span.saturating_sub(1 + pos_in_wing)
+            } else {
+                pos_in_wing
+            }
         };
 
         let ordered = match direction {
             DistributeDirection::Forward => mirrored,
             DistributeDirection::Backward => wing_span.saturating_sub(1 + mirrored),
             DistributeDirection::Bounce => {
-                if mirrored * 2 < wing_span {
-                    mirrored * 2
+                if wing_span <= 1 {
+                    0
                 } else {
-                    (wing_span.saturating_sub(mirrored)) * 2 - 1
+                    let half = wing_span.div_ceil(2);
+                    if mirrored < half {
+                        mirrored * 2
+                    } else {
+                        (wing_span - 1 - mirrored) * 2 + 1
+                    }
                 }
             }
             DistributeDirection::Random => {
@@ -105,7 +120,12 @@ pub fn compute_channel_phases(
             }
         };
 
-        let phase = ((ordered * groups) as f32 / wing_span as f32).rem_euclid(1.0);
+        let phase = if groups == 0 {
+            (ordered as f32 / wing_span as f32).rem_euclid(1.0)
+        } else {
+            let g = groups as usize;
+            ((ordered % g) as f32 / g as f32).rem_euclid(1.0)
+        };
         phases.push(phase);
     }
     phases
@@ -128,6 +148,8 @@ pub struct RunningEffect {
     pub cycles_completed: u32,
     #[serde(default)]
     pub from_cue: bool,
+    #[serde(default)]
+    pub prev_step: Option<(usize, f32)>,
 }
 
 /// Evaluates active effects and modulates [`ArbitratedOutput`].
@@ -191,6 +213,7 @@ impl EffectsEngine {
             envelope_time: fade,
             cycles_completed: 0,
             from_cue,
+            prev_step: None,
         });
     }
 
@@ -313,22 +336,37 @@ impl EffectsEngine {
                 } else {
                     step_count
                 };
+                if let Some((prev_idx, prev_elapsed)) = active.prev_step.as_mut() {
+                    *prev_elapsed += dt * rate;
+                    if *prev_elapsed >= def.steps[*prev_idx].out_time.max(0.0) {
+                        active.prev_step = None;
+                    }
+                }
                 active.step_elapsed += dt * rate;
-                let cur_idx = resolve_step_order_index(
-                    active.step_index,
-                    step_count,
-                    def.direction,
-                    active.cycles_completed,
-                );
-                let step_dur = step_duration_secs(def, &def.steps[cur_idx], bpm_override);
-                if active.step_elapsed >= step_dur {
+                loop {
+                    let cur_idx = resolve_step_order_index(
+                        active.step_index,
+                        step_count,
+                        def.direction,
+                        active.cycles_completed,
+                    );
+                    let step_dur = step_duration_secs(def, &def.steps[cur_idx], bpm_override);
+                    if active.step_elapsed < step_dur {
+                        break;
+                    }
                     active.step_elapsed -= step_dur;
+                    if def.steps[cur_idx].out_time > 0.0 {
+                        active.prev_step = Some((cur_idx, active.step_elapsed));
+                    } else {
+                        active.prev_step = None;
+                    }
                     active.step_index += 1;
                     if active.step_index >= pass_len {
                         active.step_index = 0;
                         active.cycles_completed += 1;
                         if def.single_shot {
                             finished_indices.push(idx);
+                            break;
                         }
                     }
                 }
@@ -413,16 +451,36 @@ impl EffectsEngine {
                     active.cycles_completed,
                 );
                 let step = &def.steps[step_idx];
-                let step_factor = if self.bpm_override.or(def.bpm).is_some_and(|b| b > 0.0) {
-                    1.0
-                } else {
-                    compute_step_envelope(step, active.step_elapsed)
-                };
+                let step_factor = compute_step_envelope(step, active.step_elapsed);
                 for (&ch, &lvl) in &step.channels {
                     let scaled = (lvl * step_factor * eff_size * gm).clamp(0.0, 1.0);
                     let entry = output.channels.entry(ch).or_insert(0.0);
                     if scaled > *entry {
                         *entry = scaled;
+                    }
+                }
+                for (&ch, attrs) in &step.device_values {
+                    let entry = output.attributes.entry(ch).or_default();
+                    for (attr, &v) in attrs {
+                        let base = entry.get(attr).copied().unwrap_or(0.0);
+                        entry.insert(
+                            attr.clone(),
+                            (base + (v - base) * step_factor * eff_size.clamp(0.0, 1.0))
+                                .clamp(0.0, 1.0),
+                        );
+                    }
+                }
+                if let Some((prev_idx, prev_elapsed)) = active.prev_step
+                    && let Some(prev) = def.steps.get(prev_idx)
+                    && prev.out_time > 0.0
+                {
+                    let tail = (1.0 - prev_elapsed / prev.out_time).clamp(0.0, 1.0);
+                    for (&ch, &lvl) in &prev.channels {
+                        let scaled = (lvl * tail * eff_size * gm).clamp(0.0, 1.0);
+                        let entry = output.channels.entry(ch).or_insert(0.0);
+                        if scaled > *entry {
+                            *entry = scaled;
+                        }
                     }
                 }
             }
@@ -443,24 +501,49 @@ impl EffectsEngine {
                 let extra_phase =
                     (layer.phase_offset_deg + active.instance.phase_offset_deg) / 360.0;
                 for (idx, &ch) in channels.iter().enumerate() {
-                    let ch_phase = (active.phase * layer.freq_mult + offsets[idx] + extra_phase)
+                    let ch_phase = (active.phase * layer.freq_mult - offsets[idx] + extra_phase)
                         .rem_euclid(1.0);
-                    let wave = evaluate_layer_waveform(
+                    if layer.waveform == WaveformType::Rainbow {
+                        let (r, g, b) = hsv_to_rgb(ch_phase, 1.0, 1.0);
+                        let blend = eff_size.clamp(0.0, 1.0);
+                        let attrs = output.attributes.entry(ch).or_default();
+                        for (comp, target) in [("red", r), ("green", g), ("blue", b)] {
+                            let base = attrs.get(comp).copied().unwrap_or(0.0);
+                            attrs.insert(
+                                comp.to_string(),
+                                (base + (target - base) * blend).clamp(0.0, 1.0),
+                            );
+                        }
+                        continue;
+                    }
+
+                    let mut raw_wave = evaluate_layer_waveform(
                         layer,
                         ch_phase,
                         active.cycles_completed,
                         ch,
                         curves,
-                    ) * layer.size
-                        * eff_size;
+                    );
+                    if layer.waveform == WaveformType::Pulse && layer.mode == EffectMode::Relative {
+                        raw_wave = (raw_wave + 1.0) * 0.5;
+                    }
 
                     if layer.parameter.eq_ignore_ascii_case("intensity") {
                         let base = output.channels.get(&ch).copied().unwrap_or(0.0);
-                        let raw = match layer.mode {
-                            EffectMode::Relative => (base + wave * 0.5).clamp(0.0, 1.0),
-                            EffectMode::Absolute => (wave * 0.5 + 0.5).clamp(0.0, 1.0),
+                        let out_val = match layer.mode {
+                            EffectMode::Relative => {
+                                let delta = raw_wave * layer.size * eff_size * gm;
+                                (base + delta).clamp(0.0, gm.clamp(0.0, 1.0))
+                            }
+                            EffectMode::Absolute => {
+                                let low = layer.low_value.unwrap_or(0.0);
+                                let high = layer.high_value.unwrap_or(1.0);
+                                let u = (raw_wave + 1.0) * 0.5;
+                                let target = (low + (high - low) * u).clamp(0.0, 1.0) * gm;
+                                (base + (target - base) * eff_size.clamp(0.0, 1.0)).clamp(0.0, 1.0)
+                            }
                         };
-                        output.channels.insert(ch, (raw * gm).clamp(0.0, 1.0));
+                        output.channels.insert(ch, out_val);
                     } else {
                         let base = output
                             .attributes
@@ -468,8 +551,16 @@ impl EffectsEngine {
                             .and_then(|m| m.get(&layer.parameter).copied())
                             .unwrap_or(0.5);
                         let val = match layer.mode {
-                            EffectMode::Relative => (base + wave * 0.5).clamp(0.0, 1.0),
-                            EffectMode::Absolute => (wave * 0.5 + 0.5).clamp(0.0, 1.0),
+                            EffectMode::Relative => {
+                                (base + raw_wave * layer.size * eff_size).clamp(0.0, 1.0)
+                            }
+                            EffectMode::Absolute => {
+                                let low = layer.low_value.unwrap_or(0.0);
+                                let high = layer.high_value.unwrap_or(1.0);
+                                let u = (raw_wave + 1.0) * 0.5;
+                                let target = (low + (high - low) * u).clamp(0.0, 1.0);
+                                (base + (target - base) * eff_size.clamp(0.0, 1.0)).clamp(0.0, 1.0)
+                            }
                         };
                         output
                             .attributes
@@ -483,13 +574,34 @@ impl EffectsEngine {
     }
 }
 
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
+    let h6 = h.rem_euclid(1.0) * 6.0;
+    let c = v * s;
+    let x = c * (1.0 - ((h6 % 2.0) - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = if h6 < 1.0 {
+        (c, x, 0.0)
+    } else if h6 < 2.0 {
+        (x, c, 0.0)
+    } else if h6 < 3.0 {
+        (0.0, c, x)
+    } else if h6 < 4.0 {
+        (0.0, x, c)
+    } else if h6 < 5.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    (r + m, g + m, b + m)
+}
+
 fn step_duration_secs(def: &EffectDefinition, step: &EffectStep, bpm_override: Option<f32>) -> f32 {
     if let Some(bpm) = bpm_override.or(def.bpm)
         && bpm > 0.0
     {
         return (60.0 / bpm).max(0.05);
     }
-    (step.in_time + step.dwell_time + step.out_time).max(0.05)
+    (step.in_time + step.dwell_time).max(0.05)
 }
 
 fn resolve_step_order_index(
@@ -576,7 +688,7 @@ mod tests {
             cycle_time: 4.0,
             bpm: None,
             direction: DistributeDirection::Forward,
-            groups: 1,
+            groups: 0,
             blocks: 1,
             wings: 1,
             envelope_mode: EffectEnvelopeMode::Immediate,
@@ -653,7 +765,7 @@ mod tests {
             cycle_time: 3.0,
             bpm: None,
             direction: DistributeDirection::Forward,
-            groups: 1,
+            groups: 0,
             blocks: 1,
             wings: 1,
             envelope_mode: EffectEnvelopeMode::FadeBySize,
@@ -737,5 +849,245 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![0, 1, 2, 1, 0]
         );
+    }
+
+    #[test]
+    fn effects_no_double_grand_master_on_intensity() {
+        let mut mgr = EffectManager::new();
+        let fx = EffectDefinition {
+            number: 1,
+            label: "SinInt".into(),
+            layers: vec![EffectLayer {
+                parameter: "intensity".into(),
+                waveform: WaveformType::Sine,
+                mode: EffectMode::Relative,
+                size: 0.5,
+                phase_offset_deg: 0.0,
+                freq_mult: 1.0,
+                duty_cycle: 0.5,
+                softness: 0.0,
+                low_value: None,
+                high_value: None,
+                curve_id: None,
+            }],
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 2.0,
+            bpm: None,
+            direction: DistributeDirection::Forward,
+            groups: 0,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: EffectEnvelopeMode::Immediate,
+        };
+        mgr.insert(fx);
+        let mut engine = EffectsEngine::new();
+        engine.start(1, vec![1]);
+
+        let mut out = ArbitratedOutput::default();
+        // Base already scaled by gm=0.5 (0.8 * 0.5 = 0.4). At phase=0, sin(0)=0 -> must stay 0.4.
+        out.channels.insert(1, 0.4);
+        engine.apply_to_output(&mgr, &mut out, 0.5);
+        assert!((out.channels[&1] - 0.4).abs() < 1e-4);
+    }
+
+    #[test]
+    fn effects_absolute_mode_uses_low_high_and_blends_to_base_at_zero_size() {
+        let mut mgr = EffectManager::new();
+        let fx = EffectDefinition {
+            number: 2,
+            label: "AbsPan".into(),
+            layers: vec![EffectLayer {
+                parameter: "pan".into(),
+                waveform: WaveformType::SawUp,
+                mode: EffectMode::Absolute,
+                size: 1.0,
+                phase_offset_deg: 0.0,
+                freq_mult: 1.0,
+                duty_cycle: 0.5,
+                softness: 0.0,
+                low_value: Some(0.1),
+                high_value: Some(0.9),
+                curve_id: None,
+            }],
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 2.0,
+            bpm: None,
+            direction: DistributeDirection::Forward,
+            groups: 0,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: EffectEnvelopeMode::Immediate,
+        };
+        mgr.insert(fx);
+        let mut engine = EffectsEngine::new();
+        engine.start(2, vec![1]);
+
+        engine.global_size_master = 0.0;
+        let mut out_zero = ArbitratedOutput::default();
+        out_zero
+            .attributes
+            .entry(1)
+            .or_default()
+            .insert("pan".into(), 0.72);
+        engine.apply_to_output(&mgr, &mut out_zero, 1.0);
+        assert!((out_zero.attributes[&1]["pan"] - 0.72).abs() < 1e-4);
+
+        engine.global_size_master = 1.0;
+        let mut out_full = ArbitratedOutput::default();
+        engine.apply_to_output(&mgr, &mut out_full, 1.0);
+        assert!((out_full.attributes[&1]["pan"] - 0.1).abs() < 1e-4);
+    }
+
+    #[test]
+    fn effects_phase_groups_zero_spread_one_unison_and_negative_propagation() {
+        assert_eq!(
+            compute_channel_phases(4, 1, 1, 1, DistributeDirection::Forward),
+            vec![0.0, 0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            compute_channel_phases(4, 0, 1, 1, DistributeDirection::Forward),
+            vec![0.0, 0.25, 0.5, 0.75]
+        );
+        assert_eq!(
+            compute_channel_phases(4, 2, 1, 1, DistributeDirection::Forward),
+            vec![0.0, 0.5, 0.0, 0.5]
+        );
+        // Wings=2 on odd count 3 -> [0.0, 0.5, 0.0]
+        assert_eq!(
+            compute_channel_phases(3, 0, 1, 2, DistributeDirection::Forward),
+            vec![0.0, 0.5, 0.0]
+        );
+    }
+
+    #[test]
+    fn effects_pulse_relative_unipolar_and_rainbow_hsv_rgb() {
+        let mut mgr = EffectManager::new();
+        mgr.insert(EffectDefinition {
+            number: 3,
+            label: "PulseRel".into(),
+            layers: vec![EffectLayer {
+                parameter: "intensity".into(),
+                waveform: WaveformType::Pulse,
+                mode: EffectMode::Relative,
+                size: 0.4,
+                phase_offset_deg: 0.0,
+                freq_mult: 1.0,
+                duty_cycle: 0.25,
+                softness: 0.0,
+                low_value: None,
+                high_value: None,
+                curve_id: None,
+            }],
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 1.0,
+            bpm: None,
+            direction: DistributeDirection::Forward,
+            groups: 0,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: EffectEnvelopeMode::Immediate,
+        });
+        mgr.insert(EffectDefinition {
+            number: 4,
+            label: "Rainbow".into(),
+            layers: vec![EffectLayer {
+                parameter: "color".into(),
+                waveform: WaveformType::Rainbow,
+                mode: EffectMode::Absolute,
+                size: 1.0,
+                phase_offset_deg: 0.0,
+                freq_mult: 1.0,
+                duty_cycle: 0.5,
+                softness: 0.0,
+                low_value: None,
+                high_value: None,
+                curve_id: None,
+            }],
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 3.0,
+            bpm: None,
+            direction: DistributeDirection::Forward,
+            groups: 0,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: EffectEnvelopeMode::Immediate,
+        });
+
+        let mut engine = EffectsEngine::new();
+        engine.start(3, vec![1]);
+        engine.tick(0.5, &mgr); // off phase (0.5 >= duty 0.25) -> unipolar = 0, must not dip below base 0.6
+        let mut out = ArbitratedOutput::default();
+        out.channels.insert(1, 0.6);
+        engine.apply_to_output(&mgr, &mut out, 1.0);
+        assert!((out.channels[&1] - 0.6).abs() < 1e-4);
+
+        engine.stop_all();
+        engine.start(4, vec![2]);
+        engine.tick(1.0, &mgr); // 1/3 cycle -> pure green (0, 1, 0)
+        let mut out_rb = ArbitratedOutput::default();
+        engine.apply_to_output(&mgr, &mut out_rb, 1.0);
+        let a = &out_rb.attributes[&2];
+        assert!(a["red"] < 0.01);
+        assert!((a["green"] - 1.0).abs() < 0.01);
+        assert!(a["blue"] < 0.01);
+    }
+
+    #[test]
+    fn effects_step_chaser_overlaps_out_time_htp_and_applies_device_values() {
+        let mut mgr = EffectManager::new();
+        let mut dv1 = BTreeMap::new();
+        dv1.insert("pan".into(), 0.9);
+        mgr.insert(EffectDefinition {
+            number: 5,
+            label: "OverlapStep".into(),
+            layers: Vec::new(),
+            steps: vec![
+                EffectStep {
+                    channels: BTreeMap::from([(1, 1.0)]),
+                    device_values: BTreeMap::new(),
+                    palette_refs: BTreeMap::new(),
+                    in_time: 0.0,
+                    dwell_time: 0.5,
+                    out_time: 1.0,
+                    label: "S1".into(),
+                },
+                EffectStep {
+                    channels: BTreeMap::from([(2, 1.0)]),
+                    device_values: BTreeMap::from([(2, dv1)]),
+                    palette_refs: BTreeMap::new(),
+                    in_time: 0.0,
+                    dwell_time: 0.5,
+                    out_time: 0.0,
+                    label: "S2".into(),
+                },
+            ],
+            single_shot: false,
+            background_level: None,
+            cycle_time: 1.0,
+            bpm: None,
+            direction: DistributeDirection::Forward,
+            groups: 0,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: EffectEnvelopeMode::Immediate,
+        });
+
+        let mut engine = EffectsEngine::new();
+        engine.start(5, Vec::new());
+        // Advance 0.75s: step 0 ended at 0.5s, so step 1 is active and step 0 has 0.25s elapsed of 1.0s out_time -> 0.75
+        engine.tick(0.75, &mgr);
+        let mut out = ArbitratedOutput::default();
+        engine.apply_to_output(&mgr, &mut out, 1.0);
+        assert!((out.channels[&2] - 1.0).abs() < 1e-4);
+        assert!((out.channels[&1] - 0.75).abs() < 1e-4);
+        assert!((out.attributes[&2]["pan"] - 0.9).abs() < 1e-4);
     }
 }
