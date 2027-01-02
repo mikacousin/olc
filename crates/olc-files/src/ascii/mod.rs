@@ -202,6 +202,14 @@ pub fn parse_ascii_level(token: &str) -> Option<f32> {
     Some((pct / 100.0).clamp(0.0, 1.0))
 }
 
+#[derive(Debug, Clone)]
+struct AsciiSubControl {
+    num: usize,
+    mode: i32,
+    min_pct: f32,
+    max_pct: f32,
+}
+
 #[derive(Debug, Default)]
 struct AsciiEffectStore {
     started: BTreeMap<u32, Vec<u32>>,
@@ -220,6 +228,7 @@ struct ParserPending {
     cue_chan_moves: HashMap<(u32, u64), BTreeMap<u32, f32>>,
     cue_effects: HashMap<(u32, u64), AsciiEffectStore>,
     sub_effects: HashMap<u32, AsciiEffectStore>,
+    sub_controls: HashMap<u32, Vec<AsciiSubControl>>,
     effect_masks: HashMap<u32, u32>,
 
     group: Option<Group>,
@@ -229,7 +238,7 @@ struct ParserPending {
     pending_parttime: Option<(f32, f32)>,
     utext_active: bool,
     sub: Option<(u16, Fader, bool, Option<Palette>)>,
-    subs: BTreeMap<u32, (u16, Fader, bool)>,
+    subs: BTreeMap<u32, (u16, Fader, bool, bool)>,
     fader: Option<(u16, Fader)>,
     fader_defs: Vec<(u16, Fader)>,
     independent: Option<Independent>,
@@ -265,6 +274,7 @@ impl ParserPending {
             cue_chan_moves: HashMap::new(),
             cue_effects: HashMap::new(),
             sub_effects: HashMap::new(),
+            sub_controls: HashMap::new(),
             effect_masks: HashMap::new(),
             group: None,
             step: None,
@@ -315,6 +325,9 @@ impl ParserPending {
             Section::Sub(_, slot) => {
                 if let Some((page, mut fader, fixed, maybe_pal)) = self.sub.take() {
                     let sub_id = u32::from(slot);
+                    let has_static = maybe_pal.as_ref().is_some_and(|pal| {
+                        !pal.channels.is_empty() || !pal.device_values.is_empty()
+                    });
                     let fx_store = self.sub_effects.get(&sub_id);
                     let first_fx = fx_store.and_then(|s| {
                         s.started
@@ -327,13 +340,13 @@ impl ParserPending {
                         fader.target_id = Some(eid);
                         fader.effect_channels = fx_chs;
                     } else if let Some(pal) = maybe_pal
-                        && (!pal.channels.is_empty() || !pal.device_values.is_empty())
+                        && has_static
                     {
                         fader.fader_type = FaderType::Preset;
                         fader.target_id = Some(pal.number.round().max(0.0) as u32);
                         show.palettes.insert(pal);
                     }
-                    self.subs.insert(sub_id, (page, fader, fixed));
+                    self.subs.insert(sub_id, (page, fader, fixed, has_static));
                 }
             }
             Section::FaderDef(page, _) => {
@@ -970,18 +983,29 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                     }
                 }
             }
-            "FOLLOW" | "$$FOLLOW" => {
+            "FOLLOW" => {
                 if let Some(st) = &mut pending.step
                     && let Some(f) = rest_args.first().and_then(|s| parse_ascii_time(s))
                 {
                     st.follow = Some(f);
                 }
             }
-            "FOLLOWON" => {
+            "$$FOLLOW" => {
+                if let Some(st) = &mut pending.step
+                    && let Some(f) = rest_args.first().and_then(|s| parse_ascii_time(s))
+                {
+                    st.follow = Some(f);
+                    st.wait = None;
+                }
+            }
+            "FOLLOWON" | "$$HANG" => {
                 if let Some(st) = &mut pending.step
                     && let Some(f) = rest_args.first().and_then(|s| parse_ascii_time(s))
                 {
                     st.wait = Some(f);
+                    if upper == "$$HANG" {
+                        st.follow = None;
+                    }
                 }
             }
             "LINK" | "$$LINK" => {
@@ -1020,18 +1044,56 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
             }
             "$$TARGET" => {
                 if let Some((_, f)) = &mut pending.fader
-                    && rest_args.len() >= 2
+                    && let Some(kind_raw) = rest_args.first()
                 {
-                    let kind = rest_args[0].to_ascii_uppercase();
-                    if let Ok(tid) = rest_args[1].parse::<u32>() {
+                    let kind = kind_raw.to_ascii_uppercase();
+                    if kind == "GM" {
+                        f.fader_type = FaderType::Main;
+                        f.target_id = None;
+                        f.level = 1.0;
+                        f.text = "Main".to_string();
+                    } else if let Some(tid) = rest_args.get(1).and_then(|s| s.parse::<u32>().ok()) {
                         f.target_id = Some(tid);
                         f.fader_type = match kind.as_str() {
                             "S" => FaderType::Preset,
-                            "C" => FaderType::Sequence,
+                            "C" | "CL" => FaderType::Sequence,
                             "E" => FaderType::Effect,
                             _ => f.fader_type,
                         };
                     }
+                }
+            }
+            "$$MASTER" => {
+                if let Some((_, f, _, _)) = &mut pending.sub
+                    && let Some(arg) = rest_args.first()
+                {
+                    if *arg == "8" {
+                        f.flags.intensity_master = true;
+                    } else if *arg == "2" {
+                        f.flags.inhibitive = true;
+                    }
+                }
+            }
+            "$$CONTROL" => {
+                if let Section::Sub(_, slot) = pending.section
+                    && rest_args.len() >= 4
+                    && let (Ok(num), Ok(mode), Ok(min_pct), Ok(max_pct)) = (
+                        rest_args[0].parse::<usize>(),
+                        rest_args[1].parse::<i32>(),
+                        rest_args[2].parse::<f32>(),
+                        rest_args[3].parse::<f32>(),
+                    )
+                {
+                    pending
+                        .sub_controls
+                        .entry(u32::from(slot))
+                        .or_default()
+                        .push(AsciiSubControl {
+                            num,
+                            mode,
+                            min_pct,
+                            max_pct,
+                        });
                 }
             }
             "$$FIXED" => {
@@ -1520,7 +1582,7 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
 
     // Mount FaderDefs (if present, filtering nonexistent targets) or fallback to Subs
     if pending.fader_defs.is_empty() {
-        for (_, (page, fader, fixed)) in pending.subs {
+        for (_, (page, fader, fixed, _)) in pending.subs {
             if fixed {
                 show.faders.fix_fader(fader.index, fader);
             } else {
@@ -1532,21 +1594,36 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
             if !(1..=100).contains(&page) || fader.index == 0 || fader.index > 10 {
                 continue;
             }
+            let mut expand_controls: Option<(u32, u32, String, Vec<u32>)> = None;
             match fader.fader_type {
                 FaderType::Preset => {
                     let Some(tid) = fader.target_id else {
                         continue;
                     };
-                    if let Some((_, sub_fader, _)) = pending.subs.get(&tid) {
+                    if let Some((_, sub_fader, _, has_static)) = pending.subs.get(&tid) {
                         fader.flags = sub_fader.flags;
                         fader.effect_mode = sub_fader.effect_mode;
                         if sub_fader.fader_type == FaderType::Effect {
                             fader.fader_type = FaderType::Effect;
                             fader.target_id = sub_fader.target_id;
                             fader.effect_channels.clone_from(&sub_fader.effect_channels);
-                        }
-                        if fader.text.starts_with("Fader ") && !sub_fader.text.is_empty() {
-                            fader.text.clone_from(&sub_fader.text);
+                            if fader.text.starts_with("Fader ") && !sub_fader.text.is_empty() {
+                                fader.text.clone_from(&sub_fader.text);
+                            }
+                            if let Some(eid) = sub_fader.target_id {
+                                expand_controls = Some((
+                                    tid,
+                                    eid,
+                                    sub_fader.text.clone(),
+                                    sub_fader.effect_channels.clone(),
+                                ));
+                            }
+                        } else if *has_static {
+                            if fader.text.starts_with("Fader ") && !sub_fader.text.is_empty() {
+                                fader.text.clone_from(&sub_fader.text);
+                            }
+                        } else {
+                            continue;
                         }
                     } else if let Some(pal) =
                         show.palettes.get(PaletteCategory::Preset, f64::from(tid))
@@ -1573,7 +1650,52 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                 FaderType::None => continue,
                 _ => {}
             }
+            let base_slot = fader.index;
             show.faders.set_fader(page, fader);
+            if let Some((sub_id, eid, base_lbl, fx_chs)) = expand_controls
+                && let Some(ctrls) = pending.sub_controls.get(&sub_id)
+            {
+                let base_fader_num = usize::from(page - 1) * 10 + usize::from(base_slot);
+                let trimmed_lbl = base_lbl.trim();
+                for ctrl in ctrls {
+                    if ctrl.num < 2 || !matches!(ctrl.mode, 1 | 2) {
+                        continue;
+                    }
+                    let slot_fader_num = base_fader_num + (ctrl.num - 1);
+                    if slot_fader_num > 1000 {
+                        continue;
+                    }
+                    let slot_page = (((slot_fader_num - 1) / 10) + 1) as u16;
+                    let slot_idx = (((slot_fader_num - 1) % 10) + 1) as u16;
+                    let (effect_mode, suffix) = if ctrl.mode == 1 {
+                        (EffectFaderMode::Rate, "Rate")
+                    } else {
+                        (EffectFaderMode::Size, "Size")
+                    };
+                    let lbl = if trimmed_lbl.is_empty() {
+                        format!("FX {eid} {suffix}")
+                    } else {
+                        format!("{trimmed_lbl} {suffix}")
+                    };
+                    show.faders.set_fader(
+                        slot_page,
+                        Fader {
+                            index: slot_idx,
+                            fader_type: FaderType::Effect,
+                            target_id: Some(eid),
+                            text: lbl,
+                            level: 0.5,
+                            flags: FaderFlags::default(),
+                            effect_mode,
+                            modifier_only: true,
+                            effect_channels: fx_chs.clone(),
+                            min_scale: (ctrl.min_pct / 100.0).max(0.0),
+                            max_scale: (ctrl.max_pct / 100.0).max(1.0),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
         }
     }
 
@@ -1764,7 +1886,7 @@ fn resolve_ascii_effect_refs(
                     let emask = effect_masks.get(&eid).copied().unwrap_or(1);
                     ch_list.retain(|ch| match store.stopped.get(ch) {
                         None => true,
-                        Some(None) => false,
+                        Some(None) | Some(Some(0)) => false,
                         Some(Some(sm)) => (emask & sm) != emask,
                     });
                     !ch_list.is_empty()
@@ -2307,5 +2429,86 @@ ENDDATA
         assert_eq!(f.fader_type, FaderType::Effect);
         assert_eq!(f.target_id, Some(7));
         assert_eq!(f.effect_channels, vec![21]);
+    }
+
+    #[test]
+    fn ascii_target_cl_gm_master_and_control_expand_effect_faders_and_skip_empty_subs() {
+        let ascii = "\
+IDENT 3:0
+MANUFACTURER ETC
+CONSOLE Eos
+$CUELIST 1
+$CUE 1 1
+   CHAN 1@100
+SUB 7
+   TEXT Circle FX
+   $$EFFECTCHAN 7 21 2
+   $$CONTROL 1 0 0 100
+   $$CONTROL 2 1 25 200
+   $$CONTROL 3 2 0 300
+SUB 8
+   TEXT Empty Sub
+SUB 9
+   TEXT Master Sub
+   $$MASTER 8
+   $$MASTER 2
+   CHAN 1@50
+$FADERDEF 1
+   $$TARGET S 7
+$FADERDEF 4
+   $$TARGET S 8
+$FADERDEF 5
+   $$TARGET S 9
+$FADERDEF 6
+   $$TARGET CL 1
+$FADERDEF 7
+   $$TARGET GM
+ENDDATA
+";
+        let show = parse_ascii(ascii).expect("parse target/master/control");
+        let p1 = show.faders.pages.get(&1).expect("page 1");
+        assert_eq!(p1[&1].fader_type, FaderType::Effect);
+        assert!(p1[&2].modifier_only);
+        assert_eq!(p1[&2].effect_mode, EffectFaderMode::Rate);
+        assert_eq!(p1[&2].text, "Circle FX Rate");
+        assert!((p1[&2].level - 0.5).abs() < 1e-4);
+        assert!(p1[&3].modifier_only);
+        assert_eq!(p1[&3].effect_mode, EffectFaderMode::Size);
+        assert_eq!(p1[&3].text, "Circle FX Size");
+        assert!(!p1.contains_key(&4), "empty non-effect sub must be skipped");
+        assert!(p1[&5].flags.intensity_master);
+        assert!(p1[&5].flags.inhibitive);
+        assert_eq!(p1[&6].fader_type, FaderType::Sequence);
+        assert_eq!(p1[&6].target_id, Some(1));
+        assert_eq!(p1[&7].fader_type, FaderType::Main);
+        assert!((p1[&7].level - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ascii_hang_and_effectchan_zero_mask_stop_all() {
+        let ascii = "\
+IDENT 3:0
+MANUFACTURER ETC
+CONSOLE Eos
+$CUELIST 1
+$CUE 1 1
+   FOLLOW 3
+   $$HANG 2.5
+   $$EFFECTCHAN 3 1 2
+$CUE 1 2
+   $$EFFECTCHAN 0 1 0
+ENDDATA
+";
+        let show = parse_ascii(ascii).expect("parse hang and zero mask stop");
+        let seq = &show.sequences[&1];
+        let s1 = seq.find_cue(1.0).expect("cue 1");
+        assert_eq!(s1.wait, Some(2.5));
+        assert_eq!(s1.follow, None);
+        assert_eq!(s1.cue.effect_refs, vec![3]);
+        let s2 = seq.find_cue(2.0).expect("cue 2");
+        assert!(
+            s2.cue.effect_refs.is_empty(),
+            "zero mask stop must stop all effects on channel 1"
+        );
     }
 }
