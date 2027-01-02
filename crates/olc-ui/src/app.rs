@@ -616,10 +616,15 @@ impl eframe::App for OlcApp {
                 });
         }
 
-        if self.config.mode == AppMode::Console && self.views.dmx_outputs.running {
-            self.views.dmx_outputs.poll_events();
-            let (_, frames) = build_viz_patch_and_frames(&self.core);
-            self.views.dmx_outputs.push_frames(&frames);
+        if self.config.mode == AppMode::Console {
+            if self.views.dmx_outputs.dmx_in_enabled {
+                self.views.dmx_outputs.poll_dmx_in(&mut self.core);
+            }
+            if self.views.dmx_outputs.running {
+                self.views.dmx_outputs.poll_events();
+                let (_, frames) = build_viz_patch_and_frames(&self.core);
+                self.views.dmx_outputs.push_frames(&frames);
+            }
         }
 
         if self.config.mode == AppMode::Visualizer
@@ -632,6 +637,9 @@ impl eframe::App for OlcApp {
                 .any(|r| r.status() == RunnerStatus::Running)
         {
             ui.ctx().request_repaint();
+        } else if self.views.dmx_outputs.dmx_in_enabled {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(25));
         } else if self.views.dmx_outputs.running {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(50));
@@ -1377,7 +1385,7 @@ fn render_pane_body(
                     *acc.entry(uid).or_insert(0) += 1;
                     acc
                 });
-            show_dmx_outputs(ui, &mut views.dmx_outputs, &patched_counts);
+            show_dmx_outputs(ui, &mut views.dmx_outputs, &patched_counts, core);
         }
         PaneKind::Logs => {
             if command_bar.log_lines.is_empty() {

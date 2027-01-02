@@ -3,6 +3,7 @@
 
 pub mod artnet;
 pub mod config;
+pub mod dmx_in;
 pub mod dmx_loop;
 pub mod engine;
 pub mod enttec;
@@ -19,6 +20,7 @@ pub use config::{
     ArtNetSettings, ConfigError, DEFAULT_UNIVERSE_COUNT, DmxUsbProSettings, Protocol, SacnSettings,
     UniverseConfig, UniverseMap, default_universe_map, load_universe_map, save_universe_map,
 };
+pub use dmx_in::DmxInReceiver;
 pub use dmx_loop::{DmxLoop, DmxLoopStats};
 pub use engine::{DmxEngine, DmxOutput};
 pub use enttec::{

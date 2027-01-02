@@ -6,12 +6,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
+use olc_core::{CoreApp, DmxInAction, DmxInMapping};
 use olc_dmx::{
-    ARTNET_PORT, ArtNetDeviceInfo, ArtNetDeviceKind, ArtNetDiscovery, DmxEngine, DmxLoopStats,
-    DmxOutput, EnttecEvent, EnttecPortInfo, EnttecPortManager, EnttecPortStatus,
-    ManagedEnttecOutput, Protocol, SACN_PORT, SacnDiscovery, SacnSourceInfo, UdpArtNetOutput,
-    UdpSacnOutput, UniverseConfig, UniverseMap, default_universe_map, discover_enttec_ports,
-    load_universe_map, resolve_port_name, save_universe_map,
+    ARTNET_PORT, ArtNetDeviceInfo, ArtNetDeviceKind, ArtNetDiscovery, DmxEngine, DmxInReceiver,
+    DmxLoopStats, DmxOutput, EnttecEvent, EnttecPortInfo, EnttecPortManager, EnttecPortStatus,
+    ManagedEnttecOutput, MergeMode, Protocol, SACN_PORT, SacnDiscovery, SacnSourceInfo,
+    UdpArtNetOutput, UdpSacnOutput, UniverseConfig, UniverseMap, default_universe_map,
+    discover_enttec_ports, load_universe_map, resolve_port_name, save_universe_map,
 };
 use olc_i18n::tr;
 
@@ -65,6 +66,16 @@ pub struct DmxNotification {
     pub created_at: Instant,
 }
 
+/// Action type selector for the DMX-In mapping form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DmxInActionKind {
+    #[default]
+    Channel,
+    Fader,
+    GrandMaster,
+    GoSequence,
+}
+
 /// Manages configured DMX universes and the real-time 44 Hz [`DmxEngine`].
 pub struct DmxOutputManager {
     pub universes: UniverseMap,
@@ -77,10 +88,22 @@ pub struct DmxOutputManager {
     pub last_error: Option<String>,
     pub new_universe_id: u16,
     pub notifications: Vec<DmxNotification>,
+    pub dmx_in_enabled: bool,
+    pub dmx_in_merge_mode: MergeMode,
+    pub dmx_in_last_frames: HashMap<u16, [u8; 512]>,
+    pub dmx_in_learning: bool,
+    pub dmx_in_form_universe: u16,
+    pub dmx_in_form_address: u16,
+    pub dmx_in_form_kind: DmxInActionKind,
+    pub dmx_in_form_target: u32,
+    pub dmx_in_form_fader_page: u16,
+    pub dmx_in_form_fader_slot: u16,
     confirm_remove_uid: Option<u16>,
     engine: Option<DmxEngine>,
     artnet_discovery: Option<ArtNetDiscovery>,
     sacn_discovery: Option<SacnDiscovery>,
+    dmx_in_rx: Option<DmxInReceiver>,
+    sacn_cid: Option<[u8; 16]>,
     enttec_managers: BTreeMap<String, Arc<EnttecPortManager>>,
     known_artnet_nodes: BTreeMap<Ipv4Addr, String>,
     known_sacn_sources: BTreeMap<[u8; 16], String>,
@@ -107,10 +130,22 @@ impl Default for DmxOutputManager {
             last_error: None,
             new_universe_id,
             notifications: Vec::new(),
+            dmx_in_enabled: false,
+            dmx_in_merge_mode: MergeMode::Htp,
+            dmx_in_last_frames: HashMap::new(),
+            dmx_in_learning: false,
+            dmx_in_form_universe: 1,
+            dmx_in_form_address: 1,
+            dmx_in_form_kind: DmxInActionKind::Channel,
+            dmx_in_form_target: 1,
+            dmx_in_form_fader_page: 1,
+            dmx_in_form_fader_slot: 1,
             confirm_remove_uid: None,
             engine: None,
             artnet_discovery: None,
             sacn_discovery: None,
+            dmx_in_rx: None,
+            sacn_cid: None,
             enttec_managers: BTreeMap::new(),
             known_artnet_nodes: BTreeMap::new(),
             known_sacn_sources: BTreeMap::new(),
@@ -185,6 +220,7 @@ impl DmxOutputManager {
             let mut sacn = UdpSacnOutput::bind(bind_addr, "OpenLightingConsole", 100, 0, None)
                 .map_err(|e| format!("sACN bind failed: {e}"))?;
             sacn.apply_universe_map(&self.universes);
+            self.sacn_cid = Some(sacn.cid());
             let sacn_universes: Vec<u16> = self
                 .universes
                 .iter()
@@ -334,12 +370,89 @@ impl DmxOutputManager {
                 if let Some(engine) = &self.engine {
                     engine.replace_outputs(self.universes.clone(), outputs);
                 }
+                if self.dmx_in_enabled {
+                    self.start_dmx_in();
+                }
                 self.last_error = None;
             }
             Err(err) => {
                 self.last_error = Some(err);
             }
         }
+    }
+
+    /// Start (or restart) live Art-Net + sACN DMX-In reception.
+    pub fn start_dmx_in(&mut self) {
+        self.dmx_in_rx = None;
+        let art_bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), ARTNET_PORT);
+        let sacn_bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), SACN_PORT);
+        let fallback = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
+
+        match DmxInReceiver::start(
+            art_bind,
+            sacn_bind,
+            &self.universes,
+            self.dmx_in_merge_mode,
+            self.sacn_cid,
+        )
+        .or_else(|_| {
+            DmxInReceiver::start(
+                fallback,
+                fallback,
+                &self.universes,
+                self.dmx_in_merge_mode,
+                self.sacn_cid,
+            )
+        }) {
+            Ok(rx) => {
+                self.dmx_in_rx = Some(rx);
+                self.dmx_in_enabled = true;
+                self.last_error = None;
+            }
+            Err(err) => {
+                self.dmx_in_enabled = false;
+                self.last_error = Some(format!("DMX-In start failed: {err}"));
+            }
+        }
+    }
+
+    /// Stop live DMX-In reception.
+    pub fn stop_dmx_in(&mut self) {
+        self.dmx_in_enabled = false;
+        self.dmx_in_learning = false;
+        self.dmx_in_rx = None;
+    }
+
+    /// Drain incoming DMX-In frames, handle Learn capture, and route to `core.apply_dmx_in_frame`.
+    pub fn poll_dmx_in(&mut self, core: &mut CoreApp) {
+        let Some(rx) = &self.dmx_in_rx else {
+            return;
+        };
+        let frames = rx.drain_frames();
+        for (uid, frame) in frames {
+            if self.dmx_in_learning {
+                let prev = self.dmx_in_last_frames.get(&uid);
+                for (idx, &val) in frame.iter().enumerate() {
+                    let prev_val = prev.map_or(0, |p| p[idx]);
+                    if val.abs_diff(prev_val) >= 16 {
+                        self.dmx_in_form_universe = uid;
+                        self.dmx_in_form_address = (idx + 1) as u16;
+                        self.dmx_in_learning = false;
+                        break;
+                    }
+                }
+            }
+            self.dmx_in_last_frames.insert(uid, frame);
+            core.apply_dmx_in_frame(uid, &frame);
+        }
+    }
+
+    /// Return universes with DMX-In activity within `within`.
+    pub fn active_rx_universes(&self, within: Duration) -> Vec<u16> {
+        self.dmx_in_rx
+            .as_ref()
+            .map(|rx| rx.active_rx_universes(within))
+            .unwrap_or_default()
     }
 
     /// Poll Enttec hotplug events and Art-Net/sACN discovery diffs into non-blocking notifications.
@@ -514,6 +627,7 @@ pub fn show_dmx_outputs(
     ui: &mut egui::Ui,
     mgr: &mut DmxOutputManager,
     patched_counts: &HashMap<u16, usize>,
+    core: &mut CoreApp,
 ) {
     let mut target_changed = false;
     let mut config_changed = false;
@@ -653,27 +767,7 @@ pub fn show_dmx_outputs(
             }
         }
         DmxOutputsTab::NetworkDiscovery => show_network_discovery_tab(ui, mgr),
-        DmxOutputsTab::DmxIn => {
-            egui::Frame::new()
-                .fill(DARK.bg_card)
-                .stroke(Stroke::new(1.0, DARK.border_subtle))
-                .corner_radius(CornerRadius::same(4))
-                .inner_margin(Margin::same(12))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new("DMX-In live routing")
-                            .strong()
-                            .color(DARK.text_primary),
-                    );
-                    ui.label(
-                        RichText::new(
-                            "Live Art-Net / sACN DMX-In reception and mapping editor will be wired here.",
-                        )
-                        .small()
-                        .color(DARK.text_secondary),
-                    );
-                });
-        }
+        DmxOutputsTab::DmxIn => show_dmx_in_tab(ui, mgr, core),
     }
 
     if target_changed {
@@ -1031,6 +1125,253 @@ fn show_universes_tab(
         changed = true;
     }
     changed
+}
+
+fn format_dmx_in_action(action: DmxInAction) -> String {
+    match action {
+        DmxInAction::Channel(ch) => format!("Channel {ch}"),
+        DmxInAction::Fader { page, slot } => format!("Fader P{page}.{slot}"),
+        DmxInAction::GrandMaster => "Grand Master".to_string(),
+        DmxInAction::GoSequence(seq) => format!("Go Sequence {seq}"),
+    }
+}
+
+fn show_dmx_in_tab(ui: &mut egui::Ui, mgr: &mut DmxOutputManager, core: &mut CoreApp) {
+    let active_rx = mgr.active_rx_universes(Duration::from_secs(2));
+
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::Frame::new()
+            .fill(DARK.bg_card)
+            .stroke(Stroke::new(1.0, DARK.border_subtle))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let mut enabled = mgr.dmx_in_enabled;
+                    if ui.checkbox(&mut enabled, "Enable DMX-In").changed() {
+                        if enabled {
+                            mgr.start_dmx_in();
+                        } else {
+                            mgr.stop_dmx_in();
+                        }
+                    }
+
+                    ui.separator();
+                    ui.label("Merge Mode:");
+                    let prev_mode = mgr.dmx_in_merge_mode;
+                    egui::ComboBox::from_id_salt("dmx_in_merge_mode")
+                        .width(75.0)
+                        .selected_text(match mgr.dmx_in_merge_mode {
+                            MergeMode::Htp => "HTP",
+                            MergeMode::Ltp => "LTP",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut mgr.dmx_in_merge_mode, MergeMode::Htp, "HTP");
+                            ui.selectable_value(&mut mgr.dmx_in_merge_mode, MergeMode::Ltp, "LTP");
+                        });
+                    if mgr.dmx_in_merge_mode != prev_mode && mgr.dmx_in_enabled {
+                        mgr.start_dmx_in();
+                    }
+
+                    ui.separator();
+                    ui.label("RX Activity:");
+                    if !mgr.dmx_in_enabled {
+                        ui.label(RichText::new("Stopped").small().color(DARK.text_muted));
+                    } else if active_rx.is_empty() {
+                        ui.label(RichText::new("Idle").small().color(DARK.text_muted));
+                    } else {
+                        for u in &active_rx {
+                            ui.label(RichText::new(format!("U{u} ●")).small().color(DARK.success));
+                        }
+                    }
+                });
+            });
+
+        ui.add_space(6.0);
+
+        egui::Frame::new()
+            .fill(DARK.bg_card)
+            .stroke(Stroke::new(1.0, DARK.border_subtle))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new("Add DMX-In Mapping")
+                        .strong()
+                        .color(DARK.accent),
+                );
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Uni:");
+                    ui.add(egui::DragValue::new(&mut mgr.dmx_in_form_universe).range(1..=63999));
+                    ui.label("Addr:");
+                    ui.add(egui::DragValue::new(&mut mgr.dmx_in_form_address).range(1..=512));
+
+                    let learn_btn = egui::Button::new(
+                        RichText::new(if mgr.dmx_in_learning {
+                            "Learning…"
+                        } else {
+                            "Learn"
+                        })
+                        .small()
+                        .color(if mgr.dmx_in_learning {
+                            DARK.bg_window
+                        } else {
+                            DARK.text_primary
+                        }),
+                    )
+                    .fill(if mgr.dmx_in_learning {
+                        DARK.warning
+                    } else {
+                        DARK.bg_control
+                    });
+                    if ui
+                        .add_enabled(mgr.dmx_in_enabled, learn_btn)
+                        .on_hover_text("Move a DMX fader on your external console to capture")
+                        .clicked()
+                    {
+                        mgr.dmx_in_learning = !mgr.dmx_in_learning;
+                    }
+
+                    ui.separator();
+                    ui.label("Action:");
+                    egui::ComboBox::from_id_salt("dmx_in_action_kind")
+                        .width(120.0)
+                        .selected_text(match mgr.dmx_in_form_kind {
+                            DmxInActionKind::Channel => "Channel",
+                            DmxInActionKind::Fader => "Fader",
+                            DmxInActionKind::GrandMaster => "Grand Master",
+                            DmxInActionKind::GoSequence => "Go Sequence",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut mgr.dmx_in_form_kind,
+                                DmxInActionKind::Channel,
+                                "Channel",
+                            );
+                            ui.selectable_value(
+                                &mut mgr.dmx_in_form_kind,
+                                DmxInActionKind::Fader,
+                                "Fader",
+                            );
+                            ui.selectable_value(
+                                &mut mgr.dmx_in_form_kind,
+                                DmxInActionKind::GrandMaster,
+                                "Grand Master",
+                            );
+                            ui.selectable_value(
+                                &mut mgr.dmx_in_form_kind,
+                                DmxInActionKind::GoSequence,
+                                "Go Sequence",
+                            );
+                        });
+
+                    match mgr.dmx_in_form_kind {
+                        DmxInActionKind::Channel => {
+                            ui.label("Ch:");
+                            ui.add(
+                                egui::DragValue::new(&mut mgr.dmx_in_form_target).range(1..=99999),
+                            );
+                        }
+                        DmxInActionKind::Fader => {
+                            ui.label("Page:");
+                            ui.add(
+                                egui::DragValue::new(&mut mgr.dmx_in_form_fader_page)
+                                    .range(1..=100),
+                            );
+                            ui.label("Slot:");
+                            ui.add(
+                                egui::DragValue::new(&mut mgr.dmx_in_form_fader_slot).range(1..=20),
+                            );
+                        }
+                        DmxInActionKind::GrandMaster => {}
+                        DmxInActionKind::GoSequence => {
+                            ui.label("Seq:");
+                            ui.add(
+                                egui::DragValue::new(&mut mgr.dmx_in_form_target).range(1..=9999),
+                            );
+                        }
+                    }
+
+                    if ui.button("+ Add Mapping").clicked() {
+                        let action = match mgr.dmx_in_form_kind {
+                            DmxInActionKind::Channel => {
+                                DmxInAction::Channel(mgr.dmx_in_form_target)
+                            }
+                            DmxInActionKind::Fader => DmxInAction::Fader {
+                                page: mgr.dmx_in_form_fader_page,
+                                slot: mgr.dmx_in_form_fader_slot,
+                            },
+                            DmxInActionKind::GrandMaster => DmxInAction::GrandMaster,
+                            DmxInActionKind::GoSequence => {
+                                DmxInAction::GoSequence(mgr.dmx_in_form_target)
+                            }
+                        };
+                        core.dmx_in.set_mapping(DmxInMapping {
+                            universe: mgr.dmx_in_form_universe,
+                            address: mgr.dmx_in_form_address,
+                            action,
+                        });
+                    }
+                });
+            });
+
+        ui.add_space(6.0);
+
+        let mappings: Vec<DmxInMapping> = core.dmx_in.mappings().to_vec();
+        egui::Frame::new()
+            .fill(DARK.bg_card)
+            .stroke(Stroke::new(1.0, DARK.border_subtle))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(format!("Active Mappings ({})", mappings.len()))
+                        .strong()
+                        .color(DARK.text_primary),
+                );
+                ui.separator();
+                if mappings.is_empty() {
+                    ui.label(
+                        RichText::new("No DMX-In mappings configured.")
+                            .small()
+                            .color(DARK.text_muted),
+                    );
+                } else {
+                    egui::Grid::new("dmx_in_mappings_grid")
+                        .striped(true)
+                        .num_columns(5)
+                        .spacing([16.0, 4.0])
+                        .show(ui, |ui| {
+                            for hdr in ["Universe", "Address", "Action", "Live Value", ""] {
+                                ui.label(RichText::new(hdr).small().strong());
+                            }
+                            ui.end_row();
+
+                            for m in mappings {
+                                let val = mgr
+                                    .dmx_in_last_frames
+                                    .get(&m.universe)
+                                    .map_or(0, |f| f[usize::from(m.address - 1)]);
+                                ui.label(RichText::new(format!("{}", m.universe)).monospace());
+                                ui.label(RichText::new(format!("{}", m.address)).monospace());
+                                ui.label(format_dmx_in_action(m.action));
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(format!("{val:>3}")).monospace());
+                                    ui.add(
+                                        egui::ProgressBar::new(f32::from(val) / 255.0)
+                                            .desired_width(80.0),
+                                    );
+                                });
+                                if ui.small_button("Remove").clicked() {
+                                    core.dmx_in.remove_mapping(m.universe, m.address);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                }
+            });
+    });
 }
 
 fn format_universe_list(universes: &std::collections::BTreeSet<u16>) -> String {
