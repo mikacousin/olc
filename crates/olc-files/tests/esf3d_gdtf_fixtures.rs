@@ -133,7 +133,7 @@ fn matches_legacy_oracle_on_work_esf3d_shows() {
             .iter()
             .filter(|(_, d)| d.primary_address().is_some())
             .count();
-        assert_eq!(addressed, 30, "expected all 30 DMX-addressed channels");
+        assert_eq!(addressed, 31, "expected all 31 DMX-addressed channels");
 
         for (ch, exp_univ, exp_dmx, exp_fp) in [
             (1, 2, 59, 58),

@@ -6,9 +6,9 @@ use std::path::Path;
 use olc_devices::builtin::dimmer_definition;
 use olc_devices::{DmxAddress, FixtureLibrary, LightingDevice, PatchPart};
 use olc_show::{
-    ChannelTime, Cue, CuePart, Curve, CurveKind, EffectDefinition, EffectEnvelopeMode, EffectLayer,
-    EffectMode, EffectStep, Fader, FaderFlags, FaderType, Group, Lightshow, Palette,
-    PaletteCategory, PaletteMode, Sequence, Step, WaveformType,
+    ChannelTime, Cue, CuePart, Curve, CurveKind, EffectDefinition, EffectEnvelopeMode,
+    EffectFaderMode, EffectLayer, EffectMode, EffectStep, Fader, FaderFlags, FaderType, Group,
+    Lightshow, Palette, PaletteCategory, PaletteMode, Sequence, Step, WaveformType,
 };
 
 use crate::eos_personality::{
@@ -130,7 +130,7 @@ fn parse_patch_records(
         let Some((_, pf)) = as_obj_fields(entry) else {
             continue;
         };
-        if pf.len() < 6 {
+        if pf.len() < 6 || !matches!(pf[3], EosValue::Str(_) | EosValue::Null) {
             continue;
         }
         let Some(ch) = as_int(&pf[1]).and_then(|v| u32::try_from(v).ok()) else {
@@ -632,29 +632,205 @@ fn parse_cue_hang_sec(cue21: Option<&EosValue>) -> Option<f32> {
     None
 }
 
-fn parse_cue_effect_refs(val: Option<&EosValue>) -> Vec<u32> {
-    let mut refs = Vec::new();
-    let Some((_, ef)) = val.and_then(as_obj_fields) else {
-        return refs;
-    };
-    for node in ef {
-        if let Some(eid) = as_int(node).and_then(|v| u32::try_from(v / 10_000).ok())
-            && eid > 0
-            && !refs.contains(&eid)
+#[derive(Debug, Default)]
+struct RawCueEffects {
+    started: BTreeMap<u32, Vec<u32>>,
+    stopped: HashMap<u32, u32>,
+    scales: HashMap<u32, (Option<f32>, Option<f32>)>,
+    start_masks: HashMap<u32, u32>,
+}
+
+fn apply_effect_ch_pfields(
+    channels: &[u32],
+    pfields: &[EosValue],
+    out: &mut RawCueEffects,
+) -> bool {
+    let mut matched = false;
+    let mut i = 1usize;
+    while i + 1 < pfields.len() {
+        if let Some((1, _)) = as_obj_fields(&pfields[i]) {
+            break;
+        }
+        if let Some(tok) = as_int(&pfields[i]).and_then(|v| u32::try_from(v).ok())
+            && let Some((_, val_obj)) = as_obj_fields(&pfields[i + 1])
+            && let Some((_, inner)) = val_obj.first().and_then(as_obj_fields)
+            && let Some(raw_eff_val) = inner.first().and_then(as_int)
         {
-            refs.push(eid);
-        } else if let Some((_, inner)) = as_obj_fields(node)
-            && let Some(eid) = inner
-                .first()
+            matched = true;
+            if raw_eff_val == 0 {
+                for &ch in channels {
+                    *out.stopped.entry(ch).or_insert(0) |= tok;
+                }
+            } else if raw_eff_val > 0
+                && let Ok(eid) = u32::try_from(raw_eff_val / 10_000)
+                && eid > 0
+            {
+                *out.start_masks.entry(eid).or_insert(0) |= tok;
+                let list = out.started.entry(eid).or_default();
+                for &ch in channels {
+                    if !list.contains(&ch) {
+                        list.push(ch);
+                    }
+                }
+            }
+            i += 2;
+            if let Some(flat_cnt) = pfields
+                .get(i)
                 .and_then(as_int)
-                .and_then(|v| u32::try_from(v / 10_000).ok())
-            && eid > 0
-            && !refs.contains(&eid)
+                .and_then(|v| usize::try_from(v).ok())
+            {
+                i += 1 + flat_cnt * 2;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    matched
+}
+
+fn collect_effect_channel_blocks(val: &EosValue, out: &mut RawCueEffects, matched_any: &mut bool) {
+    let Some((_, fields)) = as_obj_fields(val) else {
+        return;
+    };
+    let mut idx = 0usize;
+    while idx < fields.len() {
+        if let Some(ch) = as_int(&fields[idx]).and_then(|v| u32::try_from(v).ok())
+            && fields.get(idx + 1).and_then(as_int) == Some(0)
+            && let Some(obj_val) = fields.get(idx + 2)
+            && let Some((_, pfields)) = as_obj_fields(obj_val)
         {
-            refs.push(eid);
+            let mut chs = vec![ch];
+            if let Some(clone_cnt) = fields
+                .get(idx + 3)
+                .and_then(as_int)
+                .and_then(|v| usize::try_from(v).ok())
+            {
+                for offset in 0..clone_cnt {
+                    if let Some(clone_ch) = fields
+                        .get(idx + 4 + offset)
+                        .and_then(as_int)
+                        .and_then(|v| u32::try_from(v).ok())
+                    {
+                        chs.push(clone_ch);
+                    }
+                }
+                idx = (idx + 4 + clone_cnt).min(fields.len());
+            } else {
+                idx += 3;
+            }
+            if apply_effect_ch_pfields(&chs, pfields, out) {
+                *matched_any = true;
+            }
+            continue;
+        }
+        if let Some(ch) = as_int(&fields[idx]).and_then(|v| u32::try_from(v).ok())
+            && let Some(next) = fields.get(idx + 1)
+            && let Some((_, pfields)) = as_obj_fields(next)
+        {
+            if apply_effect_ch_pfields(&[ch], pfields, out) {
+                *matched_any = true;
+            }
+            idx += 2;
+            continue;
+        }
+        collect_effect_channel_blocks(&fields[idx], out, matched_any);
+        idx += 1;
+    }
+}
+
+fn parse_cue_effect_raw(fx_val: Option<&EosValue>, scales_val: Option<&EosValue>) -> RawCueEffects {
+    let mut out = RawCueEffects::default();
+
+    if let Some((_, sf)) = scales_val.and_then(as_obj_fields)
+        && sf.len() >= 3
+    {
+        let mut k = 1usize;
+        while k + 1 < sf.len() {
+            if let Some(raw_eff) = as_int(&sf[k])
+                && raw_eff > 0
+                && let Ok(eid) = u32::try_from(raw_eff / 10_000)
+                && eid > 0
+                && let Some((_, meta)) = as_obj_fields(&sf[k + 1])
+                && meta.len() >= 2
+            {
+                let sz = as_f32(&meta[0]).map(|v| v / 100.0);
+                let rt = as_f32(&meta[1]).map(|v| v / 100.0);
+                out.scales.insert(eid, (sz, rt));
+            }
+            k += 2;
         }
     }
-    refs
+
+    if let Some(fv) = fx_val {
+        let mut matched_any = false;
+        collect_effect_channel_blocks(fv, &mut out, &mut matched_any);
+        if !matched_any && let Some((_, ef)) = as_obj_fields(fv) {
+            for node in ef {
+                if let Some(eid) = as_int(node).and_then(|v| u32::try_from(v / 10_000).ok())
+                    && eid > 0
+                {
+                    out.started.entry(eid).or_default();
+                } else if let Some((_, inner)) = as_obj_fields(node)
+                    && let Some(eid) = inner
+                        .first()
+                        .and_then(as_int)
+                        .and_then(|v| u32::try_from(v / 10_000).ok())
+                    && eid > 0
+                {
+                    out.started.entry(eid).or_default();
+                }
+            }
+        }
+    }
+
+    out
+}
+
+#[derive(Debug, Clone)]
+struct SubmasterControl {
+    num: usize,
+    mode: i64,
+    min_pct: f32,
+    max_pct: f32,
+}
+
+#[derive(Debug, Clone)]
+struct SubmasterInfo {
+    label: String,
+    effect_id: Option<u32>,
+    effect_channels: Vec<u32>,
+    base_channels: BTreeMap<u32, f32>,
+    base_size_scale: f32,
+    base_rate_scale: f32,
+    controls: Vec<SubmasterControl>,
+}
+
+fn parse_submaster_controls(fields: &[EosValue]) -> Vec<SubmasterControl> {
+    let Some((_, f17)) = fields.get(17).and_then(as_obj_fields) else {
+        return Vec::new();
+    };
+    let Some((_, c_arr)) = f17.get(17).and_then(as_obj_fields) else {
+        return Vec::new();
+    };
+    if c_arr.len() < 3 {
+        return Vec::new();
+    }
+    let mut controls = Vec::new();
+    for (idx, ctrl_val) in c_arr[2..].iter().enumerate() {
+        if let Some((_, cf)) = as_obj_fields(ctrl_val)
+            && cf.len() >= 6
+            && let (Some(mode), Some(min_pct), Some(max_pct)) =
+                (as_int(&cf[0]), as_f32(&cf[4]), as_f32(&cf[5]))
+        {
+            controls.push(SubmasterControl {
+                num: idx + 1,
+                mode,
+                min_pct,
+                max_pct,
+            });
+        }
+    }
+    controls
 }
 
 type FaderConfigSlot = (u16, u16, u32, u32, u8);
@@ -994,10 +1170,10 @@ fn parse_show_objects(
     let mut cuelist_order: Vec<u32> = Vec::new();
     let mut cuelist_labels: HashMap<u32, String> = HashMap::new();
     let mut cuelist_start_cues: HashMap<u64, u32> = HashMap::new();
-    let mut raw_cues: Vec<(Option<u32>, f64, Step)> = Vec::new();
+    let mut raw_cues: Vec<(Option<u32>, f64, Step, RawCueEffects)> = Vec::new();
     let mut fader_slots_from_config = Vec::new();
-    let mut submasters_by_num: HashMap<u32, (String, Option<u32>)> = HashMap::new();
-    let mut submaster_faders_fallback: Vec<(u32, String, Option<u32>)> = Vec::new();
+    let mut submasters_by_num: HashMap<u32, SubmasterInfo> = HashMap::new();
+    let mut submaster_faders_fallback: Vec<(u32, SubmasterInfo)> = Vec::new();
 
     for item in root_values.iter().skip(objects_idx) {
         let Some((ver, fields)) = as_obj_fields(item) else {
@@ -1328,12 +1504,7 @@ fn parse_show_objects(
                     },
                 );
             }
-            cue.effect_refs = parse_cue_effect_refs(fields.get(21));
-            for extra_eid in parse_cue_effect_refs(fields.get(24)) {
-                if !cue.effect_refs.contains(&extra_eid) {
-                    cue.effect_refs.push(extra_eid);
-                }
-            }
+            let raw_fx = parse_cue_effect_raw(fields.get(21), fields.get(24));
 
             {
                 let mut out = DecodedChannelTarget {
@@ -1365,7 +1536,7 @@ fn parse_show_objects(
             step.delay_in = delay_in;
             step.delay_out = delay_out.unwrap_or(delay_in);
             step.wait = parse_cue_hang_sec(fields.get(19));
-            raw_cues.push((explicit_cl, cue_num, step));
+            raw_cues.push((explicit_cl, cue_num, step, raw_fx));
             continue;
         }
 
@@ -1405,10 +1576,26 @@ fn parse_show_objects(
             {
                 extract_channel_params_from_obj(sub_obj, &ctx, &mut out);
             }
-            let first_eff = parse_cue_effect_refs(fields.get(15))
-                .into_iter()
-                .next()
-                .or_else(|| parse_cue_effect_refs(fields.get(16)).into_iter().next());
+            let sub_fx = parse_cue_effect_raw(fields.get(15), fields.get(16));
+            let first_eff = sub_fx.started.keys().next().copied();
+            let effect_channels = first_eff
+                .and_then(|eid| sub_fx.started.get(&eid).cloned())
+                .unwrap_or_default();
+            let (base_size_scale, base_rate_scale) = first_eff
+                .and_then(|eid| sub_fx.scales.get(&eid).copied())
+                .map_or((1.0, 1.0), |(sz, rt)| {
+                    (sz.unwrap_or(1.0), rt.unwrap_or(1.0))
+                });
+            let controls = parse_submaster_controls(fields);
+            let sub_info = SubmasterInfo {
+                label: resolved_label,
+                effect_id: first_eff,
+                effect_channels,
+                base_channels: pal.channels.clone(),
+                base_size_scale,
+                base_rate_scale,
+                controls,
+            };
             if (first_eff.is_none() || !pal.channels.is_empty() || !pal.device_values.is_empty())
                 && show
                     .palettes
@@ -1417,24 +1604,24 @@ fn parse_show_objects(
             {
                 show.palettes.insert(pal);
             }
-            submasters_by_num.insert(sub_id, (resolved_label.clone(), first_eff));
-            submaster_faders_fallback.push((sub_id, resolved_label, first_eff));
+            submasters_by_num.insert(sub_id, sub_info.clone());
+            submaster_faders_fallback.push((sub_id, sub_info));
         }
     }
 
     // Two-pass CueList assignment matching legacy `src/files/eos/parser.py`
     let mut used_nums: HashMap<u32, std::collections::HashSet<u64>> = HashMap::new();
     let mut explicit_anchors: Vec<(f64, u32)> = Vec::new();
-    let mut deferred_cues: Vec<(f64, Step)> = Vec::new();
+    let mut deferred_cues: Vec<(f64, Step, RawCueEffects)> = Vec::new();
+    let mut raw_fx_by_cue: HashMap<(u32, u64), RawCueEffects> = HashMap::new();
 
-    for (explicit_cl, cue_num, mut step) in raw_cues {
+    for (explicit_cl, cue_num, mut step, raw_fx) in raw_cues {
         if let Some(cl) = explicit_cl {
+            let key = cue_num_key(cue_num);
             step.cue.sequence = cl;
-            used_nums
-                .entry(cl)
-                .or_default()
-                .insert(cue_num_key(cue_num));
+            used_nums.entry(cl).or_default().insert(key);
             explicit_anchors.push((cue_num, cl));
+            raw_fx_by_cue.insert((cl, key), raw_fx);
             let cl_label = cuelist_labels
                 .get(&cl)
                 .cloned()
@@ -1445,7 +1632,7 @@ fn parse_show_objects(
                 .or_insert_with(|| Sequence::new(cl, cl_label));
             seq.insert_step(step);
         } else {
-            deferred_cues.push((cue_num, step));
+            deferred_cues.push((cue_num, step, raw_fx));
         }
     }
 
@@ -1453,7 +1640,7 @@ fn parse_show_objects(
         cuelist_order.push(1);
     }
 
-    for (cue_num, mut step) in deferred_cues {
+    for (cue_num, mut step, raw_fx) in deferred_cues {
         let key = cue_num_key(cue_num);
         let target_cl = if let Some(&start_cl) = cuelist_start_cues.get(&key)
             && !used_nums.get(&start_cl).is_some_and(|s| s.contains(&key))
@@ -1475,6 +1662,7 @@ fn parse_show_objects(
         };
 
         used_nums.entry(target_cl).or_default().insert(key);
+        raw_fx_by_cue.insert((target_cl, key), raw_fx);
         step.cue.sequence = target_cl;
         let cl_label = cuelist_labels
             .get(&target_cl)
@@ -1491,9 +1679,49 @@ fn parse_show_objects(
         show.sequences.retain(|_, s| !s.steps.is_empty());
     }
 
+    // Track active effects per CueList in cue order (matching legacy `parser.py`)
+    for (&seq_id, seq) in &mut show.sequences {
+        let mut active_effects: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        let mut effect_masks: HashMap<u32, u32> = HashMap::new();
+        for step in &mut seq.steps {
+            let key = cue_num_key(step.cue.number);
+            let Some(rfx) = raw_fx_by_cue.get(&(seq_id, key)) else {
+                continue;
+            };
+            for (&eid, &emask) in &rfx.start_masks {
+                *effect_masks.entry(eid).or_insert(0) |= emask;
+            }
+            if !rfx.stopped.is_empty() {
+                active_effects.retain(|&eid, ch_list| {
+                    let emask = effect_masks.get(&eid).copied().unwrap_or(1);
+                    ch_list
+                        .retain(|ch| !rfx.stopped.get(ch).is_some_and(|&sm| (emask & sm) == emask));
+                    !ch_list.is_empty()
+                });
+            }
+            let mut cue_eids: Vec<u32> = Vec::new();
+            for (&eid, ch_list) in &rfx.started {
+                active_effects.insert(eid, ch_list.clone());
+                if !cue_eids.contains(&eid) {
+                    cue_eids.push(eid);
+                }
+            }
+            for (&eid, &(sz, rt)) in &rfx.scales {
+                if !rfx.started.contains_key(&eid)
+                    && active_effects.contains_key(&eid)
+                    && (sz.is_some() || rt.is_some())
+                    && !cue_eids.contains(&eid)
+                {
+                    cue_eids.push(eid);
+                }
+            }
+            step.cue.effect_refs = cue_eids;
+        }
+    }
+
     if fader_slots_from_config.is_empty() {
-        for (slot, (sub_id, label, eff_opt)) in submaster_faders_fallback.into_iter().enumerate() {
-            let (fader_type, target_id) = if let Some(eid) = eff_opt {
+        for (slot, (sub_id, sub_info)) in submaster_faders_fallback.into_iter().enumerate() {
+            let (fader_type, target_id) = if let Some(eid) = sub_info.effect_id {
                 (FaderType::Effect, Some(eid))
             } else {
                 (FaderType::Preset, Some(sub_id))
@@ -1504,60 +1732,155 @@ fn parse_show_objects(
                     index: slot as u16,
                     fader_type,
                     target_id,
-                    text: label,
+                    text: sub_info.label,
                     level: 0.0,
                     flags: FaderFlags::default(),
+                    base_channels: sub_info.base_channels,
+                    effect_channels: sub_info.effect_channels,
+                    base_size_scale: sub_info.base_size_scale,
+                    base_rate_scale: sub_info.base_rate_scale,
                     ..Default::default()
                 },
             );
         }
     } else {
         for (page, slot, tid, ttype, width) in fader_slots_from_config {
-            if !(1..=30).contains(&page) || slot >= 10 {
+            if !(1..=100).contains(&page) || slot >= 10 {
                 continue;
             }
-            let (fader_type, target_id, text) = match ttype {
+            match ttype {
                 7 => {
                     let Some(seq) = show.sequences.get(&tid) else {
                         continue;
                     };
-                    (FaderType::Sequence, Some(tid), seq.text.clone())
+                    show.faders.set_fader(
+                        page,
+                        Fader {
+                            index: slot,
+                            fader_type: FaderType::Sequence,
+                            target_id: Some(tid),
+                            text: seq.text.clone(),
+                            level: 0.0,
+                            flags: FaderFlags::default(),
+                            width,
+                            ..Default::default()
+                        },
+                    );
                 }
                 8 => {
-                    if let Some((lbl, eff_opt)) = submasters_by_num.get(&tid) {
-                        if let Some(eid) = eff_opt {
-                            (FaderType::Effect, Some(*eid), lbl.clone())
+                    if let Some(sub_info) = submasters_by_num.get(&tid) {
+                        if let Some(eid) = sub_info.effect_id {
+                            show.faders.set_fader(
+                                page,
+                                Fader {
+                                    index: slot,
+                                    fader_type: FaderType::Effect,
+                                    target_id: Some(eid),
+                                    text: sub_info.label.clone(),
+                                    level: 0.0,
+                                    flags: FaderFlags::default(),
+                                    width,
+                                    base_channels: sub_info.base_channels.clone(),
+                                    effect_channels: sub_info.effect_channels.clone(),
+                                    base_size_scale: sub_info.base_size_scale,
+                                    base_rate_scale: sub_info.base_rate_scale,
+                                    ..Default::default()
+                                },
+                            );
+                            let base_fader_num = usize::from(page - 1) * 10 + usize::from(slot) + 1;
+                            let base_lbl = sub_info.label.trim();
+                            for ctrl in &sub_info.controls {
+                                if ctrl.num < 2 || !matches!(ctrl.mode, 1 | 2) {
+                                    continue;
+                                }
+                                if width > 0 && ctrl.num > usize::from(width) {
+                                    continue;
+                                }
+                                let slot_fader_num = base_fader_num + (ctrl.num - 1);
+                                if slot_fader_num > 1000 {
+                                    continue;
+                                }
+                                let slot_page = (((slot_fader_num - 1) / 10) + 1) as u16;
+                                let slot_idx = ((slot_fader_num - 1) % 10) as u16;
+                                let (effect_mode, suffix) = if ctrl.mode == 1 {
+                                    (EffectFaderMode::Rate, "Rate")
+                                } else {
+                                    (EffectFaderMode::Size, "Size")
+                                };
+                                let lbl = if base_lbl.is_empty() {
+                                    format!("FX {eid} {suffix}")
+                                } else {
+                                    format!("{base_lbl} {suffix}")
+                                };
+                                show.faders.set_fader(
+                                    slot_page,
+                                    Fader {
+                                        index: slot_idx,
+                                        fader_type: FaderType::Effect,
+                                        target_id: Some(eid),
+                                        text: lbl,
+                                        level: 0.5,
+                                        flags: FaderFlags::default(),
+                                        width: 1,
+                                        effect_mode,
+                                        modifier_only: true,
+                                        effect_channels: sub_info.effect_channels.clone(),
+                                        min_scale: (ctrl.min_pct / 100.0).max(0.0),
+                                        max_scale: (ctrl.max_pct / 100.0).max(1.0),
+                                        ..Default::default()
+                                    },
+                                );
+                            }
                         } else {
-                            (FaderType::Preset, Some(tid), lbl.clone())
+                            show.faders.set_fader(
+                                page,
+                                Fader {
+                                    index: slot,
+                                    fader_type: FaderType::Preset,
+                                    target_id: Some(tid),
+                                    text: sub_info.label.clone(),
+                                    level: 0.0,
+                                    flags: FaderFlags::default(),
+                                    width,
+                                    ..Default::default()
+                                },
+                            );
                         }
                     } else if let Some(pal) =
                         show.palettes.get(PaletteCategory::Preset, f64::from(tid))
                     {
-                        (FaderType::Preset, Some(tid), pal.text.clone())
-                    } else {
-                        continue;
+                        show.faders.set_fader(
+                            page,
+                            Fader {
+                                index: slot,
+                                fader_type: FaderType::Preset,
+                                target_id: Some(tid),
+                                text: pal.text.clone(),
+                                level: 0.0,
+                                flags: FaderFlags::default(),
+                                width,
+                                ..Default::default()
+                            },
+                        );
                     }
                 }
-                30 => (FaderType::Main, None, "Main".to_string()),
-                _ => continue,
-            };
-            show.faders.set_fader(
-                page,
-                Fader {
-                    index: slot,
-                    fader_type,
-                    target_id,
-                    text,
-                    level: if fader_type == FaderType::Main {
-                        1.0
-                    } else {
-                        0.0
-                    },
-                    flags: FaderFlags::default(),
-                    width,
-                    ..Default::default()
-                },
-            );
+                30 => {
+                    show.faders.set_fader(
+                        page,
+                        Fader {
+                            index: slot,
+                            fader_type: FaderType::Main,
+                            target_id: None,
+                            text: "Main".to_string(),
+                            level: 1.0,
+                            flags: FaderFlags::default(),
+                            width,
+                            ..Default::default()
+                        },
+                    );
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -2116,5 +2439,262 @@ mod tests {
         assert_eq!(p1[&0].target_id, Some(7));
         assert_eq!(p1[&0].text, "Circle FX");
         assert_eq!(p1[&3].fader_type, FaderType::Main);
+    }
+
+    #[test]
+    fn esf3d_patch_ignores_short_metadata_record_with_int_guid() {
+        let mut real_ch2 = vec![EosValue::Null; 26];
+        real_ch2[1] = EosValue::Uint(2);
+        real_ch2[3] = EosValue::Str(String::new());
+        real_ch2[4] = EosValue::Uint(629); // Universe 2 addr 117
+
+        // Short metadata record: len == 9 (Python len == 11), pf[1] == 2, pf[3] == Int(16), pf[4] == 2
+        let mut short_meta = vec![EosValue::Null; 9];
+        short_meta[1] = EosValue::Uint(2);
+        short_meta[3] = EosValue::Int(16);
+        short_meta[4] = EosValue::Uint(2);
+
+        let mut ch31 = vec![EosValue::Null; 26];
+        ch31[1] = EosValue::Uint(31);
+        ch31[3] = EosValue::Str(String::new());
+        ch31[4] = EosValue::Uint(59);
+
+        let root_values = vec![EosValue::Obj {
+            version: 1,
+            fields: vec![
+                EosValue::Obj {
+                    version: 1,
+                    fields: real_ch2,
+                },
+                EosValue::Obj {
+                    version: 1,
+                    fields: short_meta,
+                },
+                EosValue::Obj {
+                    version: 1,
+                    fields: ch31,
+                },
+            ],
+        }];
+        let mut show = Lightshow::new("Patch Meta Filter");
+        parse_patch_records(
+            &root_values,
+            0,
+            &HashMap::new(),
+            &std::collections::HashSet::new(),
+            &mut show,
+        );
+
+        let dev2 = show.patch.get(2).expect("ch 2");
+        assert_eq!(
+            dev2.parts.len(),
+            1,
+            "short metadata record must not add a second part to ch 2"
+        );
+        assert_eq!(dev2.parts[0].address.universe, 2);
+        assert_eq!(dev2.parts[0].address.address, 117);
+        assert!(show.patch.get(31).is_some(), "ch 31 should remain patched");
+    }
+
+    #[test]
+    fn esf3d_fader_config_expands_multi_width_effect_controls_and_allows_page_41() {
+        // Effect submaster 7 with width=3 controls (1=base, 2=Rate, 3=Size)
+        let mut fx_sub_fields = vec![EosValue::Null; 19];
+        fx_sub_fields[0] = EosValue::Obj {
+            version: 1,
+            fields: vec![EosValue::Uint(7), EosValue::Str("Chaser".into())],
+        };
+        fx_sub_fields[14] = EosValue::Obj {
+            version: 1,
+            fields: vec![],
+        };
+        fx_sub_fields[15] = EosValue::Obj {
+            version: 1,
+            fields: vec![EosValue::Int(70_000)],
+        };
+        let make_ctrl = |mode: i64, min_pct: f32, max_pct: f32| EosValue::Obj {
+            version: 1,
+            fields: vec![
+                EosValue::Int(mode),
+                EosValue::Null,
+                EosValue::Null,
+                EosValue::Null,
+                EosValue::F32(min_pct),
+                EosValue::F32(max_pct),
+            ],
+        };
+        let mut f17_inner = vec![EosValue::Null; 18];
+        f17_inner[17] = EosValue::Obj {
+            version: 1,
+            fields: vec![
+                EosValue::Null,
+                EosValue::Null,
+                make_ctrl(0, 0.0, 100.0),  // ctrl 1 (base)
+                make_ctrl(1, 25.0, 200.0), // ctrl 2 (Rate)
+                make_ctrl(2, 0.0, 300.0),  // ctrl 3 (Size)
+            ],
+        };
+        fx_sub_fields[17] = EosValue::Obj {
+            version: 1,
+            fields: f17_inner,
+        };
+
+        // Preset submaster 401 on page 41 (fader_num = 401 -> page 41, slot 0)
+        let mut sub401 = vec![EosValue::Null; 19];
+        sub401[0] = EosValue::Obj {
+            version: 1,
+            fields: vec![EosValue::Uint(401), EosValue::Str("Gachette 1".into())],
+        };
+        sub401[14] = EosValue::Obj {
+            version: 1,
+            fields: vec![],
+        };
+
+        // Build table-based FaderConfig (tbl in fields.last())
+        let make_tbl_entry = |raw_num: i64, raw_kind: i64, tid: i64, width: i64| {
+            let mut m17_inner = vec![EosValue::Null; 18];
+            m17_inner[17] = EosValue::Obj {
+                version: 1,
+                fields: vec![EosValue::Null, EosValue::Int(width)],
+            };
+            let mut mf = vec![EosValue::Null; 18];
+            mf[0] = EosValue::Obj {
+                version: 1,
+                fields: vec![EosValue::Int(raw_num)],
+            };
+            mf[17] = EosValue::Obj {
+                version: 1,
+                fields: m17_inner,
+            };
+            let mut tf = vec![EosValue::Null; 6];
+            tf[0] = EosValue::Int(raw_kind);
+            tf[5] = EosValue::Obj {
+                version: 1,
+                fields: vec![EosValue::Int(tid)],
+            };
+            (
+                EosValue::Obj {
+                    version: 1,
+                    fields: mf,
+                },
+                EosValue::Obj {
+                    version: 1,
+                    fields: tf,
+                },
+            )
+        };
+
+        let (m_fx, t_fx) = make_tbl_entry(0, 2, 7, 3); // page 1, slot 0, width 3
+        let (m_401, t_401) = make_tbl_entry(400, 2, 401, 1); // page 41, slot 0
+        let mut tbl = vec![EosValue::Int(2)];
+        while tbl.len() < 11 {
+            tbl.push(EosValue::Null);
+        }
+        // k starts at 8: meta at 9, target at 10
+        tbl[9] = m_fx;
+        tbl[10] = t_fx;
+        tbl.push(EosValue::Null);
+        tbl.push(m_401);
+        tbl.push(t_401);
+
+        let mut cfg_fields = vec![EosValue::Int(30)];
+        cfg_fields.push(EosValue::Obj {
+            version: 1,
+            fields: vec![EosValue::Int(10); 11],
+        });
+        while cfg_fields.len() < 33 {
+            cfg_fields.push(EosValue::Null);
+        }
+        cfg_fields.push(EosValue::Obj {
+            version: 1,
+            fields: tbl,
+        });
+
+        let root_values = vec![
+            EosValue::Obj {
+                version: 1,
+                fields: fx_sub_fields,
+            },
+            EosValue::Obj {
+                version: 1,
+                fields: sub401,
+            },
+            EosValue::Obj {
+                version: 1,
+                fields: cfg_fields,
+            },
+        ];
+        let mut show = Lightshow::new("MultiWidth & Page41");
+        parse_show_objects(
+            &root_values,
+            0,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &mut show,
+        );
+
+        let p1 = show.faders.pages.get(&1).expect("page 1");
+        assert_eq!(p1.len(), 3, "base + Rate + Size");
+        assert!(!p1[&0].modifier_only);
+        assert!(p1[&1].modifier_only);
+        assert_eq!(p1[&1].effect_mode, EffectFaderMode::Rate);
+        assert_eq!(p1[&1].text, "Chaser Rate");
+        assert!((p1[&1].level - 0.5).abs() < 1e-4);
+        assert!(p1[&2].modifier_only);
+        assert_eq!(p1[&2].effect_mode, EffectFaderMode::Size);
+        assert_eq!(p1[&2].text, "Chaser Size");
+
+        let p41 = show.faders.pages.get(&41).expect("page 41");
+        assert_eq!(p41[&0].target_id, Some(401));
+    }
+
+    #[test]
+    fn esf3d_cue_effect_raw_distinguishes_started_stopped_and_scales_only() {
+        let make_ch_block = |ch: u32, tok: i64, raw_eff: i64| EosValue::Obj {
+            version: 1,
+            fields: vec![
+                EosValue::Uint(u64::from(ch)),
+                EosValue::Obj {
+                    version: 1,
+                    fields: vec![
+                        EosValue::Int(1), // count
+                        EosValue::Int(tok),
+                        EosValue::Obj {
+                            version: 1,
+                            fields: vec![EosValue::Obj {
+                                version: 1,
+                                fields: vec![EosValue::Int(raw_eff)],
+                            }],
+                        },
+                    ],
+                },
+            ],
+        };
+
+        // Cue 1: starts effect 4 on ch 1; scales has inactive effect 9 -> only [4]
+        let cue1_fx = make_ch_block(1, 1, 40_000);
+        let cue1_scales = EosValue::Obj {
+            version: 1,
+            fields: vec![
+                EosValue::Null,
+                EosValue::Int(90_000),
+                EosValue::Obj {
+                    version: 1,
+                    fields: vec![EosValue::F32(100.0), EosValue::F32(100.0)],
+                },
+            ],
+        };
+        let r1 = parse_cue_effect_raw(Some(&cue1_fx), Some(&cue1_scales));
+        assert!(r1.started.contains_key(&4));
+        assert!(!r1.started.contains_key(&9));
+        assert!(r1.scales.contains_key(&9));
+
+        // Cue 2: stops mask 1 on ch 1 -> stopped[1] == 1, started is empty
+        let cue2_fx = make_ch_block(1, 1, 0);
+        let r2 = parse_cue_effect_raw(Some(&cue2_fx), None);
+        assert!(r2.started.is_empty());
+        assert_eq!(r2.stopped.get(&1), Some(&1));
     }
 }
