@@ -26,6 +26,7 @@ use crate::views::color_picker::show_color_picker;
 use crate::views::cuelist::show_cuelist;
 use crate::views::curves::show_curves_editor;
 use crate::views::device_inspector::show_device_inspector;
+use crate::views::dmx_monitor::show_dmx_monitor;
 use crate::views::dmx_outputs::show_dmx_outputs;
 use crate::views::effects::show_effects_editor;
 use crate::views::faders::show_faders;
@@ -1386,6 +1387,18 @@ fn render_pane_body(
                     acc
                 });
             show_dmx_outputs(ui, &mut views.dmx_outputs, &patched_counts, core);
+        }
+        PaneKind::DmxMonitor => {
+            let prev_sel = core.selection.as_slice().to_vec();
+            show_dmx_monitor(
+                ui,
+                core,
+                &mut views.dmx_monitor,
+                &views.dmx_outputs.universes,
+            );
+            if core.selection.as_slice() != prev_sel.as_slice() {
+                command_bar.sync_from_selection(core.selection.as_slice());
+            }
         }
         PaneKind::Logs => {
             if command_bar.log_lines.is_empty() {

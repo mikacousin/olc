@@ -5,6 +5,7 @@ pub mod color_picker;
 pub mod cuelist;
 pub mod curves;
 pub mod device_inspector;
+pub mod dmx_monitor;
 pub mod dmx_outputs;
 pub mod effects;
 pub mod faders;
@@ -37,6 +38,7 @@ pub struct ConsoleViewState {
     pub curves: curves::CurvesEditorState,
     pub effects: effects::EffectsEditorState,
     pub dmx_outputs: dmx_outputs::DmxOutputManager,
+    pub dmx_monitor: dmx_monitor::DmxMonitorState,
     pub viz: viz::VizViewState,
     pub cue_record_time: f32,
     pub cue_record_label: String,
@@ -59,6 +61,7 @@ impl Default for ConsoleViewState {
             curves: curves::CurvesEditorState::default(),
             effects: effects::EffectsEditorState::default(),
             dmx_outputs: dmx_outputs::DmxOutputManager::default(),
+            dmx_monitor: dmx_monitor::DmxMonitorState::default(),
             viz: viz::VizViewState::default(),
             cue_record_time: 3.0,
             cue_record_label: String::new(),
