@@ -343,6 +343,13 @@ struct DecodedChannelTarget<'a> {
 }
 
 fn decode_param_value(ctx: &ParamDecodeCtx<'_>, ch: u32, pid: u32, raw: f32) -> f32 {
+    if pid == 1 {
+        return if raw > 100.0 {
+            (raw / 65535.0).clamp(0.0, 1.0)
+        } else {
+            (raw / 100.0).clamp(0.0, 1.0)
+        };
+    }
     if let Some(guid) = ctx.ch_pers_guid.get(&ch)
         && let Some(pers) = ctx.personalities.get(guid)
         && let Some(pdef) = pers.params.get(&pid)
@@ -351,8 +358,6 @@ fn decode_param_value(ctx: &ParamDecodeCtx<'_>, ch: u32, pid: u32, raw: f32) -> 
     }
     if raw > 100.0 {
         (raw / 65535.0).clamp(0.0, 1.0)
-    } else if pid == 1 {
-        (raw / 100.0).clamp(0.0, 1.0)
     } else {
         (raw / 255.0).clamp(0.0, 1.0)
     }
@@ -991,7 +996,8 @@ fn parse_show_objects(
     let mut cuelist_start_cues: HashMap<u64, u32> = HashMap::new();
     let mut raw_cues: Vec<(Option<u32>, f64, Step)> = Vec::new();
     let mut fader_slots_from_config = Vec::new();
-    let mut submaster_faders_fallback = Vec::new();
+    let mut submasters_by_num: HashMap<u32, (String, Option<u32>)> = HashMap::new();
+    let mut submaster_faders_fallback: Vec<(u32, String, Option<u32>)> = Vec::new();
 
     for item in root_values.iter().skip(objects_idx) {
         let Some((ver, fields)) = as_obj_fields(item) else {
@@ -1363,11 +1369,13 @@ fn parse_show_objects(
             continue;
         }
 
-        // Submaster record: real Eos len == 19 (Python 21), or synthetic len >= 15 with nulls at 1..=13
+        // Submaster record: real Eos len == 19 (Python 21) with Obj at fields[14],
+        // or synthetic len >= 15 with nulls at 1..=13 (excludes Macros where fields[14] is Int).
         if fields.len() >= 15
             && let Some((raw_id, label)) = extract_target_header(&fields[0])
             && raw_id > 0
-            && (fields.len() == 19 || fields[1..14].iter().all(|v| matches!(v, EosValue::Null)))
+            && ((fields.len() == 19 && as_obj_fields(&fields[14]).is_some())
+                || fields[1..14].iter().all(|v| matches!(v, EosValue::Null)))
         {
             let sub_id = if raw_id >= 10_000 {
                 raw_id / 10_000
@@ -1397,14 +1405,20 @@ fn parse_show_objects(
             {
                 extract_channel_params_from_obj(sub_obj, &ctx, &mut out);
             }
-            if show
-                .palettes
-                .get(PaletteCategory::Preset, f64::from(sub_id))
-                .is_none()
+            let first_eff = parse_cue_effect_refs(fields.get(15))
+                .into_iter()
+                .next()
+                .or_else(|| parse_cue_effect_refs(fields.get(16)).into_iter().next());
+            if (first_eff.is_none() || !pal.channels.is_empty() || !pal.device_values.is_empty())
+                && show
+                    .palettes
+                    .get(PaletteCategory::Preset, f64::from(sub_id))
+                    .is_none()
             {
                 show.palettes.insert(pal);
             }
-            submaster_faders_fallback.push((sub_id, resolved_label));
+            submasters_by_num.insert(sub_id, (resolved_label.clone(), first_eff));
+            submaster_faders_fallback.push((sub_id, resolved_label, first_eff));
         }
     }
 
@@ -1478,13 +1492,18 @@ fn parse_show_objects(
     }
 
     if fader_slots_from_config.is_empty() {
-        for (slot, (sub_id, label)) in submaster_faders_fallback.into_iter().enumerate() {
+        for (slot, (sub_id, label, eff_opt)) in submaster_faders_fallback.into_iter().enumerate() {
+            let (fader_type, target_id) = if let Some(eid) = eff_opt {
+                (FaderType::Effect, Some(eid))
+            } else {
+                (FaderType::Preset, Some(sub_id))
+            };
             show.faders.set_fader(
                 1,
                 Fader {
                     index: slot as u16,
-                    fader_type: FaderType::Preset,
-                    target_id: Some(sub_id),
+                    fader_type,
+                    target_id,
                     text: label,
                     level: 0.0,
                     flags: FaderFlags::default(),
@@ -1494,9 +1513,31 @@ fn parse_show_objects(
         }
     } else {
         for (page, slot, tid, ttype, width) in fader_slots_from_config {
+            if !(1..=30).contains(&page) || slot >= 10 {
+                continue;
+            }
             let (fader_type, target_id, text) = match ttype {
-                7 => (FaderType::Sequence, Some(tid), format!("CueList {tid}")),
-                8 => (FaderType::Preset, Some(tid), format!("Sub {tid}")),
+                7 => {
+                    let Some(seq) = show.sequences.get(&tid) else {
+                        continue;
+                    };
+                    (FaderType::Sequence, Some(tid), seq.text.clone())
+                }
+                8 => {
+                    if let Some((lbl, eff_opt)) = submasters_by_num.get(&tid) {
+                        if let Some(eid) = eff_opt {
+                            (FaderType::Effect, Some(*eid), lbl.clone())
+                        } else {
+                            (FaderType::Preset, Some(tid), lbl.clone())
+                        }
+                    } else if let Some(pal) =
+                        show.palettes.get(PaletteCategory::Preset, f64::from(tid))
+                    {
+                        (FaderType::Preset, Some(tid), pal.text.clone())
+                    } else {
+                        continue;
+                    }
+                }
                 30 => (FaderType::Main, None, "Main".to_string()),
                 _ => continue,
             };
@@ -1901,5 +1942,179 @@ mod tests {
             Some((Some(2.0), None))
         );
         assert_eq!(extract_ms_time_pair_explicit(&beam_inherited), None);
+    }
+
+    #[test]
+    fn esf3d_intensity_pid_1_decodes_percentage_even_for_virtual_dimmer() {
+        let mut params = HashMap::new();
+        params.insert(
+            1,
+            crate::eos_personality::EosParamDef {
+                param_id: 1,
+                name: "Intens".to_string(),
+                home_dmx: 0,
+                offset: None,
+                fine_offset: None,
+                num_bytes: 1,
+                range_blocks: vec![crate::eos_personality::EosRangeBlock {
+                    cond_param_id: None,
+                    cond_min: 0.0,
+                    cond_max: 0.0,
+                    subranges: vec![crate::eos_personality::EosSubRange {
+                        label: "Virt".to_string(),
+                        dmx_min: 0,
+                        dmx_max: 255,
+                        user_min: 0.0,
+                        user_max: 1.0,
+                        home_dmx: 0,
+                    }],
+                }],
+            },
+        );
+        let mut personalities = HashMap::new();
+        personalities.insert(
+            "guid-virt".to_string(),
+            EosPersonality {
+                guid: "guid-virt".to_string(),
+                manufacturer: "Test".to_string(),
+                model: "VirtLed".to_string(),
+                mode_name: "5ch".to_string(),
+                is_dimmer: false,
+                params,
+                definition: olc_devices::FixtureDefinition {
+                    manufacturer: "Test".to_string(),
+                    model: "VirtLed".to_string(),
+                    fixture_type: olc_devices::FixtureType::LedPar,
+                    dmx_modes: Vec::new(),
+                    notes: String::new(),
+                    is_builtin: false,
+                    default_beam_angle: 25.0,
+                    default_beam_ratio: 1.0,
+                    color_profile: None,
+                },
+            },
+        );
+        let mut ch_pers_guid = HashMap::new();
+        ch_pers_guid.insert(216, "guid-virt".to_string());
+        let param_table = HashMap::from([(1, "intensity".to_string())]);
+        let ctx = ParamDecodeCtx {
+            param_table: &param_table,
+            personalities: &personalities,
+            ch_pers_guid: &ch_pers_guid,
+        };
+        let norm = decode_param_value(&ctx, 216, 1, 69.0);
+        assert!((norm - 0.69).abs() < 1e-4, "expected 0.69, got {norm}");
+    }
+
+    #[test]
+    fn esf3d_macro_record_with_int_field14_is_not_imported_as_submaster_or_preset() {
+        // Real Eos len == 19 record where fields[14] is Int (Macro), not Obj (Submaster).
+        let mut macro_fields = vec![EosValue::Null; 19];
+        macro_fields[0] = EosValue::Obj {
+            version: 1,
+            fields: vec![EosValue::Uint(131), EosValue::Str("Osc On".into())],
+        };
+        macro_fields[1] = EosValue::Int(1); // non-null so synthetic branch does not match
+        macro_fields[14] = EosValue::Int(0); // Macro payload, not Submaster channel Obj
+
+        let root_values = vec![EosValue::Obj {
+            version: 1,
+            fields: macro_fields,
+        }];
+        let mut show = Lightshow::new("Macro Filter");
+        parse_show_objects(
+            &root_values,
+            0,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &mut show,
+        );
+        assert!(
+            show.palettes.get(PaletteCategory::Preset, 131.0).is_none(),
+            "macro should not create a Preset palette"
+        );
+        assert!(
+            show.faders.pages.is_empty(),
+            "macro should not create a fallback fader"
+        );
+    }
+
+    #[test]
+    fn esf3d_fader_config_filters_missing_targets_bounds_pages_and_maps_effect_submasters() {
+        // Effect submaster 7: len == 19, fields[14] = empty Obj, fields[15] = effect 7
+        let mut fx_sub_fields = vec![EosValue::Null; 19];
+        fx_sub_fields[0] = EosValue::Obj {
+            version: 1,
+            fields: vec![EosValue::Uint(7), EosValue::Str("Circle FX".into())],
+        };
+        fx_sub_fields[14] = EosValue::Obj {
+            version: 1,
+            fields: vec![],
+        };
+        fx_sub_fields[15] = EosValue::Obj {
+            version: 1,
+            fields: vec![EosValue::Int(70_000)],
+        };
+
+        // Build FaderConfig (legacy page-grid layout: fields[0] = 30, fields[1..=30] pages, len >= 33)
+        let make_slot = |tid: i64, ttype: i64| EosValue::Obj {
+            version: 1,
+            fields: vec![EosValue::Int(tid), EosValue::Int(ttype)],
+        };
+        let mut page1_fields = vec![EosValue::Int(10)];
+        // slot 0: existing effect submaster 7 (ttype=8)
+        page1_fields.push(make_slot(7, 8));
+        // slot 1: non-existent submaster 99 (ttype=8) -> must be filtered out
+        page1_fields.push(make_slot(99, 8));
+        // slot 2: non-existent sequence 5 (ttype=7) -> must be filtered out
+        page1_fields.push(make_slot(5, 7));
+        // slot 3: Main fader (ttype=30)
+        page1_fields.push(make_slot(1, 30));
+        while page1_fields.len() < 11 {
+            page1_fields.push(EosValue::Null);
+        }
+
+        let mut cfg_fields = vec![EosValue::Int(30)];
+        cfg_fields.push(EosValue::Obj {
+            version: 1,
+            fields: page1_fields,
+        });
+        while cfg_fields.len() < 33 {
+            cfg_fields.push(EosValue::Null);
+        }
+
+        let root_values = vec![
+            EosValue::Obj {
+                version: 1,
+                fields: fx_sub_fields,
+            },
+            EosValue::Obj {
+                version: 1,
+                fields: cfg_fields,
+            },
+        ];
+        let mut show = Lightshow::new("Fader Filter");
+        parse_show_objects(
+            &root_values,
+            0,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &mut show,
+        );
+
+        assert!(
+            show.palettes.get(PaletteCategory::Preset, 7.0).is_none(),
+            "empty effect submaster should not create an empty Preset"
+        );
+        let p1 = show.faders.pages.get(&1).expect("page 1 faders");
+        assert_eq!(p1.len(), 2, "missing submaster/seq slots must be filtered");
+        assert_eq!(p1[&0].fader_type, FaderType::Effect);
+        assert_eq!(p1[&0].target_id, Some(7));
+        assert_eq!(p1[&0].text, "Circle FX");
+        assert_eq!(p1[&3].fader_type, FaderType::Main);
     }
 }
