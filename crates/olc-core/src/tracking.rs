@@ -69,6 +69,52 @@ impl TrackingEngine {
         };
         resolved.cue_number = Some(last_step.cue.number);
 
+        if !sequence.tracking_mode {
+            let prev_cue = steps.len().checked_sub(2).map(|i| &steps[i].cue);
+            let cue = &last_step.cue;
+            let is_blocked_cue = cue.is_block || cue.is_int_block;
+
+            for (&ch, &raw_level) in &cue.channels {
+                let level = raw_level.clamp(0.0, 1.0);
+                let prev = prev_cue
+                    .and_then(|c| c.channels.get(&ch).copied())
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0);
+                let state = classify_explicit_level(prev, level, is_blocked_cue, cue.is_assert);
+                resolved.channels.insert(
+                    ch,
+                    ChannelTrackInfo {
+                        level,
+                        state,
+                        source_cue: Some(cue.number),
+                    },
+                );
+            }
+
+            if let Some(prev_c) = prev_cue {
+                for (&ch, &prev_raw) in &prev_c.channels {
+                    if prev_raw > EPS && !cue.channels.contains_key(&ch) {
+                        resolved.channels.insert(
+                            ch,
+                            ChannelTrackInfo {
+                                level: 0.0,
+                                state: TrackingDisplayState::MovedDown,
+                                source_cue: Some(cue.number),
+                            },
+                        );
+                    }
+                }
+            }
+
+            for (&ch, cue_attrs) in &cue.device_values {
+                let entry = resolved.attributes.entry(ch).or_default();
+                for (name, &val) in cue_attrs {
+                    entry.insert(name.clone(), val.clamp(0.0, 1.0));
+                }
+            }
+            return resolved;
+        }
+
         for (idx, step) in steps.iter().enumerate() {
             let is_target = idx + 1 == steps.len();
             let cue = &step.cue;
@@ -345,5 +391,18 @@ mod tests {
         seq.steps[0].cue.channels.insert(5, 0.75);
         TrackingEngine::apply_cue_only(&mut seq, 1.0, &prev2);
         assert_eq!(seq.steps[1].cue.channels.get(&5), Some(&0.0));
+    }
+
+    #[test]
+    fn cue_only_sequence_turns_off_omitted_channels() {
+        let mut seq = Sequence::new(1, "DLight");
+        seq.tracking_mode = false;
+        seq.insert_step(Step::new(make_cue(1.0, &[(1, 1.0), (110, 1.0)]), 2.0, 2.0));
+        seq.insert_step(Step::new(make_cue(2.0, &[(1, 1.0)]), 2.0, 2.0));
+
+        let r2 = TrackingEngine::resolve(&seq, 2.0);
+        assert_eq!(r2.channels[&1].level, 1.0);
+        assert_eq!(r2.channels[&110].level, 0.0);
+        assert_eq!(r2.channels[&110].state, TrackingDisplayState::MovedDown);
     }
 }

@@ -122,6 +122,10 @@ fn default_sequence_priority() -> u8 {
     20
 }
 
+fn default_tracking_mode() -> bool {
+    true
+}
+
 /// Ordered cuelist (`Sequence`) sorted by decimal cue number.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Sequence {
@@ -140,6 +144,8 @@ pub struct Sequence {
     pub priority: u8,
     #[serde(default)]
     pub exclude_record: bool,
+    #[serde(default = "default_tracking_mode")]
+    pub tracking_mode: bool,
 }
 
 impl Sequence {
@@ -155,6 +161,7 @@ impl Sequence {
             htp_intensity: false,
             priority: default_sequence_priority(),
             exclude_record: false,
+            tracking_mode: default_tracking_mode(),
         }
     }
 

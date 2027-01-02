@@ -87,6 +87,8 @@ pub fn show_cuelist(
         if let Some(seq_mut) = core.show.sequences.get_mut(&seq_id) {
             ui.checkbox(&mut seq_mut.mib_enabled, "MIB");
             ui.checkbox(&mut seq_mut.wrap_around, "Wrap");
+            ui.checkbox(&mut seq_mut.tracking_mode, "Track")
+                .on_hover_text("Tracking mode (checked) vs Cue-Only / State mode (unchecked)");
             ui.separator();
         }
 

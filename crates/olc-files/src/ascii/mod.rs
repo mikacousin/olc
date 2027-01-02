@@ -1422,9 +1422,13 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
     // Promote By-Type palettes using resolved fixture manufacturer/model keys
     promote_by_type_palettes(&mut show, &pending.by_type_palettes);
 
-    // Eos tracking pass
+    // Eos tracking pass (Eos with $$ChanMove/effects = tracking; non-Eos ASCII = Cue-Only/State)
     if pending.dialect == AsciiDialect::Eos {
         finalize_eos_tracking(&mut show, &pending.cue_has_moves);
+    } else {
+        for seq in show.sequences.values_mut() {
+            seq.tracking_mode = false;
+        }
     }
 
     Ok(AsciiParseResult {
@@ -1563,6 +1567,8 @@ fn finalize_eos_tracking(show: &mut Lightshow, cue_has_moves: &BTreeSet<(u32, u6
             .steps
             .iter()
             .any(|st| cue_has_moves.contains(&(seq_id, st.cue.number.to_bits())));
+        let has_effects = seq.steps.iter().any(|st| !st.cue.effect_refs.is_empty());
+        seq.tracking_mode = has_moves || has_effects;
         if !has_moves {
             continue;
         }
@@ -1891,6 +1897,7 @@ ENDDATA
 ";
         let show = parse_ascii(ascii).expect("parse dlight ascii");
         let seq = show.sequences.get(&1).expect("sequence 1");
+        assert!(!seq.tracking_mode);
 
         let s1 = seq.find_cue(1.0).expect("cue 1.0");
         assert!((s1.time_in - 110.0).abs() < 1e-4);
