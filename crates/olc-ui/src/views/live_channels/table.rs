@@ -132,6 +132,7 @@ pub fn show_channel_table(
                                 TrackingDisplayState::Tracked => "TRK",
                                 TrackingDisplayState::Blocked => "BLK",
                                 TrackingDisplayState::Manual => "MAN",
+                                TrackingDisplayState::Mib => "MIB",
                                 TrackingDisplayState::Zero => "0",
                             }
                         };

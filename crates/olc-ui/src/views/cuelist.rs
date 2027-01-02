@@ -79,7 +79,12 @@ pub fn show_cuelist(
         if ui.button("BACK").clicked() {
             core.back(Some(seq_id));
         }
-        if ui.button("PAUSE").clicked() {
+        let is_paused = core
+            .runners
+            .get(&seq_id)
+            .is_some_and(|r| r.status() == RunnerStatus::Paused);
+        let pause_label = if is_paused { "RESUME" } else { "PAUSE" };
+        if ui.button(pause_label).clicked() {
             core.pause(Some(seq_id));
         }
         ui.separator();
@@ -538,6 +543,7 @@ pub fn show_cuelist(
                                 TrackingDisplayState::Tracked => DARK.tracking_tracked,
                                 TrackingDisplayState::Blocked => DARK.tracking_blocked,
                                 TrackingDisplayState::Manual => DARK.manual,
+                                TrackingDisplayState::Mib => DARK.accent,
                                 TrackingDisplayState::Zero => DARK.text_muted,
                             };
                             ui.label(

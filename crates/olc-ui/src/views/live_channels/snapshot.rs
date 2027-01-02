@@ -164,6 +164,7 @@ pub fn legacy_intensity_color(snap: &ChannelSnapshot) -> Color32 {
             TrackingDisplayState::MovedDown => LEGACY_TRACK_DOWN,
             TrackingDisplayState::Tracked => LEGACY_TRACK_TRACKED,
             TrackingDisplayState::Manual => LEGACY_MANUAL,
+            TrackingDisplayState::Mib => LEGACY_MIB,
             TrackingDisplayState::Zero => LEGACY_INACTIVE,
         }
     }

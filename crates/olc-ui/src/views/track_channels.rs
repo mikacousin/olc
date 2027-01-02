@@ -130,6 +130,7 @@ pub fn show_track_channels(ui: &mut egui::Ui, core: &mut CoreApp, state: &mut Tr
                             TrackingDisplayState::Tracked => DARK.tracking_tracked,
                             TrackingDisplayState::Blocked => DARK.tracking_blocked,
                             TrackingDisplayState::Manual => DARK.manual,
+                            TrackingDisplayState::Mib => DARK.accent,
                             TrackingDisplayState::Zero => DARK.text_muted,
                         };
 

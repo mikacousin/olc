@@ -74,18 +74,18 @@ impl CoreApp {
 
     /// Advance all active sequence runners, timed sneaks, and running effects by `dt` seconds.
     pub fn tick(&mut self, dt: f32) {
-        let mut triggered_cue: Option<(u32, f64)> = None;
+        let mut triggered_cues: Vec<(u32, f64)> = Vec::new();
         for (&seq_id, runner) in &mut self.runners {
             if let Some(seq) = self.show.sequences.get(&seq_id) {
                 if let Some(cue) = runner.tick_with_sequence_and_curves(dt, seq, &self.show.curves)
                 {
-                    triggered_cue = Some((seq_id, cue));
+                    triggered_cues.push((seq_id, cue));
                 }
             } else {
                 runner.tick_with_curves(dt, &self.show.curves);
             }
         }
-        if let Some((seq_id, cue_num)) = triggered_cue {
+        for (seq_id, cue_num) in triggered_cues {
             self.sync_cue_effects(seq_id, cue_num);
         }
 
@@ -322,23 +322,107 @@ impl CoreApp {
         cue
     }
 
-    /// Pause playback on `sequence_id` (or `self.active_sequence` when `None`).
-    pub fn pause(&mut self, sequence_id: Option<u32>) {
-        let id = sequence_id.unwrap_or(self.active_sequence);
-        if let Some(runner) = self.runners.get_mut(&id) {
-            runner.pause();
-        }
-    }
-
-    /// Jump to `cue` in `sequence_id` (or `self.active_sequence` when `None`).
-    pub fn goto(&mut self, sequence_id: Option<u32>, cue: f64) -> Option<f64> {
+    /// Trigger `BACK` on `sequence_id` (or `self.active_sequence` when `None`) with optional override time.
+    pub fn back_with_time(
+        &mut self,
+        sequence_id: Option<u32>,
+        override_time: Option<f32>,
+    ) -> Option<f64> {
         let id = sequence_id.unwrap_or(self.active_sequence);
         let seq = self.show.sequences.get(&id)?;
         let runner = self
             .runners
             .entry(id)
             .or_insert_with(|| SequenceRunner::new(id));
-        let reached = runner.goto(seq, cue);
+        let cue = runner.back_with_time(seq, override_time);
+        if let Some(c) = cue {
+            self.sync_cue_effects(id, c);
+        }
+        cue
+    }
+
+    /// Toggle pause/resume playback on `sequence_id` (or `self.active_sequence` when `None`).
+    pub fn pause(&mut self, sequence_id: Option<u32>) {
+        self.toggle_pause(sequence_id);
+    }
+
+    /// Toggle pause/resume playback on `sequence_id` (or `self.active_sequence` when `None`).
+    pub fn toggle_pause(&mut self, sequence_id: Option<u32>) {
+        let id = sequence_id.unwrap_or(self.active_sequence);
+        if let Some(runner) = self.runners.get_mut(&id) {
+            runner.toggle_pause();
+        }
+    }
+
+    /// Resume paused playback on `sequence_id` (or `self.active_sequence` when `None`).
+    pub fn resume(&mut self, sequence_id: Option<u32>) {
+        let id = sequence_id.unwrap_or(self.active_sequence);
+        if let Some(runner) = self.runners.get_mut(&id) {
+            runner.resume();
+        }
+    }
+
+    /// Stop active fade and auto-triggers on `sequence_id` (or `self.active_sequence` when `None`).
+    pub fn stop(&mut self, sequence_id: Option<u32>) {
+        let id = sequence_id.unwrap_or(self.active_sequence);
+        if let Some(runner) = self.runners.get_mut(&id) {
+            runner.stop();
+        }
+    }
+
+    /// Release `sequence_id` (or `self.active_sequence` when `None`) over `fade_time` seconds.
+    pub fn release(&mut self, sequence_id: Option<u32>, fade_time: f32) {
+        let id = sequence_id.unwrap_or(self.active_sequence);
+        if let Some(runner) = self.runners.get_mut(&id) {
+            runner.release(fade_time);
+        }
+    }
+
+    /// Assert playback on `sequence_id` (or `self.active_sequence` when `None`).
+    pub fn assert_playback(&mut self, sequence_id: Option<u32>) -> Option<f64> {
+        let id = sequence_id.unwrap_or(self.active_sequence);
+        let seq = self.show.sequences.get(&id)?;
+        let runner = self.runners.get_mut(&id)?;
+        let cue = runner.assert_playback(seq);
+        if let Some(c) = cue {
+            self.sync_cue_effects(id, c);
+        }
+        cue
+    }
+
+    /// Pause all running sequence runners.
+    pub fn pause_all(&mut self) {
+        for runner in self.runners.values_mut() {
+            runner.pause();
+        }
+    }
+
+    /// Release all sequence runners over `fade_time` seconds.
+    pub fn release_all(&mut self, fade_time: f32) {
+        for runner in self.runners.values_mut() {
+            runner.release(fade_time);
+        }
+    }
+
+    /// Jump to `cue` in `sequence_id` (or `self.active_sequence` when `None`).
+    pub fn goto(&mut self, sequence_id: Option<u32>, cue: f64) -> Option<f64> {
+        self.goto_with_time(sequence_id, cue, None)
+    }
+
+    /// Jump to `cue` in `sequence_id` (or `self.active_sequence` when `None`) with optional override time.
+    pub fn goto_with_time(
+        &mut self,
+        sequence_id: Option<u32>,
+        cue: f64,
+        override_time: Option<f32>,
+    ) -> Option<f64> {
+        let id = sequence_id.unwrap_or(self.active_sequence);
+        let seq = self.show.sequences.get(&id)?;
+        let runner = self
+            .runners
+            .entry(id)
+            .or_insert_with(|| SequenceRunner::new(id));
+        let reached = runner.goto_with_time(seq, cue, override_time);
         if let Some(c) = reached {
             self.sync_cue_effects(id, c);
         }
@@ -732,5 +816,80 @@ mod tests {
             "rate fader at 0 must freeze, not stop"
         );
         assert!((app.effects.active_instances()[0].instance.rate_scale - 0.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn core_app_pause_toggles_and_tick_syncs_multiple_sequences() {
+        let mut app = CoreApp::default();
+        app.show.effects.insert(olc_show::EffectDefinition {
+            number: 1,
+            label: "Fx1".into(),
+            layers: Vec::new(),
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 1.0,
+            bpm: None,
+            direction: olc_show::DistributeDirection::Forward,
+            groups: 0,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: olc_show::EffectEnvelopeMode::Immediate,
+        });
+        app.show.effects.insert(olc_show::EffectDefinition {
+            number: 2,
+            label: "Fx2".into(),
+            layers: Vec::new(),
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 1.0,
+            bpm: None,
+            direction: olc_show::DistributeDirection::Forward,
+            groups: 0,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: olc_show::EffectEnvelopeMode::Immediate,
+        });
+
+        let mut seq1 = olc_show::Sequence::new(1, "Seq 1");
+        let mut s1_1 = olc_show::Step::new(olc_show::Cue::new(1, 1.0, "Q1"), 4.0, 4.0);
+        s1_1.cue.channels.insert(1, 1.0);
+        s1_1.follow = Some(0.1);
+        let mut s1_2 = olc_show::Step::new(olc_show::Cue::new(1, 2.0, "Q2"), 0.0, 0.0);
+        s1_2.cue.channels.insert(1, 1.0);
+        s1_2.cue.effect_refs.push(1);
+        seq1.insert_step(s1_1);
+        seq1.insert_step(s1_2);
+
+        let mut seq2 = olc_show::Sequence::new(2, "Seq 2");
+        let mut s2_1 = olc_show::Step::new(olc_show::Cue::new(2, 1.0, "Q1"), 4.0, 4.0);
+        s2_1.cue.channels.insert(2, 1.0);
+        s2_1.follow = Some(0.1);
+        let mut s2_2 = olc_show::Step::new(olc_show::Cue::new(2, 2.0, "Q2"), 1.0, 1.0);
+        s2_2.cue.channels.insert(2, 1.0);
+        s2_2.cue.effect_refs.push(2);
+        seq2.insert_step(s2_1);
+        seq2.insert_step(s2_2);
+
+        app.show.sequences.insert(1, seq1);
+        app.show.sequences.insert(2, seq2);
+
+        app.go(Some(1));
+        app.go(Some(2));
+        app.pause(Some(1));
+        assert_eq!(
+            app.runners[&1].status(),
+            crate::playback::RunnerStatus::Paused
+        );
+        app.pause(Some(1));
+        assert_eq!(
+            app.runners[&1].status(),
+            crate::playback::RunnerStatus::Running
+        );
+
+        app.tick(0.15);
+        assert!(app.effects.is_running(1), "seq 1 effect must sync");
+        assert!(app.effects.is_running(2), "seq 2 effect must sync");
     }
 }

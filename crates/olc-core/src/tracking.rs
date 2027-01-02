@@ -1,6 +1,6 @@
 //! Cue tracking resolution (`TrackingEngine`, `TrackingDisplayState`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use olc_show::Sequence;
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,7 @@ pub enum TrackingDisplayState {
     MovedDown,
     Blocked,
     Manual,
+    Mib,
     Zero,
 }
 
@@ -34,6 +35,8 @@ pub struct ResolvedCueState {
     pub cue_number: Option<f64>,
     pub channels: BTreeMap<u32, ChannelTrackInfo>,
     pub attributes: BTreeMap<u32, BTreeMap<String, f32>>,
+    #[serde(default)]
+    pub mib_parameters: BTreeMap<u32, BTreeSet<String>>,
 }
 
 impl ResolvedCueState {
@@ -106,10 +109,12 @@ impl TrackingEngine {
                 }
             }
 
-            for (&ch, cue_attrs) in &cue.device_values {
-                let entry = resolved.attributes.entry(ch).or_default();
-                for (name, &val) in cue_attrs {
-                    entry.insert(name.clone(), val.clamp(0.0, 1.0));
+            for step in &steps {
+                for (&ch, cue_attrs) in &step.cue.device_values {
+                    let entry = resolved.attributes.entry(ch).or_default();
+                    for (name, &val) in cue_attrs {
+                        entry.insert(name.clone(), val.clamp(0.0, 1.0));
+                    }
                 }
             }
             return resolved;
@@ -192,32 +197,59 @@ impl TrackingEngine {
             return resolved;
         };
 
-        // For every dark channel (intensity <= EPS) in target_cue, look ahead for the next cue
-        // where that channel turns on and pre-position its non-intensity attributes.
-        let mut dark_channels: Vec<u32> = resolved
+        // For every dark channel (intensity <= EPS) in target_cue — including fixtures not yet
+        // present in `resolved` — look ahead for the next cue where that channel turns on and
+        // pre-position its non-intensity attributes.
+        let mut candidate_channels: BTreeSet<u32> = resolved
             .channels
-            .iter()
-            .filter_map(|(&ch, info)| if info.level <= EPS { Some(ch) } else { None })
+            .keys()
+            .chain(resolved.attributes.keys())
+            .copied()
             .collect();
-        for ch in resolved.attributes.keys() {
-            if resolved
-                .channels
-                .get(ch)
-                .is_none_or(|info| info.level <= EPS)
-                && !dark_channels.contains(ch)
-            {
-                dark_channels.push(*ch);
-            }
+        for future_step in sequence.steps.iter().skip(start_idx + 1) {
+            candidate_channels.extend(future_step.cue.channels.keys().copied());
+            candidate_channels.extend(future_step.cue.device_values.keys().copied());
         }
 
+        let dark_channels: Vec<u32> = candidate_channels
+            .into_iter()
+            .filter(|ch| {
+                resolved
+                    .channels
+                    .get(ch)
+                    .is_none_or(|info| info.level <= EPS)
+                    && resolved
+                        .attributes
+                        .get(ch)
+                        .and_then(|m| m.get("intensity"))
+                        .is_none_or(|&v| v <= EPS)
+            })
+            .collect();
+
         for ch in dark_channels {
+            let mut pending_attrs: BTreeMap<String, f32> = BTreeMap::new();
             for future_step in sequence.steps.iter().skip(start_idx + 1) {
-                let future_lvl = future_step.cue.channels.get(&ch).copied().unwrap_or(0.0);
-                if future_lvl > EPS {
-                    if let Some(future_attrs) = future_step.cue.device_values.get(&ch) {
+                if let Some(future_attrs) = future_step.cue.device_values.get(&ch) {
+                    for (attr, &val) in future_attrs {
+                        if !attr.eq_ignore_ascii_case("intensity") {
+                            pending_attrs.insert(attr.clone(), val.clamp(0.0, 1.0));
+                        }
+                    }
+                }
+                let future_ch_lvl = future_step.cue.channels.get(&ch).copied().unwrap_or(0.0);
+                let future_attr_lvl = future_step
+                    .cue
+                    .device_values
+                    .get(&ch)
+                    .and_then(|m| m.get("intensity").copied())
+                    .unwrap_or(0.0);
+                if future_ch_lvl > EPS || future_attr_lvl > EPS {
+                    if !pending_attrs.is_empty() {
                         let entry = resolved.attributes.entry(ch).or_default();
-                        for (attr, &val) in future_attrs {
-                            entry.insert(attr.clone(), val.clamp(0.0, 1.0));
+                        let mib_set = resolved.mib_parameters.entry(ch).or_default();
+                        for (attr, val) in pending_attrs {
+                            entry.insert(attr.clone(), val);
+                            mib_set.insert(attr);
                         }
                     }
                     break;
@@ -404,5 +436,49 @@ mod tests {
         assert_eq!(r2.channels[&1].level, 1.0);
         assert_eq!(r2.channels[&110].level, 0.0);
         assert_eq!(r2.channels[&110].state, TrackingDisplayState::MovedDown);
+    }
+
+    #[test]
+    fn cue_only_preserves_ltp_attribute_tracking() {
+        let mut seq = Sequence::new(1, "CueOnlyLTP");
+        seq.tracking_mode = false;
+        let mut c1 = make_cue(1.0, &[(10, 1.0)]);
+        c1.device_values
+            .entry(10)
+            .or_default()
+            .insert("pan".into(), 0.35);
+        let mut c2 = make_cue(2.0, &[(10, 1.0)]);
+        c2.device_values
+            .entry(10)
+            .or_default()
+            .insert("tilt".into(), 0.65);
+        seq.insert_step(Step::new(c1, 1.0, 1.0));
+        seq.insert_step(Step::new(c2, 1.0, 1.0));
+
+        let r2 = TrackingEngine::resolve(&seq, 2.0);
+        assert_eq!(r2.attributes[&10]["pan"], 0.35);
+        assert_eq!(r2.attributes[&10]["tilt"], 0.65);
+    }
+
+    #[test]
+    fn mib_prepositions_unseen_fixture_before_first_appearance() {
+        let mut seq = Sequence::new(1, "MIBFirstAppearance");
+        seq.mib_enabled = true;
+        let c1 = make_cue(1.0, &[(1, 1.0)]);
+        let mut c2 = make_cue(2.0, &[(20, 1.0)]);
+        c2.device_values
+            .entry(20)
+            .or_default()
+            .insert("pan".into(), 0.8);
+        seq.insert_step(Step::new(c1, 1.0, 1.0));
+        seq.insert_step(Step::new(c2, 1.0, 1.0));
+
+        let mib = TrackingEngine::resolve_with_mib(&seq, 1.0);
+        assert!((mib.attributes[&20]["pan"] - 0.8).abs() < 1e-5);
+        assert!(
+            mib.mib_parameters
+                .get(&20)
+                .is_some_and(|s| s.contains("pan"))
+        );
     }
 }

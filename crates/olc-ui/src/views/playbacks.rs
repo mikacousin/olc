@@ -93,7 +93,12 @@ pub fn show_playbacks(ui: &mut egui::Ui, core: &mut CoreApp) {
                         if ui.button("GO").clicked() {
                             core.go(Some(seq_id));
                         }
-                        if ui.button("||").clicked() {
+                        let pause_lbl = if status == RunnerStatus::Paused {
+                            "▶"
+                        } else {
+                            "||"
+                        };
+                        if ui.button(pause_lbl).clicked() {
                             core.pause(Some(seq_id));
                         }
                         if ui.button("BACK").clicked() {

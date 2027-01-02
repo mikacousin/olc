@@ -14,6 +14,13 @@ use crate::tracking::TrackingEngine;
 
 static NEXT_ATTR_CHANGE_SEQ: AtomicU64 = AtomicU64::new(1);
 
+/// Default fade duration in seconds for Move-In-Black (MIB) pre-positioning after dark time.
+pub const DEFAULT_MIB_FADE_TIME: f32 = 3.0;
+
+fn default_mib_fade_time() -> f32 {
+    DEFAULT_MIB_FADE_TIME
+}
+
 /// Execution status of a [`SequenceRunner`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -53,10 +60,25 @@ pub struct FadeTransition {
     pub delay_beam: Option<f32>,
     #[serde(default)]
     pub curve_id: Option<u32>,
+    #[serde(default)]
+    pub mib_parameters: BTreeMap<u32, BTreeSet<String>>,
+    #[serde(default = "default_mib_fade_time")]
+    pub mib_fade_time: f32,
+    #[serde(default)]
+    pub was_lit_channels: BTreeSet<u32>,
 }
 
 impl FadeTransition {
-    /// Return `true` when global, IFCB, and per-channel fade timelines have finished.
+    /// Return the time in seconds until channel `ch` is completely dark (`delay_out + time_out`).
+    pub fn channel_dark_time(&self, ch: u32) -> f32 {
+        if let Some(ct) = self.channel_times.get(&ch) {
+            ct.delay_out.max(0.0) + ct.time_out.max(0.0)
+        } else {
+            self.delay_out.max(0.0) + self.time_out.max(0.0)
+        }
+    }
+
+    /// Return `true` when global, IFCB, per-channel, and post-extinction MIB fade timelines have finished.
     pub fn is_complete(&self) -> bool {
         let mut max_total = (self.delay_in.max(0.0) + self.time_in.max(0.0))
             .max(self.delay_out.max(0.0) + self.time_out.max(0.0));
@@ -73,6 +95,12 @@ impl FadeTransition {
             max_total = max_total
                 .max(ct.delay_in.max(0.0) + ct.time_in.max(0.0))
                 .max(ct.delay_out.max(0.0) + ct.time_out.max(0.0));
+        }
+        let mib_dur = self.mib_fade_time.max(0.0);
+        for (&ch, params) in &self.mib_parameters {
+            if !params.is_empty() && self.was_lit_channels.contains(&ch) {
+                max_total = max_total.max(self.channel_dark_time(ch) + mib_dur);
+            }
         }
         self.elapsed >= max_total
     }
@@ -149,8 +177,16 @@ impl FadeTransition {
             }
             let mut ch_out = BTreeMap::new();
             for attr in attr_keys {
-                let (delay, duration) =
-                    self.ifcb_timing_for_attr(&attr, default_delay, default_duration);
+                let (delay, duration) = if self
+                    .mib_parameters
+                    .get(&ch)
+                    .is_some_and(|s| s.contains(&attr))
+                    && self.was_lit_channels.contains(&ch)
+                {
+                    (self.channel_dark_time(ch), self.mib_fade_time.max(0.0))
+                } else {
+                    self.ifcb_timing_for_attr(&attr, default_delay, default_duration)
+                };
                 let from = from_map.and_then(|m| m.get(&attr).copied()).unwrap_or(0.0);
                 let to = to_map.and_then(|m| m.get(&attr).copied()).unwrap_or(from);
                 ch_out.insert(
@@ -224,7 +260,11 @@ pub struct SequenceRunner {
     active_transition: Option<FadeTransition>,
     last_attr_change_seq: u64,
     #[serde(default)]
-    pending_auto_trigger: Option<(f32, Option<f64>)>,
+    pending_auto_trigger: Option<f32>,
+    #[serde(default)]
+    loop_counters: BTreeMap<usize, u32>,
+    #[serde(default)]
+    releasing: bool,
 }
 
 impl SequenceRunner {
@@ -240,6 +280,8 @@ impl SequenceRunner {
             active_transition: None,
             last_attr_change_seq: 0,
             pending_auto_trigger: None,
+            loop_counters: BTreeMap::new(),
+            releasing: false,
         }
     }
 
@@ -248,22 +290,70 @@ impl SequenceRunner {
         self.current_step_index
     }
 
-    /// Advance to the next step in `sequence` (wrapping when `sequence.wrap_around` is set).
+    fn resolve_next_step_index(
+        &mut self,
+        sequence: &Sequence,
+        from_idx: usize,
+        consume_loop: bool,
+    ) -> Option<usize> {
+        let step = sequence.steps.get(from_idx)?;
+        if let Some(link_cue) = step.link
+            && let Some(link_idx) = sequence
+                .steps
+                .iter()
+                .position(|s| (s.cue.number - link_cue).abs() < 1e-6)
+        {
+            if step.loop_count == 0 {
+                return Some(link_idx);
+            }
+            let count = self.loop_counters.get(&from_idx).copied().unwrap_or(0);
+            if count < step.loop_count {
+                if consume_loop {
+                    self.loop_counters.insert(from_idx, count + 1);
+                }
+                return Some(link_idx);
+            }
+            if consume_loop {
+                self.loop_counters.remove(&from_idx);
+            }
+        }
+        if from_idx + 1 < sequence.steps.len() {
+            Some(from_idx + 1)
+        } else if sequence.wrap_around {
+            Some(0)
+        } else {
+            None
+        }
+    }
+
+    /// Advance to the next step in `sequence` (honoring `link`, `loop_count`, and `wrap_around`).
     pub fn go(&mut self, sequence: &Sequence) -> Option<f64> {
+        self.go_with_time(sequence, None)
+    }
+
+    /// Advance to the next step in `sequence` using an optional `override_time` in seconds.
+    pub fn go_with_time(&mut self, sequence: &Sequence, override_time: Option<f32>) -> Option<f64> {
         if sequence.steps.is_empty() {
             return None;
         }
         let next_idx = match self.current_step_index {
             None => 0,
-            Some(idx) if idx + 1 < sequence.steps.len() => idx + 1,
-            Some(_) if sequence.wrap_around => 0,
-            Some(_) => return None,
+            Some(idx) => self.resolve_next_step_index(sequence, idx, true)?,
         };
-        Some(self.start_step(sequence, next_idx))
+        Some(self.start_step_with_time(sequence, next_idx, override_time))
     }
 
     /// Step backward to the previous step in `sequence` and start its fade.
     pub fn back(&mut self, sequence: &Sequence) -> Option<f64> {
+        self.back_with_time(sequence, None)
+    }
+
+    /// Step backward to the previous step in `sequence` using an optional `override_time` in seconds.
+    pub fn back_with_time(
+        &mut self,
+        sequence: &Sequence,
+        override_time: Option<f32>,
+    ) -> Option<f64> {
         if sequence.steps.is_empty() {
             return None;
         }
@@ -271,16 +361,27 @@ impl SequenceRunner {
             Some(idx) if idx > 0 => idx - 1,
             _ => return None,
         };
-        Some(self.start_step(sequence, prev_idx))
+        Some(self.start_step_with_time(sequence, prev_idx, override_time))
     }
 
     /// Jump directly to `cue_number` in `sequence` and start its fade.
     pub fn goto(&mut self, sequence: &Sequence, cue_number: f64) -> Option<f64> {
+        self.goto_with_time(sequence, cue_number, None)
+    }
+
+    /// Jump directly to `cue_number` in `sequence` using an optional `override_time` in seconds.
+    pub fn goto_with_time(
+        &mut self,
+        sequence: &Sequence,
+        cue_number: f64,
+        override_time: Option<f32>,
+    ) -> Option<f64> {
         let idx = sequence
             .steps
             .iter()
             .position(|s| (s.cue.number - cue_number).abs() < 1e-6)?;
-        Some(self.start_step(sequence, idx))
+        self.loop_counters.clear();
+        Some(self.start_step_with_time(sequence, idx, override_time))
     }
 
     /// Pause the active fade transition if currently running.
@@ -295,6 +396,86 @@ impl SequenceRunner {
         if self.status == RunnerStatus::Paused {
             self.status = RunnerStatus::Running;
         }
+    }
+
+    /// Toggle between `Running` and `Paused` states.
+    pub fn toggle_pause(&mut self) {
+        match self.status {
+            RunnerStatus::Running => self.status = RunnerStatus::Paused,
+            RunnerStatus::Paused => self.status = RunnerStatus::Running,
+            RunnerStatus::Idle | RunnerStatus::Complete => {}
+        }
+    }
+
+    /// Stop any active transition and pending auto-triggers, freezing current output.
+    pub fn stop(&mut self) {
+        self.active_transition = None;
+        self.pending_auto_trigger = None;
+        self.releasing = false;
+        self.loop_counters.clear();
+        self.status = if self.current_channels.is_empty() && self.current_attrs.is_empty() {
+            RunnerStatus::Idle
+        } else {
+            RunnerStatus::Complete
+        };
+    }
+
+    /// Release this runner back to idle, immediately when `fade_time <= 0.0` or over `fade_time`.
+    pub fn release(&mut self, fade_time: f32) {
+        self.pending_auto_trigger = None;
+        self.loop_counters.clear();
+        if fade_time <= 0.0 || self.current_channels.is_empty() {
+            self.current_channels.clear();
+            self.current_attrs.clear();
+            self.current_step_index = None;
+            self.active_transition = None;
+            self.releasing = false;
+            self.status = RunnerStatus::Idle;
+            return;
+        }
+        let transition = FadeTransition {
+            from_channels: self.current_channels.clone(),
+            to_channels: BTreeMap::new(),
+            from_attrs: self.current_attrs.clone(),
+            to_attrs: self.current_attrs.clone(),
+            time_in: 0.0,
+            time_out: fade_time.max(0.0),
+            delay_in: 0.0,
+            delay_out: 0.0,
+            elapsed: 0.0,
+            channel_times: BTreeMap::new(),
+            time_position: None,
+            delay_position: None,
+            time_color: None,
+            delay_color: None,
+            time_beam: None,
+            delay_beam: None,
+            curve_id: None,
+            mib_parameters: BTreeMap::new(),
+            mib_fade_time: DEFAULT_MIB_FADE_TIME,
+            was_lit_channels: BTreeSet::new(),
+        };
+        self.active_transition = Some(transition);
+        self.releasing = true;
+        self.status = RunnerStatus::Running;
+    }
+
+    /// Assert the active cue on stage, refreshing LTP ownership and static state.
+    pub fn assert_playback(&mut self, sequence: &Sequence) -> Option<f64> {
+        let idx = self.current_step_index?;
+        let step = sequence.steps.get(idx)?;
+        let cue_number = step.cue.number;
+        self.last_attr_change_seq = NEXT_ATTR_CHANGE_SEQ.fetch_add(1, Ordering::Relaxed);
+        if self.active_transition.is_none() {
+            let resolved = TrackingEngine::resolve_with_mib(sequence, cue_number);
+            self.current_channels = resolved
+                .channel_levels()
+                .into_iter()
+                .filter(|(_, v)| *v > 0.0)
+                .collect();
+            self.current_attrs = resolved.attributes;
+        }
+        Some(cue_number)
     }
 
     /// Set the runner's intensity master level (`0.0..=1.0`).
@@ -325,6 +506,15 @@ impl SequenceRunner {
         self.current_attrs = transition.sample_attributes();
 
         if transition.is_complete() {
+            if self.releasing {
+                self.current_channels.clear();
+                self.current_attrs.clear();
+                self.current_step_index = None;
+                self.active_transition = None;
+                self.releasing = false;
+                self.status = RunnerStatus::Idle;
+                return;
+            }
             self.current_channels = transition
                 .to_channels
                 .iter()
@@ -429,21 +619,22 @@ impl SequenceRunner {
             self.status = RunnerStatus::Idle;
             return None;
         }
-        if let Some((remaining, link)) = self.pending_auto_trigger.as_mut() {
+        if let Some(remaining) = self.pending_auto_trigger.as_mut() {
             *remaining -= dt;
             if *remaining <= 0.0 {
-                let target_link = *link;
                 self.pending_auto_trigger = None;
-                return match target_link {
-                    Some(cue_num) => self.goto(sequence, cue_num),
-                    None => self.go(sequence),
-                };
+                return self.go(sequence);
             }
         }
         None
     }
 
-    fn start_step(&mut self, sequence: &Sequence, step_idx: usize) -> f64 {
+    fn start_step_with_time(
+        &mut self,
+        sequence: &Sequence,
+        step_idx: usize,
+        override_time: Option<f32>,
+    ) -> f64 {
         let step = &sequence.steps[step_idx];
         let cue_number = step.cue.number;
         let resolved = TrackingEngine::resolve_with_mib(sequence, cue_number);
@@ -454,36 +645,72 @@ impl SequenceRunner {
             self.last_attr_change_seq = NEXT_ATTR_CHANGE_SEQ.fetch_add(1, Ordering::Relaxed);
         }
 
+        let was_lit_channels: BTreeSet<u32> = self
+            .current_channels
+            .iter()
+            .filter_map(|(&ch, &lvl)| if lvl > 1e-6 { Some(ch) } else { None })
+            .collect();
+
         let part1 = step.cue.parts.iter().find(|p| p.part_number == 1);
-        let transition = FadeTransition {
-            from_channels: self.current_channels.clone(),
-            to_channels,
-            from_attrs: self.current_attrs.clone(),
-            to_attrs,
-            time_in: step.time_in,
-            time_out: step.time_out,
-            delay_in: step.delay_in,
-            delay_out: step.delay_out,
-            elapsed: 0.0,
-            channel_times: step.cue.channel_times.clone(),
-            time_position: part1.and_then(|p| p.time_position),
-            delay_position: part1.and_then(|p| p.delay_position),
-            time_color: part1.and_then(|p| p.time_color),
-            delay_color: part1.and_then(|p| p.delay_color),
-            time_beam: part1.and_then(|p| p.time_beam),
-            delay_beam: part1.and_then(|p| p.delay_beam),
-            curve_id: step.cue.curve_id,
+        let transition = match override_time {
+            Some(t) => {
+                let dur = t.max(0.0);
+                FadeTransition {
+                    from_channels: self.current_channels.clone(),
+                    to_channels,
+                    from_attrs: self.current_attrs.clone(),
+                    to_attrs,
+                    time_in: dur,
+                    time_out: dur,
+                    delay_in: 0.0,
+                    delay_out: 0.0,
+                    elapsed: 0.0,
+                    channel_times: BTreeMap::new(),
+                    time_position: None,
+                    delay_position: None,
+                    time_color: None,
+                    delay_color: None,
+                    time_beam: None,
+                    delay_beam: None,
+                    curve_id: step.cue.curve_id,
+                    mib_parameters: resolved.mib_parameters,
+                    mib_fade_time: DEFAULT_MIB_FADE_TIME,
+                    was_lit_channels,
+                }
+            }
+            None => FadeTransition {
+                from_channels: self.current_channels.clone(),
+                to_channels,
+                from_attrs: self.current_attrs.clone(),
+                to_attrs,
+                time_in: step.time_in,
+                time_out: step.time_out,
+                delay_in: step.delay_in,
+                delay_out: step.delay_out,
+                elapsed: 0.0,
+                channel_times: step.cue.channel_times.clone(),
+                time_position: part1.and_then(|p| p.time_position),
+                delay_position: part1.and_then(|p| p.delay_position),
+                time_color: part1.and_then(|p| p.time_color),
+                delay_color: part1.and_then(|p| p.delay_color),
+                time_beam: part1.and_then(|p| p.time_beam),
+                delay_beam: part1.and_then(|p| p.delay_beam),
+                curve_id: step.cue.curve_id,
+                mib_parameters: resolved.mib_parameters,
+                mib_fade_time: DEFAULT_MIB_FADE_TIME,
+                was_lit_channels,
+            },
         };
 
-        let fade_total = (step.delay_in.max(0.0) + step.time_in.max(0.0))
-            .max(step.delay_out.max(0.0) + step.time_out.max(0.0));
+        let fade_total = (transition.delay_in.max(0.0) + transition.time_in.max(0.0))
+            .max(transition.delay_out.max(0.0) + transition.time_out.max(0.0));
         self.pending_auto_trigger = if let Some(follow) = step.follow {
-            Some((follow.max(0.0), step.link))
+            Some(follow.max(0.0))
         } else {
-            step.wait
-                .map(|wait| (fade_total + wait.max(0.0), step.link))
+            step.wait.map(|wait| fade_total + wait.max(0.0))
         };
 
+        self.releasing = false;
         self.current_step_index = Some(step_idx);
         if transition.is_complete() {
             self.current_channels = transition
@@ -1049,5 +1276,159 @@ mod tests {
         assert!((out.channels[&2] - 0.5).abs() < 1e-5);
         // Ch 3: swop_protect survives solo, scaled by GM 0.25 -> 0.8 * 0.25 = 0.2
         assert!((out.channels[&3] - 0.2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn mib_waits_for_dark_time_before_moving_lit_fixture() {
+        let mut seq = Sequence::new(1, "MIBDarkTime");
+        seq.mib_enabled = true;
+
+        let mut s1 = make_step(1, 1.0, &[(1, 1.0)], 0.0, 0.0);
+        s1.cue
+            .device_values
+            .entry(1)
+            .or_default()
+            .insert("pan".into(), 0.2);
+        seq.insert_step(s1);
+
+        // Cue 2 fades out ch 1 over 2.0s; Cue 3 turns ch 1 back on at pan=0.8.
+        let s2 = make_step(1, 2.0, &[(1, 0.0)], 0.0, 2.0);
+        seq.insert_step(s2);
+
+        let mut s3 = make_step(1, 3.0, &[(1, 1.0)], 1.0, 1.0);
+        s3.cue
+            .device_values
+            .entry(1)
+            .or_default()
+            .insert("pan".into(), 0.8);
+        seq.insert_step(s3);
+
+        let mut runner = SequenceRunner::new(1);
+        assert_eq!(runner.go(&seq), Some(1.0));
+        assert_eq!(runner.go(&seq), Some(2.0));
+
+        // At t=1.0s (< t_dark=2.0s), intensity is fading out and pan must still be 0.2.
+        runner.tick(1.0);
+        assert!((runner.output_channels()[&1] - 0.5).abs() < 1e-5);
+        assert!((runner.output_attributes()[&1]["pan"] - 0.2).abs() < 1e-5);
+        assert_eq!(runner.status(), RunnerStatus::Running);
+
+        // At t=2.0s (t_dark), intensity is dark and pan is still 0.2 before MIB fade begins.
+        runner.tick(1.0);
+        assert!((runner.output_attributes()[&1]["pan"] - 0.2).abs() < 1e-5);
+        assert_eq!(runner.status(), RunnerStatus::Running);
+
+        // Halfway through DEFAULT_MIB_FADE_TIME (1.5s after dark = 3.5s total), pan is 0.5.
+        runner.tick(DEFAULT_MIB_FADE_TIME * 0.5);
+        assert!((runner.output_attributes()[&1]["pan"] - 0.5).abs() < 1e-5);
+
+        // At end of MIB fade, pan reaches 0.8 and runner completes.
+        runner.tick(DEFAULT_MIB_FADE_TIME * 0.5);
+        assert!((runner.output_attributes()[&1]["pan"] - 0.8).abs() < 1e-5);
+        assert_eq!(runner.status(), RunnerStatus::Complete);
+    }
+
+    #[test]
+    fn link_and_loop_count_work_on_manual_go_and_follow() {
+        let mut seq = Sequence::new(1, "LoopSeq");
+        seq.insert_step(make_step(1, 1.0, &[(1, 1.0)], 0.0, 0.0));
+        seq.insert_step(make_step(1, 2.0, &[(2, 1.0)], 0.0, 0.0));
+        let mut s3 = make_step(1, 3.0, &[(3, 1.0)], 0.0, 0.0);
+        s3.link = Some(1.0);
+        s3.loop_count = 2;
+        seq.insert_step(s3);
+        seq.insert_step(make_step(1, 4.0, &[(4, 1.0)], 0.0, 0.0));
+
+        // Manual Go: 2 loops back to Cue 1, 3rd pass advances to Cue 4.
+        let mut runner = SequenceRunner::new(1);
+        assert_eq!(runner.go(&seq), Some(1.0));
+        assert_eq!(runner.go(&seq), Some(2.0));
+        assert_eq!(runner.go(&seq), Some(3.0));
+        assert_eq!(runner.go(&seq), Some(1.0)); // loop 1
+        assert_eq!(runner.go(&seq), Some(2.0));
+        assert_eq!(runner.go(&seq), Some(3.0));
+        assert_eq!(runner.go(&seq), Some(1.0)); // loop 2
+        assert_eq!(runner.go(&seq), Some(2.0));
+        assert_eq!(runner.go(&seq), Some(3.0));
+        assert_eq!(runner.go(&seq), Some(4.0)); // loop_count exhausted
+
+        // Auto-follow also honors link + loop_count.
+        let mut seq_auto = Sequence::new(2, "AutoLoop");
+        let mut a1 = make_step(2, 1.0, &[(1, 1.0)], 0.0, 0.0);
+        a1.follow = Some(0.1);
+        let mut a2 = make_step(2, 2.0, &[(2, 1.0)], 0.0, 0.0);
+        a2.follow = Some(0.1);
+        a2.link = Some(1.0);
+        a2.loop_count = 1;
+        let a3 = make_step(2, 3.0, &[(3, 1.0)], 0.0, 0.0);
+        seq_auto.insert_step(a1);
+        seq_auto.insert_step(a2);
+        seq_auto.insert_step(a3);
+
+        let mut auto_runner = SequenceRunner::new(2);
+        assert_eq!(auto_runner.go(&seq_auto), Some(1.0));
+        assert_eq!(auto_runner.tick_with_sequence(0.15, &seq_auto), Some(2.0));
+        assert_eq!(auto_runner.tick_with_sequence(0.15, &seq_auto), Some(1.0));
+        assert_eq!(auto_runner.tick_with_sequence(0.15, &seq_auto), Some(2.0));
+        assert_eq!(auto_runner.tick_with_sequence(0.15, &seq_auto), Some(3.0));
+    }
+
+    #[test]
+    fn transport_toggle_pause_stop_release_assert_and_override_time() {
+        let mut seq = Sequence::new(1, "Transport");
+        seq.insert_step(make_step(1, 1.0, &[(1, 1.0)], 4.0, 4.0));
+        seq.insert_step(make_step(1, 2.0, &[(2, 1.0)], 4.0, 4.0));
+
+        let mut runner = SequenceRunner::new(1);
+        assert_eq!(runner.go(&seq), Some(1.0));
+        assert_eq!(runner.status(), RunnerStatus::Running);
+
+        // Toggle pause -> Paused -> Running
+        runner.toggle_pause();
+        assert_eq!(runner.status(), RunnerStatus::Paused);
+        runner.tick(2.0);
+        assert!(runner.output_channels().is_empty());
+        runner.toggle_pause();
+        assert_eq!(runner.status(), RunnerStatus::Running);
+        runner.tick(2.0);
+        assert!((runner.output_channels()[&1] - 0.5).abs() < 1e-5);
+
+        // Stop freezes output
+        runner.stop();
+        assert_eq!(runner.status(), RunnerStatus::Complete);
+        assert!((runner.output_channels()[&1] - 0.5).abs() < 1e-5);
+
+        // Timed release fades to Idle
+        runner.release(2.0);
+        assert_eq!(runner.status(), RunnerStatus::Running);
+        runner.tick(1.0);
+        assert!((runner.output_channels()[&1] - 0.25).abs() < 1e-5);
+        runner.tick(1.0);
+        assert_eq!(runner.status(), RunnerStatus::Idle);
+        assert!(runner.output_channels().is_empty());
+        assert_eq!(runner.current_step_index(), None);
+
+        // goto_with_time & back_with_time override cue fade time
+        assert_eq!(runner.goto_with_time(&seq, 2.0, Some(1.0)), Some(2.0));
+        runner.tick(1.0);
+        assert_eq!(runner.status(), RunnerStatus::Complete);
+        assert!((runner.output_channels()[&2] - 1.0).abs() < 1e-5);
+
+        let before_seq = runner.last_attr_change_seq();
+        // Assert bumps LTP seq if attributes exist or refreshes state
+        seq.steps[1]
+            .cue
+            .device_values
+            .entry(2)
+            .or_default()
+            .insert("pan".into(), 0.7);
+        assert_eq!(runner.assert_playback(&seq), Some(2.0));
+        assert!(runner.last_attr_change_seq() > before_seq);
+        assert!((runner.output_attributes()[&2]["pan"] - 0.7).abs() < 1e-5);
+
+        assert_eq!(runner.back_with_time(&seq, Some(0.5)), Some(1.0));
+        runner.tick(0.5);
+        assert_eq!(runner.status(), RunnerStatus::Complete);
+        assert!((runner.output_channels()[&1] - 1.0).abs() < 1e-5);
     }
 }
