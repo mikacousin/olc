@@ -246,6 +246,41 @@ impl EffectsEngine {
         self.running.clear();
     }
 
+    /// Stop only channels in `stop_masks` whose running effect category mask matches.
+    pub fn stop_channels_by_mask(
+        &mut self,
+        effects: &EffectManager,
+        stop_masks: &std::collections::BTreeMap<u32, u32>,
+    ) {
+        if stop_masks.is_empty() {
+            return;
+        }
+        self.running.retain(|active| {
+            let eff_mask = effects
+                .get(active.instance.effect_number)
+                .map_or(1, effect_category_mask);
+            let mut chs = active.instance.channels.clone();
+            chs.retain(|ch| match stop_masks.get(ch) {
+                None => true,
+                Some(&sm) => sm != 0 && (eff_mask & sm) != eff_mask,
+            });
+            // Keep running if channels remain (we mutate via retain_mut below if needed)
+            !chs.is_empty()
+        });
+        for active in &mut self.running {
+            let eff_mask = effects
+                .get(active.instance.effect_number)
+                .map_or(1, effect_category_mask);
+            active
+                .instance
+                .channels
+                .retain(|ch| match stop_masks.get(ch) {
+                    None => true,
+                    Some(&sm) => sm != 0 && (eff_mask & sm) != eff_mask,
+                });
+        }
+    }
+
     /// Return `true` if `effect_number` is currently running.
     pub fn is_running(&self, effect_number: u32) -> bool {
         self.running
@@ -572,6 +607,30 @@ impl EffectsEngine {
             }
         }
     }
+}
+
+fn effect_category_mask(def: &EffectDefinition) -> u32 {
+    if def.layers.is_empty() {
+        return 1;
+    }
+    let mut mask = 0u32;
+    for layer in &def.layers {
+        let p = layer.parameter.to_ascii_lowercase();
+        if p == "intensity" {
+            mask |= 1;
+        } else if p == "pan" || p == "tilt" {
+            mask |= 2;
+        } else if matches!(
+            p.as_str(),
+            "red" | "green" | "blue" | "cyan" | "magenta" | "yellow" | "white" | "amber"
+        ) || p.starts_with("color")
+        {
+            mask |= 4;
+        } else {
+            mask |= 8;
+        }
+    }
+    mask.max(1)
 }
 
 fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
@@ -1089,5 +1148,28 @@ mod tests {
         assert!((out.channels[&2] - 1.0).abs() < 1e-4);
         assert!((out.channels[&1] - 0.75).abs() < 1e-4);
         assert!((out.attributes[&2]["pan"] - 0.9).abs() < 1e-4);
+    }
+
+    #[test]
+    fn effects_stop_channels_by_mask_stops_intensity_while_preserving_focus() {
+        let mut mgr = EffectManager::new();
+        mgr.insert(sample_effect(1, EffectMode::Relative)); // intensity -> mask 1
+        let mut focus_fx = sample_effect(2, EffectMode::Relative);
+        focus_fx.layers[0].parameter = "pan".into(); // focus -> mask 2
+        mgr.insert(focus_fx);
+
+        let mut engine = EffectsEngine::new();
+        engine.start(1, vec![1]);
+        engine.start(2, vec![1]);
+        assert!(engine.is_running(1));
+        assert!(engine.is_running(2));
+
+        let masks = std::collections::BTreeMap::from([(1u32, 1u32)]);
+        engine.stop_channels_by_mask(&mgr, &masks);
+        assert!(
+            !engine.is_running(1),
+            "intensity effect must stop on mask 1"
+        );
+        assert!(engine.is_running(2), "focus effect must survive mask 1");
     }
 }

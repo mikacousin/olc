@@ -126,14 +126,19 @@ impl CoreApp {
         let effect_channels = step.cue.effect_channels.clone();
         let effect_scales = step.cue.effect_scales.clone();
         let stopped_effects = step.cue.stopped_effects.clone();
-        let fade_time = step.time_in.min(2.0);
+        let effect_stop_masks = step.cue.effect_stop_masks.clone();
+        let fade_time = step.time_in.max(0.0);
         let cue_channels: Vec<u32> = if step.cue.channels.is_empty() {
             self.available_channels()
         } else {
             step.cue.channels.keys().copied().collect()
         };
 
-        // Explicitly stop effects listed in stopped_effects
+        // Explicitly stop effects listed in stopped_effects or masked by category
+        if !effect_stop_masks.is_empty() {
+            self.effects
+                .stop_channels_by_mask(&self.show.effects, &effect_stop_masks);
+        }
         for fx_num in stopped_effects {
             self.effects.stop_with_envelope(fx_num, fade_time);
         }
@@ -274,6 +279,10 @@ impl CoreApp {
                 }
                 self.effects
                     .set_instance_scales(eid, rate_scale, size_scale);
+            } else if fader.effect_mode == olc_show::EffectFaderMode::Rate
+                && self.effects.is_running(eid)
+            {
+                self.effects.set_instance_scales(eid, 0.0, size_scale);
             } else {
                 self.stop_effect(eid);
             }
@@ -570,12 +579,11 @@ mod tests {
     #[test]
     fn linked_effect_faders_start_and_modulate_running_effect() {
         use olc_show::{
-            DistributeDirection, EffectDefinition, EffectEnvelopeMode, EffectFaderMode, Fader,
-            FaderType,
+            DistributeDirection, EffectEnvelopeMode, EffectFaderMode, Fader, FaderType,
         };
 
         let mut app = CoreApp::default();
-        app.show.effects.insert(EffectDefinition {
+        app.show.effects.insert(olc_show::EffectDefinition {
             number: 1,
             label: "Pulse".into(),
             layers: Vec::new(),
@@ -646,10 +654,10 @@ mod tests {
 
     #[test]
     fn sync_cue_effects_applies_channels_scales_and_stopped_effects() {
-        use olc_show::{Cue, EffectDefinition, Sequence, Step};
+        use olc_show::{Cue, Sequence, Step};
 
         let mut app = CoreApp::default();
-        app.show.effects.insert(EffectDefinition {
+        app.show.effects.insert(olc_show::EffectDefinition {
             number: 1,
             label: "Fx 1".into(),
             layers: Vec::new(),
@@ -686,5 +694,43 @@ mod tests {
         assert_eq!(inst.channels, vec![10, 11]);
         assert!((inst.size_scale - 1.5).abs() < 1e-5);
         assert!((inst.rate_scale - 2.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn effect_fader_in_rate_mode_freezes_at_zero_instead_of_stopping() {
+        let mut app = CoreApp::default();
+        app.show.effects.insert(olc_show::EffectDefinition {
+            number: 1,
+            label: "Sin".into(),
+            layers: Vec::new(),
+            steps: Vec::new(),
+            single_shot: false,
+            background_level: None,
+            cycle_time: 2.0,
+            bpm: None,
+            direction: olc_show::DistributeDirection::Forward,
+            groups: 1,
+            blocks: 1,
+            wings: 1,
+            envelope_mode: olc_show::EffectEnvelopeMode::Immediate,
+        });
+        app.start_effect(1, vec![1]);
+        app.show.faders.set_fader(
+            1,
+            olc_show::Fader {
+                index: 1,
+                fader_type: olc_show::FaderType::Effect,
+                target_id: Some(1),
+                effect_mode: olc_show::EffectFaderMode::Rate,
+                level: 0.0,
+                ..Default::default()
+            },
+        );
+        app.sync_effect_fader(1, 1);
+        assert!(
+            app.effects.is_running(1),
+            "rate fader at 0 must freeze, not stop"
+        );
+        assert!((app.effects.active_instances()[0].instance.rate_scale - 0.0).abs() < 1e-5);
     }
 }

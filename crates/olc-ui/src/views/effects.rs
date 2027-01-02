@@ -7,16 +7,17 @@ use std::time::Instant;
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, Vec2};
 use olc_core::{BpmTapTracker, CoreApp, compute_channel_phases};
 use olc_show::{
-    DistributeDirection, EffectDefinition, EffectEnvelopeMode, EffectLayer, EffectMode, EffectStep,
-    WaveformType, evaluate_layer_waveform, evaluate_waveform_shaped,
+    CurveManager, DistributeDirection, EffectDefinition, EffectEnvelopeMode, EffectLayer,
+    EffectMode, EffectStep, WaveformType, evaluate_layer_waveform, evaluate_waveform_shaped,
 };
 
 use crate::theme::DARK;
 
-const EFFECT_PARAMETERS: [&str; 12] = [
+const EFFECT_PARAMETERS: [&str; 14] = [
     "intensity",
     "pan",
     "tilt",
+    "color",
     "red",
     "green",
     "blue",
@@ -24,6 +25,7 @@ const EFFECT_PARAMETERS: [&str; 12] = [
     "amber",
     "zoom",
     "focus",
+    "iris",
     "strobe",
     "color_temp",
 ];
@@ -979,6 +981,7 @@ fn show_right_editor_panel(
 
     let live_step_channels = capture_live_step_channels(core);
     let selected_channels: Vec<u32> = core.selection.as_slice().to_vec();
+    let curves = &core.show.curves;
 
     let Some(fx) = core.show.effects.get_mut(sel_id) else {
         return;
@@ -1010,7 +1013,7 @@ fn show_right_editor_panel(
             });
             ui.separator();
             ui.vertical(|ui| {
-                show_visualizer_panel(ui, fx, state, &selected_channels);
+                show_visualizer_panel(ui, fx, state, &selected_channels, curves);
             });
         },
     );
@@ -1033,7 +1036,7 @@ fn show_right_editor_panel(
     ui.separator();
 
     match state.section_tab {
-        EffectSectionTab::Layers => show_layers_table(ui, fx, sel_id),
+        EffectSectionTab::Layers => show_layers_table(ui, fx, sel_id, curves),
         EffectSectionTab::Steps => {
             let live_action = show_steps_table(ui, fx, state);
             match live_action {
@@ -1128,7 +1131,7 @@ fn show_global_properties_grid(ui: &mut egui::Ui, fx: &mut EffectDefinition, sel
                 ui.label("Grp:");
                 ui.add_enabled(
                     !is_step_only,
-                    egui::DragValue::new(&mut fx.groups).range(1..=64),
+                    egui::DragValue::new(&mut fx.groups).range(0..=64),
                 );
             });
             ui.end_row();
@@ -1189,6 +1192,7 @@ fn show_visualizer_panel(
     fx: &EffectDefinition,
     state: &mut EffectsEditorState,
     selected_channels: &[u32],
+    curves: &CurveManager,
 ) {
     let is_step_only = !fx.steps.is_empty() && fx.layers.is_empty();
     if is_step_only {
@@ -1254,6 +1258,7 @@ fn show_visualizer_panel(
             state.preview_phase,
             state.preview_cycle,
             meter_count,
+            curves,
         );
     } else {
         draw_oscilloscope_multi(
@@ -1262,6 +1267,7 @@ fn show_visualizer_panel(
             state.preview_phase,
             state.preview_cycle,
             meter_count,
+            curves,
         );
     }
     ui.add_space(4.0);
@@ -1272,10 +1278,16 @@ fn show_visualizer_panel(
         state.preview_cycle,
         selected_channels,
         meter_count,
+        curves,
     );
 }
 
-fn show_layers_table(ui: &mut egui::Ui, fx: &mut EffectDefinition, sel_id: u32) {
+fn show_layers_table(
+    ui: &mut egui::Ui,
+    fx: &mut EffectDefinition,
+    sel_id: u32,
+    curves: &CurveManager,
+) {
     ui.horizontal(|ui| {
         if ui.small_button("+ Add Layer").clicked() {
             let param = if fx.layers.is_empty() {
@@ -1311,8 +1323,8 @@ fn show_layers_table(ui: &mut egui::Ui, fx: &mut EffectDefinition, sel_id: u32) 
                 .spacing([6.0, 4.0])
                 .show(ui, |ui| {
                     for hdr in [
-                        "#", "Param", "Mode", "Wave", "Size", "Ph°", "Freq", "Duty%", "Soft%",
-                        "Low", "High", "",
+                        "#", "Param", "Mode", "Wave", "Curve", "Size", "Ph°", "Freq", "Duty%",
+                        "Soft%", "Low", "High", "",
                     ] {
                         ui.label(RichText::new(hdr).small().strong());
                     }
@@ -1368,6 +1380,28 @@ fn show_layers_table(ui: &mut egui::Ui, fx: &mut EffectDefinition, sel_id: u32) 
                                     ui.selectable_value(&mut layer.waveform, wf, format!("{wf:?}"));
                                 }
                             });
+                        if layer.waveform == WaveformType::Curve {
+                            let cur_label =
+                                layer.curve_id.and_then(|cid| curves.get(cid)).map_or_else(
+                                    || "Linear".to_string(),
+                                    |c| format!("{} {}", c.id, c.name),
+                                );
+                            egui::ComboBox::from_id_salt(("fx_l_curve", sel_id, i))
+                                .selected_text(cur_label)
+                                .width(84.0)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut layer.curve_id, None, "None");
+                                    for (&cid, c) in curves.iter() {
+                                        ui.selectable_value(
+                                            &mut layer.curve_id,
+                                            Some(cid),
+                                            format!("{cid} {}", c.name),
+                                        );
+                                    }
+                                });
+                        } else {
+                            ui.label(RichText::new("-").color(DARK.text_muted));
+                        }
                         ui.add(
                             egui::DragValue::new(&mut layer.size)
                                 .range(0.0..=1.0)
@@ -1586,7 +1620,7 @@ fn show_steps_table(
                         ui.add(
                             egui::DragValue::new(&mut st.dwell_time)
                                 .speed(0.05)
-                                .range(0.05..=30.0)
+                                .range(0.0..=30.0)
                                 .suffix("s"),
                         );
                         ui.add(
@@ -1603,7 +1637,13 @@ fn show_steps_table(
     live_action
 }
 
-fn eval_layer_at(layer: &EffectLayer, phase: f32, cycle_index: u32, channel_seed: u32) -> f32 {
+fn eval_layer_at(
+    layer: &EffectLayer,
+    phase: f32,
+    cycle_index: u32,
+    channel_seed: u32,
+    curves: &CurveManager,
+) -> f32 {
     if layer.waveform == WaveformType::Random {
         let seg = (phase.rem_euclid(1.0) * 8.0).floor() as u32;
         let local_p = (phase.rem_euclid(1.0) * 8.0).fract();
@@ -1617,7 +1657,7 @@ fn eval_layer_at(layer: &EffectLayer, phase: f32, cycle_index: u32, channel_seed
         ) * layer.size;
     }
     let p = (phase * layer.freq_mult + layer.phase_offset_deg / 360.0).rem_euclid(1.0);
-    evaluate_layer_waveform(layer, p, cycle_index, channel_seed, None) * layer.size
+    evaluate_layer_waveform(layer, p, cycle_index, channel_seed, Some(curves)) * layer.size
 }
 
 fn draw_oscilloscope_multi(
@@ -1626,6 +1666,7 @@ fn draw_oscilloscope_multi(
     playhead: f32,
     preview_cycle: u32,
     channel_count: usize,
+    curves: &CurveManager,
 ) {
     let width = ui.available_width().max(240.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 130.0), Sense::hover());
@@ -1663,7 +1704,7 @@ fn draw_oscilloscope_multi(
         let mut pts = Vec::with_capacity(samples + 1);
         for i in 0..=samples {
             let phase = i as f32 / samples as f32;
-            let val = eval_layer_at(layer, phase, preview_cycle, 1);
+            let val = eval_layer_at(layer, phase, preview_cycle, 1, curves);
             let x = rect.left() + phase * rect.width();
             let y = mid_y - val * amp_h;
             pts.push(egui::pos2(x, y));
@@ -1696,7 +1737,7 @@ fn draw_oscilloscope_multi(
             } else {
                 (ch_phase * layer.freq_mult + layer.phase_offset_deg / 360.0).rem_euclid(1.0)
             };
-            let val = eval_layer_at(layer, ch_phase, preview_cycle, (idx as u32) + 1);
+            let val = eval_layer_at(layer, ch_phase, preview_cycle, (idx as u32) + 1, curves);
             let mx = rect.left() + layer_x_phase * rect.width();
             let my = mid_y - val * amp_h;
             painter.circle(
@@ -1738,6 +1779,7 @@ fn draw_pan_tilt_2d(
     playhead: f32,
     preview_cycle: u32,
     channel_count: usize,
+    curves: &CurveManager,
 ) {
     let width = ui.available_width().max(240.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 130.0), Sense::hover());
@@ -1782,8 +1824,8 @@ fn draw_pan_tilt_2d(
     let mut pts = Vec::with_capacity(samples + 1);
     for i in 0..=samples {
         let phase = i as f32 / samples as f32;
-        let x_val = pan_layer.map_or(0.0, |l| eval_layer_at(l, phase, preview_cycle, 1));
-        let y_val = tilt_layer.map_or(0.0, |l| eval_layer_at(l, phase, preview_cycle, 1));
+        let x_val = pan_layer.map_or(0.0, |l| eval_layer_at(l, phase, preview_cycle, 1, curves));
+        let y_val = tilt_layer.map_or(0.0, |l| eval_layer_at(l, phase, preview_cycle, 1, curves));
         pts.push(egui::pos2(center.x + x_val * side, center.y - y_val * side));
     }
     painter.add(egui::Shape::line(pts, Stroke::new(2.0, DARK.accent)));
@@ -1795,8 +1837,12 @@ fn draw_pan_tilt_2d(
     for (idx, offset) in offsets.into_iter().enumerate() {
         let ch_phase = (playhead - offset).rem_euclid(1.0);
         let seed = (idx as u32) + 1;
-        let cur_x = pan_layer.map_or(0.0, |l| eval_layer_at(l, ch_phase, preview_cycle, seed));
-        let cur_y = tilt_layer.map_or(0.0, |l| eval_layer_at(l, ch_phase, preview_cycle, seed));
+        let cur_x = pan_layer.map_or(0.0, |l| {
+            eval_layer_at(l, ch_phase, preview_cycle, seed, curves)
+        });
+        let cur_y = tilt_layer.map_or(0.0, |l| {
+            eval_layer_at(l, ch_phase, preview_cycle, seed, curves)
+        });
         painter.circle(
             egui::pos2(center.x + cur_x * side, center.y - cur_y * side),
             4.5,
@@ -1821,6 +1867,7 @@ fn draw_phase_meters(
     preview_cycle: u32,
     selected_channels: &[u32],
     channel_count: usize,
+    curves: &CurveManager,
 ) {
     let width = ui.available_width().max(240.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 68.0), Sense::hover());
@@ -1872,8 +1919,8 @@ fn draw_phase_meters(
     let bars_bottom = rect.bottom() - 14.0;
 
     for (idx, offset) in offsets.into_iter().enumerate() {
-        let phase = (base_phase + offset).rem_euclid(1.0);
-        let raw = eval_layer_at(layer, phase, preview_cycle, (idx as u32) + 1);
+        let phase = (base_phase - offset).rem_euclid(1.0);
+        let raw = eval_layer_at(layer, phase, preview_cycle, (idx as u32) + 1, curves);
         let norm = (raw * 0.5 + 0.5).clamp(0.0, 1.0);
 
         let bar_rect = Rect::from_min_max(

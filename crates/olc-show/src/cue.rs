@@ -58,6 +58,8 @@ pub struct Cue {
     pub effect_scales: BTreeMap<u32, (f32, f32)>,
     #[serde(default)]
     pub stopped_effects: Vec<u32>,
+    #[serde(default)]
+    pub effect_stop_masks: BTreeMap<u32, u32>,
 }
 
 impl Cue {
@@ -82,6 +84,7 @@ impl Cue {
             effect_channels: BTreeMap::new(),
             effect_scales: BTreeMap::new(),
             stopped_effects: Vec::new(),
+            effect_stop_masks: BTreeMap::new(),
         }
     }
 }
