@@ -121,6 +121,7 @@ impl OscUdpEndpoint {
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr};
+    use std::time::{Duration, Instant};
 
     use crate::osc::codec::{OscArg, OscMessage};
 
@@ -142,7 +143,16 @@ mod tests {
         ));
         tx.broadcast(&pkt, &subs).expect("broadcast");
 
-        let received = rx.try_recv().expect("try_recv");
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let mut received = None;
+        while Instant::now() < deadline {
+            if let Some(item) = rx.try_recv().expect("try_recv") {
+                received = Some(item);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
         assert!(received.is_some());
         if let Some((got, _)) = received {
             assert_eq!(got, pkt);

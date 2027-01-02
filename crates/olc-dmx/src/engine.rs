@@ -378,10 +378,20 @@ mod tests {
             proto: Protocol::Sacn,
             sent: Arc::clone(&sent_a),
         }));
+        let wait_for_frames = |sent: &Arc<Mutex<Vec<u16>>>| {
+            let deadline = std::time::Instant::now() + Duration::from_millis(500);
+            while std::time::Instant::now() < deadline {
+                if !sent.lock().is_empty() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            !sent.lock().is_empty()
+        };
+
         engine.set_channel(1, 0, 123);
         engine.start(44.0).expect("start loop");
-        std::thread::sleep(Duration::from_millis(40));
-        assert!(!sent_a.lock().is_empty());
+        assert!(wait_for_frames(&sent_a));
 
         let sent_b = Arc::new(Mutex::new(Vec::new()));
         engine.replace_outputs(
@@ -391,8 +401,7 @@ mod tests {
                 sent: Arc::clone(&sent_b),
             })],
         );
-        std::thread::sleep(Duration::from_millis(40));
-        assert!(!sent_b.lock().is_empty());
+        assert!(wait_for_frames(&sent_b));
         let frame = engine.snapshot(1).expect("snapshot");
         assert_eq!(frame[0], 123);
         engine.stop();
