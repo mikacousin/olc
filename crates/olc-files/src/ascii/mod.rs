@@ -150,6 +150,38 @@ fn decode_single_entity(entity: &str) -> Option<String> {
     }
 }
 
+/// Parse a USITT ASCII / D::Light / Eos time token (`SS[.d]`, `MM:SS[.d]`, or `HH:MM:SS[.d]`).
+pub fn parse_ascii_time(raw: &str) -> Option<f32> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let val = if trimmed.contains(':') {
+        let parts: Vec<&str> = trimmed.split(':').collect();
+        match parts.as_slice() {
+            [mm, ss] => {
+                let m = mm.parse::<u32>().ok()? as f32;
+                let s = ss.parse::<f32>().ok()?;
+                m * 60.0 + s
+            }
+            [hh, mm, ss] => {
+                let h = hh.parse::<u32>().ok()? as f32;
+                let m = mm.parse::<u32>().ok()? as f32;
+                let s = ss.parse::<f32>().ok()?;
+                h * 3600.0 + m * 60.0 + s
+            }
+            _ => return None,
+        }
+    } else {
+        trimmed.parse::<f32>().ok()?
+    };
+    if val.is_finite() {
+        Some(val.max(0.0))
+    } else {
+        None
+    }
+}
+
 /// Parse a USITT ASCII / ETC Eos level token (`FL`/`FULL`, `Hxx`, `Hxxxx`, or `0..=100` %).
 pub fn parse_ascii_level(token: &str) -> Option<f32> {
     let t = token.trim();
@@ -180,6 +212,9 @@ struct ParserPending {
 
     group: Option<Group>,
     step: Option<Step>,
+    current_cue_part: u16,
+    has_explicit_parts: bool,
+    pending_parttime: Option<(f32, f32)>,
     sub: Option<(u16, Fader, bool, Option<Palette>)>,
     fader: Option<(u16, Fader)>,
     independent: Option<Independent>,
@@ -214,6 +249,9 @@ impl ParserPending {
             cue_has_moves: BTreeSet::new(),
             group: None,
             step: None,
+            current_cue_part: 1,
+            has_explicit_parts: false,
+            pending_parttime: None,
             sub: None,
             fader: None,
             independent: None,
@@ -341,7 +379,11 @@ impl ParserPending {
             }
             Section::Cue(_, _) => {
                 if let Some(st) = &mut self.step {
-                    st.cue.text = label;
+                    if self.has_explicit_parts && self.current_cue_part > 1 {
+                        ensure_cue_part(&mut st.cue, self.current_cue_part).label = label;
+                    } else {
+                        st.cue.text = label;
+                    }
                 }
             }
             Section::CueList(seq_id) => {
@@ -579,6 +621,9 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                 };
                 if let Some(num) = cue_num {
                     pending.section = Section::Cue(seq_id, num);
+                    pending.current_cue_part = 1;
+                    pending.has_explicit_parts = false;
+                    pending.pending_parttime = None;
                     pending.step = Some(Step::new(
                         Cue::new(seq_id, num, format!("Cue {num}")),
                         5.0,
@@ -589,13 +634,11 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
             "PART" => {
                 if let Some(st) = &mut pending.step
                     && let Some(part_num) = rest_args.first().and_then(|s| s.parse::<u16>().ok())
-                    && !st.cue.parts.iter().any(|p| p.part_number == part_num)
                 {
-                    st.cue.parts.push(CuePart {
-                        part_number: part_num,
-                        label: format!("Part {part_num}"),
-                        ..Default::default()
-                    });
+                    let pnum = part_num.max(1);
+                    pending.current_cue_part = pnum;
+                    pending.has_explicit_parts = true;
+                    ensure_cue_part(&mut st.cue, pnum);
                 }
             }
             "SUB" => {
@@ -724,6 +767,12 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                     {
                         pd.curve_id = cid;
                     }
+                } else if upper == "$$CURVE" && matches!(pending.section, Section::Cue(..)) {
+                    if let Some(st) = &mut pending.step
+                        && let Some(cid) = rest_args.first().and_then(|s| s.parse::<u32>().ok())
+                    {
+                        st.cue.curve_id = (cid > 0).then_some(cid);
+                    }
                 } else {
                     pending.flush(&mut show);
                     if let Some(id) = rest_args.first().and_then(|s| s.parse::<u16>().ok()) {
@@ -751,92 +800,126 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
             }
             "UP" | "$$TIMEUP" => {
                 if let Some(st) = &mut pending.step
-                    && let Some(t) = rest_args.first().and_then(|s| s.parse::<f32>().ok())
+                    && let Some(t) = rest_args.first().and_then(|s| parse_ascii_time(s))
                 {
-                    st.time_in = t.max(0.0);
-                    if let Some(d) = rest_args.get(1).and_then(|s| s.parse::<f32>().ok()) {
-                        st.delay_in = d.max(0.0);
+                    let d = rest_args
+                        .get(1)
+                        .and_then(|s| parse_ascii_time(s))
+                        .unwrap_or(0.0);
+                    if pending.has_explicit_parts || pending.current_cue_part > 1 {
+                        let part = ensure_cue_part(&mut st.cue, pending.current_cue_part);
+                        part.time_in = t;
+                        part.delay_in = d;
+                    }
+                    if pending.current_cue_part == 1 {
+                        st.time_in = t;
+                        st.delay_in = d;
                     }
                 }
             }
             "DOWN" | "$$TIMEDOWN" => {
                 if let Some(st) = &mut pending.step
-                    && let Some(t) = rest_args.first().and_then(|s| s.parse::<f32>().ok())
+                    && let Some(t) = rest_args.first().and_then(|s| parse_ascii_time(s))
                 {
-                    st.time_out = t.max(0.0);
-                    if let Some(d) = rest_args.get(1).and_then(|s| s.parse::<f32>().ok()) {
-                        st.delay_out = d.max(0.0);
+                    let d = rest_args
+                        .get(1)
+                        .and_then(|s| parse_ascii_time(s))
+                        .unwrap_or(0.0);
+                    if pending.has_explicit_parts || pending.current_cue_part > 1 {
+                        let part = ensure_cue_part(&mut st.cue, pending.current_cue_part);
+                        part.time_out = t;
+                        part.delay_out = d;
+                    }
+                    if pending.current_cue_part == 1 {
+                        st.time_out = t;
+                        st.delay_out = d;
                     }
                 }
             }
             "$$TIMEPOSITION" | "$$TIMECOLOR" | "$$TIMEGRAPHIC" => {
                 if let Some(st) = &mut pending.step
-                    && let Some(t) = rest_args.first().and_then(|s| s.parse::<f32>().ok())
+                    && let Some(t) = rest_args.first().and_then(|s| parse_ascii_time(s))
                 {
-                    let d = rest_args
-                        .get(1)
-                        .and_then(|s| s.parse::<f32>().ok())
-                        .map(|v| v.max(0.0));
-                    let part = ensure_cue_part_1(&mut st.cue);
+                    let d = rest_args.get(1).and_then(|s| parse_ascii_time(s));
+                    let part = ensure_cue_part(&mut st.cue, pending.current_cue_part);
                     match upper.as_str() {
                         "$$TIMEPOSITION" => {
-                            part.time_position = Some(t.max(0.0));
+                            part.time_position = Some(t);
                             part.delay_position = d;
                         }
                         "$$TIMECOLOR" => {
-                            part.time_color = Some(t.max(0.0));
+                            part.time_color = Some(t);
                             part.delay_color = d;
                         }
                         _ => {
-                            part.time_beam = Some(t.max(0.0));
+                            part.time_beam = Some(t);
                             part.delay_beam = d;
                         }
                     }
                 }
             }
-            "WAIT" | "$$WAIT" => {
+            "WAIT" | "$$WAIT" | "$$DWELL" => {
                 if let Some(st) = &mut pending.step
-                    && let Some(w) = rest_args.first().and_then(|s| s.parse::<f32>().ok())
+                    && let Some(w) = rest_args.first().and_then(|s| parse_ascii_time(s))
                 {
-                    st.wait = Some(w.max(0.0));
+                    st.wait = (w > 0.0).then_some(w);
                 }
             }
             "$$PARTTIMECHAN" => {
                 if let Some(st) = &mut pending.step
-                    && rest_args.len() >= 2
-                    && let (Ok(ch), Ok(time_in)) =
-                        (rest_args[0].parse::<u32>(), rest_args[1].parse::<f32>())
+                    && !rest_args.is_empty()
                 {
-                    let delay_in = rest_args
-                        .get(2)
-                        .and_then(|s| s.parse::<f32>().ok())
-                        .unwrap_or(0.0)
-                        .max(0.0);
-                    let time_out = rest_args
-                        .get(3)
-                        .and_then(|s| s.parse::<f32>().ok())
-                        .map_or(time_in.max(0.0), |v| v.max(0.0));
-                    let delay_out = rest_args
-                        .get(4)
-                        .and_then(|s| s.parse::<f32>().ok())
-                        .unwrap_or(delay_in)
-                        .max(0.0);
-                    st.cue.channel_times.insert(
-                        ch,
-                        ChannelTime {
-                            delay_in,
-                            time_in: time_in.max(0.0),
-                            delay_out,
-                            time_out,
-                        },
-                    );
+                    if let Some((delay, time)) = pending.pending_parttime
+                        && (rest_args.len() == 1
+                            || (pending.dialect == AsciiDialect::DLight
+                                && rest_args.iter().all(|a| a.parse::<u32>().is_ok())))
+                    {
+                        for arg in &rest_args {
+                            if let Ok(ch) = arg.parse::<u32>() {
+                                st.cue.channel_times.insert(
+                                    ch,
+                                    ChannelTime {
+                                        delay_in: delay,
+                                        time_in: time,
+                                        delay_out: delay,
+                                        time_out: time,
+                                    },
+                                );
+                            }
+                        }
+                    } else if rest_args.len() >= 2
+                        && let (Ok(ch), Some(time_in)) =
+                            (rest_args[0].parse::<u32>(), parse_ascii_time(rest_args[1]))
+                    {
+                        let delay_in = rest_args
+                            .get(2)
+                            .and_then(|s| parse_ascii_time(s))
+                            .unwrap_or(0.0);
+                        let time_out = rest_args
+                            .get(3)
+                            .and_then(|s| parse_ascii_time(s))
+                            .unwrap_or(time_in);
+                        let delay_out = rest_args
+                            .get(4)
+                            .and_then(|s| parse_ascii_time(s))
+                            .unwrap_or(delay_in);
+                        st.cue.channel_times.insert(
+                            ch,
+                            ChannelTime {
+                                delay_in,
+                                time_in,
+                                delay_out,
+                                time_out,
+                            },
+                        );
+                    }
                 }
             }
             "FOLLOW" | "$$FOLLOW" | "FOLLOWON" => {
                 if let Some(st) = &mut pending.step
-                    && let Some(f) = rest_args.first().and_then(|s| s.parse::<f32>().ok())
+                    && let Some(f) = rest_args.first().and_then(|s| parse_ascii_time(s))
                 {
-                    st.follow = Some(f.max(0.0));
+                    st.follow = Some(f);
                 }
             }
             "LINK" | "$$LINK" => {
@@ -867,21 +950,10 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                 }
             }
             "$$PARTTIME" => {
-                if let Some(st) = &mut pending.step
-                    && rest_args.len() >= 2
-                {
-                    let delay = rest_args[0].parse::<f32>().unwrap_or(0.0).max(0.0);
-                    let time = rest_args[1].parse::<f32>().unwrap_or(0.0).max(0.0);
-                    let next_num = (st.cue.parts.len() as u16) + 1;
-                    st.cue.parts.push(CuePart {
-                        part_number: next_num,
-                        label: format!("Part {next_num}"),
-                        time_in: time,
-                        time_out: time,
-                        delay_in: delay,
-                        delay_out: delay,
-                        ..Default::default()
-                    });
+                if matches!(pending.section, Section::Cue(..)) && rest_args.len() >= 2 {
+                    let delay = parse_ascii_time(rest_args[0]).unwrap_or(0.0);
+                    let time = parse_ascii_time(rest_args[1]).unwrap_or(0.0);
+                    pending.pending_parttime = Some((delay, time));
                 }
             }
             "$$TARGET" => {
@@ -1252,13 +1324,13 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
     })
 }
 
-fn ensure_cue_part_1(cue: &mut Cue) -> &mut CuePart {
-    if let Some(idx) = cue.parts.iter().position(|p| p.part_number == 1) {
+fn ensure_cue_part(cue: &mut Cue, part_num: u16) -> &mut CuePart {
+    if let Some(idx) = cue.parts.iter().position(|p| p.part_number == part_num) {
         return &mut cue.parts[idx];
     }
     cue.parts.push(CuePart {
-        part_number: 1,
-        label: "Part 1".to_string(),
+        part_number: part_num,
+        label: format!("Part {part_num}"),
         ..Default::default()
     });
     let idx = cue.parts.len() - 1;
@@ -1602,5 +1674,71 @@ ENDDATA
         assert_eq!(ct.delay_in, 1.0);
         assert_eq!(ct.time_out, 6.0);
         assert_eq!(ct.delay_out, 2.0);
+    }
+
+    #[test]
+    fn parse_ascii_time_supports_seconds_mmss_and_hhmmss() {
+        assert_eq!(parse_ascii_time("5"), Some(5.0));
+        assert_eq!(parse_ascii_time("1:50"), Some(110.0));
+        assert_eq!(parse_ascii_time("1:02:30.5"), Some(3750.5));
+        assert_eq!(parse_ascii_time("bad"), None);
+    }
+
+    #[test]
+    fn dlight_ascii_cues_parse_mmss_times_ignore_wait_zero_and_apply_parttime_channel_times() {
+        let ascii = "\
+MANUFACTURER NICOBATS
+CONSOLE DLIGHT
+IDENT 3:0
+$SEQUENCE 0
+CUE 1.0
+DOWN 1:50 0
+UP 1:50 0
+$$WAIT 0
+$$CURVE 2
+TEXT CONSTRUCTION
+CHAN 21/H59
+$$PARTTIME 0.1 25
+$$PARTTIMECHAN 43
+
+CUE 2.0
+UP 4 0
+DOWN 6 0
+$$WAIT 2.5
+PART 1
+UP 4 0
+PART 2
+TEXT Color Part
+UP 10 1
+CHAN 43/HFF
+ENDDATA
+";
+        let show = parse_ascii(ascii).expect("parse dlight ascii");
+        let seq = show.sequences.get(&1).expect("sequence 1");
+
+        let s1 = seq.find_cue(1.0).expect("cue 1.0");
+        assert!((s1.time_in - 110.0).abs() < 1e-4);
+        assert!((s1.time_out - 110.0).abs() < 1e-4);
+        assert!(s1.wait.is_none());
+        assert_eq!(s1.cue.curve_id, Some(2));
+        assert_eq!(s1.cue.text, "CONSTRUCTION");
+        assert!(s1.cue.parts.is_empty());
+        let ct43 = s1.cue.channel_times.get(&43).expect("channel_time 43");
+        assert!((ct43.delay_in - 0.1).abs() < 1e-4);
+        assert!((ct43.time_in - 25.0).abs() < 1e-4);
+
+        let s2 = seq.find_cue(2.0).expect("cue 2.0");
+        assert!((s2.time_in - 4.0).abs() < 1e-4);
+        assert!((s2.time_out - 6.0).abs() < 1e-4);
+        assert_eq!(s2.wait, Some(2.5));
+        let p2 = s2
+            .cue
+            .parts
+            .iter()
+            .find(|p| p.part_number == 2)
+            .expect("part 2");
+        assert_eq!(p2.label, "Color Part");
+        assert!((p2.time_in - 10.0).abs() < 1e-4);
+        assert!((p2.delay_in - 1.0).abs() < 1e-4);
     }
 }

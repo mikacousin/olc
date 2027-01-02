@@ -45,7 +45,7 @@ fn is_heuristic_chaser(seq: &Sequence) -> bool {
     let named_chaser = label_lower.contains("chase");
 
     (last_links_to_first && all_short_auto)
-        || (named_chaser && steps.iter().any(|s| s.wait.or(s.follow).is_some()))
+        || (named_chaser && steps.iter().all(|s| s.time_in <= MAX_HEURISTIC_STEP_SEC))
 }
 
 /// Scan `show.sequences` and return all detected chasers (explicit Congo mode or loop heuristic).
