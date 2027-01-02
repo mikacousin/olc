@@ -215,6 +215,7 @@ struct ParserPending {
     current_cue_part: u16,
     has_explicit_parts: bool,
     pending_parttime: Option<(f32, f32)>,
+    utext_active: bool,
     sub: Option<(u16, Fader, bool, Option<Palette>)>,
     fader: Option<(u16, Fader)>,
     independent: Option<Independent>,
@@ -252,6 +253,7 @@ impl ParserPending {
             current_cue_part: 1,
             has_explicit_parts: false,
             pending_parttime: None,
+            utext_active: false,
             sub: None,
             fader: None,
             independent: None,
@@ -368,6 +370,7 @@ impl ParserPending {
             Section::None => {}
         }
         self.section = Section::None;
+        self.utext_active = false;
     }
 
     fn set_label(&mut self, label: String) {
@@ -485,10 +488,13 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
             "$$UTEXT" => {
                 let decoded = decode_utext_entities(line[kw.len()..].trim());
                 pending.set_label(decoded);
+                pending.utext_active = true;
             }
             "TEXT" | "$$TEXT" | "$$PRESETTEXT" => {
-                let label = line[kw.len()..].trim().to_string();
-                pending.set_label(label);
+                if !pending.utext_active {
+                    let label = line[kw.len()..].trim().to_string();
+                    pending.set_label(label);
+                }
             }
             "PATCH" => {
                 for token in rest_args.iter().skip(1) {
@@ -581,11 +587,9 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                 pending.flush(&mut show);
                 if let Some(id) = rest_args.first().and_then(|s| s.parse::<f64>().ok()) {
                     let gid = id.round().max(1.0) as u32;
-                    let as_preset = matches!(
-                        pending.dialect,
-                        AsciiDialect::Eos | AsciiDialect::DLight | AsciiDialect::AvabVlc
-                    ) || (pending.dialect == AsciiDialect::Congo
-                        && pending.manufacturer.eq_ignore_ascii_case("avab"));
+                    let as_preset = pending.dialect == AsciiDialect::Eos
+                        || (pending.dialect == AsciiDialect::Congo
+                            && pending.manufacturer.eq_ignore_ascii_case("avab"));
                     if as_preset {
                         pending.section = Section::Palette(PaletteCategory::Preset, f64::from(gid));
                         pending.palette = Some(Palette::new(
@@ -638,6 +642,7 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                     let pnum = part_num.max(1);
                     pending.current_cue_part = pnum;
                     pending.has_explicit_parts = true;
+                    pending.utext_active = false;
                     ensure_cue_part(&mut st.cue, pnum);
                 }
             }
@@ -1574,19 +1579,24 @@ CUE 1
 GROUP 5
    TEXT Warm Wash
    CHAN 1@50 2@80
+$PRESET 12
+   TEXT Blue Wash
+   CHAN 3@75
 ENDDATA
 ";
         let res = parse_ascii_with_meta(sample).expect("parse dlight");
         assert_eq!(res.dialect, AsciiDialect::DLight);
         assert!(res.show.sequences.contains_key(&1));
-        assert!(res.show.groups.is_empty());
+        let grp5 = res.show.groups.get(5).expect("group 5");
+        assert_eq!(grp5.text, "Warm Wash");
+        assert_eq!(grp5.channels, vec![1, 2]);
         let preset = res
             .show
             .palettes
-            .get(PaletteCategory::Preset, 5.0)
-            .expect("preset 5");
-        assert_eq!(preset.text, "Warm Wash");
-        assert!((preset.channels[&2] - 0.8).abs() < 1e-5);
+            .get(PaletteCategory::Preset, 12.0)
+            .expect("preset 12");
+        assert_eq!(preset.text, "Blue Wash");
+        assert!((preset.channels[&3] - 0.75).abs() < 1e-5);
     }
 
     #[test]
@@ -1616,12 +1626,16 @@ IDENT 3:0
 MANUFACTURER AVAB
 CONSOLE VLC
 GROUP 2
-   TEXT Blue
+   TEXT Blue Group
    CHAN 3@100
+$PRESET 2
+   TEXT Blue Preset
+   CHAN 4@100
 ENDDATA
 ";
         let vlc_res = parse_ascii_with_meta(vlc).expect("parse vlc");
         assert_eq!(vlc_res.dialect, AsciiDialect::AvabVlc);
+        assert!(vlc_res.show.groups.get(2).is_some());
         assert!(
             vlc_res
                 .show
@@ -1629,6 +1643,24 @@ ENDDATA
                 .get(PaletteCategory::Preset, 2.0)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn utext_takes_priority_over_following_text() {
+        let ascii = "\
+IDENT 3:0
+MANUFACTURER ETC
+CONSOLE Eos
+$CUELIST 1
+$CUE 1 1
+   $$UTEXT Caf&#233;
+   TEXT Cafe
+   CHAN 1@100
+ENDDATA
+";
+        let show = parse_ascii(ascii).expect("parse utext priority");
+        let step = show.sequences[&1].find_cue(1.0).expect("cue 1");
+        assert_eq!(step.cue.text, "Café");
     }
 
     #[test]
