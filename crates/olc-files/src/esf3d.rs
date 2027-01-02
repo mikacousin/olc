@@ -523,8 +523,29 @@ fn find_first_float(fields: &[EosValue]) -> Option<f32> {
 fn extract_ms_time_pair(val: &EosValue) -> Option<(f32, f32)> {
     let (_, tf) = as_obj_fields(val)?;
     let time_ms = tf.first().and_then(as_f32)?;
-    let delay_ms = tf.get(2).and_then(as_f32).unwrap_or(0.0);
+    let delay_ms = tf.get(1).and_then(as_f32).unwrap_or(0.0);
     Some(((time_ms / 1000.0).max(0.0), (delay_ms / 1000.0).max(0.0)))
+}
+
+fn extract_ms_time_pair_explicit(val: &EosValue) -> Option<(Option<f32>, Option<f32>)> {
+    let (_, tf) = as_obj_fields(val)?;
+    let t_explicit = tf.len() <= 3 || matches!(tf[3], EosValue::Null);
+    let d_explicit = tf.len() > 2 && matches!(tf[2], EosValue::Null);
+    let t_sec = if t_explicit {
+        tf.first().and_then(as_f32).map(|v| (v / 1000.0).max(0.0))
+    } else {
+        None
+    };
+    let d_sec = if d_explicit {
+        tf.get(1).and_then(as_f32).map(|v| (v / 1000.0).max(0.0))
+    } else {
+        None
+    };
+    if t_sec.is_some() || d_sec.is_some() {
+        Some((t_sec, d_sec))
+    } else {
+        None
+    }
 }
 
 fn parse_cue_parts_from_obj(cue25: Option<&EosValue>, default_time: f32) -> Vec<CuePart> {
@@ -553,16 +574,16 @@ fn parse_cue_parts_from_obj(cue25: Option<&EosValue>, default_time: f32) -> Vec<
                 .unwrap_or((time_in, delay_in));
             let (time_pos, delay_pos) = t_block
                 .get(3)
-                .and_then(extract_ms_time_pair)
-                .map_or((None, None), |(t, d)| (Some(t), Some(d)));
+                .and_then(extract_ms_time_pair_explicit)
+                .unwrap_or((None, None));
             let (time_col, delay_col) = t_block
                 .get(4)
-                .and_then(extract_ms_time_pair)
-                .map_or((None, None), |(t, d)| (Some(t), Some(d)));
+                .and_then(extract_ms_time_pair_explicit)
+                .unwrap_or((None, None));
             let (time_bm, delay_bm) = t_block
                 .get(5)
-                .and_then(extract_ms_time_pair)
-                .map_or((None, None), |(t, d)| (Some(t), Some(d)));
+                .and_then(extract_ms_time_pair_explicit)
+                .unwrap_or((None, None));
             let label = p_obj
                 .get(7)
                 .and_then(as_obj_fields)
@@ -1242,30 +1263,22 @@ fn parse_show_objects(
                 if let Some((t_up, d_up)) = tfields.get(1).and_then(extract_ms_time_pair) {
                     time_in = t_up;
                     delay_in = d_up;
-                } else if let Some((t_up, d_up)) = tfields.get(3).and_then(extract_ms_time_pair) {
-                    time_in = t_up;
-                    delay_in = d_up;
                 }
-                if let Some((t_dn, d_dn)) = tfields.get(4).and_then(extract_ms_time_pair) {
-                    time_out = Some(t_dn);
-                    delay_out = Some(d_dn);
-                } else if let Some((t_dn, d_dn)) = tfields.get(2).and_then(extract_ms_time_pair) {
+                if let Some((t_dn, d_dn)) = tfields.get(2).and_then(extract_ms_time_pair) {
                     time_out = Some(t_dn);
                     delay_out = Some(d_dn);
                 }
-                if tfields.len() > 5 {
-                    if let Some((t, d)) = tfields.get(3).and_then(extract_ms_time_pair) {
-                        time_pos = Some(t);
-                        delay_pos = Some(d);
-                    }
-                    if let Some((t, d)) = tfields.get(4).and_then(extract_ms_time_pair) {
-                        time_col = Some(t);
-                        delay_col = Some(d);
-                    }
-                    if let Some((t, d)) = tfields.get(5).and_then(extract_ms_time_pair) {
-                        time_bm = Some(t);
-                        delay_bm = Some(d);
-                    }
+                if let Some((t, d)) = tfields.get(3).and_then(extract_ms_time_pair_explicit) {
+                    time_pos = t;
+                    delay_pos = d;
+                }
+                if let Some((t, d)) = tfields.get(4).and_then(extract_ms_time_pair_explicit) {
+                    time_col = t;
+                    delay_col = d;
+                }
+                if let Some((t, d)) = tfields.get(5).and_then(extract_ms_time_pair_explicit) {
+                    time_bm = t;
+                    delay_bm = d;
                 }
             }
             let mut cue = Cue::new(
@@ -1345,7 +1358,7 @@ fn parse_show_objects(
             let mut step = Step::new(cue, time_in, time_out.unwrap_or(time_in));
             step.delay_in = delay_in;
             step.delay_out = delay_out.unwrap_or(delay_in);
-            step.follow = parse_cue_hang_sec(fields.get(19));
+            step.wait = parse_cue_hang_sec(fields.get(19));
             raw_cues.push((explicit_cl, cue_num, step));
             continue;
         }
@@ -1458,6 +1471,10 @@ fn parse_show_objects(
             .entry(target_cl)
             .or_insert_with(|| Sequence::new(target_cl, cl_label));
         seq.insert_step(step);
+    }
+
+    if show.sequences.values().any(|s| !s.steps.is_empty()) {
+        show.sequences.retain(|_, s| !s.steps.is_empty());
     }
 
     if fader_slots_from_config.is_empty() {
@@ -1823,5 +1840,66 @@ mod tests {
         assert_eq!(eff.layers.len(), 2);
         assert_eq!(eff.layers[0].parameter, "pan");
         assert_eq!(eff.layers[1].parameter, "tilt");
+    }
+
+    #[test]
+    fn esf3d_cue_timing_extracts_up_down_delay_and_explicit_ipcb_without_color_collision() {
+        let up_obj = EosValue::Obj {
+            version: 1,
+            fields: vec![
+                EosValue::F32(10_000.0),
+                EosValue::F32(7_000.0),
+                EosValue::Null,
+                EosValue::Null,
+            ],
+        };
+        let dn_obj = EosValue::Obj {
+            version: 1,
+            fields: vec![
+                EosValue::F32(40_000.0),
+                EosValue::F32(3_000.0),
+                EosValue::Null,
+                EosValue::Null,
+            ],
+        };
+        let pos_obj = EosValue::Obj {
+            version: 1,
+            fields: vec![
+                EosValue::F32(12_000.0),
+                EosValue::F32(0.0),
+                EosValue::Uint(1), // delay NOT explicit
+                EosValue::Null,    // time IS explicit
+            ],
+        };
+        let col_obj = EosValue::Obj {
+            version: 1,
+            fields: vec![
+                EosValue::F32(2_000.0),
+                EosValue::F32(0.0),
+                EosValue::Uint(1),
+                EosValue::Null,
+            ],
+        };
+        let beam_inherited = EosValue::Obj {
+            version: 1,
+            fields: vec![
+                EosValue::F32(9_000.0),
+                EosValue::F32(0.0),
+                EosValue::Uint(1),
+                EosValue::Uint(1), // neither explicit
+            ],
+        };
+
+        assert_eq!(extract_ms_time_pair(&up_obj), Some((10.0, 7.0)));
+        assert_eq!(extract_ms_time_pair(&dn_obj), Some((40.0, 3.0)));
+        assert_eq!(
+            extract_ms_time_pair_explicit(&pos_obj),
+            Some((Some(12.0), None))
+        );
+        assert_eq!(
+            extract_ms_time_pair_explicit(&col_obj),
+            Some((Some(2.0), None))
+        );
+        assert_eq!(extract_ms_time_pair_explicit(&beam_inherited), None);
     }
 }

@@ -85,7 +85,7 @@ fn matches_legacy_oracle_on_work_esf3d_shows() {
             13,
             23,
         ),
-        ("Strip Th13 2024-01-15 15-58-08.esf3d", 98, 3, 14, 20),
+        ("Strip Th13 2024-01-15 15-58-08.esf3d", 98, 2, 14, 20),
     ];
 
     let mut mismatches = Vec::new();
