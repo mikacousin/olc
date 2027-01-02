@@ -12,6 +12,9 @@ pub mod sacn;
 pub mod transport_error;
 pub mod universe;
 
+pub use artnet::{
+    ARTNET_PORT, ArtNetDeviceInfo, ArtNetDeviceKind, ArtNetDiscovery, ArtNetNodeLookup,
+};
 pub use config::{
     ArtNetSettings, ConfigError, DEFAULT_UNIVERSE_COUNT, DmxUsbProSettings, Protocol, SacnSettings,
     UniverseConfig, UniverseMap, default_universe_map, load_universe_map, save_universe_map,
@@ -24,5 +27,6 @@ pub use enttec::{
 };
 pub use mergers::{HtpMerger, LtpMerger, MergeMode};
 pub use outputs::{UdpArtNetOutput, UdpSacnOutput};
+pub use sacn::{SACN_PORT, SacnDiscovery, SacnSourceInfo};
 pub use transport_error::TransportError;
 pub use universe::{DmxFrame, DmxUniverse, NUM_CHANNELS};

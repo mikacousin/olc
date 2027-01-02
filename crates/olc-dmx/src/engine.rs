@@ -23,6 +23,11 @@ pub trait DmxOutput: Send {
 
     /// Transmit `frame` for `universe`.
     fn send_frame(&mut self, universe: u16, frame: &DmxFrame) -> Result<(), TransportError>;
+
+    /// Called once at the end of a tick after all dirty/keep-alive frames are sent.
+    fn flush_sync(&mut self) -> Result<(), TransportError> {
+        Ok(())
+    }
 }
 
 struct UniverseSlot {
@@ -156,6 +161,7 @@ impl DmxEngine {
             ..
         } = &mut *guard;
 
+        let mut any_sent = false;
         for (&uid, slot) in slots.iter_mut() {
             let Some(cfg) = config.get(uid) else {
                 continue;
@@ -171,6 +177,7 @@ impl DmxEngine {
                 .is_none_or(|t| now.duration_since(t) >= keep_alive);
 
             if dirty || due_keep_alive {
+                any_sent = true;
                 for out in outputs.iter_mut() {
                     if out.protocol().is_none_or(|p| cfg.protocols().contains(&p)) {
                         let _ = out.send_frame(uid, &current);
@@ -178,6 +185,11 @@ impl DmxEngine {
                 }
                 slot.last_sent = Some(current);
                 slot.last_sent_at = Some(now);
+            }
+        }
+        if any_sent {
+            for out in outputs.iter_mut() {
+                let _ = out.flush_sync();
             }
         }
     }

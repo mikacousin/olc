@@ -3,10 +3,10 @@
 use std::collections::{BTreeSet, HashMap};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 
-use crate::artnet::ArtDmx;
+use crate::artnet::{ArtDmx, ArtNetNodeLookup, ArtSync};
 use crate::config::{ArtNetSettings, Protocol, SacnSettings, UniverseMap};
 use crate::engine::DmxOutput;
-use crate::sacn::{SACN_PORT, SacnDataPacket, multicast_ipv4};
+use crate::sacn::{SACN_PORT, SacnDataPacket, SacnSyncPacket, multicast_ipv4};
 use crate::transport_error::{TransportError, bind_std_udp_multicast_if, bind_std_udp_reusable};
 use crate::universe::DmxFrame;
 
@@ -19,8 +19,10 @@ pub struct UdpSacnOutput {
     sync_address: u16,
     target_override: Option<SocketAddr>,
     sequences: HashMap<u16, u8>,
+    sync_sequences: HashMap<u16, u8>,
     settings: HashMap<u16, SacnSettings>,
     active_universes: BTreeSet<u16>,
+    pending_sync_addrs: BTreeSet<u16>,
 }
 
 impl UdpSacnOutput {
@@ -64,9 +66,23 @@ impl UdpSacnOutput {
             sync_address,
             target_override,
             sequences: HashMap::new(),
+            sync_sequences: HashMap::new(),
             settings: HashMap::new(),
             active_universes: BTreeSet::new(),
+            pending_sync_addrs: BTreeSet::new(),
         })
+    }
+
+    /// Return the 16-byte Component Identifier (CID) of this sACN output.
+    pub fn cid(&self) -> [u8; 16] {
+        self.cid
+    }
+
+    fn next_sync_sequence(&mut self, sync_address: u16) -> u8 {
+        let entry = self.sync_sequences.entry(sync_address).or_insert(0);
+        let seq = *entry;
+        *entry = entry.wrapping_add(1);
+        seq
     }
 
     /// Populate per-universe sACN priority and sync settings from `map`.
@@ -144,6 +160,9 @@ impl DmxOutput for UdpSacnOutput {
                 (s.priority, s.sync_address)
             });
         self.active_universes.insert(universe);
+        if sync_address > 0 {
+            self.pending_sync_addrs.insert(sync_address);
+        }
         let sequence = self.next_sequence(universe);
         let pkt = SacnDataPacket {
             cid: self.cid,
@@ -173,6 +192,27 @@ impl DmxOutput for UdpSacnOutput {
         }
         Ok(())
     }
+
+    fn flush_sync(&mut self) -> Result<(), TransportError> {
+        let addrs: Vec<u16> = self.pending_sync_addrs.iter().copied().collect();
+        self.pending_sync_addrs.clear();
+        for sync_address in addrs {
+            let sequence = self.next_sync_sequence(sync_address);
+            let pkt = SacnSyncPacket {
+                cid: self.cid,
+                sequence,
+                sync_address,
+            };
+            let raw = pkt.encode();
+            let dst = self
+                .target_override
+                .unwrap_or_else(|| SocketAddr::from((multicast_ipv4(sync_address), SACN_PORT)));
+            for sock in &self.sockets {
+                let _ = sock.send_to(&raw, dst);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Synchronous UDP Art-Net 4 [`DmxOutput`] adapter for [`crate::DmxEngine`].
@@ -181,6 +221,8 @@ pub struct UdpArtNetOutput {
     target: SocketAddr,
     sequences: HashMap<u16, u8>,
     settings: HashMap<u16, ArtNetSettings>,
+    node_lookup: Option<ArtNetNodeLookup>,
+    sync_needed: bool,
 }
 
 impl UdpArtNetOutput {
@@ -192,7 +234,14 @@ impl UdpArtNetOutput {
             target,
             sequences: HashMap::new(),
             settings: HashMap::new(),
+            node_lookup: None,
+            sync_needed: false,
         })
+    }
+
+    /// Attach an [`ArtNetNodeLookup`] handle for automatic unicast routing to discovered nodes.
+    pub fn set_node_lookup(&mut self, lookup: ArtNetNodeLookup) {
+        self.node_lookup = Some(lookup);
     }
 
     /// Populate per-universe Art-Net Net/Sub settings from `map`.
@@ -222,17 +271,41 @@ impl DmxOutput for UdpArtNetOutput {
     }
 
     fn send_frame(&mut self, universe: u16, frame: &DmxFrame) -> Result<(), TransportError> {
-        let wire_universe = self
-            .settings
-            .get(&universe)
-            .map_or(universe, |s| s.artnet_universe(universe));
+        let (wire_universe, sync_active) =
+            self.settings.get(&universe).map_or((universe, false), |s| {
+                (s.artnet_universe(universe), s.sync_active)
+            });
+        if sync_active {
+            self.sync_needed = true;
+        }
         let pkt = ArtDmx {
             sequence: self.next_sequence(universe),
             physical: 0,
             universe: wire_universe,
             data: frame.to_vec(),
         };
-        self.socket.send_to(&pkt.encode(), self.target)?;
+        let raw = pkt.encode();
+        let node_ips = self
+            .node_lookup
+            .as_ref()
+            .map(|l| l.node_ips_for_universe(wire_universe))
+            .unwrap_or_default();
+        if node_ips.is_empty() {
+            self.socket.send_to(&raw, self.target)?;
+        } else {
+            for ip in node_ips {
+                let dst = SocketAddr::from((ip, self.target.port()));
+                let _ = self.socket.send_to(&raw, dst);
+            }
+        }
+        Ok(())
+    }
+
+    fn flush_sync(&mut self) -> Result<(), TransportError> {
+        if self.sync_needed {
+            self.sync_needed = false;
+            self.socket.send_to(&ArtSync.encode(), self.target)?;
+        }
         Ok(())
     }
 }
@@ -353,5 +426,58 @@ mod tests {
             .expect("sacn term decode");
         assert!(term_pkt.stream_terminated);
         assert_eq!(term_pkt.priority, 175);
+    }
+
+    #[tokio::test]
+    async fn artnet_and_sacn_flush_sync_roundtrip() {
+        let loop_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        let mut art_rx = ArtNetReceiver::bind(loop_addr)
+            .await
+            .expect("bind artnet rx");
+        let art_addr = art_rx.local_addr().expect("art addr");
+
+        let sacn_sock = bind_std_udp_reusable(loop_addr, false).expect("bind sacn sock");
+        sacn_sock
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("set timeout");
+        let sacn_addr = sacn_sock.local_addr().expect("sacn addr");
+
+        let mut map = UniverseMap::new();
+        let mut u1 = UniverseConfig::new(1);
+        u1.enable(Protocol::ArtNet).expect("enable artnet");
+        u1.enable(Protocol::Sacn).expect("enable sacn");
+        u1.artnet.sync_active = true;
+        u1.sacn.sync_address = 55;
+        map.insert(u1);
+
+        let engine = DmxEngine::new(map.clone());
+        let mut art_out = UdpArtNetOutput::bind(loop_addr, art_addr).expect("bind art out");
+        art_out.apply_universe_map(&map);
+        let mut sacn_out = UdpSacnOutput::bind(loop_addr, "OLC Sync Test", 100, 0, Some(sacn_addr))
+            .expect("bind sacn out");
+        sacn_out.apply_universe_map(&map);
+
+        engine.add_output(Box::new(art_out));
+        engine.add_output(Box::new(sacn_out));
+        engine.set_channel(1, 0, 99);
+        engine.flush_once();
+
+        let (p1, _) = tokio::time::timeout(Duration::from_secs(3), art_rx.recv_packet())
+            .await
+            .expect("timeout artdmx")
+            .expect("decode artdmx");
+        let (p2, _) = tokio::time::timeout(Duration::from_secs(3), art_rx.recv_packet())
+            .await
+            .expect("timeout artsync")
+            .expect("decode artsync");
+        assert!(matches!(p1, ArtNetPacket::Dmx(_)));
+        assert_eq!(p2, ArtNetPacket::Sync(ArtSync));
+
+        let mut buf = [0u8; 1500];
+        let (l1, _) = sacn_sock.recv_from(&mut buf).expect("recv sacn data");
+        assert!(SacnDataPacket::decode(&buf[..l1]).is_ok());
+        let (l2, _) = sacn_sock.recv_from(&mut buf).expect("recv sacn sync");
+        let sync_pkt = SacnSyncPacket::decode(&buf[..l2]).expect("decode sacn sync");
+        assert_eq!(sync_pkt.sync_address, 55);
     }
 }

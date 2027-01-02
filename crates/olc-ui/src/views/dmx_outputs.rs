@@ -5,9 +5,11 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
 use olc_dmx::{
-    DmxEngine, DmxLoopStats, EnttecOutput, EnttecPortInfo, Protocol, UdpArtNetOutput,
-    UdpSacnOutput, UniverseConfig, UniverseMap, default_universe_map, discover_enttec_ports,
-    load_universe_map, open_enttec_serial, resolve_port_name, save_universe_map,
+    ARTNET_PORT, ArtNetDeviceInfo, ArtNetDeviceKind, ArtNetDiscovery, DmxEngine, DmxLoopStats,
+    EnttecOutput, EnttecPortInfo, Protocol, SACN_PORT, SacnDiscovery, SacnSourceInfo,
+    UdpArtNetOutput, UdpSacnOutput, UniverseConfig, UniverseMap, default_universe_map,
+    discover_enttec_ports, load_universe_map, open_enttec_serial, resolve_port_name,
+    save_universe_map,
 };
 use olc_i18n::tr;
 
@@ -36,17 +38,29 @@ fn next_free_universe_id(map: &UniverseMap) -> u16 {
     candidate
 }
 
+/// Active sub-tab in the DMX Outputs view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DmxOutputsTab {
+    #[default]
+    Universes,
+    NetworkDiscovery,
+    DmxIn,
+}
+
 /// Manages configured DMX universes and the real-time 44 Hz [`DmxEngine`].
 pub struct DmxOutputManager {
     pub universes: UniverseMap,
     pub artnet_target: String,
     pub enttec_port: String,
     pub discovered_ports: Vec<EnttecPortInfo>,
+    pub active_tab: DmxOutputsTab,
     pub running: bool,
     pub last_error: Option<String>,
     pub new_universe_id: u16,
     confirm_remove_uid: Option<u16>,
     engine: Option<DmxEngine>,
+    artnet_discovery: Option<ArtNetDiscovery>,
+    sacn_discovery: Option<SacnDiscovery>,
 }
 
 impl Default for DmxOutputManager {
@@ -64,11 +78,14 @@ impl Default for DmxOutputManager {
             artnet_target: "255.255.255.255:6454".into(),
             enttec_port: "Auto-detect".into(),
             discovered_ports: Vec::new(),
+            active_tab: DmxOutputsTab::Universes,
             running: false,
             last_error: None,
             new_universe_id,
             confirm_remove_uid: None,
             engine: None,
+            artnet_discovery: None,
+            sacn_discovery: None,
         }
     }
 }
@@ -140,6 +157,30 @@ impl DmxOutputManager {
             let mut sacn = UdpSacnOutput::bind(bind_addr, "OpenLightingConsole", 100, 0, None)
                 .map_err(|e| format!("sACN bind failed: {e}"))?;
             sacn.apply_universe_map(&self.universes);
+            let sacn_universes: Vec<u16> = self
+                .universes
+                .iter()
+                .filter(|(uid, cfg)| **uid >= 1 && has_protocol(cfg, Protocol::Sacn))
+                .map(|(&uid, _)| uid)
+                .collect();
+            let sacn_disc = SacnDiscovery::start(
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), SACN_PORT),
+                sacn.cid(),
+                "OpenLightingConsole".into(),
+                sacn_universes.clone(),
+                None,
+            )
+            .or_else(|_| {
+                SacnDiscovery::start(
+                    bind_addr,
+                    sacn.cid(),
+                    "OpenLightingConsole".into(),
+                    sacn_universes,
+                    None,
+                )
+            })
+            .ok();
+            self.sacn_discovery = sacn_disc;
             engine.add_output(Box::new(sacn));
         }
 
@@ -152,6 +193,23 @@ impl DmxOutputManager {
             let mut artnet = UdpArtNetOutput::bind(bind_addr, target)
                 .map_err(|e| format!("Art-Net bind failed: {e}"))?;
             artnet.apply_universe_map(&self.universes);
+            let artnet_wire_universes: Vec<u16> = self
+                .universes
+                .iter()
+                .filter(|(_, cfg)| has_protocol(cfg, Protocol::ArtNet))
+                .map(|(&uid, cfg)| cfg.artnet.artnet_universe(uid))
+                .collect();
+            let art_disc = ArtNetDiscovery::start(
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), ARTNET_PORT),
+                target,
+                artnet_wire_universes.clone(),
+            )
+            .or_else(|_| ArtNetDiscovery::start(bind_addr, target, artnet_wire_universes))
+            .ok();
+            if let Some(disc) = &art_disc {
+                artnet.set_node_lookup(disc.node_lookup());
+            }
+            self.artnet_discovery = art_disc;
             engine.add_output(Box::new(artnet));
         }
 
@@ -202,6 +260,45 @@ impl DmxOutputManager {
     pub fn stop(&mut self) {
         self.running = false;
         self.engine = None;
+        self.artnet_discovery = None;
+        self.sacn_discovery = None;
+    }
+
+    /// Return snapshot of discovered Art-Net nodes and controllers.
+    pub fn artnet_devices(&self) -> Vec<ArtNetDeviceInfo> {
+        self.artnet_discovery
+            .as_ref()
+            .map(ArtNetDiscovery::devices_snapshot)
+            .unwrap_or_default()
+    }
+
+    /// Return snapshot of discovered sACN sources.
+    pub fn sacn_sources(&self) -> Vec<SacnSourceInfo> {
+        self.sacn_discovery
+            .as_ref()
+            .map(SacnDiscovery::sources_snapshot)
+            .unwrap_or_default()
+    }
+
+    /// Return count of discovered Art-Net nodes subscribed to `wire_universe`.
+    pub fn artnet_node_count(&self, wire_universe: u16) -> usize {
+        self.artnet_discovery
+            .as_ref()
+            .map_or(0, |d| d.node_ips_for_universe(wire_universe).len())
+    }
+
+    /// Trigger an immediate `ArtPoll` broadcast.
+    pub fn poll_artnet_now(&self) {
+        if let Some(disc) = &self.artnet_discovery {
+            disc.poll_now();
+        }
+    }
+
+    /// Trigger an immediate sACN Universe Discovery broadcast.
+    pub fn announce_sacn_now(&self) {
+        if let Some(disc) = &self.sacn_discovery {
+            disc.broadcast_now();
+        }
     }
 
     /// Push rendered 512-byte DMX frames into the 44 Hz [`DmxEngine`].
@@ -316,6 +413,61 @@ pub fn show_dmx_outputs(
 
     ui.separator();
 
+    ui.horizontal(|ui| {
+        ui.selectable_value(
+            &mut mgr.active_tab,
+            DmxOutputsTab::Universes,
+            tr("Universes"),
+        );
+        let art_cnt = mgr.artnet_devices().len();
+        let sacn_cnt = mgr.sacn_sources().len();
+        let disc_label = if art_cnt + sacn_cnt > 0 {
+            format!("Network Discovery ({})", art_cnt + sacn_cnt)
+        } else {
+            "Network Discovery".to_string()
+        };
+        ui.selectable_value(
+            &mut mgr.active_tab,
+            DmxOutputsTab::NetworkDiscovery,
+            disc_label,
+        );
+        ui.selectable_value(&mut mgr.active_tab, DmxOutputsTab::DmxIn, "DMX-In");
+    });
+
+    ui.separator();
+
+    match mgr.active_tab {
+        DmxOutputsTab::Universes => show_universes_tab(ui, mgr, patched_counts),
+        DmxOutputsTab::NetworkDiscovery => show_network_discovery_tab(ui, mgr),
+        DmxOutputsTab::DmxIn => {
+            egui::Frame::new()
+                .fill(DARK.bg_card)
+                .stroke(Stroke::new(1.0, DARK.border_subtle))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new("DMX-In live routing")
+                            .strong()
+                            .color(DARK.text_primary),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Live Art-Net / sACN DMX-In reception and mapping editor will be wired here.",
+                        )
+                        .small()
+                        .color(DARK.text_secondary),
+                    );
+                });
+        }
+    }
+}
+
+fn show_universes_tab(
+    ui: &mut egui::Ui,
+    mgr: &mut DmxOutputManager,
+    patched_counts: &HashMap<u16, usize>,
+) {
     let ids: Vec<u16> = mgr.universes.iter().map(|(&id, _)| id).collect();
     let can_remove_any = ids.len() > 1;
     let mut to_remove = None;
@@ -323,6 +475,11 @@ pub fn show_dmx_outputs(
     egui::ScrollArea::vertical().show(ui, |ui| {
         for uid in ids {
             let patched = patched_counts.get(&uid).copied().unwrap_or(0);
+            let wire_u = mgr
+                .universes
+                .get(uid)
+                .map_or(uid, |c| c.artnet.artnet_universe(uid));
+            let unicast_nodes = mgr.artnet_node_count(wire_u);
             let Some(cfg) = mgr.universes.get_mut(uid) else {
                 continue;
             };
@@ -410,6 +567,19 @@ pub fn show_dmx_outputs(
                                         .monospace()
                                         .color(DARK.text_muted),
                                     );
+                                    if unicast_nodes > 0 {
+                                        ui.label(
+                                            RichText::new(format!("Unicast ({unicast_nodes})"))
+                                                .small()
+                                                .color(DARK.success),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            RichText::new("Broadcast")
+                                                .small()
+                                                .color(DARK.text_muted),
+                                        );
+                                    }
                                 });
                             });
                         });
@@ -542,6 +712,144 @@ pub fn show_dmx_outputs(
         mgr.universes.remove(uid);
         mgr.new_universe_id = next_free_universe_id(&mgr.universes);
     }
+}
+
+fn format_universe_list(universes: &std::collections::BTreeSet<u16>) -> String {
+    if universes.is_empty() {
+        return "-".to_string();
+    }
+    universes
+        .iter()
+        .map(|u| u.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn show_network_discovery_tab(ui: &mut egui::Ui, mgr: &DmxOutputManager) {
+    let artnet_devices = mgr.artnet_devices();
+    let sacn_sources = mgr.sacn_sources();
+
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::Frame::new()
+            .fill(DARK.bg_card)
+            .stroke(Stroke::new(1.0, DARK.border_subtle))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Art-Net Devices ({})", artnet_devices.len()))
+                            .strong()
+                            .color(DARK.accent),
+                    );
+                    if ui
+                        .add_enabled(mgr.running, egui::Button::new("Poll Now").small())
+                        .clicked()
+                    {
+                        mgr.poll_artnet_now();
+                    }
+                });
+                ui.separator();
+                if artnet_devices.is_empty() {
+                    ui.label(
+                        RichText::new(if mgr.running {
+                            "No Art-Net nodes or controllers discovered yet."
+                        } else {
+                            "Start DMX Output to enable Art-Net discovery."
+                        })
+                        .small()
+                        .color(DARK.text_muted),
+                    );
+                } else {
+                    egui::Grid::new("artnet_devices_grid")
+                        .striped(true)
+                        .num_columns(5)
+                        .spacing([16.0, 4.0])
+                        .show(ui, |ui| {
+                            for hdr in ["Name", "IP Address", "Type", "Universes", "Last Seen"] {
+                                ui.label(RichText::new(hdr).small().strong());
+                            }
+                            ui.end_row();
+                            for dev in &artnet_devices {
+                                let kind_str = match dev.kind {
+                                    ArtNetDeviceKind::Node => "Node",
+                                    ArtNetDeviceKind::Controller => "Controller",
+                                };
+                                ui.label(&dev.name);
+                                ui.label(RichText::new(dev.ip.to_string()).monospace());
+                                ui.label(kind_str);
+                                ui.label(
+                                    RichText::new(format_universe_list(&dev.universes)).monospace(),
+                                );
+                                ui.label(format!("{}s ago", dev.last_seen_secs));
+                                ui.end_row();
+                            }
+                        });
+                }
+            });
+
+        ui.add_space(8.0);
+
+        egui::Frame::new()
+            .fill(DARK.bg_card)
+            .stroke(Stroke::new(1.0, DARK.border_subtle))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("sACN Sources ({})", sacn_sources.len()))
+                            .strong()
+                            .color(DARK.accent),
+                    );
+                    if ui
+                        .add_enabled(mgr.running, egui::Button::new("Announce Now").small())
+                        .clicked()
+                    {
+                        mgr.announce_sacn_now();
+                    }
+                });
+                ui.separator();
+                if sacn_sources.is_empty() {
+                    ui.label(
+                        RichText::new(if mgr.running {
+                            "No external sACN Universe Discovery sources seen yet."
+                        } else {
+                            "Start DMX Output to enable sACN discovery."
+                        })
+                        .small()
+                        .color(DARK.text_muted),
+                    );
+                } else {
+                    egui::Grid::new("sacn_sources_grid")
+                        .striped(true)
+                        .num_columns(5)
+                        .spacing([16.0, 4.0])
+                        .show(ui, |ui| {
+                            for hdr in
+                                ["Source Name", "IP Address", "CID", "Universes", "Last Seen"]
+                            {
+                                ui.label(RichText::new(hdr).small().strong());
+                            }
+                            ui.end_row();
+                            for src in &sacn_sources {
+                                let cid_short = format!(
+                                    "{:02x}{:02x}{:02x}{:02x}…",
+                                    src.cid[0], src.cid[1], src.cid[2], src.cid[3]
+                                );
+                                ui.label(&src.source_name);
+                                ui.label(RichText::new(src.ip.to_string()).monospace());
+                                ui.label(RichText::new(cid_short).monospace().small());
+                                ui.label(
+                                    RichText::new(format_universe_list(&src.universes)).monospace(),
+                                );
+                                ui.label(format!("{}s ago", src.last_seen_secs));
+                                ui.end_row();
+                            }
+                        });
+                }
+            });
+    });
 }
 
 #[cfg(test)]
