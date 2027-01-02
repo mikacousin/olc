@@ -1,6 +1,6 @@
 //! Live Art-Net & sACN DMX-In receiver with priority/HTP/LTP merging and E1.31 sync buffering.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
-use crate::artnet::{ArtDmx, ArtDmxMerger, OpCode, peek_opcode};
+use crate::artnet::{ArtDmx, ArtDmxMerger, OpCode, PacketTracker, peek_opcode};
 use crate::config::{Protocol, UniverseMap};
 use crate::mergers::MergeMode;
 use crate::sacn::{SacnDataPacket, SacnMerger, SacnSyncPacket, multicast_ipv4};
@@ -158,10 +158,24 @@ impl DmxInReceiver {
 
         let sacn_sock = bind_std_udp_reusable(sacn_bind, false)?;
         sacn_sock.set_read_timeout(Some(Duration::from_millis(100)))?;
+        let local_ips = local_non_loopback_ipv4();
         for &u in sacn_universes.iter().chain(sync_universes.iter()) {
-            let _ = sacn_sock.join_multicast_v4(&multicast_ipv4(u), &Ipv4Addr::UNSPECIFIED);
+            let group = multicast_ipv4(u);
+            if local_ips.is_empty() {
+                let _ = sacn_sock.join_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED);
+            } else {
+                for &iface_ip in &local_ips {
+                    let _ = sacn_sock.join_multicast_v4(&group, &iface_ip);
+                }
+            }
         }
         let sacn_local_addr = sacn_sock.local_addr()?;
+
+        let ignore_local_ips: HashSet<IpAddr> = if artnet_bind.ip().is_unspecified() {
+            local_ips.into_iter().map(IpAddr::V4).collect()
+        } else {
+            HashSet::new()
+        };
 
         let (tx, rx) = mpsc::channel();
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -181,7 +195,13 @@ impl DmxInReceiver {
         let artnet_thread = thread::Builder::new()
             .name("olc-dmxin-artnet".to_string())
             .spawn(move || {
-                run_artnet_rx(artnet_sock, wire_to_logical, art_stop, art_state);
+                run_artnet_rx(
+                    artnet_sock,
+                    wire_to_logical,
+                    ignore_local_ips,
+                    art_stop,
+                    art_state,
+                );
             })?;
 
         let sacn_stop = Arc::clone(&stop_flag);
@@ -254,16 +274,37 @@ impl Drop for DmxInReceiver {
     }
 }
 
+fn local_non_loopback_ipv4() -> Vec<Ipv4Addr> {
+    let mut out = Vec::new();
+    if let Ok(ifaces) = if_addrs::get_if_addrs() {
+        for iface in ifaces {
+            if let IpAddr::V4(v4) = iface.addr.ip()
+                && !v4.is_loopback()
+                && !v4.is_unspecified()
+                && !out.contains(&v4)
+            {
+                out.push(v4);
+            }
+        }
+    }
+    out
+}
+
 fn run_artnet_rx(
     socket: UdpSocket,
     wire_to_logical: HashMap<u16, u16>,
+    ignore_local_ips: HashSet<IpAddr>,
     stop_flag: Arc<AtomicBool>,
     state: Arc<Mutex<RxState>>,
 ) {
     let mut buf = [0u8; 1500];
+    let mut trackers: HashMap<(IpAddr, u16), PacketTracker> = HashMap::new();
     while !stop_flag.load(Ordering::Relaxed) {
         match socket.recv_from(&mut buf) {
             Ok((len, src)) => {
+                if ignore_local_ips.contains(&src.ip()) {
+                    continue;
+                }
                 let data = &buf[..len];
                 if peek_opcode(data) == Ok(OpCode::OpDmx)
                     && let Ok(pkt) = ArtDmx::decode(data)
@@ -275,9 +316,16 @@ fn run_artnet_rx(
                     } else {
                         continue;
                     };
+                    let now = Instant::now();
+                    let tracker = trackers
+                        .entry((src.ip(), logical_uid))
+                        .or_insert_with(|| PacketTracker::new(Duration::from_secs(2)));
+                    if !tracker.accept_at(pkt.sequence, now) {
+                        continue;
+                    }
                     state
                         .lock()
-                        .apply_artnet(logical_uid, src.ip(), &pkt.data, Instant::now());
+                        .apply_artnet(logical_uid, src.ip(), &pkt.data, now);
                 }
             }
             Err(err)
@@ -471,5 +519,56 @@ mod tests {
         assert_eq!(frame[1], 180);
         assert_eq!(frame[2], 210);
         assert!(rx.active_rx_universes(Duration::from_secs(2)).contains(&1));
+    }
+
+    #[test]
+    fn dmx_in_artnet_packet_tracker_rejects_out_of_order_sequences() {
+        let mut map = UniverseMap::new();
+        let mut u1 = UniverseConfig::new(1);
+        u1.enable(Protocol::ArtNet).expect("enable artnet");
+        map.insert(u1);
+
+        let loop_addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0);
+        let rx = DmxInReceiver::start(loop_addr, loop_addr, &map, MergeMode::Htp, None)
+            .expect("start dmx in");
+        let sender = UdpSocket::bind(loop_addr).expect("bind sender");
+
+        let mut d10 = [0u8; 512];
+        d10[0] = 100;
+        let mut d12 = [0u8; 512];
+        d12[0] = 200;
+        let mut d11 = [0u8; 512];
+        d11[0] = 55;
+
+        for (seq, data) in [(10u8, d10), (12u8, d12), (11u8, d11)] {
+            let pkt = ArtDmx {
+                sequence: seq,
+                physical: 0,
+                universe: 1,
+                data: data.to_vec(),
+            };
+            sender
+                .send_to(&pkt.encode(), rx.artnet_local_addr())
+                .expect("send artdmx");
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        let mut last = None;
+        for _ in 0..10 {
+            for (u, f) in rx.drain_frames() {
+                if u == 1 {
+                    last = Some(f);
+                }
+            }
+            if last.is_some_and(|f| f[0] == 200) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            last.map(|f| f[0]),
+            Some(200),
+            "out-of-order seq 11 must be rejected after seq 12"
+        );
     }
 }

@@ -40,12 +40,13 @@ struct DeviceEntry {
     mac: [u8; 6],
     kind: ArtNetDeviceKind,
     universes: BTreeSet<u16>,
+    output_universes: BTreeSet<u16>,
     last_seen: Instant,
 }
 
 #[derive(Debug, Default)]
 struct DiscoveryState {
-    devices: BTreeMap<([u8; 6], Ipv4Addr), DeviceEntry>,
+    devices: BTreeMap<([u8; 6], u8, Ipv4Addr), DeviceEntry>,
     local_universes: Vec<u16>,
     force_poll: bool,
 }
@@ -59,7 +60,7 @@ impl DiscoveryState {
                 continue;
             }
             if entry.kind == ArtNetDeviceKind::Node
-                && entry.universes.contains(&wire_universe)
+                && entry.output_universes.contains(&wire_universe)
                 && !entry.ip.is_loopback()
                 && !entry.ip.is_unspecified()
                 && !ips.contains(&entry.ip)
@@ -245,14 +246,34 @@ fn run_discovery_loop(
     }
 }
 
+fn local_ipv4_addrs() -> Vec<Ipv4Addr> {
+    let mut addrs = Vec::new();
+    if let Ok(ifaces) = if_addrs::get_if_addrs() {
+        for iface in ifaces {
+            if let std::net::IpAddr::V4(v4) = iface.addr.ip()
+                && !v4.is_loopback()
+                && !v4.is_unspecified()
+                && !addrs.contains(&v4)
+            {
+                addrs.push(v4);
+            }
+        }
+    }
+    addrs
+}
+
 fn send_poll_replies(socket: &UdpSocket, dst: SocketAddr, universes: &[u16]) {
+    let local_ip = local_ipv4_addrs()
+        .first()
+        .copied()
+        .unwrap_or(Ipv4Addr::LOCALHOST);
     let chunks: Vec<&[u16]> = if universes.is_empty() {
         vec![&[]]
     } else {
         universes.chunks(4).collect()
     };
 
-    for chunk in chunks {
+    for (chunk_idx, chunk) in chunks.iter().enumerate() {
         let mut sw_out = [0u8; 4];
         let mut net_switch = 0u8;
         let mut sub_switch = 0u8;
@@ -264,10 +285,12 @@ fn send_poll_replies(socket: &UdpSocket, dst: SocketAddr, universes: &[u16]) {
             sw_out[idx] = (u & 0x0F) as u8;
         }
         let reply = ArtPollReply {
+            ip: local_ip,
             net_switch,
             sub_switch,
             num_ports: chunk.len() as u16,
             sw_out,
+            bind_index: (chunk_idx + 1) as u8,
             ..Default::default()
         };
         let _ = socket.send_to(&reply.encode(), dst);
@@ -292,19 +315,25 @@ fn record_poll_reply(state: &Arc<Mutex<DiscoveryState>>, reply: &ArtPollReply, s
     let port_count = usize::from(reply.num_ports).min(4);
     let net_base = u16::from(reply.net_switch & 0x7F) << 8;
     let sub_base = u16::from(reply.sub_switch & 0x0F) << 4;
-    let mut universes = BTreeSet::new();
+    let mut output_universes = BTreeSet::new();
+    let mut all_universes = BTreeSet::new();
     for i in 0..port_count {
-        if (reply.port_types[i] & 0x80) != 0 || reply.good_output_a[i] != 0 || reply.sw_out[i] != 0
-        {
-            universes.insert(net_base | sub_base | u16::from(reply.sw_out[i] & 0x0F));
+        let is_output = (reply.port_types[i] & 0x80) != 0 || reply.good_output_a[i] != 0;
+        let is_input = (reply.port_types[i] & 0x40) != 0 || reply.good_input[i] != 0;
+        if is_output {
+            let u = net_base | sub_base | u16::from(reply.sw_out[i] & 0x0F);
+            output_universes.insert(u);
+            all_universes.insert(u);
         }
-        if (reply.port_types[i] & 0x40) != 0 || reply.good_input[i] != 0 {
-            universes.insert(net_base | sub_base | u16::from(reply.sw_in[i] & 0x0F));
+        if is_input {
+            all_universes.insert(net_base | sub_base | u16::from(reply.sw_in[i] & 0x0F));
         }
     }
-    if universes.is_empty() && port_count > 0 {
+    if all_universes.is_empty() && port_count > 0 {
         for &sw in &reply.sw_out[..port_count] {
-            universes.insert(net_base | sub_base | u16::from(sw & 0x0F));
+            let u = net_base | sub_base | u16::from(sw & 0x0F);
+            output_universes.insert(u);
+            all_universes.insert(u);
         }
     }
 
@@ -319,18 +348,20 @@ fn record_poll_reply(state: &Arc<Mutex<DiscoveryState>>, reply: &ArtPollReply, s
     let mut guard = state.lock();
     let entry = guard
         .devices
-        .entry((reply.mac, ip))
+        .entry((reply.mac, reply.bind_index, ip))
         .or_insert_with(|| DeviceEntry {
             name: name.clone(),
             ip,
             mac: reply.mac,
             kind,
             universes: BTreeSet::new(),
+            output_universes: BTreeSet::new(),
             last_seen: Instant::now(),
         });
     entry.name = name;
     entry.kind = kind;
-    entry.universes.extend(universes);
+    entry.universes = all_universes;
+    entry.output_universes = output_universes;
     entry.last_seen = Instant::now();
 }
 
@@ -397,5 +428,58 @@ mod tests {
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].name, "Test DMX Node");
         assert_eq!(devices[0].kind, ArtNetDeviceKind::Node);
+    }
+
+    #[test]
+    fn record_poll_reply_handles_bind_index_input_only_and_universe_purge() {
+        let state = Arc::new(Mutex::new(DiscoveryState::default()));
+        let ip = Ipv4Addr::new(192, 168, 1, 77);
+        let mac = [1, 2, 3, 4, 5, 6];
+        let src = SocketAddr::new(ip.into(), 6454);
+
+        // BindIndex 1: Output universe 2
+        let r1 = ArtPollReply {
+            ip,
+            mac,
+            bind_index: 1,
+            style: 0x00,
+            num_ports: 1,
+            port_types: [0x85, 0, 0, 0],
+            good_output_a: [0x80, 0, 0, 0],
+            sw_out: [2, 0, 0, 0],
+            ..Default::default()
+        };
+        // BindIndex 2: Input-only universe 5 (must NOT appear in node_ips_for_universe)
+        let r2 = ArtPollReply {
+            ip,
+            mac,
+            bind_index: 2,
+            style: 0x00,
+            num_ports: 1,
+            port_types: [0x45, 0, 0, 0],
+            good_input: [0x80, 0, 0, 0],
+            good_output_a: [0, 0, 0, 0],
+            sw_in: [5, 0, 0, 0],
+            ..Default::default()
+        };
+        record_poll_reply(&state, &r1, src);
+        record_poll_reply(&state, &r2, src);
+
+        {
+            let guard = state.lock();
+            assert_eq!(guard.devices.len(), 2);
+            assert_eq!(guard.node_ips_for_universe(2), vec![ip]);
+            assert!(guard.node_ips_for_universe(5).is_empty());
+        }
+
+        // Update BindIndex 1 to universe 3 -> universe 2 must be purged
+        let r1_updated = ArtPollReply {
+            sw_out: [3, 0, 0, 0],
+            ..r1
+        };
+        record_poll_reply(&state, &r1_updated, src);
+        let guard = state.lock();
+        assert!(guard.node_ips_for_universe(2).is_empty());
+        assert_eq!(guard.node_ips_for_universe(3), vec![ip]);
     }
 }

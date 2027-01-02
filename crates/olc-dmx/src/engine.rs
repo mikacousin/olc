@@ -150,13 +150,19 @@ impl DmxEngine {
     }
 
     /// Atomically replace `config` and `outputs` without stopping the 44 Hz [`DmxLoop`].
+    /// Calls `shutdown()` on replaced outputs so E1.31 Stream Termination is emitted.
     pub fn replace_outputs(&self, config: UniverseMap, outputs: Vec<Box<dyn DmxOutput>>) {
-        let mut guard = self.state.lock();
-        guard.config = config;
-        guard.sync_slots_with_config();
-        guard.outputs = outputs;
-        for slot in guard.slots.values_mut() {
-            slot.last_sent = None;
+        let mut old_outputs = {
+            let mut guard = self.state.lock();
+            guard.config = config;
+            guard.sync_slots_with_config();
+            for slot in guard.slots.values_mut() {
+                slot.last_sent = None;
+            }
+            std::mem::replace(&mut guard.outputs, outputs)
+        };
+        for out in &mut old_outputs {
+            out.shutdown();
         }
     }
 
@@ -387,7 +393,33 @@ mod tests {
         );
         std::thread::sleep(Duration::from_millis(40));
         assert!(!sent_b.lock().is_empty());
-        assert_eq!(engine.snapshot(1).map(|f| f[0]), Some(123));
+        let frame = engine.snapshot(1).expect("snapshot");
+        assert_eq!(frame[0], 123);
         engine.stop();
+    }
+
+    #[test]
+    fn dmx_engine_replace_outputs_calls_shutdown_on_old_outputs() {
+        struct ShutdownOutput {
+            shutdown_called: Arc<std::sync::atomic::AtomicBool>,
+        }
+        impl DmxOutput for ShutdownOutput {
+            fn send_frame(&mut self, _u: u16, _f: &DmxFrame) -> Result<(), TransportError> {
+                Ok(())
+            }
+            fn shutdown(&mut self) {
+                self.shutdown_called
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let map = UniverseMap::new();
+        let engine = DmxEngine::new(map.clone());
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        engine.add_output(Box::new(ShutdownOutput {
+            shutdown_called: Arc::clone(&flag),
+        }));
+        engine.replace_outputs(map, Vec::new());
+        assert!(flag.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

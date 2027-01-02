@@ -64,8 +64,22 @@ impl SacnDiscovery {
         let _ = socket.set_multicast_ttl_v4(20);
         let _ = socket.set_multicast_loop_v4(true);
         if target_override.is_none() {
-            let _ = socket
-                .join_multicast_v4(&multicast_ipv4(DISCOVERY_UNIVERSE), &Ipv4Addr::UNSPECIFIED);
+            let group = multicast_ipv4(DISCOVERY_UNIVERSE);
+            let mut joined_any = false;
+            if let Ok(ifaces) = if_addrs::get_if_addrs() {
+                for iface in ifaces {
+                    if let std::net::IpAddr::V4(v4) = iface.addr.ip()
+                        && !v4.is_loopback()
+                        && !v4.is_unspecified()
+                        && socket.join_multicast_v4(&group, &v4).is_ok()
+                    {
+                        joined_any = true;
+                    }
+                }
+            }
+            if !joined_any {
+                let _ = socket.join_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED);
+            }
         }
         let local_addr = socket.local_addr()?;
 

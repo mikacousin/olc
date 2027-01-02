@@ -273,6 +273,7 @@ pub struct ArtPollReply {
     pub sw_out: [u8; 4],
     pub style: u8,
     pub mac: [u8; 6],
+    pub bind_index: u8,
 }
 
 impl Default for ArtPollReply {
@@ -290,13 +291,14 @@ impl Default for ArtPollReply {
             long_name: "Open Lighting Console".to_string(),
             node_report: "#0001 [0000] OLC OK".to_string(),
             num_ports: 0,
-            port_types: [0x45; 4],
+            port_types: [0x85; 4],
             good_input: [0; 4],
             good_output_a: [0x80; 4],
             sw_in: [0; 4],
             sw_out: [0; 4],
             style: 0x01, // StController
             mac: [0; 6],
+            bind_index: 0,
         }
     }
 }
@@ -330,6 +332,7 @@ impl ArtPollReply {
         out.push(self.style);
         out.extend_from_slice(&self.mac);
         out.resize(239, 0);
+        out[211] = self.bind_index;
         out
     }
 
@@ -362,6 +365,7 @@ impl ArtPollReply {
         let style = buf[200];
         let mut mac = [0u8; 6];
         mac.copy_from_slice(&buf[201..207]);
+        let bind_index = buf.get(211).copied().unwrap_or(0);
 
         Ok(Self {
             ip,
@@ -383,6 +387,7 @@ impl ArtPollReply {
             sw_out,
             style,
             mac,
+            bind_index,
         })
     }
 }
@@ -470,6 +475,7 @@ mod tests {
             num_ports: 2,
             sw_in: [1, 2, 0, 0],
             mac: [0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01],
+            bind_index: 2,
             ..Default::default()
         };
         let raw = reply.encode();
