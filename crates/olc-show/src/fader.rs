@@ -27,6 +27,8 @@ pub struct FaderFlags {
     pub solo_mode: bool,
     pub swop_protect: bool,
     pub locked: bool,
+    #[serde(default)]
+    pub intensity_master: bool,
 }
 
 /// Control mode for a [`FaderType::Effect`] fader.

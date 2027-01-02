@@ -11,8 +11,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use olc_devices::builtin::dimmer_definition;
 use olc_devices::{ChannelRange, LightingDevice, PatchPart};
 use olc_show::{
-    ChannelTime, Cue, CuePart, Curve, CurveKind, Fader, FaderFlags, FaderType, Group, Independent,
-    IndependentType, Lightshow, Palette, PaletteCategory, PaletteMode, Sequence, Step,
+    ChannelTime, Cue, CuePart, Curve, CurveKind, EffectFaderMode, Fader, FaderFlags, FaderType,
+    Group, Independent, IndependentType, Lightshow, Palette, PaletteCategory, PaletteMode,
+    Sequence, Step,
 };
 
 use crate::error::FileError;
@@ -207,6 +208,7 @@ struct ParserPending {
     manufacturer: String,
     console: String,
     active_sequence: u32,
+    eos_automark: Option<bool>,
     explicit_chaser_seqs: BTreeSet<u32>,
     cue_has_moves: BTreeSet<(u32, u64)>,
 
@@ -246,6 +248,7 @@ impl ParserPending {
             manufacturer: String::new(),
             console: String::new(),
             active_sequence: 1,
+            eos_automark: None,
             explicit_chaser_seqs: BTreeSet::new(),
             cue_has_moves: BTreeSet::new(),
             group: None,
@@ -483,6 +486,23 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                 let title = line[kw.len()..].trim();
                 if !title.is_empty() {
                     show.name = title.to_string();
+                }
+            }
+            "$$AUTOMARK" => {
+                let val = rest_args.first().is_none_or(|s| {
+                    !matches!(
+                        s.trim().to_ascii_uppercase().as_str(),
+                        "0" | "OFF" | "FALSE"
+                    )
+                });
+                pending.eos_automark = Some(val);
+            }
+            "$$HOMEPRESET" => {
+                if let Some(id) = rest_args.first().and_then(|s| s.parse::<f64>().ok()) {
+                    let pid = id.round().max(0.0) as u32;
+                    if pid > 0 {
+                        show.home_preset = Some(pid);
+                    }
                 }
             }
             "$$UTEXT" => {
@@ -985,15 +1005,21 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
             "$$INHIBITIVE" => {
                 if let Some((_, f, _, _)) = &mut pending.sub {
                     f.flags.inhibitive = true;
+                } else if let Some((_, f)) = &mut pending.fader {
+                    f.flags.inhibitive = true;
                 }
             }
             "$$SOLOMODE" => {
                 if let Some((_, f, _, _)) = &mut pending.sub {
                     f.flags.solo_mode = true;
+                } else if let Some((_, f)) = &mut pending.fader {
+                    f.flags.solo_mode = true;
                 }
             }
             "$$LOCKED" => {
                 if let Some((_, f, _, _)) = &mut pending.sub {
+                    f.flags.locked = true;
+                } else if let Some((_, f)) = &mut pending.fader {
                     f.flags.locked = true;
                 } else if let Some(p) = &mut pending.palette {
                     p.locked = true;
@@ -1002,12 +1028,86 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
             "$$EXCLUDE" => {
                 if let Some((_, f, _, _)) = &mut pending.sub {
                     f.flags.exclude_record = true;
+                } else if let Some((_, f)) = &mut pending.fader {
+                    f.flags.exclude_record = true;
+                } else if let Section::CueList(seq_id) = pending.section
+                    && rest_args
+                        .first()
+                        .and_then(|s| s.parse::<i32>().ok())
+                        .is_none_or(|v| (v & 1) != 0)
+                    && let Some(seq) = show.sequences.get_mut(&seq_id)
+                {
+                    seq.exclude_record = true;
                 }
             }
             "$$EXCLUSIVE" => {
                 if let Some((_, f, _, _)) = &mut pending.sub {
                     f.flags.exclude_record = true;
                     f.flags.swop_protect = true;
+                } else if let Some((_, f)) = &mut pending.fader {
+                    f.flags.exclude_record = true;
+                    f.flags.swop_protect = true;
+                }
+            }
+            "$$SWOPPROTECT" => {
+                if let Some((_, f, _, _)) = &mut pending.sub {
+                    f.flags.swop_protect = true;
+                } else if let Some((_, f)) = &mut pending.fader {
+                    f.flags.swop_protect = true;
+                }
+            }
+            "$$INTENSITYMASTER" => {
+                if let Some((_, f, _, _)) = &mut pending.sub {
+                    f.flags.intensity_master = true;
+                } else if let Some((_, f)) = &mut pending.fader {
+                    f.flags.intensity_master = true;
+                }
+            }
+            "$$EFFECTMODE" => {
+                if let Some(arg) = rest_args.first() {
+                    let mode = match arg.trim().to_ascii_lowercase().as_str() {
+                        "rate" | "1" => EffectFaderMode::Rate,
+                        "both" | "2" => EffectFaderMode::Both,
+                        _ => EffectFaderMode::Size,
+                    };
+                    if let Some((_, f, _, _)) = &mut pending.sub {
+                        f.effect_mode = mode;
+                    } else if let Some((_, f)) = &mut pending.fader {
+                        f.effect_mode = mode;
+                    }
+                }
+            }
+            "$$HTP" => {
+                if let Section::CueList(seq_id) = pending.section
+                    && let Some(seq) = show.sequences.get_mut(&seq_id)
+                {
+                    seq.htp_intensity = true;
+                }
+            }
+            "$$PRIORITY" => {
+                if let Section::CueList(seq_id) = pending.section
+                    && let Some(seq) = show.sequences.get_mut(&seq_id)
+                {
+                    let eos_prio = rest_args
+                        .first()
+                        .and_then(|s| s.parse::<i32>().ok())
+                        .unwrap_or(4);
+                    seq.priority = if eos_prio <= 2 {
+                        10
+                    } else if eos_prio <= 5 {
+                        20
+                    } else if eos_prio <= 8 {
+                        30
+                    } else {
+                        40
+                    };
+                }
+            }
+            "$$LOOP" => {
+                if let Some(st) = &mut pending.step
+                    && let Some(cnt) = rest_args.first().and_then(|s| s.parse::<f64>().ok())
+                {
+                    st.loop_count = cnt.round().max(0.0) as u32;
                 }
             }
             "$$TYPECHANLIST" => {
@@ -1302,6 +1402,12 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
             && !label.is_empty()
         {
             seq.text = label;
+        }
+    }
+
+    if pending.eos_automark == Some(true) {
+        for seq in show.sequences.values_mut() {
+            seq.mib_enabled = true;
         }
     }
 
@@ -1661,6 +1767,44 @@ ENDDATA
         let show = parse_ascii(ascii).expect("parse utext priority");
         let step = show.sequences[&1].find_cue(1.0).expect("cue 1");
         assert_eq!(step.cue.text, "Café");
+    }
+
+    #[test]
+    fn parses_advanced_ascii_metadata_automark_homepreset_seq_loop_and_fader_flags() {
+        let ascii = "\
+IDENT 3:0
+MANUFACTURER ETC
+CONSOLE Eos
+$$AUTOMARK 1
+$$HOMEPRESET 99
+$CUELIST 1
+   $$HTP
+   $$PRIORITY 8
+   $$EXCLUDE 1
+$CUE 1 1
+   UP 3
+   $$LOOP 3
+   CHAN 1@100
+SUB 1
+   $$SWOPPROTECT
+   $$INTENSITYMASTER
+   $$EFFECTMODE rate
+ENDDATA
+";
+        let show = parse_ascii(ascii).expect("parse advanced metadata");
+        assert_eq!(show.home_preset, Some(99));
+        let seq = &show.sequences[&1];
+        assert!(seq.mib_enabled);
+        assert!(seq.htp_intensity);
+        assert_eq!(seq.priority, 30);
+        assert!(seq.exclude_record);
+        let step = seq.find_cue(1.0).expect("cue 1");
+        assert_eq!(step.loop_count, 3);
+        let page = show.faders.pages.get(&1).expect("page 1");
+        let sub1 = page.get(&1).expect("sub 1");
+        assert!(sub1.flags.swop_protect);
+        assert!(sub1.flags.intensity_master);
+        assert_eq!(sub1.effect_mode, EffectFaderMode::Rate);
     }
 
     #[test]

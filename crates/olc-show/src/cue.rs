@@ -97,6 +97,8 @@ pub struct Step {
     pub wait: Option<f32>,
     pub follow: Option<f32>,
     pub link: Option<f64>,
+    #[serde(default)]
+    pub loop_count: u32,
 }
 
 impl Step {
@@ -111,8 +113,13 @@ impl Step {
             wait: None,
             follow: None,
             link: None,
+            loop_count: 0,
         }
     }
+}
+
+fn default_sequence_priority() -> u8 {
+    20
 }
 
 /// Ordered cuelist (`Sequence`) sorted by decimal cue number.
@@ -127,6 +134,12 @@ pub struct Sequence {
     pub wrap_around: bool,
     #[serde(default)]
     pub release_on_end: bool,
+    #[serde(default)]
+    pub htp_intensity: bool,
+    #[serde(default = "default_sequence_priority")]
+    pub priority: u8,
+    #[serde(default)]
+    pub exclude_record: bool,
 }
 
 impl Sequence {
@@ -139,6 +152,9 @@ impl Sequence {
             mib_enabled: false,
             wrap_around: false,
             release_on_end: false,
+            htp_intensity: false,
+            priority: default_sequence_priority(),
+            exclude_record: false,
         }
     }
 
