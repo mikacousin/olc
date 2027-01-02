@@ -21,14 +21,15 @@ pub fn next_cue_number(core: &CoreApp) -> f64 {
 }
 
 fn cell(ui: &mut egui::Ui, width: f32, height: f32, add_contents: impl FnOnce(&mut egui::Ui)) {
-    ui.allocate_ui_with_layout(
-        Vec2::new(width, height),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.set_max_width(width);
-            add_contents(ui);
-        },
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let mut child_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
     );
+    child_ui.spacing_mut().item_spacing.x = 4.0;
+    child_ui.set_clip_rect(ui.clip_rect().intersect(rect));
+    add_contents(&mut child_ui);
 }
 
 /// Render the Cue List panel for `core.active_sequence`.
