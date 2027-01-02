@@ -202,6 +202,13 @@ pub fn parse_ascii_level(token: &str) -> Option<f32> {
     Some((pct / 100.0).clamp(0.0, 1.0))
 }
 
+#[derive(Debug, Default)]
+struct AsciiEffectStore {
+    started: BTreeMap<u32, Vec<u32>>,
+    stopped: HashMap<u32, Option<u32>>,
+    has_data: BTreeSet<u32>,
+}
+
 struct ParserPending {
     section: Section,
     dialect: AsciiDialect,
@@ -210,7 +217,10 @@ struct ParserPending {
     active_sequence: u32,
     eos_automark: Option<bool>,
     explicit_chaser_seqs: BTreeSet<u32>,
-    cue_has_moves: BTreeSet<(u32, u64)>,
+    cue_chan_moves: HashMap<(u32, u64), BTreeMap<u32, f32>>,
+    cue_effects: HashMap<(u32, u64), AsciiEffectStore>,
+    sub_effects: HashMap<u32, AsciiEffectStore>,
+    effect_masks: HashMap<u32, u32>,
 
     group: Option<Group>,
     step: Option<Step>,
@@ -252,7 +262,10 @@ impl ParserPending {
             active_sequence: 1,
             eos_automark: None,
             explicit_chaser_seqs: BTreeSet::new(),
-            cue_has_moves: BTreeSet::new(),
+            cue_chan_moves: HashMap::new(),
+            cue_effects: HashMap::new(),
+            sub_effects: HashMap::new(),
+            effect_masks: HashMap::new(),
             group: None,
             step: None,
             current_cue_part: 1,
@@ -301,14 +314,26 @@ impl ParserPending {
             Section::CueList(_) => {}
             Section::Sub(_, slot) => {
                 if let Some((page, mut fader, fixed, maybe_pal)) = self.sub.take() {
-                    if let Some(pal) = maybe_pal
+                    let sub_id = u32::from(slot);
+                    let fx_store = self.sub_effects.get(&sub_id);
+                    let first_fx = fx_store.and_then(|s| {
+                        s.started
+                            .iter()
+                            .find(|(_, chs)| !chs.is_empty())
+                            .map(|(&eid, chs)| (eid, chs.clone()))
+                    });
+                    if let Some((eid, fx_chs)) = first_fx {
+                        fader.fader_type = FaderType::Effect;
+                        fader.target_id = Some(eid);
+                        fader.effect_channels = fx_chs;
+                    } else if let Some(pal) = maybe_pal
                         && (!pal.channels.is_empty() || !pal.device_values.is_empty())
                     {
                         fader.fader_type = FaderType::Preset;
                         fader.target_id = Some(pal.number.round().max(0.0) as u32);
                         show.palettes.insert(pal);
                     }
-                    self.subs.insert(u32::from(slot), (page, fader, fixed));
+                    self.subs.insert(sub_id, (page, fader, fixed));
                 }
             }
             Section::FaderDef(page, _) => {
@@ -945,11 +970,18 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                     }
                 }
             }
-            "FOLLOW" | "$$FOLLOW" | "FOLLOWON" => {
+            "FOLLOW" | "$$FOLLOW" => {
                 if let Some(st) = &mut pending.step
                     && let Some(f) = rest_args.first().and_then(|s| parse_ascii_time(s))
                 {
                     st.follow = Some(f);
+                }
+            }
+            "FOLLOWON" => {
+                if let Some(st) = &mut pending.step
+                    && let Some(f) = rest_args.first().and_then(|s| parse_ascii_time(s))
+                {
+                    st.wait = Some(f);
                 }
             }
             "LINK" | "$$LINK" => {
@@ -1155,11 +1187,7 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                 _ => {}
             },
             "CHAN" | "$$CHANMOVE" => {
-                if upper == "$$CHANMOVE"
-                    && let Section::Cue(seq_id, cue_num) = pending.section
-                {
-                    pending.cue_has_moves.insert((seq_id, cue_num.to_bits()));
-                }
+                let is_move = upper == "$$CHANMOVE";
                 for tok in &rest_args {
                     let (ch_str, lvl_str) = tok
                         .split_once('@')
@@ -1176,11 +1204,18 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                                 g.channels.push(ch);
                             }
                         }
-                        Section::Cue(_, _) => {
+                        Section::Cue(seq_id, cue_num) => {
                             if let Some(st) = &mut pending.step
                                 && let Some(lvl) = parse_ascii_level(lvl_str)
                             {
                                 st.cue.channels.insert(ch, lvl);
+                                if is_move {
+                                    pending
+                                        .cue_chan_moves
+                                        .entry((seq_id, cue_num.to_bits()))
+                                        .or_default()
+                                        .insert(ch, lvl);
+                                }
                             }
                         }
                         Section::Sub(_, _) => {
@@ -1391,6 +1426,70 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                     pd.gel = rest_args.join(" ");
                 }
             }
+            "$$EFFECTCHAN" => {
+                if rest_args.len() >= 2
+                    && let (Ok(eff_f), Ok(ch)) =
+                        (rest_args[0].parse::<f64>(), rest_args[1].parse::<u32>())
+                {
+                    let mask = rest_args
+                        .get(2)
+                        .and_then(|s| s.parse::<f64>().ok())
+                        .map(|v| v.round().max(0.0) as u32);
+                    let store = match pending.section {
+                        Section::Cue(seq_id, cue_num) => Some(
+                            pending
+                                .cue_effects
+                                .entry((seq_id, cue_num.to_bits()))
+                                .or_default(),
+                        ),
+                        Section::Sub(_, slot) => {
+                            Some(pending.sub_effects.entry(u32::from(slot)).or_default())
+                        }
+                        _ => None,
+                    };
+                    if let Some(st) = store {
+                        if eff_f.abs() < 1e-6 {
+                            st.stopped.insert(ch, mask);
+                        } else if eff_f > 0.0 {
+                            let eid = eff_f.round() as u32;
+                            let list = st.started.entry(eid).or_default();
+                            if !list.contains(&ch) {
+                                list.push(ch);
+                            }
+                            if let Some(m) = mask {
+                                *pending.effect_masks.entry(eid).or_insert(0) |= m;
+                            }
+                        }
+                    }
+                }
+            }
+            "$$EFFECTDATA" => {
+                if !rest_args.is_empty()
+                    && let Ok(eff_f) = rest_args[0].parse::<f64>()
+                    && eff_f > 0.0
+                {
+                    let eid = eff_f.round() as u32;
+                    match pending.section {
+                        Section::Cue(seq_id, cue_num) => {
+                            pending
+                                .cue_effects
+                                .entry((seq_id, cue_num.to_bits()))
+                                .or_default()
+                                .has_data
+                                .insert(eid);
+                        }
+                        Section::Sub(_, slot) => {
+                            pending
+                                .sub_effects
+                                .entry(u32::from(slot))
+                                .or_default()
+                                .has_data
+                                .insert(eid);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             "$$PROPORTION" => {
                 if let Some(pd) = &mut pending.patch_device
                     && let Some(prop) = rest_args.first().and_then(|s| parse_ascii_level(s))
@@ -1441,6 +1540,11 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                     if let Some((_, sub_fader, _)) = pending.subs.get(&tid) {
                         fader.flags = sub_fader.flags;
                         fader.effect_mode = sub_fader.effect_mode;
+                        if sub_fader.fader_type == FaderType::Effect {
+                            fader.fader_type = FaderType::Effect;
+                            fader.target_id = sub_fader.target_id;
+                            fader.effect_channels.clone_from(&sub_fader.effect_channels);
+                        }
                         if fader.text.starts_with("Fader ") && !sub_fader.text.is_empty() {
                             fader.text.clone_from(&sub_fader.text);
                         }
@@ -1499,9 +1603,12 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
     // Promote By-Type palettes using resolved fixture manufacturer/model keys
     promote_by_type_palettes(&mut show, &pending.by_type_palettes);
 
+    // Resolve $$EffectChan / $$EffectData into Cue::effect_refs per CueList
+    resolve_ascii_effect_refs(&mut show, &pending.cue_effects, &pending.effect_masks);
+
     // Eos tracking pass (Eos with $$ChanMove/effects = tracking; non-Eos ASCII = Cue-Only/State)
     if pending.dialect == AsciiDialect::Eos {
-        finalize_eos_tracking(&mut show, &pending.cue_has_moves);
+        finalize_eos_tracking(&mut show, &pending.cue_chan_moves);
     } else {
         for seq in show.sequences.values_mut() {
             seq.tracking_mode = false;
@@ -1577,6 +1684,9 @@ fn parse_patch_token(token: &str, dim_def: &olc_devices::FixtureDefinition, show
     let (Ok(ch), Ok(dim)) = (ch_str.parse::<u32>(), dim_str.parse::<u32>()) else {
         return;
     };
+    if ch == 0 {
+        return;
+    }
     let Some(addr) = address_from_linear_dmx(dim) else {
         return;
     };
@@ -1638,52 +1748,85 @@ fn promote_by_type_palettes(
     }
 }
 
-fn finalize_eos_tracking(show: &mut Lightshow, cue_has_moves: &BTreeSet<(u32, u64)>) {
+fn resolve_ascii_effect_refs(
+    show: &mut Lightshow,
+    cue_effects: &HashMap<(u32, u64), AsciiEffectStore>,
+    effect_masks: &HashMap<u32, u32>,
+) {
     for (&seq_id, seq) in &mut show.sequences {
-        let has_moves = seq
-            .steps
-            .iter()
-            .any(|st| cue_has_moves.contains(&(seq_id, st.cue.number.to_bits())));
+        let mut active_effects: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for step in &mut seq.steps {
+            let Some(store) = cue_effects.get(&(seq_id, step.cue.number.to_bits())) else {
+                continue;
+            };
+            if !store.stopped.is_empty() {
+                active_effects.retain(|&eid, ch_list| {
+                    let emask = effect_masks.get(&eid).copied().unwrap_or(1);
+                    ch_list.retain(|ch| match store.stopped.get(ch) {
+                        None => true,
+                        Some(None) => false,
+                        Some(Some(sm)) => (emask & sm) != emask,
+                    });
+                    !ch_list.is_empty()
+                });
+            }
+            let mut cue_eids: Vec<u32> = Vec::new();
+            for (&eid, ch_list) in &store.started {
+                active_effects.insert(eid, ch_list.clone());
+                if !cue_eids.contains(&eid) {
+                    cue_eids.push(eid);
+                }
+            }
+            for &eid in &store.has_data {
+                if !store.started.contains_key(&eid)
+                    && active_effects.contains_key(&eid)
+                    && !cue_eids.contains(&eid)
+                {
+                    cue_eids.push(eid);
+                }
+            }
+            for &ch in store.stopped.keys() {
+                for (&eid, ch_list) in &active_effects {
+                    if ch_list.contains(&ch) && !cue_eids.contains(&eid) {
+                        cue_eids.push(eid);
+                    }
+                }
+            }
+            if !cue_eids.is_empty() {
+                step.cue.effect_refs = cue_eids;
+            }
+        }
+    }
+}
+
+fn finalize_eos_tracking(
+    show: &mut Lightshow,
+    cue_chan_moves: &HashMap<(u32, u64), BTreeMap<u32, f32>>,
+) {
+    for (&seq_id, seq) in &mut show.sequences {
+        let has_moves = seq.steps.iter().any(|st| {
+            cue_chan_moves
+                .get(&(seq_id, st.cue.number.to_bits()))
+                .is_some_and(|m| !m.is_empty())
+        });
         let has_effects = seq.steps.iter().any(|st| !st.cue.effect_refs.is_empty());
         seq.tracking_mode = has_moves || has_effects;
         if !has_moves {
             continue;
         }
-        let mut tracked_channels: BTreeMap<u32, f32> = BTreeMap::new();
-        let mut tracked_device_vals: BTreeMap<u32, BTreeMap<String, f32>> = BTreeMap::new();
-
         for st in &mut seq.steps {
-            if st.cue.is_block {
-                tracked_channels.clear();
-                tracked_device_vals.clear();
-            } else if st.cue.is_int_block {
-                tracked_channels.clear();
-            }
-
-            // Fill tracked values for channels/params not explicitly moved in this cue
-            for (&ch, &lvl) in &tracked_channels {
-                st.cue.channels.entry(ch).or_insert(lvl);
-            }
-            for (ch, vals) in &tracked_device_vals {
-                let entry = st.cue.device_values.entry(*ch).or_default();
-                for (attr, &v) in vals {
-                    entry.entry(attr.clone()).or_insert(v);
+            let Some(moves) = cue_chan_moves.get(&(seq_id, st.cue.number.to_bits())) else {
+                if !st.cue.is_block && !st.cue.is_int_block {
+                    st.cue.channels.clear();
                 }
-            }
-
-            // Update tracked state from this cue's values
-            for (&ch, &lvl) in &st.cue.channels {
-                if lvl > 0.0 {
-                    tracked_channels.insert(ch, lvl);
-                } else {
-                    tracked_channels.remove(&ch);
+                continue;
+            };
+            if st.cue.is_block || st.cue.is_int_block {
+                for (&ch, &lvl) in moves {
+                    st.cue.channels.insert(ch, lvl);
                 }
-            }
-            for (ch, vals) in &st.cue.device_values {
-                let entry = tracked_device_vals.entry(*ch).or_default();
-                for (attr, &v) in vals {
-                    entry.insert(attr.clone(), v);
-                }
+            } else {
+                st.cue.channels.clone_from(moves);
             }
         }
     }
@@ -2076,5 +2219,93 @@ ENDDATA
         assert!(dev.invert_pan);
         assert!(dev.invert_tilt);
         assert!(dev.swap_pan_tilt);
+    }
+
+    #[test]
+    fn ascii_patch_ignores_channel_zero_unpatched_dimmers() {
+        let ascii = "\
+IDENT 3:0
+PATCH 1 0<28 0<29 1<10
+ENDDATA
+";
+        let show = parse_ascii(ascii).expect("parse patch ch 0");
+        assert!(show.patch.get(0).is_none(), "channel 0 must be ignored");
+        let ch1 = show.patch.get(1).expect("channel 1");
+        assert_eq!(ch1.primary_address().map(|a| a.address), Some(10));
+    }
+
+    #[test]
+    fn ascii_followon_sets_wait_and_chanmove_strips_tracked_channels() {
+        let ascii = "\
+IDENT 3:0
+MANUFACTURER ETC
+CONSOLE Eos
+$CUELIST 1
+$CUE 1 1
+   UP 2
+   FOLLOWON 1.5
+   CHAN 1@80 2@50
+   $$CHANMOVE 1@80 2@50
+$CUE 1 2
+   UP 2
+   CHAN 1@80 2@50 3@100
+   $$CHANMOVE 3@100
+$CUE 1 3
+   $$BLOCK
+   CHAN 1@80 3@100
+   $$CHANMOVE 1@80
+ENDDATA
+";
+        let show = parse_ascii(ascii).expect("parse followon & chanmove");
+        let seq = &show.sequences[&1];
+        assert!(seq.tracking_mode);
+        let s1 = seq.find_cue(1.0).expect("cue 1");
+        assert_eq!(s1.wait, Some(1.5));
+        assert_eq!(s1.follow, None);
+
+        let s2 = seq.find_cue(2.0).expect("cue 2");
+        assert_eq!(s2.cue.channels.len(), 1);
+        assert_eq!(s2.cue.channels.get(&3), Some(&1.0));
+
+        let s3 = seq.find_cue(3.0).expect("cue 3");
+        assert_eq!(s3.cue.channels.get(&1), Some(&0.8));
+        assert_eq!(s3.cue.channels.get(&3), Some(&1.0));
+    }
+
+    #[test]
+    fn ascii_effectchan_tracks_cue_effect_refs_and_effect_submasters() {
+        let ascii = "\
+IDENT 3:0
+MANUFACTURER ETC
+CONSOLE Eos
+$CUELIST 1
+$CUE 1 1
+   $$EFFECTCHAN 3 1 1
+$CUE 1 2
+   $$EFFECTCHAN 103 1 2
+$CUE 1 3
+   $$EFFECTCHAN 0 1 1
+SUB 7
+   TEXT Circle FX
+   $$EFFECTCHAN 7 21 2
+$FADERDEF 1
+   $$TARGET S 7
+ENDDATA
+";
+        let show = parse_ascii(ascii).expect("parse effectchan");
+        let seq = &show.sequences[&1];
+        assert!(seq.tracking_mode);
+        assert_eq!(seq.find_cue(1.0).unwrap().cue.effect_refs, vec![3]);
+        assert_eq!(seq.find_cue(2.0).unwrap().cue.effect_refs, vec![103]);
+        assert_eq!(seq.find_cue(3.0).unwrap().cue.effect_refs, vec![103]);
+
+        assert!(
+            show.palettes.get(PaletteCategory::Preset, 7.0).is_none(),
+            "empty effect submaster must not create an empty Preset"
+        );
+        let f = &show.faders.pages[&1][&1];
+        assert_eq!(f.fader_type, FaderType::Effect);
+        assert_eq!(f.target_id, Some(7));
+        assert_eq!(f.effect_channels, vec![21]);
     }
 }
