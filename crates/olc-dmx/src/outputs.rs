@@ -141,12 +141,6 @@ impl UdpSacnOutput {
     }
 }
 
-impl Drop for UdpSacnOutput {
-    fn drop(&mut self) {
-        self.send_terminate_all();
-    }
-}
-
 impl DmxOutput for UdpSacnOutput {
     fn protocol(&self) -> Option<Protocol> {
         Some(Protocol::Sacn)
@@ -212,6 +206,10 @@ impl DmxOutput for UdpSacnOutput {
             }
         }
         Ok(())
+    }
+
+    fn shutdown(&mut self) {
+        self.send_terminate_all();
     }
 }
 
@@ -419,7 +417,7 @@ mod tests {
             ArtNetPacket::Dmx(ref d) if d.universe == expected_wire && d.data[0] == 180
         ));
 
-        drop(sacn_out);
+        sacn_out.send_terminate_all();
         let (term_pkt, _) = tokio::time::timeout(Duration::from_secs(3), sacn_rx.recv_data())
             .await
             .expect("sacn term timeout")

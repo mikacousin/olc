@@ -1,10 +1,14 @@
 //! Enttec DMX USB Pro / Mk2 framing protocol and output adapter.
 
 pub mod discovery;
+pub mod manager;
 pub mod protocol;
 pub mod transport;
 
 pub use discovery::{discover_enttec_ports, parse_hex_usb_id};
+pub use manager::{
+    EnttecEvent, EnttecPortManager, EnttecPortStatus, ManagedEnttecOutput, SerialOpener,
+};
 pub use protocol::{
     END_DELIMITER, EnttecDecodeError, FTDI_PID, FTDI_VID, LABEL_GET_SERIAL,
     LABEL_GET_WIDGET_PARAMS, LABEL_MK2_API2_KEY, LABEL_MK2_PORT_ASSIGN, LABEL_SEND_DMX_PORT1,

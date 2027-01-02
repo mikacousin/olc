@@ -22,7 +22,8 @@ pub use config::{
 pub use dmx_loop::{DmxLoop, DmxLoopStats};
 pub use engine::{DmxEngine, DmxOutput};
 pub use enttec::{
-    EnttecOutput, EnttecPortInfo, SharedSerialWriter, discover_enttec_ports, encode_mk2_api2_init,
+    EnttecEvent, EnttecOutput, EnttecPortInfo, EnttecPortManager, EnttecPortStatus,
+    ManagedEnttecOutput, SharedSerialWriter, discover_enttec_ports, encode_mk2_api2_init,
     open_enttec_serial, resolve_port_name,
 };
 pub use mergers::{HtpMerger, LtpMerger, MergeMode};

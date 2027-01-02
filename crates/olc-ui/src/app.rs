@@ -617,6 +617,7 @@ impl eframe::App for OlcApp {
         }
 
         if self.config.mode == AppMode::Console && self.views.dmx_outputs.running {
+            self.views.dmx_outputs.poll_events();
             let (_, frames) = build_viz_patch_and_frames(&self.core);
             self.views.dmx_outputs.push_frames(&frames);
         }

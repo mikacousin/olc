@@ -28,6 +28,9 @@ pub trait DmxOutput: Send {
     fn flush_sync(&mut self) -> Result<(), TransportError> {
         Ok(())
     }
+
+    /// Called when the engine stops so outputs can emit protocol termination packets.
+    fn shutdown(&mut self) {}
 }
 
 struct UniverseSlot {
@@ -146,6 +149,17 @@ impl DmxEngine {
         }
     }
 
+    /// Atomically replace `config` and `outputs` without stopping the 44 Hz [`DmxLoop`].
+    pub fn replace_outputs(&self, config: UniverseMap, outputs: Vec<Box<dyn DmxOutput>>) {
+        let mut guard = self.state.lock();
+        guard.config = config;
+        guard.sync_slots_with_config();
+        guard.outputs = outputs;
+        for slot in guard.slots.values_mut() {
+            slot.last_sent = None;
+        }
+    }
+
     /// Flush all dirty or keep-alive-due universes to registered outputs.
     pub fn flush_once(&self) {
         Self::flush_state(&self.state, Instant::now());
@@ -207,10 +221,14 @@ impl DmxEngine {
         Ok(())
     }
 
-    /// Stop the real-time DMX loop cleanly.
+    /// Stop the real-time DMX loop cleanly and notify outputs to shut down.
     pub fn stop(&mut self) {
         if let Some(mut handle) = self.loop_handle.take() {
             handle.stop();
+        }
+        let mut guard = self.state.lock();
+        for out in guard.outputs.iter_mut() {
+            out.shutdown();
         }
     }
 
@@ -339,5 +357,37 @@ mod tests {
         engine.flush_once();
         assert_eq!(*art_sent.lock(), vec![5]);
         assert_eq!(*sacn_sent.lock(), vec![1, 5]);
+    }
+
+    #[test]
+    fn dmx_engine_replace_outputs_hot_reloads_without_stopping_loop() {
+        let mut map = UniverseMap::new();
+        let mut u1 = UniverseConfig::new(1);
+        u1.enable(Protocol::Sacn).expect("enable sacn");
+        map.insert(u1);
+
+        let mut engine = DmxEngine::new(map.clone());
+        let sent_a = Arc::new(Mutex::new(Vec::new()));
+        engine.add_output(Box::new(FilteredOutput {
+            proto: Protocol::Sacn,
+            sent: Arc::clone(&sent_a),
+        }));
+        engine.set_channel(1, 0, 123);
+        engine.start(44.0).expect("start loop");
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(!sent_a.lock().is_empty());
+
+        let sent_b = Arc::new(Mutex::new(Vec::new()));
+        engine.replace_outputs(
+            map,
+            vec![Box::new(FilteredOutput {
+                proto: Protocol::Sacn,
+                sent: Arc::clone(&sent_b),
+            })],
+        );
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(!sent_b.lock().is_empty());
+        assert_eq!(engine.snapshot(1).map(|f| f[0]), Some(123));
+        engine.stop();
     }
 }

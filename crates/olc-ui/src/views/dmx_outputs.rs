@@ -2,14 +2,16 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
 use olc_dmx::{
     ARTNET_PORT, ArtNetDeviceInfo, ArtNetDeviceKind, ArtNetDiscovery, DmxEngine, DmxLoopStats,
-    EnttecOutput, EnttecPortInfo, Protocol, SACN_PORT, SacnDiscovery, SacnSourceInfo,
-    UdpArtNetOutput, UdpSacnOutput, UniverseConfig, UniverseMap, default_universe_map,
-    discover_enttec_ports, load_universe_map, open_enttec_serial, resolve_port_name,
-    save_universe_map,
+    DmxOutput, EnttecEvent, EnttecPortInfo, EnttecPortManager, EnttecPortStatus,
+    ManagedEnttecOutput, Protocol, SACN_PORT, SacnDiscovery, SacnSourceInfo, UdpArtNetOutput,
+    UdpSacnOutput, UniverseConfig, UniverseMap, default_universe_map, discover_enttec_ports,
+    load_universe_map, resolve_port_name, save_universe_map,
 };
 use olc_i18n::tr;
 
@@ -47,6 +49,22 @@ pub enum DmxOutputsTab {
     DmxIn,
 }
 
+/// Severity level for non-blocking DMX notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DmxNotifLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+/// Non-blocking DMX hardware/network lifecycle notification.
+#[derive(Debug, Clone)]
+pub struct DmxNotification {
+    pub level: DmxNotifLevel,
+    pub message: String,
+    pub created_at: Instant,
+}
+
 /// Manages configured DMX universes and the real-time 44 Hz [`DmxEngine`].
 pub struct DmxOutputManager {
     pub universes: UniverseMap,
@@ -55,12 +73,17 @@ pub struct DmxOutputManager {
     pub discovered_ports: Vec<EnttecPortInfo>,
     pub active_tab: DmxOutputsTab,
     pub running: bool,
+    pub dirty_config: bool,
     pub last_error: Option<String>,
     pub new_universe_id: u16,
+    pub notifications: Vec<DmxNotification>,
     confirm_remove_uid: Option<u16>,
     engine: Option<DmxEngine>,
     artnet_discovery: Option<ArtNetDiscovery>,
     sacn_discovery: Option<SacnDiscovery>,
+    enttec_managers: BTreeMap<String, Arc<EnttecPortManager>>,
+    known_artnet_nodes: BTreeMap<Ipv4Addr, String>,
+    known_sacn_sources: BTreeMap<[u8; 16], String>,
 }
 
 impl Default for DmxOutputManager {
@@ -80,12 +103,17 @@ impl Default for DmxOutputManager {
             discovered_ports: Vec::new(),
             active_tab: DmxOutputsTab::Universes,
             running: false,
+            dirty_config: false,
             last_error: None,
             new_universe_id,
+            notifications: Vec::new(),
             confirm_remove_uid: None,
             engine: None,
             artnet_discovery: None,
             sacn_discovery: None,
+            enttec_managers: BTreeMap::new(),
+            known_artnet_nodes: BTreeMap::new(),
+            known_sacn_sources: BTreeMap::new(),
         }
     }
 }
@@ -99,6 +127,7 @@ impl DmxOutputManager {
             self.last_error = Some(format!("Failed to save universes.json: {err}"));
         } else {
             self.last_error = None;
+            self.dirty_config = false;
         }
     }
 
@@ -109,20 +138,19 @@ impl DmxOutputManager {
 
     /// Auto-provision any patch universe `>= 1` missing from `UniverseMap` and the live engine.
     pub fn ensure_patch_universes(&mut self, uids: impl IntoIterator<Item = u16>) {
+        let mut added = false;
         for uid in uids {
             if self.universes.ensure_universe(uid) {
-                if let Some(engine) = &self.engine {
-                    engine.ensure_universe(uid);
-                }
+                added = true;
                 self.new_universe_id = next_free_universe_id(&self.universes);
             }
         }
+        if added && self.running {
+            self.hot_reload();
+        }
     }
 
-    /// Bind sockets/serial ports and start the dedicated 44 Hz [`DmxEngine`].
-    pub fn start(&mut self) -> Result<(), String> {
-        self.stop();
-
+    fn build_outputs_and_sync_discovery(&mut self) -> Result<Vec<Box<dyn DmxOutput>>, String> {
         let needs_sacn = self
             .universes
             .iter()
@@ -150,7 +178,7 @@ impl DmxOutputManager {
             })
             .collect();
 
-        let mut engine = DmxEngine::new(self.universes.clone());
+        let mut outputs: Vec<Box<dyn DmxOutput>> = Vec::new();
         let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
 
         if needs_sacn {
@@ -163,25 +191,31 @@ impl DmxOutputManager {
                 .filter(|(uid, cfg)| **uid >= 1 && has_protocol(cfg, Protocol::Sacn))
                 .map(|(&uid, _)| uid)
                 .collect();
-            let sacn_disc = SacnDiscovery::start(
-                SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), SACN_PORT),
-                sacn.cid(),
-                "OpenLightingConsole".into(),
-                sacn_universes.clone(),
-                None,
-            )
-            .or_else(|_| {
-                SacnDiscovery::start(
-                    bind_addr,
+            if let Some(disc) = &self.sacn_discovery {
+                disc.set_active_universes(sacn_universes);
+            } else {
+                self.sacn_discovery = SacnDiscovery::start(
+                    SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), SACN_PORT),
                     sacn.cid(),
                     "OpenLightingConsole".into(),
-                    sacn_universes,
+                    sacn_universes.clone(),
                     None,
                 )
-            })
-            .ok();
-            self.sacn_discovery = sacn_disc;
-            engine.add_output(Box::new(sacn));
+                .or_else(|_| {
+                    SacnDiscovery::start(
+                        bind_addr,
+                        sacn.cid(),
+                        "OpenLightingConsole".into(),
+                        sacn_universes,
+                        None,
+                    )
+                })
+                .ok();
+            }
+            outputs.push(Box::new(sacn));
+        } else {
+            self.sacn_discovery = None;
+            self.known_sacn_sources.clear();
         }
 
         if needs_artnet {
@@ -199,36 +233,44 @@ impl DmxOutputManager {
                 .filter(|(_, cfg)| has_protocol(cfg, Protocol::ArtNet))
                 .map(|(&uid, cfg)| cfg.artnet.artnet_universe(uid))
                 .collect();
-            let art_disc = ArtNetDiscovery::start(
-                SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), ARTNET_PORT),
-                target,
-                artnet_wire_universes.clone(),
-            )
-            .or_else(|_| ArtNetDiscovery::start(bind_addr, target, artnet_wire_universes))
-            .ok();
-            if let Some(disc) = &art_disc {
+            if let Some(disc) = &self.artnet_discovery {
+                disc.set_local_universes(artnet_wire_universes);
+            } else {
+                self.artnet_discovery = ArtNetDiscovery::start(
+                    SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), ARTNET_PORT),
+                    target,
+                    artnet_wire_universes.clone(),
+                )
+                .or_else(|_| ArtNetDiscovery::start(bind_addr, target, artnet_wire_universes))
+                .ok();
+            }
+            if let Some(disc) = &self.artnet_discovery {
                 artnet.set_node_lookup(disc.node_lookup());
             }
-            self.artnet_discovery = art_disc;
-            engine.add_output(Box::new(artnet));
+            outputs.push(Box::new(artnet));
+        } else {
+            self.artnet_discovery = None;
+            self.known_artnet_nodes.clear();
         }
 
-        if !enttec_universes.is_empty() {
+        if enttec_universes.is_empty() {
+            self.enttec_managers.clear();
+        } else {
             if self.discovered_ports.is_empty() {
                 self.scan_ports();
             }
             let mut by_port: BTreeMap<String, Vec<(u16, u8, String)>> = BTreeMap::new();
             for (uid, port_cfg, port_idx, model) in enttec_universes {
-                let resolved =
-                    resolve_port_name(&port_cfg, &self.discovered_ports).ok_or_else(|| {
-                        format!("No Enttec port found for universe {uid} ({port_cfg})")
-                    })?;
+                let port_key = resolve_port_name(&port_cfg, &self.discovered_ports)
+                    .unwrap_or_else(|| port_cfg.clone());
                 by_port
-                    .entry(resolved)
+                    .entry(port_key)
                     .or_default()
                     .push((uid, port_idx, model));
             }
-            for (resolved, entries) in by_port {
+            self.enttec_managers.retain(|k, _| by_port.contains_key(k));
+
+            for (port_key, entries) in by_port {
                 let force_v1 = entries.iter().all(|(_, _, m)| m == "Pro V1");
                 let explicit_mk2 = entries
                     .iter()
@@ -236,17 +278,43 @@ impl DmxOutputManager {
                 let detected_mk2 = self
                     .discovered_ports
                     .iter()
-                    .any(|p| p.port_name == resolved && p.is_mk2());
+                    .any(|p| p.port_name == port_key && p.is_mk2());
                 let is_mk2 = !force_v1 && (explicit_mk2 || detected_mk2);
 
-                let writer = open_enttec_serial(&resolved, is_mk2)
-                    .map_err(|e| format!("Enttec open {resolved} failed: {e}"))?;
+                let needs_new = self
+                    .enttec_managers
+                    .get(&port_key)
+                    .is_none_or(|m| m.is_mk2() != is_mk2);
+                let manager = if needs_new {
+                    let m = EnttecPortManager::start(port_key.clone(), is_mk2);
+                    self.enttec_managers
+                        .insert(port_key.clone(), Arc::clone(&m));
+                    m
+                } else {
+                    Arc::clone(&self.enttec_managers[&port_key])
+                };
+
                 for (uid, port_idx, _) in entries {
-                    engine.add_output(Box::new(EnttecOutput::new(uid, port_idx, writer.clone())));
+                    outputs.push(Box::new(ManagedEnttecOutput::new(
+                        uid,
+                        port_idx,
+                        Arc::clone(&manager),
+                    )));
                 }
             }
         }
 
+        Ok(outputs)
+    }
+
+    /// Bind sockets/serial ports and start the dedicated 44 Hz [`DmxEngine`].
+    pub fn start(&mut self) -> Result<(), String> {
+        self.stop();
+        let outputs = self.build_outputs_and_sync_discovery()?;
+        let mut engine = DmxEngine::new(self.universes.clone());
+        for out in outputs {
+            engine.add_output(out);
+        }
         engine
             .start(44.0)
             .map_err(|e| format!("DMX loop start failed: {e}"))?;
@@ -256,12 +324,133 @@ impl DmxOutputManager {
         Ok(())
     }
 
+    /// Hot-reload protocol outputs and discovery without stopping the 44 Hz DMX loop.
+    pub fn hot_reload(&mut self) {
+        if !self.running {
+            return;
+        }
+        match self.build_outputs_and_sync_discovery() {
+            Ok(outputs) => {
+                if let Some(engine) = &self.engine {
+                    engine.replace_outputs(self.universes.clone(), outputs);
+                }
+                self.last_error = None;
+            }
+            Err(err) => {
+                self.last_error = Some(err);
+            }
+        }
+    }
+
+    /// Poll Enttec hotplug events and Art-Net/sACN discovery diffs into non-blocking notifications.
+    pub fn poll_events(&mut self) {
+        let now = Instant::now();
+        self.notifications
+            .retain(|n| now.duration_since(n.created_at) < Duration::from_secs(6));
+
+        for mgr in self.enttec_managers.values() {
+            for ev in mgr.drain_events() {
+                let (level, message) = match ev {
+                    EnttecEvent::Connected { port } => (
+                        DmxNotifLevel::Info,
+                        format!("Enttec USB Pro connected on {port}"),
+                    ),
+                    EnttecEvent::ConnectFailed { port, error } => (
+                        DmxNotifLevel::Error,
+                        format!("Enttec connection failed on {port}: {error}"),
+                    ),
+                    EnttecEvent::Disconnected { port, error } => (
+                        DmxNotifLevel::Warning,
+                        format!("Enttec USB Pro disconnected on {port}: {error}"),
+                    ),
+                };
+                self.notifications.push(DmxNotification {
+                    level,
+                    message,
+                    created_at: now,
+                });
+            }
+        }
+
+        if let Some(disc) = &self.artnet_discovery {
+            let mut next_nodes = BTreeMap::new();
+            for dev in disc.devices_snapshot() {
+                if dev.kind == ArtNetDeviceKind::Node {
+                    next_nodes.insert(dev.ip, dev.name);
+                }
+            }
+            for (ip, name) in &next_nodes {
+                if !self.known_artnet_nodes.contains_key(ip) {
+                    self.notifications.push(DmxNotification {
+                        level: DmxNotifLevel::Info,
+                        message: format!("Art-Net Node detected: {name} ({ip})"),
+                        created_at: now,
+                    });
+                }
+            }
+            for (ip, name) in &self.known_artnet_nodes {
+                if !next_nodes.contains_key(ip) {
+                    self.notifications.push(DmxNotification {
+                        level: DmxNotifLevel::Warning,
+                        message: format!("Art-Net Node lost: {name} ({ip})"),
+                        created_at: now,
+                    });
+                }
+            }
+            self.known_artnet_nodes = next_nodes;
+        }
+
+        if let Some(disc) = &self.sacn_discovery {
+            let mut next_sources = BTreeMap::new();
+            for src in disc.sources_snapshot() {
+                next_sources.insert(src.cid, src.source_name);
+            }
+            for (cid, name) in &next_sources {
+                if !self.known_sacn_sources.contains_key(cid) {
+                    self.notifications.push(DmxNotification {
+                        level: DmxNotifLevel::Info,
+                        message: format!("sACN Source detected: {name}"),
+                        created_at: now,
+                    });
+                }
+            }
+            for (cid, name) in &self.known_sacn_sources {
+                if !next_sources.contains_key(cid) {
+                    self.notifications.push(DmxNotification {
+                        level: DmxNotifLevel::Warning,
+                        message: format!("sACN Source lost: {name}"),
+                        created_at: now,
+                    });
+                }
+            }
+            self.known_sacn_sources = next_sources;
+        }
+    }
+
+    /// Return the live Enttec status for a universe's configured port.
+    pub fn enttec_status_for_port(&self, port_cfg: &str) -> Option<EnttecPortStatus> {
+        let query = if port_cfg.is_empty() {
+            self.enttec_port.as_str()
+        } else {
+            port_cfg
+        };
+        let resolved =
+            resolve_port_name(query, &self.discovered_ports).unwrap_or_else(|| query.to_string());
+        self.enttec_managers
+            .get(&resolved)
+            .or_else(|| self.enttec_managers.get(query))
+            .map(|m| m.status())
+    }
+
     /// Stop transmitting, terminate sACN streams, and release UDP/serial handles.
     pub fn stop(&mut self) {
         self.running = false;
         self.engine = None;
         self.artnet_discovery = None;
         self.sacn_discovery = None;
+        self.enttec_managers.clear();
+        self.known_artnet_nodes.clear();
+        self.known_sacn_sources.clear();
     }
 
     /// Return snapshot of discovered Art-Net nodes and controllers.
@@ -326,6 +515,9 @@ pub fn show_dmx_outputs(
     mgr: &mut DmxOutputManager,
     patched_counts: &HashMap<u16, usize>,
 ) {
+    let mut target_changed = false;
+    let mut config_changed = false;
+
     ui.horizontal_wrapped(|ui| {
         let toggle_label = if mgr.running {
             "Stop DMX Output"
@@ -375,7 +567,12 @@ pub fn show_dmx_outputs(
 
         ui.separator();
         ui.label("Art-Net Target:");
-        ui.add(egui::TextEdit::singleline(&mut mgr.artnet_target).desired_width(150.0));
+        if ui
+            .add(egui::TextEdit::singleline(&mut mgr.artnet_target).desired_width(150.0))
+            .lost_focus()
+        {
+            target_changed = true;
+        }
 
         if ui.button(tr("Scan USB Ports")).clicked() {
             mgr.scan_ports();
@@ -401,14 +598,27 @@ pub fn show_dmx_outputs(
             let _ = cfg.enable(Protocol::Sacn);
             mgr.universes.insert(cfg);
             mgr.new_universe_id = next_free_universe_id(&mgr.universes);
+            config_changed = true;
         }
         if ui.button(tr("Save Config")).clicked() {
             mgr.save_config();
+        }
+        if mgr.dirty_config {
+            ui.label(RichText::new("Unsaved").small().color(DARK.warning));
         }
     });
 
     if let Some(err) = &mgr.last_error {
         ui.label(RichText::new(err).color(DARK.danger).small());
+    }
+
+    for notif in &mgr.notifications {
+        let color = match notif.level {
+            DmxNotifLevel::Info => DARK.success,
+            DmxNotifLevel::Warning => DARK.warning,
+            DmxNotifLevel::Error => DARK.danger,
+        };
+        ui.label(RichText::new(&notif.message).small().color(color));
     }
 
     ui.separator();
@@ -437,7 +647,11 @@ pub fn show_dmx_outputs(
     ui.separator();
 
     match mgr.active_tab {
-        DmxOutputsTab::Universes => show_universes_tab(ui, mgr, patched_counts),
+        DmxOutputsTab::Universes => {
+            if show_universes_tab(ui, mgr, patched_counts) {
+                config_changed = true;
+            }
+        }
         DmxOutputsTab::NetworkDiscovery => show_network_discovery_tab(ui, mgr),
         DmxOutputsTab::DmxIn => {
             egui::Frame::new()
@@ -461,16 +675,27 @@ pub fn show_dmx_outputs(
                 });
         }
     }
+
+    if target_changed {
+        config_changed = true;
+    }
+    if config_changed {
+        mgr.dirty_config = true;
+        if mgr.running {
+            mgr.hot_reload();
+        }
+    }
 }
 
 fn show_universes_tab(
     ui: &mut egui::Ui,
     mgr: &mut DmxOutputManager,
     patched_counts: &HashMap<u16, usize>,
-) {
+) -> bool {
     let ids: Vec<u16> = mgr.universes.iter().map(|(&id, _)| id).collect();
     let can_remove_any = ids.len() > 1;
     let mut to_remove = None;
+    let mut changed = false;
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         for uid in ids {
@@ -480,6 +705,11 @@ fn show_universes_tab(
                 .get(uid)
                 .map_or(uid, |c| c.artnet.artnet_universe(uid));
             let unicast_nodes = mgr.artnet_node_count(wire_u);
+            let enttec_status = mgr
+                .universes
+                .get(uid)
+                .filter(|c| has_protocol(c, Protocol::DmxUsbPro))
+                .and_then(|c| mgr.enttec_status_for_port(&c.dmx_usb_pro.port));
             let Some(cfg) = mgr.universes.get_mut(uid) else {
                 continue;
             };
@@ -544,18 +774,37 @@ fn show_universes_tab(
                             let mut artnet_on = has_protocol(cfg, Protocol::ArtNet);
                             if ui.checkbox(&mut artnet_on, "Enable Art-Net").changed() {
                                 set_protocol_enabled(cfg, Protocol::ArtNet, artnet_on);
+                                changed = true;
                             }
                             ui.add_enabled_ui(artnet_on, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.label("Net:");
-                                    ui.add(
-                                        egui::DragValue::new(&mut cfg.artnet.net).range(0..=127),
-                                    );
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut cfg.artnet.net)
+                                                .range(0..=127),
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
                                     ui.label("Sub:");
-                                    ui.add(egui::DragValue::new(&mut cfg.artnet.sub).range(0..=15));
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut cfg.artnet.sub).range(0..=15),
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.checkbox(&mut cfg.artnet.sync_active, "ArtSync");
+                                    if ui
+                                        .checkbox(&mut cfg.artnet.sync_active, "ArtSync")
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
                                     ui.label(
                                         RichText::new(format!(
                                             "Addr {}.{}.{}",
@@ -600,37 +849,80 @@ fn show_universes_tab(
                                 .changed()
                             {
                                 set_protocol_enabled(cfg, Protocol::Sacn, sacn_on);
+                                changed = true;
                             }
                             ui.add_enabled_ui(sacn_on && uid > 0, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.label("Priority:");
-                                    ui.add(
-                                        egui::DragValue::new(&mut cfg.sacn.priority).range(1..=200),
-                                    );
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut cfg.sacn.priority)
+                                                .range(1..=200),
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
                                 });
                                 ui.horizontal(|ui| {
                                     ui.label("Sync Addr:");
-                                    ui.add(
-                                        egui::DragValue::new(&mut cfg.sacn.sync_address)
-                                            .range(0..=63999),
-                                    );
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut cfg.sacn.sync_address)
+                                                .range(0..=63999),
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
                                 });
                             });
                         });
 
                         // Column 3: Enttec DMX USB Pro / Mk2
                         cols[2].vertical(|ui| {
-                            ui.label(
-                                RichText::new("Enttec USB Pro")
-                                    .strong()
-                                    .color(DARK.text_primary),
-                            );
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Enttec USB Pro")
+                                        .strong()
+                                        .color(DARK.text_primary),
+                                );
+                                if let Some(status) = &enttec_status {
+                                    match status {
+                                        EnttecPortStatus::Connected { port } => {
+                                            ui.label(
+                                                RichText::new("● Connected")
+                                                    .small()
+                                                    .color(DARK.success),
+                                            )
+                                            .on_hover_text(port);
+                                        }
+                                        EnttecPortStatus::Reconnecting { port, error } => {
+                                            ui.label(
+                                                RichText::new("● Reconnecting…")
+                                                    .small()
+                                                    .color(DARK.warning),
+                                            )
+                                            .on_hover_text(format!("{port}: {error}"));
+                                        }
+                                        EnttecPortStatus::Disconnected { port, error } => {
+                                            ui.label(
+                                                RichText::new("● Disconnected")
+                                                    .small()
+                                                    .color(DARK.danger),
+                                            )
+                                            .on_hover_text(format!("{port}: {error}"));
+                                        }
+                                    }
+                                }
+                            });
                             let mut enttec_on = has_protocol(cfg, Protocol::DmxUsbPro);
                             if ui
                                 .checkbox(&mut enttec_on, "Enable Enttec USB Pro")
                                 .changed()
                             {
                                 set_protocol_enabled(cfg, Protocol::DmxUsbPro, enttec_on);
+                                changed = true;
                             }
                             ui.add_enabled_ui(enttec_on, |ui| {
                                 egui::ComboBox::from_id_salt(("enttec_port", uid))
@@ -640,11 +932,16 @@ fn show_universes_tab(
                                         cfg.dmx_usb_pro.port.as_str()
                                     })
                                     .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut cfg.dmx_usb_pro.port,
-                                            "Auto-detect".into(),
-                                            "Auto-detect",
-                                        );
+                                        if ui
+                                            .selectable_value(
+                                                &mut cfg.dmx_usb_pro.port,
+                                                "Auto-detect".into(),
+                                                "Auto-detect",
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
                                         for p in &mgr.discovered_ports {
                                             let lbl = if p.is_mk2() {
                                                 format!("{} (DMX USB PRO MK2)", p.port_name)
@@ -653,11 +950,16 @@ fn show_universes_tab(
                                             } else {
                                                 p.port_name.clone()
                                             };
-                                            ui.selectable_value(
-                                                &mut cfg.dmx_usb_pro.port,
-                                                p.port_name.clone(),
-                                                lbl,
-                                            );
+                                            if ui
+                                                .selectable_value(
+                                                    &mut cfg.dmx_usb_pro.port,
+                                                    p.port_name.clone(),
+                                                    lbl,
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                            }
                                         }
                                     });
 
@@ -671,11 +973,16 @@ fn show_universes_tab(
                                         })
                                         .show_ui(ui, |ui| {
                                             for model in ["Auto-detect", "Pro V1", "Pro Mk2"] {
-                                                ui.selectable_value(
-                                                    &mut cfg.dmx_usb_pro.model,
-                                                    model.into(),
-                                                    model,
-                                                );
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut cfg.dmx_usb_pro.model,
+                                                        model.into(),
+                                                        model,
+                                                    )
+                                                    .changed()
+                                                {
+                                                    changed = true;
+                                                }
                                             }
                                         });
 
@@ -688,16 +995,26 @@ fn show_universes_tab(
                                         .width(70.0)
                                         .selected_text(port_lbl)
                                         .show_ui(ui, |ui| {
-                                            ui.selectable_value(
-                                                &mut cfg.dmx_usb_pro.port_index,
-                                                1,
-                                                "Port 1",
-                                            );
-                                            ui.selectable_value(
-                                                &mut cfg.dmx_usb_pro.port_index,
-                                                2,
-                                                "Port 2",
-                                            );
+                                            if ui
+                                                .selectable_value(
+                                                    &mut cfg.dmx_usb_pro.port_index,
+                                                    1,
+                                                    "Port 1",
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                            }
+                                            if ui
+                                                .selectable_value(
+                                                    &mut cfg.dmx_usb_pro.port_index,
+                                                    2,
+                                                    "Port 2",
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                            }
                                         });
                                 });
                             });
@@ -711,7 +1028,9 @@ fn show_universes_tab(
     if let Some(uid) = to_remove {
         mgr.universes.remove(uid);
         mgr.new_universe_id = next_free_universe_id(&mgr.universes);
+        changed = true;
     }
+    changed
 }
 
 fn format_universe_list(universes: &std::collections::BTreeSet<u16>) -> String {
