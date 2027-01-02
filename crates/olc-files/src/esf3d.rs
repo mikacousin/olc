@@ -934,11 +934,126 @@ fn default_layer(parameter: &str, waveform: WaveformType, phase_offset_deg: f32)
     }
 }
 
-fn extract_effect_curve_points(curve_obj: &EosValue) -> Vec<(f32, f32)> {
-    let mut pts = Vec::new();
-    let Some((_, cf)) = as_obj_fields(curve_obj) else {
+fn resample_curve_points(pts: Vec<(f32, f32)>, max_points: usize) -> Vec<(f32, f32)> {
+    if pts.len() <= 1 {
         return pts;
+    }
+    let mut by_slot: BTreeMap<u8, (f32, f32)> = BTreeMap::new();
+    for (t, y) in pts {
+        let slot = (t.clamp(0.0, 1.0) * 255.0).round() as u8;
+        by_slot.insert(slot, (t.clamp(0.0, 1.0), y.clamp(0.0, 1.0)));
+    }
+    let ordered: Vec<(f32, f32)> = by_slot.into_values().collect();
+    if ordered.len() <= max_points {
+        return ordered;
+    }
+    let step = (ordered.len() - 1) as f32 / (max_points - 1) as f32;
+    let mut out = Vec::with_capacity(max_points);
+    let mut last_idx = usize::MAX;
+    for i in 0..(max_points - 1) {
+        let idx = ((i as f32) * step).round() as usize;
+        if idx != last_idx && idx < ordered.len() {
+            out.push(ordered[idx]);
+            last_idx = idx;
+        }
+    }
+    let end_idx = ordered.len() - 1;
+    if last_idx != end_idx {
+        out.push(ordered[end_idx]);
+    }
+    out
+}
+
+type CurveAxes = (i64, Vec<(f32, f32)>, Vec<(f32, f32)>);
+
+fn extract_eos_effect_curve_axes(curve_obj: &EosValue) -> CurveAxes {
+    let Some((_, cf)) = as_obj_fields(curve_obj) else {
+        return (0, Vec::new(), Vec::new());
     };
+    let dim = cf.get(2).and_then(as_int).unwrap_or(0);
+    let cycle_ms = cf
+        .get(6)
+        .and_then(as_f32)
+        .filter(|&v| v > 0.0)
+        .unwrap_or(0.0);
+
+    if let Some((_, pts_tbl)) = cf.get(8).and_then(as_obj_fields) {
+        let mut raw_rows: Vec<(f32, f32, f32)> = Vec::new();
+        let mut si = 8usize;
+        while si + 1 < pts_tbl.len() {
+            if let Some((_, pt)) = as_obj_fields(&pts_tbl[si + 1])
+                && pt.len() >= 5
+            {
+                let vx = if matches!(pt[1], EosValue::Null) {
+                    -1.0
+                } else {
+                    as_f32(&pt[1]).unwrap_or(0.0).clamp(-1.0, 1.0)
+                };
+                let vy = if dim >= 2 {
+                    if matches!(pt[2], EosValue::Null) {
+                        -1.0
+                    } else {
+                        as_f32(&pt[2]).unwrap_or(0.0).clamp(-1.0, 1.0)
+                    }
+                } else {
+                    0.0
+                };
+                let dt_ms = as_f32(&pt[4]).filter(|&v| v >= 0.0).unwrap_or(0.0);
+                raw_rows.push((vx, vy, dt_ms));
+            }
+            si += 2;
+        }
+        if raw_rows.len() < 2 {
+            return (dim, Vec::new(), Vec::new());
+        }
+        let total_dt: f32 = raw_rows.iter().map(|(_, _, dt)| *dt).sum();
+        let denom = if total_dt > 0.0 { total_dt } else { cycle_ms };
+        let mut x_pts = Vec::new();
+        let mut y_pts = Vec::new();
+        if denom > 0.0 {
+            let mut acc = 0.0_f32;
+            for (idx, &(vx, vy, dt_ms)) in raw_rows.iter().enumerate() {
+                let t_norm = if idx == 0 {
+                    if dt_ms > 0.0 {
+                        acc += dt_ms;
+                    }
+                    0.0
+                } else {
+                    acc += dt_ms;
+                    (acc / denom).clamp(0.0, 1.0)
+                };
+                x_pts.push((t_norm, ((vx + 1.0) * 0.5).clamp(0.0, 1.0)));
+                if dim >= 2 {
+                    y_pts.push((t_norm, ((vy + 1.0) * 0.5).clamp(0.0, 1.0)));
+                }
+            }
+            if let Some(&(last_t, _)) = x_pts.last()
+                && last_t < 0.999
+            {
+                x_pts.push((1.0, x_pts[0].1));
+                if dim >= 2 && !y_pts.is_empty() {
+                    y_pts.push((1.0, y_pts[0].1));
+                }
+            }
+        } else {
+            let n = raw_rows.len();
+            for (idx, &(vx, vy, _)) in raw_rows.iter().enumerate() {
+                let t_norm = idx as f32 / (n - 1) as f32;
+                x_pts.push((t_norm, ((vx + 1.0) * 0.5).clamp(0.0, 1.0)));
+                if dim >= 2 {
+                    y_pts.push((t_norm, ((vy + 1.0) * 0.5).clamp(0.0, 1.0)));
+                }
+            }
+        }
+        return (
+            dim,
+            resample_curve_points(x_pts, 64),
+            resample_curve_points(y_pts, 64),
+        );
+    }
+
+    // Synthetic fallback: direct (x, y) pairs in cf
+    let mut pts = Vec::new();
     for node in cf {
         if let Some((_, pf)) = as_obj_fields(node)
             && pf.len() >= 2
@@ -946,10 +1061,30 @@ fn extract_effect_curve_points(curve_obj: &EosValue) -> Vec<(f32, f32)> {
             && (0.0..=1.0).contains(&x)
             && (-1.0..=1.0).contains(&y)
         {
-            pts.push((x, y));
+            pts.push((x, y.clamp(0.0, 1.0)));
         }
     }
-    pts
+    (dim, pts, Vec::new())
+}
+
+fn alloc_curve_id(curves: &olc_show::CurveManager) -> u16 {
+    let mut cid = 1000u16;
+    while curves.get(cid).is_some() && cid < u16::MAX {
+        cid += 1;
+    }
+    cid
+}
+
+fn axis_amplitude(pts: &[(f32, f32)]) -> f32 {
+    if pts.is_empty() {
+        return 0.0;
+    }
+    let min_y = pts.iter().map(|&(_, y)| y).fold(f32::INFINITY, f32::min);
+    let max_y = pts
+        .iter()
+        .map(|&(_, y)| y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    max_y - min_y
 }
 
 fn decode_esf3d_effect(
@@ -1029,55 +1164,68 @@ fn decode_esf3d_effect(
 
     let mut layers = Vec::new();
     if steps.is_empty() {
-        let curve_pts = fields
-            .get(23)
-            .map(extract_effect_curve_points)
-            .unwrap_or_default();
-        if curve_pts.len() >= 2 {
-            let mut cid = 1000u16;
-            while curves.get(cid).is_some() && cid < u16::MAX {
-                cid += 1;
+        let lower = resolved_label.to_ascii_lowercase();
+        let mut pids = Vec::new();
+        if let Some((_, efields)) = fields.get(22).and_then(as_obj_fields) {
+            for val in efields {
+                if let Some(pid) = as_int(val).and_then(|v| u32::try_from(v).ok()) {
+                    pids.push(pid);
+                }
             }
-            let mut curve = Curve::linear(cid, format!("{resolved_label} Curve"), true);
-            curve.kind = CurveKind::Interpolate {
-                points: curve_pts
-                    .into_iter()
-                    .map(|(x, y)| (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)))
-                    .collect(),
-            };
+        }
+        let is_focus = pids.iter().any(|&p| p == 2 || p == 3)
+            || lower.contains("circle")
+            || lower.contains("pan")
+            || lower.contains("tilt")
+            || lower.contains("focus");
+        let is_color = pids.iter().any(|&p| (9..=14).contains(&p))
+            || lower.contains("rainbow")
+            || lower.contains("color")
+            || lower.contains("rgb");
+
+        let (_dim, x_pts, y_pts) = fields
+            .get(23)
+            .map(extract_eos_effect_curve_axes)
+            .unwrap_or_default();
+
+        if is_focus
+            && x_pts.len() >= 2
+            && y_pts.len() >= 2
+            && (axis_amplitude(&x_pts) > 1e-3 || axis_amplitude(&y_pts) > 1e-3)
+        {
+            let cid_x = alloc_curve_id(curves);
+            let mut cx = Curve::linear(cid_x, format!("{resolved_label} (Pan)"), true);
+            cx.kind = CurveKind::Segments { points: x_pts };
+            curves.insert(cx);
+
+            let cid_y = alloc_curve_id(curves);
+            let mut cy = Curve::linear(cid_y, format!("{resolved_label} (Tilt)"), true);
+            cy.kind = CurveKind::Segments { points: y_pts };
+            curves.insert(cy);
+
+            let mut lx = default_layer("pan", WaveformType::Curve, 0.0);
+            lx.curve_id = Some(cid_x);
+            let mut ly = default_layer("tilt", WaveformType::Curve, 0.0);
+            ly.curve_id = Some(cid_y);
+            layers.push(lx);
+            layers.push(ly);
+        } else if !is_focus && !is_color && x_pts.len() >= 2 && axis_amplitude(&x_pts) > 1e-3 {
+            let cid = alloc_curve_id(curves);
+            let mut curve = Curve::linear(cid, resolved_label.clone(), true);
+            curve.kind = CurveKind::Segments { points: x_pts };
             curves.insert(curve);
             let mut layer = default_layer("intensity", WaveformType::Curve, 0.0);
             layer.curve_id = Some(cid);
             layers.push(layer);
+        } else if is_focus {
+            layers.push(default_layer("pan", WaveformType::Sine, 0.0));
+            layers.push(default_layer("tilt", WaveformType::Cosine, 0.0));
+        } else if is_color {
+            layers.push(default_layer("red", WaveformType::Sine, 0.0));
+            layers.push(default_layer("green", WaveformType::Sine, 120.0));
+            layers.push(default_layer("blue", WaveformType::Sine, 240.0));
         } else {
-            let lower = resolved_label.to_ascii_lowercase();
-            let mut pids = Vec::new();
-            if let Some((_, efields)) = fields.get(22).and_then(as_obj_fields) {
-                for val in efields {
-                    if let Some(pid) = as_int(val).and_then(|v| u32::try_from(v).ok()) {
-                        pids.push(pid);
-                    }
-                }
-            }
-            let is_focus = pids.iter().any(|&p| p == 2 || p == 3)
-                || lower.contains("circle")
-                || lower.contains("pan")
-                || lower.contains("tilt")
-                || lower.contains("focus");
-            let is_color = pids.iter().any(|&p| (9..=14).contains(&p))
-                || lower.contains("rainbow")
-                || lower.contains("color")
-                || lower.contains("rgb");
-            if is_focus {
-                layers.push(default_layer("pan", WaveformType::Sine, 0.0));
-                layers.push(default_layer("tilt", WaveformType::Cosine, 0.0));
-            } else if is_color {
-                layers.push(default_layer("red", WaveformType::Sine, 0.0));
-                layers.push(default_layer("green", WaveformType::Sine, 120.0));
-                layers.push(default_layer("blue", WaveformType::Sine, 240.0));
-            } else {
-                layers.push(default_layer("intensity", WaveformType::Sine, 0.0));
-            }
+            layers.push(default_layer("intensity", WaveformType::Sine, 0.0));
         }
     }
 
@@ -1713,6 +1861,13 @@ fn parse_show_objects(
                     && !cue_eids.contains(&eid)
                 {
                     cue_eids.push(eid);
+                }
+            }
+            for &ch in rfx.stopped.keys() {
+                for (&eid, ch_list) in &active_effects {
+                    if ch_list.contains(&ch) && !cue_eids.contains(&eid) {
+                        cue_eids.push(eid);
+                    }
                 }
             }
             step.cue.effect_refs = cue_eids;
@@ -2696,5 +2851,144 @@ mod tests {
         let r2 = parse_cue_effect_raw(Some(&cue2_fx), None);
         assert!(r2.started.is_empty());
         assert_eq!(r2.stopped.get(&1), Some(&1));
+    }
+
+    #[test]
+    fn esf3d_effect_curve_extracts_focus_pan_tilt_and_linear_segments_curves() {
+        let make_pt = |vx: f32, vy: f32, dt_ms: f32| EosValue::Obj {
+            version: 1,
+            fields: vec![
+                EosValue::Null,
+                EosValue::F32(vx),
+                EosValue::F32(vy),
+                EosValue::Null,
+                EosValue::F32(dt_ms),
+            ],
+        };
+        let pts_tbl = EosValue::Obj {
+            version: 1,
+            fields: vec![
+                EosValue::Null,
+                EosValue::Null,
+                EosValue::Null,
+                EosValue::Null,
+                EosValue::Null,
+                EosValue::Null,
+                EosValue::Null,
+                EosValue::Null,
+                EosValue::Null,
+                make_pt(-1.0, 0.0, 500.0),
+                EosValue::Null,
+                make_pt(1.0, 1.0, 500.0),
+                EosValue::Null,
+                make_pt(0.0, -1.0, 1000.0),
+            ],
+        };
+        let mut curve_fields = vec![EosValue::Null; 9];
+        curve_fields[2] = EosValue::Int(2); // dim = 2
+        curve_fields[6] = EosValue::F32(2000.0);
+        curve_fields[8] = pts_tbl;
+
+        let mut focus_fields = vec![EosValue::Null; 24];
+        focus_fields[22] = EosValue::Obj {
+            version: 1,
+            fields: vec![EosValue::Int(2), EosValue::Int(3)],
+        };
+        focus_fields[23] = EosValue::Obj {
+            version: 1,
+            fields: curve_fields.clone(),
+        };
+
+        let mut curves = olc_show::CurveManager::with_defaults();
+        let focus_fx = decode_esf3d_effect(1, "Cercle".to_string(), &focus_fields, &mut curves);
+        assert_eq!(focus_fx.layers.len(), 2);
+        assert_eq!(focus_fx.layers[0].waveform, WaveformType::Curve);
+        assert_eq!(focus_fx.layers[0].curve_id, Some(1000));
+        assert_eq!(focus_fx.layers[1].waveform, WaveformType::Curve);
+        assert_eq!(focus_fx.layers[1].curve_id, Some(1001));
+        assert!(matches!(
+            curves.get(1000).map(|c| &c.kind),
+            Some(CurveKind::Segments { .. })
+        ));
+
+        // Linear effect (dim = 1)
+        curve_fields[2] = EosValue::Int(1);
+        let mut lin_fields = vec![EosValue::Null; 24];
+        lin_fields[22] = EosValue::Obj {
+            version: 1,
+            fields: vec![EosValue::Int(1)],
+        };
+        lin_fields[23] = EosValue::Obj {
+            version: 1,
+            fields: curve_fields,
+        };
+        let lin_fx = decode_esf3d_effect(2, "Rampe".to_string(), &lin_fields, &mut curves);
+        assert_eq!(lin_fx.layers.len(), 1);
+        assert_eq!(lin_fx.layers[0].parameter, "intensity");
+        assert_eq!(lin_fx.layers[0].curve_id, Some(1002));
+    }
+
+    #[test]
+    fn esf3d_partial_effect_stop_preserves_remaining_active_effect_ref() {
+        let make_cue = |cue_id: u32, ch: u32, tok: i64, raw_eff: i64| {
+            let mut f = vec![EosValue::Null; 28];
+            f[0] = EosValue::Obj {
+                version: 1,
+                fields: vec![
+                    EosValue::Uint(u64::from(cue_id)),
+                    EosValue::Str(String::new()),
+                ],
+            };
+            f[17] = EosValue::Obj {
+                version: 1,
+                fields: vec![EosValue::Null, EosValue::Null, EosValue::Null],
+            };
+            f[21] = EosValue::Obj {
+                version: 1,
+                fields: vec![
+                    EosValue::Uint(u64::from(ch)),
+                    EosValue::Obj {
+                        version: 1,
+                        fields: vec![
+                            EosValue::Int(1),
+                            EosValue::Int(tok),
+                            EosValue::Obj {
+                                version: 1,
+                                fields: vec![EosValue::Obj {
+                                    version: 1,
+                                    fields: vec![EosValue::Int(raw_eff)],
+                                }],
+                            },
+                        ],
+                    },
+                ],
+            };
+            EosValue::Obj {
+                version: 1,
+                fields: f,
+            }
+        };
+
+        // Cue 1: start effect 3 (mask 1) on ch 1; Cue 2: start effect 103 (mask 2) on ch 1;
+        // Cue 3: stop mask 1 on ch 1 -> effect 103 remains active on ch 1 and is preserved in effect_refs
+        let root_values = vec![
+            make_cue(10_000, 1, 1, 30_000),
+            make_cue(20_000, 1, 2, 1_030_000),
+            make_cue(30_000, 1, 1, 0),
+        ];
+        let mut show = Lightshow::new("Partial Stop");
+        parse_show_objects(
+            &root_values,
+            0,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &mut show,
+        );
+        let seq = show.sequences.get(&1).expect("seq 1");
+        assert_eq!(seq.steps[0].cue.effect_refs, vec![3]);
+        assert_eq!(seq.steps[1].cue.effect_refs, vec![103]);
+        assert_eq!(seq.steps[2].cue.effect_refs, vec![103]);
     }
 }
