@@ -285,6 +285,7 @@ pub(crate) struct RawPatchDevice {
     pub gel: String,
     pub proportion: f32,
     pub curve_id: u16,
+    pub options_mask: i32,
 }
 
 impl RawPatchDevice {
@@ -300,6 +301,7 @@ impl RawPatchDevice {
             gel: String::new(),
             proportion: 1.0,
             curve_id: 0,
+            options_mask: 0,
         }
     }
 }
@@ -418,6 +420,9 @@ pub(crate) fn finalize_eos_devices(
             dev.position = rp.position;
             dev.orientation = rp.orientation;
             dev.gel.clone_from(&rp.gel);
+            dev.invert_pan = (rp.options_mask & 1) != 0;
+            dev.invert_tilt = (rp.options_mask & 2) != 0;
+            dev.swap_pan_tilt = (rp.options_mask & 4) != 0;
             if let Some(first) = dev.parts.first_mut() {
                 first.part_number = rp.part_number;
                 first.proportion = rp.proportion;

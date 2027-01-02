@@ -219,7 +219,9 @@ struct ParserPending {
     pending_parttime: Option<(f32, f32)>,
     utext_active: bool,
     sub: Option<(u16, Fader, bool, Option<Palette>)>,
+    subs: BTreeMap<u32, (u16, Fader, bool)>,
     fader: Option<(u16, Fader)>,
+    fader_defs: Vec<(u16, Fader)>,
     independent: Option<Independent>,
     palette: Option<Palette>,
     by_type_channels: Vec<u32>,
@@ -258,7 +260,9 @@ impl ParserPending {
             pending_parttime: None,
             utext_active: false,
             sub: None,
+            subs: BTreeMap::new(),
             fader: None,
+            fader_defs: Vec::new(),
             independent: None,
             palette: None,
             by_type_channels: Vec::new(),
@@ -295,7 +299,7 @@ impl ParserPending {
                 }
             }
             Section::CueList(_) => {}
-            Section::Sub(_, _) => {
+            Section::Sub(_, slot) => {
                 if let Some((page, mut fader, fixed, maybe_pal)) = self.sub.take() {
                     if let Some(pal) = maybe_pal
                         && (!pal.channels.is_empty() || !pal.device_values.is_empty())
@@ -304,14 +308,15 @@ impl ParserPending {
                         fader.target_id = Some(pal.number.round().max(0.0) as u32);
                         show.palettes.insert(pal);
                     }
-                    if fixed {
-                        show.faders.fix_fader(fader.index, fader);
-                    } else {
-                        show.faders.set_fader(page, fader);
-                    }
+                    self.subs.insert(u32::from(slot), (page, fader, fixed));
                 }
             }
-            Section::FaderDef(page, _) | Section::Fader(page, _) => {
+            Section::FaderDef(page, _) => {
+                if let Some((p, fader)) = self.fader.take() {
+                    self.fader_defs.push((if p > 0 { p } else { page }, fader));
+                }
+            }
+            Section::Fader(page, _) => {
                 if let Some((p, fader)) = self.fader.take() {
                     show.faders.set_fader(if p > 0 { p } else { page }, fader);
                 }
@@ -969,7 +974,7 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                     st.cue.is_assert = true;
                 }
             }
-            "$$CUENOTES" => {
+            "$$CUENOTES" | "$$NOTES" => {
                 if let Some(st) = &mut pending.step {
                     st.cue.notes = line[kw.len()..].trim().to_string();
                 }
@@ -1082,6 +1087,17 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                     && let Some(seq) = show.sequences.get_mut(&seq_id)
                 {
                     seq.htp_intensity = true;
+                }
+            }
+            "$$GOFROMLAST" => {
+                if let Section::CueList(seq_id) = pending.section
+                    && rest_args
+                        .first()
+                        .and_then(|s| s.parse::<i32>().ok())
+                        .is_none_or(|v| v != 0)
+                    && let Some(seq) = show.sequences.get_mut(&seq_id)
+                {
+                    seq.wrap_around = true;
                 }
             }
             "$$PRIORITY" => {
@@ -1382,6 +1398,13 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
                     pd.proportion = prop;
                 }
             }
+            "$$OPTIONS" => {
+                if let Some(pd) = &mut pending.patch_device
+                    && let Some(mask) = rest_args.first().and_then(|s| s.parse::<i32>().ok())
+                {
+                    pd.options_mask = mask;
+                }
+            }
             _ => {
                 if pending.section == Section::Effect(0)
                     || matches!(pending.section, Section::Effect(_))
@@ -1395,6 +1418,60 @@ pub fn parse_ascii_with_meta(input: &str) -> Result<AsciiParseResult, FileError>
     }
 
     pending.flush(&mut show);
+
+    // Mount FaderDefs (if present, filtering nonexistent targets) or fallback to Subs
+    if pending.fader_defs.is_empty() {
+        for (_, (page, fader, fixed)) in pending.subs {
+            if fixed {
+                show.faders.fix_fader(fader.index, fader);
+            } else {
+                show.faders.set_fader(page, fader);
+            }
+        }
+    } else {
+        for (page, mut fader) in pending.fader_defs {
+            if !(1..=100).contains(&page) || fader.index == 0 || fader.index > 10 {
+                continue;
+            }
+            match fader.fader_type {
+                FaderType::Preset => {
+                    let Some(tid) = fader.target_id else {
+                        continue;
+                    };
+                    if let Some((_, sub_fader, _)) = pending.subs.get(&tid) {
+                        fader.flags = sub_fader.flags;
+                        fader.effect_mode = sub_fader.effect_mode;
+                        if fader.text.starts_with("Fader ") && !sub_fader.text.is_empty() {
+                            fader.text.clone_from(&sub_fader.text);
+                        }
+                    } else if let Some(pal) =
+                        show.palettes.get(PaletteCategory::Preset, f64::from(tid))
+                    {
+                        if fader.text.starts_with("Fader ") && !pal.text.is_empty() {
+                            fader.text.clone_from(&pal.text);
+                        }
+                    } else {
+                        continue;
+                    }
+                }
+                FaderType::Sequence => {
+                    let Some(tid) = fader.target_id else {
+                        continue;
+                    };
+                    let Some(seq) = show.sequences.get(&tid) else {
+                        continue;
+                    };
+                    if fader.text.starts_with("Fader ") && !seq.text.is_empty() {
+                        fader.text.clone_from(&seq.text);
+                    }
+                }
+                FaderType::Effect | FaderType::Main | FaderType::FxMaster => {}
+                FaderType::None => continue,
+                _ => {}
+            }
+            show.faders.set_fader(page, fader);
+        }
+    }
 
     // Apply $CueList labels
     for (seq_id, label) in pending.cuelist_labels {
@@ -1923,5 +2000,81 @@ ENDDATA
         assert_eq!(p2.label, "Color Part");
         assert!((p2.time_in - 10.0).abs() < 1e-4);
         assert!((p2.delay_in - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ascii_fader_def_filters_nonexistent_targets_and_prefers_fader_defs_over_unmounted_subs() {
+        let ascii = "\
+IDENT 3:0
+MANUFACTURER ETC
+CONSOLE Eos
+$CUELIST 1
+$CUE 1 1
+   CHAN 1@100
+SUB 5
+   TEXT Unmounted Sub
+   CHAN 1@50
+SUB 2
+   TEXT Mounted Sub
+   $$SWOPPROTECT
+   CHAN 1@80
+$FADERDEF 1
+   $$TARGET S 2
+$FADERDEF 2
+   $$TARGET S 99
+$FADERDEF 3
+   $$TARGET C 1
+$FADERDEF 4
+   $$TARGET C 99
+$FADERDEF 1001
+   $$TARGET S 2
+ENDDATA
+";
+        let show = parse_ascii(ascii).expect("parse fader defs");
+        let p1 = show.faders.pages.get(&1).expect("page 1");
+        assert_eq!(p1.len(), 2, "only valid S 2 and C 1 should be mounted");
+        assert_eq!(p1[&1].fader_type, FaderType::Preset);
+        assert_eq!(p1[&1].target_id, Some(2));
+        assert_eq!(p1[&1].text, "Mounted Sub");
+        assert!(p1[&1].flags.swop_protect);
+        assert_eq!(p1[&3].fader_type, FaderType::Sequence);
+        assert_eq!(p1[&3].target_id, Some(1));
+        assert!(
+            !show.faders.pages.contains_key(&101),
+            "page > 100 must be ignored"
+        );
+    }
+
+    #[test]
+    fn ascii_parses_gofromlast_notes_and_patch_options() {
+        let ascii = "\
+IDENT 3:0
+MANUFACTURER ETC
+CONSOLE Eos
+$PERSONALITY 1
+   $$MANUF Test
+   $$MODEL Mover
+   $$FOOTPRINT 2
+   $$PERSCHAN 2 1 1 0 0
+   $$PERSCHAN 3 1 2 0 0
+$PATCH 10 1 1
+   $$OPTIONS 7
+$CUELIST 1
+   $$GOFROMLAST 1
+$CUE 1 1
+   $$NOTES Check spotlight focus
+   CHAN 10@50
+ENDDATA
+";
+        let show = parse_ascii(ascii).expect("parse gofromlast/notes/options");
+        assert!(show.sequences[&1].wrap_around);
+        assert_eq!(
+            show.sequences[&1].steps[0].cue.notes,
+            "Check spotlight focus"
+        );
+        let dev = show.patch.get(10).expect("ch 10");
+        assert!(dev.invert_pan);
+        assert!(dev.invert_tilt);
+        assert!(dev.swap_pan_tilt);
     }
 }
