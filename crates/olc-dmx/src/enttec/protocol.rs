@@ -18,8 +18,17 @@ pub const LABEL_GET_WIDGET_PARAMS: u8 = 3;
 pub const LABEL_SEND_DMX_PORT1: u8 = 6;
 /// Enttec label: Get Widget Serial Number Request.
 pub const LABEL_GET_SERIAL: u8 = 10;
+/// Enttec label: Pro Mk2 API2 activation key.
+pub const LABEL_MK2_API2_KEY: u8 = 0x0D;
 /// Enttec label: Output Only Send DMX Packet (Pro Mk2 Port 2).
 pub const LABEL_SEND_DMX_PORT2: u8 = 169;
+/// Enttec label: Pro Mk2 port assignment request.
+pub const LABEL_MK2_PORT_ASSIGN: u8 = 0xCB;
+
+/// Pro Mk2 API2 activation key payload.
+pub const MK2_API2_KEY_PAYLOAD: [u8; 4] = [0xAD, 0x88, 0xD0, 0xC8];
+/// Pro Mk2 port assignment payload enabling both ports as DMX outputs.
+pub const MK2_PORT_ASSIGN_BOTH_OUT: [u8; 2] = [0x01, 0x01];
 
 /// Errors returned when decoding an Enttec DMX USB Pro frame.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -59,6 +68,14 @@ pub fn encode_dmx_frame(port_index: u8, dmx: &[u8]) -> Vec<u8> {
     payload.push(0x00); // DMX512 Start Code
     payload.extend_from_slice(&dmx[..dmx_len]);
     encode_frame(label, &payload)
+}
+
+/// Encode the two initialization frames required by Enttec DMX USB Pro Mk2 (API2 key + both ports out).
+pub fn encode_mk2_api2_init() -> (Vec<u8>, Vec<u8>) {
+    (
+        encode_frame(LABEL_MK2_API2_KEY, &MK2_API2_KEY_PAYLOAD),
+        encode_frame(LABEL_MK2_PORT_ASSIGN, &MK2_PORT_ASSIGN_BOTH_OUT),
+    )
 }
 
 /// Decode a single Enttec message frame into `(label, payload)`.
@@ -106,5 +123,13 @@ mod tests {
             decode_frame(&[0x00, 6, 0, 0, 0xE7]),
             Err(EnttecDecodeError::InvalidStartDelimiter(0x00))
         );
+
+        let (key_frame, assign_frame) = encode_mk2_api2_init();
+        let (k_label, k_payload) = decode_frame(&key_frame).expect("valid mk2 key frame");
+        assert_eq!(k_label, LABEL_MK2_API2_KEY);
+        assert_eq!(k_payload, MK2_API2_KEY_PAYLOAD);
+        let (a_label, a_payload) = decode_frame(&assign_frame).expect("valid mk2 assign frame");
+        assert_eq!(a_label, LABEL_MK2_PORT_ASSIGN);
+        assert_eq!(a_payload, MK2_PORT_ASSIGN_BOTH_OUT);
     }
 }

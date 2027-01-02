@@ -7,7 +7,7 @@ use olc_controllers::{OscRouter, OscUdpEndpoint};
 use olc_core::CoreApp;
 use olc_dmx::{
     DmxOutput, EnttecOutput, TransportError, UdpArtNetOutput, UdpSacnOutput, discover_enttec_ports,
-    resolve_port_name,
+    open_enttec_serial, resolve_port_name,
 };
 use parking_lot::Mutex;
 use serde_json::json;
@@ -265,6 +265,7 @@ impl BoundDaemon {
         let mut enttec_port = config.enttec_port.clone();
         let mut enttec_universe = config.enttec_universe;
 
+        let mut loaded_umap = None;
         if let Some(uni_path) = &config.universes_config {
             match olc_dmx::load_universe_map(uni_path) {
                 Ok(umap) => {
@@ -288,6 +289,7 @@ impl BoundDaemon {
                             enttec_universe = uid;
                         }
                     }
+                    loaded_umap = Some(umap);
                 }
                 Err(err) => {
                     eprintln!("olcd: failed to load {}: {err}", uni_path.display());
@@ -300,16 +302,18 @@ impl BoundDaemon {
             .parse()
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
         if enable_sacn {
-            dmx_outputs.push(Box::new(UdpSacnOutput::bind(
-                unspecified,
-                "olcd",
-                100,
-                0,
-                None,
-            )?));
+            let mut sacn = UdpSacnOutput::bind(unspecified, "olcd", 100, 0, None)?;
+            if let Some(umap) = &loaded_umap {
+                sacn.apply_universe_map(umap);
+            }
+            dmx_outputs.push(Box::new(sacn));
         }
         if let Some(target) = artnet_target {
-            dmx_outputs.push(Box::new(UdpArtNetOutput::bind(unspecified, target)?));
+            let mut artnet = UdpArtNetOutput::bind(unspecified, target)?;
+            if let Some(umap) = &loaded_umap {
+                artnet.apply_universe_map(umap);
+            }
+            dmx_outputs.push(Box::new(artnet));
         }
         if let Some(port_cfg) = &enttec_port {
             let query = if port_cfg.eq_ignore_ascii_case("auto") {
@@ -319,9 +323,12 @@ impl BoundDaemon {
             };
             let detected = discover_enttec_ports();
             if let Some(resolved) = resolve_port_name(query, &detected) {
-                match std::fs::OpenOptions::new().write(true).open(&resolved) {
-                    Ok(file) => {
-                        dmx_outputs.push(Box::new(EnttecOutput::new(enttec_universe, 1, file)));
+                let is_mk2 = detected
+                    .iter()
+                    .any(|p| p.port_name == resolved && p.is_mk2());
+                match open_enttec_serial(&resolved, is_mk2) {
+                    Ok(writer) => {
+                        dmx_outputs.push(Box::new(EnttecOutput::new(enttec_universe, 1, writer)));
                     }
                     Err(err) => {
                         eprintln!("olcd: failed to open Enttec port {resolved}: {err}");

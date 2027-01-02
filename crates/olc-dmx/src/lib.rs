@@ -13,12 +13,15 @@ pub mod transport_error;
 pub mod universe;
 
 pub use config::{
-    ArtNetSettings, ConfigError, DmxUsbProSettings, Protocol, SacnSettings, UniverseConfig,
-    UniverseMap, load_universe_map, save_universe_map,
+    ArtNetSettings, ConfigError, DEFAULT_UNIVERSE_COUNT, DmxUsbProSettings, Protocol, SacnSettings,
+    UniverseConfig, UniverseMap, default_universe_map, load_universe_map, save_universe_map,
 };
 pub use dmx_loop::{DmxLoop, DmxLoopStats};
 pub use engine::{DmxEngine, DmxOutput};
-pub use enttec::{EnttecOutput, EnttecPortInfo, discover_enttec_ports, resolve_port_name};
+pub use enttec::{
+    EnttecOutput, EnttecPortInfo, SharedSerialWriter, discover_enttec_ports, encode_mk2_api2_init,
+    open_enttec_serial, resolve_port_name,
+};
 pub use mergers::{HtpMerger, LtpMerger, MergeMode};
 pub use outputs::{UdpArtNetOutput, UdpSacnOutput};
 pub use transport_error::TransportError;

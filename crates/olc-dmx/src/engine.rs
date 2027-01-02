@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
-use crate::config::UniverseMap;
+use crate::config::{Protocol, UniverseMap};
 use crate::dmx_loop::{DmxLoop, DmxLoopStats};
 use crate::transport_error::TransportError;
 use crate::universe::{DmxFrame, DmxUniverse};
@@ -16,6 +16,11 @@ pub const DEFAULT_KEEP_ALIVE: Duration = Duration::from_secs(1);
 
 /// Output backend receiving DMX512 frames from [`DmxEngine`].
 pub trait DmxOutput: Send {
+    /// Return the protocol handled by this output, or `None` to receive all active universes.
+    fn protocol(&self) -> Option<Protocol> {
+        None
+    }
+
     /// Transmit `frame` for `universe`.
     fn send_frame(&mut self, universe: u16, frame: &DmxFrame) -> Result<(), TransportError>;
 }
@@ -125,6 +130,17 @@ impl DmxEngine {
         guard.sync_slots_with_config();
     }
 
+    /// Ensure `universe_id` (`>= 1`) exists in the engine's configuration and runtime slots.
+    pub fn ensure_universe(&self, universe_id: u16) -> bool {
+        let mut guard = self.state.lock();
+        if guard.config.ensure_universe(universe_id) {
+            guard.sync_slots_with_config();
+            true
+        } else {
+            false
+        }
+    }
+
     /// Flush all dirty or keep-alive-due universes to registered outputs.
     pub fn flush_once(&self) {
         Self::flush_state(&self.state, Instant::now());
@@ -141,10 +157,10 @@ impl DmxEngine {
         } = &mut *guard;
 
         for (&uid, slot) in slots.iter_mut() {
-            let has_protocols = config
-                .get(uid)
-                .is_some_and(|cfg| !cfg.protocols().is_empty());
-            if !has_protocols {
+            let Some(cfg) = config.get(uid) else {
+                continue;
+            };
+            if cfg.protocols().is_empty() {
                 continue;
             }
 
@@ -156,7 +172,9 @@ impl DmxEngine {
 
             if dirty || due_keep_alive {
                 for out in outputs.iter_mut() {
-                    let _ = out.send_frame(uid, &current);
+                    if out.protocol().is_none_or(|p| cfg.protocols().contains(&p)) {
+                        let _ = out.send_frame(uid, &current);
+                    }
                 }
                 slot.last_sent = Some(current);
                 slot.last_sent_at = Some(now);
@@ -264,5 +282,50 @@ mod tests {
         assert!(engine.snapshot(3).is_some());
         engine.flush_once();
         assert_eq!(sent.lock().last().map(|x| x.0), Some(3));
+    }
+
+    struct FilteredOutput {
+        proto: Protocol,
+        sent: Arc<Mutex<Vec<u16>>>,
+    }
+
+    impl DmxOutput for FilteredOutput {
+        fn protocol(&self) -> Option<Protocol> {
+            Some(self.proto)
+        }
+
+        fn send_frame(&mut self, universe: u16, _frame: &DmxFrame) -> Result<(), TransportError> {
+            self.sent.lock().push(universe);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn dmx_engine_filters_outputs_by_protocol_and_ensures_universe() {
+        let mut map = UniverseMap::new();
+        let mut u1 = UniverseConfig::new(1);
+        u1.enable(Protocol::Sacn).expect("enable sacn on u1");
+        map.insert(u1);
+
+        let engine = DmxEngine::new(map);
+        let art_sent = Arc::new(Mutex::new(Vec::new()));
+        let sacn_sent = Arc::new(Mutex::new(Vec::new()));
+        engine.add_output(Box::new(FilteredOutput {
+            proto: Protocol::ArtNet,
+            sent: Arc::clone(&art_sent),
+        }));
+        engine.add_output(Box::new(FilteredOutput {
+            proto: Protocol::Sacn,
+            sent: Arc::clone(&sacn_sent),
+        }));
+
+        engine.flush_once();
+        assert!(art_sent.lock().is_empty());
+        assert_eq!(*sacn_sent.lock(), vec![1]);
+
+        assert!(engine.ensure_universe(5));
+        engine.flush_once();
+        assert_eq!(*art_sent.lock(), vec![5]);
+        assert_eq!(*sacn_sent.lock(), vec![1, 5]);
     }
 }

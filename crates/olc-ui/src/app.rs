@@ -128,8 +128,21 @@ impl OlcApp {
         views.viz.ensure_remote_connected(&config);
         let current_file = config.show_path.clone();
 
+        let core = CoreApp::new(show);
+        views.dmx_outputs.ensure_patch_universes(
+            core.show
+                .patch
+                .iter()
+                .flat_map(|(_, dev)| dev.parts.iter().map(|p| p.address.universe)),
+        );
+        if mode == AppMode::Console
+            && let Err(err) = views.dmx_outputs.start()
+        {
+            views.dmx_outputs.last_error = Some(err);
+        }
+
         Self {
-            core: CoreApp::new(show),
+            core,
             workspaces,
             command_bar: CommandBarState::new(),
             views,
@@ -166,6 +179,13 @@ impl OlcApp {
                         CommandStatus::Info(format!("Ready to import {}", job.path.display()));
                 } else {
                     self.core = CoreApp::new(show);
+                    self.views.dmx_outputs.ensure_patch_universes(
+                        self.core
+                            .show
+                            .patch
+                            .iter()
+                            .flat_map(|(_, dev)| dev.parts.iter().map(|p| p.address.universe)),
+                    );
                     self.current_file = (ftype == FileType::Olc).then_some(job.path.clone());
                     self.record_recent_file(&job.path);
                     self.command_bar.status =
@@ -213,6 +233,31 @@ impl OlcApp {
                         });
 
                     ui.label(RichText::new(&self.core.show.name).color(DARK.text_secondary));
+                    if self.config.mode == AppMode::Console {
+                        let dmx_on = self.views.dmx_outputs.running;
+                        let (dmx_label, dmx_color) = if dmx_on {
+                            ("DMX ON", DARK.success)
+                        } else {
+                            ("DMX OFF", DARK.text_muted)
+                        };
+                        let dmx_pill = egui::Button::new(
+                            RichText::new(dmx_label).small().strong().color(dmx_color),
+                        )
+                        .fill(DARK.bg_card)
+                        .stroke(Stroke::new(1.0, dmx_color))
+                        .corner_radius(4);
+                        if ui
+                            .add(dmx_pill)
+                            .on_hover_text("Toggle 44 Hz DMX Output")
+                            .clicked()
+                        {
+                            if dmx_on {
+                                self.views.dmx_outputs.stop();
+                            } else if let Err(err) = self.views.dmx_outputs.start() {
+                                self.views.dmx_outputs.last_error = Some(err);
+                            }
+                        }
+                    }
                     if let Some(job) = &self.bg_load {
                         ui.separator();
                         ui.spinner();
@@ -573,12 +618,11 @@ impl eframe::App for OlcApp {
 
         if self.config.mode == AppMode::Console && self.views.dmx_outputs.running {
             let (_, frames) = build_viz_patch_and_frames(&self.core);
-            self.views.dmx_outputs.send_frames(&frames);
+            self.views.dmx_outputs.push_frames(&frames);
         }
 
         if self.config.mode == AppMode::Visualizer
             || self.views.effects.preview_running
-            || self.views.dmx_outputs.running
             || self.core.effects.has_active()
             || self
                 .core
@@ -587,6 +631,9 @@ impl eframe::App for OlcApp {
                 .any(|r| r.status() == RunnerStatus::Running)
         {
             ui.ctx().request_repaint();
+        } else if self.views.dmx_outputs.running {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
         }
     }
 }
@@ -1053,6 +1100,13 @@ impl OlcApp {
         if confirm {
             let summary =
                 merge_show_selective(&mut self.core.show, &staged.show, &staged.selection);
+            self.views.dmx_outputs.ensure_patch_universes(
+                self.core
+                    .show
+                    .patch
+                    .iter()
+                    .flat_map(|(_, dev)| dev.parts.iter().map(|p| p.address.universe)),
+            );
             self.command_bar.status = CommandStatus::Success(summary);
         } else if keep_open && !cancel {
             self.pending_import = Some(staged);
@@ -1312,7 +1366,18 @@ fn render_pane_body(
         PaneKind::Curves => show_curves_editor(ui, core, &mut views.curves),
         PaneKind::Effects => show_effects_editor(ui, core, &mut views.effects, dt),
         PaneKind::ColorPicker => show_color_picker(ui, core, &mut views.color_picker),
-        PaneKind::DmxOutputs => show_dmx_outputs(ui, &mut views.dmx_outputs),
+        PaneKind::DmxOutputs => {
+            let patched_counts: std::collections::HashMap<u16, usize> = core
+                .show
+                .patch
+                .iter()
+                .flat_map(|(_, dev)| dev.parts.iter().map(|p| p.address.universe))
+                .fold(std::collections::HashMap::new(), |mut acc, uid| {
+                    *acc.entry(uid).or_insert(0) += 1;
+                    acc
+                });
+            show_dmx_outputs(ui, &mut views.dmx_outputs, &patched_counts);
+        }
         PaneKind::Logs => {
             if command_bar.log_lines.is_empty() {
                 ui.label(

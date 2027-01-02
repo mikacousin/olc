@@ -5,6 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Default number of active DMX universes created for a new show.
+pub const DEFAULT_UNIVERSE_COUNT: u16 = 4;
+
 /// Errors returned when validating DMX universe protocol settings.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ConfigError {
@@ -50,6 +53,13 @@ impl ArtNetSettings {
             return Err(ConfigError::InvalidArtNetSub(self.sub));
         }
         Ok(())
+    }
+
+    /// Pack 15-bit Art-Net Port-Address (`net << 8 | sub << 4 | (universe_id & 0x0F)`).
+    pub fn artnet_universe(&self, universe_id: u16) -> u16 {
+        ((u16::from(self.net) & 0x7F) << 8)
+            | ((u16::from(self.sub) & 0x0F) << 4)
+            | (universe_id & 0x0F)
     }
 }
 
@@ -240,6 +250,27 @@ impl UniverseMap {
     pub fn is_empty(&self) -> bool {
         self.universes.is_empty()
     }
+
+    /// Ensure `universe_id` (`>= 1`) exists in the map, enabling Art-Net and sACN if newly added.
+    pub fn ensure_universe(&mut self, universe_id: u16) -> bool {
+        if universe_id == 0 || self.universes.contains_key(&universe_id) {
+            return false;
+        }
+        let mut cfg = UniverseConfig::new(universe_id);
+        let _ = cfg.enable(Protocol::ArtNet);
+        let _ = cfg.enable(Protocol::Sacn);
+        self.universes.insert(universe_id, cfg);
+        true
+    }
+}
+
+/// Build the default show [`UniverseMap`] (`1..=DEFAULT_UNIVERSE_COUNT`) with Art-Net and sACN enabled.
+pub fn default_universe_map() -> UniverseMap {
+    let mut map = UniverseMap::new();
+    for id in 1..=DEFAULT_UNIVERSE_COUNT {
+        map.ensure_universe(id);
+    }
+    map
 }
 
 /// Save a [`UniverseMap`] as pretty-printed JSON (`universes.json`).
@@ -338,6 +369,30 @@ mod tests {
             map.get(1)
                 .is_some_and(|c| c.protocols().contains(&Protocol::Sacn))
         );
+
+        let mut def = default_universe_map();
+        assert_eq!(def.len(), usize::from(DEFAULT_UNIVERSE_COUNT));
+        for id in 1..=DEFAULT_UNIVERSE_COUNT {
+            let cfg = def.get(id).expect("default universe exists");
+            assert!(cfg.protocols().contains(&Protocol::ArtNet));
+            assert!(cfg.protocols().contains(&Protocol::Sacn));
+        }
+        assert!(!def.ensure_universe(0));
+        assert!(!def.ensure_universe(1));
+        assert!(def.ensure_universe(7));
+        assert!(def.get(7).is_some_and(|c| {
+            c.protocols().contains(&Protocol::ArtNet) && c.protocols().contains(&Protocol::Sacn)
+        }));
+    }
+
+    #[test]
+    fn artnet_settings_packs_15bit_port_address() {
+        let settings = ArtNetSettings {
+            net: 3,
+            sub: 5,
+            sync_active: false,
+        };
+        assert_eq!(settings.artnet_universe(2), (3 << 8) | (5 << 4) | 2);
     }
 
     #[test]
