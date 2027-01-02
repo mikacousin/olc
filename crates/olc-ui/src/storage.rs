@@ -134,6 +134,81 @@ pub fn save_workspace_profile(path: &Path, mgr: &WorkspaceManager) -> Result<(),
     std::fs::write(path, json)
 }
 
+/// Persisted pixel widths for the 10 columns of the Cue List view.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CueListColumnWidths {
+    pub cue: f32,
+    pub label: f32,
+    pub time_in: f32,
+    pub time_out: f32,
+    pub follow: f32,
+    pub wait: f32,
+    pub link: f32,
+    pub curve: f32,
+    pub info: f32,
+    pub actions: f32,
+}
+
+impl Default for CueListColumnWidths {
+    fn default() -> Self {
+        Self {
+            cue: 64.0,
+            label: 160.0,
+            time_in: 62.0,
+            time_out: 62.0,
+            follow: 82.0,
+            wait: 82.0,
+            link: 84.0,
+            curve: 76.0,
+            info: 92.0,
+            actions: 104.0,
+        }
+    }
+}
+
+impl CueListColumnWidths {
+    /// Minimum allowed pixel width per column (`cue..=actions`).
+    pub const MIN_WIDTHS: [f32; 10] = [48.0, 70.0, 46.0, 46.0, 50.0, 50.0, 52.0, 56.0, 54.0, 80.0];
+    /// Maximum allowed pixel width for any column.
+    pub const MAX_WIDTH: f32 = 600.0;
+
+    /// Clamp all column widths to `[MIN_WIDTHS[i], MAX_WIDTH]`.
+    pub fn clamp_all(&mut self) {
+        for idx in 0..10 {
+            let min_w = Self::MIN_WIDTHS[idx];
+            if let Some(w) = self.width_mut(idx) {
+                *w = w.clamp(min_w, Self::MAX_WIDTH);
+            }
+        }
+    }
+
+    /// Return a mutable reference to column `idx` (`0..10`).
+    pub fn width_mut(&mut self, idx: usize) -> Option<&mut f32> {
+        match idx {
+            0 => Some(&mut self.cue),
+            1 => Some(&mut self.label),
+            2 => Some(&mut self.time_in),
+            3 => Some(&mut self.time_out),
+            4 => Some(&mut self.follow),
+            5 => Some(&mut self.wait),
+            6 => Some(&mut self.link),
+            7 => Some(&mut self.curve),
+            8 => Some(&mut self.info),
+            9 => Some(&mut self.actions),
+            _ => None,
+        }
+    }
+
+    /// Reset column `idx` (`0..10`) to its default width.
+    pub fn reset_column(&mut self, idx: usize) {
+        let mut def = Self::default();
+        if let (Some(dst), Some(src)) = (self.width_mut(idx), def.width_mut(idx)) {
+            *dst = *src;
+        }
+    }
+}
+
 /// Persistent user preferences and recent files history.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -150,6 +225,7 @@ pub struct AppPreferences {
     pub midi_in_port: String,
     pub midi_out_port: String,
     pub recent_files: Vec<PathBuf>,
+    pub cuelist_columns: CueListColumnWidths,
 }
 
 impl Default for AppPreferences {
@@ -167,6 +243,7 @@ impl Default for AppPreferences {
             midi_in_port: String::new(),
             midi_out_port: String::new(),
             recent_files: Vec::new(),
+            cuelist_columns: CueListColumnWidths::default(),
         }
     }
 }
@@ -266,5 +343,25 @@ mod tests {
         if let Some(gdtf_dir) = user_gdtf_dir() {
             assert!(gdtf_dir.ends_with("fixtures/gdtf"));
         }
+    }
+
+    #[test]
+    fn cuelist_column_widths_clamp_reset_and_serde_fallback() {
+        let mut cols = CueListColumnWidths {
+            label: 10.0,
+            cue: 9999.0,
+            ..Default::default()
+        };
+        cols.clamp_all();
+        assert_eq!(cols.label, CueListColumnWidths::MIN_WIDTHS[1]);
+        assert_eq!(cols.cue, CueListColumnWidths::MAX_WIDTH);
+
+        cols.reset_column(1);
+        assert_eq!(cols.label, CueListColumnWidths::default().label);
+
+        let legacy_json = br#"{"language":"fr","default_fade_time":2.0}"#;
+        let prefs: AppPreferences =
+            serde_json::from_slice(legacy_json).expect("legacy preferences deserialize");
+        assert_eq!(prefs.cuelist_columns, CueListColumnWidths::default());
     }
 }

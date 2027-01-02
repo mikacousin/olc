@@ -1356,12 +1356,18 @@ fn render_pane_body(
                 command_bar.sync_from_selection(core.selection.as_slice());
             }
         }
-        PaneKind::CueList => show_cuelist(
-            ui,
-            core,
-            &mut views.cue_record_time,
-            &mut views.cue_record_label,
-        ),
+        PaneKind::CueList => {
+            if show_cuelist(
+                ui,
+                core,
+                &mut views.cue_record_time,
+                &mut views.cue_record_label,
+                &mut prefs.cuelist_columns,
+            ) && let Some(p) = preferences_path()
+            {
+                let _ = save_preferences(&p, prefs);
+            }
+        }
         PaneKind::Patch => show_patch(
             ui,
             core,
